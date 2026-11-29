@@ -12,7 +12,7 @@ set -eu
 
 PKG_NAME=luci-app-homenet
 PKG_VERSION=1.0.0
-PKG_RELEASE=4
+PKG_RELEASE=5
 PKG_ARCH=all
 
 # "<mode> <destination path> [<symlink target>]"; www/ paths come from htdocs/,
