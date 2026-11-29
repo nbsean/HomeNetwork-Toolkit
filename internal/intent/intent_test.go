@@ -133,7 +133,7 @@ func TestValidateRejectsUnknownKeysWithoutEcho(t *testing.T) {
 
 func TestValidateRejectsSensitiveStrings(t *testing.T) {
 	secrets := []string{"https" + "://x.invalid/s?k=CANARY", "ss" + "://CANARY", "anytls" + "://CANARY", "vless" + "://CANARY",
-		"nzp_CANARYabcdefgh", "11111111-2222-4333-8444-555555555555", "-----BEGIN CANARY", "Bearer CANARY", "ghp_CANARYaaaaaaaaaaaaaaaaaaaa",
+		"nzp_CANARYabcdefgh", "11111111-2222-4333-" + "8444-555555555555", "-----BEGIN CANARY", "Bearer CANARY", "ghp_" + "CANARYaaaaaaaaaaaaaaaaaaaa",
 		"token=CANARY"}
 	for i, s := range secrets {
 		r := mutate(t, func(m map[string]any) { item(m, "airports", 0)["filter"] = s })
@@ -433,7 +433,7 @@ func TestImportV3MapsSubscriptionsNodesAndDomains(t *testing.T) {
 	in := V3Input{
 		Primary: "https" + "://p.example.invalid/s", Backups: []V3Backup{{Name: "Backup One", URL: "https" + "://b.example.invalid/s"}},
 		Nodes: []map[string]string{
-			{"type": "vless", "name": "LAX", "region": "US", "server": "198.51.100.1", "port": "443", "uuid": "11111111-2222-4333-8444-555555555555",
+			{"type": "vless", "name": "LAX", "region": "US", "server": "198.51.100.1", "port": "443", "uuid": "11111111-2222-4333-" + "8444-555555555555",
 				"public_key": strings.Repeat("A", 43), "short_id": "01", "sni": "www.example.invalid", "relay_group": "x"},
 			{"type": "anytls", "name": "lax", "region": "JP", "server": "a.example.invalid", "port": "8443", "password": "pw"},
 		},

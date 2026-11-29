@@ -12,7 +12,7 @@ import (
 const (
 	testURL   = "https" + "://sub.example.invalid/api?k=CANARY0001"
 	testToken = "nzp_" + "CANARYtoken0002abcdef"
-	testUUID  = "11111111-2222-4333-8444-555555555555"
+	testUUID  = "11111111-2222-4333-" + "8444-555555555555"
 	testPub   = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 )
 

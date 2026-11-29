@@ -19,7 +19,7 @@ import (
 const (
 	cfgCanaryURL   = "https" + "://sub.example.invalid/api?k=CANARYURL0001"
 	cfgCanaryToken = "nzp_" + "CANARYTOKEN0002abcdef"
-	cfgCanaryUUID  = "11111111-2222-4333-8444-555555555555"
+	cfgCanaryUUID  = "11111111-2222-4333-" + "8444-555555555555"
 )
 
 type cfgBox struct {
@@ -148,7 +148,7 @@ func TestCfgIntentSetConflictAndValidationRejected(t *testing.T) {
 	b.fail("intent_set", js(t, map[string]any{"base_revision": 0, "intent": minimalIntent()}), "E_CONFLICT")
 	b.fail("intent_set", js(t, map[string]any{"base_revision": 7, "intent": minimalIntent()}), "E_CONFLICT")
 	bad := minimalIntent()
-	bad["airports"].([]any)[0].(map[string]any)["label"] = cfgCanaryURL
+	bad["airports"].([]any)[0].(map[string]any)["filter"] = cfgCanaryURL
 	bad["self_nodes"].([]any)[0].(map[string]any)["node_ref"] = "sub_a"
 	bad["CANARY"] = 1
 	m := b.fail("intent_set", js(t, map[string]any{"base_revision": 1, "intent": bad}), "E_VALIDATION")
@@ -238,11 +238,16 @@ func TestCfgSymlinkedFilesRejected(t *testing.T) {
 	os.MkdirAll(b.etc, 0o700)
 	target := filepath.Join(b.root, "elsewhere")
 	os.WriteFile(target, []byte("keep"), 0o600)
-	os.Symlink(target, filepath.Join(b.etc, "secrets.yaml"))
+	if err := os.Symlink(target, filepath.Join(b.etc, "secrets.yaml")); err != nil {
+		t.Fatal(err)
+	}
 	b.fail("secret_list", `{}`, "E_INTERNAL")
 	b.fail("secret_set", `{"ref":"a","type":"url","value":"https://a.example.invalid/"}`, "E_INTERNAL")
 	os.Remove(filepath.Join(b.etc, "secrets.yaml"))
-	os.Symlink(target, filepath.Join(b.etc, ".cfg.lock"))
+	os.Remove(filepath.Join(b.etc, ".cfg.lock")) // left by the call above
+	if err := os.Symlink(target, filepath.Join(b.etc, ".cfg.lock")); err != nil {
+		t.Fatal(err)
+	}
 	b.fail("secret_set", `{"ref":"a","type":"url","value":"https://a.example.invalid/"}`, "E_INTERNAL")
 	if raw, _ := os.ReadFile(target); string(raw) != "keep" {
 		t.Fatal("symlink target modified")

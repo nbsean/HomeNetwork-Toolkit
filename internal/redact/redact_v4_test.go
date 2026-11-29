@@ -34,7 +34,7 @@ func TestRedactBearerCredentialRejectedFromOutput(t *testing.T) {
 func TestSensitiveDetectsEveryForbiddenFamily(t *testing.T) {
 	bad := []string{
 		"https" + "://x.invalid/a", "http" + "://x", "ss" + "://abc", "vless" + "://a", "trojan" + "://a", "anytls" + "://a",
-		"11111111-2222-4333-8444-555555555555", "nzp_x", "-----BEGIN CERTIFICATE-----", "Bearer abc", "x bearer\ty",
+		"11111111-2222-4333-" + "8444-555555555555", "nzp_x", "-----BEGIN CERTIFICATE-----", "Bearer abc", "x bearer\ty",
 	}
 	for _, s := range bad {
 		if !Sensitive(s) {

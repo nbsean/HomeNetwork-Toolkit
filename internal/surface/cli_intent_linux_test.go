@@ -52,7 +52,7 @@ func v3Secrets() string {
 		`    region: "US"`,
 		`    server: "198.51.100.12"`,
 		`    port: "443"`,
-		`    uuid: "11111111-2222-4333-8444-555555555555"`,
+		`    uuid: "11111111-2222-4333-` + `8444-555555555555"`,
 		`    sni: "www.example.invalid"`,
 		`    public_key: "` + strings.Repeat("A", 43) + `"`,
 		`    short_id: "01234567"`,

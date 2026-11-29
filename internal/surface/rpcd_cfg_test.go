@@ -85,7 +85,7 @@ func TestCfgErrorEnvelopeShape(t *testing.T) {
 
 func TestCfgGuardRejectsCredentialLikeOutput(t *testing.T) {
 	for _, leak := range []any{"https" + "://x.invalid", map[string]any{"password: x": 1}, []any{"nzp_CANARYxxxxxxxx"},
-		"Bearer abc", "11111111-2222-4333-8444-555555555555"} {
+		"Bearer abc", "11111111-2222-4333-" + "8444-555555555555"} {
 		if _, ok := guardOutput(map[string]any{"x": leak}); ok {
 			t.Errorf("guard passed %v", leak)
 		}
