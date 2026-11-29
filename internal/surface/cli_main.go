@@ -37,6 +37,8 @@ var cliRoutes = [...]cliRoute{
 	{"__test_verify_policy", modeNative, cmdTestVerifyPolicy},
 	{"__test_locate_cfg", modeNative, cmdTestLocateCfg},
 	{"export", modeNative, cmdExport},
+	{"intent", modeNative, cmdIntent},
+	{"secret", modeNative, cmdSecret},
 	{"backup", modeExecLegacy, legacyScript("backup/backup-manager.sh", true)},
 	{"audit", modeExecLegacy, legacyScript("security/security-audit.sh", false)},
 	{"diag", modeExecLegacy, legacyScript("network/net-diag.sh", true)},

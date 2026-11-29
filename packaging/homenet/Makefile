@@ -12,6 +12,7 @@
 #   /usr/share/homenet/{backup/backup-manager.sh,security/security-audit.sh,
 #     network/net-diag.sh} (0755): the permanent exec-legacy routes
 #     (`homenet backup|audit|diag` exec /bin/bash on them), hence +bash.
+#   /lib/upgrade/keep.d/homenet (0644): keeps /etc/homenet/ across sysupgrade.
 # The install list must stay identical to the MANIFEST in build-ipk.sh;
 # scripts/g3-final-gates.sh enforces that parity and the per-file sha256.
 #
@@ -19,7 +20,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=homenet
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=4
+PKG_RELEASE:=5
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=HomeNetwork Toolkit
 
@@ -73,6 +74,8 @@ define Package/homenet/install
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/openclash/landing_nodes.example.yaml $(1)/usr/share/homenet/openclash/landing_nodes.example.yaml
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/openclash/secrets.example.yaml $(1)/usr/share/homenet/openclash/secrets.example.yaml
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/openclash/domestic-sensitive-direct.list $(1)/usr/share/homenet/openclash/domestic-sensitive-direct.list
+	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/packaging/homenet/keep.d/homenet $(1)/lib/upgrade/keep.d/homenet
 endef
 
 $(eval $(call BuildPackage,homenet))
