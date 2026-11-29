@@ -92,6 +92,11 @@ func (b *v4box) effects() string {
 	return strings.Join(append(parts, l[:]...), ",")
 }
 
+func (b *v4box) liveOnly() string {
+	l := b.liveSHAs()
+	return strings.Join(append([]string{shaOf(b.t, b.initLog), shaOf(b.t, b.uciLog), shaOf(b.t, b.v4Target())}, l[:]...), ",")
+}
+
 func (b *v4box) sync(t *testing.T) string {
 	t.Helper()
 	e, s := b.engine(true)
@@ -108,9 +113,11 @@ func (b *v4box) sync(t *testing.T) string {
 func TestV4SyncStagesWithoutTouchingLive(t *testing.T) {
 	b := newV4Box(t)
 	writeV4(t, b.etc, v4Doc(true), 1)
-	live := b.effects()
+	// The tx lock file in BACKUP_DIR is created by sync (as in v3); only the
+	// live files, uci/init logs and the v4 target are compared here.
+	live := b.liveOnly()
 	gen := b.sync(t)
-	if b.effects() != live {
+	if b.liveOnly() != live {
 		t.Fatal("v4 sync must not touch live files")
 	}
 	m, err := compiler.Active(compiler.StagingDir(b.staging))
