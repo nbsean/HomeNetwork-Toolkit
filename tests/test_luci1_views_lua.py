@@ -1,32 +1,7 @@
 #!/usr/bin/env python3
 """LuCI 1 views must read homenet only under the logged-in session's rpcd ACL.
 
-overview.htm / audit.htm are rendered by a real Lua 5.1 interpreter. A small
-compiler turns the LuCI template syntax used by these two files
-(<% code %>, <%= expr %>, <%: text %>, <%+ include %>) into a Lua chunk, which
-runs with stubbed luci.dispatcher (context.authsession), luci.util (ubus,
-pcdata) and luci.jsonc. The stub ubus records every call, so the tests prove:
-
-1. an authorised session (session access -> {access = true}) gets the data;
-2. no session, an empty session id, a missing luci.util.ubus, and a
-   "session access" answer that is false / an error / not a table / not the
-   boolean true are all refused, the page says so, and no homenet method is
-   ever called;
-3. the session id never appears in the rendered page or on stderr, and goes
-   only into the in-process "session access" request;
-4. no io.popen / os.execute and only the read methods status/audit/snapshots.
-
-API reference (upstream openwrt/luci, branch openwrt-21.02):
-modules/luci-base/luasrc/dispatcher.lua -- dispatch() sets
-context.authsession after session_retrieve(); _cbi() checks
-util.ubus("session", "access", {ubus_rpc_session, scope, object, function})
-and requires rv.access == true. libs/luci-lib-base/luasrc/util.lua -- ubus()
-returns nil, code on a ubus error and asserts when no connection can be made.
-openwrt/rpcd session.c rpc_handle_access() replies {"access": <bool>} and
-NOT_FOUND for an unknown session.
-
-CI sets REQUIRE_LUA=1, so a missing interpreter is a failure there; locally
-the Lua-driven tests skip.
+Details and upstream API references are in the comment below the imports.
 """
 
 from __future__ import annotations
@@ -37,6 +12,33 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+
+# overview.htm / audit.htm are rendered by a real Lua 5.1 interpreter. A small
+# compiler turns the LuCI template syntax used by these two files
+# (<% code %>, <%= expr %>, <%: text %>, <%+ include %>) into a Lua chunk, which
+# runs with stubbed luci.dispatcher (context.authsession), luci.util (ubus,
+# pcdata) and luci.jsonc. The stub ubus records every call, so the tests prove:
+#
+# 1. an authorised session (session access -> {access = true}) gets the data;
+# 2. no session, an empty session id, a missing luci.util.ubus, and a
+#    "session access" answer that is false / an error / not a table / not the
+#    boolean true are all refused, the page says so, and no homenet method is
+#    ever called;
+# 3. the session id never appears in the rendered page or on stderr, and goes
+#    only into the in-process "session access" request;
+# 4. no io.popen / os.execute and only the read methods status/audit/snapshots.
+#
+# API reference (upstream openwrt/luci, branch openwrt-21.02):
+# modules/luci-base/luasrc/dispatcher.lua -- dispatch() sets
+# context.authsession after session_retrieve(); _cbi() checks
+# util.ubus("session", "access", {ubus_rpc_session, scope, object, function})
+# and requires rv.access == true. libs/luci-lib-base/luasrc/util.lua -- ubus()
+# returns nil, code on a ubus error and asserts when no connection can be made.
+# openwrt/rpcd session.c rpc_handle_access() replies {"access": <bool>} and
+# NOT_FOUND for an unknown session.
+#
+# CI sets REQUIRE_LUA=1, so a missing interpreter is a failure there; locally
+# the Lua-driven tests skip.
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VIEW_DIR = os.path.join(REPO_ROOT, "luci-app-homenet", "root", "usr", "lib", "lua", "luci", "view", "homenet")
