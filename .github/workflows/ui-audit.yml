@@ -1,0 +1,99 @@
+name: UI audit (Playwright)
+# Independent browser QA for the HomeNet console UI: functional, responsive,
+# security and fault-injection suites against a local /ubus stub that serves
+# the real shipped files in release mode. Also checks that the luci-app-homenet
+# IPK carries no test, Node or mock files. No repository secrets are used.
+on:
+  push:
+    branches: [dev, main]
+    paths:
+      - 'luci-app-homenet/htdocs/**'
+      - 'luci-app-homenet/root/**'
+      - 'luci-app-homenet/dev/**'
+      - 'tests/ui/**'
+      - '.github/workflows/ui-audit.yml'
+  pull_request:
+    paths:
+      - 'luci-app-homenet/htdocs/**'
+      - 'luci-app-homenet/root/**'
+      - 'luci-app-homenet/dev/**'
+      - 'tests/ui/**'
+      - '.github/workflows/ui-audit.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  ui-audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+
+      - name: Install QA dependencies (pinned lockfile)
+        working-directory: tests/ui
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Chromium
+        working-directory: tests/ui
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright UI audit
+        working-directory: tests/ui
+        env:
+          CI: '1'
+        run: npx playwright test
+
+      - name: Build luci-app-homenet IPK and assert a test-free payload
+        if: always()
+        run: |
+          set -eu
+          out="$RUNNER_TEMP/ipk"
+          sh luci-app-homenet/build-ipk.sh "$out"
+          ipk=$(ls "$out"/*.ipk)
+          x="$RUNNER_TEMP/ipk-x"
+          mkdir -p "$x/outer" "$x/data" "$x/control"
+          tar -xzf "$ipk" -C "$x/outer"
+          tar -xzf "$x/outer/data.tar.gz" -C "$x/data"
+          tar -xzf "$x/outer/control.tar.gz" -C "$x/control"
+          ( cd "$x/data" && find . \( -type f -o -type l \) | sed 's#^\./##' | LC_ALL=C sort ) > "$x/files.txt"
+          cat "$x/files.txt"
+          if grep -iE '(^|/)(node_modules|playwright|tests?|dev|mock|stub|test-results|playwright-report)(/|$)|\.(ts|map|spec\.js|test\.js)$|package(-lock)?\.json$|mock|playwright' "$x/files.txt"; then
+            echo "ERROR: test, Node or mock file in the IPK payload" >&2
+            exit 1
+          fi
+          if grep -rIl -E 'HN_DEV_TRANSPORT *=|hn-mock|dev/mock|@playwright|jsqr' "$x/data"; then
+            echo "ERROR: development transport or test reference in the IPK payload" >&2
+            exit 1
+          fi
+          echo "IPK_PAYLOAD_CLEAN: $(wc -l < "$x/files.txt") files"
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-audit-screenshots
+          path: |
+            tests/ui/test-results/screens/
+            tests/ui/test-results/artifacts/**/*.png
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload Playwright HTML report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-audit-playwright-report
+          path: |
+            tests/ui/playwright-report/
+            tests/ui/test-results/results.json
+          if-no-files-found: warn
+          retention-days: 14

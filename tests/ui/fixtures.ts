@@ -1,0 +1,157 @@
+import { test as base, expect, Page, APIRequestContext } from '@playwright/test';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+export const USER = 'root';
+export const PASS = 'qa-fixture-pw';
+export const SHOTS = path.join(__dirname, 'test-results', 'screens');
+export const TABS = ['概览', '线路与分流', '外部回连', '维护与同步'] as const;
+export const VIEWPORTS = [
+  { w: 390, h: 844 },
+  { w: 800, h: 1280 },
+  { w: 1440, h: 900 }
+] as const;
+export const THEMES = ['light', 'dark'] as const;
+export type Theme = (typeof THEMES)[number];
+
+export type Scenario = {
+  pending?: boolean;
+  stale?: boolean;
+  aclDeny?: string[];
+  accessInvalid?: boolean;
+  faults?: Record<string, { kind: 'hang' | 'drop' | 'ubus' | 'delay'; ms?: number; status?: number }>;
+  taskPolls?: number;
+};
+
+export type LogEntry = { t: number; object: string; method: string; sid: string; params: Record<string, unknown>; reply?: string };
+export type StubLog = { log: LogEntry[]; issued: string[]; writes: number };
+
+export class Stub {
+  constructor(private req: APIRequestContext) {}
+  async reset(s: Scenario = {}) {
+    expect((await this.req.post('/__ctl/reset', { data: s })).ok()).toBe(true);
+  }
+  async set(s: Scenario) {
+    expect((await this.req.post('/__ctl/set', { data: s })).ok()).toBe(true);
+  }
+  async expire() {
+    expect((await this.req.post('/__ctl/expire', { data: {} })).ok()).toBe(true);
+  }
+  async log(): Promise<StubLog> {
+    return (await this.req.get('/__ctl/log')).json();
+  }
+}
+
+type Fx = {
+  stub: Stub;
+  /** Console messages matching one of these are tolerated (network fault tests only). */
+  allowConsole: RegExp[];
+  guard: { external: string[]; consoleErrors: string[]; pageErrors: string[] };
+};
+
+// Every test: block and record any http(s) request that does not go to the
+// local stub, and record console errors and uncaught page errors. All three
+// lists must be empty when the test ends.
+export const test = base.extend<Fx>({
+  allowConsole: [[], { option: true }],
+  stub: async ({ request }, use) => {
+    const s = new Stub(request);
+    await s.reset();
+    await use(s);
+  },
+  guard: [
+    async ({ context, page, allowConsole }, use) => {
+      const g = { external: [] as string[], consoleErrors: [] as string[], pageErrors: [] as string[] };
+      await context.route('**/*', (route) => {
+        const u = new URL(route.request().url());
+        const local = u.hostname === '127.0.0.1' || u.hostname === 'localhost';
+        if (/^https?:$/.test(u.protocol) && !local) {
+          g.external.push(u.href);
+          return route.abort('blockedbyclient');
+        }
+        return route.continue();
+      });
+      page.on('console', (m) => {
+        if (m.type() === 'error' && !allowConsole.some((r) => r.test(m.text()))) g.consoleErrors.push(m.text());
+      });
+      page.on('pageerror', (e) => g.pageErrors.push(String(e)));
+      await use(g);
+      expect(g.external, 'non-local http(s) requests').toEqual([]);
+      expect(g.pageErrors, 'uncaught page errors').toEqual([]);
+      expect(g.consoleErrors, 'console.error messages').toEqual([]);
+    },
+    { auto: true }
+  ]
+});
+
+export { expect };
+
+export async function applyTheme(page: Page, theme: Theme) {
+  await page.emulateMedia({ colorScheme: theme });
+}
+
+/** Open the QWRT host page (release mode) and wait for the login prompt. */
+export async function openQwrt(page: Page, theme: Theme = 'light') {
+  await applyTheme(page, theme);
+  await page.goto(`/qwrt.html?theme=${theme}`);
+  await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+  await expect(page.locator('.hn-login')).toBeVisible();
+}
+
+export async function submitLogin(page: Page, pass = PASS) {
+  const box = page.locator('.hn-login');
+  await box.getByLabel('用户名').fill(USER);
+  await box.getByLabel('密码').fill(pass);
+  await box.getByRole('button', { name: '登录' }).click();
+}
+
+/** Open the QWRT host, log in and wait for the overview page. */
+export async function loginQwrt(page: Page, theme: Theme = 'light') {
+  await openQwrt(page, theme);
+  await submitLogin(page);
+  await expect(page.locator('.hn-login')).toHaveCount(0);
+  await expect(page.locator('.hn-page[data-page="overview"] h3').first()).toBeVisible();
+}
+
+export async function openTab(page: Page, title: string) {
+  await page.locator('.hn-tabs a', { hasText: title }).click();
+  const id = { 概览: 'overview', 线路与分流: 'routing', 外部回连: 'inbound', 维护与同步: 'maint' }[title];
+  await expect(page.locator(`.hn-page[data-page="${id}"] h3`).first()).toBeVisible();
+}
+
+export async function noHorizontalOverflow(page: Page, label: string) {
+  const m = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
+  expect(m.sw, `${label}: scrollWidth ${m.sw} > innerWidth ${m.iw}`).toBeLessThanOrEqual(m.iw);
+}
+
+export async function shot(page: Page, name: string) {
+  fs.mkdirSync(SHOTS, { recursive: true });
+  await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true });
+}
+
+export async function storageIsEmpty(page: Page) {
+  const s = await page.evaluate(() => ({ ls: localStorage.length, ss: sessionStorage.length, ck: document.cookie }));
+  expect(s).toEqual({ ls: 0, ss: 0, ck: '' });
+}
+
+/** The session id must not appear in the DOM, the URL or any storage. */
+export async function sidNotExposed(page: Page, sid: string) {
+  expect(sid).toMatch(/^[0-9a-f]{32}$/);
+  const found = await page.evaluate((s) => {
+    const hits: string[] = [];
+    if (document.documentElement.outerHTML.includes(s)) hits.push('dom');
+    const vals = Array.from(document.querySelectorAll('input,textarea,select')).map((n) => (n as HTMLInputElement).value);
+    if (vals.some((v) => v.includes(s))) hits.push('form value');
+    if (location.href.includes(s) || history.state && JSON.stringify(history.state).includes(s)) hits.push('url');
+    for (const st of [localStorage, sessionStorage])
+      for (let i = 0; i < st.length; i++) if ((st.getItem(st.key(i)!) || '').includes(s)) hits.push('storage');
+    if (document.cookie.includes(s)) hits.push('cookie');
+    return hits;
+  }, sid);
+  expect(found).toEqual([]);
+  expect(page.url()).not.toContain(sid);
+}
+
+export function writesOf(l: StubLog, method?: string) {
+  return l.log.filter((e) => e.object === 'homenet' && /^task_start_/.test(e.method) && (!method || e.method === method));
+}
