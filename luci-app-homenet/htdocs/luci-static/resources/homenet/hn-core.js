@@ -1,0 +1,300 @@
+/*
+ * HomeNet UI core: ubus clients, in-memory session handling and the method
+ * adapter shared by the LuCI 2 and the QWRT (LuCI 1) shells.
+ * Plain ES6, no dependencies, no build step.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+(function (root, factory) {
+	var HN = root.HomeNet = root.HomeNet || {};
+	factory(HN, root);
+	if (typeof module === 'object' && module.exports)
+		module.exports = HN;
+}(typeof window !== 'undefined' ? window : globalThis, function (HN, root) {
+	'use strict';
+
+	var NULL_SID = '00000000000000000000000000000000';
+	var RPC_ACCESS_DENIED = -32002;
+
+	// The eight merged backend methods and their rpcd ACL group.
+	var REAL = {
+		status: 'read', audit: 'read', snapshots: 'read', task_status: 'read',
+		task_start_probe: 'diag',
+		task_start_sync: 'admin', task_start_apply: 'admin', task_start_rollback: 'admin'
+	};
+
+	// Planned methods without a backend yet. They are never sent to rpcd; the
+	// adapter answers UI_NOT_INTEGRATED unless a development transport is active.
+	var PENDING = [
+		'intent_get', 'secret_list', 'intent_set', 'secret_set', 'secret_delete',
+		'audit_v4', 'render_report', 'inbound_rotate', 'inbound_export',
+		'nezha_status', 'task_start_nezha_pull', 'nezha_import', 'task_start_vps_deploy'
+	];
+
+	var TASK_ID = /^t-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/;
+	var SID = /^[0-9a-f]{32}$/;
+	var FINAL = { succeeded: 1, failed: 1, recovered: 1, recovery_failed: 1, timed_out: 1 };
+
+	// ubus status codes (libubus enum ubus_msg_status).
+	var UBUS = {
+		1: 'UI_UBUS_INVALID_COMMAND', 2: 'UI_UBUS_INVALID_ARGUMENT', 3: 'UI_NOT_INTEGRATED',
+		4: 'UI_UBUS_NOT_FOUND', 5: 'UI_UBUS_NO_DATA', 6: 'UI_DENIED', 7: 'UI_UBUS_TIMEOUT',
+		8: 'UI_UBUS_NOT_SUPPORTED', 9: 'UI_UBUS_UNKNOWN', 10: 'UI_UBUS_CONNECTION_FAILED'
+	};
+
+	function fail(code, detail) {
+		return { ok: false, code: code, detail: detail == null ? null : String(detail) };
+	}
+
+	// Normalise one reply. A transport resolves with the method's JSON object,
+	// a non-zero ubus status number, or a fail() object of its own. Business
+	// errors: `code` first, the older `error` field as fallback.
+	function parseReply(reply) {
+		if (typeof reply === 'number')
+			return fail(UBUS[reply] || 'UI_UBUS_UNKNOWN', 'ubus status ' + reply);
+		if (!reply || typeof reply !== 'object' || Array.isArray(reply))
+			return fail('UI_BAD_RESPONSE');
+		if (reply.ok === true) {
+			if (reply.schema_version !== undefined && reply.schema_version !== 1)
+				return fail('UI_SCHEMA_MISMATCH');
+			return { ok: true, data: reply };
+		}
+		if (reply.ok === false) {
+			var code = (typeof reply.code === 'string' && reply.code) ||
+				(typeof reply.error === 'string' && reply.error) || 'UI_UNKNOWN_ERROR';
+			return fail(code, typeof reply.detail === 'string' ? reply.detail : null);
+		}
+		return fail('UI_BAD_RESPONSE');
+	}
+
+	// QWRT / LuCI 1: JSON-RPC over /ubus. The ubus_rpc_session obtained from
+	// session.login lives only in the `sid` closure variable below: it is never
+	// written to any persistent browser storage, the DOM or a URL, and it is
+	// not reachable from the returned object.
+	//
+	// -32002 state machine: a call answered with "access denied" drops the
+	// session (state "expired"), asks for one new login and retries exactly
+	// once. Denied again with a fresh session means the ACL refuses the
+	// method: the call resolves UI_DENIED and no further login is requested.
+	// Concurrent calls share one pending login.
+	function createQwrtClient(opts) {
+		var endpoint = opts.endpoint || '/ubus';
+		var doFetch = opts.fetch || function (url, init) { return root.fetch(url, init); };
+		var askLogin = opts.onAuthRequired;
+		var sid = null;
+		var state = 'signed_out';
+		var pendingLogin = null;
+		var seq = 0;
+		var DENY = {};
+
+		function rpc(session, object, method, params) {
+			var body = JSON.stringify({
+				jsonrpc: '2.0', id: ++seq, method: 'call',
+				params: [ session, object, method, params || {} ]
+			});
+			return Promise.resolve().then(function () {
+				return doFetch(endpoint, {
+					method: 'POST', body: body, credentials: 'same-origin', cache: 'no-store',
+					headers: { 'Content-Type': 'application/json' }
+				});
+			}).then(function (r) { return r.json(); }).then(function (msg) {
+				if (msg && msg.error)
+					return msg.error.code === RPC_ACCESS_DENIED ? DENY : fail('UI_RPC_ERROR', msg.error.code);
+				var res = msg && msg.result;
+				if (!Array.isArray(res) || typeof res[0] !== 'number')
+					return fail('UI_BAD_RESPONSE');
+				return res[0] === 0 ? (res[1] == null ? {} : res[1]) : res[0];
+			}, function () {
+				return fail('UI_TRANSPORT');
+			});
+		}
+
+		function attempt(n) {
+			return Promise.resolve(askLogin ? askLogin(n > 0) : null).then(function (cred) {
+				if (!cred)
+					return false;
+				var user = String(cred.username || '');
+				var pass = String(cred.password || '');
+				cred = null;
+				return rpc(NULL_SID, 'session', 'login', { username: user, password: pass }).then(function (r) {
+					pass = null;
+					if (r && typeof r.ubus_rpc_session === 'string' && SID.test(r.ubus_rpc_session)) {
+						sid = r.ubus_rpc_session;
+						return true;
+					}
+					return n < 2 ? attempt(n + 1) : false;
+				});
+			});
+		}
+
+		function login() {
+			if (!pendingLogin) {
+				state = 'logging_in';
+				pendingLogin = attempt(0).then(function (ok) {
+					pendingLogin = null;
+					state = ok ? 'active' : 'signed_out';
+					return ok;
+				});
+			}
+			return pendingLogin;
+		}
+
+		function call(object, method, params) {
+			var fresh = false;
+
+			function run() {
+				if (sid === null) {
+					fresh = true;
+					return login().then(function (ok) {
+						return ok ? send() : fail('UI_AUTH_REQUIRED');
+					});
+				}
+				return send();
+			}
+
+			function send() {
+				var used = sid;
+				return rpc(used, object, method, params).then(function (r) {
+					if (r !== DENY)
+						return r;
+					if (fresh)
+						return fail('UI_DENIED');
+					fresh = true;
+					if (sid === used) {
+						sid = null;
+						state = 'expired';
+					}
+					return run();
+				});
+			}
+
+			return run();
+		}
+
+		return {
+			kind: 'qwrt',
+			call: call,
+			state: function () { return state; },
+			signOut: function () { sid = null; state = 'signed_out'; }
+		};
+	}
+
+	// LuCI 2: straight through LuCI's own rpc module and login session.
+	// rpc.declare() without `reject` resolves non-zero ubus codes as numbers.
+	function createLuci2Client(opts) {
+		var rpc = opts.rpc;
+		var cache = {};
+
+		function call(object, method, params) {
+			params = params || {};
+			var keys = Object.keys(params).sort();
+			var id = object + '\n' + method + '\n' + keys.join(',');
+			var fn = cache[id] || (cache[id] = rpc.declare({ object: object, method: method, params: keys }));
+			return Promise.resolve().then(function () {
+				return fn.apply(null, keys.map(function (k) { return params[k]; }));
+			}).then(function (r) {
+				return r == null || r === 0 ? fail('UI_BAD_RESPONSE') : r;
+			}, function (e) {
+				return /-32002|access denied/i.test(String(e && e.message)) ? fail('UI_DENIED') : fail('UI_TRANSPORT');
+			});
+		}
+
+		return { kind: 'luci2', call: call, state: function () { return 'active'; } };
+	}
+
+	// The single switch point between the real backend and a development
+	// transport. Release packages ship no development transport, so this
+	// always returns a real client there.
+	function pickTransport(env) {
+		var devT = root.HN_DEV_TRANSPORT;
+		if (devT && devT.dev === true && typeof devT.call === 'function')
+			return devT;
+		return env.kind === 'luci2' ? createLuci2Client(env) : createQwrtClient(env);
+	}
+
+	function createApi(transport) {
+		var dev = transport.dev === true;
+
+		function invoke(method, params) {
+			var known = REAL.hasOwnProperty(method) || (dev && PENDING.indexOf(method) >= 0);
+			if (!known)
+				return Promise.resolve(fail('UI_NOT_INTEGRATED'));
+			return Promise.resolve().then(function () {
+				return transport.call('homenet', method, params || {});
+			}).then(parseReply, function () {
+				return fail('UI_TRANSPORT');
+			});
+		}
+
+		return {
+			dev: dev,
+			status: function () { return invoke('status'); },
+			audit: function () { return invoke('audit'); },
+			snapshots: function () { return invoke('snapshots'); },
+			taskStatus: function (id) {
+				if (typeof id !== 'string' || !TASK_ID.test(id))
+					return Promise.resolve(fail('UI_INVALID_TASK_ID'));
+				return invoke('task_status', { task_id: id });
+			},
+			startProbe: function () { return invoke('task_start_probe', {}); },
+			startSync: function () { return invoke('task_start_sync', {}); },
+			startApply: function () { return invoke('task_start_apply', {}); },
+			// Rollback only to a name taken from a snapshots listing.
+			startRollback: function (name, listing) {
+				var list = listing && Array.isArray(listing.snapshots) ? listing.snapshots : [];
+				var found = typeof name === 'string' && list.some(function (s) { return s && s.name === name; });
+				if (!found)
+					return Promise.resolve(fail('UI_INVALID_SNAPSHOT'));
+				return invoke('task_start_rollback', { snapshot: name });
+			},
+			pending: function (method, params) {
+				return PENDING.indexOf(method) >= 0 ? invoke(method, params) : Promise.resolve(fail('UI_NOT_INTEGRATED'));
+			},
+			// true / false / null (unknown). Used only to show or hide controls;
+			// rpcd's ACL check on the actual call stays the security boundary.
+			can: function (method) {
+				return Promise.resolve().then(function () {
+					return transport.call('session', 'access', { scope: 'ubus', object: 'homenet', 'function': method });
+				}).then(function (r) {
+					return r && typeof r.access === 'boolean' ? r.access : null;
+				}, function () { return null; });
+			}
+		};
+	}
+
+	// Polling decision for one task_status result:
+	// "poll" keep polling, "final" terminal state, "stale" runner gone (shown
+	// as status unknown, never as failure), "stop" no further query helps.
+	function taskPhase(res) {
+		if (!res || !res.ok)
+			return res && (res.code === 'E_NOT_FOUND' || res.code === 'E_INVALID_PARAM' ||
+				res.code === 'UI_INVALID_TASK_ID' || res.code === 'UI_DENIED' ||
+				res.code === 'UI_AUTH_REQUIRED' || res.code === 'UI_NOT_INTEGRATED') ? 'stop' : 'poll';
+		var d = res.data;
+		if (FINAL[d.state])
+			return 'final';
+		if (d.stale === true)
+			return 'stale';
+		return 'poll';
+	}
+
+	function fmtBytes(n) {
+		if (typeof n !== 'number' || !isFinite(n) || n < 0)
+			return '—';
+		if (n < 1024)
+			return n + ' B';
+		var u = [ 'KiB', 'MiB', 'GiB' ], i = -1;
+		do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+		return n.toFixed(1) + ' ' + u[i];
+	}
+
+	HN.REAL_METHODS = Object.keys(REAL);
+	HN.PENDING_METHODS = PENDING.slice();
+	HN.parseReply = parseReply;
+	HN.createQwrtClient = createQwrtClient;
+	HN.createLuci2Client = createLuci2Client;
+	HN.pickTransport = pickTransport;
+	HN.createApi = createApi;
+	HN.taskPhase = taskPhase;
+	HN.fmtBytes = fmtBytes;
+	HN.TASK_POLL_MS = 2000;
+}));
