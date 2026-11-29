@@ -71,15 +71,48 @@
 	// written to any persistent browser storage, the DOM or a URL, and it is
 	// not reachable from the returned object.
 	//
-	// -32002 state machine: a call answered with "access denied" drops the
-	// session (state "expired"), asks for one new login and retries exactly
-	// once. Denied again with a fresh session means the ACL refuses the
-	// method: the call resolves UI_DENIED and no further login is requested.
+	// -32002 state machine. rpcd answers -32002 both when the session is gone
+	// and when a valid session lacks the ACL for one method, so the client
+	// asks session.access with the current session to tell them apart:
+	//  - access answered (true or false): the session is alive and the ACL
+	//    refuses this call -> UI_DENIED, session kept, no login prompt;
+	//  - access itself -32002 / ubus NOT_FOUND: the session is gone -> drop
+	//    it (state "expired"), log in once and retry once; denied again with
+	//    the fresh session -> UI_DENIED, no further login.
 	// Concurrent calls share one pending login.
+	//
+	// Every request has a client-side timeout (AbortController). A timed-out
+	// request resolves UI_TIMEOUT and is never re-sent automatically.
+	var DEFAULT_TIMEOUT_MS = 20000;
+
+	function withTimeout(start, ms, ctl) {
+		return new Promise(function (resolve) {
+			var done = false;
+			var timer = root.setTimeout(function () {
+				if (done) return;
+				done = true;
+				if (ctl) ctl.abort();
+				resolve(fail('UI_TIMEOUT', 'no answer within ' + Math.round(ms / 1000) + ' s'));
+			}, ms);
+			Promise.resolve().then(start).then(function (v) {
+				if (done) return;
+				done = true;
+				root.clearTimeout(timer);
+				resolve(v);
+			}, function () {
+				if (done) return;
+				done = true;
+				root.clearTimeout(timer);
+				resolve(fail('UI_TRANSPORT'));
+			});
+		});
+	}
+
 	function createQwrtClient(opts) {
 		var endpoint = opts.endpoint || '/ubus';
 		var doFetch = opts.fetch || function (url, init) { return root.fetch(url, init); };
 		var askLogin = opts.onAuthRequired;
+		var timeoutMs = opts.timeoutMs || DEFAULT_TIMEOUT_MS;
 		var sid = null;
 		var state = 'signed_out';
 		var pendingLogin = null;
@@ -91,20 +124,33 @@
 				jsonrpc: '2.0', id: ++seq, method: 'call',
 				params: [ session, object, method, params || {} ]
 			});
-			return Promise.resolve().then(function () {
+			var ctl = typeof root.AbortController === 'function' ? new root.AbortController() : null;
+			return withTimeout(function () {
 				return doFetch(endpoint, {
 					method: 'POST', body: body, credentials: 'same-origin', cache: 'no-store',
-					headers: { 'Content-Type': 'application/json' }
+					headers: { 'Content-Type': 'application/json' }, signal: ctl ? ctl.signal : undefined
+				}).then(function (r) { return r.json(); }).then(function (msg) {
+					if (msg && msg.error)
+						return msg.error.code === RPC_ACCESS_DENIED ? DENY : fail('UI_RPC_ERROR', msg.error.code);
+					var res = msg && msg.result;
+					if (!Array.isArray(res) || typeof res[0] !== 'number')
+						return fail('UI_BAD_RESPONSE');
+					return res[0] === 0 ? (res[1] == null ? {} : res[1]) : res[0];
 				});
-			}).then(function (r) { return r.json(); }).then(function (msg) {
-				if (msg && msg.error)
-					return msg.error.code === RPC_ACCESS_DENIED ? DENY : fail('UI_RPC_ERROR', msg.error.code);
-				var res = msg && msg.result;
-				if (!Array.isArray(res) || typeof res[0] !== 'number')
-					return fail('UI_BAD_RESPONSE');
-				return res[0] === 0 ? (res[1] == null ? {} : res[1]) : res[0];
-			}, function () {
-				return fail('UI_TRANSPORT');
+			}, timeoutMs, ctl);
+		}
+
+		// true: the session is gone; false: the session is alive (the -32002
+		// was an ACL refusal); a fail() object: the check itself failed.
+		function sessionGone(used, object, method) {
+			if (object === 'session')
+				return Promise.resolve(true);
+			return rpc(used, 'session', 'access', { scope: 'ubus', object: object, 'function': method }).then(function (r) {
+				if (r === DENY || r === 4)
+					return true;
+				if (r && typeof r.access === 'boolean')
+					return false;
+				return r && r.ok === false ? r : fail('UI_BAD_RESPONSE');
 			});
 		}
 
@@ -158,12 +204,18 @@
 						return r;
 					if (fresh)
 						return fail('UI_DENIED');
-					fresh = true;
-					if (sid === used) {
-						sid = null;
-						state = 'expired';
-					}
-					return run();
+					return sessionGone(used, object, method).then(function (gone) {
+						if (gone === false)
+							return fail('UI_DENIED');
+						if (gone !== true)
+							return gone;
+						fresh = true;
+						if (sid === used) {
+							sid = null;
+							state = 'expired';
+						}
+						return run();
+					});
 				});
 			}
 
@@ -182,6 +234,7 @@
 	// rpc.declare() without `reject` resolves non-zero ubus codes as numbers.
 	function createLuci2Client(opts) {
 		var rpc = opts.rpc;
+		var timeoutMs = opts.timeoutMs || DEFAULT_TIMEOUT_MS;
 		var cache = {};
 
 		function call(object, method, params) {
@@ -189,13 +242,13 @@
 			var keys = Object.keys(params).sort();
 			var id = object + '\n' + method + '\n' + keys.join(',');
 			var fn = cache[id] || (cache[id] = rpc.declare({ object: object, method: method, params: keys }));
-			return Promise.resolve().then(function () {
-				return fn.apply(null, keys.map(function (k) { return params[k]; }));
-			}).then(function (r) {
-				return r == null || r === 0 ? fail('UI_BAD_RESPONSE') : r;
-			}, function (e) {
-				return /-32002|access denied/i.test(String(e && e.message)) ? fail('UI_DENIED') : fail('UI_TRANSPORT');
-			});
+			return withTimeout(function () {
+				return Promise.resolve(fn.apply(null, keys.map(function (k) { return params[k]; }))).then(function (r) {
+					return r == null || r === 0 ? fail('UI_BAD_RESPONSE') : r;
+				}, function (e) {
+					return /-32002|access denied/i.test(String(e && e.message)) ? fail('UI_DENIED') : fail('UI_TRANSPORT');
+				});
+			}, timeoutMs, null);
 		}
 
 		return { kind: 'luci2', call: call, state: function () { return 'active'; } };

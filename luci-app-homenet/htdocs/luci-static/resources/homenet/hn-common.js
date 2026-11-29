@@ -64,21 +64,44 @@
 		};
 	}
 
-	// Banner pinned at the top while status.tx.pending_present is true.
+	// Banner pinned at the top while status.tx.pending_present is true. When
+	// status cannot be read the transaction state is unknown: the banner says
+	// so and non-rollback writes are held back as well (conservative; the
+	// backend still refuses them with E_PENDING_TX when a transaction exists).
 	function createTxBanner(doc, guard) {
-		var node = h(doc, 'div', { 'class': 'hn-txbar alert-message warning', role: 'alert', hidden: true }, [
-			h(doc, 'strong', { text: '存在未完成的事务' }),
-			' 在其完成或回滚之前，除回滚外的写操作均已禁用。'
-		]);
+		var node = h(doc, 'div', { 'class': 'hn-txbar alert-message warning', role: 'alert', hidden: true });
+		var mode = 'none';
+
+		function fill(title, text) {
+			clear(node);
+			node.appendChild(h(doc, 'strong', { text: title }));
+			node.appendChild(doc.createTextNode(text));
+		}
+
 		return {
 			node: node,
+			// Returns true (pending), false (none) or null (unknown).
 			update: function (res) {
 				var tx = res && res.ok && res.data && res.data.tx;
-				var on = !!(tx && tx.pending_present === true);
-				node.hidden = !on;
-				guard.setBlocked(on);
+				var on;
+				if (!res || !res.ok || !tx || typeof tx.pending_present !== 'boolean') {
+					mode = 'unknown';
+					on = null;
+					fill('事务状态未知', ' 无法读取运行状态，除回滚外的写操作已暂时禁用。');
+				} else if (tx.pending_present === true) {
+					mode = 'pending';
+					on = true;
+					fill('存在未完成的事务', ' 在其完成或回滚之前，除回滚外的写操作均已禁用。');
+				} else {
+					mode = 'none';
+					on = false;
+				}
+				node.hidden = mode === 'none';
+				node.setAttribute('data-mode', mode);
+				guard.setBlocked(mode !== 'none');
 				return on;
-			}
+			},
+			mode: function () { return mode; }
 		};
 	}
 

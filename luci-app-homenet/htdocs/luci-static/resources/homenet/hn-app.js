@@ -23,6 +23,7 @@
 		UI_AUTH_REQUIRED: '需要登录',
 		UI_NOT_INTEGRATED: '尚未接入',
 		UI_TRANSPORT: '无法连接后端',
+		UI_TIMEOUT: '请求超时，后端未应答；未自动重发，请先刷新确认任务状态',
 		UI_SCHEMA_MISMATCH: '后端数据版本不兼容',
 		UI_BAD_RESPONSE: '后端返回格式无法识别',
 		UI_INVALID_SNAPSHOT: '请从快照列表中选择',
@@ -199,6 +200,7 @@
 			if (msg && !confirmFn(msg))
 				return Promise.resolve(null);
 			Object.keys(buttons).forEach(function (k) { buttons[k].busy(true); });
+			// One request per click; a timed-out write is reported, not re-sent.
 			return start().then(function (res) {
 				if (res.ok && typeof res.data.task_id === 'string') {
 					taskbar.track(res.data.task_id);
@@ -223,9 +225,12 @@
 
 		function renderMaint(box) {
 			return Promise.all([ refreshStatus(), refreshSnapshots() ]).then(function (r) {
-				var snaps = r[1];
+				var st = r[0], snaps = r[1];
 				var actions = section('任务', []);
 				box.appendChild(actions);
+				// Unknown transaction state is never shown as "no transaction".
+				if (banner.mode() === 'unknown')
+					actions.appendChild(notice('事务状态未知：' + errText(st) + '。除回滚外的写操作已暂时禁用。'));
 				writeButton(actions, 'probe', '连通性探测', 'task_start_probe', {}, function () {
 					return startTask('probe', api.startProbe);
 				});

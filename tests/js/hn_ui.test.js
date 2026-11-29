@@ -30,9 +30,17 @@ test('transaction banner disables every write button except rollback', () => {
 	assert.equal(banner.update(statusReply(false)), false);
 	assert.equal(banner.node.hidden, true);
 	assert.deepEqual([sync.disabled, apply.disabled, rollback.disabled], [false, false, false]);
-	// Unreadable status does not invent a pending transaction.
-	banner.update({ ok: false, code: 'UI_TRANSPORT' });
+	// Unreadable status: state unknown, shown as such, non-rollback writes held back.
+	assert.equal(banner.update({ ok: false, code: 'UI_UBUS_TIMEOUT' }), null);
+	assert.equal(banner.mode(), 'unknown');
+	assert.equal(banner.node.hidden, false);
+	assert.match(banner.node.textContent, /事务状态未知/);
+	assert.deepEqual([sync.disabled, apply.disabled, rollback.disabled], [true, true, false]);
+	banner.update({ ok: true, data: {} });
+	assert.equal(banner.mode(), 'unknown');
+	banner.update(statusReply(false));
 	assert.equal(guard.blocked(), false);
+	assert.equal(banner.node.hidden, true);
 	// A button denied by ACL stays disabled when the block lifts.
 	const denied = doc.createElement('button');
 	guard.register(denied, { denied: true });
@@ -110,13 +118,15 @@ test('secret input clears the field on submit and cancel', () => {
 });
 
 function realBackend(opts) {
-	const o = Object.assign({ pending: false, deny: {} }, opts);
+	const o = Object.assign({ pending: false, deny: {}, statusFail: 0, hang: {} }, opts);
 	const calls = [];
 	return {
 		calls,
 		call: async (object, method, p) => {
 			calls.push([object, method, p]);
 			if (object === 'session') return { access: !o.deny[p.function] };
+			if (o.hang[method]) return new Promise(() => {});
+			if (method === 'status' && o.statusFail) return o.statusFail;
 			const env = { ok: true, schema_version: 1, method };
 			if (method === 'status') return Object.assign(env, { tx: { pending_present: o.pending, generation_id: null }, warnings: ['dmesg_unavailable'] });
 			if (method === 'audit') return Object.assign(env, { summary: { pass: 1, warn: 0, fail: 0, unknown: 0 }, findings: [] });
@@ -232,4 +242,43 @@ test('QR component: size, fixed colours, quiet zone, valid structure', () => {
 	assert.equal(p.attrs.fill, '#000000');
 	assert.equal(svg.attrs.viewBox, '0 0 29 29');
 	assert.ok(!/M[0-3] |M\d+ [0-3]h/.test(p.attrs.d), 'quiet zone stays empty');
+});
+
+test('maintenance page: unreadable status reports unknown state and keeps only rollback', async () => {
+	const HN = load();
+	const be = realBackend({ pending: true, statusFail: 7 });
+	const { a, mount } = await app(HN, be, 'maint');
+	assert.equal(a.banner.mode(), 'unknown');
+	assert.match(mount.textContent, /事务状态未知/);
+	assert.match(mount.textContent, /UI_UBUS_TIMEOUT/);
+	assert.equal(btn(mount, '连通性探测').disabled, true);
+	assert.equal(btn(mount, '同步').disabled, true);
+	assert.equal(btn(mount, '应用到现网').disabled, true);
+	assert.equal(btn(mount, '回滚').disabled, false);
+	assert.ok(!be.calls.some((c) => /^task_start_/.test(c[1])));
+});
+
+test('hung write: timeout error in the task bar, buttons restored, single request', async () => {
+	const HN = load();
+	const be = realBackend({ hang: { task_start_probe: true } });
+	const doc = createDocument();
+	const mount = doc.createElement('div');
+	const tr = { call: (o, m, p) => {
+		const v = be.call(o, m, p);
+		return m === 'task_start_probe' ? new Promise((ok) => setTimeout(() => ok({ ok: false, code: 'UI_TIMEOUT', detail: 'no answer' }), 30)) : v;
+	} };
+	const a = HN.createApp(mount, { api: HN.createApi(tr), page: 'maint', confirm: () => true, timers: manualTimers() });
+	await a.ready;
+	await flush();
+	const probe = btn(mount, '连通性探测');
+	probe.click();
+	await flush();
+	assert.equal(probe.disabled, true, 'busy while the request is open');
+	await new Promise((ok) => setTimeout(ok, 60));
+	await flush();
+	assert.match(a.taskbar.node.textContent, /请求超时/);
+	assert.match(a.taskbar.node.textContent, /UI_TIMEOUT/);
+	assert.equal(probe.disabled, false);
+	assert.equal(btn(mount, '同步').disabled, false);
+	assert.equal(be.calls.filter((c) => c[1] === 'task_start_probe').length, 1);
 });

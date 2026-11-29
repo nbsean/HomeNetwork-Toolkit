@@ -34,43 +34,111 @@ test('session id lives only in the client closure', async () => {
 	assert.equal(c.state(), 'active');
 });
 
-test('-32002 drops the session, logs in again and retries once', async () => {
-	const HN = load();
-	const login = loginOk([SID_A, SID_B]);
-	let expired = false;
-	const ub = fakeUbus((o, m, p, sid) => {
-		if (o === 'session') return login();
-		if (sid === SID_A && expired) return { error: { code: -32002, message: 'Access denied' } };
-		return { result: [0, { ok: true, schema_version: 1, method: m }] };
+// rpcd-like fake: live sessions, per-method ACL denial, session.access.
+function rpcdLike(opts) {
+	const o = Object.assign({ deny: [], accessBroken: false }, opts);
+	const live = new Set();
+	let n = 0;
+	const ub = fakeUbus((object, method, params, sid) => {
+		if (object === 'session' && method === 'login') {
+			const s = [SID_A, SID_B, 'c'.repeat(32)][n++];
+			live.add(s);
+			return { result: [0, { ubus_rpc_session: s }] };
+		}
+		if (!live.has(sid)) return { error: { code: -32002, message: 'Access denied' } };
+		if (object === 'session' && method === 'access') {
+			if (o.accessBroken) return { error: { code: -32002, message: 'Access denied' } };
+			return { result: [0, { access: o.deny.indexOf(params.function) < 0 }] };
+		}
+		if (o.deny.indexOf(method) >= 0) return { error: { code: -32002, message: 'Access denied' } };
+		return { result: [0, { ok: true, schema_version: 1, method }] };
 	});
-	const retries = [];
-	const c = HN.createQwrtClient({ fetch: ub.fetch, onAuthRequired: (retry) => { retries.push(retry); return { username: 'root', password: 'x' }; } });
+	return { ub, live, o };
+}
+
+function client(HN, ub, prompts) {
+	return HN.createQwrtClient({ fetch: ub.fetch, onAuthRequired: (retry) => { prompts.push(retry); return { username: 'root', password: 'x' }; } });
+}
+
+test('expired session: session.access also -32002 -> one re-login, one retry, old sid dropped', async () => {
+	const HN = load();
+	const { ub, live } = rpcdLike();
+	const prompts = [];
+	const c = client(HN, ub, prompts);
 	const api = HN.createApi(c);
 	assert.equal((await api.status()).ok, true);
-	expired = true; // server-side session timeout
+	live.clear(); // server-side session timeout
 	const r = await api.status();
 	assert.equal(r.ok, true);
 	assert.equal(c.state(), 'active');
-	assert.deepEqual(ub.log.map((e) => [e.object, e.sid]), [
-		['session', NULL_SID], ['homenet', SID_A], ['homenet', SID_A], ['session', NULL_SID], ['homenet', SID_B]
+	assert.deepEqual(ub.log.map((e) => [e.object, e.method, e.sid]), [
+		['session', 'login', NULL_SID], ['homenet', 'status', SID_A],
+		['homenet', 'status', SID_A], ['session', 'access', SID_A],
+		['session', 'login', NULL_SID], ['homenet', 'status', SID_B]
 	]);
-	assert.deepEqual(retries, [false, false]);
+	assert.deepEqual(ub.log[3].params, { scope: 'ubus', object: 'homenet', function: 'status' });
+	assert.deepEqual(prompts, [false, false]);
 });
 
-test('-32002 with a fresh session is an ACL refusal, no login loop', async () => {
+test('ACL denial with a valid session: UI_DENIED, session kept, no login prompt', async () => {
 	const HN = load();
-	const login = loginOk([SID_A, SID_B]);
-	const ub = fakeUbus((o) => (o === 'session' ? login() : { error: { code: -32002, message: 'Access denied' } }));
-	let asked = 0;
-	const c = HN.createQwrtClient({ fetch: ub.fetch, onAuthRequired: () => { asked++; return { username: 'u', password: 'p' }; } });
+	const { ub } = rpcdLike({ deny: ['task_start_apply'] });
+	const prompts = [];
+	const c = client(HN, ub, prompts);
 	const api = HN.createApi(c);
-	const r = await api.startApply();
-	assert.deepEqual(r, { ok: false, code: 'UI_DENIED', detail: null });
-	assert.equal(asked, 1);
-	// Existing session: first denial re-logs once, second denial stops.
-	const r2 = await api.startApply();
-	assert.equal(r2.code, 'UI_DENIED');
-	assert.equal(asked, 2);
+	assert.equal((await api.status()).ok, true);
+	for (let i = 0; i < 3; i++)
+		assert.deepEqual(await api.startApply(), { ok: false, code: 'UI_DENIED', detail: null });
+	assert.equal((await api.status()).ok, true);
+	assert.deepEqual(prompts, [false], 'only the initial login');
+	assert.equal(c.state(), 'active');
+	assert.ok(ub.log.slice(1).every((e) => e.sid === SID_A), 'every call keeps the original session');
+	assert.equal(ub.log.filter((e) => e.method === 'login').length, 1);
+});
+
+test('ACL denial on the very first call (fresh session) never loops', async () => {
+	const HN = load();
+	const { ub } = rpcdLike({ deny: ['audit'] });
+	const prompts = [];
+	const api = HN.createApi(client(HN, ub, prompts));
+	assert.equal((await api.audit()).code, 'UI_DENIED');
+	assert.equal((await api.audit()).code, 'UI_DENIED');
+	assert.deepEqual(prompts, [false]);
+});
+
+test('denied again with a fresh session after expiry: UI_DENIED, no second re-login', async () => {
+	const HN = load();
+	const { ub, live, o } = rpcdLike();
+	const prompts = [];
+	const api = HN.createApi(client(HN, ub, prompts));
+	assert.equal((await api.status()).ok, true);
+	live.clear();
+	o.deny.push('task_start_sync');
+	assert.equal((await api.startSync()).code, 'UI_DENIED');
+	assert.deepEqual(prompts, [false, false]);
+	assert.equal((await api.startSync()).code, 'UI_DENIED');
+	assert.deepEqual(prompts, [false, false]);
+});
+
+test('client-side timeout aborts a hung request and never re-sends it', async () => {
+	const HN = load();
+	const seen = [];
+	const fetch = (url, init) => {
+		const msg = JSON.parse(init.body);
+		seen.push(msg.params[2]);
+		if (msg.params[2] === 'login')
+			return Promise.resolve({ json: async () => ({ result: [0, { ubus_rpc_session: SID_A }] }) });
+		return new Promise((_ok, no) => init.signal.addEventListener('abort', () => { seen.push('aborted'); no(new Error('abort')); }));
+	};
+	const c = HN.createQwrtClient({ fetch, timeoutMs: 50, onAuthRequired: () => ({ username: 'u', password: 'p' }) });
+	const r = await HN.createApi(c).startProbe();
+	assert.equal(r.code, 'UI_TIMEOUT');
+	await new Promise((ok) => setTimeout(ok, 120));
+	assert.deepEqual(seen, ['login', 'task_start_probe', 'aborted']);
+
+	const rpc = { declare: () => () => new Promise(() => {}) };
+	const r2 = await HN.createApi(HN.createLuci2Client({ rpc, timeoutMs: 50 })).status();
+	assert.equal(r2.code, 'UI_TIMEOUT');
 });
 
 test('concurrent calls share one login; cancelled login gives UI_AUTH_REQUIRED', async () => {
