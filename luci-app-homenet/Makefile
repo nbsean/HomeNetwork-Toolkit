@@ -1,7 +1,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# luci-app-homenet - read-only LuCI views for HomeNetwork Toolkit.
+# luci-app-homenet - LuCI views and console for HomeNetwork Toolkit.
 #
 # Architecture independent and SDK friendly so the same definition builds on
 # 21.02, 23.05 and 24.10. The install list must stay identical to the payload
@@ -12,7 +12,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-homenet
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=4
+PKG_RELEASE:=6
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=HomeNetwork Toolkit
 
@@ -22,15 +22,16 @@ define Package/luci-app-homenet
   SECTION:=luci
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
-  TITLE:=HomeNetwork Toolkit read-only dashboard
+  TITLE:=HomeNetwork Toolkit dashboard and console
   DEPENDS:=+luci-base +rpcd +homenet
   PKGARCH:=all
 endef
 
 define Package/luci-app-homenet/description
- Read-only LuCI views (runtime overview, security audit, snapshot list) for
- the HomeNetwork Toolkit homenet CLI. The package exposes a single ubus read
- ACL and contains no write methods.
+ LuCI views (runtime overview, security audit, snapshot list) and the HomeNet
+ console for the HomeNetwork Toolkit homenet backend. Access is split into
+ three rpcd ACL groups: read (status, audit, snapshots, task status), diag
+ (connectivity probe task) and admin (sync, apply and rollback tasks).
 endef
 
 # Pure POSIX sh + LuCI JS payloads, nothing to compile. The explicit empty
@@ -56,11 +57,19 @@ define Package/luci-app-homenet/install
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/homenet
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/homenet/overview.js $(1)/www/luci-static/resources/view/homenet/overview.js
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/homenet/audit.js $(1)/www/luci-static/resources/view/homenet/audit.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/homenet/console.js $(1)/www/luci-static/resources/view/homenet/console.js
+	$(INSTALL_DIR) $(1)/www/luci-static/resources/homenet
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-core.js $(1)/www/luci-static/resources/homenet/hn-core.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-qr.js $(1)/www/luci-static/resources/homenet/hn-qr.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-common.js $(1)/www/luci-static/resources/homenet/hn-common.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-app.js $(1)/www/luci-static/resources/homenet/hn-app.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn.css $(1)/www/luci-static/resources/homenet/hn.css
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/controller
 	$(INSTALL_DATA) ./root/usr/lib/lua/luci/controller/homenet.lua $(1)/usr/lib/lua/luci/controller/homenet.lua
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/view/homenet
 	$(INSTALL_DATA) ./root/usr/lib/lua/luci/view/homenet/overview.htm $(1)/usr/lib/lua/luci/view/homenet/overview.htm
 	$(INSTALL_DATA) ./root/usr/lib/lua/luci/view/homenet/audit.htm $(1)/usr/lib/lua/luci/view/homenet/audit.htm
+	$(INSTALL_DATA) ./root/usr/lib/lua/luci/view/homenet/console.htm $(1)/usr/lib/lua/luci/view/homenet/console.htm
 endef
 
 # postinst/postrm must stay byte-identical (after $$ -> $) to the scripts

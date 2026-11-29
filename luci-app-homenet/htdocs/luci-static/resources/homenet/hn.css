@@ -1,0 +1,45 @@
+/* HomeNet console. Colours follow LuCI / Argon / Bootstrap semantic variables
+ * with plain fallbacks, so light and dark themes both apply. */
+.hn-root {
+	--hn-fg: var(--text-color-high, var(--bs-body-color, inherit));
+	--hn-muted: var(--text-color-medium, var(--bs-secondary-color, #6c757d));
+	--hn-border: var(--border-color-medium, var(--bs-border-color, #dee2e6));
+	--hn-warn-bg: var(--warning-color-low, var(--bs-warning-bg-subtle, #fff3cd));
+	--hn-warn-fg: var(--on-warning-color, var(--bs-warning-text-emphasis, #664d03));
+	--hn-ok: var(--success-color-high, var(--bs-success, #198754));
+	--hn-bad: var(--error-color-high, var(--bs-danger, #dc3545));
+	color: var(--hn-fg);
+}
+.hn-txbar {
+	position: sticky;
+	top: 0;
+	z-index: 10;
+	background: var(--hn-warn-bg);
+	color: var(--hn-warn-fg);
+	border: 1px solid var(--hn-border);
+	padding: .5em .8em;
+	margin: 0 0 .8em;
+}
+.hn-txbar[hidden], .hn-taskbar[hidden] { display: none; }
+.hn-tabs { margin-bottom: .8em; }
+.hn-taskbar {
+	border: 1px solid var(--hn-border);
+	padding: .5em .8em;
+	margin: 0 0 .8em;
+}
+.hn-taskbar[data-phase="final"] .hn-task-state { color: var(--hn-ok); }
+.hn-taskbar[data-phase="stale"] .hn-task-state { color: var(--hn-muted); font-style: italic; }
+.hn-taskbar code { margin-left: .5em; }
+.hn-task-log {
+	max-height: 14em;
+	overflow: auto;
+	white-space: pre-wrap;
+	margin: .5em 0 0;
+}
+.hn-hint { color: var(--hn-muted); }
+.hn-action { margin: .4em 0; }
+.hn-findings li[data-status="fail"] { color: var(--hn-bad); }
+.hn-findings li[data-status="pass"] { color: var(--hn-ok); }
+.hn-login { padding: .8em; border: 1px solid var(--hn-border); }
+/* QR keeps a fixed white background and black modules on every theme. */
+.hn-qr { background: #ffffff; display: inline-block; }

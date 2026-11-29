@@ -32,6 +32,8 @@ function index()
 		entry({"admin", "services", "homenet"}, firstchild(), _("HomeNet"), 60).dependent = false
 		entry({"admin", "services", "homenet", "overview"}, template("homenet/overview"), _("运行总览"), 10)
 		entry({"admin", "services", "homenet", "audit"}, template("homenet/audit"), _("安全审计与快照"), 20)
+		-- Static shell: no server-side data call; the page talks to /ubus itself.
+		entry({"admin", "services", "homenet", "console"}, template("homenet/console"), _("HomeNet 控制台"), 30)
 	end
 
 	-- A failure here must never propagate into the dispatcher's createtree(),
