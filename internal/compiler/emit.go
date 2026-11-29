@@ -1,0 +1,260 @@
+package compiler
+
+import (
+	"encoding/json"
+	"errors"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
+)
+
+// Text emitter. Every string scalar is written as a JSON double-quoted
+// string (a valid YAML double-quoted scalar); no YAML marshaller is used.
+// Credentials are read from the vault only here and only into the text.
+
+// Skeleton markers (each must appear exactly once).
+const (
+	markGeneral = "# @homenet:general@"
+	markDNSIPv6 = "# @homenet:dns-ipv6@"
+	markFakeIP  = "# @homenet:fake-ip-filter@"
+)
+
+var errSkeleton = errors.New("skeleton invalid")
+
+// forbiddenTop are the sections the compiler owns; the skeleton must not
+// carry any of them.
+var forbiddenTop = []string{"proxies:", "proxy-providers:", "proxy-groups:", "rule-providers:", "rules:"}
+
+func q(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+type emitter struct {
+	b strings.Builder
+}
+
+func (e *emitter) line(indent int, s string) {
+	e.b.WriteString(strings.Repeat(" ", indent))
+	e.b.WriteString(s)
+	e.b.WriteByte('\n')
+}
+
+func (e *emitter) kv(indent int, k, v string) { e.line(indent, k+": "+v) }
+
+// injectSkeleton fills the three markers with general.* and the fake-ip
+// filter list and refuses a skeleton that owns compiler sections or
+// include-all keys.
+func injectSkeleton(skel string, general map[string]any, fakeIP []string) (string, error) {
+	skel = strings.ReplaceAll(skel, "\r\n", "\n")
+	for _, m := range []string{markGeneral, markDNSIPv6, markFakeIP} {
+		if strings.Count(skel, m) != 1 {
+			return "", errSkeleton
+		}
+	}
+	for _, ln := range strings.Split(skel, "\n") {
+		for _, f := range forbiddenTop {
+			if strings.HasPrefix(ln, f) {
+				return "", errSkeleton
+			}
+		}
+		if strings.Contains(ln, "include-all") || strings.Contains(ln, "<INPUT_") {
+			return "", errSkeleton
+		}
+	}
+	ipv6 := strconv.FormatBool(general["ipv6"] != false)
+	gen := "ipv6: " + ipv6 + "\ngeodata-loader: " + q(orDefault(asStr(general["geodata_loader"]), "memconservative")) +
+		"\nfind-process-mode: " + q(orDefault(asStr(general["find_process_mode"]), "off"))
+	skel = strings.Replace(skel, markGeneral, gen, 1)
+	skel = replaceIndented(skel, markDNSIPv6, func(ind string) string { return ind + "ipv6: " + ipv6 })
+	skel = replaceIndented(skel, markFakeIP, func(ind string) string {
+		var out []string
+		for _, d := range fakeIP {
+			out = append(out, ind+"- "+q(d))
+		}
+		if len(out) == 0 {
+			return ind + "# (none)"
+		}
+		return strings.Join(out, "\n")
+	})
+	return skel, nil
+}
+
+// replaceIndented replaces the marker line, keeping its indentation.
+func replaceIndented(text, mark string, repl func(indent string) string) string {
+	i := strings.Index(text, mark)
+	start := strings.LastIndexByte(text[:i], '\n') + 1
+	return text[:start] + repl(text[start:i]) + text[i+len(mark):]
+}
+
+func orDefault(s, d string) string {
+	if s == "" {
+		return d
+	}
+	return s
+}
+
+var errCred = errors.New("credential missing")
+
+// proxies writes the self nodes (credential fields from the vault).
+func (e *emitter) proxies(p *plan, st *vault.Store) error {
+	if len(p.nodes) == 0 {
+		e.line(0, "proxies: []")
+		return nil
+	}
+	e.line(0, "proxies:")
+	for _, n := range p.nodes {
+		c, ok := st.Cred(n.ref)
+		if !ok || c.Type != vault.TypeNode {
+			return errCred
+		}
+		if err := e.node(n, c.Fields); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *emitter) node(n selfNode, f map[string]string) error {
+	port, err := strconv.Atoi(f["port"])
+	if err != nil {
+		return errCred
+	}
+	e.line(2, "- name: "+q(n.name))
+	switch f["protocol"] {
+	case "vless-reality":
+		e.kv(4, "type", "vless")
+		e.kv(4, "server", q(f["server"]))
+		e.kv(4, "port", strconv.Itoa(port))
+		e.kv(4, "uuid", q(f["uuid"]))
+		e.kv(4, "network", "tcp")
+		e.kv(4, "tls", "true")
+		e.kv(4, "udp", "true")
+		e.kv(4, "flow", q(orDefault(f["flow"], "xtls-rprx-vision")))
+		e.optional("servername", f["sni"])
+		e.kv(4, "client-fingerprint", q(orDefault(f["fingerprint"], "chrome")))
+		e.line(4, "reality-opts:")
+		e.kv(6, "public-key", q(f["public_key"]))
+		e.kv(6, "short-id", q(f["short_id"]))
+	case "anytls":
+		e.kv(4, "type", "anytls")
+		e.kv(4, "server", q(f["server"]))
+		e.kv(4, "port", strconv.Itoa(port))
+		e.kv(4, "password", q(f["password"]))
+		e.optional("sni", f["sni"])
+		e.optional("client-fingerprint", f["fingerprint"])
+	default:
+		return errCred
+	}
+	if n.dialer != "" {
+		e.kv(4, "dialer-proxy", q(n.dialer))
+	}
+	return nil
+}
+
+func (e *emitter) optional(k, v string) {
+	if v != "" {
+		e.kv(4, k, q(v))
+	}
+}
+
+func (e *emitter) providers(p *plan, st *vault.Store, subRefs map[string]string) error {
+	e.line(0, "proxy-providers:")
+	for _, s := range p.subs {
+		c, ok := st.Cred(subRefs[s.id])
+		if !ok || c.Type != vault.TypeURL {
+			return errCred
+		}
+		name := providerPrefix + s.id
+		e.line(2, name+":")
+		e.kv(4, "type", "http")
+		e.kv(4, "url", q(c.Value))
+		e.kv(4, "path", q("./sec_providers/"+name+".yaml"))
+		e.kv(4, "interval", "86400")
+		if s.filter != "" {
+			e.kv(4, "filter", q(s.filter))
+		}
+		e.kv(4, "exclude-filter", q(selfExclude))
+		e.line(4, "health-check:")
+		e.kv(6, "enable", "true")
+		e.kv(6, "url", q(probeURL))
+		e.kv(6, "interval", strconv.Itoa(s.health))
+		e.kv(6, "lazy", "true")
+	}
+	return nil
+}
+
+func (e *emitter) groups(m *model, p *plan) {
+	e.line(0, "proxy-groups:")
+	for _, g := range m.groups {
+		e.line(2, "- name: "+q(g.name))
+		e.kv(4, "type", g.typ)
+		if len(g.use) > 0 {
+			e.line(4, "use:")
+			for _, u := range g.use {
+				e.line(6, "- "+q(u))
+			}
+		}
+		if f := groupFilter(g.name); f != "" {
+			e.kv(4, "filter", q(f))
+		}
+		if len(g.proxies) > 0 {
+			e.line(4, "proxies:")
+			for _, x := range g.proxies {
+				e.line(6, "- "+q(x))
+			}
+		}
+		if g.typ != "select" {
+			e.kv(4, "url", q(probeURL))
+			e.kv(4, "interval", strconv.Itoa(p.health))
+			e.kv(4, "lazy", "true")
+		}
+		if g.typ == "url-test" {
+			e.kv(4, "tolerance", "50")
+		}
+	}
+}
+
+// groupFilter is the region node filter of a per-subscription region group.
+func groupFilter(name string) string {
+	if regionGroupID(name) == "" {
+		return ""
+	}
+	for _, r := range regionTable {
+		if strings.HasPrefix(name, r.flag+" "+r.code+"-") {
+			return r.filter
+		}
+	}
+	return ""
+}
+
+func (e *emitter) rules(rules []string) {
+	used := map[string]bool{}
+	for _, r := range rules {
+		if f := strings.Split(r, ","); f[0] == "RULE-SET" {
+			used[f[1]] = true
+		}
+	}
+	names := make([]string, 0, len(used))
+	for n := range used {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	e.line(0, "rule-providers:")
+	for _, n := range names {
+		src := ruleProviders[n]
+		e.line(2, n+":")
+		e.kv(4, "type", "http")
+		e.kv(4, "behavior", src[0])
+		e.kv(4, "format", "mrs")
+		e.kv(4, "url", q(ruleProviderBase+src[1]+".mrs"))
+		e.kv(4, "path", q("./rule_provider/"+n+".mrs"))
+		e.kv(4, "interval", "86400")
+	}
+	e.line(0, "rules:")
+	for _, r := range rules {
+		e.line(2, "- "+q(r))
+	}
+}

@@ -1,0 +1,177 @@
+package compiler
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"sort"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
+)
+
+// audit_v4 and render_report payloads. Both are read-only: no write, no
+// child process. Findings carry {code, severity, path} only.
+
+// Paths are the locations the read-only reports inspect.
+type Paths struct {
+	Etc, Staging, ConfigDir, Share, RunDir string
+}
+
+// DefaultPaths resolves the production locations from the environment.
+func DefaultPaths() Paths {
+	env := platform.LoadCLIEnv()
+	return Paths{Etc: platform.EtcDir(), Staging: StagingDir(env.StagingDir), ConfigDir: env.ConfigDir,
+		Share: platform.ShareDir(), RunDir: platform.TaskRunDir()}
+}
+
+func (p Paths) skeleton() string { return filepath.Join(p.Share, "openclash", SkeletonName) }
+
+func modeFindings(md Mode) []Finding {
+	out := []Finding{}
+	for _, e := range md.Errors {
+		out = append(out, Finding{Code: "intent_" + e.Code, Severity: sevFail, Path: e.Path})
+	}
+	return out
+}
+
+// Audit builds the audit_v4 body.
+func Audit(p Paths) map[string]any {
+	md := DetectMode(p.Etc)
+	body := map[string]any{"ok": true, "mode": md.Kind, "pass": false, "intent_drift": false, "generation_id": nil}
+	switch md.Kind {
+	case ModeV3:
+		body["pass"] = true
+		body["findings"] = []Finding{}
+		body["summary"] = map[string]any{"fail": 0, "warn": 0, "info": 0}
+		return body
+	case ModeInvalid:
+		fs := modeFindings(md)
+		body["findings"], body["summary"] = fs, summarize(fs)
+		return body
+	}
+	fs := []Finding{}
+	skel, err := LoadSkeleton(p.skeleton())
+	if err != nil {
+		fs = append(fs, Finding{"skeleton_missing", sevFail, "skeleton"})
+	} else if _, err := Compile(md, skel); err != nil {
+		fs = append(fs, compileFindings(err)...)
+	}
+	applied, aerr := Applied(p.Staging)
+	if aerr == nil {
+		body["generation_id"] = applied.GenerationID
+		body["intent_drift"] = applied.IntentSHA256 != md.IntentSHA256 || applied.SecretsSHA256 != md.SecretsSHA256
+	} else {
+		fs = append(fs, Finding{"not_applied", sevInfo, "generation"})
+	}
+	fs = append(fs, liveFindings(ConfigPath(p.ConfigDir), applied, aerr == nil, md)...)
+	body["findings"], body["summary"] = fs, summarize(fs)
+	body["pass"] = !hasFail(fs)
+	return body
+}
+
+func compileFindings(err error) []Finding {
+	if ce, ok := err.(*CompileError); ok {
+		return ce.Findings
+	}
+	return []Finding{{"compile", sevFail, "config"}}
+}
+
+// liveFindings re-checks the deployed v4 config: digest drift against the
+// applied generation and the I-1..I-4 invariants on what is on disk.
+func liveFindings(path string, applied Manifest, hasApplied bool, md Mode) []Finding {
+	b, err := platform.ReadRegularFile(path, policy.MaxRuntimePolicyBytes)
+	if err != nil {
+		if hasApplied {
+			return []Finding{{"config_missing", sevFail, "config"}}
+		}
+		return nil
+	}
+	var out []Finding
+	if hasApplied && sha256Hex(b) != applied.ConfigSHA256 {
+		out = append(out, Finding{"config_drift", sevFail, "config"})
+	}
+	root, err := policy.ParseBoundedYAML(b, policy.MaxRuntimePolicyBytes, 0)
+	if err != nil || root.Kind != policy.YMap {
+		return append(out, Finding{"config_unparsable", sevFail, "config"})
+	}
+	m, ok := modelFromYAML(root)
+	if !ok {
+		return append(out, Finding{"config_unparsable", sevFail, "config"})
+	}
+	p := newPlan(md.Intent.Doc)
+	return append(out, checkModel(m, p.expectOf(), "live.")...)
+}
+
+func summarize(fs []Finding) map[string]any {
+	n := map[string]int{sevFail: 0, sevWarn: 0, sevInfo: 0}
+	for _, f := range fs {
+		n[f.Severity]++
+	}
+	return map[string]any{"fail": n[sevFail], "warn": n[sevWarn], "info": n[sevInfo]}
+}
+
+// Report builds the render_report body for the active generation, or for
+// the generation bound to taskID when given. ok=false bodies carry a code.
+func Report(p Paths, taskID string) map[string]any {
+	md := DetectMode(p.Etc)
+	if md.Kind != ModeV4 {
+		return map[string]any{"ok": false, "code": "E_VALIDATION", "mode": md.Kind, "findings": modeFindings(md)}
+	}
+	cur, err := Active(p.Staging)
+	if err != nil {
+		return map[string]any{"ok": false, "code": "E_NOT_FOUND"}
+	}
+	if taskID != "" {
+		gen, ok := TaskGeneration(p.RunDir, taskID)
+		if !ok {
+			return map[string]any{"ok": false, "code": "E_NOT_FOUND"}
+		}
+		if gen != cur.GenerationID {
+			return map[string]any{"ok": false, "code": "E_STALE", "reason": "stale_generation"}
+		}
+	}
+	before, _ := Applied(p.Staging)
+	fs := append([]Finding{}, cur.Findings...)
+	if cur.IntentSHA256 != md.IntentSHA256 || cur.SecretsSHA256 != md.SecretsSHA256 {
+		fs = append(fs, Finding{"stale_generation", sevFail, "generation"})
+	}
+	body := map[string]any{
+		"mode": ModeV4, "generation_id": cur.GenerationID, "intent_sha256": cur.IntentSHA256,
+		"secrets_sha256": cur.SecretsSHA256, "compiler_version": cur.CompilerVersion,
+		"diff": diffStats(before.Stats, cur.Stats), "findings": fs, "can_apply": !hasFail(fs),
+	}
+	b, _ := json.Marshal(body)
+	body["report_sha256"] = sha256Hex(b)
+	return body
+}
+
+func diffStats(a, b Stats) map[string]any {
+	added, removed, modified := []string{}, []string{}, []string{}
+	for n, sig := range b.Groups {
+		old, ok := a.Groups[n]
+		switch {
+		case !ok:
+			added = append(added, n)
+		case old != sig:
+			modified = append(modified, n)
+		}
+	}
+	for n := range a.Groups {
+		if _, ok := b.Groups[n]; !ok {
+			removed = append(removed, n)
+		}
+	}
+	sort.Strings(added)
+	sort.Strings(removed)
+	sort.Strings(modified)
+	rules := []map[string]any{}
+	for s := uint8(1); s <= segCount; s++ {
+		n := segNames[s]
+		rules = append(rules, map[string]any{"segment": n, "before": a.Rules[n], "after": b.Rules[n], "delta": b.Rules[n] - a.Rules[n]})
+	}
+	return map[string]any{
+		"groups":  map[string]any{"added": added, "removed": removed, "modified": modified},
+		"proxies": map[string]any{"before": a.Proxies, "after": b.Proxies, "delta": b.Proxies - a.Proxies},
+		"rules":   rules,
+	}
+}

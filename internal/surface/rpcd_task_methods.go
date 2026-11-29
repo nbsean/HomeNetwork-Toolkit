@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/redact"
@@ -30,7 +31,7 @@ var taskStartActions = map[string]string{
 func rpcdSignatures() map[string]any {
 	return map[string]any{
 		"status": map[string]any{}, "audit": map[string]any{}, "snapshots": map[string]any{},
-		"task_start_probe": map[string]any{}, "task_start_sync": map[string]any{}, "task_start_apply": map[string]any{},
+		"task_start_probe": map[string]any{}, "task_start_sync": map[string]any{}, "task_start_apply": map[string]any{"generation_id": "string"}, // T-C V2-2
 		"task_start_rollback": map[string]any{"snapshot": "string"},
 		"task_status":         map[string]any{"task_id": "string"},
 	}
@@ -97,6 +98,9 @@ func callTaskStart(method string) int {
 	if msg := checkStartParams(action, params); msg != "" {
 		return emitBusiness(method, "E_INVALID_PARAM", msg)
 	}
+	if code, msg := checkGenerationEntry(action, params); code != "" {
+		return emitBusiness(method, code, msg)
+	}
 	cfg := platform.LoadPaths()
 	if action != "rollback" && (exists(cfg.TXState) || exists(cfg.Pending)) {
 		return emitBusiness(method, "E_PENDING_TX", "an unfinished transaction exists; only task_start_rollback is allowed")
@@ -122,6 +126,12 @@ func callTaskStart(method string) int {
 // accepts {snapshot?}, validated by the same gate as the CLI entry.
 func checkStartParams(action string, p map[string]string) string {
 	for k, v := range p {
+		if action == "apply" && k == "generation_id" {
+			if !compiler.ValidGenerationID(v) {
+				return "invalid generation_id"
+			}
+			continue
+		}
 		if action != "rollback" || k != "snapshot" {
 			return "unknown parameter"
 		}
@@ -180,4 +190,23 @@ func nullable(s string) any {
 func emitBusiness(method, code, detail string) int {
 	emitError(method, code, detail)
 	return 0
+}
+
+// checkGenerationEntry is the apply entry check (ruling 8.2, first of the
+// two checks): only through the compiler's read-only staging query, never
+// txn. Without generation_id the legacy behaviour is kept.
+func checkGenerationEntry(action string, p map[string]string) (string, string) {
+	gen, has := p["generation_id"]
+	if action != "apply" || !has {
+		return "", ""
+	}
+	md := compiler.DetectMode(platform.EtcDir())
+	if md.Kind == compiler.ModeInvalid {
+		return "E_VALIDATION", "intent.json invalid"
+	}
+	stage := compiler.StagingDir(platform.LoadCLIEnv().StagingDir)
+	if !md.V4() || compiler.CheckGeneration(stage, gen) != nil {
+		return "E_STALE", "stale_generation"
+	}
+	return "", ""
 }

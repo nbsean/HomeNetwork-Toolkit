@@ -32,7 +32,8 @@ func resolveTaskAction(action string, params map[string]string) (task.Action, bo
 	case "sync":
 		return engineAction(func(ctx context.Context, e *txn.Engine) int { return e.Sync(ctx) }), true
 	case "apply":
-		return engineAction(func(ctx context.Context, e *txn.Engine) int { return e.Apply(ctx) }), true
+		gen := params["generation_id"]
+		return engineAction(func(ctx context.Context, e *txn.Engine) int { e.GenerationID = gen; return e.Apply(ctx) }), true
 	case "rollback":
 		snap := params["snapshot"]
 		if snap != "" && !platform.RollbackSnapshotNameOK(snap) {
@@ -68,7 +69,11 @@ func engineAction(run func(context.Context, *txn.Engine) int) task.Action {
 		e := newTaskEngine(log)
 		defer e.Close()
 		code := run(ctx, e)
-		return task.Result{ExitCode: code, ResultCode: resultCode(code)}
+		res := task.Result{ExitCode: code, ResultCode: resultCode(code), GenerationID: e.GenerationOut}
+		if e.Stale {
+			res.ResultCode, res.Reason = "E_STALE", "stale_generation"
+		}
+		return res
 	}
 }
 

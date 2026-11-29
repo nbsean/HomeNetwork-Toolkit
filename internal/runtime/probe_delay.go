@@ -65,6 +65,10 @@ func (r *probeRun) nodes(apCode, apBody string, hasLanding bool) {
 		if role == "relay" {
 			node = relay
 		}
+		if node == "" && r.p.V4 {
+			r.p.Log("NOT_RUN " + role + ": 意图未定义该角色的自建节点（v4）")
+			continue
+		}
 		if node == "" {
 			r.p.Warn("FAIL " + role + ": 配置中缺少 " + role + " 角色落地节点")
 			r.allOK = false

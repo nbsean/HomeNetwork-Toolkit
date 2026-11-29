@@ -1,0 +1,429 @@
+package compiler
+
+import (
+	"strings"
+)
+
+// The policy graph and the invariants I-1..I-4 plus the graph limits, the
+// provider contract and the rule order. One checker serves both the
+// in-memory model built by the compiler and the model re-read from the
+// generated text (I-5), so the two checks can never diverge.
+
+// Graph hard limits.
+const (
+	maxGroups   = 64
+	maxVertices = 512
+	maxEdges    = 4096
+	maxDepth    = 32
+)
+
+// Finding severities.
+const (
+	sevFail = "fail"
+	sevWarn = "warn"
+	sevInfo = "info"
+)
+
+// Finding is one audit / compile result. It never carries a value: only a
+// closed code, a severity and a structural path.
+type Finding struct {
+	Code     string `json:"code"`
+	Severity string `json:"severity"`
+	Path     string `json:"path"`
+}
+
+type group struct {
+	name, typ  string
+	proxies    []string
+	use        []string
+	includeAll bool
+}
+
+type proxyNode struct{ name, dialer string }
+
+type provider struct {
+	exclude string
+	lazy    bool
+}
+
+// model is the structural view of one v4 config: no credential ever lives
+// here (proxies keep only name and dialer-proxy).
+type model struct {
+	groups    []group
+	gidx      map[string]int
+	proxies   []proxyNode
+	pidx      map[string]int
+	providers map[string]provider
+	rules     []string
+	topIncl   bool // include-all* seen outside proxy-groups
+}
+
+func newModel() *model {
+	return &model{gidx: map[string]int{}, pidx: map[string]int{}, providers: map[string]provider{}}
+}
+
+func (m *model) addGroup(g group) {
+	m.gidx[g.name] = len(m.groups)
+	m.groups = append(m.groups, g)
+}
+
+func (m *model) addProxy(p proxyNode) {
+	m.pidx[p.name] = len(m.proxies)
+	m.proxies = append(m.proxies, p)
+}
+
+// expect is what the intent demands of the sensitive groups.
+type expect struct {
+	sensitive map[string]bool // group name -> fail_closed
+}
+
+// isFrontend reports membership of the frontend set F: the two relay
+// frontends, the global fallback and every pure subscription group.
+func isFrontend(name string) bool {
+	if name == gStd || name == gLow || name == gGlobal || strings.HasPrefix(name, subGroupPrefix) || strings.HasSuffix(name, backupSuffix) {
+		return true
+	}
+	return regionGroupID(name) != ""
+}
+
+// regionGroupID returns <id> of "<FLAG> <REGION>-<id>", else "".
+func regionGroupID(name string) string {
+	for _, r := range regionTable {
+		if id, ok := strings.CutPrefix(name, r.flag+" "+r.code+"-"); ok && id != "主备" {
+			return id
+		}
+	}
+	return ""
+}
+
+func isSelfGroup(name string) bool { return strings.HasPrefix(name, selfGroupPrefix) }
+
+func (m *model) isSelf(name string) bool {
+	_, isProxy := m.pidx[name]
+	return isProxy || isSelfGroup(name)
+}
+
+// selectEdges are the routing edges of a group (members and providers).
+// dialer-proxy edges are deliberately not routing edges: a relay node's
+// traffic leaves through its dialer only as transport, and I-3 pins every
+// dialer into F (which I-2 proves never reaches a self node). Counting the
+// dialer edge in I-2/I-4 reach sets would make every sensitive pool that
+// binds a relay node "reach" a subscription group and break I-4 by design;
+// excluding it leaves no bypass because I-3 rejects any dialer outside F.
+func (m *model) selectEdges(name string) []string {
+	i, ok := m.gidx[name]
+	if !ok {
+		return nil
+	}
+	g := m.groups[i]
+	out := append([]string{}, g.proxies...)
+	for _, u := range g.use {
+		out = append(out, "provider:"+u)
+	}
+	return out
+}
+
+// allEdges adds the dialer-proxy edge of a proxy (I-1 cycle check).
+func (m *model) allEdges(name string) []string {
+	if i, ok := m.pidx[name]; ok && m.proxies[i].dialer != "" {
+		return []string{m.proxies[i].dialer}
+	}
+	return m.selectEdges(name)
+}
+
+// reach is the set reachable from start over routing edges (iterative).
+func (m *model) reach(start string) map[string]bool {
+	seen := map[string]bool{}
+	stack := m.selectEdges(start)
+	for len(stack) > 0 {
+		n := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
+		stack = append(stack, m.selectEdges(n)...)
+	}
+	return seen
+}
+
+type checker struct {
+	m    *model
+	exp  expect
+	out  []Finding
+	pfx  string
+	seen map[string]bool
+}
+
+func (c *checker) add(code, sev, path string) {
+	key := code + "\x00" + path
+	if c.seen[key] {
+		return
+	}
+	c.seen[key] = true
+	c.out = append(c.out, Finding{Code: code, Severity: sev, Path: c.pfx + path})
+}
+
+// checkModel runs every structural check and returns the findings.
+func checkModel(m *model, exp expect, pfx string) []Finding {
+	c := &checker{m: m, exp: exp, pfx: pfx, seen: map[string]bool{}}
+	if !c.limits() {
+		return c.out
+	}
+	c.references()
+	c.acyclic()
+	c.frontends()
+	c.relays()
+	c.sensitive()
+	c.providers()
+	c.ruleTargets()
+	return c.out
+}
+
+func (c *checker) limits() bool {
+	m := c.m
+	edges := 0
+	for _, g := range m.groups {
+		edges += len(g.proxies) + len(g.use)
+	}
+	for _, p := range m.proxies {
+		if p.dialer != "" {
+			edges++
+		}
+	}
+	verts := len(m.groups) + len(m.proxies) + len(m.providers) + 2
+	if len(m.groups) > maxGroups || verts > maxVertices || edges > maxEdges {
+		c.add("graph_limit", sevFail, "graph")
+		return false
+	}
+	return true
+}
+
+func (c *checker) known(name string) bool {
+	_, g := c.m.gidx[name]
+	_, p := c.m.pidx[name]
+	return g || p || name == "DIRECT" || name == "REJECT"
+}
+
+func (c *checker) references() {
+	m := c.m
+	if m.topIncl {
+		c.add("i1_include_all", sevFail, "config")
+	}
+	for _, g := range m.groups {
+		if g.includeAll {
+			c.add("i1_include_all", sevFail, "groups."+g.name)
+		}
+		for _, x := range g.proxies {
+			if !c.known(x) {
+				c.add("ref_unknown", sevFail, "groups."+g.name)
+			}
+		}
+		for _, u := range g.use {
+			if _, ok := m.providers[u]; !ok {
+				c.add("ref_unknown", sevFail, "groups."+g.name)
+			}
+		}
+	}
+	for _, p := range m.proxies {
+		if _, ok := m.gidx[p.dialer]; p.dialer != "" && !ok {
+			c.add("ref_unknown", sevFail, "proxies."+p.name)
+		}
+	}
+}
+
+// acyclic is the iterative three-colour DFS over every edge (dialer-proxy
+// included). It also bounds the longest path by maxDepth.
+func (c *checker) acyclic() {
+	const white, grey, black = 0, 1, 2
+	color := map[string]int{}
+	depth := map[string]int{}
+	type frame struct {
+		n    string
+		next []string
+	}
+	roots := make([]string, 0, len(c.m.groups)+len(c.m.proxies))
+	for _, g := range c.m.groups {
+		roots = append(roots, g.name)
+	}
+	for _, p := range c.m.proxies {
+		roots = append(roots, p.name)
+	}
+	for _, r := range roots {
+		if color[r] != white {
+			continue
+		}
+		stack := []frame{{r, c.m.allEdges(r)}}
+		color[r] = grey
+		for len(stack) > 0 {
+			top := &stack[len(stack)-1]
+			if len(top.next) == 0 {
+				color[top.n] = black
+				d := 0
+				for _, x := range c.m.allEdges(top.n) {
+					if depth[x]+1 > d {
+						d = depth[x] + 1
+					}
+				}
+				depth[top.n] = d
+				if d > maxDepth {
+					c.add("graph_limit", sevFail, "depth")
+				}
+				stack = stack[:len(stack)-1]
+				continue
+			}
+			x := top.next[0]
+			top.next = top.next[1:]
+			switch color[x] {
+			case grey:
+				c.add("i1_cycle", sevFail, "groups."+top.n)
+			case white:
+				color[x] = grey
+				stack = append(stack, frame{x, c.m.allEdges(x)})
+			}
+		}
+	}
+}
+
+// frontends is I-2: nothing reachable from F may be a self node, a self
+// group or a self provider.
+func (c *checker) frontends() {
+	for _, g := range c.m.groups {
+		if !isFrontend(g.name) {
+			continue
+		}
+		for x := range c.m.reach(g.name) {
+			if c.m.isSelf(x) || strings.HasPrefix(x, "provider:self") {
+				c.add("i2_frontend_reaches_self", sevFail, "groups."+g.name)
+			}
+		}
+	}
+}
+
+// relays is I-3: a relay node's dialer-proxy lands in F (never a self or
+// high-risk group); a direct node has none.
+func (c *checker) relays() {
+	for _, p := range c.m.proxies {
+		relay := strings.Contains(p.name, "-Self-Relay-")
+		switch {
+		case relay && (p.dialer == "" || !isFrontend(p.dialer)):
+			c.add("i3_relay_dialer", sevFail, "proxies."+p.name)
+		case !relay && p.dialer != "":
+			c.add("i3_relay_dialer", sevFail, "proxies."+p.name)
+		}
+	}
+}
+
+// sensitive is I-4.
+func (c *checker) sensitive() {
+	for name, failClosed := range c.exp.sensitive {
+		i, ok := c.m.gidx[name]
+		if !ok {
+			c.add("i4_sensitive_shape", sevFail, "groups."+name)
+			continue
+		}
+		g := c.m.groups[i]
+		r := c.m.reach(name)
+		if r["DIRECT"] {
+			c.add("i4_sensitive_reach", sevFail, "groups."+name)
+		}
+		if !failClosed {
+			c.add("sensitive_"+sensitiveKey(name)+"_relaxed", sevWarn, "groups."+name)
+			continue
+		}
+		if g.typ != "fallback" || len(g.proxies) == 0 || g.proxies[len(g.proxies)-1] != "REJECT" {
+			c.add("i4_sensitive_shape", sevFail, "groups."+name)
+		}
+		for x := range r {
+			if x != "REJECT" && !c.m.isSelf(x) {
+				c.add("i4_sensitive_reach", sevFail, "groups."+name)
+			}
+		}
+	}
+}
+
+func sensitiveKey(group string) string {
+	for _, s := range sensitiveTable {
+		if s.group == group {
+			return s.key
+		}
+	}
+	return "unknown"
+}
+
+func (c *checker) providers() {
+	for name, p := range c.m.providers {
+		if !strings.HasPrefix(name, providerPrefix) || !strings.Contains(p.exclude, selfExclude) {
+			c.add("provider_filter", sevFail, "providers."+name)
+		}
+		if !p.lazy {
+			c.add("provider_lazy", sevFail, "providers."+name)
+		}
+	}
+}
+
+// ruleTargets: exactly one MATCH, last; every target names a known policy.
+func (c *checker) ruleTargets() {
+	rules := c.m.rules
+	for i, r := range rules {
+		f := strings.Split(r, ",")
+		isMatch := f[0] == "MATCH"
+		if isMatch != (i == len(rules)-1) {
+			c.add("rule_final", sevFail, "rules")
+		}
+		t := ""
+		switch {
+		case isMatch && len(f) == 2:
+			t = f[1]
+		case len(f) >= 3:
+			t = f[2]
+		}
+		if !c.known(t) {
+			c.add("rule_target", sevFail, "rules")
+		}
+	}
+	if len(rules) == 0 {
+		c.add("rule_final", sevFail, "rules")
+	}
+}
+
+// taggedRule is one emitted rule with its segment.
+type taggedRule struct {
+	seg  uint8
+	text string
+}
+
+// checkRuleOrder: segments are monotonically non-decreasing, C10 holds the
+// single last MATCH, and C8 (adblock) follows C3/C5/C6.
+func checkRuleOrder(rules []taggedRule) []Finding {
+	var out []Finding
+	last := uint8(0)
+	for i, r := range rules {
+		if r.seg < last || r.seg == 0 || r.seg > segCount {
+			out = append(out, Finding{"rule_order", sevFail, "rules." + segName(r.seg)})
+			break
+		}
+		last = r.seg
+		if (r.seg == segFinal) != (i == len(rules)-1) {
+			out = append(out, Finding{"rule_final", sevFail, "rules.final"})
+			break
+		}
+	}
+	return out
+}
+
+func segName(s uint8) string {
+	if int(s) < len(segNames) && s > 0 {
+		return segNames[s]
+	}
+	return "unknown"
+}
+
+func hasFail(fs []Finding) bool {
+	for _, f := range fs {
+		if f.Severity == sevFail {
+			return true
+		}
+	}
+	return false
+}

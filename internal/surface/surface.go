@@ -54,6 +54,9 @@ func rpcdMain(args []string) int {
 		for k, v := range cfgSignatures() {
 			sig[k] = v
 		}
+		for k, v := range reportSignatures() {
+			sig[k] = v
+		}
 		return writeJSON(sig)
 	case "call":
 		if len(args) < 2 {

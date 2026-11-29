@@ -1,0 +1,177 @@
+package compiler
+
+// Static tables of the v4 compiler: group names, the region flag/filter
+// table, the rule segments C1-C10 and the rule-provider sources. Every
+// policy decision that is not derived from intent.json lives here, so a
+// later ruling only edits a table row.
+
+// Fixed group names.
+const (
+	gStd        = "🚀 标准前置"
+	gLow        = "💰 低成本前置"
+	gGlobal     = "🌐 全局FALLBACK"
+	gSelfDirect = "🛡️ 自建直连"
+	gSelfRelay  = "🛡️ 自建中转"
+	gAI         = "🤖 AI专用"
+	gHQ         = "💎 高质量IP专用"
+	gProxies    = "Proxies"
+	gCost       = "成本优化"
+	gDirect1st  = "直连优先"
+	gNetflix    = "Netflix"
+	gYouTube    = "YouTube"
+	gStream     = "海外流媒体"
+	gChina      = "中国"
+	gNoMatch    = "NO-MATCH"
+
+	subGroupPrefix  = "✈️ S-"
+	selfGroupPrefix = "🛡️ 自建"
+	poolGroupPrefix = "🛡️ 自建-"
+	backupSuffix    = "-主备"
+	providerPrefix  = "sub_"
+	// selfExclude keeps subscription nodes that imitate self node names out
+	// of every subscription provider.
+	selfExclude = "(?i)Self-(Direct|Relay)-"
+	probeURL    = "https://www.gstatic.com/generate_204"
+)
+
+// regionTable: flag and subscription node filter per region, in the order
+// of intent.Regions (asserted by a test). The only region filter table.
+var regionTable = [...]struct{ code, flag, filter string }{
+	{"HK", "🇭🇰", "(?i)港|HK|Hong ?Kong"},
+	{"TW", "🇹🇼", "(?i)台|TW|Taiwan"},
+	{"JP", "🇯🇵", "(?i)日本|JP|Japan|东京|大阪"},
+	{"SG", "🇸🇬", "(?i)新加坡|狮城|SG|Singapore"},
+	{"US", "🇺🇸", "(?i)美国|US|United ?States|洛杉矶|硅谷"},
+	{"KR", "🇰🇷", "(?i)韩国|KR|Korea|首尔"},
+	{"GB", "🇬🇧", "(?i)英国|UK|GB|United ?Kingdom|伦敦"},
+	{"DE", "🇩🇪", "(?i)德国|DE|Germany|法兰克福"},
+}
+
+// roleWeight orders 🌐 全局FALLBACK members (then priority ascending).
+var roleWeight = map[string]int{"standard": 0, "low_cost": 1, "fallback": 2}
+
+// sensitiveTable binds intent.sensitive keys to the high-risk groups.
+var sensitiveTable = [...]struct{ key, group string }{{"ai", gAI}, {"hq_ip", gHQ}}
+
+// customTargets maps custom_rules[].target keywords to groups (pool:<id>
+// is handled by the caller).
+var customTargets = map[string]string{"DIRECT": "DIRECT", "REJECT": "REJECT", "PROXY": gProxies, "LOW_COST": gCost}
+
+// Segment numbers (C1..C10) and their names.
+const (
+	segCustom = iota + 1
+	segTunnel
+	segLAN
+	segPersonal
+	segDomesticSensitive
+	segDomesticApps
+	segSensitive
+	segAdblock
+	segGeneral
+	segFinal
+	segCount = segFinal
+)
+
+var segNames = [segCount + 1]string{"", "ops_custom", "tunnel_direct", "lan_private", "personal_direct",
+	"domestic_sensitive", "domestic_apps", "sensitive", "adblock", "general", "final"}
+
+// Rule flags: profile trimming.
+const (
+	rfStream = 1 << iota // dropped by rule_profile=minimal
+)
+
+type staticRule struct {
+	seg   uint8
+	flags uint8
+	text  string
+}
+
+// staticRules are the fixed segments (C3, C5-C10) in order. C1, C2 and C4
+// are generated from intent.json and the vault.
+var staticRules = []staticRule{
+	{segLAN, 0, "RULE-SET,private_domain,DIRECT"},
+	{segLAN, 0, "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"},
+	{segLAN, 0, "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"},
+	{segLAN, 0, "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve"},
+	{segLAN, 0, "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"},
+	{segLAN, 0, "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve"},
+	{segLAN, 0, "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve"},
+	{segDomesticSensitive, 0, "DOMAIN-SUFFIX,boc.cn,DIRECT"},
+	{segDomesticSensitive, 0, "DOMAIN-SUFFIX,unionpay.com,DIRECT"},
+	{segDomesticSensitive, 0, "DOMAIN,www.gov.cn,DIRECT"},
+	{segDomesticSensitive, 0, "DOMAIN-SUFFIX,work.weixin.qq.com,DIRECT"},
+	{segDomesticSensitive, 0, "DOMAIN,qyapi.weixin.qq.com,DIRECT"},
+	{segDomesticSensitive, 0, "GEOSITE,paypal@cn,DIRECT"},
+	{segDomesticApps, 0, "DOMAIN-SUFFIX,deepseek.com,DIRECT"},
+	{segDomesticApps, 0, "DOMAIN-SUFFIX,deepseeksvc.com,DIRECT"},
+	{segDomesticApps, 0, "DOMAIN-SUFFIX,doubao.com,DIRECT"},
+	{segDomesticApps, 0, "DOMAIN-SUFFIX,tongyi.com,DIRECT"},
+	{segDomesticApps, 0, "DOMAIN-SUFFIX,moonshot.cn,DIRECT"},
+	{segDomesticApps, 0, "DOMAIN-SUFFIX,bigmodel.cn,DIRECT"},
+	{segDomesticApps, 0, "DOMAIN-SUFFIX,minimaxi.com,DIRECT"},
+	{segDomesticApps, 0, "DOMAIN-SUFFIX,iflytek.com,DIRECT"},
+	{segDomesticApps, 0, "DOMAIN-SUFFIX,yiyan.baidu.com,DIRECT"},
+	{segDomesticApps, 0, "DOMAIN-SUFFIX,hunyuan.tencent.com,DIRECT"},
+	{segDomesticApps, 0, "DOMAIN,hunyuan.tencentcloudapi.com,DIRECT"},
+	{segDomesticApps, 0, "DOMAIN-SUFFIX,bytedance.com,DIRECT"},
+	{segDomesticApps, 0, "DOMAIN-SUFFIX,douyin.com,DIRECT"},
+	{segDomesticApps, 0, "DOMAIN-SUFFIX,toutiao.com,DIRECT"},
+	{segDomesticApps, 0, "DOMAIN-SUFFIX,byteimg.com,DIRECT"},
+	{segDomesticApps, 0, "DOMAIN-SUFFIX,ibytedtos.com,DIRECT"},
+	{segDomesticApps, 0, "DOMAIN-SUFFIX,feishu.cn,DIRECT"},
+	{segDomesticApps, 0, "RULE-SET,bilibili_domain,DIRECT"},
+	{segSensitive, 0, "RULE-SET,openai_domain," + gAI},
+	{segSensitive, 0, "RULE-SET,anthropic_domain," + gAI},
+	{segSensitive, 0, "RULE-SET,paypal_domain," + gHQ},
+	{segAdblock, 0, "RULE-SET,ads_domain,REJECT"},
+	{segGeneral, rfStream, "RULE-SET,youtube_domain," + gYouTube},
+	{segGeneral, rfStream, "RULE-SET,netflix_domain," + gNetflix},
+	{segGeneral, rfStream, "RULE-SET,spotify_domain," + gStream},
+	{segGeneral, 0, "RULE-SET,github_domain," + gProxies},
+	{segGeneral, 0, "RULE-SET,google_domain," + gProxies},
+	{segGeneral, 0, "RULE-SET,telegram_domain," + gProxies},
+	{segGeneral, 0, "RULE-SET,telegram_ip," + gProxies + ",no-resolve"},
+	{segGeneral, 0, "RULE-SET,microsoft_domain," + gDirect1st},
+	{segGeneral, 0, "RULE-SET,apple_domain," + gDirect1st},
+	{segGeneral, 0, "RULE-SET,cn_domain," + gChina},
+	{segGeneral, 0, "RULE-SET,cn_ip," + gChina + ",no-resolve"},
+	{segFinal, 0, "MATCH," + gNoMatch},
+}
+
+// skipSeg: segments a rule_profile drops entirely; skipFlags: rule flags it
+// drops inside the kept segments.
+var profileTable = map[string]struct {
+	skipSeg   uint16
+	skipFlags uint8
+}{
+	"standard":   {0, 0},
+	"no_adblock": {1 << segAdblock, 0},
+	"minimal":    {1 << segAdblock, rfStream},
+}
+
+// streamGroups are the C9 groups minimal drops together with their rules.
+var streamGroups = map[string]bool{gNetflix: true, gYouTube: true, gStream: true}
+
+// ruleProviders: RULE-SET name -> behavior and meta-rules-dat path. Only the
+// providers referenced by the emitted rules are written.
+var ruleProviders = map[string][2]string{
+	"private_domain":   {"domain", "geosite/private"},
+	"bilibili_domain":  {"domain", "geosite/bilibili"},
+	"openai_domain":    {"domain", "geosite/openai"},
+	"anthropic_domain": {"domain", "geosite/anthropic"},
+	"paypal_domain":    {"domain", "geosite/paypal"},
+	"ads_domain":       {"domain", "geosite/category-ads-all"},
+	"youtube_domain":   {"domain", "geosite/youtube"},
+	"netflix_domain":   {"domain", "geosite/netflix"},
+	"spotify_domain":   {"domain", "geosite/spotify"},
+	"github_domain":    {"domain", "geosite/github"},
+	"google_domain":    {"domain", "geosite/google"},
+	"telegram_domain":  {"domain", "geosite/telegram"},
+	"telegram_ip":      {"ipcidr", "geoip/telegram"},
+	"microsoft_domain": {"domain", "geosite/microsoft"},
+	"apple_domain":     {"domain", "geosite/apple"},
+	"cn_domain":        {"domain", "geosite/cn"},
+	"cn_ip":            {"ipcidr", "geoip/cn"},
+}
+
+const ruleProviderBase = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/"

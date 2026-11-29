@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 )
@@ -23,6 +24,19 @@ func (e *Engine) ruleLink() string { return filepath.Join(e.Env.RuleDir, "high_r
 
 func (e *Engine) nonRootRefused() bool {
 	return !e.Env.ApplyAllowNonroot && platform.EUID() != 0
+}
+
+// preflightFor dispatches the preflight by mode (v3 unchanged).
+func (e *Engine) preflightFor(ctx context.Context, md compiler.Mode) (string, bool) {
+	if !md.V4() {
+		return e.applyPreflight(ctx)
+	}
+	if !e.applyV4Preflight(md) {
+		return "", false
+	}
+	gid := e.v4.staged.Manifest.GenerationID
+	e.GenerationOut = gid
+	return gid, true
 }
 
 // applyPreflight ports apply_preflight (homenet:450-494). The Go engine has
@@ -141,7 +155,7 @@ func (e *Engine) fillPrecheckDir(tmp, landing, highRisk string) {
 	}
 	for _, pat := range []struct{ glob, sub string }{
 		{filepath.Join(e.Env.OpenClashDir, "*.mmdb"), ""}, {filepath.Join(e.Env.OpenClashDir, "*.dat"), ""},
-		{filepath.Join(e.Env.SecDir, "airport_*.yaml"), "sec_providers"}, {filepath.Join(e.Env.RuleDir, "*.mrs"), "rule_provider"},
+		{filepath.Join(e.Env.SecDir, e.lkgGlob()), "sec_providers"}, {filepath.Join(e.Env.RuleDir, "*.mrs"), "rule_provider"},
 	} {
 		matches, _ := filepath.Glob(pat.glob)
 		for _, f := range matches {

@@ -145,6 +145,9 @@ func proxiesLen(v any) (int, bool) {
 }
 
 func (r *probeRun) airportProviders() (string, string, bool) {
+	if r.p.V4 {
+		return r.subProviders()
+	}
 	code, body := r.ctrlGet("http://" + r.ctrlBind + "/providers/proxies")
 	if code != "200" {
 		r.p.Warn("FAIL airport-providers: HTTP=" + orZeros(code))

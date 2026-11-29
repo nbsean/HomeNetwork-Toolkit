@@ -59,7 +59,7 @@ func (e *Engine) saveLKG() {
 	lkg := filepath.Join(e.Env.SecDir, ".lkg")
 	saved := 0
 	for _, dir := range []string{e.Env.SecDir, filepath.Join(e.Env.OpenClashDir, "proxy_provider")} {
-		matches, _ := filepath.Glob(filepath.Join(dir, "airport_*.yaml"))
+		matches, _ := filepath.Glob(filepath.Join(dir, e.lkgGlob()))
 		for _, f := range matches {
 			if !isFile(f) || !validProviderCache(f) {
 				continue
@@ -72,14 +72,14 @@ func (e *Engine) saveLKG() {
 		}
 	}
 	if saved > 0 {
-		e.Log("已备份 " + strconv.Itoa(saved) + " 份有效机场订阅缓存至 LKG 目录: " + lkg + " (chmod 600)")
+		e.Log(e.lkgSavedLine(saved, lkg))
 	}
 }
 
 // restoreLKGIfBroken ports restore_lkg_provider_caches_if_broken.
 func (e *Engine) restoreLKGIfBroken() {
 	lkg := filepath.Join(e.Env.SecDir, ".lkg")
-	matches, _ := filepath.Glob(filepath.Join(lkg, "airport_*.yaml"))
+	matches, _ := filepath.Glob(filepath.Join(lkg, e.lkgGlob()))
 	for _, f := range matches {
 		if !isFile(f) || !validProviderCache(f) {
 			continue

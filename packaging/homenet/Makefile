@@ -8,7 +8,8 @@
 # staged verbatim from the repository under share/ (same relative layout as
 # /usr/share/homenet). This package verifies the binary sha256 and installs:
 #   /usr/bin/homenet (0755)
-#   /usr/share/homenet/openclash/*.example.yaml, domestic-sensitive-direct.list
+#   /usr/share/homenet/openclash/*.example.yaml, domestic-sensitive-direct.list,
+#     HomeNet-v4.skeleton.yaml (v4 compiler data file, never embedded)
 #   /usr/share/homenet/{backup/backup-manager.sh,security/security-audit.sh,
 #     network/net-diag.sh} (0755): the permanent exec-legacy routes
 #     (`homenet backup|audit|diag` exec /bin/bash on them), hence +bash.
@@ -20,7 +21,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=homenet
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=5
+PKG_RELEASE:=6
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=HomeNetwork Toolkit
 
@@ -74,6 +75,7 @@ define Package/homenet/install
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/openclash/landing_nodes.example.yaml $(1)/usr/share/homenet/openclash/landing_nodes.example.yaml
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/openclash/secrets.example.yaml $(1)/usr/share/homenet/openclash/secrets.example.yaml
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/openclash/domestic-sensitive-direct.list $(1)/usr/share/homenet/openclash/domestic-sensitive-direct.list
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/openclash/HomeNet-v4.skeleton.yaml $(1)/usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/packaging/homenet/keep.d/homenet $(1)/lib/upgrade/keep.d/homenet
 endef

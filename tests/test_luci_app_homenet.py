@@ -307,13 +307,13 @@ class TestLuciAppHomenet(unittest.TestCase):
     # ------------------------------------------------------------------- tests
     def test_json_manifests_acl_and_menu_contract(self) -> None:
         acl = json.loads(_read(ACL_JSON))
-        self.assertEqual(set(acl.keys()), set(({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list")), "luci-app-homenet-diag": ("write", ("task_start_probe",)), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete"))})))  # T-C G3: exactly 3 groups (read / diag / admin)  # T-C V2-1: + intent_get/secret_list (read), intent_set/secret_set/secret_delete (admin)
+        self.assertEqual(set(acl.keys()), set(({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report")), "luci-app-homenet-diag": ("write", ("task_start_probe",)), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete"))})))  # T-C G3: exactly 3 groups (read / diag / admin)  # T-C V2-1: + intent_get/secret_list (read), intent_set/secret_set/secret_delete (admin)  # T-C V2-2: + audit_v4/render_report (read)
         group = acl["luci-app-homenet"]
         self.assertEqual(set(group.keys()), {"description", "read"})
         self.assertEqual(set(group["read"].keys()), {"ubus"})
-        self.assertEqual({name: (set(acl[name][spec[0]]["ubus"].keys()), sorted(acl[name][spec[0]]["ubus"]["homenet"])) for name, spec in ({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list")), "luci-app-homenet-diag": ("write", ("task_start_probe",)), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete"))}).items()}, {name: ({"homenet"}, sorted(spec[1])) for name, spec in ({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list")), "luci-app-homenet-diag": ("write", ("task_start_probe",)), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete"))}).items()})  # T-C G3: per group ubus objects == {homenet} and exact method set; each method in exactly one group  # T-C V2-1: + intent_get/secret_list (read), intent_set/secret_set/secret_delete (admin)
+        self.assertEqual({name: (set(acl[name][spec[0]]["ubus"].keys()), sorted(acl[name][spec[0]]["ubus"]["homenet"])) for name, spec in ({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report")), "luci-app-homenet-diag": ("write", ("task_start_probe",)), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete"))}).items()}, {name: ({"homenet"}, sorted(spec[1])) for name, spec in ({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report")), "luci-app-homenet-diag": ("write", ("task_start_probe",)), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete"))}).items()})  # T-C G3: per group ubus objects == {homenet} and exact method set; each method in exactly one group  # T-C V2-1: + intent_get/secret_list (read), intent_set/secret_set/secret_delete (admin)  # T-C V2-2: + audit_v4/render_report (read)
         raw_acl = _read(ACL_JSON).lower()
-        self.assertTrue(not any(m.startswith("task_start_") for m in group["read"]["ubus"]["homenet"]) and "write" not in group and all(set(acl[n].keys()) == {"description", "write"} for n in ({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list")), "luci-app-homenet-diag": ("write", ("task_start_probe",)), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete"))}) if n != "luci-app-homenet"))  # T-C G3: read group has no task_start_* and no write; write only in diag/admin  # T-C V2-1: + intent_get/secret_list (read), intent_set/secret_set/secret_delete (admin)
+        self.assertTrue(not any(m.startswith("task_start_") for m in group["read"]["ubus"]["homenet"]) and "write" not in group and all(set(acl[n].keys()) == {"description", "write"} for n in ({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report")), "luci-app-homenet-diag": ("write", ("task_start_probe",)), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete"))}) if n != "luci-app-homenet"))  # T-C G3: read group has no task_start_* and no write; write only in diag/admin  # T-C V2-1: + intent_get/secret_list (read), intent_set/secret_set/secret_delete (admin)  # T-C V2-2: + audit_v4/render_report (read)
         self.assertNotIn('"file"', raw_acl)
 
         menu = json.loads(_read(MENU_JSON))
@@ -348,9 +348,9 @@ class TestLuciAppHomenet(unittest.TestCase):
             listed = self._call(env, "", "list")
             self.assertEqual(listed.returncode, 0, listed.stderr)
             payload = json.loads(listed.stdout)
-            self.assertEqual(payload, {"status": {}, "audit": {}, "snapshots": {}, "task_start_probe": {}, "task_start_sync": {}, "task_start_apply": {}, "task_start_rollback": {"snapshot": "string"}, "task_status": {"task_id": "string"}, "intent_get": {}, "secret_list": {}, "intent_set": {"base_revision": 0, "intent": {}}, "secret_set": {"ref": "string", "type": "string", "value": "string", "fields": {}}, "secret_delete": {"ref": "string"}})  # T-C G4: go only (sh handler removed); exact 8 methods + signatures  # T-C V2-1: + 5 v4 configuration methods
+            self.assertEqual(payload, {"status": {}, "audit": {}, "snapshots": {}, "task_start_probe": {}, "task_start_sync": {}, "task_start_apply": {"generation_id": "string"}, "task_start_rollback": {"snapshot": "string"}, "task_status": {"task_id": "string"}, "intent_get": {}, "secret_list": {}, "intent_set": {"base_revision": 0, "intent": {}}, "secret_set": {"ref": "string", "type": "string", "value": "string", "fields": {}}, "secret_delete": {"ref": "string"}, "audit_v4": {}, "render_report": {"task_id": "string"}})  # T-C G4: go only (sh handler removed); exact 8 methods + signatures  # T-C V2-1: + 5 v4 configuration methods  # T-C V2-2: + audit_v4/render_report; task_start_apply optional generation_id
             for method in payload.values():
-                self.assertIn(method, ({}, {"snapshot": "string"}, {"task_id": "string"}, {"base_revision": 0, "intent": {}}, {"ref": "string", "type": "string", "value": "string", "fields": {}}, {"ref": "string"}))  # T-C G4: go only {} / rollback snapshot / status task_id  # T-C V2-1: + 3 v4 signature shapes
+                self.assertIn(method, ({}, {"snapshot": "string"}, {"task_id": "string"}, {"base_revision": 0, "intent": {}}, {"ref": "string", "type": "string", "value": "string", "fields": {}}, {"ref": "string"}, {"generation_id": "string"}))  # T-C G4: go only {} / rollback snapshot / status task_id  # T-C V2-1: + 3 v4 signature shapes  # T-C V2-2: + apply generation_id shape (render_report reuses task_id)
 
             status, raw = self._json_call(env, "status")
             self.assertTrue(status["ok"])
@@ -1023,7 +1023,7 @@ class TestLuciAppHomenet(unittest.TestCase):
                 timeout=120,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            ipk = os.path.join(out_dir, "luci-app-homenet_1.0.0-5_all.ipk")
+            ipk = os.path.join(out_dir, "luci-app-homenet_1.0.0-6_all.ipk")
             self.assertTrue(os.path.isfile(ipk), proc.stdout)
 
             with tarfile.open(ipk, "r:gz") as outer:
@@ -1043,7 +1043,7 @@ class TestLuciAppHomenet(unittest.TestCase):
                 self.assertIsNotNone(postinst)
                 postinst_text = postinst.read()
             self.assertIn("Package: luci-app-homenet", control_text)
-            self.assertIn("Version: 1.0.0-5", control_text)
+            self.assertIn("Version: 1.0.0-6", control_text)
             self.assertIn("Architecture: all", control_text)
             self.assertIn("Depends: luci-base, rpcd, homenet", control_text)
             self.assertIn(b"rpcd reload", postinst_text)

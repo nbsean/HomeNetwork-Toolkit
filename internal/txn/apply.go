@@ -15,6 +15,10 @@ import (
 // is active) restores the snapshot and exits 2 (restored) or 3 (restore
 // failed, pending kept).
 func (e *Engine) Apply(ctx context.Context) int {
+	md, ok, code := e.modeGate("apply")
+	if !ok {
+		return code
+	}
 	e.Log("=== [apply] flock 互斥 -> 代际校验 -> 完整快照 -> 持久化 pending -> 停服清缓存 -> 原子发布 -> 探活（0/1/2/3）===")
 	if e.DryRun {
 		e.applyDryRun()
@@ -26,7 +30,7 @@ func (e *Engine) Apply(ctx context.Context) int {
 	if !e.acquireLock() {
 		return ExitErr
 	}
-	gen, ok := e.applyPreflight(ctx)
+	gen, ok := e.preflightFor(ctx, md)
 	if !ok {
 		return ExitErr
 	}
@@ -100,6 +104,9 @@ func (e *Engine) phaseCleanCache(ctx context.Context) bool {
 
 func (e *Engine) phasePromote(ctx context.Context) bool {
 	e.writeState("PROMOTING", "")
+	if e.v4 != nil {
+		return e.promoteV4()
+	}
 	res := policy.StagingPromote(e.Env.StagingDir, e.Env.SecretsFile, e.Env.TargetCfg, e.Env.LandingFile, e.Env.HighRiskFile, e.ruleLink())
 	out, errText, code := res.OutText, res.ErrText, res.Code
 	e.passthrough([]byte(out), []byte(errText))
@@ -166,7 +173,9 @@ func (e *Engine) commit() int {
 	e.tx.mu.Lock()
 	e.tx.active = false
 	e.tx.mu.Unlock()
-	if e.tx.genID != "" {
+	if e.v4 != nil {
+		e.v4Commit()
+	} else if e.tx.genID != "" {
 		_ = policy.StagingCleanup(e.Env.StagingDir, e.tx.genID)
 	}
 	e.prune(e.Env.KeepSnapshots)
@@ -219,9 +228,9 @@ func (e *Engine) phaseUCI(ctx context.Context) bool {
 	if out, _, code, err := e.Run.Run(ctx, "uci", []string{"-q", "get", "openclash.config.dashboard_password"}, nil); err == nil && code == 0 {
 		dpw = trimOut(out)
 	}
-	ok := e.uci(ctx, nil, "set", "openclash.config.config_path="+e.Env.TargetCfg)
+	ok := e.uci(ctx, nil, "set", "openclash.config.config_path="+e.uciValue("config_path", e.Env.TargetCfg))
 	for _, kv := range uciManagedKeys {
-		ok = ok && e.uci(ctx, nil, "set", "openclash.config."+kv[0]+"="+kv[1])
+		ok = ok && e.uci(ctx, nil, "set", "openclash.config."+kv[0]+"="+e.uciValue(kv[0], kv[1]))
 	}
 	if !ok {
 		e.uciRevert(ctx)
