@@ -1,7 +1,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# luci-app-homenet - read-only LuCI views for HomeNetwork Toolkit.
+# luci-app-homenet - LuCI views and console for HomeNetwork Toolkit.
 #
 # Architecture independent and SDK friendly so the same definition builds on
 # 21.02, 23.05 and 24.10. The install list must stay identical to the payload
@@ -22,15 +22,16 @@ define Package/luci-app-homenet
   SECTION:=luci
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
-  TITLE:=HomeNetwork Toolkit read-only dashboard
+  TITLE:=HomeNetwork Toolkit dashboard and console
   DEPENDS:=+luci-base +rpcd +homenet
   PKGARCH:=all
 endef
 
 define Package/luci-app-homenet/description
- Read-only LuCI views (runtime overview, security audit, snapshot list) for
- the HomeNetwork Toolkit homenet CLI. The package exposes a single ubus read
- ACL and contains no write methods.
+ LuCI views (runtime overview, security audit, snapshot list) and the HomeNet
+ console for the HomeNetwork Toolkit homenet backend. Access is split into
+ three rpcd ACL groups: read (status, audit, snapshots, task status), diag
+ (connectivity probe task) and admin (sync, apply and rollback tasks).
 endef
 
 # Pure POSIX sh + LuCI JS payloads, nothing to compile. The explicit empty

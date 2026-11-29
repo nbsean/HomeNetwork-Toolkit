@@ -96,7 +96,7 @@ Priority: optional
 Maintainer: HomeNetwork Toolkit
 Architecture: $PKG_ARCH
 Installed-Size: $installed_size
-Description: Read-only LuCI views for HomeNetwork Toolkit
+Description: LuCI views and console for HomeNetwork Toolkit
 EOF
 
 # postinst/postrm: keep identical to the Makefile defines (see the comment
