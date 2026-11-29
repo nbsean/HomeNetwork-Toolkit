@@ -193,9 +193,9 @@ func (e *Engine) liveCfg() string {
 
 func (e *Engine) lkgSavedLine(saved int, lkg string) string {
 	if e.v4 != nil {
-		return "�ѱ��� " + strconv.Itoa(saved) + " ����Ч���Ļ����� LKG Ŀ¼: " + lkg + " (chmod 600)"
+		return "已备份 " + strconv.Itoa(saved) + " 份有效订阅缓存至 LKG 目录: " + lkg + " (chmod 600)"
 	}
-	return "�ѱ��� " + strconv.Itoa(saved) + " ����Ч�������Ļ����� LKG Ŀ¼: " + lkg + " (chmod 600)"
+	return "已备份 " + strconv.Itoa(saved) + " 份有效机场订阅缓存至 LKG 目录: " + lkg + " (chmod 600)"
 }
 
 // v4VerifyPolicy keeps the runtime identity checks of the v3 verifier and
@@ -204,11 +204,11 @@ func (e *Engine) v4VerifyPolicy(ctx context.Context, rendered string, exp runtim
 	p := e.ProbeEnv(true)
 	rt, tok := runtime.Locate(ctx, p.Locate, true, "")
 	if tok != "" {
-		e.Warn("RUNTIME_POLICY_DRIFT: �޷������к��Ľ��̶�λ��Ч�����ļ���ƫ���ֶ�: " + tok + "��")
+		e.Warn("RUNTIME_POLICY_DRIFT: 无法从运行核心进程定位生效配置文件（偏离字段: " + tok + "）")
 		return false
 	}
 	if exp.PID != "" && rt != exp {
-		e.Warn("RUNTIME_POLICY_DRIFT: ̽������У��ǰ������ݷ����仯��ƫ���ֶ�: runtime_core_identity_changed��")
+		e.Warn("RUNTIME_POLICY_DRIFT: 探活后策略校验前核心身份发生变化（偏离字段: runtime_core_identity_changed）")
 		return false
 	}
 	return e.v4Verify(rt.Cfg)
