@@ -48,6 +48,8 @@ EXPECTED_ENTRIES = [
      "luci.controller.homenet"),
     ("admin/services/homenet/audit", "template", "homenet/audit", "安全审计与快照", "20", "nil",
      "luci.controller.homenet"),
+    ("admin/services/homenet/console", "template", "homenet/console", "HomeNet 控制台", "30", "nil",
+     "luci.controller.homenet"),
 ]
 
 LOADERS = ("direct", "bytecode")

@@ -12,7 +12,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-homenet
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=HomeNetwork Toolkit
 
@@ -56,11 +56,19 @@ define Package/luci-app-homenet/install
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/homenet
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/homenet/overview.js $(1)/www/luci-static/resources/view/homenet/overview.js
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/homenet/audit.js $(1)/www/luci-static/resources/view/homenet/audit.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/homenet/console.js $(1)/www/luci-static/resources/view/homenet/console.js
+	$(INSTALL_DIR) $(1)/www/luci-static/resources/homenet
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-core.js $(1)/www/luci-static/resources/homenet/hn-core.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-qr.js $(1)/www/luci-static/resources/homenet/hn-qr.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-common.js $(1)/www/luci-static/resources/homenet/hn-common.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-app.js $(1)/www/luci-static/resources/homenet/hn-app.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn.css $(1)/www/luci-static/resources/homenet/hn.css
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/controller
 	$(INSTALL_DATA) ./root/usr/lib/lua/luci/controller/homenet.lua $(1)/usr/lib/lua/luci/controller/homenet.lua
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/view/homenet
 	$(INSTALL_DATA) ./root/usr/lib/lua/luci/view/homenet/overview.htm $(1)/usr/lib/lua/luci/view/homenet/overview.htm
 	$(INSTALL_DATA) ./root/usr/lib/lua/luci/view/homenet/audit.htm $(1)/usr/lib/lua/luci/view/homenet/audit.htm
+	$(INSTALL_DATA) ./root/usr/lib/lua/luci/view/homenet/console.htm $(1)/usr/lib/lua/luci/view/homenet/console.htm
 endef
 
 # postinst/postrm must stay byte-identical (after $$ -> $) to the scripts

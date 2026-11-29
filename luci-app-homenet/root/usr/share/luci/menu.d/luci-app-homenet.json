@@ -37,5 +37,18 @@
 				"luci-app-homenet"
 			]
 		}
+	},
+	"admin/services/homenet/console": {
+		"title": "HomeNet 控制台",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "homenet/console"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-homenet"
+			]
+		}
 	}
 }
