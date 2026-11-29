@@ -1,0 +1,62 @@
+'use strict';
+// Minimal LuCI 2 runtime stub for QA only (never shipped). It provides just
+// what the real view/homenet/console.js uses: L.resource, E(), view.extend()
+// and rpc.declare() over /ubus. The view source is fetched unmodified and
+// evaluated the way LuCI's class loader does (function body with the
+// required classes as arguments). The LuCI 2 session normally comes from the
+// LuCI login; this stub logs in once with the QA fixture account.
+(function () {
+	var sid = null;
+	var seq = 0;
+
+	function post(params) {
+		return fetch('/ubus', {
+			method: 'POST', headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ jsonrpc: '2.0', id: ++seq, method: 'call', params: params })
+		}).then(function (r) { return r.json(); });
+	}
+
+	function E(tag, attrs, kids) {
+		var n = document.createElement(tag);
+		Object.keys(attrs || {}).forEach(function (k) {
+			var v = attrs[k];
+			if (typeof v === 'function') n.addEventListener(k, v);
+			else if (v != null) n.setAttribute(k, v);
+		});
+		[].concat(kids || []).forEach(function (c) { n.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
+		return n;
+	}
+
+	var rpc = {
+		declare: function (d) {
+			return function () {
+				var args = arguments, p = {};
+				(d.params || []).forEach(function (k, i) { if (args[i] !== undefined) p[k] = args[i]; });
+				return post([ sid, d.object, d.method, p ]).then(function (msg) {
+					if (msg.error)
+						throw new Error('RPC call to ' + d.object + '/' + d.method + ' failed with ubus RPC error code ' + msg.error.code + ': ' + msg.error.message);
+					var res = msg.result;
+					if (!Array.isArray(res)) throw new Error('bad reply');
+					return res[0] === 0 ? res[1] : res[0];
+				});
+			};
+		}
+	};
+
+	var view = { extend: function (o) { return o; } };
+	window.L = { resource: function (p) { return '/luci-static/resources/' + p; } };
+	window.E = E;
+
+	post([ '00000000000000000000000000000000', 'session', 'login', { username: 'root', password: 'qa-fixture-pw' } ]).then(function (msg) {
+		sid = msg.result[1].ubus_rpc_session;
+		return fetch('/luci-static/resources/view/homenet/console.js').then(function (r) { return r.text(); });
+	}).then(function (src) {
+		/* jshint evil:true */
+		var v = (new Function('view', 'rpc', src))(view, rpc);
+		return Promise.resolve(v.load()).then(function (d) { return v.render(d); });
+	}).then(function (node) {
+		var host = document.getElementById('view');
+		while (host.firstChild) host.removeChild(host.firstChild);
+		host.appendChild(node);
+	});
+}());

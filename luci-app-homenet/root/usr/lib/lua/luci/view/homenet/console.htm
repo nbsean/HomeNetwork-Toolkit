@@ -1,0 +1,10 @@
+<%+header%>
+<!-- HomeNet console, QWRT / LuCI 1 static shell: mount point and scripts only. -->
+<link rel="stylesheet" href="/luci-static/resources/homenet/hn.css">
+<div id="hn-mount"><p>正在加载 HomeNet…</p></div>
+<script src="/luci-static/resources/homenet/hn-core.js"></script>
+<script src="/luci-static/resources/homenet/hn-qr.js"></script>
+<script src="/luci-static/resources/homenet/hn-common.js"></script>
+<script src="/luci-static/resources/homenet/hn-app.js"></script>
+<script>HomeNet.boot(document.getElementById('hn-mount'), { kind: 'qwrt', endpoint: '/ubus' });</script>
+<%+footer%>
