@@ -138,13 +138,13 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	var m map[string]map[string]any                                 // T-C V2-1: values may be int / table
-	if err := json.Unmarshal(out, &m); err != nil || len(m) != 13 { // T-C V2-1: 8 -> 13
+	if err := json.Unmarshal(out, &m); err != nil || len(m) != 15 { // T-C V2-1: 8 -> 13  // T-C V2-2: 13 -> 15
 		t.Fatalf("list: %s", out)
 	}
 	if m["task_start_rollback"]["snapshot"] != "string" || m["task_status"]["task_id"] != "string" || len(m["task_start_rollback"]) != 1 || len(m["task_status"]) != 1 {
 		t.Fatalf("signatures: %s", out)
 	}
-	for _, k := range []string{"status", "audit", "snapshots", "task_start_probe", "task_start_sync", "task_start_apply"} {
+	for _, k := range []string{"status", "audit", "snapshots", "task_start_probe", "task_start_sync"} { // T-C V2-2: task_start_apply now has an optional generation_id (asserted below)
 		if v, ok := m[k]; !ok || len(v) != 0 {
 			t.Fatalf("%s signature: %s", k, out)
 		}
@@ -155,11 +155,14 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 	isInt := func(v any) bool { _, ok := v.(float64); return ok }
 	isStr := func(v any) bool { return v == "string" }
 	want := map[string]map[string]func(any) bool{
-		"intent_get":    {},
-		"secret_list":   {},
-		"intent_set":    {"base_revision": isInt, "intent": isTable},
-		"secret_set":    {"ref": isStr, "type": isStr, "value": isStr, "fields": isTable},
-		"secret_delete": {"ref": isStr},
+		"intent_get":       {},
+		"secret_list":      {},
+		"intent_set":       {"base_revision": isInt, "intent": isTable},
+		"secret_set":       {"ref": isStr, "type": isStr, "value": isStr, "fields": isTable},
+		"secret_delete":    {"ref": isStr},
+		"audit_v4":         {},                       // T-C V2-2
+		"render_report":    {"task_id": isStr},       // T-C V2-2
+		"task_start_apply": {"generation_id": isStr}, // T-C V2-2
 	}
 	for name, keys := range want {
 		got, ok := m[name]

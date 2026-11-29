@@ -55,6 +55,15 @@ type Engine struct {
 	RoutedSignals bool
 	Look          func(name string) string // PATH lookup for probe tools
 
+	// v4 (T-C V2-2): EtcDir overrides $HOMENET_ETC (tests); GenerationID is
+	// the generation apply must bind ("" = legacy behaviour); GenerationOut
+	// and Stale report the bound generation and an E_STALE refusal.
+	EtcDir        string
+	GenerationID  string
+	GenerationOut string
+	Stale         bool
+
+	v4      *v4State
 	release func()
 	// commitHook runs right after the commit window opens (test seam only;
 	// nil in production, never read from the environment).

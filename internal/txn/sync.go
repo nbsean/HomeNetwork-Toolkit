@@ -19,6 +19,11 @@ import (
 // staging pointer. The engine subcommands run natively (policy), not via
 // `__engine` subprocesses. ok exit 0, any error exit 1 (bash `err`).
 func (e *Engine) Sync(ctx context.Context) int {
+	if md, ok, code := e.modeGate("sync"); !ok {
+		return code
+	} else if md.V4() {
+		return e.syncV4(ctx, md)
+	}
 	e.Log("=== [sync] 统一互斥 -> 独立 generation 暂存渲染 -> 内核静态预检 -> 原子代际登记 ===")
 	if !isFile(e.Env.SecretsFile) {
 		return e.fail("未找到 " + e.Env.SecretsFile + "，请先执行: ./homenet init")

@@ -1,0 +1,158 @@
+package compiler
+
+import (
+	"errors"
+	"strings"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
+)
+
+// Validated is a compiled config that passed every invariant twice: once
+// on the in-memory model and once on the model re-read from the generated
+// text through the bounded YAML entry (I-5). Its fields are unexported, so
+// no other package can construct or alter one; the zero value is refused
+// by the staging writer. Only Compile returns a non-zero Validated.
+type Validated struct {
+	text          []byte
+	intentSHA256  string
+	secretsSHA256 string
+	findings      []Finding
+	stats         Stats
+	ok            bool
+}
+
+// Stats is the structural summary used by render_report diffs.
+type Stats struct {
+	Groups  map[string]string `json:"groups"` // name -> member signature
+	Proxies int               `json:"proxies"`
+	Rules   map[string]int    `json:"rules"`
+}
+
+// Findings are the (warn/info) findings of a successful compile.
+func (v Validated) Findings() []Finding { return append([]Finding{}, v.findings...) }
+
+// Stats returns the structural summary.
+func (v Validated) Stats() Stats { return v.stats }
+
+// IntentSHA256 / SecretsSHA256 are the input digests the text derives from.
+func (v Validated) IntentSHA256() string  { return v.intentSHA256 }
+func (v Validated) SecretsSHA256() string { return v.secretsSHA256 }
+
+// CompileError carries the fail findings of a refused compile.
+type CompileError struct{ Findings []Finding }
+
+func (e *CompileError) Error() string { return "v4 compile refused" }
+
+// Compile turns a v4 mode (valid intent + vault) and the skeleton into a
+// Validated config. Any invariant failure, in memory or after re-parsing
+// the text, is a *CompileError and nothing is returned.
+func Compile(md Mode, skeleton []byte) (Validated, error) {
+	if !md.V4() || md.Vault == nil || !regionsMatchIntent() {
+		return Validated{}, ErrInvalidIntent
+	}
+	doc := md.Intent.Doc
+	p := newPlan(doc)
+	m := p.build()
+	rules := p.rules(doc, personalList(doc, md.Vault))
+	for _, r := range rules {
+		m.rules = append(m.rules, r.text)
+	}
+	exp := p.expectOf()
+	fs := append(checkModel(m, exp, ""), checkRuleOrder(rules)...)
+	if hasFail(fs) {
+		return Validated{}, &CompileError{fs}
+	}
+	text, err := render(p, m, rules, md.Vault, doc, string(skeleton))
+	if err != nil {
+		return Validated{}, &CompileError{[]Finding{{"render", sevFail, "config"}}}
+	}
+	if rf := recheck(text, exp, m.rules); hasFail(rf) {
+		return Validated{}, &CompileError{rf}
+	}
+	return Validated{text: text, intentSHA256: md.IntentSHA256, secretsSHA256: md.SecretsSHA256,
+		findings: fs, stats: statsOf(m, rules), ok: true}, nil
+}
+
+func personalList(doc map[string]any, st *vault.Store) string {
+	ref := asStr(doc["personal_ref"])
+	if ref == "" {
+		return ""
+	}
+	c, ok := st.Cred(ref)
+	if !ok || c.Type != vault.TypeDomainList {
+		return ""
+	}
+	return c.Value
+}
+
+func subRefs(doc map[string]any) map[string]string {
+	out := map[string]string{}
+	for _, a := range asList(doc["airports"]) {
+		m := asMap(a)
+		out[asStr(m["id"])] = asStr(m["subscription_ref"])
+	}
+	return out
+}
+
+func render(p *plan, m *model, rules []taggedRule, st *vault.Store, doc map[string]any, skel string) ([]byte, error) {
+	base, err := injectSkeleton(skel, p.general, fakeIPFilters(doc))
+	if err != nil {
+		return nil, err
+	}
+	e := &emitter{}
+	e.b.WriteString(strings.TrimRight(base, "\n") + "\n\n")
+	if err := e.proxies(p, st); err != nil {
+		return nil, err
+	}
+	if err := e.providers(p, st, subRefs(doc)); err != nil {
+		return nil, err
+	}
+	e.groups(m, p)
+	texts := make([]string, len(rules))
+	for i, r := range rules {
+		texts[i] = r.text
+	}
+	e.rules(texts)
+	if e.b.Len() > policy.MaxRuntimePolicyBytes {
+		return nil, errors.New("config too large")
+	}
+	return []byte(e.b.String()), nil
+}
+
+func statsOf(m *model, rules []taggedRule) Stats {
+	s := Stats{Groups: map[string]string{}, Proxies: len(m.proxies), Rules: map[string]int{}}
+	for _, g := range m.groups {
+		sig := g.typ + "|" + strings.Join(g.proxies, ",") + "|" + strings.Join(g.use, ",")
+		s.Groups[g.name] = sha256Hex([]byte(sig))[:12]
+	}
+	for _, r := range rules {
+		s.Rules[segName(r.seg)]++
+	}
+	return s
+}
+
+// recheck is I-5: re-parse the generated text through the bounded entry
+// (4 MiB, aliases forbidden) and run the same checks on what was read
+// back; the rules must also be exactly the ordered list that passed the
+// C1-C10 check.
+func recheck(text []byte, exp expect, want []string) []Finding {
+	root, err := policy.ParseBoundedYAML(text, policy.MaxRuntimePolicyBytes, 0)
+	if err != nil || root.Kind != policy.YMap {
+		return []Finding{{"i5_reparse", sevFail, "config"}}
+	}
+	m, ok := modelFromYAML(root)
+	if !ok {
+		return []Finding{{"i5_reparse", sevFail, "config"}}
+	}
+	fs := checkModel(m, exp, "")
+	if strings.Join(m.rules, "\n") != strings.Join(want, "\n") {
+		fs = append(fs, Finding{"i5_rules_drift", sevFail, "rules"})
+	}
+	for i := range fs {
+		if fs[i].Severity == sevFail {
+			fs[i].Code = "i5_" + strings.TrimPrefix(fs[i].Code, "i5_")
+		}
+	}
+	return fs
+}

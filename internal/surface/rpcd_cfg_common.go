@@ -81,13 +81,23 @@ func cfgSignatures() map[string]any {
 }
 
 func isCfgMethod(m string) bool {
-	_, ok := cfgMethods[m]
+	_, ok := lookupCfg(m)
 	return ok
+}
+
+// lookupCfg finds a method in the configuration table or in the v4 report
+// table (T-C V2-2); both run through callCfg.
+func lookupCfg(m string) (cfgMethod, bool) {
+	if spec, ok := cfgMethods[m]; ok {
+		return spec, true
+	}
+	spec, ok := cfgReportMethods[m]
+	return spec, ok
 }
 
 // callCfg is the single entry of every v4 method (exit 0 on every result).
 func callCfg(method string) int {
-	spec := cfgMethods[method]
+	spec, _ := lookupCfg(method)
 	p, ok := readCfgParams(os.Stdin, spec.params)
 	if !ok {
 		return emitCfg(method, cfgErr(codeInvalidParam))

@@ -23,7 +23,7 @@ func (e *Engine) createSnapshot() string {
 	}
 	e.prune(keep)
 	res := policy.CreateSnapshot(e.Env.BackupDir, e.Env.SnapshotRoot, e.Env.OpenClashDir,
-		e.Env.MinFreeMiB, e.Env.TargetCfg, e.Env.LandingFile, e.Env.HighRiskFile, e.ruleLink(), e.Env.SecretsFile, e.Env.RestoreRoot)
+		e.Env.MinFreeMiB, e.liveCfg(), e.Env.LandingFile, e.Env.HighRiskFile, e.ruleLink(), e.Env.SecretsFile, e.Env.RestoreRoot)
 	out, errText, code := res.OutText, res.ErrText, res.Code
 	e.stderrRaw(errText)
 	if code != 0 {

@@ -9,7 +9,9 @@
 					"snapshots",
 					"task_status",
 					"intent_get",
-					"secret_list"
+					"secret_list",
+					"audit_v4",
+					"render_report"
 				]
 			}
 		}

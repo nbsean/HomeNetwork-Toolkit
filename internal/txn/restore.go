@@ -68,7 +68,7 @@ func (e *Engine) restoreSnapshot(ctx context.Context, snap string) bool {
 }
 
 func (e *Engine) checkRestoredConfig(ctx context.Context) bool {
-	cfg := e.Env.TargetCfg
+	cfg := e.liveCfg()
 	if !isFile(cfg) {
 		return true
 	}

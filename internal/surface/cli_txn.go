@@ -3,6 +3,7 @@ package surface
 import (
 	"context"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/runtime"
 )
 
@@ -16,9 +17,15 @@ func cmdSync(c *cli, _ []string) int {
 	return e.Sync(context.Background())
 }
 
-func cmdApply(c *cli, _ []string) int {
+func cmdApply(c *cli, args []string) int {
 	e := c.newEngine()
 	defer e.Close()
+	if gen, ok := applyGenerationArg(args); !ok {
+		c.err("用法: homenet apply [--generation <id>]")
+		return 1
+	} else {
+		e.GenerationID = gen
+	}
 	return e.Apply(context.Background())
 }
 
@@ -66,4 +73,16 @@ func cmdTestLocateCfg(c *cli, args []string) int {
 	}
 	c.stdout("pid=" + id.PID + "\tticks=" + id.Ticks + "\tcfg=" + id.Cfg + "\n")
 	return 0
+}
+
+// applyGenerationArg parses the optional `--generation <id>` of apply.
+// Without it the legacy behaviour (extra words ignored) is unchanged.
+func applyGenerationArg(args []string) (string, bool) {
+	if len(args) == 0 || args[0] != "--generation" {
+		return "", true
+	}
+	if len(args) == 2 && compiler.ValidGenerationID(args[1]) {
+		return args[1], true
+	}
+	return "", false
 }

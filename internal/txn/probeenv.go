@@ -28,6 +28,7 @@ func (e *Engine) ProbeEnv(inApply bool) runtime.ProbeEnv {
 		Attempts:        e.Env.ProbeAttempts,
 		DatapathVerify:  e.Env.ProbeDatapathVerify,
 		InApply:         inApply,
+		V4:              e.v4 != nil,
 		Log:             e.Log,
 		Warn:            e.Warn,
 		Sleep:           func(s int) { e.sleep(context.Background(), s) },
@@ -40,12 +41,16 @@ func (e *Engine) ProbeEnv(inApply bool) runtime.ProbeEnv {
 // the probe-locked identity (fail → 12). 11/12 never leave txn.
 func (e *Engine) probePhase(ctx context.Context) int {
 	p := e.ProbeEnv(true)
-	p.WaitReady(ctx, e.Env.TargetCfg, e.Env.ApplySettleSecs, e.Env.ApplyReadyTimeout)
+	cfg := e.liveCfg()
+	if e.v4 != nil {
+		p.LandingFile = ""
+	}
+	p.WaitReady(ctx, cfg, e.Env.ApplySettleSecs, e.Env.ApplyReadyTimeout)
 	probe := e.Probe
 	if probe == nil {
 		probe = p.ProbeConnectivity
 	}
-	id, ok := probe(ctx, e.Env.TargetCfg)
+	id, ok := probe(ctx, cfg)
 	if !ok {
 		return probeFailed
 	}
@@ -53,11 +58,14 @@ func (e *Engine) probePhase(ctx context.Context) int {
 		return probeFailed
 	}
 	verify := e.Verify
+	if verify == nil && e.v4 != nil {
+		verify = e.v4VerifyPolicy
+	}
 	if verify == nil {
 		v := runtime.PolicyEnv{Probe: p, OpenClashDir: e.Env.OpenClashDir, SecDir: e.Env.SecDir, RuntimeCoreSmart: e.Env.RuntimeCoreSmart}
 		verify = v.VerifyRuntimePolicy
 	}
-	if !verify(ctx, e.Env.TargetCfg, id) {
+	if !verify(ctx, cfg, id) {
 		return policyFailed
 	}
 	return 0

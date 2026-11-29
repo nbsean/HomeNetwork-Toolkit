@@ -218,16 +218,18 @@ func TestIOConfinedToSurface(t *testing.T) {
 
 const modPath = "github.com/nbsean/HomeNetwork-Toolkit"
 
-// internalDeps is the blueprint §1.2 / ruling C2-1 dependency graph: each of
-// the exactly 7 internal packages may import only the listed internal
-// packages. Anything else (reverse, same-level, unknown) fails.
+// internalDeps is the §1.2 / ruling C2-1 dependency graph: each
+// internal package listed here (the 7 v3 core packages plus the v4 domain
+// packages) may import only the listed internal packages. Anything else
+// (reverse, same-level, unknown) fails.
 var internalDeps = map[string][]string{
-	"surface": {"task", "txn", "runtime", "policy", "platform", "redact", "intent", "vault"},
+	"surface": {"task", "txn", "runtime", "policy", "platform", "redact", "intent", "vault", "compiler"}, // T-C V2-2: + compiler
 	// v4 domain packages (T-C, V2-1): one-way, never back into the v3 core.
 	"intent":   {"vault", "platform", "redact"},
 	"vault":    {"policy", "platform", "redact"},
-	"txn":      {"runtime", "policy", "platform", "redact"},
-	"runtime":  {"policy", "platform", "redact"},
+	"compiler": {"intent", "vault", "policy", "platform", "redact"},                        // T-C V2-2
+	"txn":      {"runtime", "policy", "platform", "redact", "compiler", "intent", "vault"}, // T-C V2-2: + compiler, intent, vault
+	"runtime":  {"policy", "platform", "redact", "intent", "compiler"},                     // T-C V2-2: + intent, compiler
 	"policy":   {"platform", "redact"},
 	"task":     {"platform", "redact"},
 	"redact":   {},

@@ -17,7 +17,7 @@ set -eu
 
 PKG_NAME=homenet
 PKG_VERSION=1.0.0
-PKG_RELEASE=5
+PKG_RELEASE=6
 PKG_DEPENDS="bash"
 
 # "<mode> <destination path> <repo source | @BINARY@>"
@@ -36,6 +36,7 @@ MANIFEST="
 0644 usr/share/homenet/openclash/landing_nodes.example.yaml openclash/landing_nodes.example.yaml
 0644 usr/share/homenet/openclash/secrets.example.yaml openclash/secrets.example.yaml
 0644 usr/share/homenet/openclash/domestic-sensitive-direct.list openclash/domestic-sensitive-direct.list
+0644 usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml openclash/HomeNet-v4.skeleton.yaml
 0644 lib/upgrade/keep.d/homenet packaging/homenet/keep.d/homenet
 "
 

@@ -1,0 +1,378 @@
+package compiler
+
+import (
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
+)
+
+// Builder of the in-memory model from a validated intent document. Every
+// open policy choice is a row in tables.go; this file only expands them.
+
+type sub struct {
+	id, role, filter string
+	priority, health int
+}
+
+type selfNode struct {
+	id, region, mode, ref, dialer, name string
+}
+
+// plan is the intent reduced to what the compiler needs.
+type plan struct {
+	subs      []sub
+	regions   []string
+	nodes     []selfNode
+	pools     []map[string]any
+	general   map[string]any
+	sensitive map[string]any
+	profile   string
+	health    int
+}
+
+func asList(x any) []any {
+	l, _ := x.([]any)
+	return l
+}
+
+func asMap(x any) map[string]any {
+	m, _ := x.(map[string]any)
+	if m == nil {
+		return map[string]any{}
+	}
+	return m
+}
+
+func asStr(x any) string {
+	s, _ := x.(string)
+	return s
+}
+
+func asInt(x any) int {
+	n, _ := x.(int)
+	return n
+}
+
+func regionRow(code string) int {
+	for i, r := range regionTable {
+		if r.code == code {
+			return i
+		}
+	}
+	return -1
+}
+
+func newPlan(doc map[string]any) *plan {
+	p := &plan{general: asMap(doc["general"]), sensitive: asMap(doc["sensitive"])}
+	if p.profile = asStr(p.general["rule_profile"]); p.profile == "" {
+		p.profile = "standard"
+	}
+	p.health = asInt(p.general["health_interval_s"])
+	if p.health == 0 {
+		p.health = 300
+	}
+	for _, a := range asList(doc["airports"]) {
+		m := asMap(a)
+		s := sub{id: asStr(m["id"]), role: asStr(m["role"]), filter: asStr(m["filter"]), priority: asInt(m["priority"]), health: asInt(m["health_interval_s"])}
+		if s.health == 0 {
+			s.health = p.health
+		}
+		p.subs = append(p.subs, s)
+	}
+	sort.SliceStable(p.subs, func(i, j int) bool { return p.subs[i].priority < p.subs[j].priority })
+	p.regions = planRegions(doc)
+	for _, n := range asList(doc["self_nodes"]) {
+		p.nodes = append(p.nodes, p.selfNode(asMap(n)))
+	}
+	for _, x := range asList(doc["self_pools"]) {
+		p.pools = append(p.pools, asMap(x))
+	}
+	return p
+}
+
+// planRegions: the regions with self nodes or relay pins, in table order.
+func planRegions(doc map[string]any) []string {
+	want := map[string]bool{}
+	for _, n := range asList(doc["self_nodes"]) {
+		m := asMap(n)
+		want[asStr(m["region"])] = true
+		if r := asStr(asMap(m["via"])["region"]); r != "" {
+			want[r] = true
+		}
+	}
+	var out []string
+	for _, r := range regionTable {
+		if want[r.code] {
+			out = append(out, r.code)
+		}
+	}
+	return out
+}
+
+func regionGroup(region, id string) string {
+	return regionTable[regionRow(region)].flag + " " + region + "-" + id
+}
+
+func (p *plan) selfNode(m map[string]any) selfNode {
+	n := selfNode{id: asStr(m["id"]), region: asStr(m["region"]), mode: asStr(m["mode"]), ref: asStr(m["node_ref"])}
+	if n.mode == "relay" {
+		n.name = n.region + "-Self-Relay-" + n.id
+		via := asMap(m["via"])
+		switch {
+		case asStr(via["role"]) == "low_cost":
+			n.dialer = gLow
+		case asStr(via["role"]) != "":
+			n.dialer = gStd
+		case asStr(via["region"]) != "":
+			n.dialer = regionGroup(asStr(via["region"]), asStr(via["airport"]))
+		default:
+			n.dialer = subGroupPrefix + asStr(via["airport"])
+		}
+	} else {
+		n.name = n.region + "-Self-Direct-" + n.id
+	}
+	return n
+}
+
+// build expands the plan into the structural model (no credentials).
+func (p *plan) build() *model {
+	m := newModel()
+	for _, n := range p.nodes {
+		m.addProxy(proxyNode{name: n.name, dialer: n.dialer})
+	}
+	for _, s := range p.subs {
+		m.providers[providerPrefix+s.id] = provider{exclude: selfExclude, lazy: true}
+	}
+	p.subscriptionGroups(m)
+	p.frontendGroups(m)
+	p.selfGroups(m)
+	p.sensitiveGroups(m)
+	p.businessGroups(m)
+	return m
+}
+
+func urlTest(name, use string) group {
+	return group{name: name, typ: "url-test", use: []string{use}}
+}
+
+func (p *plan) subscriptionGroups(m *model) {
+	for _, s := range p.subs {
+		m.addGroup(urlTest(subGroupPrefix+s.id, providerPrefix+s.id))
+		for _, r := range p.regions {
+			m.addGroup(urlTest(regionGroup(r, s.id), providerPrefix+s.id))
+		}
+	}
+	if len(p.subs) < 2 {
+		return
+	}
+	for _, r := range p.regions {
+		g := group{name: regionTable[regionRow(r)].flag + " " + r + backupSuffix, typ: "fallback"}
+		for _, s := range p.subs {
+			g.proxies = append(g.proxies, regionGroup(r, s.id))
+		}
+		m.addGroup(g)
+	}
+	ordered := append([]sub{}, p.subs...)
+	sort.SliceStable(ordered, func(i, j int) bool { return roleWeight[ordered[i].role] < roleWeight[ordered[j].role] })
+	g := group{name: gGlobal, typ: "fallback"}
+	for _, s := range ordered {
+		g.proxies = append(g.proxies, subGroupPrefix+s.id)
+	}
+	m.addGroup(g)
+}
+
+// frontendGroups: 🚀 标准前置 = standard subscriptions (+ global fallback
+// when N>=2; the single subscription when N=1); 💰 低成本前置 = low_cost
+// subscriptions, then 🚀 标准前置.
+func (p *plan) frontendGroups(m *model) {
+	std := group{name: gStd, typ: "fallback"}
+	low := group{name: gLow, typ: "fallback"}
+	for _, s := range p.subs {
+		switch {
+		case len(p.subs) == 1:
+			std.proxies = append(std.proxies, subGroupPrefix+s.id)
+		case s.role == "standard":
+			std.proxies = append(std.proxies, subGroupPrefix+s.id)
+		case s.role == "low_cost":
+			low.proxies = append(low.proxies, subGroupPrefix+s.id)
+		}
+	}
+	if len(p.subs) >= 2 {
+		std.proxies = append(std.proxies, gGlobal)
+	}
+	low.proxies = append(low.proxies, gStd)
+	m.addGroup(std)
+	m.addGroup(low)
+}
+
+func (p *plan) nodeName(id string) string {
+	for _, n := range p.nodes {
+		if n.id == id {
+			return n.name
+		}
+	}
+	return ""
+}
+
+func (p *plan) selfGroups(m *model) {
+	for _, pool := range p.pools {
+		g := group{name: poolGroupPrefix + asStr(pool["id"]), typ: asStr(pool["strategy"])}
+		if g.typ == "" {
+			g.typ = "fallback"
+		}
+		for _, id := range asList(pool["members"]) {
+			g.proxies = append(g.proxies, p.nodeName(asStr(id)))
+		}
+		m.addGroup(g)
+	}
+	direct := group{name: gSelfDirect, typ: "fallback"}
+	relay := group{name: gSelfRelay, typ: "fallback"}
+	for _, n := range p.nodes {
+		if n.mode == "relay" {
+			relay.proxies = append(relay.proxies, n.name)
+		} else {
+			direct.proxies = append(direct.proxies, n.name)
+		}
+	}
+	direct.proxies = append(direct.proxies, "REJECT")
+	relay.proxies = append(relay.proxies, "REJECT")
+	m.addGroup(direct)
+	m.addGroup(relay)
+}
+
+// sensitiveGroups is the I-4 shape: fallback [bound pools..., REJECT];
+// fail_closed=false with fallback PROXY ends in Proxies instead. Never
+// DIRECT.
+func (p *plan) sensitiveGroups(m *model) {
+	for _, s := range sensitiveTable {
+		cfg := asMap(p.sensitive[s.key])
+		g := group{name: s.group, typ: "fallback"}
+		for _, id := range asList(cfg["pools"]) {
+			g.proxies = append(g.proxies, poolGroupPrefix+asStr(id))
+		}
+		tail := "REJECT"
+		if cfg["fail_closed"] == false && asStr(cfg["fallback"]) == "PROXY" {
+			tail = gProxies
+		}
+		g.proxies = append(g.proxies, tail)
+		m.addGroup(g)
+	}
+}
+
+func (p *plan) businessGroups(m *model) {
+	upstream := gGlobal
+	if len(p.subs) == 1 {
+		upstream = subGroupPrefix + p.subs[0].id
+	}
+	proxies := group{name: gProxies, typ: "fallback"}
+	if id := asStr(p.general["default_landing_pool"]); id != "" {
+		proxies.proxies = append(proxies.proxies, poolGroupPrefix+id)
+	}
+	proxies.proxies = append(proxies.proxies, upstream)
+	cost := group{name: gCost, typ: "fallback"}
+	if id := asStr(p.general["low_cost_pool"]); id != "" {
+		cost.proxies = append(cost.proxies, poolGroupPrefix+id)
+	}
+	cost.proxies = append(cost.proxies, gProxies)
+	m.addGroup(proxies)
+	m.addGroup(cost)
+	sel := func(name string, members ...string) { m.addGroup(group{name: name, typ: "select", proxies: members}) }
+	sel(gDirect1st, "DIRECT", gProxies)
+	if p.profile != "minimal" {
+		sel(gNetflix, gProxies, gCost)
+		sel(gYouTube, gProxies, gCost)
+		sel(gStream, gProxies, gCost)
+	}
+	sel(gChina, "DIRECT", gProxies)
+	sel(gNoMatch, gProxies, "DIRECT")
+}
+
+// expectOf derives the I-4 expectation from the plan.
+func (p *plan) expectOf() expect {
+	e := expect{sensitive: map[string]bool{}}
+	for _, s := range sensitiveTable {
+		e.sensitive[s.group] = asMap(p.sensitive[s.key])["fail_closed"] != false
+	}
+	return e
+}
+
+// rules emits C1..C10 with their segment tags. personal is the C4 domain
+// list (already resolved from the vault, "" when none).
+func (p *plan) rules(doc map[string]any, personal string) []taggedRule {
+	var out []taggedRule
+	add := func(seg uint8, s string) { out = append(out, taggedRule{seg, s}) }
+	for _, r := range asList(doc["custom_rules"]) {
+		add(segCustom, customRule(asMap(r)))
+	}
+	for _, t := range asList(doc["tunnels"]) {
+		for _, c := range asList(asMap(t)["cidrs"]) {
+			typ := "IP-CIDR"
+			if strings.Contains(asStr(c), ":") {
+				typ = "IP-CIDR6"
+			}
+			add(segTunnel, typ+","+asStr(c)+",DIRECT,no-resolve")
+		}
+	}
+	prof := profileTable[p.profile]
+	for _, r := range staticRules {
+		if r.seg == segPersonal || prof.skipSeg&(1<<r.seg) != 0 || prof.skipFlags&r.flags != 0 {
+			continue
+		}
+		if r.seg > segPersonal && personal != "" {
+			for _, d := range strings.Split(personal, "\n") {
+				add(segPersonal, personalRule(d))
+			}
+			personal = ""
+		}
+		add(r.seg, r.text)
+	}
+	return out
+}
+
+func personalRule(d string) string {
+	if s, ok := strings.CutPrefix(d, "+."); ok {
+		return "DOMAIN-SUFFIX," + s + ",DIRECT"
+	}
+	return "DOMAIN," + d + ",DIRECT"
+}
+
+func customRule(r map[string]any) string {
+	t := asStr(r["target"])
+	target, ok := customTargets[t]
+	if !ok {
+		target = poolGroupPrefix + strings.TrimPrefix(t, "pool:")
+	}
+	s := asStr(r["type"]) + "," + asStr(r["value"]) + "," + target
+	if r["no_resolve"] == true {
+		s += ",no-resolve"
+	}
+	return s
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }
+
+// fakeIPFilters collects tunnels[].fake_ip_filter in document order.
+func fakeIPFilters(doc map[string]any) []string {
+	var out []string
+	for _, t := range asList(doc["tunnels"]) {
+		for _, d := range asList(asMap(t)["fake_ip_filter"]) {
+			out = append(out, asStr(d))
+		}
+	}
+	return out
+}
+
+// regionsMatchIntent guards the table against drift from intent.Regions.
+func regionsMatchIntent() bool {
+	if len(regionTable) != len(intent.Regions) {
+		return false
+	}
+	for i, r := range regionTable {
+		if intent.Regions[i] != r.code {
+			return false
+		}
+	}
+	return true
+}

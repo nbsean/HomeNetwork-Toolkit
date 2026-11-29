@@ -26,6 +26,7 @@ type ProbeEnv struct {
 	Attempts        int    // PROBE_ATTEMPTS
 	DatapathVerify  bool
 	InApply         bool
+	V4              bool   // T-C V2-2: v4 mode (sub_* providers, HomeNet-v4.yaml)
 	BindV6OnlyPath  string // default /proc/sys/net/ipv6/bindv6only
 	Log, Warn       func(string)
 	Sleep           func(seconds int)

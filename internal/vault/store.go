@@ -241,6 +241,22 @@ func (s *Store) TypeOf(ref string) (string, bool) {
 	return c.Type, ok
 }
 
+// Cred returns a copy of the stored credential for in-process consumers
+// (the v4 compiler writes it only into the generated config). It is never
+// exposed through any RPC or log path.
+func (s *Store) Cred(ref string) (Cred, bool) {
+	c, ok := s.refs[ref]
+	if !ok {
+		return Cred{}, false
+	}
+	f := make(map[string]string, len(c.Fields))
+	for k, v := range c.Fields {
+		f[k] = v
+	}
+	c.Fields = f
+	return c, true
+}
+
 // Refs returns the stored reference names in sorted order.
 func (s *Store) Refs() []string {
 	out := make([]string, 0, len(s.refs))
