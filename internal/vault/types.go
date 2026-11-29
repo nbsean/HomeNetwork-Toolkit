@@ -57,13 +57,6 @@ var nodeFingerprints = map[string]bool{
 // NodeProtocols is the closed node protocol set.
 var NodeProtocols = []string{"vless-reality", "anytls"}
 
-// nodeKeys: protocol -> field -> required.
-var nodeKeys = map[string]map[string]bool{
-	"vless-reality": {"protocol": true, "server": true, "port": true, "uuid": true, "public_key": true,
-		"flow": false, "sni": false, "short_id": false, "fingerprint": false},
-	"anytls": {"protocol": true, "server": true, "port": true, "password": true, "sni": false, "fingerprint": false},
-}
-
 // Cred is one stored credential. Exactly one of Value / Fields is used,
 // according to the type.
 type Cred struct {
@@ -298,29 +291,59 @@ func checkDomainList(raw string) (string, ValidationErrors) {
 	return strings.Join(out, "\n"), errs
 }
 
+// fieldRule: required flag, check, and the code reported when it fails.
+type fieldRule struct {
+	req  bool
+	ok   func(string) bool
+	code string
+}
+
+func isCert(s string) bool {
+	return pemBlocksOK(s, func(t string) bool { return t == "CERTIFICATE" }, false)
+}
+func isKey(s string) bool {
+	return pemBlocksOK(s, func(t string) bool { return t == "PRIVATE KEY" || t == "EC PRIVATE KEY" || t == "RSA PRIVATE KEY" }, true)
+}
+
+var (
+	ruleServer = fieldRule{true, ValidHost, CodePattern}
+	rulePort   = fieldRule{true, validPort, CodePattern}
+	ruleSNI    = fieldRule{false, ValidDomain, CodePattern}
+	ruleFP     = fieldRule{false, func(s string) bool { return nodeFingerprints[s] }, CodePattern}
+	ruleProto  = fieldRule{true, func(string) bool { return true }, CodePattern}
+)
+
+// fieldSpecs is the closed field table per structured type (node by
+// protocol). pem_pair only checks PEM block types (no certificate parsing):
+// cert is one or more CERTIFICATE blocks, key exactly one private key block.
+var fieldSpecs = map[string]map[string]fieldRule{
+	"vless-reality": {"protocol": ruleProto, "server": ruleServer, "port": rulePort, "sni": ruleSNI, "fingerprint": ruleFP,
+		"uuid":       {true, reNodeUUID.MatchString, CodePattern},
+		"public_key": {true, rePubKey.MatchString, CodePattern},
+		"short_id":   {false, reShortID.MatchString, CodePattern},
+		"flow":       {false, func(s string) bool { return s == "xtls-rprx-vision" }, CodePattern}},
+	"anytls": {"protocol": ruleProto, "server": ruleServer, "port": rulePort, "sni": ruleSNI, "fingerprint": ruleFP,
+		"password": {true, func(s string) bool { return len(s) <= 256 }, CodePattern}},
+	TypeEndpoint: {"host": {true, ValidHost, CodePattern}, "external_port": {false, validPort, CodeRange}},
+	TypePEMPair:  {"cert": {true, isCert, CodePattern}, "key": {true, isKey, CodePattern}},
+}
+
 func checkFields(typ string, f map[string]string) ValidationErrors {
+	key := typ
 	switch typ {
+	case TypeInboundCred:
+		return checkInboundCred(f)
 	case TypeNode:
-		return checkNode(f)
-	case TypePEMPair:
-		return checkPEMPair(f)
-	case TypeEndpoint:
-		return checkEndpoint(f)
+		key = f["protocol"]
+		if _, ok := fieldSpecs[key]; !ok || key == TypeEndpoint || key == TypePEMPair {
+			code := CodeEnum
+			if key == "" {
+				code = CodeRequired
+			}
+			return ValidationErrors{{Path: "fields.protocol", Code: code}}
+		}
 	}
-	return checkInboundCred(f)
-}
-
-func sortedKeys(f map[string]string) []string {
-	ks := make([]string, 0, len(f))
-	for k := range f {
-		ks = append(ks, k)
-	}
-	sort.Strings(ks)
-	return ks
-}
-
-// closedKeys reports unknown keys and missing required ones.
-func closedKeys(f map[string]string, spec map[string]bool) ValidationErrors {
+	spec := fieldSpecs[key]
 	var errs ValidationErrors
 	for _, k := range sortedKeys(f) {
 		if _, ok := spec[k]; !ok {
@@ -333,11 +356,24 @@ func closedKeys(f map[string]string, spec map[string]bool) ValidationErrors {
 	}
 	sort.Strings(names)
 	for _, k := range names {
-		if spec[k] && f[k] == "" {
+		r, v := spec[k], f[k]
+		switch {
+		case v == "" && r.req:
 			errs = append(errs, FieldError{Path: "fields." + k, Code: CodeRequired})
+		case v != "" && !r.ok(v):
+			errs = append(errs, FieldError{Path: "fields." + k, Code: r.code})
 		}
 	}
 	return errs
+}
+
+func sortedKeys(f map[string]string) []string {
+	ks := make([]string, 0, len(f))
+	for k := range f {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
 }
 
 // safeKey echoes a key name only when it is a plain identifier; anything
@@ -348,58 +384,6 @@ func safeKey(k string) string {
 	}
 	return "*"
 }
-
-func checkNode(f map[string]string) ValidationErrors {
-	spec, ok := nodeKeys[f["protocol"]]
-	if !ok {
-		if f["protocol"] == "" {
-			return ValidationErrors{{Path: "fields.protocol", Code: CodeRequired}}
-		}
-		return ValidationErrors{{Path: "fields.protocol", Code: CodeEnum}}
-	}
-	errs := closedKeys(f, spec)
-	chk := func(k string, ok bool) {
-		if f[k] != "" && !ok {
-			errs = append(errs, FieldError{Path: "fields." + k, Code: CodePattern})
-		}
-	}
-	chk("server", ValidHost(f["server"]))
-	chk("port", validPort(f["port"]))
-	chk("sni", ValidDomain(f["sni"]))
-	chk("fingerprint", nodeFingerprints[f["fingerprint"]])
-	chk("uuid", reNodeUUID.MatchString(f["uuid"]))
-	chk("public_key", rePubKey.MatchString(f["public_key"]))
-	chk("short_id", reShortID.MatchString(f["short_id"]))
-	chk("flow", f["flow"] == "xtls-rprx-vision")
-	chk("password", len(f["password"]) <= 256 && !HasControl(f["password"]))
-	return errs
-}
-
-func checkEndpoint(f map[string]string) ValidationErrors {
-	errs := closedKeys(f, map[string]bool{"host": true, "external_port": false})
-	if h := f["host"]; h != "" && (HasControl(h) || !ValidHost(h)) {
-		errs = append(errs, FieldError{Path: "fields.host", Code: CodePattern})
-	}
-	if p := f["external_port"]; p != "" && !validPort(p) {
-		errs = append(errs, FieldError{Path: "fields.external_port", Code: CodeRange})
-	}
-	return errs
-}
-
-// checkPEMPair only checks PEM block types (no certificate parsing): cert is
-// one or more CERTIFICATE blocks, key is exactly one private key block.
-func checkPEMPair(f map[string]string) ValidationErrors {
-	errs := closedKeys(f, map[string]bool{"cert": true, "key": true})
-	if c := f["cert"]; c != "" && !pemBlocksOK(c, func(t string) bool { return t == "CERTIFICATE" }, false) {
-		errs = append(errs, FieldError{Path: "fields.cert", Code: CodePattern})
-	}
-	isKey := func(t string) bool { return t == "PRIVATE KEY" || t == "EC PRIVATE KEY" || t == "RSA PRIVATE KEY" }
-	if k := f["key"]; k != "" && !pemBlocksOK(k, isKey, true) {
-		errs = append(errs, FieldError{Path: "fields.key", Code: CodePattern})
-	}
-	return errs
-}
-
 func pemBlocksOK(s string, typeOK func(string) bool, single bool) bool {
 	if len(s) > maxPEMBytes {
 		return false

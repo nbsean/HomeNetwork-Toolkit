@@ -7,6 +7,7 @@ package intent
 
 import (
 	"encoding/json"
+	"net/netip"
 	"regexp"
 	"sort"
 	"strconv"
@@ -37,18 +38,24 @@ var (
 // validator accumulates findings and the reference set while it builds the
 // normalized document.
 type validator struct {
-	errs     vault.ValidationErrors
-	lookup   RefLookup
-	uses     []RefUse
-	ids      map[string]bool
-	airports map[string]bool
-	nodes    map[string]bool
-	pools    map[string]bool
-	schema   int
+	errs        vault.ValidationErrors
+	lookup      RefLookup
+	uses        []RefUse
+	ids         map[string]bool
+	sets        [setCount]map[string]bool
+	prio        map[int]bool
+	ports       map[int]bool
+	nets        []netip.Prefix
+	findProcess bool
+	schema      int
 }
 
 func newValidator(lookup RefLookup) *validator {
-	return &validator{lookup: lookup, ids: map[string]bool{}, airports: map[string]bool{}, nodes: map[string]bool{}, pools: map[string]bool{}}
+	v := &validator{lookup: lookup, ids: map[string]bool{}, prio: map[int]bool{}, ports: map[int]bool{}}
+	for i := range v.sets {
+		v.sets[i] = map[string]bool{}
+	}
+	return v
 }
 
 func (v *validator) add(path, code string) {
@@ -243,12 +250,6 @@ func (v *validator) member(path string, x any, set map[string]bool) (string, boo
 	return s, true
 }
 
-// optional returns m[key] and whether the key is present.
-func optional(m map[string]any, key string) (any, bool) {
-	x, ok := m[key]
-	return x, ok
-}
-
 // Result is the outcome of validating an intent document.
 type Result struct {
 	Doc       map[string]any // normalized document (defaults applied)
@@ -274,42 +275,5 @@ func Validate(doc any, lookup RefLookup) Result {
 }
 
 func (v *validator) document(doc any) map[string]any {
-	m, ok := v.object("", doc, topKeys...)
-	if !ok {
-		return nil
-	}
-	out := map[string]any{"schema_version": SchemaVersion}
-	if x, has := optional(m, "schema_version"); has {
-		if n, ok := v.integer("schema_version", x, 1, 1<<30); ok {
-			v.schema = n
-			if n > SchemaVersion {
-				v.add("schema_version", vault.CodeRange)
-			}
-		}
-	}
-	if x, has := optional(m, "revision"); has {
-		v.integer("revision", x, 0, 1<<30)
-	}
-	gen := v.generalScalars(m["general"], hasKey(m, "general"))
-	out["airports"] = v.airportList(m["airports"], hasKey(m, "airports"))
-	out["self_nodes"] = v.nodeList(m["self_nodes"], hasKey(m, "self_nodes"))
-	out["self_pools"] = v.poolList(m["self_pools"], hasKey(m, "self_pools"))
-	v.generalPools(gen)
-	out["general"] = gen
-	out["sensitive"] = v.sensitiveSection(m["sensitive"], hasKey(m, "sensitive"))
-	out["custom_rules"] = v.ruleList(m["custom_rules"], hasKey(m, "custom_rules"), gen["find_process_mode"] != "off")
-	tunnels, nets := v.tunnelList(m["tunnels"], hasKey(m, "tunnels"))
-	out["tunnels"] = tunnels
-	out["personal_ref"] = nil
-	if x, has := optional(m, "personal_ref"); has {
-		out["personal_ref"] = v.ref("personal_ref", x, vault.TypeDomainList, true)
-	}
-	out["inbound"] = v.inboundSection(m["inbound"], hasKey(m, "inbound"), nets)
-	out["nezha"] = v.nezhaSection(m["nezha"], hasKey(m, "nezha"))
-	return out
-}
-
-func hasKey(m map[string]any, k string) bool {
-	_, ok := m[k]
-	return ok
+	return v.obj("", doc, &docSchema)
 }

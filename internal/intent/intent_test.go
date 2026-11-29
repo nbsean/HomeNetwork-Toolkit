@@ -413,7 +413,10 @@ func TestProtocolRegistryAndCapabilities(t *testing.T) {
 	if _, ok := Protocol("http"); ok {
 		t.Fatal("unknown protocol found")
 	}
-	caps := Capabilities()
+	var caps map[string]any
+	if err := json.Unmarshal(Capabilities(), &caps); err != nil {
+		t.Fatal(err)
+	}
 	feat := caps["features"].(map[string]any)
 	for _, k := range []string{"v4_compiler", "inbound_export", "nezha_pull", "vps_deploy"} {
 		if feat[k] != false {

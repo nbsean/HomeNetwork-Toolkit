@@ -1,0 +1,370 @@
+package intent
+
+import (
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
+)
+
+// The intent schema is a static table interpreted by one generic walker
+// (validator.obj / validator.value). Each object lists its fields in
+// processing order; cross-field rules live in the schema's post function.
+
+// Schema constants and closed sets (defined once, here).
+const (
+	// SchemaVersion is the intent.json schema this build reads and writes.
+	SchemaVersion = 1
+	MaxAirports   = 8
+	MaxSelfNodes  = 32
+	MaxSelfPools  = 16
+	MaxPoolMember = 16
+	MaxRules      = 256
+	MaxTunnels    = 16
+	MaxTunnelCIDR = 16
+	MaxFakeIP     = 16
+	MaxLANAllow   = 16
+	MaxListeners  = 4
+	MaxWhitelist  = 16
+	MaxTools      = 16
+	maxLabel      = 32
+	maxFilter     = 256
+	maxRuleValue  = 256
+)
+
+// Regions is the closed region set (the only definition in the backend).
+var Regions = []string{"HK", "TW", "JP", "SG", "US", "KR", "GB", "DE"}
+
+// Roles is the closed subscription role set.
+var Roles = []string{"standard", "low_cost", "fallback"}
+
+// PoolStrategies is the closed pool strategy set.
+var PoolStrategies = []string{"fallback", "url-test", "load-balance"}
+
+// RuleTypes is the closed custom rule type set.
+var RuleTypes = []string{"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "IP-CIDR", "IP-CIDR6", "GEOSITE", "GEOIP", "DST-PORT", "PROCESS-NAME"}
+
+// ListenerProtocols is the closed inbound listener protocol set.
+var ListenerProtocols = []string{"ss2022", "anytls", "trojan", "vless-reality", "socks", "mixed"}
+
+// DefaultNezhaTools are the read-only tools assumed when nezha.tools is
+// omitted or empty.
+var DefaultNezhaTools = []string{"meta.whoami", "server.list", "server.get", "fs.read"}
+
+var (
+	geodataLoaders  = []string{"memconservative", "standard"}
+	findProcModes   = []string{"off", "strict", "always"}
+	ruleProfiles    = []string{"standard", "no_adblock", "minimal"}
+	nodeModes       = []string{"direct", "relay"}
+	listenerModes   = []string{"local", "public"}
+	routeModes      = []string{"split_isolated", "home_direct"}
+	viaRoles        = []string{"standard", "low_cost"}
+	sensitiveFallbk = []string{"REJECT", "PROXY"}
+)
+
+// kind is the value kind of one schema field.
+type kind uint8
+
+const (
+	kStr    kind = iota + 1 // string, max a bytes
+	kID                     // ID, registered in set a (0: none)
+	kEnum                   // one of enum
+	kInt                    // integer a..b
+	kBool                   // boolean
+	kRef                    // credential reference of type ref
+	kMember                 // name of an entry in set a
+	kCIDR                   // private CIDR; a=1 also records a tunnel network
+	kDomain                 // domain or "+." suffix, lowercased
+	kTool                   // read-only nezha tool name
+	kList                   // array a..b of item
+	kObj                    // object of sub
+	kSkip                   // allowed key handled by the post function
+)
+
+// Reference sets for kID / kMember.
+const (
+	setNone = iota
+	setAirport
+	setNode
+	setPool
+	setCount
+)
+
+// field flags.
+const (
+	fReq     = 1 << iota // required
+	fNull                // JSON null accepted as a value (stored as null)
+	fNilDef              // absent stores null
+	fNullAbs             // JSON null treated as absent
+	fUniq                // list items must be unique
+	fDefObj              // absent object stores its defaults
+)
+
+type field struct {
+	key   string
+	k     kind
+	flags uint8
+	a, b  int
+	enum  []string
+	ref   string
+	def   any
+	item  *field
+	sub   *schema
+}
+
+type schema struct {
+	fields []field
+	post   func(v *validator, p string, m, out map[string]any)
+}
+
+func (f *field) has(fl uint8) bool { return f.flags&fl != 0 }
+
+func list(key string, flags uint8, lo, hi int, item field) field {
+	return field{key: key, k: kList, flags: flags, a: lo, b: hi, item: &item}
+}
+
+var labelField = field{key: "label", k: kStr, a: maxLabel}
+
+var airportSchema = schema{fields: []field{
+	{key: "id", k: kID, flags: fReq, a: setAirport},
+	{key: "role", k: kEnum, flags: fReq, enum: Roles},
+	{key: "priority", k: kInt, flags: fReq, a: 1, b: MaxAirports},
+	{key: "subscription_ref", k: kRef, flags: fReq, ref: vault.TypeURL},
+	{key: "filter", k: kStr, a: maxFilter},
+	{key: "health_interval_s", k: kInt, a: 60, b: 3600},
+	labelField,
+}, post: postAirport}
+
+var nodeSchema = schema{fields: []field{
+	{key: "id", k: kID, flags: fReq, a: setNode},
+	{key: "region", k: kEnum, flags: fReq, enum: Regions},
+	{key: "node_ref", k: kRef, flags: fReq, ref: vault.TypeNode},
+	{key: "mode", k: kEnum, flags: fReq, enum: nodeModes},
+	{key: "via", k: kSkip, flags: fReq},
+	labelField,
+}, post: postNode}
+
+var viaSchema = schema{fields: []field{
+	{key: "airport", k: kSkip}, {key: "region", k: kSkip}, {key: "role", k: kSkip},
+}}
+
+var poolSchema = schema{fields: []field{
+	{key: "id", k: kID, flags: fReq, a: setPool},
+	list("members", fReq|fUniq, 1, MaxPoolMember, field{k: kMember, a: setNode}),
+	{key: "strategy", k: kEnum, enum: PoolStrategies, def: "fallback"},
+	labelField,
+}}
+
+var generalSchema = schema{fields: []field{
+	{key: "ipv6", k: kBool, def: true},
+	{key: "geodata_loader", k: kEnum, enum: geodataLoaders, def: "memconservative"},
+	{key: "find_process_mode", k: kEnum, enum: findProcModes, def: "off"},
+	{key: "health_interval_s", k: kInt, a: 60, b: 3600, def: 300},
+	{key: "rule_profile", k: kEnum, enum: ruleProfiles, def: "standard"},
+	{key: "default_landing_pool", k: kMember, flags: fNull | fNilDef, a: setPool},
+	{key: "low_cost_pool", k: kMember, flags: fNull | fNilDef, a: setPool},
+}, post: postGeneral}
+
+var sensitiveGroupSchema = schema{fields: []field{
+	list("pools", fUniq, 0, MaxSelfPools, field{k: kMember, a: setPool}),
+	{key: "fail_closed", k: kBool, def: true},
+	{key: "fallback", k: kEnum, enum: sensitiveFallbk},
+}, post: postSensitive}
+
+var sensitiveSchema = schema{fields: []field{
+	{key: "ai", k: kObj, flags: fNullAbs | fDefObj, sub: &sensitiveGroupSchema},
+	{key: "hq_ip", k: kObj, flags: fNullAbs | fDefObj, sub: &sensitiveGroupSchema},
+}}
+
+var ruleSchema = schema{fields: []field{
+	{key: "type", k: kEnum, flags: fReq, enum: RuleTypes},
+	{key: "value", k: kStr, flags: fReq, a: maxRuleValue},
+	{key: "target", k: kStr, flags: fReq, a: 32},
+	{key: "no_resolve", k: kBool},
+}, post: postRule}
+
+var tunnelSchema = schema{fields: []field{
+	{key: "id", k: kID, flags: fReq},
+	list("cidrs", fReq, 1, MaxTunnelCIDR, field{k: kCIDR, a: 1}),
+	list("fake_ip_filter", fUniq, 0, MaxFakeIP, field{k: kDomain}),
+	labelField,
+}}
+
+var listenerSchema = schema{fields: []field{
+	{key: "id", k: kID, flags: fReq},
+	{key: "mode", k: kEnum, flags: fReq, enum: listenerModes},
+	{key: "protocol", k: kEnum, flags: fReq, enum: ListenerProtocols},
+	{key: "listen", k: kStr, flags: fReq, a: 64},
+	{key: "port", k: kInt, flags: fReq, a: 1024, b: 65535},
+	{key: "cert_ref", k: kSkip},
+	{key: "route_mode", k: kEnum, enum: routeModes, def: "split_isolated"},
+	{key: "endpoint_ref", k: kRef, flags: fNull | fNilDef, ref: vault.TypeEndpoint},
+	{key: "cred_ref", k: kRef, flags: fNullAbs, ref: vault.TypeInboundCred},
+}, post: postListener}
+
+var inboundSchema = schema{fields: []field{
+	{key: "enabled", k: kBool, flags: fReq, def: false},
+	list("lan_allow", fReq, 0, MaxLANAllow, field{k: kCIDR}),
+	list("listeners", fReq, 0, MaxListeners, field{k: kObj, sub: &listenerSchema}),
+}}
+
+var nezhaSchema = schema{fields: []field{
+	{key: "enabled", k: kBool, def: false},
+	{key: "panel_ref", k: kRef, flags: fNull | fNilDef, ref: vault.TypeURL},
+	{key: "pat_ref", k: kRef, flags: fNull | fNilDef, ref: vault.TypeToken},
+	list("vps_whitelist", fUniq, 0, MaxWhitelist, field{k: kInt, a: 1, b: 1<<31 - 1}),
+	list("tools", fUniq|fNullAbs, 0, MaxTools, field{k: kTool}),
+}}
+
+// docSchema: field order is the processing order (sets are filled before
+// they are referenced: subscriptions, nodes, pools, then everything else).
+var docSchema = schema{fields: []field{
+	{key: "schema_version", k: kSkip},
+	{key: "revision", k: kSkip},
+	list("airports", fReq, 1, MaxAirports, field{k: kObj, sub: &airportSchema}),
+	list("self_nodes", 0, 0, MaxSelfNodes, field{k: kObj, sub: &nodeSchema}),
+	list("self_pools", 0, 0, MaxSelfPools, field{k: kObj, sub: &poolSchema}),
+	{key: "general", k: kObj, flags: fNullAbs | fDefObj, sub: &generalSchema},
+	{key: "sensitive", k: kObj, flags: fNullAbs | fDefObj, sub: &sensitiveSchema},
+	list("custom_rules", 0, 0, MaxRules, field{k: kObj, sub: &ruleSchema}),
+	list("tunnels", 0, 0, MaxTunnels, field{k: kObj, sub: &tunnelSchema}),
+	{key: "personal_ref", k: kRef, flags: fNull | fNilDef, ref: vault.TypeDomainList},
+	{key: "inbound", k: kObj, flags: fDefObj, sub: &inboundSchema},
+	{key: "nezha", k: kObj, flags: fNullAbs | fDefObj, sub: &nezhaSchema},
+}, post: postDoc}
+
+func (s *schema) keys() []string {
+	out := make([]string, len(s.fields))
+	for i := range s.fields {
+		out[i] = s.fields[i].key
+	}
+	return out
+}
+
+// defaults is the stored form of an absent object.
+func (s *schema) defaults() map[string]any {
+	out := map[string]any{}
+	for i := range s.fields {
+		f := &s.fields[i]
+		switch {
+		case f.def != nil:
+			out[f.key] = f.def
+		case f.k == kList:
+			out[f.key] = []any{}
+		case f.has(fNilDef):
+			out[f.key] = nil
+		case f.k == kObj && f.has(fDefObj):
+			out[f.key] = f.sub.defaults()
+		}
+	}
+	return out
+}
+
+// obj validates one object against s; nil when x is not an object.
+func (v *validator) obj(p string, x any, s *schema) map[string]any {
+	m, ok := v.object(p, x, s.keys()...)
+	if !ok {
+		return nil
+	}
+	out := map[string]any{}
+	for i := range s.fields {
+		f := &s.fields[i]
+		q := join(p, f.key)
+		raw, has := m[f.key]
+		if has && raw == nil && f.has(fNullAbs) {
+			has = false
+		}
+		if !has {
+			if f.has(fReq) {
+				v.add(q, vault.CodeRequired)
+			}
+			v.absent(f, out)
+			continue
+		}
+		if f.k == kSkip {
+			continue
+		}
+		if val, ok := v.value(q, f, raw); ok {
+			out[f.key] = val
+		}
+	}
+	if s.post != nil {
+		s.post(v, p, m, out)
+	}
+	return out
+}
+
+func (v *validator) absent(f *field, out map[string]any) {
+	switch {
+	case f.def != nil:
+		out[f.key] = f.def
+	case f.k == kList:
+		out[f.key] = []any{}
+	case f.has(fNilDef):
+		out[f.key] = nil
+	case f.k == kObj && f.has(fDefObj):
+		out[f.key] = f.sub.defaults()
+	}
+}
+
+// value validates one field value; ok=false means a finding was recorded.
+func (v *validator) value(p string, f *field, x any) (any, bool) {
+	if x == nil && f.has(fNull) {
+		return nil, true
+	}
+	switch f.k {
+	case kStr:
+		return v.str(p, x, f.a)
+	case kID:
+		s, ok := v.id(p, x)
+		if ok && f.a != setNone {
+			v.sets[f.a][s] = true
+		}
+		return s, ok
+	case kEnum:
+		return v.enum(p, x, f.enum...)
+	case kInt:
+		return v.integer(p, x, f.a, f.b)
+	case kBool:
+		return v.boolean(p, x)
+	case kRef:
+		r := v.ref(p, x, f.ref, false)
+		return r, r != nil
+	case kMember:
+		return v.member(p, x, v.sets[f.a])
+	case kCIDR:
+		return v.cidrValue(p, x, f.a == 1)
+	case kDomain:
+		return v.domainValue(p, x)
+	case kTool:
+		return v.toolValue(p, x)
+	case kList:
+		return v.listValue(p, f, x)
+	case kObj:
+		o := v.obj(p, x, f.sub)
+		return o, o != nil
+	}
+	return nil, false
+}
+
+func (v *validator) listValue(p string, f *field, x any) (any, bool) {
+	arr, ok := v.array(p, x, f.a, f.b)
+	if !ok {
+		return nil, false
+	}
+	out := []any{}
+	seen := map[any]bool{}
+	for i, it := range arr {
+		q := idx(p, i)
+		val, ok := v.value(q, f.item, it)
+		if !ok || val == nil {
+			continue
+		}
+		if f.has(fUniq) {
+			if seen[val] {
+				v.add(q, vault.CodeDuplicate)
+				continue
+			}
+			seen[val] = true
+		}
+		out = append(out, val)
+	}
+	return out, true
+}

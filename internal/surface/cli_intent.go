@@ -161,12 +161,12 @@ func cliIntentImport(c *cli, dryRun bool) int {
 		return cliIntentEmit(c, report, rc)
 	}
 	res := withCfgLock(func(dir string) map[string]any { return cliIntentCommit(dir, im) })
+	if res["ok"] == false {
+		res["plan"], res["retained_in_v3"] = report["plan"], report["retained_in_v3"]
+		return cliIntentEmit(c, res, 1)
+	}
 	for k, v := range res {
 		report[k] = v
-	}
-	if _, failed := res["code"]; failed {
-		report["ok"] = false
-		return cliIntentEmit(c, report, 1)
 	}
 	report["ok"] = true
 	return cliIntentEmit(c, report, 0)
@@ -177,26 +177,26 @@ func cliIntentImport(c *cli, dryRun bool) int {
 func cliIntentCommit(dir string, im intent.Import) map[string]any {
 	for _, p := range []string{vault.Path(dir), intent.Path(dir)} {
 		if ok, err := platform.RegularFileExists(p); ok || err != nil {
-			return map[string]any{"code": codeConflict}
+			return cfgErr(codeConflict)
 		}
 	}
-	st := vault.New()
+	tx := &cfgTx{dir: dir, st: vault.New()}
 	now := nowStamp()
 	for _, nc := range im.Creds {
-		if err := st.Put(nc.Ref, nc.Cred, now); err != nil {
-			return map[string]any{"code": codeInternal}
+		if err := tx.st.Put(nc.Ref, nc.Cred, now); err != nil {
+			return cfgErr(codeInternal)
 		}
 	}
-	res := intent.Validate(im.Doc, st)
+	res := intent.Validate(im.Doc, tx.st)
 	if len(res.Errors) > 0 {
-		return map[string]any{"code": codeValidation, "errors": capErrors(res.Errors)}
+		return cfgValidation(res.Errors)
 	}
-	if err := vault.Save(dir, st); err != nil {
-		return map[string]any{"code": codeInternal}
+	if e := tx.save(); e != nil {
+		return e
 	}
 	if err := intent.Save(dir, res.Doc, 1); err != nil {
 		_ = os.Remove(vault.Path(dir))
-		return map[string]any{"code": codeInternal}
+		return cfgErr(codeInternal)
 	}
 	return map[string]any{"revision": 1}
 }

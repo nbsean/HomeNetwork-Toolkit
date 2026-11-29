@@ -132,7 +132,10 @@ func TestCfgReadMethodsWriteNothingWhenAbsent(t *testing.T) {
 	if g["present"] != false || g["valid"] != true || g["revision"] != 0 || g["intent"] != nil || g["sha256_prefix"] != nil {
 		t.Fatalf("absent intent_get: %v", g)
 	}
-	if _, ok := g["capabilities"].(map[string]any); !ok || len(g["secrets_meta"].([]vault.Meta)) != 0 {
+	var caps, enums map[string]any
+	if json.Unmarshal(g["capabilities"].(json.RawMessage), &caps) != nil || caps["protocols"] == nil ||
+		json.Unmarshal(g["enums"].(json.RawMessage), &enums) != nil || enums["regions"] == nil ||
+		len(g["secrets_meta"].([]vault.Meta)) != 0 {
 		t.Fatal("aggregates missing")
 	}
 	if l := runSecretList(nil); len(l["secrets"].([]vault.Meta)) != 0 {

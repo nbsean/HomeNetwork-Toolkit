@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"sort"
 	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
@@ -310,9 +309,3 @@ func intentBody(l intent.Loaded) map[string]any {
 }
 
 func nowStamp() string { return time.Now().UTC().Format("2006-01-02T15:04:05Z") }
-
-func sortedStrings(in []string) []string {
-	out := append([]string(nil), in...)
-	sort.Strings(out)
-	return out
-}
