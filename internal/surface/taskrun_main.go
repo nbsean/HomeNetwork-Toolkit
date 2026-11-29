@@ -1,0 +1,98 @@
+package surface
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"runtime/debug"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/task"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/txn"
+)
+
+// taskRunMain is `homenet __task-run <task_id>` (blueprint §1.1 row 3): the
+// detached runner. Its stdio is /dev/null (task.Start), memory limit 64 MiB
+// (ruling C.6). The business closures that call txn are assembled here, in
+// the runner process only.
+func taskRunMain(args []string) int {
+	debug.SetMemoryLimit(64 << 20)
+	platform.SetUmask077()
+	if len(args) != 1 {
+		return task.RunnerRejected
+	}
+	return task.Run(task.RunSpec{Dir: platform.TaskRunDir(), TaskID: args[0], LockFD: task.LockFD, Resolve: resolveTaskAction})
+}
+
+// resolveTaskAction maps a task file's action label to its closure.
+func resolveTaskAction(action string, params map[string]string) (task.Action, bool) {
+	switch action {
+	case "probe":
+		return probeAction, true
+	case "sync":
+		return engineAction(func(ctx context.Context, e *txn.Engine) int { return e.Sync(ctx) }), true
+	case "apply":
+		return engineAction(func(ctx context.Context, e *txn.Engine) int { return e.Apply(ctx) }), true
+	case "rollback":
+		snap := params["snapshot"]
+		if snap != "" && !platform.RollbackSnapshotNameOK(snap) {
+			return nil, false
+		}
+		return engineAction(func(ctx context.Context, e *txn.Engine) int { return e.Rollback(ctx, snap) }), true
+	}
+	return nil, false
+}
+
+// newTaskEngine builds a txn.Engine whose every output line goes to the
+// task log writer (redacted there, I4) with the CLI line prefixes.
+func newTaskEngine(log io.Writer) *txn.Engine {
+	line := func(prefix string) func(string) {
+		return func(s string) { fmt.Fprintln(log, prefix+s) }
+	}
+	raw := func(s string) { io.WriteString(log, s) }
+	env := platform.LoadCLIEnv()
+	// §2.1.4: PROBE_SERVICE_CMD / RUNTIME_PROC_CMD (/bin/sh -c seams) are
+	// CLI-only; task mode ignores them.
+	env.ProbeServiceCmd, env.RuntimeProcCmd = "", ""
+	return &txn.Engine{
+		Env: env, Run: platform.ExecRunner{},
+		Log: line("[homenet] "), Warn: line("[homenet][WARN] "), Err: line("[homenet][ERR] "),
+		RawErr: raw, Out: raw,
+	}
+}
+
+// engineAction wraps an Engine command as a task.Action. The tx lock is the
+// engine's own; the process exit (or Close) releases it.
+func engineAction(run func(context.Context, *txn.Engine) int) task.Action {
+	return func(ctx context.Context, log io.Writer) task.Result {
+		e := newTaskEngine(log)
+		defer e.Close()
+		code := run(ctx, e)
+		return task.Result{ExitCode: code, ResultCode: resultCode(code)}
+	}
+}
+
+// probeAction is `homenet probe` (no lock, read-only towards live files).
+func probeAction(ctx context.Context, log io.Writer) task.Result {
+	e := newTaskEngine(log)
+	p := e.ProbeEnv(false)
+	if _, ok := p.ProbeConnectivity(ctx, e.Env.TargetCfg); !ok {
+		return task.Result{ExitCode: 1, ResultCode: "PROBE_FAILED"}
+	}
+	return task.Result{ExitCode: 0, ResultCode: "PROBE_OK"}
+}
+
+// resultCode maps the §2.1.2 exit contract to a result token.
+func resultCode(code int) string {
+	switch code {
+	case txn.ExitOK:
+		return "OK"
+	case txn.ExitRestored:
+		return "APPLY_FAILED_RESTORED"
+	case txn.ExitRestoreF:
+		return "RESTORE_FAILED"
+	case txn.ExitSIGINT, txn.ExitSIGTERM:
+		return "SIGNALLED_AFTER_COMMIT"
+	}
+	return "ERROR"
+}

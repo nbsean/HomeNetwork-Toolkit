@@ -1,0 +1,44 @@
+[
+ {
+  "key": "000 [\"__test_locate_cfg\"]",
+  "out": "pid=mock\tticks=mock\tcfg=@@P0@@/config/a.yaml\n",
+  "err": "",
+  "code": 0
+ },
+ {
+  "key": "001 [\"__test_locate_cfg\" \"0\"]",
+  "out": "pid=mock\tticks=mock\tcfg=@@P0@@/config/a.yaml\n",
+  "err": "",
+  "code": 0
+ },
+ {
+  "key": "002 [\"__test_locate_cfg\"]",
+  "out": "",
+  "err": "err=runtime_config_outside_managed\n",
+  "code": 1
+ },
+ {
+  "key": "003 [\"__test_locate_cfg\"]",
+  "out": "",
+  "err": "err=runtime_config_symlink\n",
+  "code": 1
+ },
+ {
+  "key": "004 [\"__test_locate_cfg\" \"0\" \"@@P0@@/config/a.yaml\"]",
+  "out": "pid=mock_svc\tticks=mock_svc\tcfg=@@P0@@/config/a.yaml\n",
+  "err": "",
+  "code": 0
+ },
+ {
+  "key": "005 [\"__test_locate_cfg\" \"1\" \"@@P0@@/config/a.yaml\"]",
+  "out": "",
+  "err": "err=runtime_config_path\n",
+  "code": 1
+ },
+ {
+  "key": "006 [\"__test_locate_cfg\"]",
+  "out": "pid=mock\tticks=mock\tcfg=@@P0@@/config/a.yaml\n",
+  "err": "",
+  "code": 0
+ }
+]

@@ -1,0 +1,65 @@
+# 结构化单一数据源与本地敏感配置
+**/secrets.yaml
+**/secrets.yml
+**/config.json
+**/config.yaml
+**/config.yml
+**/node.yaml
+**/landing_nodes.yaml
+**/high_risk_custom.yaml
+**/OpenClash-v3.1.2-Final.yaml
+**/settings
+**/candidate.json
+**/node.tmp
+*.local.yaml
+*.local.yml
+*.local.json
+sec_providers/
+rule_provider/
+
+# OpenClash / Mihomo 缓存与 Geo/规则集数据库
+cache.db
+*.mrs
+*.dat
+*.mmdb
+
+# 归档与本地备份镜像
+*.zip
+*.tgz
+*.tar
+*.tar.gz
+*.tar.xz
+*.7z
+*.gz
+*.bin
+*.img
+*.bak
+
+# 密钥、证书、凭据、Token 与日志
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+*.env
+.env.*
+*id_rsa*
+*id_ed25519*
+*private-key*
+*password*
+*passwd*
+*secret*
+*token*
+*subscription*
+*.log
+*.tmp
+*.swp
+
+# 系统与缓存杂项
+.DS_Store
+__pycache__/
+*.pyc
+
+# 模板白名单（仅允许脱敏示例文件入库）
+!.env.example
+!*.example.*

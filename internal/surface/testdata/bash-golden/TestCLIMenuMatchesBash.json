@@ -1,0 +1,50 @@
+[
+ {
+  "key": "000 menu [] stdin=\"0\\n\"",
+  "out": "\n============================================\n  HomeNetwork-Toolkit 声明式运维入口 (homenet)\n============================================\n1) init     初始化 sec_providers(700) 与增量补全 secrets.yaml\n2) sync     拉取私有规则 -> 渲染配置 -> 内核 -t 预检\n3) apply    /root/ 备份 -> 清缓存 -> 切配置并自动探活回滚\n4) doctor   一键只读体检（内存/OOM/防火墙/DNS/节点/规则集）\n5) rollback 恢复最近快照并重载网络与 OpenClash\n6) export   导出真·单文件可移植 OpenClash YAML（零本地 file provider）\n7) backup   备份列表 / 校验 / 清理（backup-manager.sh）\n8) audit    跨节点安全基线只读审计（security-audit.sh）\n9) diag     底层网络与双栈防泄漏诊断\n0) 退出\n",
+  "err": "",
+  "code": 0
+ },
+ {
+  "key": "001 menu [\"menu\"] stdin=\"x\\n0\\n\"",
+  "out": "\n============================================\n  HomeNetwork-Toolkit 声明式运维入口 (homenet)\n============================================\n1) init     初始化 sec_providers(700) 与增量补全 secrets.yaml\n2) sync     拉取私有规则 -> 渲染配置 -> 内核 -t 预检\n3) apply    /root/ 备份 -> 清缓存 -> 切配置并自动探活回滚\n4) doctor   一键只读体检（内存/OOM/防火墙/DNS/节点/规则集）\n5) rollback 恢复最近快照并重载网络与 OpenClash\n6) export   导出真·单文件可移植 OpenClash YAML（零本地 file provider）\n7) backup   备份列表 / 校验 / 清理（backup-manager.sh）\n8) audit    跨节点安全基线只读审计（security-audit.sh）\n9) diag     底层网络与双栈防泄漏诊断\n0) 退出\n无效选项，请输入 0-9\n\n============================================\n  HomeNetwork-Toolkit 声明式运维入口 (homenet)\n============================================\n1) init     初始化 sec_providers(700) 与增量补全 secrets.yaml\n2) sync     拉取私有规则 -> 渲染配置 -> 内核 -t 预检\n3) apply    /root/ 备份 -> 清缓存 -> 切配置并自动探活回滚\n4) doctor   一键只读体检（内存/OOM/防火墙/DNS/节点/规则集）\n5) rollback 恢复最近快照并重载网络与 OpenClash\n6) export   导出真·单文件可移植 OpenClash YAML（零本地 file provider）\n7) backup   备份列表 / 校验 / 清理（backup-manager.sh）\n8) audit    跨节点安全基线只读审计（security-audit.sh）\n9) diag     底层网络与双栈防泄漏诊断\n0) 退出\n",
+  "err": "",
+  "code": 1
+ },
+ {
+  "key": "002 menu [\"--dry-run\"] stdin=\"6\\n0\\n\"",
+  "out": "\n============================================\n  HomeNetwork-Toolkit 声明式运维入口 (homenet)\n============================================\n1) init     初始化 sec_providers(700) 与增量补全 secrets.yaml\n2) sync     拉取私有规则 -> 渲染配置 -> 内核 -t 预检\n3) apply    /root/ 备份 -> 清缓存 -> 切配置并自动探活回滚\n4) doctor   一键只读体检（内存/OOM/防火墙/DNS/节点/规则集）\n5) rollback 恢复最近快照并重载网络与 OpenClash\n6) export   导出真·单文件可移植 OpenClash YAML（零本地 file provider）\n7) backup   备份列表 / 校验 / 清理（backup-manager.sh）\n8) audit    跨节点安全基线只读审计（security-audit.sh）\n9) diag     底层网络与双栈防泄漏诊断\n0) 退出\n[dry-run] 真·单文件可移植导出校验通过（内嵌 2 节点，零 type: file 本地依赖），目标: @@P0@@/oc/config/OpenClash-v3.1.2-Export.yaml\n\n============================================\n  HomeNetwork-Toolkit 声明式运维入口 (homenet)\n============================================\n1) init     初始化 sec_providers(700) 与增量补全 secrets.yaml\n2) sync     拉取私有规则 -> 渲染配置 -> 内核 -t 预检\n3) apply    /root/ 备份 -> 清缓存 -> 切配置并自动探活回滚\n4) doctor   一键只读体检（内存/OOM/防火墙/DNS/节点/规则集）\n5) rollback 恢复最近快照并重载网络与 OpenClash\n6) export   导出真·单文件可移植 OpenClash YAML（零本地 file provider）\n7) backup   备份列表 / 校验 / 清理（backup-manager.sh）\n8) audit    跨节点安全基线只读审计（security-audit.sh）\n9) diag     底层网络与双栈防泄漏诊断\n0) 退出\n",
+  "err": "",
+  "code": 0
+ },
+ {
+  "key": "003 menu [\"menu\"] stdin=\"6\\n\"",
+  "out": "\n============================================\n  HomeNetwork-Toolkit 声明式运维入口 (homenet)\n============================================\n1) init     初始化 sec_providers(700) 与增量补全 secrets.yaml\n2) sync     拉取私有规则 -> 渲染配置 -> 内核 -t 预检\n3) apply    /root/ 备份 -> 清缓存 -> 切配置并自动探活回滚\n4) doctor   一键只读体检（内存/OOM/防火墙/DNS/节点/规则集）\n5) rollback 恢复最近快照并重载网络与 OpenClash\n6) export   导出真·单文件可移植 OpenClash YAML（零本地 file provider）\n7) backup   备份列表 / 校验 / 清理（backup-manager.sh）\n8) audit    跨节点安全基线只读审计（security-audit.sh）\n9) diag     底层网络与双栈防泄漏诊断\n0) 退出\n[export] 已原子导出可移植单文件 OpenClash YAML（权限 600，零本地 file provider）: @@P0@@/oc/config/OpenClash-v3.1.2-Export.yaml\n\n============================================\n  HomeNetwork-Toolkit 声明式运维入口 (homenet)\n============================================\n1) init     初始化 sec_providers(700) 与增量补全 secrets.yaml\n2) sync     拉取私有规则 -> 渲染配置 -> 内核 -t 预检\n3) apply    /root/ 备份 -> 清缓存 -> 切配置并自动探活回滚\n4) doctor   一键只读体检（内存/OOM/防火墙/DNS/节点/规则集）\n5) rollback 恢复最近快照并重载网络与 OpenClash\n6) export   导出真·单文件可移植 OpenClash YAML（零本地 file provider）\n7) backup   备份列表 / 校验 / 清理（backup-manager.sh）\n8) audit    跨节点安全基线只读审计（security-audit.sh）\n9) diag     底层网络与双栈防泄漏诊断\n0) 退出\n",
+  "err": "",
+  "code": 0
+ },
+ {
+  "key": "004 menu [\"--dry-run\" \"menu\"] stdin=\"x\\n6\\n\"",
+  "out": "\n============================================\n  HomeNetwork-Toolkit 声明式运维入口 (homenet)\n============================================\n1) init     初始化 sec_providers(700) 与增量补全 secrets.yaml\n2) sync     拉取私有规则 -> 渲染配置 -> 内核 -t 预检\n3) apply    /root/ 备份 -> 清缓存 -> 切配置并自动探活回滚\n4) doctor   一键只读体检（内存/OOM/防火墙/DNS/节点/规则集）\n5) rollback 恢复最近快照并重载网络与 OpenClash\n6) export   导出真·单文件可移植 OpenClash YAML（零本地 file provider）\n7) backup   备份列表 / 校验 / 清理（backup-manager.sh）\n8) audit    跨节点安全基线只读审计（security-audit.sh）\n9) diag     底层网络与双栈防泄漏诊断\n0) 退出\n无效选项，请输入 0-9\n\n============================================\n  HomeNetwork-Toolkit 声明式运维入口 (homenet)\n============================================\n1) init     初始化 sec_providers(700) 与增量补全 secrets.yaml\n2) sync     拉取私有规则 -> 渲染配置 -> 内核 -t 预检\n3) apply    /root/ 备份 -> 清缓存 -> 切配置并自动探活回滚\n4) doctor   一键只读体检（内存/OOM/防火墙/DNS/节点/规则集）\n5) rollback 恢复最近快照并重载网络与 OpenClash\n6) export   导出真·单文件可移植 OpenClash YAML（零本地 file provider）\n7) backup   备份列表 / 校验 / 清理（backup-manager.sh）\n8) audit    跨节点安全基线只读审计（security-audit.sh）\n9) diag     底层网络与双栈防泄漏诊断\n0) 退出\n[dry-run] 真·单文件可移植导出校验通过（内嵌 2 节点，零 type: file 本地依赖），目标: @@P0@@/oc/config/OpenClash-v3.1.2-Export.yaml\n\n============================================\n  HomeNetwork-Toolkit 声明式运维入口 (homenet)\n============================================\n1) init     初始化 sec_providers(700) 与增量补全 secrets.yaml\n2) sync     拉取私有规则 -> 渲染配置 -> 内核 -t 预检\n3) apply    /root/ 备份 -> 清缓存 -> 切配置并自动探活回滚\n4) doctor   一键只读体检（内存/OOM/防火墙/DNS/节点/规则集）\n5) rollback 恢复最近快照并重载网络与 OpenClash\n6) export   导出真·单文件可移植 OpenClash YAML（零本地 file provider）\n7) backup   备份列表 / 校验 / 清理（backup-manager.sh）\n8) audit    跨节点安全基线只读审计（security-audit.sh）\n9) diag     底层网络与双栈防泄漏诊断\n0) 退出\n",
+  "err": "",
+  "code": 1
+ },
+ {
+  "key": "005 menu [] stdin=\"\"",
+  "out": "\n============================================\n  HomeNetwork-Toolkit 声明式运维入口 (homenet)\n============================================\n1) init     初始化 sec_providers(700) 与增量补全 secrets.yaml\n2) sync     拉取私有规则 -> 渲染配置 -> 内核 -t 预检\n3) apply    /root/ 备份 -> 清缓存 -> 切配置并自动探活回滚\n4) doctor   一键只读体检（内存/OOM/防火墙/DNS/节点/规则集）\n5) rollback 恢复最近快照并重载网络与 OpenClash\n6) export   导出真·单文件可移植 OpenClash YAML（零本地 file provider）\n7) backup   备份列表 / 校验 / 清理（backup-manager.sh）\n8) audit    跨节点安全基线只读审计（security-audit.sh）\n9) diag     底层网络与双栈防泄漏诊断\n0) 退出\n",
+  "err": "",
+  "code": 0
+ },
+ {
+  "key": "006 menu [] stdin=\"9x\\n\\n0\\n\"",
+  "out": "\n============================================\n  HomeNetwork-Toolkit 声明式运维入口 (homenet)\n============================================\n1) init     初始化 sec_providers(700) 与增量补全 secrets.yaml\n2) sync     拉取私有规则 -> 渲染配置 -> 内核 -t 预检\n3) apply    /root/ 备份 -> 清缓存 -> 切配置并自动探活回滚\n4) doctor   一键只读体检（内存/OOM/防火墙/DNS/节点/规则集）\n5) rollback 恢复最近快照并重载网络与 OpenClash\n6) export   导出真·单文件可移植 OpenClash YAML（零本地 file provider）\n7) backup   备份列表 / 校验 / 清理（backup-manager.sh）\n8) audit    跨节点安全基线只读审计（security-audit.sh）\n9) diag     底层网络与双栈防泄漏诊断\n0) 退出\n无效选项，请输入 0-9\n\n============================================\n  HomeNetwork-Toolkit 声明式运维入口 (homenet)\n============================================\n1) init     初始化 sec_providers(700) 与增量补全 secrets.yaml\n2) sync     拉取私有规则 -> 渲染配置 -> 内核 -t 预检\n3) apply    /root/ 备份 -> 清缓存 -> 切配置并自动探活回滚\n4) doctor   一键只读体检（内存/OOM/防火墙/DNS/节点/规则集）\n5) rollback 恢复最近快照并重载网络与 OpenClash\n6) export   导出真·单文件可移植 OpenClash YAML（零本地 file provider）\n7) backup   备份列表 / 校验 / 清理（backup-manager.sh）\n8) audit    跨节点安全基线只读审计（security-audit.sh）\n9) diag     底层网络与双栈防泄漏诊断\n0) 退出\n无效选项，请输入 0-9\n\n============================================\n  HomeNetwork-Toolkit 声明式运维入口 (homenet)\n============================================\n1) init     初始化 sec_providers(700) 与增量补全 secrets.yaml\n2) sync     拉取私有规则 -> 渲染配置 -> 内核 -t 预检\n3) apply    /root/ 备份 -> 清缓存 -> 切配置并自动探活回滚\n4) doctor   一键只读体检（内存/OOM/防火墙/DNS/节点/规则集）\n5) rollback 恢复最近快照并重载网络与 OpenClash\n6) export   导出真·单文件可移植 OpenClash YAML（零本地 file provider）\n7) backup   备份列表 / 校验 / 清理（backup-manager.sh）\n8) audit    跨节点安全基线只读审计（security-audit.sh）\n9) diag     底层网络与双栈防泄漏诊断\n0) 退出\n",
+  "err": "",
+  "code": 1
+ },
+ {
+  "key": "007 menu [] stdin=\"6\\n0\\n\"",
+  "out": "\n============================================\n  HomeNetwork-Toolkit 声明式运维入口 (homenet)\n============================================\n1) init     初始化 sec_providers(700) 与增量补全 secrets.yaml\n2) sync     拉取私有规则 -> 渲染配置 -> 内核 -t 预检\n3) apply    /root/ 备份 -> 清缓存 -> 切配置并自动探活回滚\n4) doctor   一键只读体检（内存/OOM/防火墙/DNS/节点/规则集）\n5) rollback 恢复最近快照并重载网络与 OpenClash\n6) export   导出真·单文件可移植 OpenClash YAML（零本地 file provider）\n7) backup   备份列表 / 校验 / 清理（backup-manager.sh）\n8) audit    跨节点安全基线只读审计（security-audit.sh）\n9) diag     底层网络与双栈防泄漏诊断\n0) 退出\n\n============================================\n  HomeNetwork-Toolkit 声明式运维入口 (homenet)\n============================================\n1) init     初始化 sec_providers(700) 与增量补全 secrets.yaml\n2) sync     拉取私有规则 -> 渲染配置 -> 内核 -t 预检\n3) apply    /root/ 备份 -> 清缓存 -> 切配置并自动探活回滚\n4) doctor   一键只读体检（内存/OOM/防火墙/DNS/节点/规则集）\n5) rollback 恢复最近快照并重载网络与 OpenClash\n6) export   导出真·单文件可移植 OpenClash YAML（零本地 file provider）\n7) backup   备份列表 / 校验 / 清理（backup-manager.sh）\n8) audit    跨节点安全基线只读审计（security-audit.sh）\n9) diag     底层网络与双栈防泄漏诊断\n0) 退出\n",
+  "err": "[homenet][ERR] 未找到 @@P0@@/oc/sec_providers/secrets.yaml，请先执行 ./homenet init\n[homenet][WARN] 菜单操作 'export' 执行失败（退出码: 1）\n",
+  "code": 1
+ }
+]

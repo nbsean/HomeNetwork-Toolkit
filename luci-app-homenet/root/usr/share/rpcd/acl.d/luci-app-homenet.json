@@ -1,0 +1,37 @@
+{
+	"luci-app-homenet": {
+		"description": "Read-only access to HomeNetwork Toolkit runtime status, security audit findings, backup snapshots and task status",
+		"read": {
+			"ubus": {
+				"homenet": [
+					"status",
+					"audit",
+					"snapshots",
+					"task_status"
+				]
+			}
+		}
+	},
+	"luci-app-homenet-diag": {
+		"description": "Start HomeNetwork Toolkit connectivity probe tasks",
+		"write": {
+			"ubus": {
+				"homenet": [
+					"task_start_probe"
+				]
+			}
+		}
+	},
+	"luci-app-homenet-admin": {
+		"description": "Start HomeNetwork Toolkit sync, apply and rollback tasks",
+		"write": {
+			"ubus": {
+				"homenet": [
+					"task_start_sync",
+					"task_start_apply",
+					"task_start_rollback"
+				]
+			}
+		}
+	}
+}

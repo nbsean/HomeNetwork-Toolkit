@@ -1,0 +1,108 @@
+<%+header%>
+<%
+local util = require "luci.util"
+local jsonc = require "luci.jsonc"
+
+-- Read-only admin page: fetch the rpcd backend via ubus. No user input is
+-- passed to the command, no UCI writes, no service restart.
+local function homenet_call(method)
+	local f = io.popen("ubus call homenet " .. method .. " '{}' 2>/dev/null", "r")
+	if not f then return nil end
+	local out = f:read("*a")
+	f:close()
+	if not out or out == "" then return nil end
+	local ok, data = pcall(jsonc.parse, out)
+	if not ok then return nil end
+	return data
+end
+
+local function v(x)
+	if x == nil or x == "" then return "—" end
+	return tostring(x)
+end
+
+local a = homenet_call("audit")
+local snap = homenet_call("snapshots")
+%>
+
+<h2><%:安全审计与快照%></h2>
+
+<% if a and a.ok then
+	local summary = a.summary or {}
+	local findings = a.findings or {}
+	local sensitive = a.sensitive_groups or {}
+	local rules = a.rule_sets or {}
+	local ports = a.ports or {}
+%>
+<p>
+	<%:pass%>：<%=util.pcdata(v(summary.pass))%> ·
+	<%:warn%>：<%=util.pcdata(v(summary.warn))%> ·
+	<%:fail%>：<%=util.pcdata(v(summary.fail))%> ·
+	<%:unknown%>：<%=util.pcdata(v(summary.unknown))%>
+</p>
+
+<h3><%:敏感组隔离%></h3>
+<table class="table">
+	<tr class="tr table-titles"><th class="th"><%:敏感组%></th><th class="th"><%:隔离%></th></tr>
+	<% for name, g in pairs(sensitive) do %>
+	<tr class="tr">
+		<td class="td"><%=util.pcdata(v(g and g.name))%></td>
+		<td class="td"><%=util.pcdata(v(g and g.isolated))%></td>
+	</tr>
+	<% end %>
+</table>
+
+<h3><%:检查项%></h3>
+<% if #findings > 0 then %>
+<table class="table">
+	<tr class="tr table-titles"><th class="th"><%:检查项%></th><th class="th"><%:状态%></th><th class="th"><%:说明%></th></tr>
+	<% for _, f in ipairs(findings) do %>
+	<tr class="tr">
+		<td class="td"><code><%=util.pcdata(v(f.id))%></code></td>
+		<td class="td"><%=util.pcdata(v(f.status))%></td>
+		<td class="td"><%=util.pcdata(v(f.detail))%></td>
+	</tr>
+	<% end %>
+</table>
+<% else %>
+<p><%:暂无审计条目。%></p>
+<% end %>
+
+<p>
+	<%:配置文件内规则集%>：<%=util.pcdata(v(rules.in_config))%> ·
+	<%:磁盘 .mrs%>：<%=util.pcdata(v(rules.on_disk))%> ·
+	<%:状态%>：<%=util.pcdata(v(rules.state))%>
+</p>
+<p><%:mixed-port%>：<%=util.pcdata(v(ports.mixed_port))%></p>
+<% else %>
+<p class="alert-message warning"><%:审计读取失败（ubus:homenet）%></p>
+<% end %>
+
+<h3><%:备份快照%></h3>
+<% if snap and snap.ok then %>
+<p>
+	<%:总数%>：<%=util.pcdata(v(snap.total))%> ·
+	<%:最近快照时间%>：<%=util.pcdata(v(snap.latest_mtime))%>
+</p>
+<% local items = snap.snapshots or {} %>
+<% if #items > 0 then %>
+<table class="table">
+	<tr class="tr table-titles"><th class="th"><%:快照%></th><th class="th"><%:大小（字节）%></th><th class="th"><%:修改时间%></th></tr>
+	<% for _, it in ipairs(items) do %>
+	<tr class="tr">
+		<td class="td"><code><%=util.pcdata(v(it.name))%></code></td>
+		<td class="td"><%=util.pcdata(v(it.size))%></td>
+		<td class="td"><%=util.pcdata(v(it.mtime))%></td>
+	</tr>
+	<% end %>
+</table>
+<% else %>
+<p><%:暂无快照。%></p>
+<% end %>
+<% else %>
+<p class="alert-message warning"><%:快照读取失败（ubus:homenet）%></p>
+<% end %>
+
+<p><a href="#" onclick="window.location.reload(); return false;"><%:刷新%></a></p>
+
+<%+footer%>

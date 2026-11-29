@@ -1,0 +1,94 @@
+name: Validate luci-app-homenet on OpenWrt rootfs
+# Real-invocation check: runs the native Go rpcd backend (HOMENET_RPCD_IMPL=go,
+# PR-G4) and the full handler test suite inside an actual OpenWrt 23.05 x86-64
+# rootfs so type/null/redaction/control-char/unknown behaviour is exercised on
+# the target userland, not approximated by string assertions on the source.
+on:
+  push:
+    branches: [dev, main]
+    paths:
+      - '.github/workflows/validate-luci-openwrt.yml'
+      - 'scripts/opkg-install-retry.sh'
+      - 'scripts/ci-openwrt-rootfs.sh'
+      - 'luci-app-homenet/**'
+      - 'tests/test_luci_app_homenet.py'
+      - 'tests/_impl.py'
+      - 'tests/helpers/**'
+      - 'cmd/**'
+      - 'internal/**'
+  pull_request:
+    paths:
+      - '.github/workflows/validate-luci-openwrt.yml'
+      - 'scripts/opkg-install-retry.sh'
+      - 'scripts/ci-openwrt-rootfs.sh'
+      - 'luci-app-homenet/**'
+      - 'tests/test_luci_app_homenet.py'
+      - 'tests/_impl.py'
+      - 'tests/helpers/**'
+      - 'cmd/**'
+      - 'internal/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  OPENWRT_VERSION: 23.05.5
+
+jobs:
+  openwrt-rootfs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Build static Go homenet (rpcd backend under test)
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ./homenet-amd64 ./cmd/homenet
+
+      - name: Fetch pinned OpenWrt rootfs (ghcr digest -> official -> mirror)
+        run: |
+          set -eux
+          # Blueprint part 2 C4-c: immutable ghcr digest first, sha256-pinned
+          # tarball fallbacks, /etc/openwrt_release must be 23.05.5 x86_64.
+          bash scripts/ci-openwrt-rootfs.sh fetch /tmp/rootfs
+          # OpenWrt ships /etc/resolv.conf as a symlink into /tmp; replace the
+          # dangling symlink with the host resolver so chroot opkg can resolve DNS.
+          sudo rm -f /tmp/rootfs/etc/resolv.conf
+          sudo cp /etc/resolv.conf /tmp/rootfs/etc/resolv.conf
+
+      - name: Install python3 and GNU stat into rootfs
+        run: |
+          set -eux
+          # base rootfs tarball omits empty dirs opkg needs at runtime.
+          sudo mkdir -p /tmp/rootfs/var/lock /tmp/rootfs/var/run /tmp/rootfs/tmp
+          # opkg update: mirror feeds first, official fallback; check_signature
+          # stays on and every Packages.sig must pass with the rootfs keys.
+          bash scripts/ci-openwrt-rootfs.sh opkg-update /tmp/rootfs
+          # opkg install retried only on pure package-download failures (helper self-tested first).
+          bash scripts/opkg-install-retry.sh --self-test
+          bash scripts/opkg-install-retry.sh /tmp/rootfs python3 python3-unittest coreutils-stat
+
+      - name: Stage repo and run full handler test suite (Go rpcd backend)
+        run: |
+          set -eux
+          sudo mkdir -p /tmp/rootfs/root/HomeNetwork-Toolkit/tests
+          sudo cp -r luci-app-homenet /tmp/rootfs/root/HomeNetwork-Toolkit/
+          sudo cp tests/test_luci_app_homenet.py /tmp/rootfs/root/HomeNetwork-Toolkit/tests/
+          sudo cp tests/_impl.py /tmp/rootfs/root/HomeNetwork-Toolkit/tests/
+          sudo cp -r tests/helpers /tmp/rootfs/root/HomeNetwork-Toolkit/tests/
+          sudo install -m 0755 ./homenet-amd64 /tmp/rootfs/usr/bin/homenet
+          sudo mkdir -p /tmp/rootfs/root/HomeNetwork-Toolkit/openclash
+          sudo cp openclash/OpenClash-v3.1.2-Final.example.yaml /tmp/rootfs/root/HomeNetwork-Toolkit/openclash/
+          sudo chroot /tmp/rootfs /bin/sh -c '
+            set -eu
+            cd /root/HomeNetwork-Toolkit
+            export HOMENET_RPCD_IMPL=go HOMENET_GO_BINARY=/usr/bin/homenet
+            python3 tests/test_luci_app_homenet.py -v
+          '

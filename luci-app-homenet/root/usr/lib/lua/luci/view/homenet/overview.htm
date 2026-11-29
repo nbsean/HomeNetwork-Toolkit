@@ -1,0 +1,59 @@
+<%+header%>
+<%
+local util = require "luci.util"
+local jsonc = require "luci.jsonc"
+
+-- Read-only admin page: fetch the rpcd backend via ubus. No user input is
+-- passed to the command, no UCI writes, no service restart.
+local function homenet_call(method)
+	local f = io.popen("ubus call homenet " .. method .. " '{}' 2>/dev/null", "r")
+	if not f then return nil end
+	local out = f:read("*a")
+	f:close()
+	if not out or out == "" then return nil end
+	local ok, data = pcall(jsonc.parse, out)
+	if not ok then return nil end
+	return data
+end
+
+local function v(x)
+	if x == nil or x == "" then return "—" end
+	return tostring(x)
+end
+
+local s = homenet_call("status")
+%>
+
+<h2><%:HomeNet 运行总览%></h2>
+
+<% if s and s.ok then
+	local cfg = s.config or {}
+	local runtime = s.runtime or {}
+	local mem = s.memory or {}
+	local oom = s.oom or {}
+	local uci = s.uci or {}
+	local tx = s.tx or {}
+%>
+<table class="table">
+	<tr class="tr table-titles"><th class="th" width="34%"><%:配置态%></th><th class="th"><%:值%></th></tr>
+	<tr class="tr"><td class="td"><%:配置状态%></td><td class="td"><%=util.pcdata(v(cfg.state))%></td></tr>
+	<tr class="tr"><td class="td"><%:加载态%></td><td class="td"><%=util.pcdata(v(cfg.loaded_state))%></td></tr>
+	<tr class="tr"><td class="td"><%:运行配置路径%></td><td class="td"><code><%=util.pcdata(v(cfg.config_path))%></code></td></tr>
+	<tr class="tr"><td class="td"><%:服务状态%></td><td class="td"><%=util.pcdata(v(runtime.state))%></td></tr>
+	<tr class="tr"><td class="td"><%:核心 PID%></td><td class="td"><%=util.pcdata(v(runtime.pid))%></td></tr>
+	<tr class="tr"><td class="td"><%:内存状态%></td><td class="td"><%=util.pcdata(v(mem.state))%></td></tr>
+	<tr class="tr"><td class="td"><%:OOM 计数%></td><td class="td"><%=util.pcdata(v(oom.count))%></td></tr>
+	<tr class="tr"><td class="td"><%:enable%></td><td class="td"><%=util.pcdata(v(uci.enable))%></td></tr>
+	<tr class="tr"><td class="td"><%:smart_enable%></td><td class="td"><%=util.pcdata(v(uci.smart_enable))%></td></tr>
+	<tr class="tr"><td class="td"><%:core_type%></td><td class="td"><%=util.pcdata(v(uci.core_type))%></td></tr>
+	<tr class="tr"><td class="td"><%:operation_mode%></td><td class="td"><%=util.pcdata(v(uci.operation_mode))%></td></tr>
+	<tr class="tr"><td class="td"><%:mixed_port%></td><td class="td"><%=util.pcdata(v(uci.mixed_port))%></td></tr>
+	<tr class="tr"><td class="td"><%:事务状态%></td><td class="td"><%=util.pcdata(v(tx.state))%></td></tr>
+</table>
+<% else %>
+<p class="alert-message warning"><%:无法读取状态（ubus:homenet）%></p>
+<% end %>
+
+<p><a href="#" onclick="window.location.reload(); return false;"><%:刷新%></a></p>
+
+<%+footer%>

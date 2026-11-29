@@ -1,0 +1,28 @@
+# Frozen from the former bash homenet (PR-G4, ruling C4-a.5): the 25
+# managed openclash.config uci set lines, in order, key=value. Replaces reading
+# the bash source once bash is removed.
+config_path=$TARGET_CFG
+proxy_mode=rule
+operation_mode=fake-ip
+ipv6_enable=0
+ipv6_dns=0
+enable_custom_dns=0
+enable_respect_rules=1
+append_wan_dns=0
+append_default_dns=0
+custom_fallback_filter=0
+custom_name_policy=0
+custom_proxy_server_policy=0
+custom_fakeip_filter=0
+custom_host=0
+enable_custom_clash_rules=0
+store_fakeip=0
+enable_redirect_dns=2
+disable_udp_quic=1
+auto_update=0
+geo_auto_update=0
+geoip_auto_update=0
+geosite_auto_update=0
+geoasn_auto_update=0
+lgbm_auto_update=0
+auto_restart=0

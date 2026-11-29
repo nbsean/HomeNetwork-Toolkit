@@ -1,0 +1,19 @@
+# ==============================================================================
+# OpenClash 国内敏感业务公开直连清单（同源驱动 rules / fake-ip-filter / nameserver-policy）
+# 规范：
+#   - 每行仅允许 DOMAIN,<主机名> 或 DOMAIN-SUFFIX,<受控域名>
+#   - 严禁写入私有域名、qq.com、通用云/CDN 根域、关键词、IP 段或顶级域名兜底
+# ==============================================================================
+
+# 1. 银行（Banking）
+DOMAIN-SUFFIX,boc.cn
+
+# 2. 支付（Payment）
+DOMAIN-SUFFIX,unionpay.com
+
+# 3. 政务（Government）
+DOMAIN,www.gov.cn
+
+# 4. 国内办公（Domestic Office）
+DOMAIN-SUFFIX,work.weixin.qq.com
+DOMAIN,qyapi.weixin.qq.com

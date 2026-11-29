@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""G3 ACL contract (ruling C.3, scheme A): every registered ubus method of
+the go rpcd backend belongs to exactly one of the 3 ACL groups, and the
+read group grants no task_start_* method and no write access.
+
+The registered method set is the go backend's `list` output when
+HOMENET_GO_BINARY is available; it is always cross-checked against the
+static expectation so the test never silently passes on an empty set.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import unittest
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ACL_JSON = os.path.join(REPO_ROOT, "luci-app-homenet", "root", "usr", "share", "rpcd", "acl.d", "luci-app-homenet.json")
+
+READ_GROUP = "luci-app-homenet"
+EXPECTED = {
+    READ_GROUP: ("read", {"status", "audit", "snapshots", "task_status"}),
+    "luci-app-homenet-diag": ("write", {"task_start_probe"}),
+    "luci-app-homenet-admin": ("write", {"task_start_sync", "task_start_apply", "task_start_rollback"}),
+}
+GO_METHODS = set().union(*(m for _, m in EXPECTED.values()))
+
+
+def _acl() -> dict:
+    with open(ACL_JSON, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _group_methods(group: dict) -> list[str]:
+    out: list[str] = []
+    for mode in ("read", "write"):
+        ubus = group.get(mode, {}).get("ubus", {})
+        for obj, methods in ubus.items():
+            assert obj == "homenet", f"unexpected ubus object {obj}"
+            out.extend(methods)
+    return out
+
+
+def _registered_methods() -> set[str]:
+    binary = os.environ.get("HOMENET_GO_BINARY", "")
+    if binary and os.path.isfile(binary):
+        out = subprocess.run([binary, "__rpcd", "list"], capture_output=True, text=True, timeout=30, check=True).stdout
+        return set(json.loads(out))
+    return set(GO_METHODS)
+
+
+class TestAclGroups(unittest.TestCase):
+    def test_every_registered_method_in_exactly_one_group(self) -> None:
+        acl = _acl()
+        registered = _registered_methods()
+        self.assertEqual(registered, GO_METHODS)
+        owners: dict[str, list[str]] = {}
+        for name, group in acl.items():
+            for m in _group_methods(group):
+                owners.setdefault(m, []).append(name)
+        for m in registered:
+            self.assertEqual(len(owners.get(m, [])), 1, f"{m} owners: {owners.get(m)}")
+        self.assertEqual(set(owners), registered, "ACL grants an unregistered method")
+        for name, methods in owners.items():
+            self.assertEqual(len(methods), len(set(methods)), f"{name} listed twice")
+
+    def test_groups_modes_and_exact_sets(self) -> None:
+        acl = _acl()
+        self.assertEqual(set(acl), set(EXPECTED))
+        for name, (mode, methods) in EXPECTED.items():
+            group = acl[name]
+            self.assertEqual(set(group), {"description", mode}, name)
+            self.assertEqual(set(_group_methods(group)), methods, name)
+
+    def test_read_group_has_no_task_start_and_no_write(self) -> None:
+        group = _acl()[READ_GROUP]
+        self.assertNotIn("write", group)
+        self.assertFalse([m for m in _group_methods(group) if m.startswith("task_start_")])
+        raw = json.dumps(group).lower()
+        self.assertNotIn('"file"', raw)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,25 @@
+https://user:secret@example.invalid/path?token=abc123
+vless://user:pass@example.invalid:443?security=tls
+vmess://example.invalid:443
+trojan://password@example.invalid
+ssr://example.invalid:443
+ss://example.invalid
+hysteria2://example.invalid
+hysteria://example.invalid
+tuic://example.invalid
+anytls://user:pass@example.invalid
+secret: INJECTED_SECRET_VALUE
+password: hunter2
+token: INJECTED_TOKEN
+uuid: 11111111-2222-4333-8444-555555555555
+controller_secret: abc123
+short_id: 123456
+public_key: abcdefgh
+psk: pskvalue
+auth_str: authvalue
+obfs_password: obfsvalue
+ghp_abcdefghijklmnopqrstuvwx
+github_pat_abcdefghijklmnopqrstuvwx
+Authorization: Bearer sometokenvalue
+key: -----BEGIN PRIVATE KEY----- MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC -----END PRIVATE KEY-----
+bare-uuid-11111111-2222-4333-8444-555555555555-end

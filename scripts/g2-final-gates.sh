@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# PR-G2 step-3 final gates (blueprint 1.3). Every gate fails hard; no gate is
+# skipped or relaxed. Run on an Ubuntu runner with Go 1.24 and python3.
+set -euo pipefail
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+cd "$ROOT"
+TMP="${RUNNER_TEMP:-$(mktemp -d)}"
+mkdir -p "$TMP"
+
+echo "== gate 1: stripped dual-arch build, 5 MiB cap"
+CGO_ENABLED=0 go build -ldflags="-s -w" -o ./homenet-amd64 ./cmd/homenet
+CGO_ENABLED=0 GOARCH=arm64 go build -ldflags="-s -w" -o ./homenet-arm64 ./cmd/homenet
+for bin in ./homenet-amd64 ./homenet-arm64; do
+  sz=$(stat -c%s "$bin")
+  echo "$bin stripped size: $sz bytes"
+  [ "$sz" -le 5242880 ] || { echo "FAIL: $bin exceeds 5 MiB"; exit 1; }
+done
+
+echo "== gate 2: Go vs the frozen 102-case golden corpus (byte identical)"
+# PR-G4 C5: the live python-vs-binary dual run is gone (the binary keeps only
+# 3 __engine subcommands; python is deleted in the next commit).
+# PR-G4 (ruling C4-a.2): the same 102 cases against the python output frozen
+# in internal/policy/testdata/engine-golden.json, both through policy.RunEngine
+# (policy test binary) and through the real binary's __engine.
+go test -c -o "$TMP/policy.test" ./internal/policy
+python3 tests/engine_parity.py --go-test-binary "$TMP/policy.test" --workdir "$TMP/parity-golden" \
+  --golden internal/policy/testdata/engine-golden.json
+# PR-G4 C5 (ruling C4-e): the binary's __engine keeps only safe-restore /
+# create-snapshot / check-space; those cases run through the real binary and
+# the other frozen cases through the policy test dispatcher (102 in total).
+python3 tests/engine_parity.py --go-binary "$ROOT/homenet-amd64" --go-test-binary "$TMP/policy.test" \
+  --workdir "$TMP/parity-golden-bin" --golden internal/policy/testdata/engine-golden.json
+
+echo "== gate 3: former importlib files + test_transaction_atomicity.py against the Go binary"
+# PR-G4 C5: the python engine is gone, so the HOMENET_ENGINE=python|go dual
+# run collapses to one run; T-A tests drive the Go binary through
+# tests/helpers/homenet_bin.py and no case is excluded.
+FILES="tests/test_anytls_support.py tests/test_openclash_policy.py tests/test_hardening_blind_spots.py tests/test_gist_landing_mode.py tests/test_owrt_compat_fixes.py tests/test_p1_runtime.py tests/test_pull_vps.py tests/test_router_fusion.py tests/test_selfhost_failclosed.py tests/test_transaction_atomicity.py"
+mkdir -p "$TMP/dual"
+for f in $FILES; do
+  echo "--- $f"
+  HOMENET_GO_BINARY="$ROOT/homenet-amd64" python3 "$f" > "$TMP/dual/go-$(basename "$f").log" 2>&1 \
+    || { echo "FAIL: $f"; tail -n 80 "$TMP/dual/go-$(basename "$f").log"; exit 1; }
+  tail -n 3 "$TMP/dual/go-$(basename "$f").log"
+done
+
+echo "== gate 4: mihomo -t v1.19.2 and v1.19.34 on the rendered config"
+FIX="$TMP/mihomo"
+mkdir -p "$FIX/sec_providers" "$FIX/config"
+U1=11111111; U2=2222; U3=4333; U4=8444; U5=555555555555
+SECRETS="$FIX/sec_providers/secrets.yaml"
+{
+  echo 'controller_secret: "G2FinalStrongSecret123456"'
+  echo 'controller_bind: "127.0.0.1:9090"'
+  echo 'proxy_bind: "127.0.0.1"'
+  echo 'subscriptions:'
+  echo '  primary: "https://primary.example.invalid/sub"'
+  echo 'vps_nodes:'
+  echo '  - name: "LAX"'
+  echo '    region: "US"'
+  echo '    server: "198.51.100.10"'
+  echo '    port: "443"'
+  echo "    uuid: \"${U1}-${U2}-${U3}-${U4}-${U5}\""
+  echo '    sni: "www.microsoft.com"'
+  echo "    public_key: \"$(printf 'A%.0s' $(seq 1 43))\""
+  echo '    short_id: "01234567"'
+} > "$SECRETS"
+chmod 600 "$SECRETS"
+CFG="$FIX/config/rendered.yaml"
+# PR-G4 C5: Go render source (real sync in this private OPENCLASH_DIR).
+OPENCLASH_DIR="$FIX" SECRETS_FILE="$SECRETS" BACKUP_DIR="$FIX/backups" CORE_BIN="$FIX/no-core" \
+  MAIN_TPL="$ROOT/openclash/OpenClash-v3.1.2-Final.example.yaml" "$ROOT/homenet-amd64" sync
+GEN=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["generation_id"])' "$FIX/sec_providers/.staging/active-generation.json")
+cp "$FIX/sec_providers/.staging/generations/$GEN/OpenClash-v3.1.2-Final.yaml" "$CFG"
+cp "$FIX/sec_providers/.staging/generations/$GEN/landing_nodes.yaml" "$FIX/sec_providers/landing_nodes.yaml"
+test -s "$CFG"
+for ver in v1.19.2 v1.19.34; do
+  bin="$TMP/mihomo-$ver"
+  curl -fsSL --retry 3 -o "$bin.gz" \
+    "https://github.com/MetaCubeX/mihomo/releases/download/$ver/mihomo-linux-amd64-$ver.gz"
+  gzip -dc "$bin.gz" > "$bin"
+  chmod 755 "$bin"
+  "$bin" -v
+  "$bin" -t -d "$FIX" -f "$CFG"
+done
+
+echo "== gate 5: native Go sync --dry-run maxrss <= 48 MiB"
+SFIX="$TMP/sync"
+mkdir -p "$SFIX/oc/sec_providers" "$SFIX/oc/config" "$SFIX/backups"
+SSECRETS="$SFIX/oc/sec_providers/secrets.yaml"
+{
+  echo 'controller_secret: "G2FinalStrongSecret123456"'
+  echo 'controller_bind: "127.0.0.1:9090"'
+  echo 'proxy_bind: "127.0.0.1"'
+  echo 'subscriptions:'
+  echo '  primary: "https://primary.example.invalid/sub"'
+  echo 'vps_nodes:'
+  echo '  - name: "LAX"'
+  echo '    region: "US"'
+  echo '    server: "198.51.100.11"'
+  echo '    port: "443"'
+  echo "    uuid: \"${U1}-${U2}-${U3}-${U4}-${U5}\""
+  echo '    sni: "www.microsoft.com"'
+  echo "    public_key: \"$(printf 'A%.0s' $(seq 1 43))\""
+  echo '    short_id: "01234567"'
+} > "$SSECRETS"
+chmod 600 "$SSECRETS"
+export OPENCLASH_DIR="$SFIX/oc" BACKUP_DIR="$SFIX/backups"
+export MAIN_TPL="$ROOT/openclash/OpenClash-v3.1.2-Final.example.yaml"
+export SECRETS_FILE="$SSECRETS" HOMENET_SHARE_DIR="$ROOT"
+# PR-G4 C5: the bash homenet + HOMENET_ENGINE=go seam is gone; the native
+# binary is measured directly.
+/usr/bin/time -f '%M' -o "$SFIX/rss.txt" "$ROOT/homenet-amd64" sync --dry-run > "$SFIX/out.txt" 2> "$SFIX/err.txt" \
+  || { echo "FAIL: sync --dry-run"; cat "$SFIX/err.txt"; exit 1; }
+maxrss=$(tail -n 1 "$SFIX/rss.txt")
+echo "sync --dry-run maxrss = ${maxrss} KB"
+[ "$maxrss" -le 49152 ] || { echo "FAIL: maxrss ${maxrss} KB > 48 MiB"; exit 1; }
+
+echo "== gate 6: IPKs - homenet per arch <=2.5 MiB (packaging/homenet/build-ipk.sh), luci-app-homenet builds"
+WORK="$TMP/ipk"
+mkdir -p "$WORK"
+# PR-G4 P2: build the real package; the version is read from build-ipk.sh,
+# never hard-coded here.
+PKG_VER=$(sed -n 's/^PKG_VERSION=//p' packaging/homenet/build-ipk.sh)
+PKG_REL=$(sed -n 's/^PKG_RELEASE=//p' packaging/homenet/build-ipk.sh)
+[ -n "$PKG_VER" ] && [ -n "$PKG_REL" ] || { echo "FAIL: cannot read homenet version from build-ipk.sh"; exit 1; }
+build_ipk() {
+  pkgarch="$1"; bin="$2"
+  sh packaging/homenet/build-ipk.sh "$pkgarch" "$bin" "$WORK"
+  ipk="$WORK/homenet_${PKG_VER}-${PKG_REL}_${pkgarch}.ipk"
+  [ -f "$ipk" ] || { echo "FAIL: $ipk was not built"; exit 1; }
+  sz=$(stat -c%s "$ipk")
+  echo "$(basename "$ipk") size: $sz bytes"
+  [ "$sz" -le 2621440 ] || { echo "FAIL: $(basename "$ipk") exceeds 2.5 MiB"; exit 1; }
+}
+build_ipk aarch64_cortex-a53 "$ROOT/homenet-arm64"
+build_ipk x86_64 "$ROOT/homenet-amd64"
+mkdir -p "$TMP/luci-dist"
+sh luci-app-homenet/build-ipk.sh "$TMP/luci-dist"
+ls -l "$TMP/luci-dist" "$WORK"/*.ipk
+echo "ALL G2 FINAL GATES PASSED"

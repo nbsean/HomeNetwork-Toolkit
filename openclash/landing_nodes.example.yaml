@@ -1,0 +1,38 @@
+# ==============================================================================
+# 自建单端口 Reality 双模落地节点示例（由 homenet sync 自动渲染生成，此处仅作输出参考）
+# 实际运行路径：/etc/openclash/sec_providers/landing_nodes.yaml（权限 600）
+# ==============================================================================
+
+proxies:
+  - name: "Self-Direct-Reality"
+    type: vless
+    server: "<INPUT_VPS_HOST>"
+    port: <INPUT_VPS_PORT>
+    uuid: "<INPUT_UUID>"
+    network: tcp
+    tls: true
+    udp: true
+    flow: xtls-rprx-vision
+    servername: "<INPUT_REALITY_SNI>"
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: "<INPUT_REALITY_PUBLIC_KEY>"
+      short-id: "<INPUT_REALITY_SHORT_ID>"
+      support-x25519mlkem768: true
+
+  - name: "Self-Relay-Reality"
+    type: vless
+    server: "<INPUT_VPS_HOST>"
+    port: <INPUT_VPS_PORT>
+    uuid: "<INPUT_UUID>"
+    network: tcp
+    tls: true
+    udp: true
+    flow: xtls-rprx-vision
+    servername: "<INPUT_REALITY_SNI>"
+    client-fingerprint: chrome
+    dialer-proxy: "🚀 机场跳板"
+    reality-opts:
+      public-key: "<INPUT_REALITY_PUBLIC_KEY>"
+      short-id: "<INPUT_REALITY_SHORT_ID>"
+      support-x25519mlkem768: true

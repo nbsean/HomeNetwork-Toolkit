@@ -1,0 +1,13 @@
+# ==============================================================================
+# 高风险/私有业务定制规则模板（已全面脱敏）
+# 推荐托管方式：GitHub Secret Gist 或独立私有仓库，由 openclash/pull-private-rules.sh
+# 通过本地 600 权限 Fine-grained PAT 拉取至 /etc/openclash/sec_providers/high_risk_custom.yaml
+# 并软链至 /etc/openclash/rule_provider/high_risk_custom.yaml
+# ==============================================================================
+
+payload:
+  # 示例：按需替换为个人专属或高风险金融/业务域名（切勿提交真实域名到主仓库）
+  - DOMAIN-SUFFIX,<INPUT_HIGH_RISK_DOMAIN_1>
+  - DOMAIN-SUFFIX,<INPUT_HIGH_RISK_DOMAIN_2>
+  - DOMAIN,<INPUT_PERSONAL_SERVICE_FQDN>
+  - IP-CIDR,<INPUT_PRIVATE_TARGET_CIDR>,no-resolve

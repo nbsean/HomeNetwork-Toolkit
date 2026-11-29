@@ -1,0 +1,89 @@
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# luci-app-homenet - read-only LuCI views for HomeNetwork Toolkit.
+#
+# Architecture independent and SDK friendly so the same definition builds on
+# 21.02, 23.05 and 24.10. The install list must stay identical to the payload
+# staged by build-ipk.sh; tests/test_luci_app_homenet.py enforces that parity.
+#
+
+include $(TOPDIR)/rules.mk
+
+PKG_NAME:=luci-app-homenet
+PKG_VERSION:=1.0.0
+PKG_RELEASE:=2
+PKG_LICENSE:=GPL-3.0-or-later
+PKG_MAINTAINER:=HomeNetwork Toolkit
+
+include $(INCLUDE_DIR)/package.mk
+
+define Package/luci-app-homenet
+  SECTION:=luci
+  CATEGORY:=LuCI
+  SUBMENU:=3. Applications
+  TITLE:=HomeNetwork Toolkit read-only dashboard
+  DEPENDS:=+luci-base +rpcd +homenet
+  PKGARCH:=all
+endef
+
+define Package/luci-app-homenet/description
+ Read-only LuCI views (runtime overview, security audit, snapshot list) for
+ the HomeNetwork Toolkit homenet CLI. The package exposes a single ubus read
+ ACL and contains no write methods.
+endef
+
+# Pure POSIX sh + LuCI JS payloads, nothing to compile. The explicit empty
+# Build/Compile stops the SDK default from running `make` inside PKG_BUILD_DIR,
+# and Build/Prepare creates PKG_BUILD_DIR; the install rules below read ./root
+# and ./htdocs straight from the package directory.
+define Build/Prepare
+	$(call Build/Prepare/Default)
+	mkdir -p $(PKG_BUILD_DIR)
+endef
+
+define Build/Compile
+	# Pure script package: nothing to compile.
+endef
+
+define Package/luci-app-homenet/install
+	$(INSTALL_DIR) $(1)/usr/libexec/rpcd
+	$(LN) /usr/bin/homenet $(1)/usr/libexec/rpcd/homenet
+	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d
+	$(INSTALL_DATA) ./root/usr/share/rpcd/acl.d/luci-app-homenet.json $(1)/usr/share/rpcd/acl.d/luci-app-homenet.json
+	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d
+	$(INSTALL_DATA) ./root/usr/share/luci/menu.d/luci-app-homenet.json $(1)/usr/share/luci/menu.d/luci-app-homenet.json
+	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/homenet
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/homenet/overview.js $(1)/www/luci-static/resources/view/homenet/overview.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/homenet/audit.js $(1)/www/luci-static/resources/view/homenet/audit.js
+	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/controller
+	$(INSTALL_DATA) ./root/usr/lib/lua/luci/controller/homenet.lua $(1)/usr/lib/lua/luci/controller/homenet.lua
+	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/view/homenet
+	$(INSTALL_DATA) ./root/usr/lib/lua/luci/view/homenet/overview.htm $(1)/usr/lib/lua/luci/view/homenet/overview.htm
+	$(INSTALL_DATA) ./root/usr/lib/lua/luci/view/homenet/audit.htm $(1)/usr/lib/lua/luci/view/homenet/audit.htm
+endef
+
+# postinst/postrm must stay byte-identical (after $$ -> $) to the scripts
+# build-ipk.sh writes; tests/test_luci1_controller_lua.py enforces that.
+# LuCI 1 keeps compiled controllers in /tmp/luci-modulecache and the menu index
+# in /tmp/luci-indexcache*; drop both so an upgrade never runs stale bytecode.
+define Package/luci-app-homenet/postinst
+#!/bin/sh
+if [ -z "$${IPKG_INSTROOT}" ]; then
+	rm -f /tmp/luci-indexcache*
+	rm -rf /tmp/luci-modulecache/*
+fi
+[ -n "$${IPKG_INSTROOT}" ] || /etc/init.d/rpcd reload
+exit 0
+endef
+
+define Package/luci-app-homenet/postrm
+#!/bin/sh
+if [ -z "$${IPKG_INSTROOT}" ]; then
+	rm -f /tmp/luci-indexcache*
+	rm -rf /tmp/luci-modulecache/*
+fi
+exit 0
+endef
+
+$(eval $(call BuildPackage,luci-app-homenet))

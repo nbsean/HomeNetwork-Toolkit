@@ -1,0 +1,45 @@
+name: Validate G2 final gates
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/validate-g2-final.yml'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'openclash/**'
+      - 'packaging/**'
+      - 'luci-app-homenet/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'tests/helpers/**'
+  push:
+    branches: [dev, main]
+    paths:
+      - '.github/workflows/validate-g2-final.yml'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'openclash/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'tests/helpers/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  g2-final:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: step-3 gates (parity cmp, dual run, mihomo, rss, IPK, size)
+        run: bash scripts/g2-final-gates.sh

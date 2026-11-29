@@ -1,0 +1,108 @@
+package txn
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
+)
+
+// Rollback ports cmd_rollback (homenet:2970-3054). Selection order:
+// pending → tx-state.json → last → newest snapshot. An explicitly named
+// snapshot that is missing or fails verification is an error and never falls
+// back to any other snapshot (F-13).
+func (e *Engine) Rollback(ctx context.Context, explicit string) int {
+	e.Log("=== [rollback] 统一事务锁 -> 严格快照选择 -> 清单完整性校验 -> 原子恢复重载 ===")
+	if !e.DryRun && !e.acquireLock() {
+		return ExitErr
+	}
+	unfinished := isFile(e.backup("pending")) || isFile(e.backup("tx-state.json"))
+	var snap string
+	if explicit != "" {
+		snap = explicit
+		if !strings.Contains(explicit, "/") {
+			snap = e.backup(explicit)
+		}
+		if !isFile(snap) {
+			return e.fail("显式指定的快照不存在（拒绝静默回退至其他快照）: " + explicit)
+		}
+		// Entry name gate (shared with task_start_rollback): runs before any
+		// verification or restore; the existence check above is a read-only
+		// stat kept first for bash message parity.
+		if !platform.RollbackSnapshotNameOK(filepath.Base(explicit)) {
+			return e.fail("显式指定的快照名称非法（拒绝静默回退至其他快照）: " + strconv.Quote(explicit))
+		}
+		if !e.verifyArchive(snap) {
+			return e.fail("显式指定的快照未通过安全与受管清单校验（拒绝静默回退至其他快照）: " + explicit)
+		}
+	} else {
+		var code int
+		var done bool
+		if snap, code, done = e.selectImplicit(unfinished); done {
+			return code
+		}
+	}
+	if e.DryRun {
+		e.Log("[dry-run] 计划执行: 安全恢复受管清单路径 -> 清理 cache.db/残余临时文件与断链 -> " + e.Env.NetworkInit + " reload -> " + e.Env.OpenClashInit + " start -> 健康核验")
+		return ExitOK
+	}
+	e.Log("正在执行安全快照恢复: " + snap)
+	if !e.restoreSnapshot(ctx, snap) {
+		e.Warn("RESTORE_FAILED: 快照恢复或服务重载健康核验失败，保留 pending 标记供重试！")
+		return ExitRestoreF
+	}
+	_ = os.Remove(e.backup("pending"))
+	_ = os.Remove(e.backup("tx-state.json"))
+	e.Log("RESTORED: 快照恢复与服务重载及健康核验全部完成。")
+	return ExitOK
+}
+
+// selectImplicit returns (snapshot, exitCode, done). done=true means the
+// command already finished with exitCode.
+func (e *Engine) selectImplicit(unfinished bool) (string, int, bool) {
+	var snap string
+	switch {
+	case isFile(e.backup("pending")):
+		ref := markerRef(e.backup("pending"))
+		if !e.validRef(ref) {
+			e.Warn("RESTORE_FAILED: pending 标记引用无效或快照缺失 (" + ref + ")，拒绝静默跳过！")
+			return "", ExitRestoreF, true
+		}
+		snap = e.backup(ref)
+	case isFile(e.backup("tx-state.json")):
+		ref := e.txStateSnapshot()
+		if !e.validRef(ref) {
+			e.Warn("RESTORE_FAILED: tx-state.json 引用无效或快照缺失 (" + ref + ")，拒绝静默跳过！")
+			return "", ExitRestoreF, true
+		}
+		snap = e.backup(ref)
+	case isFile(e.backup("last")):
+		ref := markerRef(e.backup("last"))
+		if !e.validRef(ref) {
+			return "", e.fail("last 标记引用无效或快照缺失 (" + ref + ")，拒绝静默跳过！"), true
+		}
+		snap = e.backup(ref)
+	default:
+		if files := e.snapshotsNewestFirst("openclash-backup-*.tar.gz"); len(files) > 0 {
+			snap = files[0].path
+		}
+	}
+	if snap == "" || !isFile(snap) {
+		if e.DryRun {
+			e.Log("[dry-run] 未在 " + e.Env.BackupDir + " 检测到现有快照文件；实际恢复时将强制校验目录边界、SHA256 与受管清单完整性（仅允许 etc/config 与 etc/openclash）。")
+			return "", ExitOK, true
+		}
+		return "", e.fail("未在 " + e.Env.BackupDir + " 找到可用快照文件"), true
+	}
+	if !e.verifyArchive(snap) {
+		if unfinished {
+			e.Warn("RESTORE_FAILED: 未完成事务快照校验失败，保留 pending 标记供人工排查！")
+			return "", ExitRestoreF, true
+		}
+		return "", e.fail("快照校验失败，拒绝恢复并已保持现网原样: " + snap), true
+	}
+	return snap, 0, false
+}

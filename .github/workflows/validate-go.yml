@@ -1,0 +1,156 @@
+name: Validate Go engine
+
+on:
+  push:
+    branches: [dev, main]
+    paths:
+      - '.github/workflows/validate-go.yml'
+      - 'go.mod'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'packaging/**'
+      - 'tests/_impl.py'
+      - 'tests/go_port_map.tsv'
+      - 'tests/test_go_budget.py'
+      - 'tests/test_luci_app_homenet.py'
+      - 'tests/test_acl_groups.py'
+      - 'tests/test_task_rpcd.py'
+      - 'tests/test_go_cli_umask.py'
+      - 'tests/helpers/**'
+      - 'luci-app-homenet/**'
+  pull_request:
+    paths:
+      - '.github/workflows/validate-go.yml'
+      - 'go.mod'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'packaging/**'
+      - 'tests/_impl.py'
+      - 'tests/go_port_map.tsv'
+      - 'tests/test_go_budget.py'
+      - 'tests/test_luci_app_homenet.py'
+      - 'tests/test_acl_groups.py'
+      - 'tests/test_task_rpcd.py'
+      - 'tests/test_go_cli_umask.py'
+      - 'tests/helpers/**'
+      - 'luci-app-homenet/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  go-engine:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test (arch + redact)
+        run: go test ./...
+
+      - name: staging-promote strict checks on tmpfs (C4-b, no false positive; SKIP is a failure)
+        run: |
+          set -o pipefail
+          findmnt -t tmpfs /dev/shm || findmnt -t tmpfs /tmp
+          go test -count=1 -v -run '^TestStagingPromote_(NormalPathOnTmpfs|NormalPathAfterStrictChecks)$' ./internal/policy/ | tee /tmp/promote-tmpfs.log
+          grep -q -- '--- PASS: TestStagingPromote_NormalPathOnTmpfs' /tmp/promote-tmpfs.log || { echo "tmpfs promote test did not PASS"; exit 1; }
+
+      - name: go test -race (fault seams; cgo only for the race detector, release builds stay CGO_ENABLED=0)
+        run: CGO_ENABLED=1 go test -race -count=1 ./...
+
+      - name: go test -v (platform/runtime/txn/task/redact cross-process cases, PASS/SKIP visible)
+        run: |
+          go test -count=1 -v ./internal/platform/... ./internal/runtime/... ./internal/txn/... ./internal/task/... ./internal/redact/... ./internal/surface/... ./cmd/homenet/... 2>&1 | tee /tmp/go-test-v.log
+          test "${PIPESTATUS[0]}" -eq 0
+          echo "--- SKIP summary (must not include cross-process lock cases) ---"
+          grep -- '--- SKIP' /tmp/go-test-v.log || echo "no SKIP"
+          if grep -E -- '--- SKIP: (TestInteropWithFlockBinary|TestAdoptChild)' /tmp/go-test-v.log; then
+            echo "cross-process lock test was skipped"; exit 1
+          fi
+
+      - name: go test -v internal/policy (per-test PASS evidence for the tsv mapping, PR-G4 C5)
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./internal/policy/... 2>&1 | grep -E '^(--- (PASS|FAIL|SKIP)|ok|FAIL|PASS$)' | tee /tmp/go-policy-v.log
+          if grep -E -- '--- SKIP: Test(TC|TB)_' /tmp/go-policy-v.log; then
+            echo "a tsv-mapped policy test was skipped"; exit 1
+          fi
+
+      - name: external dependency whitelist (<=2 modules, yaml only)
+        run: |
+          echo "go list -m all:"
+          go list -m all
+          n=$(go list -m all | wc -l)
+          [ "$n" -le 2 ] || { echo "expected at most 2 modules (main + one yaml module), got $n"; exit 1; }
+          bad=$(go list -m all | tail -n +2 | grep -vE '^(go\.yaml\.in/yaml/v3|gopkg\.in/yaml\.v3) v' || true)
+          if [ -n "$bad" ]; then
+            echo "unapproved external module(s):"; echo "$bad"; exit 1
+          fi
+
+      - name: dual-arch static build + size gate (stripped, blueprint §1.3)
+        run: |
+          set -eux
+          # blueprint §1.3 build flags; both arches gated at 5 MiB (PR-G4 C6).
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOAMD64=v1 go build -trimpath -buildvcs=false \
+              -ldflags="-s -w" -o "./homenet-$arch" ./cmd/homenet
+            sz=$(stat -c%s "./homenet-$arch")
+            echo "$arch stripped binary size: $sz bytes"
+            [ "$sz" -le 5242880 ] || { echo "$arch stripped binary exceeds 5 MiB"; exit 1; }
+            echo "$arch sha256: $(sha256sum "./homenet-$arch" | awk '{print $1}')"
+          done
+
+      - name: multi-arch homenet IPK build + size gate + SIZE_BASE (PR-G4 C6)
+        run: |
+          set -eu
+          # arm64 -> aarch64_cortex-a53, aarch64_generic; amd64 -> x86_64
+          # (blueprint §1.3 / part 2 C4-a.5; no armv7/mipsel, no qemu rootfs).
+          ver=$(sed -n 's/^PKG_VERSION=//p' packaging/homenet/build-ipk.sh)
+          rel=$(sed -n 's/^PKG_RELEASE=//p' packaging/homenet/build-ipk.sh)
+          : > size-base.txt
+          for pair in arm64:aarch64_cortex-a53 arm64:aarch64_generic amd64:x86_64; do
+            arch=${pair%%:*}; pkgarch=${pair#*:}
+            sh packaging/homenet/build-ipk.sh "$pkgarch" "./homenet-$arch" "./ipk"
+            ipk="./ipk/homenet_${ver}-${rel}_${pkgarch}.ipk"
+            [ -f "$ipk" ] || { echo "FAIL: $ipk not built"; exit 1; }
+            bsz=$(stat -c%s "./homenet-$arch"); isz=$(stat -c%s "$ipk")
+            [ "$bsz" -le 5242880 ] || { echo "FAIL: $arch binary $bsz > 5 MiB"; exit 1; }
+            [ "$isz" -le 2621440 ] || { echo "FAIL: $pkgarch IPK $isz > 2.5 MiB"; exit 1; }
+            echo "SIZE_BASE arch=$arch pkgarch=$pkgarch binary_bytes=$bsz ipk_bytes=$isz" | tee -a size-base.txt
+          done
+          { echo '### SIZE_BASE (homenet '"${ver}-${rel}"')'; echo '```'; cat size-base.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload SIZE_BASE
+        uses: actions/upload-artifact@v4
+        with:
+          name: size-base
+          path: size-base.txt
+          retention-days: 30
+
+      - name: Upload amd64 binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: homenet-amd64
+          path: ./homenet-amd64
+          retention-days: 7
+
+      - name: go handler dual-run (23-test contract + 12 negatives + budgets)
+        run: |
+          export HOMENET_RPCD_IMPL=go
+          export HOMENET_GO_BINARY=./homenet-amd64
+          python3 tests/test_luci_app_homenet.py -v
+          python3 tests/test_go_budget.py -v
+          python3 tests/test_acl_groups.py -v
+          python3 tests/test_task_rpcd.py -v
+          python3 tests/test_go_cli_umask.py -v

@@ -1,0 +1,56 @@
+[
+ {
+  "key": "000 [\"help\"]",
+  "out": "HomeNetwork-Toolkit 统一运维入口 (homenet)\n\n用法:\n  ./homenet                                进入交互式菜单\n  ./homenet <子命令> [参数] [--dry-run]    子命令直通模式\n\n五大核心命令:\n  init [--non-interactive] [--dry-run]     初始化 sec_providers(700) 与软链目录，从模板生成或增量补全 secrets.yaml(600)\n  sync [--dry-run]                         拉取 Gist/私库高风险规则并校验 -> 渲染 landing_nodes 与主配置 -> 内核 -t 预检\n  apply [--dry-run]                        备份 /etc/config 与 /etc/openclash 至 /root/openclash_backups/ -> 清 cache.db -> 切换 UCI 并探活（失败自动回滚）\n  doctor [--dry-run]                       一键只读体检（内存/OOM、fw3/fw4 WAN 侧端口边界、Fake-IP/DNS、双模节点与 .mrs 规则集）\n  rollback [backup_file] [--dry-run]       恢复最近（或指定）快照并重载网络与 OpenClash\n  pull-vps <user@host> --node <名> [选项]  通过受限 SSH 拉取 VPS /etc/sing-box/client-params.json 并原子回填 secrets.yaml\n\n辅助选项:\n  --dry-run                                预演模式（仅校验与打印变更计划，不写入现网目录）\n  help, -h, --help                         显示本帮助信息\n",
+  "err": "",
+  "code": 0
+ },
+ {
+  "key": "001 [\"-h\"]",
+  "out": "HomeNetwork-Toolkit 统一运维入口 (homenet)\n\n用法:\n  ./homenet                                进入交互式菜单\n  ./homenet <子命令> [参数] [--dry-run]    子命令直通模式\n\n五大核心命令:\n  init [--non-interactive] [--dry-run]     初始化 sec_providers(700) 与软链目录，从模板生成或增量补全 secrets.yaml(600)\n  sync [--dry-run]                         拉取 Gist/私库高风险规则并校验 -> 渲染 landing_nodes 与主配置 -> 内核 -t 预检\n  apply [--dry-run]                        备份 /etc/config 与 /etc/openclash 至 /root/openclash_backups/ -> 清 cache.db -> 切换 UCI 并探活（失败自动回滚）\n  doctor [--dry-run]                       一键只读体检（内存/OOM、fw3/fw4 WAN 侧端口边界、Fake-IP/DNS、双模节点与 .mrs 规则集）\n  rollback [backup_file] [--dry-run]       恢复最近（或指定）快照并重载网络与 OpenClash\n  pull-vps <user@host> --node <名> [选项]  通过受限 SSH 拉取 VPS /etc/sing-box/client-params.json 并原子回填 secrets.yaml\n\n辅助选项:\n  --dry-run                                预演模式（仅校验与打印变更计划，不写入现网目录）\n  help, -h, --help                         显示本帮助信息\n",
+  "err": "",
+  "code": 0
+ },
+ {
+  "key": "002 [\"--help\"]",
+  "out": "HomeNetwork-Toolkit 统一运维入口 (homenet)\n\n用法:\n  ./homenet                                进入交互式菜单\n  ./homenet <子命令> [参数] [--dry-run]    子命令直通模式\n\n五大核心命令:\n  init [--non-interactive] [--dry-run]     初始化 sec_providers(700) 与软链目录，从模板生成或增量补全 secrets.yaml(600)\n  sync [--dry-run]                         拉取 Gist/私库高风险规则并校验 -> 渲染 landing_nodes 与主配置 -> 内核 -t 预检\n  apply [--dry-run]                        备份 /etc/config 与 /etc/openclash 至 /root/openclash_backups/ -> 清 cache.db -> 切换 UCI 并探活（失败自动回滚）\n  doctor [--dry-run]                       一键只读体检（内存/OOM、fw3/fw4 WAN 侧端口边界、Fake-IP/DNS、双模节点与 .mrs 规则集）\n  rollback [backup_file] [--dry-run]       恢复最近（或指定）快照并重载网络与 OpenClash\n  pull-vps <user@host> --node <名> [选项]  通过受限 SSH 拉取 VPS /etc/sing-box/client-params.json 并原子回填 secrets.yaml\n\n辅助选项:\n  --dry-run                                预演模式（仅校验与打印变更计划，不写入现网目录）\n  help, -h, --help                         显示本帮助信息\n",
+  "err": "",
+  "code": 0
+ },
+ {
+  "key": "003 [\"--dry-run\" \"help\"]",
+  "out": "HomeNetwork-Toolkit 统一运维入口 (homenet)\n\n用法:\n  ./homenet                                进入交互式菜单\n  ./homenet <子命令> [参数] [--dry-run]    子命令直通模式\n\n五大核心命令:\n  init [--non-interactive] [--dry-run]     初始化 sec_providers(700) 与软链目录，从模板生成或增量补全 secrets.yaml(600)\n  sync [--dry-run]                         拉取 Gist/私库高风险规则并校验 -> 渲染 landing_nodes 与主配置 -> 内核 -t 预检\n  apply [--dry-run]                        备份 /etc/config 与 /etc/openclash 至 /root/openclash_backups/ -> 清 cache.db -> 切换 UCI 并探活（失败自动回滚）\n  doctor [--dry-run]                       一键只读体检（内存/OOM、fw3/fw4 WAN 侧端口边界、Fake-IP/DNS、双模节点与 .mrs 规则集）\n  rollback [backup_file] [--dry-run]       恢复最近（或指定）快照并重载网络与 OpenClash\n  pull-vps <user@host> --node <名> [选项]  通过受限 SSH 拉取 VPS /etc/sing-box/client-params.json 并原子回填 secrets.yaml\n\n辅助选项:\n  --dry-run                                预演模式（仅校验与打印变更计划，不写入现网目录）\n  help, -h, --help                         显示本帮助信息\n",
+  "err": "",
+  "code": 0
+ },
+ {
+  "key": "004 [\"help\" \"--non-interactive\" \"--dry-run\"]",
+  "out": "HomeNetwork-Toolkit 统一运维入口 (homenet)\n\n用法:\n  ./homenet                                进入交互式菜单\n  ./homenet <子命令> [参数] [--dry-run]    子命令直通模式\n\n五大核心命令:\n  init [--non-interactive] [--dry-run]     初始化 sec_providers(700) 与软链目录，从模板生成或增量补全 secrets.yaml(600)\n  sync [--dry-run]                         拉取 Gist/私库高风险规则并校验 -> 渲染 landing_nodes 与主配置 -> 内核 -t 预检\n  apply [--dry-run]                        备份 /etc/config 与 /etc/openclash 至 /root/openclash_backups/ -> 清 cache.db -> 切换 UCI 并探活（失败自动回滚）\n  doctor [--dry-run]                       一键只读体检（内存/OOM、fw3/fw4 WAN 侧端口边界、Fake-IP/DNS、双模节点与 .mrs 规则集）\n  rollback [backup_file] [--dry-run]       恢复最近（或指定）快照并重载网络与 OpenClash\n  pull-vps <user@host> --node <名> [选项]  通过受限 SSH 拉取 VPS /etc/sing-box/client-params.json 并原子回填 secrets.yaml\n\n辅助选项:\n  --dry-run                                预演模式（仅校验与打印变更计划，不写入现网目录）\n  help, -h, --help                         显示本帮助信息\n",
+  "err": "",
+  "code": 0
+ },
+ {
+  "key": "005 [\"bogus\"]",
+  "out": "",
+  "err": "[homenet][ERR] 未知子命令: bogus（运行 ./homenet help 查看用法）\n",
+  "code": 1
+ },
+ {
+  "key": "006 [\"--dry-run\" \"bogus\" \"x\"]",
+  "out": "",
+  "err": "[homenet][ERR] 未知子命令: bogus（运行 ./homenet help 查看用法）\n",
+  "code": 1
+ },
+ {
+  "key": "007 [\"Help\"]",
+  "out": "",
+  "err": "[homenet][ERR] 未知子命令: Help（运行 ./homenet help 查看用法）\n",
+  "code": 1
+ },
+ {
+  "key": "008 [\"--non-interactive\" \"--version\"]",
+  "out": "",
+  "err": "[homenet][ERR] 未知子命令: --version（运行 ./homenet help 查看用法）\n",
+  "code": 1
+ }
+]

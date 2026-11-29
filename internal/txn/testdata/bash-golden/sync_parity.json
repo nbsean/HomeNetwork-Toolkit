@@ -1,0 +1,10 @@
+{
+ "artifact.config.sha256": "de6c93b6116d3adfdddbc9c18d7ab63a3a01b0ddc5b062123e4fb26654dcc0f0",
+ "artifact.high_risk.sha256": "59819dadb6df6444bf8ca1f28b05113df4f03218a3c4df998cfeb5cabe958065",
+ "artifact.landing.sha256": "18710410255ad24517c31ae2b6474e609dbc7abd9c20f282ceb58c295edbccb3",
+ "inputs.secrets_sha256": "1811ea7d39c1c11fcc42b40a3741251357fb3bc778f66be4a2e41a84ea97d7f8",
+ "inputs.template_sha256": "124354c872cc0f5001d42bda245c82d5004bd61115d2a80c3c4e6692fa500524",
+ "pointer.keys": "generation_id,manifest_rel,manifest_sha256,schema_version,updated_at_utc",
+ "pointer.manifest_rel_ok": "true",
+ "pointer.schema_version": "1"
+}

@@ -1,0 +1,279 @@
+name: Validate HomeNetwork-Toolkit
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.12"
+  PYYAML_VERSION: "6.0.2"
+  MIHOMO_VERSION: "v1.19.2"
+  XRAY_VERSION: "v25.1.30"
+  SINGBOX_VERSION: "1.11.4"
+
+jobs:
+  validate-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python (pinned)
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Bash & Python syntax check
+        run: bash tests/test-syntax.sh
+
+      - name: Check pure LF line endings
+        run: |
+          python3 - <<'PY'
+          import subprocess, sys
+          files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          bad = []
+          for f in files:
+              if f.endswith((".sh", ".py", ".yaml", ".yml")):
+                  with open(f, "rb") as fp:
+                      if b"\r" in fp.read():
+                          bad.append(f)
+          if bad:
+              print("ERROR: CRLF detected in:", ", ".join(bad), file=sys.stderr)
+              sys.exit(1)
+          print("PURE_LF_OK")
+          PY
+
+      - name: ShellCheck static analysis
+        run: |
+          shellcheck --version
+          shellcheck -S error $(find . -type f -name '*.sh' -not -path './.git/*')
+
+      - name: Install Lua 5.1 (LuCI 1 controller harness)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lua5.1
+          lua5.1 -v
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Build native Go homenet (T-A tests drive it directly, PR-G4)
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$RUNNER_TEMP/homenet-go" ./cmd/homenet
+          echo "HOMENET_GO_BINARY=$RUNNER_TEMP/homenet-go" >> "$GITHUB_ENV"
+
+      - name: Run Python & Bash unit tests
+        env:
+          # tests/test_luci1_controller_lua.py fails (never skips) without these.
+          REQUIRE_LUA: "1"
+          REQUIRE_SHELLCHECK: "1"
+          # rpcd backend suites run against the Go binary (default go since
+          # PR-G4; the sh handler is removed).
+          HOMENET_RPCD_IMPL: go
+        run: |
+          pip install --no-cache-dir "PyYAML==${PYYAML_VERSION}"
+          python3 -m unittest discover -s tests -p 'test_*.py' -v
+
+      - name: Validate YAML templates structure
+        run: |
+          python3 - <<'PY'
+          import glob, yaml
+          for path in sorted(glob.glob("openclash/*.example.yaml")):
+              with open(path, "r", encoding="utf-8") as f:
+                  text = f.read().replace(": <INPUT_VPS_PORT>", ': "443"')
+              doc = yaml.safe_load(text)
+              assert isinstance(doc, dict), f"Invalid YAML root in {path}"
+              print(f"YAML_OK: {path}")
+          PY
+
+      - name: Check sensitive filenames
+        run: |
+          if git ls-files \
+            | grep -vE '(^|/)\.env\.example$|\.example\.[^/]+$|^security/security-audit\.sh$' \
+            | grep -iE '(^|/)(secrets\.ya?ml|config\.(json|ya?ml)|node\.yaml|landing_nodes\.yaml|high_risk_custom\.yaml|settings|candidate\.json|node\.tmp|cache\.db|\.env(\..*)?)$|\.(pem|p12|pfx|key|env|log|bak|zip|tgz|tar|tar\.gz|tar\.xz|7z|bin|img|mrs|dat|mmdb)$|(id_rsa|id_ed25519|private-key|password|passwd|secret|token|subscription)'; then
+            echo "ERROR: Sensitive filename detected in git tracked files!" >&2
+            exit 1
+          fi
+
+      - name: Check sensitive content patterns & real UUIDs
+        run: |
+          if git grep -nI -E -e '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----' -- ':!.github/workflows/validate.yml' ':!internal/redact/testdata/corpus.txt' ':!internal/redact/redact_test.go'; then
+            echo "ERROR: Private key header detected!" >&2
+            exit 1
+          fi
+          if git grep -nI -iE -e '(vless|vmess|trojan|ssr?|hysteria2?|tuic|anytls)://[^[:space:]<]+' -- ':!.github/workflows/validate.yml' ':!internal/redact/testdata/corpus.txt' ':!internal/redact/redact_test.go'; then
+            echo "ERROR: Proxy protocol URI detected!" >&2
+            exit 1
+          fi
+          if git grep -nI -E -e '\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})\b' -- ':!.github/workflows/validate.yml' ':!internal/redact/testdata/corpus.txt' ':!internal/redact/redact_test.go'; then
+            echo "ERROR: Potential API token or GitHub PAT detected!" >&2
+            exit 1
+          fi
+          if git grep -nI -E -e '\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b' -- ':!.github/workflows/validate.yml' ':!internal/redact/testdata/corpus.txt' ':!internal/redact/redact_test.go'; then
+            echo "ERROR: Real UUID literal detected!" >&2
+            exit 1
+          fi
+
+      - name: Synthetic config render & core validation (Mihomo / Xray / sing-box)
+        run: |
+          WORK=$(mktemp -d)
+          mkdir -p "$WORK/sec_providers" "$WORK/rule_provider" "$WORK/config"
+          chmod 700 "$WORK/sec_providers"
+          SYNTH_UUID=$(python3 -c 'import uuid; print(uuid.uuid4())')
+          SYNTH_PUB=$(python3 -c 'print("A"*43)')
+          cat <<EOF > "$WORK/sec_providers/secrets.yaml"
+          controller_secret: "CiSyntheticStrongSecret123456"
+          controller_bind: "127.0.0.1:9090"
+          proxy_bind: "127.0.0.1"
+          subscriptions:
+            primary: "https://example.invalid/sub"
+          vps_nodes:
+            - name: "LAX"
+              region: "US"
+              server: "us.example.invalid"
+              port: "443"
+              uuid: "$SYNTH_UUID"
+              sni: "www.microsoft.com"
+              public_key: "$SYNTH_PUB"
+              short_id: "01234567"
+          personal_domains:
+            - "ddns.example.invalid"
+          high_risk_domains:
+            - "DOMAIN-SUFFIX,risk.example.invalid"
+          EOF
+          chmod 600 "$WORK/sec_providers/secrets.yaml"
+          # PR-G4 C5: Go render source (python engine removed). A real
+          # homenet sync publishes a staging generation in this private
+          # OPENCLASH_DIR; its merged rules / landing / rendered config are
+          # copied to the paths the checks below use, then homenet export.
+          go_render() {
+            oc="$1"
+            OPENCLASH_DIR="$oc" SECRETS_FILE="$oc/sec_providers/secrets.yaml" BACKUP_DIR="$oc/backups" \
+              CORE_BIN="$oc/no-core" MAIN_TPL="$PWD/openclash/OpenClash-v3.1.2-Final.example.yaml" \
+              "$HOMENET_GO_BINARY" sync
+            gen=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["generation_id"])' "$oc/sec_providers/.staging/active-generation.json")
+            gdir="$oc/sec_providers/.staging/generations/$gen"
+            install -m 600 "$gdir/high_risk_custom.yaml" "$oc/sec_providers/high_risk_custom.yaml"
+            install -m 600 "$gdir/landing_nodes.yaml" "$oc/sec_providers/landing_nodes.yaml"
+            install -m 600 "$gdir/OpenClash-v3.1.2-Final.yaml" "$2"
+          }
+          go_render "$WORK" "$WORK/config/rendered.yaml"
+          ln -sfn "$WORK/sec_providers/high_risk_custom.yaml" "$WORK/rule_provider/high_risk_custom.yaml"
+          OPENCLASH_DIR="$WORK" SECRETS_FILE="$WORK/sec_providers/secrets.yaml" BACKUP_DIR="$WORK/backups" \
+            MAIN_TPL="$PWD/openclash/OpenClash-v3.1.2-Final.example.yaml" \
+            "$HOMENET_GO_BINARY" export "$WORK/config/exported.yaml"
+
+          # 验证渲染后的 YAML 结构合法
+          python3 - "$WORK/config/rendered.yaml" "$WORK/config/exported.yaml" "$WORK/sec_providers/landing_nodes.yaml" <<'PY'
+          import sys, yaml
+          for p in sys.argv[1:]:
+              with open(p, "r", encoding="utf-8") as f:
+                  d = yaml.safe_load(f)
+              assert isinstance(d, dict), f"Rendered YAML invalid: {p}"
+              print(f"RENDERED_YAML_OK: {p}")
+          PY
+
+          # 下载固定版本 Mihomo 二进制并对渲染配置 + 全新隔离空目录的独立单文件导出执行 -t -f 静态预检
+          mkdir -p "$WORK/bin"
+          cat <<'EOF' > "$WORK/sec_providers/airport_primary.yaml"
+          proxies:
+            - { name: "HK-Dummy", type: socks5, server: 127.0.0.1, port: 1081 }
+            - { name: "SG-Dummy", type: socks5, server: 127.0.0.1, port: 1082 }
+            - { name: "US-Dummy", type: socks5, server: 127.0.0.1, port: 1083 }
+            - { name: "JP-Dummy", type: socks5, server: 127.0.0.1, port: 1084 }
+          EOF
+          chmod 600 "$WORK/sec_providers/airport_primary.yaml"
+          curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-amd64-${MIHOMO_VERSION}.gz" -o "$WORK/mihomo.gz"
+          gunzip -c "$WORK/mihomo.gz" > "$WORK/bin/mihomo"
+          chmod +x "$WORK/bin/mihomo"
+          "$WORK/bin/mihomo" -v
+          "$WORK/bin/mihomo" -d "$WORK" -t -f "$WORK/config/rendered.yaml"
+
+          # 真·单文件可移植性验证：仅将 exported.yaml 拷入全新空目录（无 landing_nodes.yaml 与 high_risk_custom.yaml）
+          EMPTY_WORK=$(mktemp -d)
+          mkdir -p "$EMPTY_WORK/sec_providers"
+          cp "$WORK/config/exported.yaml" "$EMPTY_WORK/standalone.yaml"
+          cp "$WORK/sec_providers/airport_primary.yaml" "$EMPTY_WORK/sec_providers/airport_primary.yaml"
+          "$WORK/bin/mihomo" -d "$EMPTY_WORK" -t -f "$EMPTY_WORK/standalone.yaml"
+          rm -rf "$EMPTY_WORK"
+
+          # 1 主 1 备多订阅主备切换合成配置 Mihomo -t -f 校验
+          MULTI_WORK=$(mktemp -d)
+          mkdir -p "$MULTI_WORK/sec_providers" "$MULTI_WORK/rule_provider" "$MULTI_WORK/config"
+          chmod 700 "$MULTI_WORK/sec_providers"
+          cat <<EOF > "$MULTI_WORK/sec_providers/secrets.yaml"
+          controller_secret: "CiMultiSubStrongSecret123456"
+          controller_bind: "127.0.0.1:9090"
+          proxy_bind: "127.0.0.1"
+          subscriptions:
+            primary: "https://example.invalid/primary"
+            backups:
+              - name: "bak1"
+                url: "https://example.invalid/bak1"
+          vps_nodes:
+            - name: "LAX"
+              region: "US"
+              server: "us.example.invalid"
+              port: "443"
+              uuid: "$SYNTH_UUID"
+              sni: "www.microsoft.com"
+              public_key: "$SYNTH_PUB"
+              short_id: "01234567"
+          high_risk_domains:
+            - "DOMAIN-SUFFIX,risk.example.invalid"
+          EOF
+          chmod 600 "$MULTI_WORK/sec_providers/secrets.yaml"
+          cp "$WORK/sec_providers/airport_primary.yaml" "$MULTI_WORK/sec_providers/airport_primary.yaml"
+          cp "$WORK/sec_providers/airport_primary.yaml" "$MULTI_WORK/sec_providers/airport_bak1.yaml"
+          go_render "$MULTI_WORK" "$MULTI_WORK/config/multi.yaml"
+          ln -sfn "$MULTI_WORK/sec_providers/high_risk_custom.yaml" "$MULTI_WORK/rule_provider/high_risk_custom.yaml"
+          "$WORK/bin/mihomo" -d "$MULTI_WORK" -t -f "$MULTI_WORK/config/multi.yaml"
+          rm -rf "$MULTI_WORK"
+
+          # 下载固定版本 Xray & sing-box 验证服务端配置结构
+          curl -fsSL "https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/Xray-linux-64.zip" -o "$WORK/xray.zip"
+          unzip -q "$WORK/xray.zip" xray -d "$WORK/bin"
+          chmod +x "$WORK/bin/xray"
+          XRAY_PRIV=$( "$WORK/bin/xray" x25519 | awk -F': ' '/Private/{print $2; exit}' | tr -d '[:space:]' )
+          python3 - "$WORK/xray-test.json" "$SYNTH_UUID" "$XRAY_PRIV" <<'PY'
+          import json, sys
+          cfg = {
+              "log": {"loglevel": "warning"},
+              "inbounds": [{
+                  "listen": "127.0.0.1", "port": 18443, "protocol": "vless",
+                  "settings": {"clients": [{"id": sys.argv[2], "flow": "xtls-rprx-vision"}], "decryption": "none"},
+                  "streamSettings": {
+                      "network": "tcp", "security": "reality",
+                      "realitySettings": {"dest": "www.microsoft.com:443", "serverNames": ["www.microsoft.com"], "privateKey": sys.argv[3], "shortIds": ["01234567"]}
+                  }
+              }],
+              "outbounds": [{"protocol": "freedom"}]
+          }
+          open(sys.argv[1], "w").write(json.dumps(cfg))
+          PY
+          "$WORK/bin/xray" run -test -config "$WORK/xray-test.json"
+
+          curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VERSION}/sing-box-${SINGBOX_VERSION}-linux-amd64.tar.gz" -o "$WORK/sb.tar.gz"
+          tar -xzf "$WORK/sb.tar.gz" -C "$WORK/bin" --strip-components=1 "sing-box-${SINGBOX_VERSION}-linux-amd64/sing-box"
+          python3 - "$WORK/sb-test.json" "$SYNTH_UUID" "$XRAY_PRIV" <<'PY'
+          import json, sys
+          cfg = {
+              "log": {"level": "warn"},
+              "inbounds": [{
+                  "type": "vless", "listen": "127.0.0.1", "listen_port": 18444,
+                  "users": [{"uuid": sys.argv[2], "flow": "xtls-rprx-vision"}],
+                  "tls": {"enabled": True, "server_name": "www.microsoft.com", "reality": {"enabled": True, "handshake": {"server": "www.microsoft.com", "server_port": 443}, "private_key": sys.argv[3], "short_id": ["01234567"]}}
+              }],
+              "outbounds": [{"type": "direct", "tag": "direct"}],
+              "route": {"final": "direct"}
+          }
+          open(sys.argv[1], "w").write(json.dumps(cfg))
+          PY
+          "$WORK/bin/sing-box" check -c "$WORK/sb-test.json"
+          rm -rf "$WORK"

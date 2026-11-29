@@ -1,0 +1,697 @@
+# ==============================================================================
+# OpenClash / Mihomo v3.1.2 实战定版配置模板（已全面脱敏）
+# 适用场景：低内存 OpenWrt 路由器（378 MiB RAM）+ 订阅服务中转 + 单端口 Reality 双模落地
+# 渲染方式：由 `homenet sync` 读取 /etc/openclash/sec_providers/secrets.yaml 自动渲染生成
+# ==============================================================================
+
+mixed-port: 7890
+allow-lan: true
+# 代理监听与管理 API / DNS 分离，默认收窄至本机或由 secrets.yaml 显式指定可信 LAN IP
+bind-address: "<INPUT_PROXY_BIND_ADDR>"
+mode: rule
+log-level: warning
+ipv6: false
+unified-delay: true
+tcp-concurrent: false
+find-process-mode: "off"
+
+# 低内存路由优化：禁用体积庞大的全量 geodata 内存映射，统一采用 20 组二进制 .mrs 规则集
+geodata-mode: false
+geo-auto-update: false
+
+profile:
+  store-selected: true
+  store-fake-ip: false
+
+# 管理 API 默认仅绑定 localhost（127.0.0.1:9090）并强制强认证，如需局域网访问请在 secrets.yaml 显式配置可信 LAN 地址
+external-controller: "<INPUT_CONTROLLER_BIND>"
+secret: "<INPUT_DASHBOARD_SECRET>"
+
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  parse-pure-ip: true
+  override-destination: false
+  sniff:
+    HTTP:
+      ports: [80, 8080-8880]
+    TLS:
+      ports: [443, 8443]
+    QUIC:
+      ports: [443, 8443]
+  skip-domain:
+    - "Mijia Cloud"
+    - "+.push.apple.com"
+
+dns:
+  enable: true
+  # DNS 监听与代理/管理 API 端口分离，默认仅绑定本机回环
+  listen: 127.0.0.1:7874
+  ipv6: false
+  prefer-h3: false
+  respect-rules: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter:
+    - "*.lan"
+    - "*.local"
+    - "*.home.arpa"
+    - "localhost.ptlogin2.qq.com"
+    - "+.msftconnecttest.com"
+    - "+.msftncsi.com"
+    - "time.*.com"
+    - "ntp.*.com"
+    - "+.stun.*.*"
+    - "+.stun.*.*.*"
+    # __INJECT_PERSONAL_DOMAINS__
+    # __INJECT_DOMESTIC_SENSITIVE_FAKEIP__
+  # IP 型加密引导 DNS（具备 IP SAN 官方证书校验，仅用于引导域名型 DoH 上游）
+  default-nameserver:
+    - https://223.5.5.5/dns-query
+    - https://1.12.12.12/dns-query
+  # 节点域名独立走国内 IP 型加密 DoH（无 #DIRECT 后缀，避免 OpenClash yml_change.sh 误判追加）
+  proxy-server-nameserver:
+    - https://223.5.5.5/dns-query
+    - https://1.12.12.12/dns-query
+  # 本地私有域留本地解析链；国内敏感、国内域名与 CDN 显式绑定国内 DoH #DIRECT
+  nameserver-policy:
+    "+.lan":
+      - system
+    "+.local":
+      - system
+    "+.home.arpa":
+      - system
+    "+.arpa":
+      - system
+    "rule-set:private_domain":
+      - system
+    # __INJECT_DOMESTIC_SENSITIVE_DNS_POLICY__
+    "rule-set:cn_domain,bilibili_domain":
+      - https://dns.alidns.com/dns-query#DIRECT
+      - https://doh.pub/dns-query#DIRECT
+    "+.alicdn.com":
+      - https://dns.alidns.com/dns-query#DIRECT
+      - https://doh.pub/dns-query#DIRECT
+    "+.tbcdn.cn":
+      - https://dns.alidns.com/dns-query#DIRECT
+      - https://doh.pub/dns-query#DIRECT
+    "+.myqcloud.com":
+      - https://dns.alidns.com/dns-query#DIRECT
+      - https://doh.pub/dns-query#DIRECT
+    "+.bdstatic.com":
+      - https://dns.alidns.com/dns-query#DIRECT
+      - https://doh.pub/dns-query#DIRECT
+    "+.hdslb.com":
+      - https://dns.alidns.com/dns-query#DIRECT
+      - https://doh.pub/dns-query#DIRECT
+    "+.bilivideo.com":
+      - https://dns.alidns.com/dns-query#DIRECT
+      - https://doh.pub/dns-query#DIRECT
+    "+.byteimg.com":
+      - https://dns.alidns.com/dns-query#DIRECT
+      - https://doh.pub/dns-query#DIRECT
+    "+.ibytedtos.com":
+      - https://dns.alidns.com/dns-query#DIRECT
+      - https://doh.pub/dns-query#DIRECT
+    "+.jd.com":
+      - https://dns.alidns.com/dns-query#DIRECT
+      - https://doh.pub/dns-query#DIRECT
+    "+.360buyimg.com":
+      - https://dns.alidns.com/dns-query#DIRECT
+      - https://doh.pub/dns-query#DIRECT
+    "+.mi.com":
+      - https://dns.alidns.com/dns-query#DIRECT
+      - https://doh.pub/dns-query#DIRECT
+    "+.xiaomi.com":
+      - https://dns.alidns.com/dns-query#DIRECT
+      - https://doh.pub/dns-query#DIRECT
+  # 默认境外加密 DNS 固定走纯代理容灾组 ProxyDNS（不可切 DIRECT，失败即中止而不回退国内）
+  nameserver:
+    - https://8.8.8.8/dns-query#ProxyDNS
+    - https://1.1.1.1/dns-query#ProxyDNS
+
+# ------------------------------------------------------------------------------
+# 节点提供者（机密文件隔离在 /etc/openclash/sec_providers/，权限 700/600）
+# ------------------------------------------------------------------------------
+proxy-providers:
+  # 订阅1（主订阅，用于中转前置组与常规分流）
+  airport_primary:
+    type: http
+    url: "<INPUT_AIRPORT_SUBSCRIPTION_URL>"
+    path: ./sec_providers/airport_primary.yaml
+    interval: 86400
+    header:
+      User-Agent:
+        - "clash-verge/v1.7.7"
+    health-check:
+      enable: true
+      url: https://www.gstatic.com/generate_204
+      interval: 300
+      lazy: false
+  # __INJECT_BACKUP_PROVIDERS__
+
+  # 自建单端口 Reality 双模落地（由 homenet sync 从 secrets.yaml 自动渲染）
+  landing_nodes:
+    type: file
+    path: ./sec_providers/landing_nodes.yaml
+    health-check:
+      enable: true
+      url: https://www.gstatic.com/generate_204
+      interval: 180
+      lazy: false
+
+# ------------------------------------------------------------------------------
+# 策略组（关键容灾组配置 lazy: false，实现主动健康探测与故障恢复自动回切）
+# ------------------------------------------------------------------------------
+proxy-groups:
+  # 总出口选择
+  - name: "🌐 默认代理"
+    type: select
+    proxies:
+      - "🛡️ 自建落地容灾"
+      - "⚡ 机场自动优选"
+      - "🇭🇰 香港节点"
+      - "🇸🇬 新加坡节点"
+      - "🇺🇸 美国节点"
+      - "🇯🇵 日本节点"
+      - DIRECT
+
+  # 自建出口拆分：中转（借中转前置组做 dialer-proxy 前置）与直连（本机直出）独立成组，杜绝混池误选
+  # fail-closed：REJECT 常驻首位；fallback 只会在真实自建节点健康时选中它，节点为空或全部不可用时落回 REJECT，
+  # 从而避免 Mihomo 在空池时退回 COMPATIBLE（底层 Direct 拨号）造成敏感业务直出。
+  - name: "🛡️ 自建中转"
+    type: fallback
+    use:
+      - landing_nodes
+    filter: "^([A-Z]{2}-)?Self-Relay-"
+    proxies:
+      - REJECT
+    url: https://www.gstatic.com/generate_204
+    interval: 180
+    lazy: false
+
+  - name: "🛡️ 自建直连"
+    type: fallback
+    use:
+      - landing_nodes
+    filter: "^([A-Z]{2}-)?Self-Direct-"
+    proxies:
+      - REJECT
+    url: https://www.gstatic.com/generate_204
+    interval: 180
+    lazy: false
+
+  # 容灾总闸：组名保持不变以兼容 ProxyDNS 探活与既有校验，成员仅引用上述两个纯自建组（Direct 在前）
+  - name: "🛡️ 自建落地容灾"
+    type: fallback
+    proxies:
+      - "🛡️ 自建直连"
+      - "🛡️ 自建中转"
+    url: https://www.gstatic.com/generate_204
+    interval: 120
+    tolerance: 50
+    lazy: false
+
+  # 中转前置组（单订阅时为 url-test；配置 backups 时由引擎自动升级为严格主备 fallback）
+  - name: "🚀 机场跳板"
+    type: url-test
+    use:
+      - airport_primary
+    filter: "(?i)HK|香港|SG|新加坡|JP|日本"
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 80
+    lazy: false
+
+  # 双区支付（PayPal）专用策略组（支持主/备双区独立固定，降低风控跳区）
+  - name: "💳 跨区支付（PayPal）"
+    type: select
+    proxies:
+      - "🛡️ 自建直连"
+      - "🛡️ 自建中转"
+      - REJECT
+
+  # 高风险与自定义私有域名策略组（规则源由 homenet sync 从 Secret Gist / 私库安全拉取并合并）
+  - name: "🔒 高风险定制"
+    type: select
+    proxies:
+      - "🛡️ 自建中转"
+      - "🛡️ 自建直连"
+      - REJECT
+
+  # AI 服务专用组（OpenAI / Anthropic）
+  - name: "🤖 AI 服务"
+    type: select
+    proxies:
+      - "🛡️ 自建直连"
+      - "🛡️ 自建中转"
+      - REJECT
+
+  # 开发者与 GitHub 独立分组（规则严格置于微软之前，防止被微软规则遮蔽）
+  - name: "🐙 GitHub 与开发"
+    type: select
+    proxies:
+      - "🌐 默认代理"
+      - "🛡️ 自建落地容灾"
+      - "🇸🇬 新加坡节点"
+      - "🇯🇵 日本节点"
+      - "🇺🇸 美国节点"
+      - DIRECT
+
+  # 微软与办公服务分组
+  - name: "💼 微软与办公"
+    type: select
+    proxies:
+      - DIRECT
+      - "🌐 默认代理"
+      - "🇭🇰 香港节点"
+      - "🇸🇬 新加坡节点"
+      - "🇺🇸 美国节点"
+
+  # 国际流媒体与社交
+  - name: "🎬 国际流媒体"
+    type: select
+    proxies:
+      - "🌐 默认代理"
+      - "🇭🇰 香港节点"
+      - "🇸🇬 新加坡节点"
+      - "🇺🇸 美国节点"
+      - "🇯🇵 日本节点"
+
+  - name: "💬 Telegram"
+    type: select
+    proxies:
+      - "🌐 默认代理"
+      - "🇸🇬 新加坡节点"
+      - "🇭🇰 香港节点"
+      - "🇺🇸 美国节点"
+
+  - name: "🍎 Apple 服务"
+    type: select
+    proxies:
+      - DIRECT
+      - "🌐 默认代理"
+      - "🇺🇸 美国节点"
+
+  - name: "🎮 游戏平台"
+    type: select
+    proxies:
+      - DIRECT
+      - "🌐 默认代理"
+      - "🇭🇰 香港节点"
+      - "🇯🇵 日本节点"
+
+  # 业务选路器：复用既有 youtube_domain / netflix_domain 域名集，零新增 provider，防止被 Google/通用流媒体规则遮蔽
+  - name: "YouTube"
+    type: select
+    proxies:
+      - "🌐 默认代理"
+      - "🇭🇰 香港节点"
+      - "🇸🇬 新加坡节点"
+      - "🇺🇸 美国节点"
+      - "🇯🇵 日本节点"
+      - DIRECT
+
+  - name: "Netflix"
+    type: select
+    proxies:
+      - "🌐 默认代理"
+      - "🇭🇰 香港节点"
+      - "🇸🇬 新加坡节点"
+      - "🇺🇸 美国节点"
+      - "🇯🇵 日本节点"
+      - "稳定出口"
+      - DIRECT
+
+  # 固定落地业务：候选仅限自建出口，避免误选订阅服务出口
+  - name: "稳定出口"
+    type: select
+    proxies:
+      - "🛡️ 自建直连"
+      - "🛡️ 自建中转"
+      - "🛡️ 自建落地容灾"
+
+  # 国内普通业务：默认硬直连，可手动切代理；前序 5 条国内敏感直连仍为硬 DIRECT
+  - name: "国内普通业务"
+    type: select
+    proxies:
+      - DIRECT
+      - "🌐 默认代理"
+      - "🛡️ 自建直连"
+
+  # 订阅服务自动优选（容灾回切）
+  - name: "⚡ 机场自动优选"
+    type: url-test
+    use:
+      - airport_primary
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 80
+    lazy: false
+
+  - name: "🇭🇰 香港节点"
+    type: url-test
+    use:
+      - airport_primary
+    filter: "(?i)HK|香港"
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 80
+    lazy: false
+
+  - name: "🇸🇬 新加坡节点"
+    type: url-test
+    use:
+      - airport_primary
+    filter: "(?i)SG|新加坡|狮城"
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 80
+    lazy: false
+
+  - name: "🇺🇸 美国节点"
+    type: url-test
+    use:
+      - airport_primary
+    filter: "(?i)US|美国"
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 80
+    lazy: false
+
+  - name: "🇯🇵 日本节点"
+    type: url-test
+    use:
+      - airport_primary
+    filter: "(?i)JP|日本"
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 80
+    lazy: false
+
+  - name: "🛑 STUN/WebRTC 拦截"
+    type: select
+    proxies:
+      - REJECT
+      - DIRECT
+
+  # 广告拦截（默认 REJECT；如遇误杀可一键切 DIRECT 临时关闭）
+  - name: "🛡️ 广告拦截"
+    type: select
+    proxies:
+      - REJECT
+      - DIRECT
+
+  - name: "🐟 漏网之鱼"
+    type: select
+    proxies:
+      - "🌐 默认代理"
+      - DIRECT
+
+  # 境外默认 DoH 专用不可选代理容灾出口（严禁包含 DIRECT 或任何含 DIRECT 的 select 组）
+  - name: "ProxyDNS"
+    type: fallback
+    proxies:
+      - "🛡️ 自建落地容灾"
+      - "🚀 机场跳板"
+      - "⚡ 机场自动优选"
+    url: https://www.gstatic.com/generate_204
+    interval: 120
+    tolerance: 50
+    lazy: false
+
+# ------------------------------------------------------------------------------
+# 规则提供者：1 组私有高风险 YAML + 20 组二进制 .mrs 规则集（低内存、高速匹配）
+# ------------------------------------------------------------------------------
+rule-providers:
+  # 私有高风险规则（由 homenet sync 拉取并软链至 ./rule_provider/high_risk_custom.yaml）
+  high_risk_custom:
+    type: file
+    behavior: classical
+    path: ./rule_provider/high_risk_custom.yaml
+
+  # --- 20 组二进制 .mrs 规则集 ---
+  # 1. GitHub（规则顺序位于 Microsoft 之前）
+  github_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/github.mrs"
+    path: ./rule_provider/github_domain.mrs
+    interval: 86400
+
+  # 2. Microsoft
+  microsoft_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/microsoft.mrs"
+    path: ./rule_provider/microsoft_domain.mrs
+    interval: 86400
+
+  # 3. PayPal
+  paypal_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/paypal.mrs"
+    path: ./rule_provider/paypal_domain.mrs
+    interval: 86400
+
+  # 4. OpenAI
+  openai_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/openai.mrs"
+    path: ./rule_provider/openai_domain.mrs
+    interval: 86400
+
+  # 5. Anthropic
+  anthropic_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/anthropic.mrs"
+    path: ./rule_provider/anthropic_domain.mrs
+    interval: 86400
+
+  # 6. Google
+  google_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/google.mrs"
+    path: ./rule_provider/google_domain.mrs
+    interval: 86400
+
+  # 7. YouTube
+  youtube_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/youtube.mrs"
+    path: ./rule_provider/youtube_domain.mrs
+    interval: 86400
+
+  # 8. Netflix
+  netflix_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/netflix.mrs"
+    path: ./rule_provider/netflix_domain.mrs
+    interval: 86400
+
+  # 9. Spotify
+  spotify_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/spotify.mrs"
+    path: ./rule_provider/spotify_domain.mrs
+    interval: 86400
+
+  # 10. Twitter / X
+  twitter_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/twitter.mrs"
+    path: ./rule_provider/twitter_domain.mrs
+    interval: 86400
+
+  # 11. Telegram 域名
+  telegram_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/telegram.mrs"
+    path: ./rule_provider/telegram_domain.mrs
+    interval: 86400
+
+  # 12. Telegram IP
+  telegram_ip:
+    type: http
+    behavior: ipcidr
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/telegram.mrs"
+    path: ./rule_provider/telegram_ip.mrs
+    interval: 86400
+
+  # 13. Apple
+  apple_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/apple.mrs"
+    path: ./rule_provider/apple_domain.mrs
+    interval: 86400
+
+  # 14. Cloudflare
+  cloudflare_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cloudflare.mrs"
+    path: ./rule_provider/cloudflare_domain.mrs
+    interval: 86400
+
+  # 15. AWS
+  aws_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/aws.mrs"
+    path: ./rule_provider/aws_domain.mrs
+    interval: 86400
+
+  # 16. Steam
+  steam_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/steam.mrs"
+    path: ./rule_provider/steam_domain.mrs
+    interval: 86400
+
+  # 17. Bilibili
+  bilibili_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/bilibili.mrs"
+    path: ./rule_provider/bilibili_domain.mrs
+    interval: 86400
+
+  # 18. 内网私有域名
+  private_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/private.mrs"
+    path: ./rule_provider/private_domain.mrs
+    interval: 86400
+
+  # 19. 国内域名
+  cn_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs"
+    path: ./rule_provider/cn_domain.mrs
+    interval: 86400
+
+  # 20. 国内 IP
+  cn_ip:
+    type: http
+    behavior: ipcidr
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.mrs"
+    path: ./rule_provider/cn_ip.mrs
+    interval: 86400
+
+  # 21. 轻量广告拦截（category-ads-all；由「🛡️ 广告拦截」组统一开关）
+  ads_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ads-all.mrs"
+    path: ./rule_provider/ads_domain.mrs
+    interval: 86400
+
+# ------------------------------------------------------------------------------
+# 分流规则（严格顺序：禁 UDP/443 QUIC -> 国内敏感直连 -> STUN/WebRTC -> 私有高风险 -> 私网/本地直连 -> 国内 AI 显式直连 -> PayPal -> 海外 AI -> 广告拦截 -> GitHub 先于 Microsoft -> YouTube/Netflix 先于 Google -> 流媒体/云 -> 国内直连 -> 兜底）
+# ------------------------------------------------------------------------------
+rules:
+  # 0. 全局禁用 UDP/443 (QUIC)，防止浏览器通过 HTTP/3 绕过代理或触发连接降级
+  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
+
+  # 1. 国内敏感业务硬直连（银行/支付/政务/国内办公，由 domestic-sensitive-direct.list 同源注入）
+  # __INJECT_DOMESTIC_SENSITIVE_RULES__
+
+  # 2. STUN / WebRTC 阻断与收窄（防止 UDP 探测泄露真实出口 IP）
+  - AND,((NETWORK,UDP),(DST-PORT,3478)),🛑 STUN/WebRTC 拦截
+  - AND,((NETWORK,UDP),(DST-PORT,19302)),🛑 STUN/WebRTC 拦截
+  - DOMAIN-KEYWORD,stun,🛑 STUN/WebRTC 拦截
+  - DOMAIN-SUFFIX,stunprotocol.org,🛑 STUN/WebRTC 拦截
+
+  # 2. 私有高风险定制规则（来自 Secret Gist / 独立私库 + secrets.yaml 本地补充）
+  - RULE-SET,high_risk_custom,🔒 高风险定制
+
+  # 3. 私网与本地地址直连（严格置于高风险之后、广域业务代理之前，避免内网/回环/链路本地流量被代理）
+  - RULE-SET,private_domain,DIRECT
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,169.254.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+
+  # 4. 国内大模型/AI 域名显式直连（严格先于海外 AI 代理规则，避免被 OpenAI/Anthropic 规则误代理）
+  - DOMAIN-SUFFIX,deepseek.com,DIRECT
+  - DOMAIN-SUFFIX,deepseeksvc.com,DIRECT
+  - DOMAIN-SUFFIX,doubao.com,DIRECT
+  - DOMAIN-SUFFIX,tongyi.com,DIRECT
+  - DOMAIN-SUFFIX,moonshot.cn,DIRECT
+  - DOMAIN-SUFFIX,bigmodel.cn,DIRECT
+  - DOMAIN-SUFFIX,minimaxi.com,DIRECT
+  - DOMAIN-SUFFIX,iflytek.com,DIRECT
+  - DOMAIN-SUFFIX,yiyan.baidu.com,DIRECT
+  - DOMAIN-SUFFIX,hunyuan.tencent.com,DIRECT
+  - DOMAIN,hunyuan.tencentcloudapi.com,DIRECT
+
+  # 5. 双区支付（PayPal）
+  - RULE-SET,paypal_domain,💳 跨区支付（PayPal）
+
+  # 6. 海外 AI 服务（国内 AI 域名已在上方显式直连）
+  - RULE-SET,openai_domain,🤖 AI 服务
+  - RULE-SET,anthropic_domain,🤖 AI 服务
+
+  # 7. 轻量广告拦截（置于受保护规则之后，避免关闭广告拦截时 OpenAI/PayPal 等流量直出）
+  - RULE-SET,ads_domain,🛡️ 广告拦截
+
+  # 8. GitHub 严格位于 Microsoft 之前，避免微软域名规则遮蔽 GitHub 流量
+  - RULE-SET,github_domain,🐙 GitHub 与开发
+  - RULE-SET,microsoft_domain,💼 微软与办公
+
+  # 9. 国际流媒体、通讯与云服务
+  - RULE-SET,youtube_domain,YouTube
+  - RULE-SET,netflix_domain,Netflix
+  - RULE-SET,spotify_domain,🎬 国际流媒体
+  - RULE-SET,twitter_domain,🎬 国际流媒体
+  - RULE-SET,telegram_domain,💬 Telegram
+  - RULE-SET,telegram_ip,💬 Telegram,no-resolve
+  - RULE-SET,google_domain,🌐 默认代理
+  - RULE-SET,cloudflare_domain,🌐 默认代理
+  - RULE-SET,aws_domain,🌐 默认代理
+  - RULE-SET,apple_domain,🍎 Apple 服务
+  - RULE-SET,steam_domain,🎮 游戏平台
+
+  # 10. 国内直连（私网与本地地址已前置于安全前缀之后）
+  - RULE-SET,bilibili_domain,DIRECT
+  - RULE-SET,cn_domain,国内普通业务
+  - RULE-SET,cn_ip,国内普通业务,no-resolve
+
+  # 11. 兜底规则
+  - MATCH,🐟 漏网之鱼

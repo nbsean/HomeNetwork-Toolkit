@@ -1,0 +1,235 @@
+//go:build linux
+
+package surface
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
+)
+
+// TestMain lets the test binary act as the homenet binary: `__rpcd` and
+// `__task-run` argv go through the real Main, so task.Start spawns this
+// same image exactly like production.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && (os.Args[1] == "__rpcd" || os.Args[1] == "__task-run") {
+		os.Exit(Main(os.Args))
+	}
+	// CLI tests re-exec this image as the homenet binary; the marker is read
+	// only here, in test code (production Main never looks at it).
+	if os.Getenv("SURFACE_TEST_AS_HOMENET") == "1" {
+		os.Exit(Main(os.Args))
+	}
+	os.Exit(m.Run())
+}
+
+type rpcBox struct {
+	t                     *testing.T
+	root, run, bdir, snap string
+	env                   []string
+}
+
+func newRPCBox(t *testing.T) *rpcBox {
+	t.Helper()
+	root := t.TempDir()
+	b := &rpcBox{t: t, root: root, run: filepath.Join(root, "run"), bdir: filepath.Join(root, "backups")}
+	os.MkdirAll(b.bdir, 0o700)
+	b.env = append(os.Environ(),
+		"HOMENET_RUN_DIR="+b.run, "HOMENET_BACKUP_DIR="+b.bdir, "BACKUP_DIR="+b.bdir,
+		"HOMENET_OPENCLASH_DIR="+filepath.Join(root, "oc"), "OPENCLASH_DIR="+filepath.Join(root, "oc"),
+		"NETWORK_INIT="+filepath.Join(root, "absent"), "OPENCLASH_INIT="+filepath.Join(root, "absent"))
+	return b
+}
+
+func (b *rpcBox) call(method, stdin string) (map[string]any, string, int) {
+	b.t.Helper()
+	cmd := exec.Command(os.Args[0], "__rpcd", "call", method)
+	cmd.Env, cmd.Stdin = b.env, strings.NewReader(stdin)
+	var errb strings.Builder
+	cmd.Stderr = &errb
+	out, _ := cmd.Output()
+	if errb.Len() != 0 {
+		b.t.Fatalf("stderr must be empty: %q", errb.String())
+	}
+	var m map[string]any
+	if err := json.Unmarshal(out, &m); err != nil || strings.Count(string(out), "\n") != 1 {
+		b.t.Fatalf("%s: not one JSON line: %q", method, out)
+	}
+	return m, string(out), cmd.ProcessState.ExitCode()
+}
+
+func (b *rpcBox) wantErr(method, stdin, code string) {
+	b.t.Helper()
+	m, _, rc := b.call(method, stdin)
+	if m["ok"] != false || m["error"] != code || rc != 0 {
+		// Never echo parameter values or the raw response (session canaries,
+		// snapshot names): only the method, the parameter key names and the
+		// envelope's ok/error code.
+		b.t.Fatalf("%s keys=%s: want %s exit 0, got ok=%v error=%v exit %d", method, paramKeys(stdin), code, m["ok"], errCode(m["error"]), rc)
+	}
+}
+
+// paramKeys describes an rpcd stdin by its top-level JSON key names only.
+func paramKeys(stdin string) string {
+	if strings.TrimSpace(stdin) == "" {
+		return "<empty>"
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(stdin), &obj); err != nil {
+		return "<not a single JSON object>"
+	}
+	if obj == nil {
+		return "<null>"
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return "[" + strings.Join(keys, ",") + "]"
+}
+
+// errCode prints the envelope error only when it is one of the frozen
+// E_* codes (blueprint §2.2), never an arbitrary value.
+func errCode(v any) string {
+	s, ok := v.(string)
+	if !ok {
+		return "<none>"
+	}
+	switch s {
+	case "E_USAGE", "E_UNAVAILABLE", "E_INVALID_PARAM", "E_NOT_FOUND", "E_BUSY", "E_PENDING_TX", "E_INTERNAL":
+		return s
+	}
+	return "<other>"
+}
+
+func (b *rpcBox) status(id string) map[string]any {
+	m, _, _ := b.call("task_status", `{"task_id":"`+id+`"}`)
+	return m
+}
+
+func (b *rpcBox) waitFinal(id string) map[string]any {
+	b.t.Helper()
+	for i := 0; i < 500; i++ {
+		m := b.status(id)
+		if s := m["state"]; s != "queued" && s != "running" {
+			return m
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	b.t.Fatalf("task %s never finished", id)
+	return nil
+}
+
+func TestListEightMethodsAndSignatures(t *testing.T) {
+	b := newRPCBox(t)
+	out, err := exec.Command(os.Args[0], "__rpcd", "list").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]map[string]string
+	if err := json.Unmarshal(out, &m); err != nil || len(m) != 8 {
+		t.Fatalf("list: %s", out)
+	}
+	if m["task_start_rollback"]["snapshot"] != "string" || m["task_status"]["task_id"] != "string" || len(m["task_start_rollback"]) != 1 || len(m["task_status"]) != 1 {
+		t.Fatalf("signatures: %s", out)
+	}
+	for _, k := range []string{"status", "audit", "snapshots", "task_start_probe", "task_start_sync", "task_start_apply"} {
+		if v, ok := m[k]; !ok || len(v) != 0 {
+			t.Fatalf("%s signature: %s", k, out)
+		}
+	}
+	_ = b
+}
+
+func TestTaskStartParamValidation(t *testing.T) {
+	b := newRPCBox(t)
+	for _, m := range []string{"task_start_probe", "task_start_sync", "task_start_apply"} {
+		b.wantErr(m, `{"snapshot":"openclash-backup-1.tar.gz"}`, "E_INVALID_PARAM")
+		b.wantErr(m, `{"x":1}`, "E_INVALID_PARAM")
+		b.wantErr(m, `[1]`, "E_INVALID_PARAM")
+		b.wantErr(m, `{} {}`, "E_INVALID_PARAM")
+	}
+	for _, bad := range []string{"my.tar.gz", "../openclash-backup-1.tar.gz", "-openclash-backup-x.tar.gz", "openclash-backup-a\nb.tar.gz", ".."} {
+		js, _ := json.Marshal(map[string]string{"snapshot": bad})
+		b.wantErr("task_start_rollback", string(js), "E_INVALID_PARAM")
+	}
+	b.wantErr("task_start_rollback", `{"snapshot":1}`, "E_INVALID_PARAM")
+	b.wantErr("task_start_rollback", `{"other":"x"}`, "E_INVALID_PARAM")
+	if _, err := os.Stat(b.run); !os.IsNotExist(err) {
+		t.Fatal("rejected parameters must not touch the run dir")
+	}
+}
+
+func TestTaskStatusValidationAndNotFound(t *testing.T) {
+	b := newRPCBox(t)
+	for _, in := range []string{"", "{}", "null", `{"task_id":"x"}`, `{"task_id":"t-20261128T010203Z-ABCDEF12"}`, `{"task_id":"t-20261128T010203Z-aaaaaaaa","x":"y"}`} {
+		b.wantErr("task_status", in, "E_INVALID_PARAM")
+	}
+	b.wantErr("task_status", `{"task_id":"t-20261128T010203Z-aaaaaaaa"}`, "E_NOT_FOUND")
+	if _, err := os.Stat(b.run); !os.IsNotExist(err) {
+		t.Fatal("task_status must not create anything")
+	}
+}
+
+func TestPendingTxBlocksNonRollback(t *testing.T) {
+	b := newRPCBox(t)
+	os.WriteFile(filepath.Join(b.bdir, "tx-state.json"), []byte("{}\n"), 0o600)
+	for _, m := range []string{"task_start_probe", "task_start_sync", "task_start_apply"} {
+		b.wantErr(m, "{}", "E_PENDING_TX")
+	}
+	os.Remove(filepath.Join(b.bdir, "tx-state.json"))
+	os.WriteFile(filepath.Join(b.bdir, "pending"), []byte("x\n"), 0o600)
+	b.wantErr("task_start_apply", "null", "E_PENDING_TX")
+	m, raw, _ := b.call("task_start_rollback", "")
+	if m["ok"] != true {
+		t.Fatalf("rollback must be allowed with pending: %s", raw)
+	}
+	b.waitFinal(m["task_id"].(string))
+}
+
+// TestRollbackTaskRoundTrip: queued response contract, then the runner
+// (same image, __task-run) settles a final state readable by task_status.
+func TestRollbackTaskRoundTrip(t *testing.T) {
+	b := newRPCBox(t)
+	m, raw, rc := b.call("task_start_rollback", `{"snapshot":"openclash-backup-20260101-000000-1-aaaaaaaa.tar.gz"}`)
+	if rc != 0 || m["ok"] != true || m["state"] != "queued" || m["action"] != "rollback" || m["method"] != "task_start_rollback" || m["schema_version"] != float64(1) {
+		t.Fatalf("start: %s", raw)
+	}
+	for _, k := range []string{"task_id", "accepted_at"} {
+		if s, _ := m[k].(string); s == "" {
+			t.Fatalf("missing %s: %s", k, raw)
+		}
+	}
+	st := b.waitFinal(m["task_id"].(string))
+	if st["state"] != "failed" || st["stale"] != false || st["exit_code"] != float64(1) {
+		t.Fatalf("missing snapshot must fail: %v", st)
+	}
+	tail, _ := json.Marshal(st["log_tail"])
+	if !strings.Contains(string(tail), "显式指定的快照不存在") {
+		t.Fatalf("log_tail: %s", tail)
+	}
+}
+
+func TestBusyWhileTaskActive(t *testing.T) {
+	b := newRPCBox(t)
+	os.MkdirAll(b.run, 0o700)
+	holder, err := platform.TryLockFile(filepath.Join(b.run, "task.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	for m := range taskStartActions {
+		b.wantErr(m, "{}", "E_BUSY")
+	}
+	if ents, _ := os.ReadDir(filepath.Join(b.run, "tasks")); len(ents) != 0 {
+		t.Fatal("BUSY must not write task files")
+	}
+}

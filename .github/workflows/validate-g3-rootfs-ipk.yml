@@ -1,0 +1,100 @@
+name: Validate homenet IPK on OpenWrt rootfs
+# Installs the real homenet IPK (Depends: bash) with opkg inside an OpenWrt
+# 23.05.5 x86-64 rootfs, so the +bash dependency is resolved from the
+# official feed exactly as on a device, then runs the exec-legacy routes and
+# a packaged-template render through the installed /usr/bin/homenet.
+on:
+  push:
+    branches: [dev, main]
+    paths:
+      - '.github/workflows/validate-g3-rootfs-ipk.yml'
+      - 'scripts/opkg-install-retry.sh'
+      - 'scripts/ci-openwrt-rootfs.sh'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'openclash/**'
+      - 'packaging/**'
+      - 'backup/**'
+      - 'security/**'
+      - 'network/**'
+  pull_request:
+    paths:
+      - '.github/workflows/validate-g3-rootfs-ipk.yml'
+      - 'scripts/opkg-install-retry.sh'
+      - 'scripts/ci-openwrt-rootfs.sh'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'openclash/**'
+      - 'packaging/**'
+      - 'backup/**'
+      - 'security/**'
+      - 'network/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  OPENWRT_VERSION: 23.05.5
+
+jobs:
+  homenet-ipk-rootfs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Build x86_64 homenet IPK
+        run: |
+          set -eux
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -trimpath -buildvcs=false \
+            -ldflags="-s -w" -o /tmp/homenet-amd64 ./cmd/homenet
+          sh packaging/homenet/build-ipk.sh x86_64 /tmp/homenet-amd64 /tmp/ipk
+          ls -l /tmp/ipk
+
+      - name: Fetch pinned OpenWrt rootfs (ghcr digest -> official -> mirror)
+        run: |
+          set -eux
+          # Blueprint part 2 C4-c: immutable ghcr digest first, sha256-pinned
+          # tarball fallbacks, /etc/openwrt_release must be 23.05.5 x86_64.
+          bash scripts/ci-openwrt-rootfs.sh fetch /tmp/rootfs
+          sudo rm -f /tmp/rootfs/etc/resolv.conf
+          sudo cp /etc/resolv.conf /tmp/rootfs/etc/resolv.conf
+          sudo mkdir -p /tmp/rootfs/var/lock /tmp/rootfs/var/run /tmp/rootfs/tmp
+
+      - name: opkg install homenet IPK (resolves +bash from the feed)
+        run: |
+          set -eux
+          test ! -e /tmp/rootfs/bin/bash
+          sudo cp /tmp/ipk/homenet_1.0.0-4_x86_64.ipk /tmp/rootfs/tmp/
+          # opkg update: mirror feeds first, official fallback; check_signature
+          # stays on and every Packages.sig must pass with the rootfs keys.
+          bash scripts/ci-openwrt-rootfs.sh opkg-update /tmp/rootfs
+          # opkg install retried only on pure package-download failures; any
+          # dependency/architecture resolution error (+bash) fails at once.
+          bash scripts/opkg-install-retry.sh --self-test
+          bash scripts/opkg-install-retry.sh /tmp/rootfs /tmp/homenet_1.0.0-4_x86_64.ipk
+          sudo chroot /tmp/rootfs /bin/sh -c 'opkg status homenet; opkg status bash | grep -E "^(Package|Status|Version)"'
+          test -x /tmp/rootfs/bin/bash
+          test -x /tmp/rootfs/usr/bin/homenet
+          for f in backup/backup-manager.sh security/security-audit.sh network/net-diag.sh \
+                   openclash/domestic-sensitive-direct.list openclash/OpenClash-v3.1.2-Final.example.yaml; do
+            test -f "/tmp/rootfs/usr/share/homenet/$f"
+            a=$(sha256sum "/tmp/rootfs/usr/share/homenet/$f" | awk '{print $1}')
+            b=$(sha256sum "$f" | awk '{print $1}')
+            echo "$a /usr/share/homenet/$f"
+            [ "$a" = "$b" ]
+          done
+
+      - name: Run exec-legacy routes and packaged render on the device layout
+        run: |
+          set -eux
+          sudo cp scripts/g3-rootfs-smoke.sh /tmp/rootfs/tmp/g3-rootfs-smoke.sh
+          sudo chroot /tmp/rootfs /bin/sh /tmp/g3-rootfs-smoke.sh

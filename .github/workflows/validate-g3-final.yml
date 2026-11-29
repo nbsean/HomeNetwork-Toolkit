@@ -1,0 +1,53 @@
+name: Validate G3 final gates
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/validate-g3-final.yml'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'openclash/**'
+      - 'packaging/**'
+      - 'backup/**'
+      - 'security/**'
+      - 'network/**'
+      - 'scripts/**'
+      - 'go.mod'
+      - 'go.sum'
+  push:
+    branches: [dev, main]
+    paths:
+      - '.github/workflows/validate-g3-final.yml'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'openclash/**'
+      - 'packaging/**'
+      - 'backup/**'
+      - 'security/**'
+      - 'network/**'
+      - 'scripts/**'
+      - 'go.mod'
+      - 'go.sum'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  g3-final:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: S3-5 gates (stripped size, IPK manifest + sha256 + size, packaged render)
+        run: bash scripts/g3-final-gates.sh
