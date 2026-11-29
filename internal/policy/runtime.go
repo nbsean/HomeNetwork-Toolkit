@@ -92,6 +92,117 @@ func countYAMLAliases(node *yaml.Node) int {
 	return n
 }
 
+// YKind is the node kind of a BoundedNode.
+type YKind uint8
+
+// BoundedNode kinds.
+const (
+	YScalar YKind = iota + 1
+	YMap
+	YSeq
+)
+
+// BoundedNode is a plain, reflect-free view of one YAML node handed to the
+// v4 domain packages: they never see yaml/v3 types. Mapping keys are unique
+// plain scalars kept in document order.
+type BoundedNode struct {
+	Kind  YKind
+	Tag   string // short tag (!!str, !!int, !!bool, !!null, !!map, !!seq)
+	Value string
+	Keys  []string
+	Vals  []*BoundedNode
+	Items []*BoundedNode
+}
+
+// maxBoundedDepth caps nesting so a hostile document cannot recurse deeply.
+const maxBoundedDepth = 32
+
+// ParseBoundedYAML is the bounded entry for the v4 domain packages. It keeps
+// the runtime ceilings (maxBytes is clamped to 4 MiB, maxAliases to 64) and
+// additionally fails closed on: more than one document, anchors or aliases
+// beyond maxAliases (0 forbids every anchor, alias and merge key), duplicate
+// or non-scalar mapping keys and nesting deeper than 32 levels.
+func ParseBoundedYAML(data []byte, maxBytes, maxAliases int) (*BoundedNode, error) {
+	if maxBytes <= 0 || maxBytes > MaxRuntimePolicyBytes {
+		maxBytes = MaxRuntimePolicyBytes
+	}
+	if maxAliases < 0 || maxAliases > MaxYAMLAliases {
+		maxAliases = MaxYAMLAliases
+	}
+	if len(data) > maxBytes {
+		return nil, errors.New("YAML 文档超过大小上限")
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var root yaml.Node
+	if err := dec.Decode(&root); err != nil {
+		return nil, errors.New("YAML 文档无法解析")
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("YAML 只允许单个文档")
+	}
+	if len(root.Content) != 1 {
+		return nil, errors.New("YAML 文档为空")
+	}
+	if n := countYAMLAliases(&root); n > maxAliases || (maxAliases == 0 && hasAnchor(&root)) {
+		return nil, errors.New("YAML 别名或锚点超限")
+	}
+	return toBounded(root.Content[0], 0)
+}
+
+func hasAnchor(n *yaml.Node) bool {
+	if n == nil {
+		return false
+	}
+	if n.Anchor != "" || n.Kind == yaml.AliasNode || (n.Kind == yaml.ScalarNode && n.Value == "<<" && n.ShortTag() == "!!merge") {
+		return true
+	}
+	for _, c := range n.Content {
+		if hasAnchor(c) {
+			return true
+		}
+	}
+	return false
+}
+
+func toBounded(n *yaml.Node, depth int) (*BoundedNode, error) {
+	if depth > maxBoundedDepth {
+		return nil, errors.New("YAML 嵌套过深")
+	}
+	out := &BoundedNode{Tag: n.ShortTag()}
+	switch n.Kind {
+	case yaml.ScalarNode:
+		out.Kind, out.Value = YScalar, n.Value
+	case yaml.SequenceNode:
+		out.Kind = YSeq
+		for _, c := range n.Content {
+			b, err := toBounded(c, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			out.Items = append(out.Items, b)
+		}
+	case yaml.MappingNode:
+		out.Kind = YMap
+		seen := map[string]bool{}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k := n.Content[i]
+			if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str" || seen[k.Value] {
+				return nil, errors.New("YAML 映射键非法或重复")
+			}
+			seen[k.Value] = true
+			v, err := toBounded(n.Content[i+1], depth+1)
+			if err != nil {
+				return nil, err
+			}
+			out.Keys, out.Vals = append(out.Keys, k.Value), append(out.Vals, v)
+		}
+	default:
+		return nil, errors.New("YAML 节点类型不受支持")
+	}
+	return out, nil
+}
+
 // RuntimePolicyRootMap returns the top-level mapping node, or an error when
 // the document is not a single mapping.
 func RuntimePolicyRootMap(root *yaml.Node) (*yaml.Node, error) {

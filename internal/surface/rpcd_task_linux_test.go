@@ -128,14 +128,17 @@ func (b *rpcBox) waitFinal(id string) map[string]any {
 	return nil
 }
 
+// TestListEightMethodsAndSignatures keeps its name for the tsv mapping; the
+// list now has 13 methods: the original 8 plus the 5 v4 configuration
+// methods (T-C V2-1).
 func TestListEightMethodsAndSignatures(t *testing.T) {
 	b := newRPCBox(t)
 	out, err := exec.Command(os.Args[0], "__rpcd", "list").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var m map[string]map[string]string
-	if err := json.Unmarshal(out, &m); err != nil || len(m) != 8 {
+	var m map[string]map[string]any                                 // T-C V2-1: values may be int / table
+	if err := json.Unmarshal(out, &m); err != nil || len(m) != 13 { // T-C V2-1: 8 -> 13
 		t.Fatalf("list: %s", out)
 	}
 	if m["task_start_rollback"]["snapshot"] != "string" || m["task_status"]["task_id"] != "string" || len(m["task_start_rollback"]) != 1 || len(m["task_status"]) != 1 {
@@ -144,6 +147,29 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 	for _, k := range []string{"status", "audit", "snapshots", "task_start_probe", "task_start_sync", "task_start_apply"} {
 		if v, ok := m[k]; !ok || len(v) != 0 {
 			t.Fatalf("%s signature: %s", k, out)
+		}
+	}
+	// T-C V2-1: exact key sets and blobmsg types of the 5 v4 methods
+	// ("string" -> string, number -> int32, {} -> table).
+	isTable := func(v any) bool { x, ok := v.(map[string]any); return ok && len(x) == 0 }
+	isInt := func(v any) bool { _, ok := v.(float64); return ok }
+	isStr := func(v any) bool { return v == "string" }
+	want := map[string]map[string]func(any) bool{
+		"intent_get":    {},
+		"secret_list":   {},
+		"intent_set":    {"base_revision": isInt, "intent": isTable},
+		"secret_set":    {"ref": isStr, "type": isStr, "value": isStr, "fields": isTable},
+		"secret_delete": {"ref": isStr},
+	}
+	for name, keys := range want {
+		got, ok := m[name]
+		if !ok || len(got) != len(keys) {
+			t.Fatalf("%s signature: %s", name, out)
+		}
+		for k, check := range keys {
+			if v, has := got[k]; !has || !check(v) {
+				t.Fatalf("%s.%s signature: %s", name, k, out)
+			}
 		}
 	}
 	_ = b

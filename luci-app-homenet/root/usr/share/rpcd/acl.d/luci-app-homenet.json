@@ -7,7 +7,9 @@
 					"status",
 					"audit",
 					"snapshots",
-					"task_status"
+					"task_status",
+					"intent_get",
+					"secret_list"
 				]
 			}
 		}
@@ -29,7 +31,10 @@
 				"homenet": [
 					"task_start_sync",
 					"task_start_apply",
-					"task_start_rollback"
+					"task_start_rollback",
+					"intent_set",
+					"secret_set",
+					"secret_delete"
 				]
 			}
 		}

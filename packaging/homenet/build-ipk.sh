@@ -17,7 +17,7 @@ set -eu
 
 PKG_NAME=homenet
 PKG_VERSION=1.0.0
-PKG_RELEASE=4
+PKG_RELEASE=5
 PKG_DEPENDS="bash"
 
 # "<mode> <destination path> <repo source | @BINARY@>"
@@ -36,6 +36,7 @@ MANIFEST="
 0644 usr/share/homenet/openclash/landing_nodes.example.yaml openclash/landing_nodes.example.yaml
 0644 usr/share/homenet/openclash/secrets.example.yaml openclash/secrets.example.yaml
 0644 usr/share/homenet/openclash/domestic-sensitive-direct.list openclash/domestic-sensitive-direct.list
+0644 lib/upgrade/keep.d/homenet packaging/homenet/keep.d/homenet
 "
 
 die() {
@@ -115,7 +116,7 @@ EOF
 printf '2.0\n' > "$work_dir/debian-binary"
 
 ( cd "$ctrl_dir" && tar --owner=0 --group=0 -czf "$work_dir/control.tar.gz" ./control ) || die "control.tar.gz failed"
-( cd "$data_dir" && tar --owner=0 --group=0 -czf "$work_dir/data.tar.gz" ./usr ) || die "data.tar.gz failed"
+( cd "$data_dir" && tar --owner=0 --group=0 -czf "$work_dir/data.tar.gz" ./usr ./lib ) || die "data.tar.gz failed"
 
 mkdir -p "$out_dir" || die "cannot create output directory"
 ipk="$out_dir/${PKG_NAME}_${PKG_VERSION}-${PKG_RELEASE}_${pkg_arch}.ipk"

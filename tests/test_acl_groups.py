@@ -20,9 +20,9 @@ ACL_JSON = os.path.join(REPO_ROOT, "luci-app-homenet", "root", "usr", "share", "
 
 READ_GROUP = "luci-app-homenet"
 EXPECTED = {
-    READ_GROUP: ("read", {"status", "audit", "snapshots", "task_status"}),
+    READ_GROUP: ("read", {"status", "audit", "snapshots", "task_status", "intent_get", "secret_list"}),  # T-C V2-1
     "luci-app-homenet-diag": ("write", {"task_start_probe"}),
-    "luci-app-homenet-admin": ("write", {"task_start_sync", "task_start_apply", "task_start_rollback"}),
+    "luci-app-homenet-admin": ("write", {"task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete"}),  # T-C V2-1
 }
 GO_METHODS = set().union(*(m for _, m in EXPECTED.values()))
 
