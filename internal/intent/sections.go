@@ -1,0 +1,325 @@
+package intent
+
+import (
+	"net/netip"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
+)
+
+// Cross-field rules of the schema table (post hooks) and value checks that
+// need more than a type, range or closed set.
+
+// privateNets are the only ranges tunnels, lan_allow and local listeners may
+// use.
+var privateNets = []netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("fc00::/7"),
+}
+
+var (
+	publicProtocols = map[string]bool{"ss2022": true, "anytls": true, "trojan": true, "vless-reality": true}
+	certProtocols   = map[string]bool{"anytls": true, "trojan": true}
+	reservedPorts   = map[int]bool{22: true, 53: true, 80: true, 443: true, 9090: true}
+	ipRuleTypes     = map[any]bool{"IP-CIDR": true, "IP-CIDR6": true, "GEOIP": true}
+)
+
+func postDoc(v *validator, _ string, m, out map[string]any) {
+	if x, has := m["schema_version"]; has {
+		if n, ok := v.integer("schema_version", x, 1, 1<<30); ok {
+			v.schema = n
+			if n > SchemaVersion {
+				v.add("schema_version", vault.CodeRange)
+			}
+		}
+	}
+	if x, has := m["revision"]; has {
+		v.integer("revision", x, 0, 1<<30)
+	}
+	out["schema_version"] = SchemaVersion
+	if arr, ok := out["airports"].([]any); ok && len(arr) > 0 {
+		for _, a := range arr {
+			if a.(map[string]any)["role"] == "standard" {
+				return
+			}
+		}
+		v.add("airports", vault.CodeRequired)
+	}
+}
+
+func postAirport(v *validator, p string, _, out map[string]any) {
+	if n, ok := out["priority"].(int); ok {
+		if v.prio[n] {
+			v.add(join(p, "priority"), vault.CodeDuplicate)
+		}
+		v.prio[n] = true
+	}
+	if s, ok := out["filter"].(string); ok && !regexOK(s) {
+		v.add(join(p, "filter"), vault.CodePattern)
+	}
+}
+
+func postGeneral(v *validator, _ string, _, out map[string]any) {
+	fpm, _ := out["find_process_mode"].(string)
+	v.findProcess = fpm != "off"
+}
+
+// postNode: via is null for direct; {airport}, {airport, region} or {role}
+// for relay.
+func postNode(v *validator, p string, m, out map[string]any) {
+	x, has := m["via"]
+	if !has {
+		return
+	}
+	p = join(p, "via")
+	mode := out["mode"]
+	out["via"] = nil
+	switch {
+	case mode == "direct":
+		if x != nil {
+			v.add(p, vault.CodeConflict)
+		}
+		return
+	case x == nil:
+		if mode == "relay" {
+			v.add(p, vault.CodeRequired)
+		}
+		return
+	}
+	vm, ok := v.object(p, x, "airport", "region", "role")
+	if !ok {
+		return
+	}
+	via := map[string]any{}
+	_, hasRole := vm["role"]
+	_, hasAirport := vm["airport"]
+	_, hasRegion := vm["region"]
+	switch {
+	case hasRole && (hasAirport || hasRegion):
+		v.add(p, vault.CodeConflict)
+	case hasRole:
+		v.put(via, "role", join(p, "role"), vm["role"], viaRoles)
+	case hasAirport:
+		if s, ok := v.member(join(p, "airport"), vm["airport"], v.sets[setAirport]); ok {
+			via["airport"] = s
+		}
+		if hasRegion {
+			v.put(via, "region", join(p, "region"), vm["region"], Regions)
+		}
+	default:
+		v.add(p, vault.CodeRequired)
+	}
+	out["via"] = via
+}
+
+func (v *validator) put(dst map[string]any, key, p string, x any, set []string) {
+	if s, ok := v.enum(p, x, set...); ok {
+		dst[key] = s
+	}
+}
+
+func postSensitive(v *validator, p string, _, out map[string]any) {
+	if out["fallback"] == "PROXY" && out["fail_closed"] == true {
+		v.add(join(p, "fallback"), vault.CodeConflict)
+		delete(out, "fallback")
+	}
+}
+
+func postRule(v *validator, p string, m, out map[string]any) {
+	t, tok := out["type"].(string)
+	if tok && t == "PROCESS-NAME" && !v.findProcess {
+		v.add(join(p, "type"), vault.CodeConflict)
+	}
+	if s, ok := out["value"].(string); ok && tok {
+		if n, ok := ruleValue(t, s); ok {
+			out["value"] = n
+		} else {
+			v.add(join(p, "value"), vault.CodePattern)
+		}
+	}
+	if s, ok := out["target"].(string); ok && !v.ruleTarget(join(p, "target"), s) {
+		delete(out, "target")
+	}
+	if _, ok := out["no_resolve"]; ok && !ipRuleTypes[out["type"]] {
+		v.add(join(p, "no_resolve"), vault.CodeConflict)
+	}
+}
+
+func (v *validator) ruleTarget(p, s string) bool {
+	switch s {
+	case "DIRECT", "REJECT", "PROXY", "LOW_COST":
+		return true
+	}
+	if id, ok := strings.CutPrefix(s, "pool:"); ok {
+		if v.sets[setPool][id] {
+			return true
+		}
+		v.add(p, vault.CodeRefMissing)
+		return false
+	}
+	v.add(p, vault.CodeEnum)
+	return false
+}
+
+func postListener(v *validator, p string, m, out map[string]any) {
+	proto, _ := out["protocol"].(string)
+	if out["mode"] == "public" && proto != "" && !publicProtocols[proto] {
+		v.add(join(p, "protocol"), vault.CodeConflict)
+	}
+	if s, ok := out["listen"].(string); ok && !v.listenOK(join(p, "listen"), s, out["mode"]) {
+		delete(out, "listen")
+	}
+	if n, ok := out["port"].(int); ok {
+		switch {
+		case reservedPorts[n]:
+			v.add(join(p, "port"), vault.CodeRange)
+		case v.ports[n]:
+			v.add(join(p, "port"), vault.CodeConflict)
+		}
+		v.ports[n] = true
+	}
+	needCert := certProtocols[proto]
+	if x := m["cert_ref"]; x != nil {
+		if !needCert {
+			v.add(join(p, "cert_ref"), vault.CodeConflict)
+		} else {
+			out["cert_ref"] = v.ref(join(p, "cert_ref"), x, vault.TypePEMPair, false)
+		}
+	} else if needCert {
+		v.add(join(p, "cert_ref"), vault.CodeRequired)
+	}
+}
+
+func (v *validator) listenOK(p, s string, mode any) bool {
+	a, err := netip.ParseAddr(s)
+	if err != nil || a.Zone() != "" || a.String() != s {
+		v.add(p, vault.CodePattern)
+		return false
+	}
+	ok := false
+	switch mode {
+	case "public":
+		ok = a.IsUnspecified()
+	case "local":
+		ok = s == "127.0.0.1" || s == "::1"
+		for _, t := range v.nets {
+			ok = ok || t.Contains(a)
+		}
+	default:
+		return false
+	}
+	if !ok {
+		v.add(p, vault.CodeRange)
+	}
+	return ok
+}
+
+func regexOK(s string) bool {
+	_, err := regexp.Compile(s)
+	return err == nil
+}
+
+func withinPrivate(p netip.Prefix) bool {
+	for _, n := range privateNets {
+		if n.Bits() <= p.Bits() && n.Contains(p.Addr()) {
+			return true
+		}
+	}
+	return false
+}
+
+// cidrValue parses a CIDR (or a bare address as a host prefix) inside the
+// private ranges, in canonical form; record also keeps it as a tunnel
+// network for local listener checks.
+func (v *validator) cidrValue(p string, x any, record bool) (any, bool) {
+	s, ok := v.str(p, x, 64)
+	if !ok {
+		return nil, false
+	}
+	pf, err := netip.ParsePrefix(s)
+	if err != nil {
+		a, aerr := netip.ParseAddr(s)
+		if aerr != nil {
+			v.add(p, vault.CodePattern)
+			return nil, false
+		}
+		pf = netip.PrefixFrom(a, a.BitLen())
+	}
+	pf = pf.Masked()
+	if pf.Addr().Zone() != "" || !withinPrivate(pf) {
+		v.add(p, vault.CodeRange)
+		return nil, false
+	}
+	if record {
+		v.nets = append(v.nets, pf)
+	}
+	return pf.String(), true
+}
+
+// domainValue: a domain or "+." suffix, lowercased.
+func (v *validator) domainValue(p string, x any) (any, bool) {
+	s, ok := v.str(p, x, 253)
+	if !ok {
+		return nil, false
+	}
+	s = strings.ToLower(s)
+	if !vault.ValidDomain(strings.TrimPrefix(s, "+.")) {
+		v.add(p, vault.CodePattern)
+		return nil, false
+	}
+	return s, true
+}
+
+// toolValue: a read-only tool name; write/exec-like names are refused.
+func (v *validator) toolValue(p string, x any) (any, bool) {
+	s, ok := v.str(p, x, 64)
+	if !ok {
+		return nil, false
+	}
+	if !reToolName.MatchString(s) || reToolDeny.MatchString(s) {
+		v.add(p, vault.CodePattern)
+		return nil, false
+	}
+	return s, true
+}
+
+// ruleValue checks and normalizes a rule value for its type.
+func ruleValue(t, s string) (string, bool) {
+	switch t {
+	case "DOMAIN", "DOMAIN-SUFFIX":
+		s = strings.ToLower(s)
+		return s, vault.ValidDomain(s)
+	case "DOMAIN-KEYWORD":
+		return s, !strings.ContainsAny(s, " ,\t") && len(s) <= 128
+	case "PROCESS-NAME":
+		return s, !strings.ContainsAny(s, ",/\\") && len(s) <= 128
+	case "IP-CIDR", "IP-CIDR6":
+		pf, err := netip.ParsePrefix(s)
+		if err != nil || pf.Addr().Zone() != "" || pf.Addr().Is6() != (t == "IP-CIDR6") || pf.Addr().Is4In6() {
+			return "", false
+		}
+		return pf.Masked().String(), true
+	case "GEOSITE", "GEOIP":
+		return s, reGeo.MatchString(s)
+	case "DST-PORT":
+		return s, portSpec(s)
+	}
+	return "", false
+}
+
+// portSpec accepts N or N-M (1..65535, N<=M).
+func portSpec(s string) bool {
+	lo, hi, rng := strings.Cut(s, "-")
+	a, err := strconv.Atoi(lo)
+	if err != nil || a < 1 || a > 65535 || strconv.Itoa(a) != lo {
+		return false
+	}
+	if !rng {
+		return true
+	}
+	b, err := strconv.Atoi(hi)
+	return err == nil && b >= a && b <= 65535 && strconv.Itoa(b) == hi
+}

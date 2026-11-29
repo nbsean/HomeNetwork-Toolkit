@@ -95,6 +95,8 @@ func TestForbiddenImports(t *testing.T) {
 		// reflect would let code read struct fields positionally and slip
 		// past the selector-based I/O confinement check (T-C, G3 P1-1).
 		"reflect": true,
+		// v4: certificates are only checked by PEM block type (T-C, V2-1).
+		"crypto/x509": true,
 	}
 	// Only the read-only runtime-policy YAML library is allowed; nothing else
 	// may become a third-party dependency (T-C, user-authorized).
@@ -220,7 +222,10 @@ const modPath = "github.com/nbsean/HomeNetwork-Toolkit"
 // the exactly 7 internal packages may import only the listed internal
 // packages. Anything else (reverse, same-level, unknown) fails.
 var internalDeps = map[string][]string{
-	"surface":  {"task", "txn", "runtime", "policy", "platform", "redact"},
+	"surface": {"task", "txn", "runtime", "policy", "platform", "redact", "intent", "vault"},
+	// v4 domain packages (T-C, V2-1): one-way, never back into the v3 core.
+	"intent":   {"vault", "platform", "redact"},
+	"vault":    {"policy", "platform", "redact"},
 	"txn":      {"runtime", "policy", "platform", "redact"},
 	"runtime":  {"policy", "platform", "redact"},
 	"policy":   {"platform", "redact"},
@@ -294,6 +299,10 @@ var (
 	classEngine   = surfaceClass{"__engine compat", []string{"txn", "task"}}
 	classTaskRun  = surfaceClass{"__task-run runner", nil}
 	classCLI      = surfaceClass{"native CLI", nil}
+	// v4 configuration rpcd files (T-C, V2-1): no txn, no task.
+	classRpcdCfg = surfaceClass{"v4 configuration rpcd (intent_*/secret_*)", []string{"txn", "task"}}
+	// Future taskrun_nezha_* runner files (T-C, V2-1): no txn.
+	classTaskRunNezha = surfaceClass{"__task-run nezha runner", []string{"txn"}}
 )
 
 // classifySurfaceFile is the naming convention:
@@ -316,6 +325,10 @@ func classifySurfaceFile(base string) (surfaceClass, bool) {
 		return classRpcdRO, true
 	case strings.HasPrefix(base, "rpcd_task_"):
 		return classRpcdTask, true
+	case strings.HasPrefix(base, "rpcd_cfg_"):
+		return classRpcdCfg, true
+	case strings.HasPrefix(base, "taskrun_nezha_"):
+		return classTaskRunNezha, true
 	case strings.HasPrefix(base, "taskrun_"):
 		return classTaskRun, true
 	case strings.HasPrefix(base, "cli_"):
@@ -373,7 +386,7 @@ func TestSurfaceRpcdFilesDoNotCallTxnSide(t *testing.T) {
 					txnSide[n] = sf.path
 				}
 			}
-		case classRpcdRO.name, classRpcdTask.name:
+		case classRpcdRO.name, classRpcdTask.name, classRpcdCfg.name:
 			rpcdFiles = append(rpcdFiles, sf)
 		}
 	}

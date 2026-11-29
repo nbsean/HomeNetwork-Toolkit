@@ -50,7 +50,11 @@ func rpcdMain(args []string) int {
 	}
 	switch args[0] {
 	case "list":
-		return writeJSON(rpcdSignatures())
+		sig := rpcdSignatures()
+		for k, v := range cfgSignatures() {
+			sig[k] = v
+		}
+		return writeJSON(sig)
 	case "call":
 		if len(args) < 2 {
 			return emitError("", "E_USAGE", "usage: homenet call <method>")
@@ -64,6 +68,8 @@ func rpcdMain(args []string) int {
 			return callTaskStatus()
 		case isTaskMethod(method):
 			return callTaskStart(method)
+		case isCfgMethod(method):
+			return callCfg(method)
 		default:
 			return emitError(method, "E_USAGE", "unsupported method")
 		}

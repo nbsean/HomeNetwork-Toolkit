@@ -45,8 +45,15 @@ grep -E '^[[:space:]]+\$\(INSTALL_(BIN|DATA)\)' "$PKG/Makefile" | awk '{
   print mode, dst, src
 }' | LC_ALL=C sort > "$TMP/makefile-norm.txt"
 diff -u "$TMP/manifest-norm.txt" "$TMP/makefile-norm.txt" || { echo "FAIL: Makefile install rules differ from MANIFEST"; exit 1; }
+KEEPD_DST="lib/upgrade/keep.d/homenet"
+KEEPD_SRC="packaging/homenet/keep.d/homenet"
 while read -r _mode dst src; do
   [ "$src" = "@BINARY@" ] && continue
+  # V2-1: the single sysupgrade keep list is the only entry outside the share prefix.
+  if [ "$dst" = "$KEEPD_DST" ]; then
+    [ "$src" = "$KEEPD_SRC" ] || { echo "FAIL: $KEEPD_DST must come from $KEEPD_SRC, got $src"; exit 1; }
+    continue
+  fi
   [ "$dst" = "$SHARE_PREFIX$src" ] || { echo "FAIL: $src must install at $SHARE_PREFIX$src, got $dst"; exit 1; }
 done < "$TMP/manifest.txt"
 mk_dep=$(sed -n 's/^[[:space:]]*DEPENDS:=//p' "$PKG/Makefile" | head -n 1 | sed 's/+//g; s/^[[:space:]]*//; s/[[:space:]]*$//; s/[[:space:]]\{1,\}/, /g')
@@ -59,9 +66,9 @@ build_and_check() {
   pkgarch="$1"; bin="$2"
   out="$TMP/ipk-$pkgarch"
   sh "$PKG/build-ipk.sh" "$pkgarch" "$bin" "$out"
-  ipk="$out/homenet_1.0.0-4_${pkgarch}.ipk"
+  ipk="$out/homenet_1.0.0-5_${pkgarch}.ipk"
   sz=$(stat -c%s "$ipk")
-  echo "homenet_1.0.0-4_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
+  echo "homenet_1.0.0-5_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
   [ "$sz" -le 2621440 ] || { echo "FAIL: $pkgarch IPK exceeds 2.5 MiB"; exit 1; }
   x="$out/x"; mkdir -p "$x/outer" "$x/root" "$x/ctrl"
   tar -xzf "$ipk" -C "$x/outer"
@@ -83,6 +90,8 @@ build_and_check() {
     [ "$a" = "$b" ] || { echo "FAIL: /$dst sha256 differs from $src"; exit 1; }
     [ "0$m" = "$mode" ] || { echo "FAIL: /$dst mode $m, want $mode"; exit 1; }
   done < "$TMP/manifest.txt"
+  [ "$(cat "$x/root/$KEEPD_DST")" = "/etc/homenet/" ] && [ "$(wc -l < "$x/root/$KEEPD_DST")" -eq 1 ] \
+    || { echo "FAIL: $pkgarch /$KEEPD_DST must contain exactly /etc/homenet/"; exit 1; }
 }
 build_and_check aarch64_cortex-a53 "$TMP/homenet-arm64"
 build_and_check x86_64 "$TMP/homenet-amd64"
