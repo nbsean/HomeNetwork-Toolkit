@@ -24,29 +24,37 @@ func EtcDir() string { return envOr("HOMENET_ETC", "/etc/homenet") }
 // ReadRegularFile reads at most max bytes of a regular file without following
 // a final symlink. A missing file returns an error satisfying os.IsNotExist.
 func ReadRegularFile(path string, max int) ([]byte, error) {
+	b, _, err := ReadRegularFileInfo(path, max)
+	return b, err
+}
+
+// ReadRegularFileInfo is ReadRegularFile plus the fstat FileInfo of the
+// descriptor the bytes were read from (no second, racy stat by path).
+func ReadRegularFileInfo(path string, max int) ([]byte, os.FileInfo, error) {
 	fi, err := os.Lstat(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, ErrNotRegular
+		return nil, nil, ErrNotRegular
 	}
 	f, err := openNoFollow(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
-	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
-		return nil, ErrNotRegular
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, nil, ErrNotRegular
 	}
 	b, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(b) > max {
-		return nil, ErrTooLarge
+		return nil, nil, ErrTooLarge
 	}
-	return b, nil
+	return b, st, nil
 }
 
 // EnsurePrivateDir creates dir (0700) when missing and rejects a symlink or

@@ -131,19 +131,21 @@ func seedNodes(b []byte) (int, string) {
 	return n, ""
 }
 
-// readSeed reads a regular (non-symlink) cache file and validates it.
-func readSeed(path string) ([]byte, int, string) {
-	b, err := platform.ReadRegularFile(path, maxSeedBytes)
+// readSeed reads a regular (non-symlink) cache file and validates it. fi is
+// the fstat of the descriptor that was read, so the times copied to the
+// seed belong to these bytes (no second stat by path, no TOCTOU).
+func readSeed(path string) ([]byte, os.FileInfo, int, string) {
+	b, fi, err := platform.ReadRegularFileInfo(path, maxSeedBytes)
 	switch {
 	case os.IsNotExist(err):
-		return nil, 0, "cache_missing"
+		return nil, nil, 0, "cache_missing"
 	case err == platform.ErrTooLarge:
-		return nil, 0, "cache_too_large"
+		return nil, nil, 0, "cache_too_large"
 	case err != nil:
-		return nil, 0, "cache_unreadable"
+		return nil, nil, 0, "cache_unreadable"
 	}
 	n, why := seedNodes(b)
-	return b, n, why
+	return b, fi, n, why
 }
 
 // seedV4Caches seeds proxy_provider/sub_<id>.yaml for every v4 airport
@@ -177,7 +179,7 @@ func (e *Engine) seedOne(id, ref string, subs []v3Sub, haveV3 bool) (int, string
 	if exists, err := platform.RegularFileExists(dst); err != nil {
 		return 0, "target_not_regular"
 	} else if exists {
-		if _, _, why := readSeed(dst); why == "" {
+		if _, _, _, why := readSeed(dst); why == "" {
 			return 0, "" // a valid cache is never overwritten
 		}
 	}
@@ -196,7 +198,7 @@ func (e *Engine) seedOne(id, ref string, subs []v3Sub, haveV3 bool) (int, string
 		cands++
 		base := "airport_" + s.name + ".yaml"
 		for _, dir := range []string{e.providerDir(), e.Env.SecDir} {
-			b, n, why := readSeed(filepath.Join(dir, base))
+			b, fi, n, why := readSeed(filepath.Join(dir, base))
 			if why != "" {
 				if reason == "" || reason == "cache_missing" {
 					reason = why
@@ -205,6 +207,16 @@ func (e *Engine) seedOne(id, ref string, subs []v3Sub, haveV3 bool) (int, string
 			}
 			if os.MkdirAll(e.providerDir(), 0o700) != nil || platform.WritePrivateFile(dst, b) != nil {
 				return cands, "write_failed"
+			}
+			// Keep the source atime/mtime: mihomo refetches at start only
+			// when time.Since(mtime) > interval, so a fresh mtime would hide
+			// a stale v3 cache for a whole interval. Chtimes runs after the
+			// rename so WriteFileAtomic stays generic and the times land on
+			// the final inode (a just-written 0600 file in a root-only dir).
+			// On failure the validated seed is kept (mtime=now is the old
+			// behaviour, still a usable cache) and one warning is logged.
+			if os.Chtimes(dst, platform.AccessTime(fi), fi.ModTime()) != nil {
+				e.Warn("v4 订阅缓存种子未保留源时间: sub_" + id + "（原因: mtime_copy_failed）")
 			}
 			e.Log("v4 订阅缓存种子: sub_" + id + " <- " + base + "（" + strconv.Itoa(n) + " 个节点, chmod 600）")
 			return cands, ""

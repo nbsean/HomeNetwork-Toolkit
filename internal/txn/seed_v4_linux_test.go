@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
@@ -152,6 +154,66 @@ func TestV4SeedRejectsInvalidCaches(t *testing.T) {
 	}
 	if n, why := seedNodes([]byte("proxies:\n  - {type: ss}\n  - name: \"\"\n")); n != 0 || why != "cache_zero_nodes" {
 		t.Fatalf("nameless entries: %d %s", n, why)
+	}
+}
+
+// P2-1: the seed keeps the source atime/mtime, so mihomo still sees the v3
+// cache age and refetches a stale one at start.
+func TestV4SeedKeepsSourceTimes(t *testing.T) {
+	b := seedBox(t, seedURLv, seedURLv, "")
+	src := b.pp("airport_primary.yaml")
+	os.WriteFile(src, []byte(seedValid), 0o600)
+	mt := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	at := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(src, at, mt); err != nil {
+		t.Fatal(err)
+	}
+	e, s := b.seedEngine(t)
+	e.seedV4Caches()
+	fi, err := os.Stat(b.pp("sub_a.yaml"))
+	if err != nil || !fi.ModTime().Equal(mt) || !platform.AccessTime(fi).Equal(at) || warnCount(s.text()) != 0 {
+		t.Fatalf("seed times not copied: %v %v\n%s", err, fi, s.text())
+	}
+	noCanary(t, s.text())
+}
+
+// P2-3: the remaining reason codes, each one warning with the exact code.
+func TestV4SeedSourceAndTargetFailureReasons(t *testing.T) {
+	for _, c := range []struct {
+		want  string
+		setup func(b *v4box)
+	}{
+		{"cache_unreadable", func(b *v4box) {
+			real := filepath.Join(b.root, "real.yaml")
+			os.WriteFile(real, []byte(seedValid), 0o600)
+			os.Symlink(real, b.pp("airport_primary.yaml"))
+		}},
+		{"cache_too_large", func(b *v4box) {
+			big := seedValid + "#" + strings.Repeat("x", maxSeedBytes) + "\n"
+			os.WriteFile(b.pp("airport_primary.yaml"), []byte(big), 0o600)
+		}},
+		{"target_not_regular", func(b *v4box) {
+			os.WriteFile(b.pp("airport_primary.yaml"), []byte(seedValid), 0o600)
+			os.Mkdir(b.pp("sub_a.yaml"), 0o700)
+		}},
+		{"v3_secrets_unavailable", func(b *v4box) {
+			os.WriteFile(b.pp("airport_primary.yaml"), []byte(seedValid), 0o600)
+			os.Remove(b.secrets)
+		}},
+	} {
+		t.Run(c.want, func(t *testing.T) {
+			b := seedBox(t, seedURLv, seedURLv, "")
+			c.setup(b)
+			e, s := b.seedEngine(t)
+			e.seedV4Caches()
+			if fi, err := os.Lstat(b.pp("sub_a.yaml")); err == nil && fi.Mode().IsRegular() {
+				t.Fatal("rejected source was seeded")
+			}
+			if warnCount(s.text()) != 1 || !strings.Contains(s.text(), "sub_a（原因: "+c.want+",") {
+				t.Fatalf("want exactly one %s warning:\n%s", c.want, s.text())
+			}
+			noCanary(t, s.text())
+		})
 	}
 }
 
