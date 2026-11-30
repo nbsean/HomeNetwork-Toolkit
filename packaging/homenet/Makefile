@@ -29,7 +29,7 @@ PKG_MAINTAINER:=HomeNetwork Toolkit
 
 include $(INCLUDE_DIR)/package.mk
 
-# Default architecture: aarch64_cortex-a53 (QWRT/ipq60xx) or x86_64; other
+# Default architecture: aarch64_cortex-a53 (ipq60xx) or x86_64; other
 # targets override via CONFIG_TARGET_*.
 ifeq ($(CONFIG_TARGET_x86_64),y)
   HOMENET_ARCH:=x86_64
