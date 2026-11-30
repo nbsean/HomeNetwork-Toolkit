@@ -452,3 +452,110 @@ test('page modules use only registered methods; vps deploy stays not integrated'
 	assert.ok(!used.has('task_start_vps_deploy'));
 	assert.equal((await HN.createApi(be).pending('task_start_vps_deploy')).code, 'UI_NOT_INTEGRATED');
 });
+
+// F1: after E_STALE the old review is void; re-precheck rebuilds the footer.
+const footActs = (loop) => loop.find((n) => n.tagName === 'button' && (n.attrs['data-action'] === 'apply' || n.textContent === '重新预检'));
+const GEN2 = 'g-20260101T000000Z-bbbbbbbb';
+
+async function staleLoop(HN, second) {
+	let reports = 0;
+	const hold = { on: false };
+	const be = v4Backend(HN, {
+		task_status: () => ({ ok: true, schema_version: 1, task_id: ID, action: 'sync', state: hold.on ? 'running' : 'succeeded', stale: false, result_code: hold.on ? null : 'OK', log_tail: [] }),
+		render_report: () => (++reports === 1 ? { ok: true, schema_version: 1, generation_id: GEN, can_apply: true, findings: [], diff: {} } : second),
+		task_start_apply: (p) => (p.generation_id === GEN ? { ok: false, schema_version: 1, error: 'E_STALE', detail: 'stale_generation' }
+			: { ok: true, schema_version: 1, task_id: ID, state: 'queued' })
+	});
+	const r = await open(HN, be, 'routing');
+	await dirty(r.mount);
+	await btn(r.mount, '检查并生效').click();
+	await drain(r.timers);
+	const loop = modal(r.mount, 'apply-loop');
+	const oldApply = btn(loop, '应用');
+	oldApply.click();
+	btn(modal(r.mount, 'apply-confirm'), '确认应用').click();
+	await drain(r.timers);
+	return Object.assign(r, { be, loop, oldApply, hold });
+}
+
+test('F1: E_STALE on apply disables and removes the old apply button at once', async () => {
+	const HN = load();
+	const r = await staleLoop(HN, { ok: true, schema_version: 1, generation_id: GEN2, can_apply: true, findings: [], diff: {} });
+	assert.match(r.loop.textContent, /E_STALE/);
+	assert.equal(r.oldApply.disabled, true);
+	assert.equal(r.oldApply.attrs['aria-disabled'], 'true');
+	assert.equal(r.oldApply.parentNode, null, 'old apply removed from the footer');
+	assert.deepEqual(footActs(r.loop).map((b) => b.textContent), ['重新预检']);
+	r.oldApply.click();
+	assert.equal(modal(r.mount, 'apply-confirm'), undefined, 'a detached old apply opens nothing');
+});
+
+test('F1: re-precheck clears the footer, apply is unavailable while polling, new report leaves exactly one apply', async () => {
+	const HN = load();
+	const r = await staleLoop(HN, { ok: true, schema_version: 1, generation_id: GEN2, can_apply: false,
+		findings: [{ code: 'i1_cycle', severity: 'fail', path: 'groups.x' }], diff: {} });
+	const retry = btn(r.loop, '重新预检');
+	r.hold.on = true;
+	retry.click();
+	await flush();
+	// Precheck running (task_status poll pending): no action button at all.
+	assert.ok(r.timers.pending.length > 0, 'task polling in progress');
+	assert.deepEqual(footActs(r.loop), []);
+	assert.equal(retry.parentNode, null);
+	assert.equal(retry.disabled, true);
+	r.oldApply.click();
+	assert.equal(modal(r.mount, 'apply-confirm'), undefined, 'nothing can be applied while polling');
+	r.hold.on = false;
+	await drain(r.timers);
+	assert.match(r.loop.textContent, /已禁止应用/);
+	const acts = footActs(r.loop);
+	assert.equal(acts.filter((b) => b.attrs['data-action'] === 'apply').length, 1);
+	assert.equal(acts.filter((b) => b.textContent === '重新预检').length, 0);
+	const apply = btn(r.loop, '应用');
+	assert.notEqual(apply, r.oldApply);
+	assert.equal(apply.disabled, true);
+	assert.equal(apply.attrs['aria-disabled'], 'true');
+	apply.click();
+	r.oldApply.click();
+	assert.equal(modal(r.mount, 'apply-confirm'), undefined);
+	assert.equal(r.be.calls.filter((c) => c[0] === 'task_start_apply').length, 1);
+});
+
+test('F1: the new apply uses only the generation_id of the latest render_report', async () => {
+	const HN = load();
+	const r = await staleLoop(HN, { ok: true, schema_version: 1, generation_id: GEN2, can_apply: true, findings: [], diff: {} });
+	btn(r.loop, '重新预检').click();
+	await drain(r.timers);
+	const acts = footActs(r.loop);
+	assert.equal(acts.length, 1, 'one apply, no duplicate buttons');
+	const apply = acts[0];
+	assert.equal(apply.disabled, false);
+	assert.equal(apply.attrs['aria-disabled'], undefined);
+	apply.click();
+	const cm = modal(r.mount, 'apply-confirm');
+	assert.match(cm.textContent, new RegExp(GEN2));
+	assert.doesNotMatch(cm.textContent, new RegExp(GEN));
+	btn(cm, '确认应用').click();
+	// While the apply task runs the button cannot be pressed again.
+	assert.equal(apply.disabled, true);
+	await drain(r.timers);
+	assert.deepEqual(r.be.calls.filter((c) => c[0] === 'task_start_apply').map((c) => c[1]), [{ generation_id: GEN }, { generation_id: GEN2 }]);
+	assert.match(r.loop.textContent, /应用结束/);
+});
+
+test('F1: repeated E_STALE never stacks footer buttons', async () => {
+	const HN = load();
+	const be = v4Backend(HN, { render_report: { ok: false, code: 'E_STALE', reason: 'stale_generation' } });
+	const r = await open(HN, be, 'routing');
+	await dirty(r.mount);
+	await btn(r.mount, '检查并生效').click();
+	await drain(r.timers);
+	const loop = modal(r.mount, 'apply-loop');
+	for (let i = 0; i < 3; i++) {
+		assert.deepEqual(footActs(loop).map((b) => b.textContent), ['重新预检']);
+		btn(loop, '重新预检').click();
+		await drain(r.timers);
+	}
+	assert.deepEqual(footActs(loop).map((b) => b.textContent), ['重新预检']);
+	assert.ok(!be.calls.some((c) => c[0] === 'task_start_apply'));
+});

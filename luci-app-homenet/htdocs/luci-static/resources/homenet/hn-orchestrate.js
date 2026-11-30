@@ -266,10 +266,30 @@
 			});
 		}
 
+		// Footer action buttons (apply / re-precheck) belong to one precheck
+		// round. A new round or an E_STALE voids them: they are disabled and
+		// removed, so the footer never holds an apply bound to an old report.
+		function dropActs(m) {
+			(m.acts || []).forEach(function (b) {
+				b.disabled = true;
+				b.setAttribute('aria-disabled', 'true');
+				if (b.parentNode) b.parentNode.removeChild(b);
+			});
+			m.acts = [];
+		}
+
+		function addAct(m, b) {
+			if (m.closed()) return;
+			(m.acts = m.acts || []).push(b);
+			m.foot.appendChild(b);
+		}
+
 		function precheck(m, out, step) {
+			dropActs(m);
+			var seq = m.seq = (m.seq || 0) + 1;
 			step('② 渲染预检（task_start_sync，每 2 秒查询一次）…');
 			return c.runTask(c.api.startSync).then(function (t) {
-				if (m.closed()) return null;
+				if (m.closed() || m.seq !== seq) return null;
 				if (!t.end) { step(c.errText(t.res)); return null; }
 				var d = t.end.res && t.end.res.ok ? t.end.res.data : null;
 				if (t.end.phase !== 'final' || !d || d.state !== 'succeeded') {
@@ -279,26 +299,28 @@
 				}
 				step('③ 差异与审计审查（render_report）…');
 				return c.api.renderReport(t.res.data.task_id).then(function (rep) {
-					if (m.closed()) return null;
+					if (m.closed() || m.seq !== seq) return null;
 					if (!rep.ok) {
 						step(rep.code === 'E_STALE' ? '预检结果已过期（E_STALE），请重新预检。' : c.errText(rep));
 						if (rep.code === 'E_STALE') retryButton(m, out, step);
 						return null;
 					}
-					review(m, out, step, rep.data);
+					review(m, out, step, rep.data, seq);
 					return rep.data;
 				});
 			});
 		}
 
 		function retryButton(m, out, step) {
-			m.foot.appendChild(h('button', { type: 'button', 'class': 'btn cbi-button cbi-button-action', text: '重新预检', onclick: function () {
+			dropActs(m);
+			addAct(m, h('button', { type: 'button', 'class': 'btn cbi-button cbi-button-action', text: '重新预检', 'data-action': 'reprecheck', onclick: function () {
+				if (m.closed()) return null;
 				HN.clear(out);
 				return precheck(m, out, step);
 			} }));
 		}
 
-		function review(m, out, step, d) {
+		function review(m, out, step, d, seq) {
 			var fs = arr(d.findings);
 			var fails = fs.filter(function (f) { return f.severity === 'fail'; });
 			var warns = fs.filter(function (f) { return f.severity === 'warn'; });
@@ -321,9 +343,12 @@
 			]).node);
 			var apply = h('button', { type: 'button', 'class': 'btn cbi-button cbi-button-apply', text: '应用', 'data-action': 'apply' });
 			var blocked = fails.length > 0 || d.can_apply !== true;
-			var ack = null;
+			var ack = null, busy = false;
 			function sync() {
-				apply.disabled = blocked || (ack !== null && ack.checked !== true);
+				var off = busy || m.seq !== seq || blocked || (ack !== null && ack.checked !== true);
+				apply.disabled = off;
+				if (off) apply.setAttribute('aria-disabled', 'true');
+				else apply.removeAttribute('aria-disabled');
 			}
 			if (blocked) {
 				out.appendChild(c.notice('存在 ' + fails.length + ' 项失败（fail），已禁止应用。请修改配置后重新检查。', 'danger'));
@@ -334,15 +359,15 @@
 			apply.addEventListener('click', function () {
 				sync();
 				if (apply.disabled) return null;
-				return confirmApply(m, out, step, d);
+				return confirmApply(m, out, step, d, seq, function (b) { busy = b; sync(); });
 			});
 			sync();
-			m.foot.appendChild(apply);
+			addAct(m, apply);
 		}
 
 		// Step 4: second confirmation with the generation id, then apply with
 		// it. E_STALE asks for a new precheck; there is no retry without it.
-		function confirmApply(m, out, step, d) {
+		function confirmApply(m, out, step, d, seq, setBusy) {
 			var cm = HN.openModal(c.doc, c.host, { id: 'apply-confirm', title: '确认应用', closeText: '取消' });
 			cm.body.appendChild(c.table([
 				[ '代际（generation_id）', h('code', { text: c.val(d.generation_id) }) ],
@@ -353,12 +378,16 @@
 			cm.foot.appendChild(h('button', { type: 'button', 'class': 'btn cbi-button cbi-button-apply', text: '确认应用', onclick: function () {
 				var gen = d.generation_id;
 				cm.close();
+				// Only the report of the latest precheck may be applied.
+				if (m.closed() || m.seq !== seq) return null;
+				setBusy(true);
 				step('④ 应用（task_start_apply，代际 ' + gen + '）…');
 				return c.runTask(function () { return c.api.startApply(gen); }).then(function (t) {
-					if (m.closed()) return null;
+					if (m.closed() || m.seq !== seq) return null;
 					if (!t.end) {
 						step(t.res.code === 'E_STALE' ? '预检结果已过期（E_STALE），请重新预检；不会以不带代际的方式重试。' : c.errText(t.res));
 						if (t.res.code === 'E_STALE') retryButton(m, out, step);
+						else setBusy(false);
 						return null;
 					}
 					var s = t.end.res && t.end.res.ok ? t.end.res.data : null;
