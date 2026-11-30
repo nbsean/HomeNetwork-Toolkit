@@ -254,7 +254,7 @@
 	function openModal(doc, host, opts) {
 		var body = h(doc, 'div', { 'class': 'hn-modal-body' });
 		var foot = h(doc, 'div', { 'class': 'hn-modal-foot' });
-		var box = h(doc, 'div', { 'class': 'hn-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': opts.title },
+		var box = h(doc, 'div', { 'class': 'hn-modal' + (opts.className ? ' ' + opts.className : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': opts.title },
 			[ h(doc, 'h3', { text: opts.title }), body, foot ]);
 		var overlay = h(doc, 'div', { 'class': 'hn-overlay', 'data-modal': opts.id || 'dialog' }, [ box ]);
 		var closed = false;

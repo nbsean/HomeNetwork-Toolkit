@@ -226,7 +226,7 @@
 		var wl = whitelistOf(data);
 		var regions = arr(c.enums && c.enums.regions).filter(function (r) { return typeof r === 'string' && r; });
 		var bar = null;
-		var m = HN.openModal(c.doc, c.host, { id: 'vps-deploy', title: '一键部署 VPS 节点', closeText: '关闭', onClose: function () {
+		var m = HN.openModal(c.doc, c.host, { id: 'vps-deploy', className: 'hn-deploy', title: '一键部署 VPS 节点', closeText: '关闭', onClose: function () {
 			if (bar) bar.stop();
 			bar = null;
 		} });
