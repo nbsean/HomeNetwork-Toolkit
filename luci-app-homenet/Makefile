@@ -12,7 +12,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-homenet
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=8
+PKG_RELEASE:=9
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=HomeNetwork Toolkit
 
@@ -64,6 +64,9 @@ define Package/luci-app-homenet/install
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-common.js $(1)/www/luci-static/resources/homenet/hn-common.js
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-app.js $(1)/www/luci-static/resources/homenet/hn-app.js
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn.css $(1)/www/luci-static/resources/homenet/hn.css
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-orchestrate.js $(1)/www/luci-static/resources/homenet/hn-orchestrate.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-inbound.js $(1)/www/luci-static/resources/homenet/hn-inbound.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-nezha.js $(1)/www/luci-static/resources/homenet/hn-nezha.js
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/controller
 	$(INSTALL_DATA) ./root/usr/lib/lua/luci/controller/homenet.lua $(1)/usr/lib/lua/luci/controller/homenet.lua
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/view/homenet

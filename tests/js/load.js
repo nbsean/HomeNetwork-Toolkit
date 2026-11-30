@@ -8,7 +8,7 @@ const MOCK = path.join(__dirname, '..', '..', 'luci-app-homenet', 'dev', 'mock',
 function load() {
 	delete globalThis.HomeNet;
 	delete globalThis.HN_DEV_TRANSPORT;
-	for (const f of ['hn-core.js', 'hn-qr.js', 'hn-common.js', 'hn-app.js']) {
+	for (const f of ['hn-core.js', 'hn-qr.js', 'hn-common.js', 'hn-orchestrate.js', 'hn-inbound.js', 'hn-nezha.js', 'hn-app.js']) {
 		const p = path.join(DIR, f);
 		delete require.cache[p];
 		require(p);

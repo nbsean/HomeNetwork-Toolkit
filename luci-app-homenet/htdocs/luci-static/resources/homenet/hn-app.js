@@ -19,6 +19,12 @@
 		E_INTERNAL: '后端内部错误',
 		E_UNAVAILABLE: '快照目录不可用',
 		E_USAGE: '前后端版本不匹配',
+		E_VALIDATION: '校验未通过',
+		E_CONFLICT: '配置已被其他会话修改',
+		E_STALE: '预检结果已过期，请重新预检',
+		E_IN_USE: '仍被配置引用',
+		E_SCHEMA_UNSUPPORTED: '配置版本高于本程序支持的版本',
+		E_TIMEOUT: '任务超时，状态未知',
 		UI_DENIED: '当前账号无权执行此操作',
 		UI_AUTH_REQUIRED: '需要登录',
 		UI_NOT_INTEGRATED: '尚未接入',
@@ -48,6 +54,29 @@
 
 	function yesNo(x) {
 		return x === true ? '是' : x === false ? '否' : '未知';
+	}
+
+	// UI-F12: Chinese labels for raw UCI values; the raw value stays visible.
+	var UCI_TEXT = {
+		'fake-ip': '虚拟 IP 模式', 'redir-host': '真实 IP 模式', 'Meta': 'Meta 内核', 'Dev': '开发版内核', 'TUN': 'TUN 内核'
+	};
+
+	function uciVal(x) {
+		var v = val(x);
+		return UCI_TEXT[v] ? v + '（' + UCI_TEXT[v] + '）' : v;
+	}
+
+	var FINDING_GROUPS = [
+		[ /^i1_|^graph/, '拓扑防成环' ], [ /^i2_|^i3_/, '前置隔离' ], [ /^i4_|^sensitive_/, '高敏隔离' ],
+		[ /^rule_/, 'C1–C10 规则顺序' ], [ /inbound/, '入站隔离' ]
+	];
+
+	var SEV_TEXT = { fail: '失败', warn: '警告', info: '提示' };
+
+	function findingGroup(code) {
+		for (var i = 0; i < FINDING_GROUPS.length; i++)
+			if (FINDING_GROUPS[i][0].test(code)) return FINDING_GROUPS[i][1];
+		return '其他';
 	}
 
 	function createApp(mount, opts) {
@@ -107,8 +136,8 @@
 		}
 
 		function renderOverview(box) {
-			return Promise.all([ refreshStatus(), api.audit() ]).then(function (r) {
-				var s = r[0], a = r[1];
+			return Promise.all([ refreshStatus(), api.audit(), api.call('audit_v4') ]).then(function (r) {
+				var s = r[0], a = r[1], v4 = r[2];
 				if (!s.ok) {
 					box.appendChild(section('运行状态', [ notice('无法读取状态：' + errText(s)) ]));
 				} else {
@@ -125,7 +154,7 @@
 						[ '连续运行（秒）', val(rt.uptime_seconds) ],
 						[ '内存（可用 / 总计 KB）', val(mem.available_kb) + ' / ' + val(mem.total_kb) ],
 						[ 'OOM 计数', val(oom.count) ],
-						[ 'core_type', val(uci.core_type) ], [ 'operation_mode', val(uci.operation_mode) ]
+						[ '内核类型（core_type）', uciVal(uci.core_type) ], [ '运行模式（operation_mode）', uciVal(uci.operation_mode) ]
 					]) ]));
 					var txRows = [
 						[ '事务状态', val(tx.state) ], [ '未完成事务标记', yesNo(tx.pending_present) ],
@@ -146,56 +175,69 @@
 						}))
 					]));
 				}
+				box.appendChild(renderAuditV4(v4));
 			});
 		}
 
-		// Pages backed by planned methods. Without a development transport the
-		// adapter answers UI_NOT_INTEGRATED and the page says so; it never
-		// fabricates data.
-		function devTag() {
-			return api.dev ? h('p', { 'class': 'alert-message notice', text: '开发预览：以下数据来自本地模拟，不代表设备状态。' }) : null;
+		// audit_v4: summary on top, findings folded by category.
+		function renderAuditV4(r) {
+			if (!r.ok)
+				return section('策略审计（v4）', [ notice('无法读取策略审计：' + errText(r), 'notice') ]);
+			var d = r.data, sum = d.summary || {}, fs = Array.isArray(d.findings) ? d.findings : [];
+			var modeText = { v3: 'v3（未启用声明式配置）', v4: 'v4', invalid: '配置无效' }[d.mode] || val(d.mode);
+			var groups = {};
+			fs.forEach(function (f) { (groups[findingGroup(f.code)] = groups[findingGroup(f.code)] || []).push(f); });
+			var fold = h('details', { 'class': 'hn-fold' }, [ h('summary', { text: '展开审计明细（' + fs.length + ' 项）' }) ]);
+			Object.keys(groups).forEach(function (g) {
+				fold.appendChild(h('h4', { text: g }));
+				fold.appendChild(h('ul', { 'class': 'hn-findings' }, groups[g].map(function (f) {
+					return h('li', { 'data-status': f.severity }, [ h('code', { text: f.code }), ' ' + (SEV_TEXT[f.severity] || val(f.severity)) + '：' + HN.showPath(val(f.path)) ]);
+				})));
+			});
+			return section('策略审计（v4）', [
+				table([
+					[ '模式', modeText ], [ '审计结论', h('span', { 'class': 'hn-sev', 'data-status': d.pass === true ? 'pass' : 'fail', text: d.pass === true ? '通过' : '未通过' }) ],
+					[ '配置偏离已生效代际', yesNo(d.intent_drift) ],
+					[ '当前生效代际', d.generation_id ? h('code', { text: d.generation_id }) : '—' ],
+					[ '失败 / 警告 / 提示', [ sum.fail, sum.warn, sum.info ].map(val).join(' / ') ]
+				]),
+				h('p', { 'class': 'hn-hint', text: '入站隔离使用的路由器接口地址（router_addrs）仅在同步（sync）时采集；路由器接口 IP 变化后须重新同步。' }),
+				fold
+			]);
 		}
 
-		function renderRouting(box) {
-			return api.pending('intent_get').then(function (res) {
-				if (!res.ok) {
-					box.appendChild(res.code === 'UI_NOT_INTEGRATED' ? notIntegrated('线路与分流') : section('线路与分流', [ notice(errText(res)) ]));
-					return;
-				}
-				var g = (res.data.intent && res.data.intent.general) || {};
-				box.appendChild(section('线路与分流', [ devTag(), table([
-					[ '配置修订号', val(res.data.revision) ],
-					[ '默认落地池', val(g.default_landing_pool) ],
-					[ '低成本池', val(g.low_cost_pool) ],
-					[ 'IPv6', yesNo(g.ipv6) ]
-				]) ]));
+		// Page modules (hn-orchestrate.js, hn-inbound.js, hn-nezha.js) get one
+		// shared context; a missing module renders "尚未接入".
+		function ctx() {
+			return {
+				doc: doc, h: h, api: api, guard: guard, taskbar: taskbar, confirm: confirmFn, perms: state.perms,
+				host: rootNode, section: section, notice: notice, table: table, val: val, yesNo: yesNo,
+				errText: errText, writeButton: writeButton, runTask: runTask, refreshStatus: refreshStatus,
+				reload: function () { return show(state.page); }, timers: opts.timers, deps: opts.deps
+			};
+		}
+
+		function module(name, what) {
+			return function (box) {
+				var m = HN.pages && HN.pages[name];
+				if (!m) { box.appendChild(notIntegrated(what)); return Promise.resolve(); }
+				return m(box, ctx());
+			};
+		}
+
+		function renderRouting(box) { return module('routing', '线路与分流')(box); }
+		function renderInbound(box) { return module('inbound', '外部回连')(box); }
+
+		// Start a task and wait for its end: { res, end: {res, phase} | null }.
+		function runTask(start) {
+			Object.keys(buttons).forEach(function (k) { buttons[k].busy(true); });
+			return start().then(function (res) {
+				if (res.ok && typeof res.data.task_id === 'string')
+					return taskbar.track(res.data.task_id).then(function (end) { return { res: res, end: end }; });
+				Object.keys(buttons).forEach(function (k) { buttons[k].busy(false); });
+				return { res: res, end: null };
 			});
 		}
-
-		function renderInbound(box) {
-			return api.pending('inbound_export').then(function (res) {
-				if (!res.ok) {
-					box.appendChild(res.code === 'UI_NOT_INTEGRATED' ? notIntegrated('外部回连') : section('外部回连', [ notice(errText(res)) ]));
-					return;
-				}
-				var out = h('span', { 'class': 'hn-hint' });
-				var secret = HN.createSecretInput(doc, {
-					label: '端点凭据', submitText: '保存',
-					onSubmit: function (v) {
-						api.pending('secret_set', { ref: 'inbound_endpoint', value: v }).then(function (r) {
-							out.textContent = r.ok ? ' 已保存（不回显）' : ' ' + errText(r);
-						});
-					}
-				});
-				var text = typeof res.data.export_bundle === 'string' ? res.data.export_bundle : '';
-				box.appendChild(section('外部回连', [
-					devTag(),
-					text ? HN.createQr(doc, text, 220) : notice('没有可导出的内容'),
-					h('p', {}, [ secret.node, out ])
-				]));
-			});
-		}
-
 		function startTask(name, start, msg) {
 			if (msg && !confirmFn(msg))
 				return Promise.resolve(null);
@@ -266,10 +308,14 @@
 					return startTask('rollback', function () { return api.startRollback(name, snaps.ok ? snaps.data : null); },
 						'将回滚到 ' + name + '，确定继续？');
 				});
+				var nz = h('div', { 'class': 'hn-nezha-host' });
+				box.appendChild(nz);
+				return module('nezha', '哪吒 VPS 同步')(nz);
 			});
 		}
 
 		function show(id) {
+			HN.closeModals();
 			taskbar.stop();
 			Object.keys(buttons).forEach(function (k) { delete buttons[k]; });
 			guard.reset();
@@ -281,6 +327,8 @@
 			});
 			var box = h('div', { 'class': 'hn-page', 'data-page': id });
 			body.appendChild(box);
+			// Development transport only: never shown in release packages.
+			if (api.dev) box.appendChild(h('p', { 'class': 'alert-message notice', text: '开发预览：以下数据来自本地模拟，不代表设备状态。' }));
 			return page.render(box);
 		}
 
@@ -293,7 +341,9 @@
 		// Tab visibility only. Hiding "外部回连" for accounts without the admin
 		// group is a convenience; rpcd's ACL check on every call is the actual
 		// boundary, whatever this check returns.
-		var permNames = [ 'task_start_probe', 'task_start_sync', 'task_start_apply', 'task_start_rollback' ];
+		var permNames = [ 'task_start_probe', 'task_start_sync', 'task_start_apply', 'task_start_rollback',
+			'intent_set', 'secret_set', 'inbound_rotate', 'inbound_export', 'task_start_nezha_pull', 'nezha_import' ];
+		var rootNode = h('div', { 'class': 'hn-root' });
 		var ready = Promise.all(permNames.map(function (m) { return api.can(m); })).then(function (r) {
 			permNames.forEach(function (m, i) { state.perms[m] = r[i]; });
 			PAGES.forEach(function (p) {
@@ -303,9 +353,8 @@
 				]));
 			});
 			HN.clear(mount);
-			mount.appendChild(h('div', { 'class': 'hn-root' }, [
-				h('h2', { text: 'HomeNet 控制台' }), banner.node, tabs, taskbar.node, body
-			]));
+			[ h('h2', { text: 'HomeNet 控制台' }), banner.node, tabs, taskbar.node, body ].forEach(function (n) { rootNode.appendChild(n); });
+			mount.appendChild(rootNode);
 			return show(opts.page || 'overview');
 		});
 
@@ -341,4 +390,5 @@
 	HN.createApp = createApp;
 	HN.boot = boot;
 	HN.errText = errText;
+	HN.val = val;
 }));

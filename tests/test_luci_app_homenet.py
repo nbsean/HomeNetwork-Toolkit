@@ -71,6 +71,9 @@ EXPECTED_INSTALL = [
     ("www/luci-static/resources/homenet/hn-app.js", "0644"),
     ("www/luci-static/resources/homenet/hn.css", "0644"),
     ("usr/lib/lua/luci/view/homenet/console.htm", "0644"),
+    ("www/luci-static/resources/homenet/hn-orchestrate.js", "0644"),  # T-C UI-2
+    ("www/luci-static/resources/homenet/hn-inbound.js", "0644"),  # T-C UI-2
+    ("www/luci-static/resources/homenet/hn-nezha.js", "0644"),  # T-C UI-2
 ]
 
 # T-C (go engine): the rpcd handler entry is now a symlink to the Go backend.
@@ -1023,7 +1026,7 @@ class TestLuciAppHomenet(unittest.TestCase):
                 timeout=120,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            ipk = os.path.join(out_dir, "luci-app-homenet_1.0.0-8_all.ipk")
+            ipk = os.path.join(out_dir, "luci-app-homenet_1.0.0-9_all.ipk")  # T-C UI-2
             self.assertTrue(os.path.isfile(ipk), proc.stdout)
 
             with tarfile.open(ipk, "r:gz") as outer:
@@ -1043,7 +1046,7 @@ class TestLuciAppHomenet(unittest.TestCase):
                 self.assertIsNotNone(postinst)
                 postinst_text = postinst.read()
             self.assertIn("Package: luci-app-homenet", control_text)
-            self.assertIn("Version: 1.0.0-8", control_text)
+            self.assertIn("Version: 1.0.0-9", control_text)  # T-C UI-2
             self.assertIn("Architecture: all", control_text)
             self.assertIn("Depends: luci-base, rpcd, homenet", control_text)
             self.assertIn(b"rpcd reload", postinst_text)

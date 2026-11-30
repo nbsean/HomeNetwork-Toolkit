@@ -1,0 +1,454 @@
+'use strict';
+// PR-UI-2 developer tests: routing four-step loop, write-only credential
+// field, inbound rotate / export dialogs, Nezha page, E_TIMEOUT mapping.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { load, manualTimers, flush } = require('./load.js');
+const { createDocument } = require('./fake-dom.js');
+
+const ID = 't-20260101T000000Z-0000000a';
+const GEN = 'g-20260101T000000Z-aaaaaaaa';
+const CANARY = 'CANARY-SECRET-77';
+
+const ENUMS = {
+	roles: ['standard', 'low_cost', 'fallback'], regions: ['R1', 'R2'], pool_strategies: ['fallback', 'url-test'],
+	rule_types: ['DOMAIN'], rule_targets: ['DIRECT', 'pool:<id>'], geodata_loader: ['memconservative', 'standard'],
+	find_process_mode: ['off'], rule_profile: ['standard'], sensitive_fallback: ['REJECT', 'PROXY'], node_protocols: ['vless-reality'],
+	listener_modes: ['local', 'public'], listener_protocols: ['ss2022', 'trojan'], route_modes: ['split_isolated'], nezha_tools: ['meta.whoami']
+};
+
+function intentDoc(HN) {
+	const d = { self_nodes: [{ id: 'n1', region: 'R1', node_ref: 'node_a', mode: 'relay', via: { role: 'standard' } }], self_pools: [{ id: 'p1', members: ['n1'] }],
+		general: { ipv6: true }, inbound: { enabled: true, lan_allow: [], listeners: [{ id: 'l1', mode: 'public', protocol: 'ss2022', listen: '0.0.0.0', port: 24443, cred_ref: 'in_l1' }] },
+		nezha: { enabled: true, panel_ref: 'panel', pat_ref: 'pat', vps_whitelist: [3, 4, 5] } };
+	d[HN.SUB_KEY] = [{ id: 's1', role: 'standard', priority: 1, subscription_ref: 'sub_a' }];
+	return d;
+}
+
+// v4 backend fake; o overrides individual replies.
+function v4Backend(HN, o) {
+	o = Object.assign({ deny: {} }, o);
+	const calls = [];
+	let polls = 0;
+	return {
+		calls,
+		call: async (object, method, p) => {
+			calls.push([method, p]);
+			if (object === 'session') return { access: !o.deny[p.function] };
+			if (o[method]) return typeof o[method] === 'function' ? o[method](p, calls) : o[method];
+			const env = { ok: true, schema_version: 1, method };
+			switch (method) {
+			case 'status': return Object.assign(env, { tx: { pending_present: false } });
+			case 'audit': return Object.assign(env, { summary: {}, findings: [] });
+			case 'snapshots': return Object.assign(env, { total: 0, snapshots: [] });
+			case 'intent_get': return Object.assign(env, { present: true, valid: true, revision: 3, intent: intentDoc(HN), enums: ENUMS, errors: [],
+				secrets_meta: [{ ref: 'sub_a', type: 'url', configured: true, host_masked: '*.example.test', fingerprint: 'abcdef0123', updated_at: '2026-01-01T00:00:00Z', in_use_by: ['x.subscription_ref'] }],
+				capabilities: { limits: { listeners: 4 } } });
+			case 'intent_set': return Object.assign(env, { revision: p.base_revision + 1 });
+			case 'task_start_sync': case 'task_start_apply': case 'task_start_nezha_pull': return Object.assign(env, { task_id: ID, state: 'queued' });
+			case 'task_status': polls++; return Object.assign(env, { task_id: ID, action: 'sync', state: 'succeeded', stale: false, result_code: 'OK', log_tail: [] });
+			case 'render_report': return Object.assign(env, { mode: 'v4', generation_id: GEN, can_apply: true, findings: [], diff: { groups: { added: ['A'], removed: [], modified: [] }, proxies: { before: 1, after: 2, delta: 1 }, rules: [{ segment: 'ops_custom', before: 0, after: 1, delta: 1 }] } });
+			case 'audit_v4': return Object.assign(env, { mode: 'v4', pass: true, intent_drift: false, generation_id: GEN, findings: [], summary: { fail: 0, warn: 0, info: 0 } });
+			case 'nezha_status': return Object.assign(env, { enabled: true, configured: true, warnings: [], vps: [] });
+			}
+			return 3;
+		},
+		polls: () => polls
+	};
+}
+
+async function open(HN, be, page, extra) {
+	const doc = createDocument();
+	const mount = doc.createElement('div');
+	const timers = manualTimers();
+	const a = HN.createApp(mount, Object.assign({ api: HN.createApi(be), page, confirm: () => true, timers }, extra));
+	await a.ready;
+	await flush();
+	return { a, mount, doc, timers };
+}
+
+const btn = (root, text) => root.find((n) => n.tagName === 'button' && n.textContent === text)[0];
+const modal = (mount, id) => mount.find((n) => n.attrs && n.attrs['data-modal'] === id)[0];
+
+async function drain(timers) {
+	for (let i = 0; i < 10 && timers.pending.length; i++) await timers.runNext();
+	await flush();
+}
+
+// Make the draft dirty by editing the general options (ipv6 toggled).
+async function dirty(mount) {
+	const row = mount.find((n) => n.attrs && n.attrs['data-path'] === 'general' && n.tagName === 'li')[0];
+	btn(row, '编辑').click();
+	const dlg = modal(mount, 'edit');
+	const cb = dlg.find((n) => n.tagName === 'input' && n.attrs['aria-label'] === 'IPv6')[0];
+	cb.checked = false;
+	btn(dlg, '保存到草稿').click();
+	await flush();
+}
+
+test('routing: four summary cards, enums only, no raw data-layer key rendered', async () => {
+	const HN = load();
+	const be = v4Backend(HN);
+	const { mount } = await open(HN, be, 'routing');
+	const titles = mount.find((n) => n.tagName === 'h4').map((n) => n.textContent);
+	assert.deepEqual(titles, ['订阅', '自建节点与池', '高风险业务', '自定义与隧道']);
+	assert.match(mount.textContent, /前置：标准/);
+	assert.doesNotMatch(mount.textContent, /airport|机场/i);
+	// The relay front list is built from enums.roles and the subscription ids only.
+	const row = mount.find((n) => n.attrs && n.attrs['data-path'] === 'self_nodes[0]')[0];
+	btn(row, '编辑').click();
+	const dlg = modal(mount, 'edit');
+	const via = dlg.find((n) => n.tagName === 'select' && n.attrs['aria-label'] === '中转前置')[0];
+	assert.deepEqual(via.childNodes.map((o) => o.textContent), ['直连（无前置）', '按角色：标准', '按角色：低成本', '按角色：兜底', '订阅 s1']);
+	const region = dlg.find((n) => n.tagName === 'select' && n.attrs['aria-label'] === '地区')[0];
+	assert.deepEqual(region.childNodes.slice(1).map((o) => o.textContent), ['R1', 'R2']);
+	via.value = 'sub:s1';
+	btn(dlg, '保存到草稿').click();
+	await flush();
+	assert.match(mount.textContent, /前置：订阅 s1/);
+	assert.doesNotMatch(mount.textContent, /airport/i);
+	assert.ok(!mount.find((n) => n.attrs && n.attrs['data-modal']).length, 'dialog closed');
+});
+
+test('four-step loop: success path applies with the reviewed generation_id', async () => {
+	const HN = load();
+	const be = v4Backend(HN);
+	const { mount, timers } = await open(HN, be, 'routing');
+	assert.equal(btn(mount, '检查并生效'), undefined, 'no bar without a draft');
+	await dirty(mount);
+	await btn(mount, '检查并生效').click();
+	await drain(timers);
+	const set = be.calls.find((c) => c[0] === 'intent_set')[1];
+	assert.equal(set.base_revision, 3);
+	assert.equal(set.intent.general.ipv6, false);
+	const report = be.calls.find((c) => c[0] === 'render_report');
+	assert.deepEqual(report[1], { task_id: ID });
+	const loop = modal(mount, 'apply-loop');
+	const apply = btn(loop, '应用');
+	assert.equal(apply.disabled, false);
+	apply.click();
+	const cm = modal(mount, 'apply-confirm');
+	assert.match(cm.textContent, new RegExp(GEN));
+	btn(cm, '确认应用').click();
+	await drain(timers);
+	assert.deepEqual(be.calls.filter((c) => c[0] === 'task_start_apply').map((c) => c[1]), [{ generation_id: GEN }]);
+	assert.match(loop.textContent, /应用结束：成功/);
+});
+
+test('four-step loop: E_CONFLICT asks for a refresh and stops', async () => {
+	const HN = load();
+	const be = v4Backend(HN, { intent_set: { ok: false, code: 'E_CONFLICT', error: 'E_CONFLICT' } });
+	const { mount, timers } = await open(HN, be, 'routing');
+	await dirty(mount);
+	await btn(mount, '检查并生效').click();
+	await drain(timers);
+	const loop = modal(mount, 'apply-loop');
+	assert.match(loop.textContent, /E_CONFLICT/);
+	assert.ok(btn(loop, '刷新'));
+	assert.ok(!be.calls.some((c) => c[0] === 'task_start_sync'));
+});
+
+test('four-step loop: E_VALIDATION marks errors[].path and shows only the codes', async () => {
+	const HN = load();
+	const be = v4Backend(HN, { intent_set: { ok: false, code: 'E_VALIDATION', errors: [
+		{ path: HN.SUB_KEY + '[0].filter', code: 'sensitive', value: CANARY }, { path: 'self_nodes[0].via', code: 'ref_missing' }] } });
+	const { mount, timers } = await open(HN, be, 'routing');
+	await dirty(mount);
+	await btn(mount, '检查并生效').click();
+	await drain(timers);
+	assert.doesNotMatch(mount.textContent, new RegExp(CANARY));
+	const marked = mount.find((n) => n.className && n.className.includes('hn-field-error')).map((n) => n.attrs['data-path']);
+	assert.ok(marked.includes(HN.SUB_KEY + '[0]'));
+	assert.ok(marked.includes('self_nodes[0]'));
+	const items = mount.find((n) => n.tagName === 'li' && n.attrs['data-path'] === 'self_nodes[0].via')[0];
+	assert.match(items.textContent, /ref_missing/);
+	assert.match(mount.textContent, /订阅\[0\]\.filter sensitive/);
+	assert.doesNotMatch(mount.textContent, /airport/i);
+	assert.ok(!be.calls.some((c) => c[0] === 'task_start_sync'));
+	// The edit form highlights the offending field with the code only.
+	btn(mount.find((n) => n.tagName === 'li' && n.attrs['data-path'] === HN.SUB_KEY + '[0]')[0], '编辑').click();
+	const f = modal(mount, 'edit').find((n) => n.attrs && n.attrs['data-path'] === HN.SUB_KEY + '[0].filter')[0];
+	assert.match(f.className, /hn-field-error/);
+	assert.match(f.textContent, /sensitive/);
+});
+
+test('four-step loop: any fail disables apply; warn requires the acknowledgement', async () => {
+	const HN = load();
+	const rep = (fs, can) => ({ ok: true, schema_version: 1, generation_id: GEN, can_apply: can, findings: fs, diff: {} });
+	let be = v4Backend(HN, { render_report: rep([{ code: 'i1_cycle', severity: 'fail', path: 'groups.x' }, { code: 'w', severity: 'warn', path: 'p' }], false) });
+	let r = await open(HN, be, 'routing');
+	await dirty(r.mount);
+	await btn(r.mount, '检查并生效').click();
+	await drain(r.timers);
+	let loop = modal(r.mount, 'apply-loop');
+	assert.equal(btn(loop, '应用').disabled, true);
+	assert.equal(loop.find((n) => n.tagName === 'input' && n.attrs.type === 'checkbox').length, 0, 'no acknowledgement can unlock a fail');
+	btn(loop, '应用').click();
+	assert.equal(modal(r.mount, 'apply-confirm'), undefined);
+	// can_apply=false alone also blocks.
+	be = v4Backend(HN, { render_report: rep([], false) });
+	r = await open(HN, be, 'routing');
+	await dirty(r.mount);
+	await btn(r.mount, '检查并生效').click();
+	await drain(r.timers);
+	assert.equal(btn(modal(r.mount, 'apply-loop'), '应用').disabled, true);
+	// warn only: locked until acknowledged.
+	be = v4Backend(HN, { render_report: rep([{ code: 'sensitive_ai_relaxed', severity: 'warn', path: 'groups.g' }], true) });
+	r = await open(HN, be, 'routing');
+	await dirty(r.mount);
+	await btn(r.mount, '检查并生效').click();
+	await drain(r.timers);
+	loop = modal(r.mount, 'apply-loop');
+	const apply = btn(loop, '应用');
+	assert.equal(apply.disabled, true);
+	const ack = loop.find((n) => n.tagName === 'input' && n.attrs['aria-label'] === '我已知晓上述告警项')[0];
+	ack.checked = true;
+	ack.dispatch('change');
+	assert.equal(apply.disabled, false);
+	loop.find((n) => n.attrs && n.attrs['data-tab'] === 'findings' && n.tagName === 'button')[0].click();
+	assert.match(loop.textContent, /sensitive_ai_relaxed/);
+});
+
+test('four-step loop: E_STALE on apply asks for a new precheck and never retries without generation_id', async () => {
+	const HN = load();
+	const be = v4Backend(HN, { task_start_apply: { ok: false, schema_version: 1, error: 'E_STALE', detail: 'stale_generation' } });
+	const { mount, timers } = await open(HN, be, 'routing');
+	await dirty(mount);
+	await btn(mount, '检查并生效').click();
+	await drain(timers);
+	btn(modal(mount, 'apply-loop'), '应用').click();
+	btn(modal(mount, 'apply-confirm'), '确认应用').click();
+	await drain(timers);
+	const applies = be.calls.filter((c) => c[0] === 'task_start_apply');
+	assert.deepEqual(applies.map((c) => c[1]), [{ generation_id: GEN }]);
+	const loop = modal(mount, 'apply-loop');
+	assert.match(loop.textContent, /E_STALE/);
+	assert.match(loop.textContent, /重新预检/);
+	const syncs = be.calls.filter((c) => c[0] === 'task_start_sync').length;
+	await btn(loop, '重新预检').click();
+	await drain(timers);
+	assert.equal(be.calls.filter((c) => c[0] === 'task_start_sync').length, syncs + 1);
+	assert.ok(be.calls.filter((c) => c[0] === 'task_start_apply').every((c) => c[1].generation_id === GEN));
+	// render_report E_STALE is handled the same way.
+	const be2 = v4Backend(HN, { render_report: { ok: false, code: 'E_STALE', reason: 'stale_generation' } });
+	const r2 = await open(HN, be2, 'routing');
+	await dirty(r2.mount);
+	await btn(r2.mount, '检查并生效').click();
+	await drain(r2.timers);
+	assert.match(modal(r2.mount, 'apply-loop').textContent, /E_STALE/);
+	assert.ok(!be2.calls.some((c) => c[0] === 'task_start_apply'));
+});
+
+test('credential field: unset -> editing -> configured, DOM cleared on submit and cancel, delete guarded', async () => {
+	const HN = load();
+	const doc = createDocument();
+	const sent = [];
+	const api = HN.createApi({ call: async (o, m, p) => {
+		sent.push([m, JSON.parse(JSON.stringify(p))]);
+		if (m === 'secret_set') return { ok: true, schema_version: 1, secret: { ref: p.ref, type: p.type, configured: true, host_masked: '*.example.test', fingerprint: '12345678ff', updated_at: 't1', in_use_by: ['nezha.pat_ref'] } };
+		if (m === 'secret_delete') return { ok: false, code: 'E_IN_USE', in_use_by: ['nezha.pat_ref'] };
+		return 3;
+	} });
+	const f = HN.createCredField(doc, { api, type: 'token', ref: () => 'pat', label: '令牌' });
+	assert.equal(f.state(), 'unset');
+	btn(f.node, '设置').click();
+	assert.equal(f.state(), 'editing');
+	const pw = f.node.find((n) => n.tagName === 'input')[0];
+	assert.equal(pw.attrs.type, 'password');
+	assert.equal(pw.attrs.autocomplete, 'new-password');
+	assert.equal(f.node.find((n) => /显示|明文/.test(n.textContent) && n.tagName === 'button').length, 0);
+	pw.value = CANARY;
+	btn(f.node, '取消').click();
+	assert.equal(pw.value, '');
+	assert.equal(f.state(), 'unset');
+	assert.equal(f.node.find((n) => n.tagName === 'input').length, 0);
+	btn(f.node, '设置').click();
+	const pw2 = f.node.find((n) => n.tagName === 'input')[0];
+	pw2.value = CANARY;
+	btn(f.node, '保存').click();
+	assert.equal(pw2.value, '', 'emptied before the request resolves');
+	assert.equal(f.node.find((n) => n.tagName === 'input').length, 0);
+	await flush();
+	assert.deepEqual(sent[0], ['secret_set', { ref: 'pat', type: 'token', value: CANARY }]);
+	assert.equal(f.state(), 'configured');
+	assert.match(f.node.textContent, /\*\.example\.test #12345678 /);
+	assert.doesNotMatch(f.node.textContent, new RegExp(CANARY));
+	assert.doesNotMatch(f.node.textContent, /12345678ff/);
+	assert.match(f.node.textContent, /被引用：哪吒\.pat_ref/);
+	assert.equal(btn(f.node, '删除').disabled, true);
+	// Invalid reference name: nothing is sent.
+	const g = HN.createCredField(doc, { api, type: 'url', ref: () => 'Bad-Ref' });
+	btn(g.node, '设置').click();
+	g.node.find((n) => n.tagName === 'input')[0].value = 'x';
+	btn(g.node, '保存').click();
+	await flush();
+	assert.equal(sent.length, 1);
+	assert.match(g.node.textContent, /引用名无效/);
+	// Unreferenced credential can be deleted; E_IN_USE shows the paths.
+	const k = HN.createCredField(doc, { api, type: 'url', ref: () => 'u', meta: { ref: 'u', configured: true, fingerprint: 'aa', in_use_by: [] } });
+	await btn(k.node, '删除').click();
+	await flush();
+	assert.match(k.node.textContent, /E_IN_USE.*哪吒\.pat_ref/);
+});
+
+test('inbound: fixed banner, WAN read-only state, rotate dialog shows once and clears on close', async () => {
+	const HN = load();
+	const client = { password: CANARY, server: 'x' };
+	const be = v4Backend(HN, { inbound_rotate: (p) => ({ ok: true, schema_version: 1, one_time_client: client, export_path: '/etc/homenet/export/inbound-' + p.ref + '.client.json' }) });
+	const { mount, doc } = await open(HN, be, 'inbound');
+	const banner = mount.find((n) => n.className && n.className.includes('hn-fwbanner'))[0];
+	assert.match(banner.textContent, /绝不修改防火墙，WAN 端口须手动放行/);
+	assert.equal(banner.find((n) => n.tagName === 'button').length, 0, 'banner has no close control');
+	assert.equal(mount.find((n) => n.className === 'hn-wan')[0].attrs['data-state'], 'readonly');
+	for (const how of ['button', 'overlay', 'escape', 'page']) {
+		btn(mount, '轮换密钥').click();
+		const dlg = modal(mount, 'rotate');
+		assert.match(dlg.textContent, /断开连接/);
+		await btn(dlg, '确认轮换').click();
+		await flush();
+		assert.match(dlg.textContent, new RegExp(CANARY));
+		assert.match(dlg.textContent, /仅本次显示.*inbound-in_l1\.client\.json/);
+		assert.equal(HN.inboundLive(), 1);
+		if (how === 'button') btn(dlg, '我已保存，关闭').click();
+		if (how === 'overlay') dlg.dispatch('click');
+		if (how === 'escape') doc.key('Escape');
+		if (how === 'page') HN.closeModals();
+		assert.equal(modal(mount, 'rotate'), undefined, how);
+		assert.equal(dlg.childNodes.length, 0, how + ': DOM emptied');
+		assert.doesNotMatch(mount.textContent, new RegExp(CANARY), how);
+		assert.equal(HN.inboundLive(), 0, how + ': variables dropped');
+	}
+	assert.deepEqual(be.calls.filter((c) => c[0] === 'inbound_rotate').map((c) => c[1]), Array(4).fill({ ref: 'in_l1', protocol: 'ss2022' }));
+});
+
+test('inbound: export needs confirmation, three tabs, Blob revoked, every close path destroys it', async () => {
+	const HN = load();
+	const bundle = { uri: 'ss://' + CANARY, clash_node_yaml: 'node: ' + CANARY, clash_portable_yaml: 'portable: ' + CANARY, client_json: { password: CANARY }, notice: '国内直连为精简规则' };
+	const be = v4Backend(HN, { inbound_export: { ok: true, schema_version: 1, export_bundle: bundle } });
+	const urls = [];
+	const deps = { URL: { createObjectURL: () => { urls.push('blob:1'); return 'blob:1'; }, revokeObjectURL: (u) => urls.push('revoked ' + u) }, Blob: function (parts) { this.parts = parts; } };
+	const { mount, doc, a } = await open(HN, be, 'inbound', { deps });
+	for (const how of ['button', 'overlay', 'escape', 'page']) {
+		btn(mount, '导出 / 扫码').click();
+		const dlg = modal(mount, 'export');
+		assert.ok(!be.calls.some((c) => c[0] === 'inbound_export' && how === 'button'), 'nothing sent before confirmation');
+		const host = dlg.find((n) => n.attrs && n.attrs['aria-label'] === '临时主机')[0];
+		host.value = 'h.example.test';
+		dlg.find((n) => n.attrs && n.attrs['aria-label'] === '临时端口')[0].value = '8443';
+		await btn(dlg, '我了解风险，导出').click();
+		await flush();
+		assert.equal(host.value, '');
+		const tabs = dlg.find((n) => n.attrs && n.attrs.role === 'tab').map((n) => n.textContent);
+		assert.deepEqual(tabs, ['手机扫码', '便携完整 YAML', '单节点 YAML / JSON']);
+		const svg = dlg.find((n) => n.tagName === 'svg')[0];
+		assert.equal(svg.childNodes[0].attrs.fill, '#ffffff');
+		dlg.find((n) => n.attrs && n.attrs['data-tab'] === 'portable' && n.tagName === 'button')[0].click();
+		assert.match(dlg.textContent, /国内直连为精简规则/);
+		btn(dlg, '下载').click();
+		dlg.find((n) => n.attrs && n.attrs['data-tab'] === 'node' && n.tagName === 'button')[0].click();
+		assert.match(dlg.textContent, /JSON/);
+		assert.equal(HN.inboundLive(), 1);
+		if (how === 'button') btn(dlg, '关闭').click();
+		if (how === 'overlay') dlg.dispatch('click');
+		if (how === 'escape') doc.key('Escape');
+		if (how === 'page') await a.show('overview');
+		assert.equal(modal(mount, 'export'), undefined, how);
+		assert.equal(dlg.childNodes.length, 0);
+		assert.doesNotMatch(mount.textContent, new RegExp(CANARY));
+		assert.equal(HN.inboundLive(), 0);
+		if (how === 'page') await a.show('inbound');
+	}
+	assert.deepEqual(urls.slice(0, 2), ['blob:1', 'revoked blob:1']);
+	assert.equal(urls.filter((u) => u.startsWith('revoked')).length, urls.filter((u) => !u.startsWith('revoked')).length);
+	assert.deepEqual(be.calls.find((c) => c[0] === 'inbound_export')[1], { listener_id: 'l1', endpoint_override: { host: 'h.example.test', port: 8443 } });
+});
+
+test('nezha: unknown stays unknown, warnings prominent, pull polls 2 s, E_TIMEOUT shown as unknown, import sends selection', async () => {
+	const HN = load();
+	let pull = 'final';
+	const be = v4Backend(HN, {
+		nezha_status: { ok: true, schema_version: 1, enabled: true, configured: true, pulled_at: 't', result_code: 'NEZHA_PARTIAL',
+			warnings: [{ code: 'pat_scope_excessive' }, { code: 'pat_scope_unbounded' }, { code: 'vps_not_visible', vps_id: 5 }],
+			vps: [{ vps_id: 3, status: 'online', export_available: true, export: { nodes_sha256_prefix: 'abc', nodes: [{ name: 'na', region: 'R1', protocol: 'vless-reality' }, { name: 'nb', region: 'R2', protocol: 'anytls' }] } },
+				{ vps_id: 4, status: 'unknown', reason: 'never_pulled', export_available: false, export: null },
+				{ vps_id: 5, status: 'weird', export_available: false, export: null }] },
+		task_status: () => ({ ok: true, schema_version: 1, task_id: ID, action: 'nezha_pull', stale: false,
+			state: pull === 'final' ? 'succeeded' : 'timed_out', result_code: pull === 'final' ? 'NEZHA_OK' : 'E_TIMEOUT',
+			reason: pull === 'final' ? 'warnings=pat_scope_excessive,vps_not_visible@5' : 'deadline_exceeded', log_tail: [] }),
+		nezha_import: (p) => ({ ok: true, schema_version: 1, revision: 4, vps_id: p.vps_id, imported: ['nz1'] })
+	});
+	const { mount, timers } = await open(HN, be, 'maint');
+	const st = (id) => mount.find((n) => n.attrs && n.attrs['data-vps'] === id)[0].find((n) => n.className === 'hn-vps-status')[0];
+	assert.equal(st('3').textContent, '在线');
+	assert.equal(st('4').textContent, '未知');
+	assert.equal(st('4').attrs['data-status'], 'unknown');
+	assert.equal(st('5').textContent, '未知', 'unrecognised status is unknown, not offline');
+	assert.doesNotMatch(mount.find((n) => n.attrs && n.attrs['data-vps'] === '4')[0].textContent, /离线|失败/);
+	const warn = mount.find((n) => n.className && n.className.includes('hn-nezha-warn'))[0];
+	assert.equal(warn.attrs.role, 'alert');
+	assert.deepEqual(warn.find((n) => n.tagName === 'li').map((n) => n.attrs['data-code']), ['pat_scope_excessive', 'pat_scope_unbounded', 'vps_not_visible']);
+	assert.match(warn.textContent, /服务器 5/);
+	await btn(mount, '立即拉取').click();
+	await flush();
+	assert.ok(be.calls.some((c) => c[0] === 'task_start_nezha_pull'));
+	assert.match(mount.textContent, /拉取结束：全部成功/);
+	assert.equal(mount.find((n) => n.className && n.className.includes('hn-nezha-warn')).length, 2, 'task warnings shown too');
+	pull = 'timeout';
+	await btn(mount, '立即拉取').click();
+	await flush();
+	const bar = mount.find((n) => n.className === 'hn-taskbar')[0];
+	assert.equal(bar.attrs['data-phase'], 'timeout');
+	assert.match(bar.textContent, /状态未知/);
+	assert.doesNotMatch(bar.textContent, /失败|成功/);
+	assert.match(mount.textContent, /拉取状态未知（E_TIMEOUT）/);
+	const cb = mount.find((n) => n.tagName === 'input' && n.attrs['aria-label'] === '导入 nb')[0];
+	cb.checked = true;
+	await btn(mount, '导入所选').click();
+	await flush();
+	assert.deepEqual(be.calls.find((c) => c[0] === 'nezha_import')[1], { vps_id: 3, nodes: ['nb'] });
+	assert.match(mount.textContent, /已导入：nz1/);
+	assert.ok(!be.calls.some((c) => c[0] === 'task_start_apply' || c[0] === 'task_start_sync'), 'import never applies');
+	void timers;
+});
+
+test('task bar: E_TIMEOUT result is shown as status unknown', async () => {
+	const HN = load();
+	const doc = createDocument();
+	const api = HN.createApi({ call: async () => ({ ok: true, schema_version: 1, task_id: ID, action: 'sync', state: 'timed_out', stale: false, result_code: 'E_TIMEOUT', log_tail: [] }) });
+	const bar = HN.createTaskBar(doc, api, manualTimers());
+	const end = await bar.track(ID);
+	assert.equal(end.phase, 'timeout');
+	assert.equal(bar.node.getAttribute('data-phase'), 'timeout');
+	assert.equal(bar.node.find((n) => n.className === 'hn-task-state')[0].textContent, '状态未知');
+	assert.doesNotMatch(bar.node.textContent, /失败|成功/);
+});
+
+test('overview: audit_v4 folded details and the router_addrs hint; Chinese UCI labels', async () => {
+	const HN = load();
+	const be = v4Backend(HN, {
+		status: { ok: true, schema_version: 1, tx: { pending_present: false }, uci: { core_type: 'Meta', operation_mode: 'fake-ip' } },
+		audit_v4: { ok: true, schema_version: 1, mode: 'v4', pass: false, intent_drift: true, generation_id: GEN, summary: { fail: 1, warn: 1, info: 0 },
+			findings: [{ code: 'i1_cycle', severity: 'fail', path: 'groups.a' }, { code: 'sensitive_ai_relaxed', severity: 'warn', path: 'groups.b' }, { code: 'rule_order', severity: 'fail', path: 'rules.x' }] }
+	});
+	const { mount } = await open(HN, be);
+	assert.match(mount.textContent, /虚拟 IP 模式/);
+	assert.match(mount.textContent, /Meta 内核/);
+	assert.match(mount.textContent, /仅在同步（sync）时采集；路由器接口 IP 变化后须重新同步/);
+	const fold = mount.find((n) => n.tagName === 'details')[0];
+	assert.deepEqual(fold.find((n) => n.tagName === 'h4').map((n) => n.textContent), ['拓扑防成环', '高敏隔离', 'C1–C10 规则顺序']);
+	assert.equal(fold.find((n) => n.tagName === 'li' && n.attrs['data-status'] === 'warn').length, 1);
+	assert.match(mount.textContent, /未通过/);
+});
+
+test('page modules use only registered methods; vps deploy stays not integrated', async () => {
+	const HN = load();
+	const be = v4Backend(HN);
+	const r = await open(HN, be, 'routing');
+	await r.a.show('inbound');
+	await r.a.show('maint');
+	await r.a.show('overview');
+	const used = new Set(be.calls.filter((c) => c[0] !== 'access').map((c) => c[0]));
+	for (const m of used) if (m !== 'access') assert.ok(HN.REAL_METHODS.includes(m) || m === 'access', m);
+	assert.ok(!used.has('task_start_vps_deploy'));
+	assert.equal((await HN.createApi(be).pending('task_start_vps_deploy')).code, 'UI_NOT_INTEGRATED');
+});

@@ -8,6 +8,9 @@
 	--hn-warn-fg: var(--on-warning-color, var(--bs-warning-text-emphasis, #664d03));
 	--hn-ok: var(--success-color-high, var(--bs-success, #198754));
 	--hn-bad: var(--error-color-high, var(--bs-danger, #dc3545));
+	--hn-amber: #b45309;
+	--hn-accent: var(--primary-color-high, var(--bs-primary, #0d6efd));
+	--hn-surface: var(--background-color-high, var(--bs-body-bg, #ffffff));
 	color: var(--hn-fg);
 }
 .hn-txbar {
@@ -22,13 +25,16 @@
 }
 .hn-txbar[hidden], .hn-taskbar[hidden] { display: none; }
 .hn-tabs { margin-bottom: .8em; }
+/* UI-F12: active tab indicator. */
+.hn-tabs li.cbi-tab { border-bottom: 3px solid var(--hn-accent); }
+.hn-tabs li.cbi-tab a { font-weight: bold; }
 .hn-taskbar {
 	border: 1px solid var(--hn-border);
 	padding: .5em .8em;
 	margin: 0 0 .8em;
 }
 .hn-taskbar[data-phase="final"] .hn-task-state { color: var(--hn-ok); }
-.hn-taskbar[data-phase="stale"] .hn-task-state { color: var(--hn-muted); font-style: italic; }
+.hn-taskbar[data-phase="stale"] .hn-task-state, .hn-taskbar[data-phase="timeout"] .hn-task-state { color: var(--hn-muted); font-style: italic; }
 .hn-taskbar code { margin-left: .5em; }
 .hn-task-log {
 	max-height: 14em;
@@ -40,6 +46,46 @@
 .hn-action { margin: .4em 0; }
 .hn-findings li[data-status="fail"] { color: var(--hn-bad); }
 .hn-findings li[data-status="pass"] { color: var(--hn-ok); }
+/* UI-F11: warn in amber, distinct from fail and pass. */
+.hn-findings li[data-status="warn"], [data-status="warn"].hn-sev, .hn-dot[data-status="warn"] { color: var(--hn-amber); }
+.hn-sev[data-status="pass"] { color: var(--hn-ok); }
+.hn-sev[data-status="fail"] { color: var(--hn-bad); }
 .hn-login { padding: .8em; border: 1px solid var(--hn-border); }
 /* QR keeps a fixed white background and black modules on every theme. */
 .hn-qr { background: #ffffff; display: inline-block; }
+.hn-time { color: var(--hn-muted); }
+/* UI-F10: brighter pass / time text on dark themes (Argon, Bootstrap, OS). */
+@media (prefers-color-scheme: dark) {
+	.hn-root { --hn-ok: #4ade80; --hn-muted: #b8c0cc; --hn-amber: #fbbf24; --hn-surface: #23272e; }
+}
+[data-theme="dark"] .hn-root, body.dark .hn-root { --hn-ok: #4ade80; --hn-muted: #b8c0cc; --hn-amber: #fbbf24; --hn-surface: #23272e; }
+.hn-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .8em; }
+.hn-card { border: 1px solid var(--hn-border); padding: .6em .8em; min-width: 0; overflow-wrap: anywhere; }
+.hn-rows { list-style: none; padding: 0; margin: 0 0 .5em; }
+.hn-row { padding: .2em 0; }
+.hn-dot { display: inline-block; width: .6em; height: .6em; border-radius: 50%; margin-right: .4em; background: currentColor; color: var(--hn-muted); }
+.hn-dot[data-status="pass"] { color: var(--hn-ok); }
+.hn-field-error { outline: 2px solid var(--hn-bad); }
+.hn-err-code, .hn-errs code { color: var(--hn-bad); }
+.hn-draftbar { position: sticky; bottom: 0; z-index: 10; background: var(--hn-surface); border: 1px solid var(--hn-border); padding: .5em .8em; margin: .8em 0; }
+.hn-draftbar[hidden], .hn-fwbanner[hidden] { display: none; }
+.hn-fwbanner { font-weight: bold; }
+.hn-overlay { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, .45); display: flex; align-items: center; justify-content: center; }
+.hn-modal { background: var(--hn-surface); color: var(--hn-fg); width: min(94vw, 640px); max-height: 90vh; overflow: auto; padding: .8em 1em; border: 1px solid var(--hn-border); box-sizing: border-box; }
+.hn-modal-foot { margin-top: .8em; display: flex; flex-wrap: wrap; gap: .4em; }
+.hn-subtabs { display: flex; flex-wrap: wrap; gap: .3em; margin: .5em 0; }
+.hn-subtabs [aria-selected="true"] { border-bottom: 3px solid var(--hn-accent); font-weight: bold; }
+.hn-secret-view { white-space: pre-wrap; word-break: break-all; max-height: 18em; overflow: auto; border: 1px solid var(--hn-border); padding: .4em; }
+.hn-redbox { border: 2px solid var(--hn-bad); color: var(--hn-bad); padding: .5em .7em; margin: .5em 0; }
+.hn-qr-box { background: #ffffff; padding: 8px; display: inline-block; max-width: 100%; }
+.hn-qr-box svg { max-width: 100%; height: auto; }
+.hn-badge { font-size: .85em; border: 1px solid var(--hn-border); padding: 0 .4em; }
+.hn-badge[data-mode="public"] { color: var(--hn-amber); border-color: currentColor; }
+.hn-table-scroll { overflow-x: auto; max-width: 100%; }
+.hn-vps-status[data-status="online"] { color: var(--hn-ok); }
+.hn-vps-status[data-status="offline"] { color: var(--hn-bad); }
+.hn-vps-status[data-status="unknown"] { color: var(--hn-muted); font-style: italic; }
+.hn-nezha-warn { border: 2px solid var(--hn-bad); }
+.hn-cand { display: block; }
+.hn-cred-edit label { display: inline-block; margin: .2em .4em .2em 0; }
+.hn-form .cbi-value-field input, .hn-form .cbi-value-field select, .hn-form .cbi-value-field textarea { max-width: 100%; }

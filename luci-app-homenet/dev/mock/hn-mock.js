@@ -58,10 +58,20 @@
 			});
 		},
 		intent_get: function () {
-			return { ok: true, method: 'intent_get', present: true, valid: true, revision: 1, intent: { general: { default_landing_pool: 'pool_a', low_cost_pool: 'pool_b', ipv6: false } } };
+			return { ok: true, method: 'intent_get', present: true, valid: true, revision: 1, secrets_meta: [], errors: [],
+				enums: { roles: [ 'standard', 'low_cost', 'fallback' ], pool_strategies: [ 'fallback' ], listener_modes: [ 'local', 'public' ], listener_protocols: [ 'ss2022' ] },
+				capabilities: { limits: { listeners: 4 } },
+				intent: { self_pools: [ { id: 'pool_a', members: [ 'n1' ] } ], general: { default_landing_pool: 'pool_a', low_cost_pool: 'pool_b', ipv6: false },
+					inbound: { enabled: true, lan_allow: [], listeners: [ { id: 'l1', mode: 'public', protocol: 'ss2022', listen: '0.0.0.0', port: 24443 } ] } } };
+		},
+		audit_v4: function () {
+			return { ok: true, method: 'audit_v4', mode: 'v4', pass: true, intent_drift: false, generation_id: null, findings: [], summary: { fail: 0, warn: 0, info: 0 } };
+		},
+		nezha_status: function () {
+			return { ok: true, method: 'nezha_status', enabled: false, configured: false, cache_readable: true, pulled_at: null, result_code: null, warnings: [], vps: [] };
 		},
 		inbound_export: function () {
-			return { ok: true, method: 'inbound_export', export_bundle: 'MOCK-EXPORT-PLACEHOLDER' };
+			return { ok: true, method: 'inbound_export', export_bundle: { uri: 'MOCK-EXPORT-PLACEHOLDER', clash_node_yaml: 'mock', clash_portable_yaml: 'mock', client_json: {}, notice: 'mock' } };
 		},
 		secret_set: function () {
 			return { ok: true, method: 'secret_set' };
