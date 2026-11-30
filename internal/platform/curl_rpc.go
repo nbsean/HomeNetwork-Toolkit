@@ -116,20 +116,24 @@ func parseRPCReply(b []byte) (RPCReply, error) {
 	return RPCReply{HTTPCode: code, ContentType: strings.TrimSpace(string(b[i+1:])), Body: b[:j]}, nil
 }
 
-// limitedBuffer keeps at most max bytes and remembers an overflow.
+// limitedBuffer keeps at most max bytes and remembers an overflow. The
+// buffer is a named field (not embedded) so exec's io.Copy cannot bypass
+// Write through a promoted ReadFrom.
 type limitedBuffer struct {
-	bytes.Buffer
+	buf  bytes.Buffer
 	max  int
 	over bool
 }
 
 func (l *limitedBuffer) Write(p []byte) (int, error) {
-	if room := l.max - l.Len(); len(p) > room {
+	if room := l.max - l.buf.Len(); len(p) > room {
 		l.over = true
 		if room > 0 {
-			l.Buffer.Write(p[:room])
+			l.buf.Write(p[:room])
 		}
 		return len(p), nil
 	}
-	return l.Buffer.Write(p)
+	return l.buf.Write(p)
 }
+
+func (l *limitedBuffer) Bytes() []byte { return l.buf.Bytes() }
