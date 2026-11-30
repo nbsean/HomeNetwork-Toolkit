@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
@@ -57,7 +58,29 @@ const (
 	MaxScriptBytes = 128 << 10
 	// execTimeout is the server.exec timeout_seconds.
 	execTimeout = 150
+	// DeployBudget is the overall time budget of one deploy (user ruling
+	// Q2): it ends well before the 300 s task deadline, so an exhausted
+	// budget always settles VPS_DEPLOY_FAILED (reason deploy_budget) and
+	// never a timed-out task.
+	DeployBudget = 270 * time.Second
 )
+
+// Minimum remaining budget checked before each stage starts: stage 1 is
+// two 15 s calls, stage 2 one 15 s call (fs.write uses the read-side
+// argv), stage 3 the single 170 s server.exec (the only exception to the
+// read-side --max-time 15: remote exec timeout 150 s + margin), stage 5
+// needs at least needPull for the read-only pull, which then gets the
+// remaining time capped at PullBudget. Worst case 30+15+170 = 215 s leaves
+// >= 55 s within DeployBudget.
+const (
+	needPreflight = 30 * time.Second
+	needUpload    = 15 * time.Second
+	needExec      = 170 * time.Second
+	needPull      = 10 * time.Second
+)
+
+// ReasonBudget is the failure reason of an exhausted deploy budget.
+const ReasonBudget = "deploy_budget"
 
 // deployCommand is the only command ever sent to server.exec (as
 // `/bin/sh -c <command>`). It is a compile-time constant; renderCommand
@@ -84,9 +107,9 @@ var (
 
 // DeployRequest is the validated whitelist of task_start_vps_deploy.
 type DeployRequest struct {
-	VPSID, Port                          int
+	VPSID, Port                           int
 	Protocol, SNI, Dest, NodeName, Region string
-	AutoImport                           bool
+	AutoImport                            bool
 }
 
 // ValidPAT reports a syntactically valid deploy PAT.
@@ -151,13 +174,44 @@ type SecretCaller func(ctx context.Context, url string, token, body []byte, long
 
 // DeploySpec is one deploy run.
 type DeploySpec struct {
-	Req       DeployRequest
-	PAT       []byte // deploy PAT; cleared by Deploy before it returns
-	Script    []byte // packaged script content
-	Call      SecretCaller
-	Pull      PullSpec      // read-only pull of stage 5 (Token = persisted PAT)
-	Import    func() string // auto_import write ("" ok, else a closed reason)
-	Log       func(string)
+	Req    DeployRequest
+	PAT    []byte // deploy PAT; cleared by Deploy before it returns
+	Script []byte // packaged script content
+	Call   SecretCaller
+	Pull   PullSpec      // read-only pull of stage 5 (Token = persisted PAT)
+	Import func() string // auto_import write ("" ok, else a closed reason)
+	Log    func(string)
+	// Budget caps the whole deploy (0 = DeployBudget); Now is the clock of
+	// the per-stage budget checks (nil = time.Now). Test seams.
+	Budget time.Duration
+	Now    func() time.Time
+}
+
+// budget tracks the remaining deploy time.
+type budget struct {
+	end time.Time
+	now func() time.Time
+}
+
+func (b budget) left() time.Duration { return b.end.Sub(b.now()) }
+
+// short reports that fewer than need remain, or that ctx already expired.
+func (b budget) short(ctx context.Context, need time.Duration) bool {
+	return ctx.Err() != nil || b.left() < need
+}
+
+// stageFail maps a failure inside an expired budget to deploy_budget.
+func stageFail(ctx context.Context, stage int, reason string) DeployOutcome {
+	if ctx.Err() == context.DeadlineExceeded {
+		reason = ReasonBudget
+	}
+	return deployFail(stage, reason)
+}
+
+// pullBudget is the read-only pull budget: the remaining deploy time,
+// never more than PullBudget.
+func pullBudget(left time.Duration) time.Duration {
+	return min(left, PullBudget)
 }
 
 // DeployOutcome is the task result of one deploy.
@@ -187,26 +241,56 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 	case !scriptOK(s.Script):
 		return deployFail(0, "script")
 	}
+	b, total := s.budget()
+	ctx, cancel := context.WithTimeout(ctx, total)
+	defer cancel()
 	d := &deployer{call: s.Call, url: url, tok: s.PAT, log: s.logf}
-	if reason := d.preflight(ctx, s.Req.VPSID); reason != "" {
-		return deployFail(1, reason)
+	steps := []struct {
+		need time.Duration
+		run  func() string
+		done string
+	}{
+		{needPreflight, func() string { return d.preflight(ctx, s.Req.VPSID) },
+			"stage 1: deploy token limited to vps " + strconv.Itoa(s.Req.VPSID) + " with exec+write scope"},
+		{needUpload, func() string { return d.upload(ctx, s.Req.VPSID, s.Script) }, "stage 2: script written to the vps (sha256 verified)"},
+		{needExec, func() string { return d.exec(ctx, s.Req.VPSID, cmd) }, "stage 3/4: remote deploy finished, export written"},
 	}
-	s.logf("stage 1: deploy token limited to vps " + strconv.Itoa(s.Req.VPSID) + " with exec+write scope")
-	if reason := d.upload(ctx, s.Req.VPSID, s.Script); reason != "" {
-		return deployFail(2, reason)
+	for i, st := range steps {
+		if b.short(ctx, st.need) {
+			return deployFail(i+1, ReasonBudget)
+		}
+		if reason := st.run(); reason != "" {
+			return stageFail(ctx, i+1, reason)
+		}
+		s.logf(st.done)
 	}
-	s.logf("stage 2: script written to the vps (sha256 verified)")
-	if reason := d.exec(ctx, s.Req.VPSID, cmd); reason != "" {
-		return deployFail(3, reason)
-	}
-	s.logf("stage 3/4: remote deploy finished, export written")
 	clear(s.PAT)
-	return finishDeploy(ctx, s)
+	if b.short(ctx, needPull) {
+		return deployFail(5, ReasonBudget)
+	}
+	return finishDeploy(ctx, s, pullBudget(b.left()))
 }
 
-// finishDeploy is stage 5: read-only pull, validation, optional import.
-func finishDeploy(ctx context.Context, s DeploySpec) DeployOutcome {
+func (s DeploySpec) budget() (budget, time.Duration) {
+	now := s.Now
+	if now == nil {
+		now = time.Now
+	}
+	total := s.Budget
+	if total <= 0 {
+		total = DeployBudget
+	}
+	return budget{end: now().Add(total), now: now}, total
+}
+
+// finishDeploy is stage 5: read-only pull (given at most the remaining
+// deploy time), validation, optional import.
+func finishDeploy(ctx context.Context, s DeploySpec, left time.Duration) DeployOutcome {
+	s.Pull.Budget = left
 	out := Pull(ctx, s.Pull)
+	if out.Reason == "pull_budget" && left < PullBudget {
+		return deployFail(5, ReasonBudget) // cut short by the deploy budget
+	}
 	v, _ := out.State.Find(s.Req.VPSID)
 	if !v.ExportFresh || v.Export == nil {
 		return deployFail(5, "pull_"+firstNonEmpty(firstNonEmpty(v.Reject, v.Reason), "unknown"))
@@ -359,7 +443,8 @@ func (d *deployer) upload(ctx context.Context, id int, script []byte) string {
 		SHA256 string `json:"sha256"`
 	}
 	args := map[string]any{"server_id": id, "path": RemoteScript, "content": string(script), "encoding": "utf8", "mode": "0700", "create_dirs": true}
-	if err := d.tool(ctx, "fs.write", args, &r, true); err != nil {
+	// Read-side argv (--max-time 15): only server.exec takes the long one.
+	if err := d.tool(ctx, "fs.write", args, &r, false); err != nil {
 		return "fs_write_" + FailClass(err)
 	}
 	if r.Size != len(script) || r.SHA256 != ScriptSHA256(script) {

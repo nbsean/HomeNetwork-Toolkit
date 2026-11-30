@@ -82,8 +82,10 @@ func CurlJSONRPC(ctx context.Context, url, token string, body []byte) (RPCReply,
 }
 
 // T-C V2-5: curlRPCLongArgs is the fixed argv of the one-click deploy's
-// fs.write / server.exec calls: identical to curlRPCArgs except
-// --max-time 170 (the panel waits up to the 150 s exec timeout + 5 s).
+// server.exec call only (fs.write uses curlRPCArgs): identical to
+// curlRPCArgs except --max-time 170. This is the single timeout exception
+// to the read-side argv (blueprint :116): server.exec 170 s = remote exec
+// timeout 150 s + margin.
 var curlRPCLongArgs = []string{
 	"--proto", "=https", "--proto-redir", "=https", "--max-redirs", "0",
 	"--connect-timeout", "5", "--max-time", "170", "--max-filesize", "1048576", "-K", "-",

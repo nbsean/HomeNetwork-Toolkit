@@ -57,9 +57,8 @@ func callVPSDeploy() int {
 	if field := vpsDeployWhitelisted(req.VPSID); field != "" {
 		return emitVPSValidation(field, vault.CodeEnum)
 	}
-	cfg := platform.LoadPaths()
-	if exists(cfg.TXState) || exists(cfg.Pending) {
-		return emitBusiness(vpsDeployMethod, "E_PENDING_TX", "an unfinished transaction exists; only task_start_rollback is allowed")
+	if vpsDeployPendingTx() {
+		return emitBusiness(vpsDeployMethod, codePendingTx, "an unfinished transaction exists; only task_start_rollback is allowed")
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -140,6 +139,15 @@ func parseVPSDeploy(raw []byte) (nezha.DeployRequest, []byte, string, bool) {
 		return req, nil, "deploy_pat", true
 	}
 	return req, pat, "", true
+}
+
+const codePendingTx = "E_PENDING_TX"
+
+// vpsDeployPendingTx is the unfinished-transaction gate shared by the rpcd
+// and CLI deploy entries (same files as the task_start_* gate).
+func vpsDeployPendingTx() bool {
+	cfg := platform.LoadPaths()
+	return exists(cfg.TXState) || exists(cfg.Pending)
 }
 
 // vpsDeployWhitelisted reads (never writes) the intent: nezha must be

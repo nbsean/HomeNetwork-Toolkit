@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -200,6 +201,53 @@ class TestDeployScriptIdempotent(unittest.TestCase):
             res = self._run(args)
             self.assertNotEqual(res.returncode, 0, bad)
             self.assertFalse(os.path.exists(os.path.join(self.root, "etc/homenet-xray/vless-reality.json")))
+
+    def _tree(self) -> list:
+        out = []
+        for d, dirs, files in os.walk(self.root):
+            for n in dirs + files:
+                p = os.path.join(d, n)
+                st = os.lstat(p)
+                body = open(p, "rb").read() if stat.S_ISREG(st.st_mode) else b""
+                out.append((os.path.relpath(p, self.root), stat.S_IMODE(st.st_mode), st.st_mtime_ns, body))
+        return sorted(out)
+
+    def test_missing_ss_ip_cmp_fails_closed_before_any_change(self) -> None:
+        """User ruling Q3: ss, ip and cmp are checked first; with any one of
+        them missing the script exits non-zero and the root is unchanged."""
+        self._preinstall_xray()
+        tools = ["sha256sum", "awk", "sed", "od", "head", "mktemp", "cmp", "mkdir", "chmod", "cat", "grep",
+                 "tr", "date", "dirname", "rm", "cp", "mv", "uname"]
+        sh = shutil.which("sh")
+        self.assertTrue(sh)
+        for missing in ("ss", "ip", "cmp"):
+            with self.subTest(missing=missing):
+                sysd = os.path.join(self.tmp.name, "sys-" + missing)
+                fake = os.path.join(self.tmp.name, "fake-" + missing)
+                os.makedirs(sysd)
+                os.makedirs(fake)
+                for t in tools:
+                    if t != missing and t not in FAKES:
+                        src = shutil.which(t)
+                        self.assertTrue(src, t)
+                        os.symlink(src, os.path.join(sysd, t))
+                for name, body in FAKES.items():
+                    if name != missing:
+                        self._exe(os.path.join(fake, name), body)
+                before = self._tree()
+                env = {"PATH": fake + ":" + sysd, "HOMENET_DEPLOY_ROOT": self.root, "FAKE_LOG": self.log,
+                       "FAKE_PORT": "443", "LC_ALL": "C"}
+                res = subprocess.run([sh, SCRIPT, *ARGS], env=env, capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("missing tool: " + missing, res.stderr)
+                self.assertNotIn("homenet-deploy: done", res.stdout)
+                self.assertEqual(self._tree(), before, "root changed although %s is missing" % missing)
+                self.assertEqual(self._log("systemctl"), "")
+                self.assertEqual(self._log("curl"), "")
+        text = open(SCRIPT, encoding="utf-8").read()
+        check = text.index("for t in sha256sum awk sed od head mktemp systemctl ss ip cmp; do")
+        self.assertLess(check, text.index("mkdir -p"))
+        self.assertLess(check, text.index("while [ $# -gt 0 ]"))
 
     def test_pinned_version_and_hashes_shape(self) -> None:
         text = open(SCRIPT, encoding="utf-8").read()

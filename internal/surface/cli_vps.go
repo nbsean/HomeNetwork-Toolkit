@@ -103,6 +103,9 @@ func cliVPSDeploy(c *cli, req nezha.DeployRequest) int {
 	if f := vpsDeployWhitelisted(req.VPSID); f != "" {
 		return cliNezhaEmit(c, "vps_deploy", map[string]any{"ok": false, "code": codeValidation, "errors": []map[string]string{{"path": f, "code": "enum"}}})
 	}
+	if vpsDeployPendingTx() {
+		return cliNezhaEmit(c, "vps_deploy", map[string]any{"ok": false, "code": codePendingTx})
+	}
 	pat := readPATStdin()
 	if pat == nil {
 		return cliNezhaEmit(c, "vps_deploy", map[string]any{"ok": false, "code": codeValidation, "errors": []map[string]string{{"path": "deploy_pat", "code": "pattern"}}})

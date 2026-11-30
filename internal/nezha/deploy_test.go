@@ -30,10 +30,13 @@ type deployPanel struct {
 	calls    []string
 	tokens   []string
 	writeBad bool
+	longs    []bool
+	delay    map[string]time.Duration // per tool, honours ctx
 }
 
-func (p *deployPanel) call(_ context.Context, url string, tok, body []byte, long bool) (platform.RPCReply, error) {
+func (p *deployPanel) call(ctx context.Context, url string, tok, body []byte, long bool) (platform.RPCReply, error) {
 	p.tokens = append(p.tokens, string(tok))
+	p.longs = append(p.longs, long)
 	var req struct {
 		ID     int    `json:"id"`
 		Method string `json:"method"`
@@ -55,12 +58,19 @@ func (p *deployPanel) call(_ context.Context, url string, tok, body []byte, long
 		return platform.RPCReply{HTTPCode: 200, ContentType: "application/json", Body: b}, nil
 	}
 	p.calls = append(p.calls, req.Params.Name)
+	if d := p.delay[req.Params.Name]; d > 0 {
+		select {
+		case <-time.After(d):
+		case <-ctx.Done():
+			return platform.RPCReply{}, platform.ErrCurlFailed
+		}
+	}
 	switch req.Params.Name {
 	case "meta.whoami":
 		return rpcOK(req.ID, p.whoami), nil
 	case "fs.write":
 		c, _ := req.Params.Args["content"].(string)
-		if !long || req.Params.Args["path"] != RemoteScript || req.Params.Args["mode"] != "0700" {
+		if long || req.Params.Args["path"] != RemoteScript || req.Params.Args["mode"] != "0700" {
 			return toolErr(req.ID), nil
 		}
 		sum := ScriptSHA256([]byte(c))
@@ -417,6 +427,87 @@ func TestDeployScriptPathsMatchExportPathConstant(t *testing.T) {
 	}
 	if ExportPath != "/etc/homenet-export/nodes.v1.json" || filepath.Base(RemoteScript) != filepath.Base(ScriptRel) {
 		t.Fatal("constants")
+	}
+}
+
+// User ruling Q1: fs.write uses the read-side argv (long=false, 15 s),
+// only server.exec the long one (170 s); the read-only pull never does.
+func TestDeployOnlyServerExecUsesLongArgv(t *testing.T) {
+	r := runDeploy(t, t.TempDir(), goodReq(), goodDeployPanel(), goodPanel(t))
+	if r.out.ResultCode != DeployOK || len(r.dp.longs) != len(r.dp.calls) {
+		t.Fatalf("%+v %v", r.out, r.dp.calls)
+	}
+	for i, c := range r.dp.calls {
+		if r.dp.longs[i] != strings.HasPrefix(c, "server.exec") {
+			t.Fatalf("call %s long=%v", c, r.dp.longs[i])
+		}
+	}
+}
+
+// User ruling Q2: a slow stage exhausts the 270 s deploy budget before the
+// next stage; the deploy settles VPS_DEPLOY_FAILED / deploy_budget (never
+// a timeout) without starting that stage. A fake clock advances per call.
+func TestDeployBudgetStopsBeforeSlowStage(t *testing.T) {
+	if DeployBudget != 270*time.Second || needPreflight+needUpload+needExec+needPull > DeployBudget {
+		t.Fatalf("budget %v", DeployBudget)
+	}
+	cases := map[string]struct {
+		slow  string
+		cost  time.Duration
+		stage int
+		calls string
+	}{
+		"exec_not_started":   {"fs.write", 110 * time.Second, 3, "meta.whoami,tools/list,fs.write"},
+		"pull_not_started":   {"server.exec", 265 * time.Second, 5, "meta.whoami,tools/list,fs.write,server.exec"},
+		"upload_not_started": {"meta.whoami", 260 * time.Second, 2, "meta.whoami,tools/list"},
+	}
+	for name, c := range cases {
+		now := time.Unix(1_800_000_000, 0)
+		dp := goodDeployPanel()
+		clock := func() time.Time { return now }
+		call := func(ctx context.Context, url string, tok, body []byte, long bool) (platform.RPCReply, error) {
+			rep, err := dp.call(ctx, url, tok, body, long)
+			if strings.HasPrefix(dp.calls[len(dp.calls)-1], c.slow) {
+				now = now.Add(c.cost)
+			}
+			return rep, err
+		}
+		ro := goodPanel(t)
+		pat := []byte(deployTok)
+		out := Deploy(context.Background(), DeploySpec{Req: goodReq(), PAT: pat, Script: []byte("#!/bin/sh\necho ok\n"), Call: call,
+			Pull: PullSpec{Etc: t.TempDir(), URL: testURL, Token: testTok, Whitelist: []int{7}, Call: ro.call}, Now: clock})
+		got := strings.Join(dp.calls, ",")
+		if i := strings.Index(got, "|"); i >= 0 {
+			got = got[:i]
+		}
+		if out.ResultCode != DeployFailed || out.Reason != ReasonBudget || out.Stage != c.stage || got != c.calls || !zeroed(pat) {
+			t.Fatalf("%s: %+v calls %v", name, out, dp.calls)
+		}
+		if c.stage == 5 && len(ro.calls) != 0 {
+			t.Fatalf("%s: pull ran %v", name, ro.calls)
+		}
+	}
+}
+
+// Q2: a stage still running when the budget deadline passes is cut off and
+// settles deploy_budget, not a transport failure or a task timeout (the
+// stage checks see a frozen clock; the deadline is a short real one). The
+// pull is handed at most the remaining time.
+func TestDeployBudgetCutsRunningStage(t *testing.T) {
+	dp := goodDeployPanel()
+	dp.delay = map[string]time.Duration{"server.exec": time.Minute}
+	pat := []byte(deployTok)
+	t0 := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	out := Deploy(ctx, DeploySpec{Req: goodReq(), PAT: pat, Script: []byte("#!/bin/sh\necho ok\n"), Call: dp.call,
+		Pull: PullSpec{Etc: t.TempDir(), URL: testURL, Token: testTok, Whitelist: []int{7}, Call: goodPanel(t).call},
+		Now:  func() time.Time { return t0 }})
+	if out.ResultCode != DeployFailed || out.Reason != ReasonBudget || out.Stage != 3 || time.Since(t0) > 10*time.Second || !zeroed(pat) {
+		t.Fatalf("%+v after %v", out, time.Since(t0))
+	}
+	if pullBudget(5*time.Second) != 5*time.Second || pullBudget(DeployBudget) != PullBudget {
+		t.Fatal("pull budget not capped by the remaining deploy time")
 	}
 }
 

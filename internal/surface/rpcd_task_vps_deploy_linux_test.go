@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -160,6 +161,34 @@ func TestVPSDeployTaskEndToEndZeroPATTrace(t *testing.T) {
 	}
 }
 
+// User ruling Q1: the fake curl records each call's argv; fs.write and
+// every read call use --max-time 15, only server.exec uses 170, and the
+// rest of the argv equals the read side token for token.
+func TestVPSDeployCurlArgvOnlyExecLong(t *testing.T) {
+	b := nzBox(t)
+	dir := vdPanel(t, b, goodDeployWhoami(), goodExec())
+	m, _ := b.startOK("task_start_vps_deploy", js(t, vdParams(nil)))
+	if st := b.waitFinal(m["task_id"].(string)); st["result_code"] != nezha.DeployOK {
+		t.Fatalf("task %v %v", st["result_code"], st["reason"])
+	}
+	calls := strings.Fields(readOr(filepath.Join(dir, "calls")))
+	argv := strings.Split(strings.TrimRight(readOr(filepath.Join(dir, "argv")), "\n"), "\n")
+	read := "--proto =https --proto-redir =https --max-redirs 0 --connect-timeout 5 --max-time 15 --max-filesize 1048576 -K -"
+	const n = 14
+	if len(calls) != 7 || len(argv) != n*len(calls) {
+		t.Fatalf("calls %v argv lines %d", calls, len(argv))
+	}
+	for i, c := range calls {
+		want := read
+		if c == "D-server.exec" {
+			want = strings.Replace(read, "--max-time 15", "--max-time 170", 1)
+		}
+		if got := strings.Join(argv[i*n:(i+1)*n], " "); got != want {
+			t.Fatalf("%s argv %q", c, got)
+		}
+	}
+}
+
 func readOr(p string) string {
 	b, _ := os.ReadFile(p)
 	return string(b)
@@ -289,6 +318,31 @@ func TestVPSDeployBusyAndPendingTxRefused(t *testing.T) {
 		t.Fatalf("pending tx: %v", m["error"])
 	} else {
 		noPAT(t, "pending reply", raw)
+	}
+}
+
+// The CLI entry applies the same unfinished-transaction gate as rpcd: with
+// tx-state present it answers E_PENDING_TX before reading the PAT and
+// never calls curl.
+func TestCLIVPSDeployPendingTxRefused(t *testing.T) {
+	b := nzBox(t)
+	mark := forkTrap(b)
+	os.WriteFile(filepath.Join(b.bdir, "tx-state.json"), []byte("{}\n"), 0o600)
+	cmd := exec.Command(os.Args[0], "vps", "deploy", "--vps-id", "7", "--port", "443", "--sni", "www.example.com",
+		"--dest", "www.example.com:443", "--node-name", "jp1", "--region", "JP")
+	cmd.Env = append(append([]string{}, b.env...), "SURFACE_TEST_AS_HOMENET=1")
+	cmd.Stdin = strings.NewReader(vdCanaryPAT + "\n")
+	var o, e strings.Builder
+	cmd.Stdout, cmd.Stderr = &o, &e
+	_ = cmd.Run()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(o.String()), &m); err != nil || cmd.ProcessState.ExitCode() != 1 || m["ok"] != false || m["code"] != "E_PENDING_TX" {
+		t.Fatalf("cli pending tx: rc=%d code=%v", cmd.ProcessState.ExitCode(), m["code"])
+	}
+	noPAT(t, "cli pending stdout", o.String())
+	noPAT(t, "cli pending stderr", e.String())
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("pending-tx deploy forked")
 	}
 }
 

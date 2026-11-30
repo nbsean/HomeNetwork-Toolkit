@@ -46,6 +46,12 @@ EXPORT_DIR=${EXPORT%/*}
 say() { printf 'homenet-deploy: %s\n' "$1"; }
 die() { printf 'homenet-deploy: ERROR %s\n' "$1" >&2; exit 1; }
 
+# ---- tool pre-check: first, before anything is created or installed ----
+# (ss, ip and cmp are used only later; a missing one fails closed here.)
+for t in sha256sum awk sed od head mktemp systemctl ss ip cmp; do
+	command -v "$t" >/dev/null 2>&1 || die "missing tool: $t"
+done
+
 # ---- arguments (re-validated here; the router already checked them) ----
 PORT="" SNI="" DEST="" NAME="" REGION="" VPS_ID=""
 while [ $# -gt 0 ]; do
@@ -77,9 +83,6 @@ case "$NAME" in ''|*[!a-z0-9_]*) die "invalid --node-name" ;; esac
 case "$REGION" in HK|TW|JP|SG|US|KR|GB|DE) ;; *) die "invalid --region" ;; esac
 is_num "$VPS_ID" || die "invalid --vps-id"
 
-for t in sha256sum awk sed od head mktemp systemctl; do
-	command -v "$t" >/dev/null 2>&1 || die "missing tool: $t"
-done
 mkdir -p "$STATE_DIR" "$XRAY_DIR" "$CONF_DIR" "$EXPORT_DIR" "$(dirname "$UNIT")"
 chmod 700 "$STATE_DIR" "$CONF_DIR" "$EXPORT_DIR"
 
