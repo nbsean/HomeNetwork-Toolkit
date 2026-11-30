@@ -14,7 +14,9 @@ import (
 // the core actually loaded must carry exactly the published policy
 // sections (groups, self nodes and their dialers, providers, rules) and
 // must itself satisfy I-1..I-4. Findings name the drifted section only.
-func VerifyRuntime(renderedPath, runtimePath string, md Mode) []Finding {
+// smartOK (OpenClash Smart on, read by the caller like the v3 verifier)
+// tolerates exactly one rewrite: see smartRewrite.
+func VerifyRuntime(renderedPath, runtimePath string, md Mode, smartOK bool) []Finding {
 	load := func(p string) (*model, bool) {
 		b, err := platform.ReadRegularFile(p, policy.MaxRuntimePolicyBytes)
 		if err != nil {
@@ -33,7 +35,7 @@ func VerifyRuntime(renderedPath, runtimePath string, md Mode) []Finding {
 	}
 	var out []Finding
 	for _, s := range []struct{ name, a, b string }{
-		{"proxy-groups", groupSig(ren), groupSig(run)},
+		{"proxy-groups", groupSig(ren, nil), groupSig(run, smartBase(ren, smartOK))},
 		{"proxies", proxySig(ren), proxySig(run)},
 		{"proxy-providers", providerSig(ren), providerSig(run)},
 		{"rules", strings.Join(ren.rules, "\n"), strings.Join(run.rules, "\n")},
@@ -49,10 +51,37 @@ func VerifyRuntime(renderedPath, runtimePath string, md Mode) []Finding {
 	return append(out, checkModel(run, exp, "runtime.")...)
 }
 
-func groupSig(m *model) string {
+// smartBase is the rendered model the runtime groups may be read against
+// when Smart is on (nil = exact comparison).
+func smartBase(ren *model, smartOK bool) *model {
+	if smartOK {
+		return ren
+	}
+	return nil
+}
+
+// smartRewrite reports the only tolerated group drift: OpenClash Smart
+// rewrites the type of a rendered url-test/load-balance group to smart
+// (yml_rules_change.sh, auto_smart_switch). The rendered group at the same
+// index must carry the same name; members, use, order and count still go
+// through the byte-exact signature. fallback/select never qualify, and the
+// two self node groups are excluded by name as well.
+func smartRewrite(base *model, i int, g group) bool {
+	if base == nil || i >= len(base.groups) || g.typ != "smart" || g.name == gSelfDirect || g.name == gSelfRelay {
+		return false
+	}
+	r := base.groups[i]
+	return r.name == g.name && (r.typ == "url-test" || r.typ == "load-balance")
+}
+
+func groupSig(m, base *model) string {
 	var b strings.Builder
-	for _, g := range m.groups {
-		b.WriteString(g.name + "|" + g.typ + "|" + strings.Join(g.proxies, ",") + "|" + strings.Join(g.use, ",") + "\n")
+	for i, g := range m.groups {
+		typ := g.typ
+		if smartRewrite(base, i, g) {
+			typ = base.groups[i].typ
+		}
+		b.WriteString(g.name + "|" + typ + "|" + strings.Join(g.proxies, ",") + "|" + strings.Join(g.use, ",") + "\n")
 	}
 	return b.String()
 }
