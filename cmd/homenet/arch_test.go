@@ -14,7 +14,7 @@ import (
 
 // arch_test.go statically enforces the architecture contract: no forbidden
 // imports, os/exec confined to internal/platform, all stdout/stderr I/O
-// confined to internal/surface, the 7-package internal dependency graph
+// confined to internal/surface, the 11-package internal dependency graph
 // (blueprint §1.2) and the file-level rpcd boundary inside internal/surface
 // (ruling C2-1).
 
@@ -223,13 +223,14 @@ const modPath = "github.com/nbsean/HomeNetwork-Toolkit"
 // packages) may import only the listed internal packages. Anything else
 // (reverse, same-level, unknown) fails.
 var internalDeps = map[string][]string{
-	"surface": {"task", "txn", "runtime", "policy", "platform", "redact", "intent", "vault", "compiler"}, // T-C V2-2: + compiler
+	"surface": {"task", "txn", "runtime", "policy", "platform", "redact", "intent", "vault", "compiler", "inbound"}, // T-C V2-2: + compiler  // T-C V2-3: + inbound
 	// v4 domain packages (T-C, V2-1): one-way, never back into the v3 core.
 	"intent":   {"vault", "platform", "redact"},
 	"vault":    {"policy", "platform", "redact"},
-	"compiler": {"intent", "vault", "policy", "platform", "redact"},                        // T-C V2-2
+	"compiler": {"intent", "vault", "policy", "platform", "redact", "inbound"},             // T-C V2-2  // T-C V2-3: + inbound
 	"txn":      {"runtime", "policy", "platform", "redact", "compiler", "intent", "vault"}, // T-C V2-2: + compiler, intent, vault
-	"runtime":  {"policy", "platform", "redact", "intent", "compiler"},                     // T-C V2-2: + intent, compiler
+	"runtime":  {"policy", "platform", "redact", "intent", "compiler", "inbound"},          // T-C V2-2: + intent, compiler  // T-C V2-3: + inbound
+	"inbound":  {"intent", "vault", "platform", "redact"},                                  // T-C V2-3
 	"policy":   {"platform", "redact"},
 	"task":     {"platform", "redact"},
 	"redact":   {},
@@ -265,7 +266,7 @@ func TestInternalDependencyGraph(t *testing.T) {
 			pkg := strings.TrimPrefix(sf.pkgPath, "internal/")
 			allowed, known := internalDeps[pkg]
 			if !known {
-				t.Errorf("%s: unknown internal package %q (exactly 7 are allowed)", sf.path, pkg)
+				t.Errorf("%s: unknown internal package %q (exactly 11 are allowed)", sf.path, pkg)
 				continue
 			}
 			for _, dep := range internalImports(sf) {
@@ -301,7 +302,8 @@ var (
 	classEngine   = surfaceClass{"__engine compat", []string{"txn", "task"}}
 	classTaskRun  = surfaceClass{"__task-run runner", nil}
 	classCLI      = surfaceClass{"native CLI", nil}
-	// v4 configuration rpcd files (T-C, V2-1): no txn, no task.
+	// v4 configuration rpcd files (T-C, V2-1): no txn, no task; this class
+	// includes rpcd_cfg_inbound*.go (T-C V2-3).
 	classRpcdCfg = surfaceClass{"v4 configuration rpcd (intent_*/secret_*)", []string{"txn", "task"}}
 	// Future taskrun_nezha_* runner files (T-C, V2-1): no txn.
 	classTaskRunNezha = surfaceClass{"__task-run nezha runner", []string{"txn"}}

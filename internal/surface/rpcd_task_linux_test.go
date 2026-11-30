@@ -138,7 +138,7 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	var m map[string]map[string]any                                 // T-C V2-1: values may be int / table
-	if err := json.Unmarshal(out, &m); err != nil || len(m) != 15 { // T-C V2-1: 8 -> 13  // T-C V2-2: 13 -> 15
+	if err := json.Unmarshal(out, &m); err != nil || len(m) != 17 { // T-C V2-1: 8 -> 13  // T-C V2-2: 13 -> 15  // T-C V2-3: 15 -> 17
 		t.Fatalf("list: %s", out)
 	}
 	if m["task_start_rollback"]["snapshot"] != "string" || m["task_status"]["task_id"] != "string" || len(m["task_start_rollback"]) != 1 || len(m["task_status"]) != 1 {
@@ -163,6 +163,9 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		"audit_v4":         {},                       // T-C V2-2
 		"render_report":    {"task_id": isStr},       // T-C V2-2
 		"task_start_apply": {"generation_id": isStr}, // T-C V2-2
+
+		"inbound_rotate": {"ref": isStr, "protocol": isStr, "ss_cipher": isStr}, // T-C V2-3
+		"inbound_export": {"listener_id": isStr, "endpoint_override": isTable},  // T-C V2-3
 	}
 	for name, keys := range want {
 		got, ok := m[name]

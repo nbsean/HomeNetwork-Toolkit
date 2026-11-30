@@ -1,0 +1,126 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
+)
+
+// T-C V2-3: read-only collectors for the inbound block (fake runner; no
+// device, no real ubus/uci).
+
+type fakeRun struct {
+	out   map[string]string
+	code  map[string]int
+	fail  map[string]bool
+	calls []string
+}
+
+func (f *fakeRun) Run(_ context.Context, name string, args []string, _ []byte) ([]byte, []byte, int, error) {
+	key := name + " " + strings.Join(args, " ")
+	f.calls = append(f.calls, key)
+	if f.fail[name] {
+		return nil, nil, -1, errors.New("not found")
+	}
+	return []byte(f.out[name]), nil, f.code[name], nil
+}
+
+const dumpOK = `{"interface":[{"interface":"lan","up":true,"ipv4-address":[{"address":"192.168.1.1","mask":24}]}]}`
+
+func TestRouterAddrsFailClosed(t *testing.T) {
+	for name, f := range map[string]*fakeRun{
+		"ubus missing": {fail: map[string]bool{"ubus": true}},
+		"ubus nonzero": {out: map[string]string{"ubus": dumpOK}, code: map[string]int{"ubus": 4}},
+		"bad json":     {out: map[string]string{"ubus": "{"}},
+		"no address":   {out: map[string]string{"ubus": `{"interface":[{"interface":"lan","up":false}]}`}},
+	} {
+		if p, err := RouterAddrs(context.Background(), f); err == nil {
+			t.Errorf("%s: accepted %v", name, p)
+		}
+	}
+	f := &fakeRun{out: map[string]string{"ubus": dumpOK}}
+	p, err := RouterAddrs(context.Background(), f)
+	if err != nil || len(p) != 1 || p[0].String() != "192.168.1.1/32" || f.calls[0] != "ubus call network.interface dump" {
+		t.Fatalf("router addrs: %v %v %v", p, err, f.calls)
+	}
+}
+
+func TestCoreVersionParsing(t *testing.T) {
+	for out, want := range map[string]string{
+		"Mihomo Meta v1.19.34 linux arm64 with go1.24.4 Mon Oct  6 2025\nUse tags: with_gvisor": "v1.19.34",
+		"Mihomo Meta alpha-abc123 linux amd64":                                                  "",
+		"":                                                                                      "",
+	} {
+		if got := CoreVersion(context.Background(), &fakeRun{out: map[string]string{"core": out}}, "core"); got != want {
+			t.Errorf("%q -> %q", out, got)
+		}
+	}
+	if got := CoreVersion(context.Background(), &fakeRun{fail: map[string]bool{"core": true}}, "core"); got != "" {
+		t.Fatal("failed -v must be unknown")
+	}
+}
+
+const fwShow = `firewall.@zone[1]=zone
+firewall.@zone[1].name='wan'
+firewall.r1=rule
+firewall.r1.src='wan'
+firewall.r1.dest_port='20000'
+firewall.r1.target='ACCEPT'
+firewall.r2=rule
+firewall.r2.src='wan'
+firewall.r2.dest_port='20001 20005-20007'
+firewall.r2.target='ACCEPT'
+firewall.r2.enabled='0'
+firewall.r3=redirect
+firewall.r3.src='wan'
+firewall.r3.src_dport='20002:20003'
+firewall.r3.target='DNAT'
+firewall.r4=rule
+firewall.r4.src='lan'
+firewall.r4.dest_port='20004'
+firewall.r4.target='ACCEPT'
+`
+
+func TestWANPortsReadOnlyCheck(t *testing.T) {
+	f := &fakeRun{out: map[string]string{"uci": fwShow}}
+	closed, ok := WANPortsOpen(context.Background(), f, []int{20000, 20001, 20002, 20003, 20004})
+	if !ok || len(closed) != 2 || closed[0] != 20001 || closed[1] != 20004 {
+		t.Fatalf("closed %v ok=%v", closed, ok)
+	}
+	if len(f.calls) != 1 || f.calls[0] != "uci -q show firewall" {
+		t.Fatalf("firewall must only be read: %v", f.calls)
+	}
+	if _, ok := WANPortsOpen(context.Background(), &fakeRun{fail: map[string]bool{"uci": true}}, []int{1}); ok {
+		t.Fatal("read failure must be reported")
+	}
+}
+
+func TestCompileEnvCollectsOnlyWhatIsNeeded(t *testing.T) {
+	// No listeners: no ubus call, no firewall read.
+	f := &fakeRun{out: map[string]string{"core": "Mihomo Meta v1.19.2 linux"}}
+	md := compiler.Mode{Kind: compiler.ModeV4}
+	md.Intent.Doc = map[string]any{"inbound": map[string]any{"enabled": true, "listeners": []any{}}}
+	env, err := CompileEnv(context.Background(), f, md, "core", true, nil)
+	if err != nil || env.Core != "v1.19.2" || !env.CoreChecked || len(f.calls) != 1 {
+		t.Fatalf("env %+v err %v calls %v", env, err, f.calls)
+	}
+	md.Intent.Doc["inbound"] = map[string]any{"enabled": true, "listeners": []any{
+		map[string]any{"id": "l0", "mode": "public", "protocol": "ss2022", "listen": "0.0.0.0", "port": 20009}}}
+	var warned []string
+	f = &fakeRun{out: map[string]string{"ubus": dumpOK, "uci": fwShow}}
+	env, err = CompileEnv(context.Background(), f, md, "core", false, func(s string) { warned = append(warned, s) })
+	if err != nil || len(env.RouterAddrs) != 1 || env.CoreChecked || len(warned) != 1 || !strings.Contains(warned[0], "20009") {
+		t.Fatalf("env %+v err %v warned %v", env, err, warned)
+	}
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, "uci") && c != "uci -q show firewall" {
+			t.Fatalf("non read-only uci call %q", c)
+		}
+	}
+	if _, err := CompileEnv(context.Background(), &fakeRun{fail: map[string]bool{"ubus": true}}, md, "core", false, nil); err == nil {
+		t.Fatal("listeners without router addresses must fail closed")
+	}
+}

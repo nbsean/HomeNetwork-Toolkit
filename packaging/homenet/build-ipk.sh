@@ -17,7 +17,7 @@ set -eu
 
 PKG_NAME=homenet
 PKG_VERSION=1.0.0
-PKG_RELEASE=6
+PKG_RELEASE=7
 PKG_DEPENDS="bash"
 
 # "<mode> <destination path> <repo source | @BINARY@>"

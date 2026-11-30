@@ -24,6 +24,7 @@ const (
 	MaxListeners  = 4
 	MaxWhitelist  = 16
 	MaxTools      = 16
+	MaxRealitySNI = 4
 	maxLabel      = 32
 	maxFilter     = 256
 	maxRuleValue  = 256
@@ -197,6 +198,10 @@ var listenerSchema = schema{fields: []field{
 	{key: "route_mode", k: kEnum, enum: routeModes, def: "split_isolated"},
 	{key: "endpoint_ref", k: kRef, flags: fNull | fNilDef, ref: vault.TypeEndpoint},
 	{key: "cred_ref", k: kRef, flags: fNullAbs, ref: vault.TypeInboundCred},
+	// T-C V2-3: Reality camouflage target (vless-reality only; defaults
+	// live in the inbound package table).
+	{key: "reality_dest", k: kSkip},
+	{key: "reality_server_names", k: kSkip},
 }, post: postListener}
 
 var inboundSchema = schema{fields: []field{

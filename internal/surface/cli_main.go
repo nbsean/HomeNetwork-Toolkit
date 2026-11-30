@@ -39,6 +39,7 @@ var cliRoutes = [...]cliRoute{
 	{"export", modeNative, cmdExport},
 	{"intent", modeNative, cmdIntent},
 	{"secret", modeNative, cmdSecret},
+	{"inbound", modeNative, cmdInbound},
 	{"backup", modeExecLegacy, legacyScript("backup/backup-manager.sh", true)},
 	{"audit", modeExecLegacy, legacyScript("security/security-audit.sh", false)},
 	{"diag", modeExecLegacy, legacyScript("network/net-diag.sh", true)},

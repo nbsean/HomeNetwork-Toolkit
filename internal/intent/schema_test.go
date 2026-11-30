@@ -14,11 +14,12 @@ func TestStaticPayloadsMatchTables(t *testing.T) {
 	protos := []any{}
 	for _, p := range Protocols() {
 		protos = append(protos, map[string]any{"name": p.Name(), "min_core": p.MinCore(), "inbound": p.Inbound(),
-			"outbound": p.Outbound(), "public": p.PublicOK(), "cert_required": p.NeedsCert()})
+			"outbound": p.Outbound(), "public": p.PublicOK(), "cert_required": p.NeedsCert(),
+			"inbound_min_core": p.InboundMinCore()}) // T-C V2-3: + inbound_min_core
 	}
 	caps := map[string]any{"schema_version": SchemaVersion, "min_core": baseCore, "protocols": protos,
-		"features": map[string]any{"intent_store": true, "secret_store": true, "v4_compiler": false,
-			"inbound_export": false, "nezha_pull": false, "vps_deploy": false},
+		"features": map[string]any{"intent_store": true, "secret_store": true, "v4_compiler": true, // T-C V2-3: v4_compiler true
+			"inbound_export": true, "nezha_pull": false, "vps_deploy": false}, // T-C V2-3: inbound_export true
 		"limits": map[string]any{"airports": MaxAirports, "self_nodes": MaxSelfNodes, "self_pools": MaxSelfPools,
 			"pool_members": MaxPoolMember, "custom_rules": MaxRules, "tunnels": MaxTunnels, "tunnel_cidrs": MaxTunnelCIDR,
 			"lan_allow": MaxLANAllow, "listeners": MaxListeners, "vps_whitelist": MaxWhitelist, "intent_bytes": MaxFileBytes,

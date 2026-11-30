@@ -26,6 +26,10 @@ func modelFromYAML(root *policy.BoundedNode) (*model, bool) {
 			ok = ok && readGroups(m, v)
 		case "rules":
 			ok = ok && readRules(m, v)
+		case "listeners":
+			ok = ok && readListeners(m, v)
+		case "sub-rules":
+			ok = ok && readSubRules(m, v)
 		}
 	}
 	return m, ok

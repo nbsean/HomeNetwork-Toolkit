@@ -53,7 +53,7 @@ func Audit(p Paths) map[string]any {
 	skel, err := LoadSkeleton(p.skeleton())
 	if err != nil {
 		fs = append(fs, Finding{"skeleton_missing", sevFail, "skeleton"})
-	} else if _, err := Compile(md, skel); err != nil {
+	} else if _, err := CompileEnv(md, skel, auditEnv); err != nil {
 		fs = append(fs, compileFindings(err)...)
 	}
 	applied, aerr := Applied(p.Staging)
