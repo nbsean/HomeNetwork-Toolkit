@@ -12,6 +12,8 @@ async function check(page: Page, label: string) {
 
 async function eachEdit(page: Page, id: string, label: string) {
   const box = page.locator(`.hn-page[data-page="${id}"]`);
+  // The page heading renders before intent_get answers; wait for the cards.
+  await expect(box.getByRole('button', { name: '编辑' }).first()).toBeVisible();
   const n = await box.getByRole('button', { name: '编辑' }).count();
   expect(n).toBeGreaterThan(0);
   for (let i = 0; i < n; i++) {
