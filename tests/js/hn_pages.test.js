@@ -805,6 +805,72 @@ test('PR-UI-3 deploy: front-end pre-check blocks bad values without a request; e
 	assert.ok(!be2.calls.some((c) => c[0] === 'task_start_vps_deploy'));
 });
 
+const BAD_HOSTS = ['-ab.example', 'ab-.cd', 'a..example', 'example.', '.example', 'a'.repeat(64), 'exa_mple.com'];
+const GOOD_HOSTS = ['www.example.com', 'a-b.example', 'x1.y2.z3'];
+const msgOf = (dlg) => dlg.find((n) => n.className === 'hn-deploy-msg')[0].textContent;
+
+test('P1 deploy: sni / dest host labels checked like the backend (validHost); rejected values send no request', async () => {
+	const HN = load();
+	const be = v4Backend(HN);
+	const { mount } = await open(HN, be, 'maint');
+	deployBtn(mount).click();
+	const dlg = modal(mount, 'vps-deploy');
+	for (const h of BAD_HOSTS) {
+		assert.equal(HN.nezhaValidHost(h), false, h);
+		fillDeploy(dlg, { sni: h });
+		btn(dlg, '开始部署').click();
+		await flush();
+		assert.equal(msgOf(dlg), '校验未通过（E_VALIDATION）：SNI pattern', 'sni ' + h);
+		fillDeploy(dlg, { dest: h + ':443' });
+		btn(dlg, '开始部署').click();
+		await flush();
+		assert.equal(msgOf(dlg), '校验未通过（E_VALIDATION）：回落目标（dest） pattern', 'dest ' + h);
+	}
+	for (const dv of ['a..b:443', 'ok.example:65536']) {
+		assert.equal(HN.nezhaValidDest(dv), false, dv);
+		fillDeploy(dlg, { dest: dv });
+		btn(dlg, '开始部署').click();
+		await flush();
+		assert.equal(msgOf(dlg), '校验未通过（E_VALIDATION）：回落目标（dest） pattern', 'dest ' + dv);
+	}
+	assert.ok(!be.calls.some((c) => c[0] === 'task_start_vps_deploy'));
+});
+
+test('P1 deploy: valid hosts pass the front-end check for sni and dest and are sent', async () => {
+	for (const h of GOOD_HOSTS) {
+		const HN = load();
+		assert.equal(HN.nezhaValidHost(h), true, h);
+		assert.equal(HN.nezhaValidDest(h + ':65535'), true, h);
+		let sent = null;
+		const be = deployBackend(HN, [{ state: 'succeeded', result_code: 'VPS_DEPLOY_OK', reason: null }], {
+			task_start_vps_deploy: (p) => { sent = JSON.parse(JSON.stringify(p)); return { ok: true, schema_version: 1, task_id: ID, action: 'vps_deploy', state: 'queued' }; }
+		});
+		const { mount } = await open(HN, be, 'maint');
+		deployBtn(mount).click();
+		const dlg = modal(mount, 'vps-deploy');
+		fillDeploy(dlg, { sni: h, dest: h + ':8443' });
+		btn(dlg, '开始部署').click();
+		await flush();
+		assert.ok(sent, h + ' sent');
+		assert.equal(sent.sni, h);
+		assert.equal(sent.dest, h + ':8443');
+	}
+});
+
+test('P2-2 deploy: intent_set allowed but task_start_vps_deploy denied renders no deploy entry', async () => {
+	const HN = load();
+	const be = v4Backend(HN, { deny: { task_start_vps_deploy: true } });
+	const { mount, a } = await open(HN, be, 'maint');
+	assert.equal(a.state.perms.intent_set, true);
+	assert.equal(a.state.perms.task_start_vps_deploy, false);
+	assert.equal(deployBtn(mount), undefined);
+	assert.equal(mount.find((n) => n.className === 'hn-deploy-entry').length, 0);
+	assert.doesNotMatch(mount.textContent, /一键部署/);
+	// The settings editor (intent_set allowed) is still writable.
+	assert.ok(mount.find((n) => n.tagName === 'summary' && n.textContent === '哪吒面板、只读令牌、服务器白名单与全局选项').length === 1);
+	assert.ok(!be.calls.some((c) => c[0] === 'task_start_vps_deploy'));
+});
+
 test('UI-F14: node mode select reads enums.node_modes; missing / empty is fail-closed', async () => {
 	const open1 = async (enums) => {
 		const HN = load();

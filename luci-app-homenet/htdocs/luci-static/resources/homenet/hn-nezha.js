@@ -132,8 +132,8 @@
 			var s = settings(c, ig);
 			// Admin only (same check as the settings editor): accounts without
 			// write access get no deploy entry at all. rpcd's ACL on the call
-			// stays the security boundary.
-			if (s.canWrite) sec.appendChild(deployEntry(c, s.data));
+			// stays the security boundary. Both conditions must hold.
+			if (s.canWrite && c.perms.task_start_vps_deploy !== false) sec.appendChild(deployEntry(c, s.data));
 			sec.appendChild(s.fold);
 		});
 	}
@@ -150,8 +150,7 @@
 		region: '地区', auto_import: '自动导入', deploy_pat: '一次性部署令牌', intent: '声明式配置', nezha: '哪吒设置'
 	};
 	var DEPLOY_RE = {
-		sni: /^[a-zA-Z0-9.-]{3,128}$/,
-		dest: /^[a-zA-Z0-9.-]{3,128}:[1-9][0-9]{0,4}$/,
+		host: /^[a-zA-Z0-9.-]{3,128}$/,
 		node_name: /^[a-z0-9_]{1,24}$/,
 		deploy_pat: /^nzp_[A-Za-z0-9_-]{16,256}$/
 	};
@@ -170,6 +169,24 @@
 		[ 'whoami_', '令牌自检失败' ], [ 'tools_list_', '读取面板工具列表失败' ], [ 'fs_write_', '脚本写入服务器失败' ],
 		[ 'server_exec_', '远端执行失败' ], [ 'remote_exit_', '远端脚本异常退出' ], [ 'pull_', '只读拉回导出失败' ], [ 'import_', '自动导入失败' ]
 	];
+
+	// Same as the backend (internal/nezha/deploy.go validHost): the outer
+	// pattern plus vault.ValidDomain (1-253 bytes, labels of 1-63 letters,
+	// digits or '-', no leading/trailing '-', no empty label).
+	function validHost(s) {
+		if (typeof s !== 'string' || !DEPLOY_RE.host.test(s) || s.length > 253) return false;
+		return s.split('.').every(function (l) {
+			return l.length >= 1 && l.length <= 63 && /^[A-Za-z0-9-]+$/.test(l) && l.charAt(0) !== '-' && l.charAt(l.length - 1) !== '-';
+		});
+	}
+
+	// host:port, cut at the last ':' (the host pattern has no ':').
+	function validDest(s) {
+		var i = typeof s === 'string' ? s.lastIndexOf(':') : -1;
+		if (i < 0) return false;
+		var port = s.slice(i + 1);
+		return validHost(s.slice(0, i)) && /^[1-9][0-9]{0,4}$/.test(port) && parseInt(port, 10) <= 65535;
+	}
 
 	function deployReason(r) {
 		var code = typeof r === 'string' && r ? r : '';
@@ -265,9 +282,9 @@
 			if (!(wl.indexOf(id) >= 0)) bad.push('vps_id');
 			var p = /^[0-9]{1,5}$/.test(port.value.trim()) ? parseInt(port.value.trim(), 10) : -1;
 			if (!(p === 443 || (p >= 1024 && p <= 65535))) bad.push('port');
-			if (!DEPLOY_RE.sni.test(sni.value.trim())) bad.push('sni');
+			if (!validHost(sni.value.trim())) bad.push('sni');
 			var dv = dest.value.trim();
-			if (!DEPLOY_RE.dest.test(dv) || parseInt(dv.slice(dv.lastIndexOf(':') + 1), 10) > 65535) bad.push('dest');
+			if (!validDest(dv)) bad.push('dest');
 			if (!DEPLOY_RE.node_name.test(name.value.trim())) bad.push('node_name');
 			if (regions.indexOf(region.value) < 0) bad.push('region');
 			if (!DEPLOY_RE.deploy_pat.test(pat.value)) bad.push('deploy_pat');
@@ -410,4 +427,6 @@
 	HN.nezhaReasonWarnings = reasonWarnings;
 	HN.nezhaDeployReason = deployReason;
 	HN.nezhaDeployStage = deployStage;
+	HN.nezhaValidHost = validHost;
+	HN.nezhaValidDest = validDest;
 }));
