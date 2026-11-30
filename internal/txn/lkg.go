@@ -54,11 +54,25 @@ func copyAtomic(src, dst string) bool {
 	return true
 }
 
+// providerDir is the OpenClash runtime provider cache directory. OpenClash
+// rewrites every proxy-provider path of the running copy to
+// ./proxy_provider/<file>, so this is the directory the core reads/writes.
+func (e *Engine) providerDir() string { return filepath.Join(e.Env.OpenClashDir, "proxy_provider") }
+
+// lkgSourceDirs: v3 keeps sec_providers + proxy_provider; v4 caches only
+// ever live in proxy_provider (FW2).
+func (e *Engine) lkgSourceDirs() []string {
+	if e.v4 != nil {
+		return []string{e.providerDir()}
+	}
+	return []string{e.Env.SecDir, e.providerDir()}
+}
+
 // saveLKG ports save_lkg_provider_caches.
 func (e *Engine) saveLKG() {
 	lkg := filepath.Join(e.Env.SecDir, ".lkg")
 	saved := 0
-	for _, dir := range []string{e.Env.SecDir, filepath.Join(e.Env.OpenClashDir, "proxy_provider")} {
+	for _, dir := range e.lkgSourceDirs() {
 		matches, _ := filepath.Glob(filepath.Join(dir, e.lkgGlob()))
 		for _, f := range matches {
 			if !isFile(f) || !validProviderCache(f) {
@@ -85,6 +99,10 @@ func (e *Engine) restoreLKGIfBroken() {
 			continue
 		}
 		base := filepath.Base(f)
+		if e.v4 != nil {
+			e.restoreLKGv4(f, base)
+			continue
+		}
 		dst := filepath.Join(e.Env.SecDir, base)
 		if !validProviderCache(dst) {
 			_ = os.MkdirAll(e.Env.SecDir, 0o700)
@@ -97,6 +115,19 @@ func (e *Engine) restoreLKGIfBroken() {
 		if isFile(legacy) && !validProviderCache(legacy) && copyAtomic(f, legacy) {
 			e.Warn("检测到旧路径订阅缓存损坏 (" + legacy + ")，已自动从 LKG 恢复 (chmod 600)")
 		}
+	}
+}
+
+// restoreLKGv4 restores a v4 sub_* cache into proxy_provider/ (the only
+// place the core reads it) when it is missing or broken there.
+func (e *Engine) restoreLKGv4(f, base string) {
+	dst := filepath.Join(e.providerDir(), base)
+	if validProviderCache(dst) {
+		return
+	}
+	_ = os.MkdirAll(e.providerDir(), 0o700)
+	if copyAtomic(f, dst) {
+		e.Warn("检测到订阅缓存缺失或损坏 (" + dst + ")，已自动从 LKG 恢复 (" + f + ", chmod 600)")
 	}
 }
 

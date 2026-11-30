@@ -32,6 +32,9 @@ const (
 	// of every subscription provider.
 	selfExclude = "(?i)Self-(Direct|Relay)-"
 	probeURL    = "https://www.gstatic.com/generate_204"
+	// providerUA is the subscription User-Agent, identical to the v3
+	// template (OpenClash-v3.1.2-Final.example.yaml provider header).
+	providerUA = "clash-verge/v1.7.7"
 )
 
 // regionTable: flag and subscription node filter per region, in the order

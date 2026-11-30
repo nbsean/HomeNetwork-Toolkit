@@ -121,6 +121,9 @@ func (e *Engine) phasePromote(ctx context.Context) bool {
 func (e *Engine) phaseStart(ctx context.Context) bool {
 	e.writeState("STARTING", "")
 	e.restoreLKGIfBroken()
+	// v4 seed: after stop (v3 caches quiescent) and after the LKG restore
+	// (a v4 LKG copy of the same sub_* wins), before the core first loads.
+	e.seedV4Caches()
 	if !e.runInit(ctx, e.Env.OpenClashInit, "start") {
 		e.Warn("启动 OpenClash 失败，触发回滚")
 		return false
