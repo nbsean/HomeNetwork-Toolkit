@@ -190,6 +190,7 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 }
 
 func TestTaskStartParamValidation(t *testing.T) {
+	t.Parallel() // rejection-only: own t.TempDir box, no task runner, no timing, no t.Setenv
 	b := newRPCBox(t)
 	for _, m := range []string{"task_start_probe", "task_start_sync", "task_start_apply"} {
 		b.wantErr(m, `{"snapshot":"openclash-backup-1.tar.gz"}`, "E_INVALID_PARAM")
@@ -209,6 +210,7 @@ func TestTaskStartParamValidation(t *testing.T) {
 }
 
 func TestTaskStatusValidationAndNotFound(t *testing.T) {
+	t.Parallel() // rejection-only: own t.TempDir box, no task runner, no timing, no t.Setenv
 	b := newRPCBox(t)
 	for _, in := range []string{"", "{}", "null", `{"task_id":"x"}`, `{"task_id":"t-20261128T010203Z-ABCDEF12"}`, `{"task_id":"t-20261128T010203Z-aaaaaaaa","x":"y"}`} {
 		b.wantErr("task_status", in, "E_INVALID_PARAM")

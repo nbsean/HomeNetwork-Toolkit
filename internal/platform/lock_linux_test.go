@@ -7,8 +7,25 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
+
+// ownedFD hands AdoptLockFD (which wraps the number it is given and closes
+// it on rejection, or via the returned file) a dup of f's fd, so f keeps sole
+// ownership of its own number. Passing f.Fd() directly closed that number
+// twice, the second time from f's Close or GC finalizer, when the number
+// may already belong to a file another test has just opened. The dup shares
+// f's open file description, so its flock state and Dev/Ino are f's.
+func ownedFD(t *testing.T, f *os.File) uintptr {
+	t.Helper()
+	fd, err := syscall.Dup(int(f.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	return uintptr(fd)
+}
 
 func TestTryLockFileExclusiveAndRelease(t *testing.T) {
 	p := filepath.Join(t.TempDir(), ".homenet.lock")
@@ -97,7 +114,7 @@ func TestAdoptLockFDRejectsUnlockedFD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := AdoptLockFD(g.Fd(), p); err == nil {
+	if _, err := AdoptLockFD(ownedFD(t, g), p); err == nil {
 		t.Fatal("unlocked fd must be rejected")
 	}
 	f.Close()
@@ -115,7 +132,7 @@ func TestAdoptLockFDRejectsUnlockedFDWhileOtherHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The probe alone would see EWOULDBLOCK; fdinfo must still reject.
-	if _, err := AdoptLockFD(g.Fd(), p); err == nil || !strings.Contains(err.Error(), "fdinfo") {
+	if _, err := AdoptLockFD(ownedFD(t, g), p); err == nil || !strings.Contains(err.Error(), "fdinfo") {
 		t.Fatalf("probe must not be sufficient evidence, got %v", err)
 	}
 }
@@ -131,7 +148,7 @@ func TestAdoptLockFDRejectsOtherFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := AdoptLockFD(o.Fd(), p); err == nil {
+	if _, err := AdoptLockFD(ownedFD(t, o), p); err == nil {
 		t.Fatal("fd for another file must be rejected (Dev/Ino)")
 	}
 }
@@ -142,7 +159,7 @@ func TestAdoptLockFDAcceptsHeldFD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := AdoptLockFD(f.Fd(), p)
+	a, err := AdoptLockFD(ownedFD(t, f), p)
 	if err != nil {
 		t.Fatalf("held fd must be adopted: %v", err)
 	}

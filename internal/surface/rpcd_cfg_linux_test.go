@@ -142,6 +142,7 @@ func toStrings(v any) []string {
 }
 
 func TestCfgIntentSetConflictAndValidationRejected(t *testing.T) {
+	t.Parallel() // rejection-only: own t.TempDir box, no task runner, no timing, no t.Setenv
 	b := newCfgBox(t)
 	b.seed()
 	b.ok("intent_set", map[string]any{"base_revision": 0, "intent": minimalIntent()})
@@ -174,6 +175,7 @@ func TestCfgIntentSetConflictAndValidationRejected(t *testing.T) {
 }
 
 func TestCfgSecretSetRejectsInboundCredAndInvalidValues(t *testing.T) {
+	t.Parallel() // rejection-only: own t.TempDir box, no task runner, no timing, no t.Setenv
 	b := newCfgBox(t)
 	b.fail("secret_set", `{"ref":"c1","type":"inbound_cred","fields":{"password":"CANARYx"}}`, "E_VALIDATION")
 	b.fail("secret_set", `{"ref":"c1","type":"url","value":"http://CANARY.invalid"}`, "E_VALIDATION")
@@ -198,6 +200,7 @@ func TestCfgSecretSetRejectsInboundCredAndInvalidValues(t *testing.T) {
 }
 
 func TestCfgSecretDeleteInUseAndMissingRejected(t *testing.T) {
+	t.Parallel() // rejection-only: own t.TempDir box, no task runner, no timing, no t.Setenv
 	b := newCfgBox(t)
 	b.seed()
 	b.ok("intent_set", map[string]any{"base_revision": 0, "intent": minimalIntent()})
@@ -255,6 +258,7 @@ func TestCfgSymlinkedFilesRejected(t *testing.T) {
 }
 
 func TestCfgSessionStrippedAndNonStringRejected(t *testing.T) {
+	t.Parallel() // rejection-only: own t.TempDir box, no task runner, no timing, no t.Setenv
 	b := newCfgBox(t)
 	canary := sessionCanary(t)
 	for _, method := range []string{"intent_get", "secret_list"} {

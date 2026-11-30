@@ -125,24 +125,47 @@ EOF
 	stub(t, bin, "nft", "printf 'table inet fw4 {\\n chain input { policy drop;\\n tcp dport 22 accept\\n }\\n}\\n'\n")
 	doctorSame(t, g, env, "nft no hits")
 
+	// iptables branch: the test itself removes nft from PATH (stub deleted,
+	// every host PATH dir holding an nft dropped), so it runs on every host,
+	// with or without nft, instead of only where the host lacks nft.
 	os.Remove(filepath.Join(bin, "nft"))
 	stub(t, bin, "iptables", "printf -- '-P INPUT DROP\\n-P FORWARD DROP\\n-A INPUT -p tcp -m tcp --dport 9091 -j ACCEPT\\n-A INPUT -p tcp --dport 22 -j ACCEPT\\n'\n")
-	if p := lookIn(t, "nft"); p != "" {
-		t.Logf("host has %s; iptables branch only checked where nft is absent", p)
-	} else {
-		doctorSame(t, g, env, "iptables hits")
-		stub(t, bin, "iptables", "exit 4\n")
-		doctorSame(t, g, env, "iptables unreadable")
+	noNFT := append(append([]string{}, b.env...), "PATH="+bin+string(os.PathListSeparator)+pathWithout(os.Getenv("PATH"), "nft"), "MEM_WARN_MB=999999")
+	if p := lookIn(noNFT, "nft"); p != "" {
+		t.Fatalf("nft still on the iptables-case PATH: %s", p)
 	}
+	doctorSame(t, g, noNFT, "iptables hits")
+	stub(t, bin, "iptables", "exit 4\n")
+	doctorSame(t, g, noNFT, "iptables unreadable")
 }
 
-func lookIn(t *testing.T, name string) string {
-	for _, d := range filepath.SplitList(os.Getenv("PATH")) {
+// lookIn returns the first PATH entry of env (last PATH= wins) that holds
+// name as a non-directory, or "".
+func lookIn(env []string, name string) string {
+	path := ""
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			path = v
+		}
+	}
+	for _, d := range filepath.SplitList(path) {
 		if st, err := os.Stat(filepath.Join(d, name)); err == nil && !st.IsDir() {
 			return filepath.Join(d, name)
 		}
 	}
 	return ""
+}
+
+// pathWithout drops every PATH dir that holds name, so a lookup of name
+// fails while the rest of the host tools stay reachable.
+func pathWithout(path, name string) string {
+	var keep []string
+	for _, d := range filepath.SplitList(path) {
+		if _, err := os.Lstat(filepath.Join(d, name)); err != nil {
+			keep = append(keep, d)
+		}
+	}
+	return strings.Join(keep, string(os.PathListSeparator))
 }
 
 // TestDoctorFirewallBranchesNoTools covers the fw branches that depend on

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -61,24 +62,40 @@ func TestSecretPipeFD4KeepsLockOnFD3(t *testing.T) {
 	}
 }
 
+// ownedFD hands ReadSecretFD (which wraps and closes the number it is
+// given) a dup of f's fd, so f keeps sole ownership of its own number.
+// Passing f.Fd() directly closed that number twice: once inside
+// ReadSecretFD and again when f was closed or finalized by the GC, by
+// which time the number could belong to a file another test had just
+// opened (seen as "bad file descriptor" in TestQueuedStatusLatency).
+func ownedFD(t *testing.T, f *os.File) uintptr {
+	t.Helper()
+	fd, err := syscall.Dup(int(f.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	return uintptr(fd)
+}
+
 func TestReadSecretFDRejectsNonPipeAndOversize(t *testing.T) {
 	r, w, _ := os.Pipe()
 	w.Write([]byte(secretCanary))
 	w.Close()
-	got, err := ReadSecretFD(r.Fd())
+	got, err := ReadSecretFD(ownedFD(t, r))
 	if err != nil || string(got) != secretCanary {
 		t.Fatalf("read %v", err)
 	}
 	f, _ := os.CreateTemp(t.TempDir(), "x")
 	f.WriteString(secretCanary)
 	f.Seek(0, 0)
-	if _, err := ReadSecretFD(f.Fd()); err == nil {
+	if _, err := ReadSecretFD(ownedFD(t, f)); err == nil {
 		t.Fatal("regular file accepted as the secret fd")
 	}
 	r, w, _ = os.Pipe()
 	w.Write([]byte(strings.Repeat("a", MaxSecretBytes+1)))
 	w.Close()
-	if _, err := ReadSecretFD(r.Fd()); err == nil {
+	if _, err := ReadSecretFD(ownedFD(t, r)); err == nil {
 		t.Fatal("oversize secret accepted")
 	}
 	if _, err := secretPipe(nil); err == nil {

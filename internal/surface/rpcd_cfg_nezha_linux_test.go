@@ -153,6 +153,7 @@ func TestNezhaImportWritesSecretsThenIntent(t *testing.T) {
 }
 
 func TestNezhaImportRejections(t *testing.T) {
+	t.Parallel() // rejection-only: own t.TempDir box, no task runner, no timing, no t.Setenv
 	b := nzBox(t)
 	b.fail("nezha_import", `{"vps_id":7}`, "E_NOT_FOUND")
 	writeCachedExport(t, b.etc, 7, nzExport(t, 7, nzNode("jp1")))

@@ -174,6 +174,7 @@ func TestRPCSessionTaskStatus(t *testing.T) {
 // TestRPCSessionNonStringRejected: number, object, array, null and bool
 // session values are E_INVALID_PARAM on all 5 methods and touch nothing.
 func TestRPCSessionNonStringRejected(t *testing.T) {
+	t.Parallel() // rejection-only: own t.TempDir box, no task runner, no timing, no t.Setenv
 	b := sessionBox(t)
 	bad := []string{`12345`, `{"s":"x"}`, `["x"]`, `null`, `true`}
 	for _, method := range []string{"task_start_probe", "task_start_sync", "task_start_apply", "task_start_rollback", "task_status"} {
@@ -196,6 +197,7 @@ func TestRPCSessionNonStringRejected(t *testing.T) {
 // E_INVALID_PARAM, with or without a valid session alongside; the error
 // detail never echoes the session value; rollback still validates snapshot.
 func TestRPCSessionOtherKeysStillRejected(t *testing.T) {
+	t.Parallel() // rejection-only: own t.TempDir box, no task runner, no timing, no t.Setenv
 	b := sessionBox(t)
 	canary := sessionCanary(t)
 	others := []string{"ubus_foo", "ubus_rpc_session_x", "ubus_rpc_sessio", "UBUS_RPC_SESSION", "ubus_", "x"}
