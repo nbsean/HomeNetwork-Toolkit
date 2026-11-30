@@ -19,7 +19,7 @@
 ## LuCI 1 / LuCI 2 双栈与 /ubus
 
 - LuCI 2（23.05+）用客户端 JS：`htdocs/luci-static/resources/view/homenet/*.js`，经 `rpc.js` 调 `homenet` 方法。
-- LuCI 1（OpenWrt 21.02 系）无 `rpc.js`：控制器 `root/usr/lib/lua/luci/controller/homenet.lua` 检测到 LuCI 2 时直接 `return`，仅在 LuCI 1 注册只读页面；页面以当前登录会话读取：会话 id 取自 `luci.dispatcher.context.authsession`，先经进程内 `luci.util.ubus("session", "access", {ubus_rpc_session, scope="ubus", object="homenet", function=<method>})` 校验，仅 `access == true` 时才 `luci.util.ubus("homenet", <method>, {})`，`pcdata` 转义，**不写 UCI、不重启服务、不传用户输入**。
+- 基于 OpenWrt 21.02 的 LuCI 1 厂商固件无 `rpc.js`：控制器 `root/usr/lib/lua/luci/controller/homenet.lua` 检测到 LuCI 2 时直接 `return`，仅在 LuCI 1 注册只读页面；页面以当前登录会话读取：会话 id 取自 `luci.dispatcher.context.authsession`，先经进程内 `luci.util.ubus("session", "access", {ubus_rpc_session, scope="ubus", object="homenet", function=<method>})` 校验，仅 `access == true` 时才 `luci.util.ubus("homenet", <method>, {})`，`pcdata` 转义，**不写 UCI、不重启服务、不传用户输入**。
 - 安全边界：LuCI 1 页面与 `/ubus`、LuCI 2 客户端执行同一份 rpcd ACL（read 组 `luci-app-homenet`）；会话无该权限时显示「当前账号无权查看」，无会话或无 `luci.util.ubus` 时显示「不可用」，均不调用 homenet 方法，也不回退到 root 直调；会话 id 不进页面、日志、URL 或命令行。依据：openwrt/luci `openwrt-21.02` 的 `modules/luci-base/luasrc/dispatcher.lua`、`libs/luci-lib-base/luasrc/util.lua`，openwrt/rpcd `session.c`。
 
 ## loaded 判定（只认精确 `-f`）
