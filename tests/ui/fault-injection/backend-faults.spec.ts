@@ -135,3 +135,34 @@ test('status unreadable on the maintenance page: transaction state is reported a
   expect(observed.statusWarning || !(observed.probeEnabled || observed.syncEnabled || observed.applyEnabled),
     'status unreadable: no warning shown and non-rollback writes stay enabled').toBe(true);
 });
+
+// UI-F9: screenshots of "事务状态未知" and "请求超时" (hard assertions).
+test('UI-F9: status unreadable shows the "事务状态未知" banner and holds writes back', async ({ page, stub }) => {
+  await stub.reset();
+  await loginQwrt(page);
+  await stub.set({ faults: { status: { kind: 'ubus', status: 7 } } });
+  await openTab(page, '维护与同步');
+  const bar = page.locator('.hn-txbar');
+  await expect(bar).toHaveAttribute('data-mode', 'unknown');
+  await expect(bar).toContainText('事务状态未知');
+  await expect(maint(page).getByRole('button', { name: '同步（生成新配置）' })).toBeDisabled();
+  await expect(maint(page).getByRole('button', { name: '回滚到所选快照' })).toBeEnabled();
+  await expect(bar).not.toContainText('成功');
+  await shot(page, 'tx-state-unknown');
+  expect(writesOf(await stub.log())).toHaveLength(0);
+});
+
+test('UI-F9: client timeout shows "请求超时" and does not re-send', async ({ page, stub }) => {
+  test.setTimeout(60_000);
+  await stub.reset({ faults: { task_start_probe: { kind: 'hang' } } });
+  await loginQwrt(page);
+  await openTab(page, '维护与同步');
+  await maint(page).getByRole('button', { name: '连通性探测' }).click();
+  const tb = page.locator('.hn-taskbar');
+  await expect(tb).toContainText('请求超时', { timeout: 30_000 });
+  await expect(tb).toContainText('UI_TIMEOUT');
+  await expect(tb).toContainText('未自动重发');
+  await shot(page, 'request-timeout');
+  await page.waitForTimeout(2500);
+  expect(writesOf(await stub.log(), 'task_start_probe')).toHaveLength(1);
+});

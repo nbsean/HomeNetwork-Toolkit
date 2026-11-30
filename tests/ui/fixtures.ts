@@ -21,6 +21,12 @@ export type Scenario = {
   accessInvalid?: boolean;
   faults?: Record<string, { kind: 'hang' | 'drop' | 'ubus' | 'delay'; ms?: number; status?: number }>;
   taskPolls?: number;
+  missing?: string[];
+  bizFail?: Record<string, string>;
+  intentSet?: 'ok' | 'conflict' | 'validation';
+  report?: 'clean' | 'warn' | 'fail' | 'stale';
+  applyStale?: boolean;
+  nezhaPull?: 'ok' | 'timeout';
 };
 
 export type LogEntry = { t: number; object: string; method: string; sid: string; params: Record<string, unknown>; reply?: string };
@@ -154,4 +160,67 @@ export async function sidNotExposed(page: Page, sid: string) {
 
 export function writesOf(l: StubLog, method?: string) {
   return l.log.filter((e) => e.object === 'homenet' && /^task_start_/.test(e.method) && (!method || e.method === method));
+}
+
+/** The 20 methods registered by the homenet rpcd plugin (rpcd ACL file). */
+export const REAL_METHODS = [
+  'status', 'audit', 'snapshots', 'task_status', 'intent_get', 'secret_list', 'audit_v4', 'render_report', 'nezha_status',
+  'task_start_probe', 'task_start_nezha_pull', 'task_start_sync', 'task_start_apply', 'task_start_rollback',
+  'intent_set', 'secret_set', 'secret_delete', 'inbound_rotate', 'inbound_export', 'nezha_import'
+] as const;
+
+/** Methods the routing / inbound / Nezha pages call (pr-ui2-exec.yaml methods_called_by_new_pages). */
+export const NEW_PAGE_METHODS = [
+  'intent_get', 'intent_set', 'secret_set', 'secret_delete', 'audit_v4', 'render_report', 'task_start_sync', 'task_status',
+  'task_start_apply', 'inbound_rotate', 'inbound_export', 'nezha_status', 'task_start_nezha_pull', 'nezha_import'
+] as const;
+
+/** The 7 shipped console scripts, in load order. */
+export const SHIPPED_SCRIPTS = ['hn-core', 'hn-qr', 'hn-common', 'hn-orchestrate', 'hn-inbound', 'hn-nezha', 'hn-app']
+  .map((f) => `/luci-static/resources/homenet/${f}.js`);
+
+/** Synthetic credential canaries served by the stub. */
+export const CANARY_OTC = 'qa-canary-otc-5d1e';
+export const CANARY_EXPORT = 'qa-canary-export-9b2c';
+export const GEN = 'g4-20260101T000000Z-0000000a';
+
+export function homenetMethods(l: StubLog) {
+  return [...new Set(l.log.filter((e) => e.object === 'homenet').map((e) => e.method))].sort();
+}
+
+export function callsOf(l: StubLog, method: string) {
+  return l.log.filter((e) => e.object === 'homenet' && e.method === method);
+}
+
+export const modal = (page: Page, id: string) => page.locator(`.hn-overlay[data-modal="${id}"]`);
+
+/** Occurrences of s in the whole DOM (markup, form values, text). */
+export async function domCount(page: Page, s: string) {
+  return page.evaluate((x) => {
+    const html = document.documentElement.outerHTML.split(x).length - 1;
+    const vals = Array.from(document.querySelectorAll('input,textarea,select'))
+      .filter((n) => (n as HTMLInputElement).value.includes(x)).length;
+    return html + vals;
+  }, s);
+}
+
+/** Visible text of the page (including open dialogs) must not use the data-layer subscription key or the forbidden word. */
+export async function wordingClean(page: Page, label: string) {
+  const t = await page.evaluate(() => {
+    const vals = Array.from(document.querySelectorAll('input,textarea')).map((n) => (n as HTMLInputElement).value);
+    const opts = Array.from(document.querySelectorAll('option')).map((n) => n.textContent || '');
+    return [document.body.innerText, ...vals, ...opts].join('\n');
+  });
+  expect(t.match(/airport|\u673a\u573a/gi), `${label}: forbidden wording in visible text`).toBeNull();
+}
+
+/** Page-injected recorder for object URLs created and revoked. */
+export async function recordObjectUrls(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as any;
+    w.__qaUrls = { created: [] as string[], revoked: [] as string[] };
+    const c = URL.createObjectURL.bind(URL), r = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = (o: any) => { const u = c(o); w.__qaUrls.created.push(u); return u; };
+    URL.revokeObjectURL = (u: string) => { w.__qaUrls.revoked.push(u); return r(u); };
+  });
 }

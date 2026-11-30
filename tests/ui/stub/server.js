@@ -7,8 +7,10 @@
 // - Serves host pages in release mode (no development transport is ever
 //   injected): /qwrt.html is built from the real console.htm shell, and
 //   /luci2.html runs the real LuCI 2 console.js view with a minimal L stub.
-// - Answers /ubus JSON-RPC (session.login, session.access, homenet.<8 methods>)
-//   with switchable fault scenarios and records every call.
+// - Answers /ubus JSON-RPC (session.login, session.access and the 20 registered
+//   homenet methods) with switchable fault scenarios and records every call.
+//   Every value is synthetic; canary strings mark credentials so tests can
+//   prove they leave the DOM.
 // Listens on 127.0.0.1 only. Node standard library only.
 const http = require('node:http');
 const fs = require('node:fs');
@@ -38,7 +40,13 @@ function defaults() {
 		aclDeny: [],           // homenet methods denied by ACL (-32002 with a valid session)
 		accessInvalid: false,  // session.access answers -32002 (session gone)
 		faults: {},            // method -> { kind: 'hang'|'drop'|'ubus'|'delay', ms, status }
-		taskPolls: 2           // task_status polls until succeeded
+		taskPolls: 2,          // task_status polls until succeeded
+		missing: [],           // homenet methods answered with ubus status 3 (method not found)
+		bizFail: {},           // method -> business error code (ok:false)
+		intentSet: 'ok',       // 'ok' | 'conflict' | 'validation'
+		report: 'clean',       // render_report: 'clean' | 'warn' | 'fail' | 'stale'
+		applyStale: false,     // task_start_apply{generation_id} answers E_STALE
+		nezhaPull: 'ok'        // task_start_nezha_pull result: 'ok' | 'timeout'
 	};
 }
 
@@ -48,6 +56,9 @@ let issued = [];
 let log = [];
 let tasks = {};
 let seq = 0;
+let rev = 3;
+let secrets = {};
+let intentDoc = null;
 
 function reset(over) {
 	scn = Object.assign(defaults(), over || {});
@@ -56,6 +67,9 @@ function reset(over) {
 	log = [];
 	tasks = {};
 	seq = 0;
+	rev = 3;
+	secrets = fixtureSecrets();
+	intentDoc = fixtureIntent();
 }
 
 function env(method, extra) {
@@ -66,7 +80,168 @@ function bizErr(method, code, detail) {
 	return { ok: false, schema_version: 1, method: method, error: code, detail: detail };
 }
 
+// ---- v2 fixtures (synthetic). Canaries mark credential material: tests
+// assert they never stay in the DOM once a dialog is closed.
+const CANARY_OTC = 'qa-canary-otc-5d1e';
+const CANARY_EXPORT = 'qa-canary-export-9b2c';
+const GEN = 'g4-20260101T000000Z-0000000a';
+const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
+// Regions are deliberately non-standard: the page must take every choice
+// from intent_get.enums and never from a list of its own.
+const ENUMS = {
+	error_codes: [ 'required', 'unknown_key', 'type', 'range', 'count', 'pattern', 'enum', 'duplicate', 'ref_missing', 'ref_type', 'sensitive', 'conflict' ],
+	find_process_mode: [ 'off', 'strict', 'always' ], geodata_loader: [ 'memconservative', 'standard' ],
+	listener_modes: [ 'local', 'public' ], listener_protocols: [ 'ss2022', 'anytls', 'socks' ],
+	nezha_tools: [ 'meta.whoami', 'server.list', 'server.get', 'fs.read' ], node_protocols: [ 'vless-reality', 'anytls' ],
+	pool_strategies: [ 'fallback', 'url-test' ], regions: [ 'QA-RA', 'QA-RB', 'QA-RC' ],
+	roles: [ 'standard', 'low_cost', 'fallback' ], route_modes: [ 'split_isolated', 'home_direct' ],
+	rule_profile: [ 'standard', 'minimal' ], rule_targets: [ 'DIRECT', 'REJECT', 'PROXY', 'pool:<id>' ],
+	rule_types: [ 'DOMAIN-SUFFIX', 'IP-CIDR' ], secret_types: [ 'url', 'token', 'node', 'domain_list', 'pem_pair', 'endpoint', 'inbound_cred' ],
+	sensitive_fallback: [ 'REJECT', 'PROXY' ]
+};
+
+function fixtureIntent() {
+	const d = { schema_version: 1 };
+	d[SUB] = [
+		{ id: 's1', role: 'standard', priority: 1, subscription_ref: 'sub_main', label: 'QA 订阅 A' },
+		{ id: 's2', role: 'fallback', priority: 2, subscription_ref: 'sub_spare', label: 'QA 订阅 B' }
+	];
+	Object.assign(d, {
+		self_nodes: [ { id: 'n1', region: 'QA-RA', node_ref: 'node_n1', mode: 'direct', label: 'QA 节点 1' } ],
+		self_pools: [ { id: 'p1', members: [ 'n1' ], strategy: 'fallback' } ],
+		general: { default_landing_pool: 'p1', low_cost_pool: null, ipv6: false, geodata_loader: 'memconservative', health_interval_s: 300 },
+		sensitive: { ai: { pools: [ 'p1' ], fail_closed: true }, hq_ip: { pools: [ 'p1' ], fail_closed: true } },
+		custom_rules: [], tunnels: [],
+		inbound: { enabled: true, lan_allow: [ '192.168.1.0/24' ], listeners: [
+			{ id: 'l1', mode: 'public', protocol: 'ss2022', listen: '0.0.0.0', port: 24443, route_mode: 'split_isolated', cred_ref: 'in_l1' },
+			{ id: 'l2', mode: 'local', protocol: 'socks', listen: '192.168.1.1', port: 1080, route_mode: 'home_direct' }
+		] },
+		nezha: { enabled: true, panel_ref: 'nz_panel', pat_ref: 'nz_pat', vps_whitelist: [ 1, 2, 3 ] }
+	});
+	return d;
+}
+
+function fixtureSecrets() {
+	const m = (ref, type, host, fp) => ({ ref: ref, type: type, configured: true, host_masked: host, fingerprint: fp, updated_at: NOW });
+	return {
+		sub_main: m('sub_main', 'url', 'q***.invalid', '1a2b3c4d5e6f7a8b'),
+		node_n1: m('node_n1', 'node', 'n***.invalid', '2b3c4d5e6f7a8b9c'),
+		nz_panel: m('nz_panel', 'url', 'p***.invalid', '3c4d5e6f7a8b9c0d'),
+		nz_pat: m('nz_pat', 'token', null, '4d5e6f7a8b9c0d1e'),
+		in_l1: m('in_l1', 'inbound_cred', null, '5e6f7a8b9c0d1e2f')
+	};
+}
+
+
+// in_use_by: every intent path whose value names the reference.
+function refsOf(doc) {
+	const out = {};
+	(function walk(v, p) {
+		if (Array.isArray(v)) return v.forEach((x, i) => walk(x, p + '[' + i + ']'));
+		if (!v || typeof v !== 'object') return;
+		Object.keys(v).forEach((k) => {
+			const q = p ? p + '.' + k : k;
+			if (/_ref$/.test(k) && typeof v[k] === 'string') (out[v[k]] = out[v[k]] || []).push(q);
+			else walk(v[k], q);
+		});
+	}(doc, ''));
+	return out;
+}
+
+function metas() {
+	const used = refsOf(intentDoc);
+	return Object.keys(secrets).sort().map((r) => Object.assign({}, secrets[r], { in_use_by: used[r] || [] }));
+}
+
+function reportBody() {
+	const fs = { clean: [], warn: [ { code: 'rule_order_shadow', severity: 'warn', path: 'custom_rules' } ],
+		fail: [ { code: 'i1_cycle', severity: 'fail', path: 'self_nodes[0].via' }, { code: 'rule_order_shadow', severity: 'warn', path: 'custom_rules' } ] }[scn.report] || [];
+	return env('render_report', {
+		mode: 'v4', generation_id: GEN, intent_sha256: '0'.repeat(64), secrets_sha256: '1'.repeat(64), compiler_version: 'qa',
+		diff: { groups: { added: [ 'QA-G-NEW' ], removed: [], modified: [ 'QA-G-MAIN' ] }, proxies: { before: 3, after: 4, delta: 1 },
+			rules: [ 'C1', 'C2', 'C3' ].map((n, i) => ({ segment: n, before: i, after: i + 1, delta: 1 })) },
+		findings: fs, can_apply: !fs.some((f) => f.severity === 'fail'), report_sha256: '2'.repeat(64)
+	});
+}
+
+function nezhaStatus() {
+	return env('nezha_status', {
+		enabled: true, configured: true, export_path: '/etc/homenet/export/nezha', cache_readable: true,
+		pulled_at: NOW, result_code: 'NEZHA_PARTIAL', reason: null,
+		warnings: [ { code: 'pat_scope_excessive' }, { code: 'pat_scope_unbounded' }, { code: 'vps_not_visible', vps_id: 3 } ],
+		vps: [
+			{ vps_id: 1, status: 'online', reason: null, last_pull_at: NOW, last_ok_at: NOW, export_available: true, export_reject: null,
+				export: { nodes_sha256_prefix: '0a1b2c3d', generated_at: NOW, fetched_at: NOW, nodes: [
+					{ name: 'qa-nz-a', region: 'QA-RA', protocol: 'anytls' }, { name: 'qa-nz-b', region: 'QA-RB', protocol: 'anytls' },
+					{ name: 'qa-nz-c', region: 'QA-RC', protocol: 'vless-reality' } ] } },
+			{ vps_id: 2, status: 'offline', reason: 'unreachable', last_pull_at: NOW, last_ok_at: null, export_available: false, export_reject: null, export: null },
+			{ vps_id: 3, status: 'unknown', reason: 'not_visible', last_pull_at: null, last_ok_at: null, export_available: false, export_reject: null, export: null }
+		]
+	});
+}
+
+function exportBundle(id) {
+	return {
+		uri: 'hnqa://export/' + id + '?k=' + CANARY_EXPORT,
+		clash_node_yaml: 'name: ' + id + '\npassword: ' + CANARY_EXPORT + '\n',
+		clash_portable_yaml: 'proxies:\n  - name: ' + id + '\n    password: ' + CANARY_EXPORT + '\n',
+		client_json: { name: id, password: CANARY_EXPORT },
+		notice: '国内直连为精简规则；本工具不修改防火墙。'
+	};
+}
+
+function v2(method, p) {
+	switch (method) {
+	case 'intent_get':
+		return env('intent_get', { present: true, valid: true, revision: rev, sha256_prefix: 'abcd1234', intent: JSON.parse(JSON.stringify(intentDoc)),
+			errors: [], enums: ENUMS, secrets_meta: metas(),
+			capabilities: { features: { inbound_export: true, nezha_pull: true, v4_compiler: true, vps_deploy: false }, limits: { listeners: 4 } } });
+	case 'secret_list':
+		return env('secret_list', { secrets: metas() });
+	case 'intent_set':
+		if (scn.intentSet === 'conflict' || p.base_revision !== rev) return bizErr(method, 'E_CONFLICT');
+		if (scn.intentSet === 'validation')
+			return Object.assign(bizErr(method, 'E_VALIDATION'), { code: 'E_VALIDATION', errors: [ { path: 'general.health_interval_s', code: 'range' } ] });
+		intentDoc = JSON.parse(JSON.stringify(p.intent));
+		rev++;
+		return env('intent_set', { revision: rev });
+	case 'secret_set': {
+		if (!/^[a-z][a-z0-9_]{0,31}$/.test(String(p.ref))) return Object.assign(bizErr(method, 'E_VALIDATION'), { errors: [ { path: 'ref', code: 'pattern' } ] });
+		secrets[p.ref] = { ref: p.ref, type: p.type, configured: true, host_masked: p.type === 'url' ? 'x***.invalid' : null, fingerprint: '9f8e7d6c5b4a3f2e', updated_at: NOW };
+		return env('secret_set', { secret: metas().filter((m) => m.ref === p.ref)[0] });
+	}
+	case 'secret_delete': {
+		const used = refsOf(intentDoc)[p.ref] || [];
+		if (used.length) return Object.assign(bizErr(method, 'E_IN_USE'), { in_use_by: used });
+		if (!secrets[p.ref]) return bizErr(method, 'E_NOT_FOUND');
+		delete secrets[p.ref];
+		return env('secret_delete', { ref: p.ref });
+	}
+	case 'audit_v4':
+		return env('audit_v4', { mode: 'v4', pass: true, intent_drift: false, generation_id: GEN,
+			findings: [ { code: 'not_applied', severity: 'info', path: 'generation' } ], summary: { fail: 0, warn: 0, info: 1 } });
+	case 'render_report': {
+		if (typeof p.task_id !== 'string' || !tasks[p.task_id]) return bizErr(method, 'E_NOT_FOUND');
+		if (scn.report === 'stale') return Object.assign(bizErr(method, 'E_STALE'), { reason: 'stale_generation' });
+		return reportBody();
+	}
+	case 'inbound_rotate':
+		return env('inbound_rotate', { one_time_client: { type: 'ss2022', port: 24443, cipher: '2022-blake3-aes-128-gcm', password: CANARY_OTC },
+			export_path: '/etc/homenet/export/inbound-' + p.ref + '.client.json' });
+	case 'inbound_export':
+		return env('inbound_export', { export_bundle: exportBundle(String(p.listener_id)) });
+	case 'nezha_status':
+		return nezhaStatus();
+	case 'nezha_import':
+		rev++;
+		return env('nezha_import', { revision: rev, vps_id: p.vps_id, imported: (p.nodes || []).map((n) => 'nz_' + String(n).replace(/[^a-z0-9]/g, '_')) });
+	}
+	return null;
+}
 function homenet(method, p) {
+	if (scn.bizFail[method]) return bizErr(method, scn.bizFail[method], 'qa injected');
+	const r2 = v2(method, p);
+	if (r2) return r2;
 	switch (method) {
 	case 'status':
 		return env('status', {
@@ -99,25 +274,31 @@ function homenet(method, p) {
 		if (!t) return bizErr(method, 'E_NOT_FOUND', 'task not found');
 		t.polls++;
 		const done = !scn.stale && t.polls >= scn.taskPolls;
+		const timeout = done && t.action === 'nezha_pull' && scn.nezhaPull === 'timeout';
+		const rc = !done ? null : timeout ? 'E_TIMEOUT' : t.action === 'probe' ? 'PROBE_OK' : t.action === 'nezha_pull' ? 'NEZHA_OK' : 'OK';
 		return env('task_status', {
-			task_id: p.task_id, action: t.action, state: done ? 'succeeded' : 'running', stale: scn.stale && !done,
-			accepted_at: NOW, started_at: NOW, finished_at: done ? NOW : null, deadline_seconds: 60,
-			exit_code: done ? 0 : null, result_code: done ? (t.action === 'probe' ? 'PROBE_OK' : 'OK') : null, reason: null,
-			generation_id: null, log_tail: [ 'qa step ' + t.polls ]
+			task_id: p.task_id, action: t.action, state: !done ? 'running' : timeout ? 'timed_out' : 'succeeded', stale: scn.stale && !done,
+			accepted_at: NOW, started_at: NOW, finished_at: done ? NOW : null, deadline_seconds: t.action === 'nezha_pull' ? 90 : 60,
+			exit_code: done ? (timeout ? 124 : 0) : null, result_code: rc,
+			reason: done && t.action === 'nezha_pull' && !timeout ? 'warnings=pat_scope_unbounded' : null,
+			generation_id: t.action === 'apply' || t.action === 'sync' ? GEN : null, log_tail: [ 'qa step ' + t.polls ]
 		});
 	}
 	case 'task_start_probe':
 	case 'task_start_sync':
 	case 'task_start_apply':
-	case 'task_start_rollback': {
+	case 'task_start_rollback':
+	case 'task_start_nezha_pull': {
 		const action = method.slice('task_start_'.length);
-		const allowed = action === 'rollback' ? [ 'snapshot' ] : [];
+		const allowed = action === 'rollback' ? [ 'snapshot' ] : action === 'apply' ? [ 'generation_id' ] : [];
 		const extra = Object.keys(p).filter((k) => k !== 'ubus_rpc_session' && allowed.indexOf(k) < 0);
 		if (extra.length) return bizErr(method, 'E_INVALID_PARAM', 'unknown parameter');
 		if (action === 'rollback' && p.snapshot !== undefined && !/^openclash-backup-[^/]+\.tar\.gz$/.test(String(p.snapshot)))
 			return bizErr(method, 'E_INVALID_PARAM', 'invalid snapshot name');
 		if (scn.pending && action !== 'rollback')
 			return bizErr(method, 'E_PENDING_TX', 'an unfinished transaction exists; only task_start_rollback is allowed');
+		if (action === 'apply' && p.generation_id !== undefined && scn.applyStale)
+			return Object.assign(bizErr(method, 'E_STALE', 'generation is no longer active'), { reason: 'stale_generation' });
 		const id = 't-20260101T000000Z-' + ('0000000' + (++seq).toString(16)).slice(-8);
 		tasks[id] = { action: action, polls: 0 };
 		return { ok: true, schema_version: 1, method: method, task_id: id, action: action, state: 'queued', accepted_at: NOW };
@@ -151,6 +332,8 @@ function rpcCall(sid, object, method, params) {
 		return { result: [ 4 ] };
 	if (scn.aclDeny.indexOf(method) >= 0)
 		return { error: DENIED };
+	if (scn.missing.indexOf(method) >= 0)
+		return { result: [ 3 ] };
 	return { result: [ 0, homenet(method, params || {}) ] };
 }
 

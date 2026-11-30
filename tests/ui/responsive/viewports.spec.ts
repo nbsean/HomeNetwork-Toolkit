@@ -1,4 +1,4 @@
-import { test, expect, VIEWPORTS, THEMES, TABS, loginQwrt, openTab, noHorizontalOverflow, shot } from '../fixtures';
+import { test, expect, VIEWPORTS, THEMES, TABS, loginQwrt, openTab, noHorizontalOverflow, shot, modal } from '../fixtures';
 
 // Matrix: 3 viewports x light / dark. Every page of the console must fit the
 // viewport width (no horizontal scrolling), with zero console errors and zero
@@ -19,6 +19,38 @@ for (const vp of VIEWPORTS) {
         await openTab(page, t);
         await noHorizontalOverflow(page, `${vp.w} ${theme} ${t}`);
       }
+      // New dialogs, each in its open state.
+      const tag = `${vp.w} ${theme}`;
+      await openTab(page, '线路与分流');
+      await page.locator('.hn-page[data-page="routing"] .hn-row', { hasText: '基础落地与全局' }).getByRole('button', { name: '编辑' }).click();
+      await expect(modal(page, 'edit')).toBeVisible();
+      await noHorizontalOverflow(page, `${tag} edit dialog`);
+      await modal(page, 'edit').getByLabel('探活间隔（秒）').fill('900');
+      await modal(page, 'edit').getByRole('button', { name: '保存到草稿' }).click();
+      await page.locator('.hn-draftbar').getByRole('button', { name: '检查并生效' }).click();
+      await expect(modal(page, 'apply-loop').locator('button[data-action="apply"]')).toBeVisible({ timeout: 20_000 });
+      await noHorizontalOverflow(page, `${tag} apply loop`);
+      await modal(page, 'apply-loop').locator('.hn-subtabs [data-tab="counts"]').click();
+      await noHorizontalOverflow(page, `${tag} apply loop counts`);
+      await page.keyboard.press('Escape');
+      await openTab(page, '外部回连');
+      const l1 = page.locator('.hn-card[data-listener="l1"]');
+      await l1.getByRole('button', { name: '轮换密钥' }).click();
+      await modal(page, 'rotate').getByRole('button', { name: '确认轮换' }).click();
+      await expect(modal(page, 'rotate').locator('.hn-secret-view')).toBeVisible();
+      await noHorizontalOverflow(page, `${tag} rotate once`);
+      await page.keyboard.press('Escape');
+      await l1.getByRole('button', { name: '导出 / 扫码' }).click();
+      await modal(page, 'export').getByRole('button', { name: '我了解风险，导出' }).click();
+      for (const id of ['qr', 'portable', 'node']) {
+        await modal(page, 'export').locator(`.hn-subtabs [data-tab="${id}"]`).click();
+        await noHorizontalOverflow(page, `${tag} export ${id}`);
+      }
+      if (vp.w === 390) await shot(page, `export-390-${theme}`);
+      await page.keyboard.press('Escape');
+      await openTab(page, '维护与同步');
+      await expect(page.locator('table.hn-vps')).toBeVisible();
+      await noHorizontalOverflow(page, `${tag} nezha table`);
     });
   }
 }
