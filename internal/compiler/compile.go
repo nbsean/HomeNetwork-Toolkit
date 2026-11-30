@@ -45,11 +45,22 @@ type CompileError struct{ Findings []Finding }
 func (e *CompileError) Error() string { return "v4 compile refused" }
 
 // Compile turns a v4 mode (valid intent + vault) and the skeleton into a
-// Validated config. Any invariant failure, in memory or after re-parsing
-// the text, is a *CompileError and nothing is returned.
+// Validated config with an empty Env: an intent with inbound listeners is
+// refused (no router addresses), and no core version is enforced.
 func Compile(md Mode, skeleton []byte) (Validated, error) {
+	return CompileEnv(md, skeleton, Env{})
+}
+
+// CompileEnv is Compile with the runtime input collected by sync. Any
+// invariant failure, in memory or after re-parsing the text, is a
+// *CompileError and nothing is returned. Without listeners the text is
+// byte-identical to the listener-free compiler output.
+func CompileEnv(md Mode, skeleton []byte, env Env) (Validated, error) {
 	if !md.V4() || md.Vault == nil || !regionsMatchIntent() {
 		return Validated{}, ErrInvalidIntent
+	}
+	if fs := coreGate(md, env); fs != nil {
+		return Validated{}, &CompileError{fs}
 	}
 	doc := md.Intent.Doc
 	p := newPlan(doc)
@@ -58,16 +69,20 @@ func Compile(md Mode, skeleton []byte) (Validated, error) {
 	for _, r := range rules {
 		m.rules = append(m.rules, r.text)
 	}
+	block, bf := inboundBlock(doc, md.Vault, env, m)
+	if hasFail(bf) {
+		return Validated{}, &CompileError{bf}
+	}
 	exp := p.expectOf()
 	fs := append(checkModel(m, exp, ""), checkRuleOrder(rules)...)
 	if hasFail(fs) {
 		return Validated{}, &CompileError{fs}
 	}
-	text, err := render(p, m, rules, md.Vault, doc, string(skeleton))
+	text, err := renderBlock(p, m, rules, md.Vault, doc, string(skeleton), block)
 	if err != nil {
 		return Validated{}, &CompileError{[]Finding{{"render", sevFail, "config"}}}
 	}
-	if rf := recheck(text, exp, m.rules); hasFail(rf) {
+	if rf := recheckSubs(text, exp, m.rules, m.subRules); hasFail(rf) {
 		return Validated{}, &CompileError{rf}
 	}
 	return Validated{text: text, intentSHA256: md.IntentSHA256, secretsSHA256: md.SecretsSHA256,
@@ -96,6 +111,11 @@ func subRefs(doc map[string]any) map[string]string {
 }
 
 func render(p *plan, m *model, rules []taggedRule, st *vault.Store, doc map[string]any, skel string) ([]byte, error) {
+	return renderBlock(p, m, rules, st, doc, skel, "")
+}
+
+// renderBlock renders the config with the inbound block appended last.
+func renderBlock(p *plan, m *model, rules []taggedRule, st *vault.Store, doc map[string]any, skel, block string) ([]byte, error) {
 	base, err := injectSkeleton(skel, p.general, fakeIPFilters(doc))
 	if err != nil {
 		return nil, err
@@ -114,6 +134,7 @@ func render(p *plan, m *model, rules []taggedRule, st *vault.Store, doc map[stri
 		texts[i] = r.text
 	}
 	e.rules(texts)
+	e.b.WriteString(block)
 	if e.b.Len() > policy.MaxRuntimePolicyBytes {
 		return nil, errors.New("config too large")
 	}
@@ -137,6 +158,11 @@ func statsOf(m *model, rules []taggedRule) Stats {
 // back; the rules must also be exactly the ordered list that passed the
 // C1-C10 check.
 func recheck(text []byte, exp expect, want []string) []Finding {
+	return recheckSubs(text, exp, want, nil)
+}
+
+// recheckSubs is recheck that also pins the re-read sub-rules.
+func recheckSubs(text []byte, exp expect, want []string, subs map[string][]string) []Finding {
 	root, err := policy.ParseBoundedYAML(text, policy.MaxRuntimePolicyBytes, 0)
 	if err != nil || root.Kind != policy.YMap {
 		return []Finding{{"i5_reparse", sevFail, "config"}}
@@ -148,6 +174,9 @@ func recheck(text []byte, exp expect, want []string) []Finding {
 	fs := checkModel(m, exp, "")
 	if strings.Join(m.rules, "\n") != strings.Join(want, "\n") {
 		fs = append(fs, Finding{"i5_rules_drift", sevFail, "rules"})
+	}
+	if !subRulesEqual(m.subRules, subs) {
+		fs = append(fs, Finding{"i5_rules_drift", sevFail, "sub-rules"})
 	}
 	for i := range fs {
 		if fs[i].Severity == sevFail {

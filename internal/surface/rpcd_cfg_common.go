@@ -6,8 +6,10 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"time"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/inbound"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/redact"
@@ -91,7 +93,10 @@ func lookupCfg(m string) (cfgMethod, bool) {
 	if spec, ok := cfgMethods[m]; ok {
 		return spec, true
 	}
-	spec, ok := cfgReportMethods[m]
+	if spec, ok := cfgReportMethods[m]; ok {
+		return spec, true
+	}
+	spec, ok := cfgInboundMethods[m] // T-C V2-3
 	return spec, ok
 }
 
@@ -196,12 +201,58 @@ func emitCfg(method string, body map[string]any) int {
 	if _, has := body["ok"]; !has {
 		body["ok"] = true
 	}
-	out, ok := guardOutput(body)
+	out, ok := guardMethod(method, body)
 	if !ok {
 		out = map[string]any{"ok": false, "code": codeInternal, "error": codeInternal, "method": method}
 	}
 	writeJSON(out)
 	return 0
+}
+
+// exemptPaths is the single registry of guardOutput exemptions: method
+// name -> the one top-level JSON path whose content may carry client
+// credentials (the one-time rotate result and the export bundle). Every
+// other field of those responses is guarded as usual; the exempt value is
+// still refused when it holds a PEM "PRIVATE KEY" marker or any server
+// private key byte. Nothing else (logs, stderr, task, render_report,
+// audit_v4) is ever exempt.
+var exemptPaths = map[string]string{
+	"inbound_rotate": "one_time_client",
+	"inbound_export": "export_bundle",
+}
+
+// exemptSecretsKey carries the server private values a method knows about
+// to the guard; it is removed before anything is serialized.
+const exemptSecretsKey = "\x00server_secrets"
+
+// guardMethod is guardOutput plus the exemptPaths rule for method.
+func guardMethod(method string, body map[string]any) (map[string]any, bool) {
+	secrets, _ := body[exemptSecretsKey].([]string)
+	delete(body, exemptSecretsKey)
+	path := exemptPaths[method]
+	ex, has := body[path]
+	if path != "" {
+		delete(body, path)
+	}
+	out, ok := guardOutput(body)
+	if !ok || !has || path == "" {
+		return out, ok && !has
+	}
+	b, err := json.Marshal(ex)
+	if err != nil {
+		return nil, false
+	}
+	v, err := intent.DecodeJSON(b)
+	if err != nil {
+		return nil, false
+	}
+	var flat strings.Builder
+	stringsOf(v, &flat)
+	if inbound.HasPrivate(flat.String(), secrets) {
+		return nil, false
+	}
+	out[path] = v
+	return out, true
 }
 
 // guardOutput round-trips the body through JSON and requires every string

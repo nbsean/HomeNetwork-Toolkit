@@ -49,6 +49,16 @@ func (c *cli) write(w io.Writer, s string) {
 }
 
 func (c *cli) stdout(s string) { c.write(c.outW, s) }
+
+// rawOut writes s to fd 1 without line redaction. Only the inbound export
+// and rotate views use it, and only after guardMethod accepted the body
+// (the same exempt path and private key check as the rpcd methods).
+func (c *cli) rawOut(s string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	flushWriter(c.outW)
+	_, _ = os.Stdout.WriteString(s)
+}
 func (c *cli) stderr(s string) { c.write(c.errW, s) }
 
 // log / warn / err are the bash helpers (homenet:52-54). err only prints;

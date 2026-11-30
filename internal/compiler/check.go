@@ -56,6 +56,8 @@ type model struct {
 	providers map[string]provider
 	rules     []string
 	topIncl   bool // include-all* seen outside proxy-groups
+	listeners []listenerModel
+	subRules  map[string][]string
 }
 
 func newModel() *model {
@@ -177,6 +179,7 @@ func checkModel(m *model, exp expect, pfx string) []Finding {
 	c.sensitive()
 	c.providers()
 	c.ruleTargets()
+	c.inboundChecks()
 	return c.out
 }
 

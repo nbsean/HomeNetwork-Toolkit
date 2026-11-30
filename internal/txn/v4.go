@@ -23,6 +23,14 @@ type v4State struct {
 	target string
 }
 
+// runner is the engine's exec seam (production: platform.ExecRunner).
+func (e *Engine) runner() platform.Runner {
+	if e.Run != nil {
+		return e.Run
+	}
+	return platform.ExecRunner{}
+}
+
 func (e *Engine) etcDir() string {
 	if e.EtcDir != "" {
 		return e.EtcDir
@@ -74,7 +82,11 @@ func (e *Engine) syncV4(ctx context.Context, md compiler.Mode) int {
 	if err != nil {
 		return e.fail("未找到 v4 骨架文件: " + compiler.SkeletonPath())
 	}
-	v, err := compiler.Compile(md, skel)
+	env, err := runtime.CompileEnv(ctx, e.runner(), md, e.Env.CoreBin, isExecutable(e.Env.CoreBin), e.Warn)
+	if err != nil {
+		return e.fail("v4 编译未通过: inbound_router_addrs@inbound（无法只读获取路由器自身地址，拒绝生成外部回连入站）")
+	}
+	v, err := compiler.CompileEnv(md, skel, env)
 	if err != nil {
 		return e.fail("v4 编译未通过: " + compiler.FailCodes(compiler.ErrFindings(err)))
 	}

@@ -1,0 +1,179 @@
+package compiler
+
+import (
+	"net/netip"
+	"strings"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/inbound"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
+)
+
+// Env is the runtime input of a compile, collected by the caller during
+// sync (never by a read-only report): the router addresses for the
+// inbound isolation prefix and the Mihomo core version.
+type Env struct {
+	RouterAddrs []netip.Prefix
+	// CoreChecked: a core binary is installed, so the minimum core
+	// versions are enforced; Core is its version ("" when unreadable).
+	CoreChecked bool
+	Core        string
+}
+
+// auditEnv lets the read-only audit compile the structure without ever
+// collecting router addresses (RFC 5737 documentation address; the text
+// is discarded and the core gate is not applied).
+var auditEnv = Env{RouterAddrs: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")}}
+
+// listenerModel is the structural view of one emitted listener.
+type listenerModel struct {
+	name, rule string
+	hasProxy   bool
+}
+
+// CoreRequirement is the highest minimum core the intent needs: outbound
+// MinCore of every self node protocol and InboundMinCore of every enabled
+// listener protocol (intent.BaseCore when nothing needs more).
+func CoreRequirement(md Mode) (need, finding string) {
+	need = intent.BaseCore()
+	raise := func(v, code string) {
+		if !intent.CoreAtLeast(need, v) {
+			need, finding = v, code
+		}
+	}
+	if md.Vault != nil {
+		for _, n := range asList(md.Intent.Doc["self_nodes"]) {
+			c, _ := md.Vault.Cred(asStr(asMap(n)["node_ref"]))
+			if spec, ok := intent.Protocol(c.Fields["protocol"]); ok {
+				raise(spec.MinCore(), "outbound_core_version")
+			}
+		}
+	}
+	for _, l := range inbound.Listeners(md.Intent.Doc) {
+		if spec, ok := intent.Protocol(l.Protocol); ok {
+			raise(spec.InboundMinCore(), "inbound_core_version")
+		}
+	}
+	return need, finding
+}
+
+// coreGate fails closed when an installed core is older than what the
+// intent needs, or its version is unreadable while anything above the
+// base core is needed.
+func coreGate(md Mode, env Env) []Finding {
+	if !env.CoreChecked {
+		return nil
+	}
+	need, code := CoreRequirement(md)
+	if code == "" || intent.CoreAtLeast(env.Core, need) {
+		return nil
+	}
+	return []Finding{{code, sevFail, "core"}}
+}
+
+// inboundBlock builds the listener block (nil text when there is none).
+func inboundBlock(doc map[string]any, st *vault.Store, env Env, m *model) (string, []Finding) {
+	ls := inbound.Listeners(doc)
+	if len(ls) == 0 {
+		return "", nil
+	}
+	b, err := inbound.Build(ls, st, env.RouterAddrs, inbound.LANAllow(doc), m.rules)
+	if err != nil {
+		return "", []Finding{{err.Error(), sevFail, "inbound"}}
+	}
+	for _, l := range ls {
+		m.listeners = append(m.listeners, listenerModel{name: l.Name(), rule: l.Name()})
+	}
+	m.subRules = b.SubRules
+	return b.Text, nil
+}
+
+// inboundChecks: every listener routes only through its own sub-rule set
+// (rule: hn_in_<id>, never proxy:), every set has the isolation prefix,
+// a single final MATCH and known targets, and its tail is the full main
+// rule list or MATCH,DIRECT.
+func (c *checker) inboundChecks() {
+	for _, l := range c.m.listeners {
+		p := "listeners." + l.name
+		if l.hasProxy {
+			c.add("inbound_proxy_key", sevFail, p)
+		}
+		if l.rule != l.name || !strings.HasPrefix(l.name, inbound.NamePrefix) || c.m.subRules[l.rule] == nil {
+			c.add("inbound_rule", sevFail, p)
+		}
+	}
+	for name, rules := range c.m.subRules {
+		p := "sub-rules." + name
+		if inbound.CheckSubRule(rules) != nil {
+			c.add("inbound_isolation", sevFail, p)
+			continue
+		}
+		for _, r := range rules {
+			if !c.known(ruleTarget(r)) {
+				c.add("rule_target", sevFail, p)
+			}
+		}
+		if !tailOK(rules, c.m.rules) {
+			c.add("inbound_route", sevFail, p)
+		}
+	}
+}
+
+func ruleTarget(r string) string {
+	f := strings.Split(r, ",")
+	if f[0] == "MATCH" && len(f) == 2 {
+		return f[1]
+	}
+	if len(f) >= 3 {
+		return f[2]
+	}
+	return ""
+}
+
+func tailOK(rules, main []string) bool {
+	if len(rules) > 0 && rules[len(rules)-1] == "MATCH,DIRECT" {
+		return true
+	}
+	return len(main) > 0 && len(rules) >= len(main) && strings.Join(rules[len(rules)-len(main):], "\n") == strings.Join(main, "\n")
+}
+
+// readListeners / readSubRules re-read the inbound block (I-5, audit).
+func readListeners(m *model, n *policy.BoundedNode) bool {
+	items, ok := seqOrEmpty(n)
+	for _, it := range items {
+		l := listenerModel{name: scalar(get(it, "name")), rule: scalar(get(it, "rule")), hasProxy: get(it, "proxy") != nil}
+		if l.name == "" {
+			return false
+		}
+		m.listeners = append(m.listeners, l)
+	}
+	return ok
+}
+
+func readSubRules(m *model, n *policy.BoundedNode) bool {
+	if n == nil || n.Kind != policy.YMap {
+		return false
+	}
+	m.subRules = map[string][]string{}
+	for i, k := range n.Keys {
+		r, ok := strList(n.Vals[i])
+		if !ok {
+			return false
+		}
+		m.subRules[k] = r
+	}
+	return true
+}
+
+func subRulesEqual(a, b map[string][]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if strings.Join(v, "\n") != strings.Join(b[k], "\n") {
+			return false
+		}
+	}
+	return true
+}

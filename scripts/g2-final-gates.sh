@@ -8,13 +8,17 @@ cd "$ROOT"
 TMP="${RUNNER_TEMP:-$(mktemp -d)}"
 mkdir -p "$TMP"
 
-echo "== gate 1: stripped dual-arch build, 5 MiB cap"
-CGO_ENABLED=0 go build -ldflags="-s -w" -o ./homenet-amd64 ./cmd/homenet
-CGO_ENABLED=0 GOARCH=arm64 go build -ldflags="-s -w" -o ./homenet-arm64 ./cmd/homenet
+# T-C V2-3: plan A size gate (hard limit 5.5 MiB = 5767168 B, trigger #1
+# warning line 5.25 MiB = 5505024 B, warning only), built with the same
+# -trimpath -buildvcs=false flags as SIZE_BASE and the IPK binaries.
+echo "== gate 1: stripped dual-arch build, plan A limit 5.5 MiB (trigger #1 warning 5.25 MiB)"
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ./homenet-amd64 ./cmd/homenet
+CGO_ENABLED=0 GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ./homenet-arm64 ./cmd/homenet
 for bin in ./homenet-amd64 ./homenet-arm64; do
   sz=$(stat -c%s "$bin")
   echo "$bin stripped size: $sz bytes"
-  [ "$sz" -le 5242880 ] || { echo "FAIL: $bin exceeds 5 MiB"; exit 1; }
+  [ "$sz" -le 5767168 ] || { echo "FAIL: $bin exceeds the plan A hard limit 5767168 B (5.5 MiB)"; exit 1; }
+  [ "$sz" -le 5505024 ] || echo "::warning::WARN: $bin stripped $sz B exceeds trigger #1 line 5505024 B"
 done
 
 echo "== gate 2: Go vs the frozen 102-case golden corpus (byte identical)"
@@ -83,6 +87,31 @@ for ver in v1.19.2 v1.19.34; do
   chmod 755 "$bin"
   "$bin" -v
   "$bin" -t -d "$FIX" -f "$CFG"
+done
+# PR-V2-3: v4 compiler output on both cores (synthetic fixtures written by
+# internal/compiler TestWriteCoreCheckFixtures). v1.19.2 has no trojan /
+# anytls inbound and no anytls outbound: those configs must be refused by
+# the compiler for a v1.19.2 core (*.v1.19.2 verdict) and pass -t on v1.19.34.
+V4FIX="$TMP/v4core"
+mkdir -p "$V4FIX/rule_provider"
+HOMENET_CORE_FIXTURE_DIR="$V4FIX/cfg" go test -count=1 -run '^TestWriteCoreCheckFixtures$' ./internal/compiler
+for f in v4-plain-base v4-inbound-base; do
+  grep -qx 'accepted' "$V4FIX/cfg/$f.v1.19.2" || { echo "FAIL: $f must be accepted for v1.19.2"; exit 1; }
+done
+for f in v4-plain v4-inbound-full; do
+  grep -q '^refused:.*core_version' "$V4FIX/cfg/$f.v1.19.2" || { echo "FAIL: $f must be refused for v1.19.2"; exit 1; }
+  echo "$f on v1.19.2: $(cat "$V4FIX/cfg/$f.v1.19.2") (compiler refusal, as required)"
+done
+v4t() {
+  echo "--- mihomo $1 -t $2"
+  "$TMP/mihomo-$1" -t -d "$V4FIX" -f "$V4FIX/cfg/$2" || { echo "FAIL: mihomo $1 -t $2"; exit 1; }
+}
+# portable-anytls.yaml is v1.19.34 only (no anytls outbound on v1.19.2).
+for cfg in v4-plain-base.yaml v4-inbound-base.yaml portable-ss2022.yaml portable-vless_reality.yaml portable-trojan.yaml; do
+  v4t v1.19.2 "$cfg"
+done
+for cfg in v4-plain.yaml v4-plain-base.yaml v4-inbound-base.yaml v4-inbound-full.yaml portable-ss2022.yaml portable-vless_reality.yaml portable-trojan.yaml portable-anytls.yaml; do
+  v4t v1.19.34 "$cfg"
 done
 
 echo "== gate 5: native Go sync --dry-run maxrss <= 48 MiB"

@@ -191,6 +191,81 @@ func postListener(v *validator, p string, m, out map[string]any) {
 	} else if needCert {
 		v.add(join(p, "cert_ref"), vault.CodeRequired)
 	}
+	v.realityFields(p, m, out, proto == "vless-reality")
+}
+
+// realityFields checks the optional Reality camouflage target: dest is
+// "host:port" and every server name a public domain (no IP literal, no
+// single label, no local/internal suffix; nothing is resolved here).
+func (v *validator) realityFields(p string, m, out map[string]any, reality bool) {
+	if x, has := m["reality_dest"]; has {
+		q := join(p, "reality_dest")
+		switch s, ok := v.str(q, x, 260); {
+		case !reality:
+			v.add(q, vault.CodeConflict)
+		case !ok:
+		case !realityDest(s):
+			v.add(q, vault.CodePattern)
+		default:
+			out["reality_dest"] = strings.ToLower(s)
+		}
+	}
+	x, has := m["reality_server_names"]
+	if !has {
+		return
+	}
+	q := join(p, "reality_server_names")
+	if !reality {
+		v.add(q, vault.CodeConflict)
+		return
+	}
+	arr, ok := v.array(q, x, 1, MaxRealitySNI)
+	if !ok {
+		return
+	}
+	names := []any{}
+	for i, it := range arr {
+		s, ok := v.str(idx(q, i), it, 253)
+		switch {
+		case !ok:
+		case !PublicDomain(s):
+			v.add(idx(q, i), vault.CodePattern)
+		default:
+			names = append(names, strings.ToLower(s))
+		}
+	}
+	if len(names) == len(arr) {
+		out["reality_server_names"] = names
+	}
+}
+
+func realityDest(s string) bool {
+	i := strings.LastIndexByte(s, ':')
+	if i <= 0 {
+		return false
+	}
+	n, err := strconv.Atoi(s[i+1:])
+	return err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == s[i+1:] && PublicDomain(s[:i])
+}
+
+// internalSuffixes are names that never denote a public host.
+var internalSuffixes = []string{".local", ".lan", ".home.arpa", ".localdomain", ".internal", ".intranet", ".home", ".corp", ".arpa", ".localhost", ".invalid", ".test"}
+
+// PublicDomain reports a multi-label DNS name that is not an IP literal,
+// localhost or an internal suffix (and whose last label is not numeric).
+func PublicDomain(s string) bool {
+	s = strings.ToLower(s)
+	if _, err := netip.ParseAddr(strings.Trim(s, "[]")); err == nil || !vault.ValidDomain(s) || !strings.Contains(s, ".") || s == "localhost" {
+		return false
+	}
+	for _, suf := range internalSuffixes {
+		if strings.HasSuffix(s, suf) {
+			return false
+		}
+	}
+	last := s[strings.LastIndexByte(s, '.')+1:]
+	_, err := strconv.Atoi(last)
+	return err != nil
 }
 
 func (v *validator) listenOK(p, s string, mode any) bool {

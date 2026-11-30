@@ -12,7 +12,7 @@ mkdir -p "$TMP"
 PKG="$ROOT/packaging/homenet"
 SHARE_PREFIX="usr/share/homenet/"
 
-echo "== gate 1: blueprint §1.3 stripped static build, both arches, <=5 MiB"
+echo "== gate 1: blueprint §1.3 stripped static build, both arches, plan A limit 5.5 MiB (trigger #1 warning 5.25 MiB)" # T-C V2-3
 VERSION="$(git describe --always --dirty 2>/dev/null || echo unknown)"
 for arch in amd64 arm64; do
   CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOAMD64=v1 go build -trimpath -buildvcs=false \
@@ -22,7 +22,8 @@ for arch in amd64 arm64; do
   bin="$TMP/homenet-$arch"
   sz=$(stat -c%s "$bin")
   echo "linux/$arch stripped size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
-  [ "$sz" -le 5242880 ] || { echo "FAIL: linux/$arch stripped binary exceeds 5 MiB"; exit 1; }
+  [ "$sz" -le 5767168 ] || { echo "FAIL: linux/$arch stripped binary exceeds the plan A hard limit 5767168 B (5.5 MiB)"; exit 1; } # T-C V2-3
+  [ "$sz" -le 5505024 ] || echo "::warning::WARN: linux/$arch stripped $sz B exceeds trigger #1 line 5505024 B"
   file "$bin" | tee "$TMP/file-$arch.txt"
   grep -q 'statically linked' "$TMP/file-$arch.txt" || { echo "FAIL: linux/$arch not statically linked"; exit 1; }
   go version -m "$bin" | grep -q 'CGO_ENABLED=0' || { echo "FAIL: linux/$arch not CGO_ENABLED=0"; exit 1; }
@@ -66,9 +67,9 @@ build_and_check() {
   pkgarch="$1"; bin="$2"
   out="$TMP/ipk-$pkgarch"
   sh "$PKG/build-ipk.sh" "$pkgarch" "$bin" "$out"
-  ipk="$out/homenet_1.0.0-6_${pkgarch}.ipk"
+  ipk="$out/homenet_1.0.0-7_${pkgarch}.ipk"
   sz=$(stat -c%s "$ipk")
-  echo "homenet_1.0.0-6_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
+  echo "homenet_1.0.0-7_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
   [ "$sz" -le 2621440 ] || { echo "FAIL: $pkgarch IPK exceeds 2.5 MiB"; exit 1; }
   x="$out/x"; mkdir -p "$x/outer" "$x/root" "$x/ctrl"
   tar -xzf "$ipk" -C "$x/outer"
