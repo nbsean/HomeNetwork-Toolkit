@@ -71,8 +71,20 @@
 .hn-draftbar[hidden], .hn-fwbanner[hidden] { display: none; }
 .hn-fwbanner { font-weight: bold; }
 .hn-overlay { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, .45); display: flex; align-items: center; justify-content: center; }
-.hn-modal { background: var(--hn-surface); color: var(--hn-fg); width: min(94vw, 640px); max-height: 90vh; overflow: auto; padding: .8em 1em; border: 1px solid var(--hn-border); box-sizing: border-box; }
-.hn-modal-foot { margin-top: .8em; display: flex; flex-wrap: wrap; gap: .4em; }
+.hn-modal { background: var(--hn-surface); color: var(--hn-fg); width: min(94vw, 640px); max-height: 90vh; overflow: auto; padding: .8em 1em 0; border: 1px solid var(--hn-border); box-sizing: border-box; scroll-padding-bottom: 4.5em; }
+/* Action row pinned to the bottom of the scrolling dialog: always fully
+ * visible, opaque on both themes, spanning the padding (no gap below). */
+.hn-modal-foot { position: sticky; bottom: 0; z-index: 1; background: var(--hn-surface); border-top: 1px solid var(--hn-border); margin: .8em -1em 0; padding: .6em 1em .8em; display: flex; flex-wrap: wrap; gap: .4em; }
+/* One-click deploy dialog: compact rows, scrolled result and log areas. */
+.hn-deploy .hn-deploy-form .cbi-value { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .6em; margin: 0 0 .3em; padding: 0; }
+.hn-deploy .hn-deploy-form .cbi-value-title { flex: 0 0 8em; margin: 0; padding: 0; float: none; width: auto; text-align: left; }
+.hn-deploy .hn-deploy-form .cbi-value-field { flex: 1 1 14em; min-width: 0; margin: 0; padding: 0; }
+.hn-deploy .hn-deploy-form .hn-hint { font-size: .85em; }
+.hn-deploy .hn-deploy-stage { margin: .3em 0; }
+.hn-deploy .hn-taskbar { margin: 0 0 .5em; padding: .3em .6em; }
+.hn-deploy .hn-task-log { max-height: 6em; }
+.hn-deploy .hn-deploy-result { max-height: 12em; overflow: auto; }
+.hn-deploy .hn-deploy-result .alert-message, .hn-deploy .hn-deploy-result p { margin: .2em 0 .4em; }
 .hn-subtabs { display: flex; flex-wrap: wrap; gap: .3em; margin: .5em 0; }
 .hn-subtabs [aria-selected="true"] { border-bottom: 3px solid var(--hn-accent); font-weight: bold; }
 .hn-secret-view { white-space: pre-wrap; word-break: break-all; max-height: 18em; overflow: auto; border: 1px solid var(--hn-border); padding: .4em; }

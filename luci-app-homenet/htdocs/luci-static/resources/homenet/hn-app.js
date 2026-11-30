@@ -213,7 +213,9 @@
 				doc: doc, h: h, api: api, guard: guard, taskbar: taskbar, confirm: confirmFn, perms: state.perms,
 				host: rootNode, section: section, notice: notice, table: table, val: val, yesNo: yesNo,
 				errText: errText, writeButton: writeButton, runTask: runTask, refreshStatus: refreshStatus,
-				reload: function () { return show(state.page); }, timers: opts.timers, deps: opts.deps
+				reload: function () { return show(state.page); }, timers: opts.timers, deps: opts.deps,
+				// View switch only (no task is started by it).
+				go: function (id) { return show(id); }
 			};
 		}
 
@@ -342,7 +344,8 @@
 		// group is a convenience; rpcd's ACL check on every call is the actual
 		// boundary, whatever this check returns.
 		var permNames = [ 'task_start_probe', 'task_start_sync', 'task_start_apply', 'task_start_rollback',
-			'intent_set', 'secret_set', 'inbound_rotate', 'inbound_export', 'task_start_nezha_pull', 'nezha_import' ];
+			'intent_set', 'secret_set', 'inbound_rotate', 'inbound_export', 'task_start_nezha_pull', 'nezha_import',
+			'task_start_vps_deploy' ];
 		var rootNode = h('div', { 'class': 'hn-root' });
 		var ready = Promise.all(permNames.map(function (m) { return api.can(m); })).then(function (r) {
 			permNames.forEach(function (m, i) { state.perms[m] = r[i]; });

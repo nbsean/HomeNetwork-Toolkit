@@ -15,27 +15,27 @@
 	var NULL_SID = '00000000000000000000000000000000';
 	var RPC_ACCESS_DENIED = -32002;
 
-	// The 20 registered backend methods and their rpcd ACL group.
+	// The 21 registered backend methods and their rpcd ACL group.
 	var REAL = {
 		status: 'read', audit: 'read', snapshots: 'read', task_status: 'read',
 		intent_get: 'read', secret_list: 'read', audit_v4: 'read', render_report: 'read', nezha_status: 'read',
 		task_start_probe: 'diag', task_start_nezha_pull: 'diag',
 		task_start_sync: 'admin', task_start_apply: 'admin', task_start_rollback: 'admin',
 		intent_set: 'admin', secret_set: 'admin', secret_delete: 'admin',
-		inbound_rotate: 'admin', inbound_export: 'admin', nezha_import: 'admin'
+		inbound_rotate: 'admin', inbound_export: 'admin', nezha_import: 'admin',
+		task_start_vps_deploy: 'admin'
 	};
 
 	// Planned methods without a backend yet. They are never sent to rpcd; the
 	// adapter answers UI_NOT_INTEGRATED unless a development transport is active.
-	var PENDING = [ 'task_start_vps_deploy' ];
+	// Empty since task_start_vps_deploy became a registered (admin) method.
+	var PENDING = [];
 
 	// intent.json data-layer key names (v2.1 schema). They are only used to
 	// read and write the intent object and are never rendered; every page
 	// module goes through these two constants.
 	var SUB_KEY = 'airports'; // intent.json data-layer key (v2.1 schema), never rendered
 	var VIA_SUB_KEY = 'airport'; // intent.json data-layer key (v2.1 schema), never rendered
-	// self_nodes[].mode closed set (schema; not part of intent_get.enums).
-	var NODE_MODES = [ 'direct', 'relay' ];
 
 	var TASK_ID = /^t-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/;
 	var SID = /^[0-9a-f]{32}$/;
@@ -312,6 +312,9 @@
 				return invoke('task_start_apply', typeof gen === 'string' && gen ? { generation_id: gen } : {});
 			},
 			startNezhaPull: function () { return invoke('task_start_nezha_pull', {}); },
+			// One-click VPS deploy (admin). The caller builds params at submit
+			// time and drops it (with the one-time deploy_pat) right after.
+			startVpsDeploy: function (params) { return invoke('task_start_vps_deploy', params || {}); },
 			renderReport: function (id) {
 				if (typeof id !== 'string' || !TASK_ID.test(id))
 					return Promise.resolve(fail('UI_INVALID_TASK_ID'));
@@ -376,7 +379,6 @@
 	HN.PENDING_METHODS = PENDING.slice();
 	HN.SUB_KEY = SUB_KEY;
 	HN.VIA_SUB_KEY = VIA_SUB_KEY;
-	HN.NODE_MODES = NODE_MODES.slice();
 	HN.parseReply = parseReply;
 	HN.createQwrtClient = createQwrtClient;
 	HN.createLuci2Client = createLuci2Client;

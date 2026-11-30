@@ -1,5 +1,6 @@
 import { test, expect, TABS, loginQwrt, openTab, shot, writesOf, SHIPPED_SCRIPTS, REAL_METHODS, NEW_PAGE_METHODS, GEN, homenetMethods, callsOf, modal } from '../fixtures';
 import { runLoopToApply } from './loop-helpers';
+import { openDeploy, fillDeploy, submitDeploy, DEPLOY_PARAMS } from './deploy-helpers';
 
 test('QWRT host: login, overview data and in-app tab switching without reload', async ({ page, stub }) => {
   await stub.reset();
@@ -43,6 +44,8 @@ test('release mode: exactly the 7 shipped scripts, no mock, only registered meth
   const l = await stub.log();
   const all = homenetMethods(l);
   expect(all.filter((m) => !(REAL_METHODS as readonly string[]).includes(m)), 'only registered methods').toEqual([]);
+  // PR-UI-3: task_start_vps_deploy is registered (admin), yet page visits never send it.
+  expect(await page.evaluate(() => (window as any).HomeNet.REAL_METHODS.includes('task_start_vps_deploy'))).toBe(true);
   expect(all).not.toContain('task_start_vps_deploy');
   // Read-only page visits: the routing / inbound / maint pages read intent_get,
   // nezha_status, status and snapshots only; nothing is written.
@@ -94,25 +97,49 @@ test('declared method set: driving every new-page action calls exactly methods_c
   expect(ui).toEqual([...NEW_PAGE_METHODS].filter((m) => m !== 'secret_delete' && m !== 'audit_v4').sort());
   expect(used.filter((m) => !(REAL_METHODS as readonly string[]).includes(m))).toEqual([]);
   expect(homenetMethods(l)).toContain('audit_v4');
+  // Driving every other write flow (save, loop, apply, rotate, export, pull, import) never deploys.
   expect(homenetMethods(l)).not.toContain('task_start_vps_deploy');
   expect(callsOf(l, 'task_start_apply').map((e) => e.params.generation_id)).toEqual([GEN]);
 });
 
-test('task_start_vps_deploy is not integrated: never sent, the adapter answers 尚未接入', async ({ page, stub }) => {
+// PR-UI-1/2 asserted vps_deploy was PENDING and answered 尚未接入. PR-UI-3
+// registers it (admin) and empties PENDING. Same strength: the registry is
+// exact (21, PENDING []), the generic paths (pending / call) still refuse it
+// without a request, page visits and an opened-then-closed dialog send
+// nothing, and only an explicit submit sends it, exactly once.
+test('task_start_vps_deploy is a registered admin method: PENDING is [], never sent except once on explicit submit', async ({ page, stub }) => {
   await stub.reset();
   await loginQwrt(page);
-  for (const t of TABS) await openTab(page, t);
+  for (const t of TABS.slice(0, 3)) {
+    await openTab(page, t);
+    expect(await page.locator('body').innerText()).not.toMatch(/部署 VPS|一键部署/);
+  }
+  await openTab(page, '维护与同步');
   const r = await page.evaluate(async () => {
     const HN = (window as any).HomeNet;
     const api = HN.createApi(HN.pickTransport({ kind: 'qwrt', endpoint: '/ubus', onAuthRequired: () => null }));
     const a = await api.pending('task_start_vps_deploy', {});
     const b = await api.call('task_start_vps_deploy', {});
-    return { a: a.code, b: b.code, text: HN.errText(a), pending: HN.PENDING_METHODS };
+    return { a: a.code, b: b.code, pending: HN.PENDING_METHODS, real: HN.REAL_METHODS.length, has: HN.REAL_METHODS.includes('task_start_vps_deploy'),
+      modes: HN.NODE_MODES === undefined };
   });
-  expect(r).toEqual({ a: 'UI_NOT_INTEGRATED', b: 'UI_NOT_INTEGRATED', text: '尚未接入（UI_NOT_INTEGRATED）', pending: ['task_start_vps_deploy'] });
+  expect(r).toEqual({ a: 'UI_NOT_INTEGRATED', b: 'UI_NOT_INTEGRATED', pending: [], real: 21, has: true, modes: true });
+  expect(REAL_METHODS).toHaveLength(21);
+  expect(REAL_METHODS).toContain('task_start_vps_deploy');
+  expect(callsOf(await stub.log(), 'task_start_vps_deploy')).toEqual([]);
+  // Open the dialog, fill it and close it: still nothing sent.
+  await openDeploy(page);
+  await fillDeploy(page);
+  await modal(page, 'vps-deploy').locator('.hn-modal-close').click();
+  await expect(modal(page, 'vps-deploy')).toHaveCount(0);
+  expect(callsOf(await stub.log(), 'task_start_vps_deploy')).toEqual([]);
+  // Explicit submit: exactly one request with exactly the whitelisted params.
+  await openDeploy(page);
+  const m = await submitDeploy(page);
+  await expect(m.locator('.hn-deploy-result')).toHaveAttribute('data-result', 'VPS_DEPLOY_OK', { timeout: 20_000 });
   const l = await stub.log();
-  expect(callsOf(l, 'task_start_vps_deploy')).toEqual([]);
-  expect(await page.locator('body').innerText()).not.toMatch(/部署 VPS|一键部署/);
+  expect(callsOf(l, 'task_start_vps_deploy').map((e) => e.params)).toEqual([DEPLOY_PARAMS]);
+  expect(writesOf(l)).toHaveLength(1);
 });
 
 // Backend missing (ubus METHOD_NOT_FOUND) or returning errors: the pages show

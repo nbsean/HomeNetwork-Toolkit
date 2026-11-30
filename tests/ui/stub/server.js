@@ -7,10 +7,11 @@
 // - Serves host pages in release mode (no development transport is ever
 //   injected): /qwrt.html is built from the real console.htm shell, and
 //   /luci2.html runs the real LuCI 2 console.js view with a minimal L stub.
-// - Answers /ubus JSON-RPC (session.login, session.access and the 20 registered
+// - Answers /ubus JSON-RPC (session.login, session.access and the 21 registered
 //   homenet methods) with switchable fault scenarios and records every call.
 //   Every value is synthetic; canary strings mark credentials so tests can
-//   prove they leave the DOM.
+//   prove they leave the DOM. The one-time deploy_pat is never stored or
+//   echoed: the call log keeps only a fixed redaction marker for it.
 // Listens on 127.0.0.1 only. Node standard library only.
 const http = require('node:http');
 const fs = require('node:fs');
@@ -46,7 +47,17 @@ function defaults() {
 		intentSet: 'ok',       // 'ok' | 'conflict' | 'validation'
 		report: 'clean',       // render_report: 'clean' | 'warn' | 'fail' | 'stale'
 		applyStale: false,     // task_start_apply{generation_id} answers E_STALE
-		nezhaPull: 'ok'        // task_start_nezha_pull result: 'ok' | 'timeout'
+		nezhaPull: 'ok',       // task_start_nezha_pull result: 'ok' | 'timeout'
+		// task_start_vps_deploy: 'ok' | 'imported' | 'failed' | 'timeout' |
+		// 'running' (never ends) | 'pending_tx' (start answers E_PENDING_TX) |
+		// 'validation' (start answers E_VALIDATION with deployErrors)
+		deploy: 'ok',
+		deployReason: 'pat_scope_insufficient', // reason of VPS_DEPLOY_FAILED
+		deployPatReject: false, // a well-formed deploy_pat is rejected (E_VALIDATION path=deploy_pat)
+		deployErrors: [ { path: 'vps_id', code: 'enum' }, { path: 'odd.path[0]', code: 'pattern' } ],
+		noNodeModes: false,    // intent_get.enums without node_modes (older backend)
+		emptyWhitelist: false, // intent.nezha.vps_whitelist = [] (applied by reset)
+		reportNoGen: false     // render_report.generation_id = ''
 	};
 }
 
@@ -70,6 +81,7 @@ function reset(over) {
 	rev = 3;
 	secrets = fixtureSecrets();
 	intentDoc = fixtureIntent();
+	if (scn.emptyWhitelist) intentDoc.nezha.vps_whitelist = [];
 }
 
 function env(method, extra) {
@@ -97,8 +109,94 @@ const ENUMS = {
 	roles: [ 'standard', 'low_cost', 'fallback' ], route_modes: [ 'split_isolated', 'home_direct' ],
 	rule_profile: [ 'standard', 'minimal' ], rule_targets: [ 'DIRECT', 'REJECT', 'PROXY', 'pool:<id>' ],
 	rule_types: [ 'DOMAIN-SUFFIX', 'IP-CIDR' ], secret_types: [ 'url', 'token', 'node', 'domain_list', 'pem_pair', 'endpoint', 'inbound_cred' ],
-	sensitive_fallback: [ 'REJECT', 'PROXY' ]
+	sensitive_fallback: [ 'REJECT', 'PROXY' ], node_modes: [ 'direct', 'relay' ]
 };
+
+function enums() {
+	const e = Object.assign({}, ENUMS);
+	if (scn.noNodeModes) delete e.node_modes;
+	return e;
+}
+
+// ---- task_start_vps_deploy: closed typed whitelist (rpcd_task_vps_deploy.go
+// vpsDeployParams) and the value rules of nezha.DeployRequest.Validate.
+const CANARY_PAT = 'nzp_qa-canary-deploy-7f3a0c'; // synthetic, matches the PAT pattern
+const DEPLOY_SPEC = { vps_id: 'int', protocol: 'string', port: 'int', sni: 'string', dest: 'string', node_name: 'string',
+	region: 'string', auto_import: 'bool', deploy_pat: 'string' };
+const DEPLOY_OPTIONAL = [ 'auto_import' ];
+const RE_HOST = /^[a-zA-Z0-9.-]{3,128}$/;
+const RE_PAT = /^nzp_[A-Za-z0-9_-]{16,256}$/;
+const RE_NODE = /^[a-z0-9_]{1,24}$/;
+
+// The only form in which a deploy_pat ever reaches the call log.
+function redactPat(v) {
+	if (typeof v !== 'string') return '<redacted:' + typeof v + '>';
+	return v === CANARY_PAT ? '<redacted:canary>' : RE_PAT.test(v) ? '<redacted:valid>' : '<redacted:invalid>';
+}
+
+function typeOk(kind, v) {
+	return kind === 'int' ? Number.isInteger(v) : kind === 'bool' ? typeof v === 'boolean' : typeof v === 'string';
+}
+
+// Same as nezha.validHost (deploy.go:118): RE_HOST and vault.ValidDomain
+// (types.go:71-87): 1-253 bytes, '.'-separated labels of 1-63 [A-Za-z0-9-],
+// no leading or trailing '-', no empty label (so no '..' or trailing dot).
+function validHost(s) {
+	if (!RE_HOST.test(s) || s.length > 253) return false;
+	return s.split('.').every((l) => l.length >= 1 && l.length <= 63 && /^[A-Za-z0-9-]+$/.test(l) && l[0] !== '-' && l[l.length - 1] !== '-');
+}
+
+function deployField(p) {
+	const cut = p.dest.indexOf(':');
+	const host = cut < 0 ? '' : p.dest.slice(0, cut), dp = cut < 0 ? '' : p.dest.slice(cut + 1);
+	if (p.vps_id < 1 || p.vps_id > 2147483647) return 'vps_id';
+	if (p.protocol !== 'vless-reality') return 'protocol';
+	if (p.port !== 443 && (p.port < 1024 || p.port > 65535)) return 'port';
+	if (!validHost(p.sni)) return 'sni';
+	if (!validHost(host) || !/^[1-9][0-9]{0,4}$/.test(dp) || Number(dp) > 65535) return 'dest';
+	if (!RE_NODE.test(p.node_name)) return 'node_name';
+	if (ENUMS.regions.indexOf(p.region) < 0) return 'region';
+	return '';
+}
+
+function startDeploy(method, p) {
+	const vErr = (errors) => Object.assign(bizErr(method, 'E_VALIDATION'), { code: 'E_VALIDATION', errors: errors });
+	const keys = Object.keys(p).filter((k) => k !== 'ubus_rpc_session');
+	const bad = keys.some((k) => !DEPLOY_SPEC[k] || !typeOk(DEPLOY_SPEC[k], p[k])) ||
+		Object.keys(DEPLOY_SPEC).some((k) => DEPLOY_OPTIONAL.indexOf(k) < 0 && !keys.includes(k));
+	if (bad) return bizErr(method, 'E_INVALID_PARAM', 'invalid parameters');
+	const f = deployField(p);
+	if (f) return vErr([ { path: f, code: 'pattern' } ]);
+	if (!RE_PAT.test(p.deploy_pat) || scn.deployPatReject) return vErr([ { path: 'deploy_pat', code: 'pattern' } ]);
+	if (intentDoc.nezha.vps_whitelist.indexOf(p.vps_id) < 0) return vErr([ { path: 'vps_id', code: 'enum' } ]);
+	if (scn.pending || scn.deploy === 'pending_tx')
+		return bizErr(method, 'E_PENDING_TX', 'an unfinished transaction exists; only task_start_rollback is allowed');
+	if (scn.deploy === 'validation') return vErr(scn.deployErrors);
+	const id = 't-20260101T000000Z-' + ('0000000' + (++seq).toString(16)).slice(-8);
+	tasks[id] = { action: 'vps_deploy', polls: 0 };
+	return { ok: true, schema_version: 1, method: method, task_id: id, action: 'vps_deploy', state: 'queued', accepted_at: NOW };
+}
+
+// task_status of a vps_deploy task: stage lines in log_tail ("stage N:"),
+// deadline 300 s, poll number in the tail so tests can follow each poll.
+function deployStatus(id, t) {
+	const mode = scn.deploy;
+	const done = mode !== 'running' && !scn.stale && t.polls >= scn.taskPolls;
+	const tail = [];
+	for (let i = 1; i <= Math.min(t.polls, 3); i++) tail.push('[homenet] vps deploy: stage ' + (i === 3 ? '3/4' : i) + ': qa');
+	let state = 'running', rc = null, reason = null, exit = null;
+	if (done) {
+		if (mode === 'timeout') { state = 'timed_out'; rc = 'E_TIMEOUT'; reason = 'deadline_exceeded'; exit = 124; }
+		else if (mode === 'failed') { state = 'failed'; rc = 'VPS_DEPLOY_FAILED'; reason = scn.deployReason; exit = 1; }
+		else { state = 'succeeded'; rc = mode === 'imported' ? 'VPS_DEPLOY_IMPORTED' : 'VPS_DEPLOY_OK'; exit = 0; tail.push('[homenet] vps deploy: stage 5: qa'); }
+	}
+	tail.push('[homenet] qa poll ' + t.polls);
+	return env('task_status', {
+		task_id: id, action: 'vps_deploy', state: state, stale: scn.stale && !done, accepted_at: NOW, started_at: NOW,
+		finished_at: done ? NOW : null, deadline_seconds: 300, exit_code: exit, result_code: rc, reason: reason,
+		generation_id: null, log_tail: tail
+	});
+}
 
 function fixtureIntent() {
 	const d = { schema_version: 1 };
@@ -157,7 +255,7 @@ function reportBody() {
 	const fs = { clean: [], warn: [ { code: 'rule_order_shadow', severity: 'warn', path: 'custom_rules' } ],
 		fail: [ { code: 'i1_cycle', severity: 'fail', path: 'self_nodes[0].via' }, { code: 'rule_order_shadow', severity: 'warn', path: 'custom_rules' } ] }[scn.report] || [];
 	return env('render_report', {
-		mode: 'v4', generation_id: GEN, intent_sha256: '0'.repeat(64), secrets_sha256: '1'.repeat(64), compiler_version: 'qa',
+		mode: 'v4', generation_id: scn.reportNoGen ? '' : GEN, intent_sha256: '0'.repeat(64), secrets_sha256: '1'.repeat(64), compiler_version: 'qa',
 		diff: { groups: { added: [ 'QA-G-NEW' ], removed: [], modified: [ 'QA-G-MAIN' ] }, proxies: { before: 3, after: 4, delta: 1 },
 			rules: [ 'C1', 'C2', 'C3' ].map((n, i) => ({ segment: n, before: i, after: i + 1, delta: 1 })) },
 		findings: fs, can_apply: !fs.some((f) => f.severity === 'fail'), report_sha256: '2'.repeat(64)
@@ -194,8 +292,8 @@ function v2(method, p) {
 	switch (method) {
 	case 'intent_get':
 		return env('intent_get', { present: true, valid: true, revision: rev, sha256_prefix: 'abcd1234', intent: JSON.parse(JSON.stringify(intentDoc)),
-			errors: [], enums: ENUMS, secrets_meta: metas(),
-			capabilities: { features: { inbound_export: true, nezha_pull: true, v4_compiler: true, vps_deploy: false }, limits: { listeners: 4 } } });
+			errors: [], enums: enums(), secrets_meta: metas(),
+			capabilities: { features: { inbound_export: true, nezha_pull: true, v4_compiler: true, vps_deploy: true }, limits: { listeners: 4 } } });
 	case 'secret_list':
 		return env('secret_list', { secrets: metas() });
 	case 'intent_set':
@@ -273,6 +371,7 @@ function homenet(method, p) {
 		const t = tasks[p.task_id];
 		if (!t) return bizErr(method, 'E_NOT_FOUND', 'task not found');
 		t.polls++;
+		if (t.action === 'vps_deploy') return deployStatus(p.task_id, t);
 		const done = !scn.stale && t.polls >= scn.taskPolls;
 		const timeout = done && t.action === 'nezha_pull' && scn.nezhaPull === 'timeout';
 		const rc = !done ? null : timeout ? 'E_TIMEOUT' : t.action === 'probe' ? 'PROBE_OK' : t.action === 'nezha_pull' ? 'NEZHA_OK' : 'OK';
@@ -303,6 +402,8 @@ function homenet(method, p) {
 		tasks[id] = { action: action, polls: 0 };
 		return { ok: true, schema_version: 1, method: method, task_id: id, action: action, state: 'queued', accepted_at: NOW };
 	}
+	case 'task_start_vps_deploy':
+		return startDeploy(method, p);
 	default:
 		return { ok: false, schema_version: 1, method: 'unknown', error: 'E_USAGE', detail: 'unsupported method' };
 	}
@@ -424,6 +525,7 @@ async function ubus(req, res) {
 	const sid = p[0], object = p[1], method = p[2], params = p[3] || {};
 	const entry = { t: Date.now(), object: object, method: method, sid: sid, params: Object.assign({}, params) };
 	if (entry.params.password !== undefined) entry.params.password = '<redacted>';
+	if (entry.params.deploy_pat !== undefined) entry.params.deploy_pat = redactPat(entry.params.deploy_pat);
 	log.push(entry);
 	const fault = object === 'homenet' && scn.faults[method];
 	if (fault && fault.kind === 'hang')
