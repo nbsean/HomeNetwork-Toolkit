@@ -1,0 +1,246 @@
+package nezha
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
+)
+
+// PullSpec is one read-only pull. Token and URL live only in memory; they
+// reach curl through its stdin config and nothing else.
+type PullSpec struct {
+	Etc       string
+	URL       string // panel base URL (https), "/mcp" is appended
+	Token     string
+	Whitelist []int
+	Tools     []string
+	Call      Caller
+	Log       func(string)
+	Now       func() time.Time
+}
+
+// Outcome is the result of one pull.
+type Outcome struct {
+	ResultCode string
+	Reason     string
+	Warnings   []Warning
+	State      State
+}
+
+type listItem struct {
+	ID     int  `json:"id"`
+	Online bool `json:"online"`
+}
+
+type fsReadResult struct {
+	Content   string `json:"content"`
+	Encoding  string `json:"encoding"`
+	Size      int    `json:"size"`
+	SHA256    string `json:"sha256"`
+	Truncated bool   `json:"truncated"`
+}
+
+// Endpoint derives <panel>/mcp; ok=false for a URL with query or fragment.
+func Endpoint(panel string) (string, bool) {
+	if !strings.HasPrefix(panel, "https://") || strings.ContainsAny(panel, "?#") {
+		return "", false
+	}
+	return strings.TrimRight(panel, "/") + "/mcp", true
+}
+
+// Pull runs meta.whoami, server.list and one fs.read per whitelisted VPS.
+// Every failure keeps the last-known-good cache and makes the VPS unknown:
+// nothing is ever marked offline unless the panel itself reports it.
+func Pull(ctx context.Context, s PullSpec) Outcome {
+	now := s.Now
+	if now == nil {
+		now = time.Now
+	}
+	prev, _ := LoadState(s.Etc)
+	stamp := now().UTC().Format("2006-01-02T15:04:05Z")
+	url, ok := Endpoint(s.URL)
+	c := &client{call: s.Call, url: url, tok: s.Token, tools: allowedTools(s.Tools)}
+	st := State{SchemaVersion: 1, PulledAt: stamp, Warnings: []Warning{}}
+	if !ok {
+		return finish(s, prev, st, "panel_url")
+	}
+	if c.tools["meta.whoami"] {
+		var w whoami
+		if err := c.tool(ctx, "meta.whoami", nil, &w); err != nil {
+			return finish(s, prev, st, "whoami_"+FailClass(err))
+		}
+		st.Warnings = scopeWarnings(w, s.Whitelist)
+	}
+	online, listErr := c.serverList(ctx)
+	for _, id := range sortedIDs(s.Whitelist) {
+		st.VPS = append(st.VPS, c.pullOne(ctx, s, prev, id, online, listErr, stamp))
+	}
+	return finish(s, prev, st, "")
+}
+
+func (c *client) serverList(ctx context.Context) (map[int]bool, string) {
+	if !c.tools["server.list"] {
+		return nil, "server_list_disabled"
+	}
+	var out struct {
+		Servers []listItem `json:"servers"`
+	}
+	if err := c.tool(ctx, "server.list", nil, &out); err != nil {
+		return nil, "server_list_" + FailClass(err)
+	}
+	m := map[int]bool{}
+	for _, it := range out.Servers {
+		m[it.ID] = it.Online
+	}
+	return m, ""
+}
+
+// pullOne builds the state of one whitelisted VPS.
+func (c *client) pullOne(ctx context.Context, s PullSpec, prev State, id int, online map[int]bool, listErr, stamp string) VPS {
+	old, _ := prev.Find(id)
+	v := VPS{VPSID: id, Status: StatusUnknown, LastPullAt: stamp, LastOKAt: old.LastOKAt, Export: old.Export}
+	on, listed := online[id]
+	switch {
+	case listErr != "":
+		v.Reason = listErr
+	case !listed:
+		v.Reason = "not_listed" // not visible to the token: unknown, never read
+		return v
+	case !on:
+		v.Status = StatusOffline
+		return v
+	}
+	if !c.tools["fs.read"] {
+		v.Reason = firstNonEmpty(v.Reason, "fs_read_disabled")
+		return v
+	}
+	raw, reason := c.readExport(ctx, id)
+	if reason != "" {
+		v.Status, v.Reason = StatusUnknown, firstNonEmpty(v.Reason, reason)
+		return v
+	}
+	e, rej := ParseExport(raw, id)
+	if rej != "" {
+		v.Reject = rej
+		s.logf("vps " + strconv.Itoa(id) + ": export rejected (" + rej + "), cached copy kept")
+		return markListed(v, listed && on)
+	}
+	if err := writeExport(s.Etc, id, raw); err != nil {
+		v.Status, v.Reason = StatusUnknown, "cache_write"
+		return v
+	}
+	v.Export, v.ExportFresh, v.LastOKAt = exportMeta(e, stamp), true, stamp
+	return markListed(v, listed && on)
+}
+
+func markListed(v VPS, on bool) VPS {
+	if on {
+		v.Status, v.Reason = StatusOnline, ""
+	}
+	return v
+}
+
+// readExport is one fs.read of ExportPath with a transport integrity check.
+func (c *client) readExport(ctx context.Context, id int) ([]byte, string) {
+	var r fsReadResult
+	args := map[string]any{"server_id": id, "path": ExportPath, "length": MaxExportBytes + 1, "encoding": "utf8"}
+	if err := c.tool(ctx, "fs.read", args, &r); err != nil {
+		return nil, "fs_read_" + FailClass(err)
+	}
+	if r.Truncated || r.Size > MaxExportBytes || len(r.Content) > MaxExportBytes {
+		return nil, "fs_read_" + RejectTooLarge
+	}
+	sum := sha256.Sum256([]byte(r.Content))
+	if r.Encoding != "utf8" || r.Size != len(r.Content) || (r.SHA256 != "" && r.SHA256 != hex.EncodeToString(sum[:])) {
+		return nil, "fs_read_" + RejectTransport
+	}
+	return []byte(r.Content), ""
+}
+
+// finish settles the result code and persists state.json (LKG kept for
+// every VPS the pull could not refresh).
+func finish(s PullSpec, prev State, st State, reason string) Outcome {
+	if reason != "" {
+		for _, id := range sortedIDs(s.Whitelist) {
+			old, _ := prev.Find(id)
+			st.VPS = append(st.VPS, VPS{VPSID: id, Status: StatusUnknown, Reason: reason, LastPullAt: st.PulledAt, LastOKAt: old.LastOKAt, Export: old.Export})
+		}
+	}
+	if st.VPS == nil {
+		st.VPS = []VPS{}
+	}
+	fresh := 0
+	for _, v := range st.VPS {
+		if v.ExportFresh {
+			fresh++
+		}
+	}
+	switch {
+	case len(st.VPS) > 0 && fresh == len(st.VPS):
+		st.ResultCode = ResultOK
+	case fresh > 0:
+		st.ResultCode = ResultPartial
+	default:
+		st.ResultCode = ResultUnknown
+	}
+	if reason == "" && len(st.VPS) == 0 {
+		reason = "empty_whitelist"
+	}
+	st.Reason = reason
+	if err := saveCache(s.Etc, st); err != nil {
+		st.ResultCode, st.Reason = ResultUnknown, "cache_write"
+	}
+	return Outcome{ResultCode: st.ResultCode, Reason: st.Reason, Warnings: st.Warnings, State: st}
+}
+
+func saveCache(etc string, st State) error {
+	if err := ensureCache(etc); err != nil {
+		return err
+	}
+	return saveState(etc, st)
+}
+
+func writeExport(etc string, id int, raw []byte) error {
+	if err := ensureCache(etc); err != nil {
+		return err
+	}
+	return platform.WritePrivateFile(ExportFile(etc, id), raw)
+}
+
+func (s PullSpec) logf(line string) {
+	if s.Log != nil {
+		s.Log(line)
+	}
+}
+
+func sortedIDs(ids []int) []int {
+	out := append([]int(nil), ids...)
+	sort.Ints(out)
+	return out
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// WarningTokens renders warnings as closed tokens (task reason field).
+func WarningTokens(ws []Warning) string {
+	var out []string
+	for _, w := range ws {
+		t := w.Code
+		if w.VPSID != 0 {
+			t += "@" + strconv.Itoa(w.VPSID)
+		}
+		out = append(out, t)
+	}
+	return strings.Join(out, ",")
+}

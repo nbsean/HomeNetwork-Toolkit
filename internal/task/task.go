@@ -68,6 +68,8 @@ var deadlines = map[string]time.Duration{
 	"sync":     180 * time.Second,
 	"apply":    300 * time.Second,
 	"rollback": 240 * time.Second,
+	// T-C V2-4: read-only Nezha MCP pull (writes only cache/nezha).
+	"nezha_pull": 90 * time.Second,
 }
 
 // Deadline returns the ceiling for an action label.

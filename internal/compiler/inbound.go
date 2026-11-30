@@ -61,6 +61,12 @@ func CoreRequirement(md Mode) (need, finding string) {
 // coreGate fails closed when an installed core is older than what the
 // intent needs, or its version is unreadable while anything above the
 // base core is needed.
+//
+// Registered scope (T-C V2-4, PR #5 review P2 #2): an unreadable version
+// is refused only when the intent uses a protocol whose minimum core is
+// above v1.19.2 (CoreRequirement returns a code); with no core installed
+// (env.CoreChecked=false) nothing is checked here, the core precheck
+// (mihomo -t) then runs at sync when a core exists.
 func coreGate(md Mode, env Env) []Finding {
 	if !env.CoreChecked {
 		return nil

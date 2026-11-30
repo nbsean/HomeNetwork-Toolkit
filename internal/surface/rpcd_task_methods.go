@@ -25,6 +25,8 @@ var taskStartActions = map[string]string{
 	"task_start_sync":     "sync",
 	"task_start_apply":    "apply",
 	"task_start_rollback": "rollback",
+	// T-C V2-4: diag group; read-only MCP pull, runner never imports txn.
+	"task_start_nezha_pull": "nezha_pull",
 }
 
 // rpcdSignatures is the G3 `list` output (§2.2): 8 methods.
@@ -32,8 +34,9 @@ func rpcdSignatures() map[string]any {
 	return map[string]any{
 		"status": map[string]any{}, "audit": map[string]any{}, "snapshots": map[string]any{},
 		"task_start_probe": map[string]any{}, "task_start_sync": map[string]any{}, "task_start_apply": map[string]any{"generation_id": "string"}, // T-C V2-2
-		"task_start_rollback": map[string]any{"snapshot": "string"},
-		"task_status":         map[string]any{"task_id": "string"},
+		"task_start_rollback":   map[string]any{"snapshot": "string"},
+		"task_status":           map[string]any{"task_id": "string"},
+		"task_start_nezha_pull": map[string]any{}, // T-C V2-4
 	}
 }
 

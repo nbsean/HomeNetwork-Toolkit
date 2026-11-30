@@ -418,13 +418,16 @@ func TestProtocolRegistryAndCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	feat := caps["features"].(map[string]any)
-	for _, k := range []string{"nezha_pull", "vps_deploy"} { // T-C V2-3: v4_compiler, inbound_export moved to the true check below
+	for _, k := range []string{"vps_deploy"} { // T-C V2-3: v4_compiler, inbound_export moved to the true check below  // T-C V2-4: nezha_pull moved to the true check below
 		if feat[k] != false {
 			t.Errorf("feature %s must be off in this stage", k)
 		}
 	}
 	if feat["v4_compiler"] != true || feat["inbound_export"] != true { // T-C V2-3
 		t.Errorf("v4_compiler and inbound_export must be on")
+	}
+	if feat["nezha_pull"] != true { // T-C V2-4
+		t.Errorf("nezha_pull must be on")
 	}
 	b, _ := json.Marshal(map[string]any{"c": caps, "e": Enums()})
 	if strings.Contains(string(b), "://") {

@@ -27,8 +27,8 @@ const (
 	defaultRealitySNI  = "www.apple.com"
 	// DefaultSSCipher is the ss2022 cipher used when none is requested.
 	DefaultSSCipher = "2022-blake3-aes-128-gcm"
-	// Notice is the static export hint.
-	Notice = "绝不修改防火墙，WAN 端口须手动放行"
+	// Notice is the static export hint (T-C V2-4: second sentence appended).
+	Notice = "绝不修改防火墙，WAN 端口须手动放行；便携 YAML 的国内直连仅含 DOMAIN-SUFFIX,cn 与 GEOIP,CN 精简规则"
 )
 
 // isolatedNets is segment 3 of the isolation prefix (private and ULA

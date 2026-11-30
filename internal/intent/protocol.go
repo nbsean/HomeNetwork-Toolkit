@@ -95,7 +95,7 @@ func Protocol(name string) (ProtocolSpec, bool) {
 // flips its own) and the limits. It is static data: no configuration or
 // credential content. TestStaticPayloadsMatchTables pins it to the Go
 // tables (registry, Max*, vault limits).
-const capabilitiesJSON = `{"features":{"inbound_export":true,"intent_store":true,"nezha_pull":false,"secret_store":true,"v4_compiler":true,"vps_deploy":false},` +
+const capabilitiesJSON = `{"features":{"inbound_export":true,"intent_store":true,"nezha_pull":true,"secret_store":true,"v4_compiler":true,"vps_deploy":false},` +
 	`"limits":{"airports":8,"custom_rules":256,"domain_list_entries":64,"intent_bytes":49152,"lan_allow":16,"listeners":4,"pool_members":16,"secrets_bytes":262144,"self_nodes":32,"self_pools":16,"tunnel_cidrs":16,"tunnels":16,"url_length":2048,"vps_whitelist":16},` +
 	`"min_core":"v1.19.2","protocols":[` +
 	`{"cert_required":false,"inbound":true,"inbound_min_core":"v1.19.2","min_core":"v1.19.2","name":"ss2022","outbound":false,"public":true},` +
