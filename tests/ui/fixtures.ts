@@ -162,11 +162,12 @@ export function writesOf(l: StubLog, method?: string) {
   return l.log.filter((e) => e.object === 'homenet' && /^task_start_/.test(e.method) && (!method || e.method === method));
 }
 
-/** The 20 methods registered by the homenet rpcd plugin (rpcd ACL file). */
+/** The 21 methods registered by the homenet rpcd plugin (rpcd ACL file). task_start_vps_deploy is
+ * registered on dev but not integrated in this UI (PR-UI-3): tests assert it is never called. */
 export const REAL_METHODS = [
   'status', 'audit', 'snapshots', 'task_status', 'intent_get', 'secret_list', 'audit_v4', 'render_report', 'nezha_status',
   'task_start_probe', 'task_start_nezha_pull', 'task_start_sync', 'task_start_apply', 'task_start_rollback',
-  'intent_set', 'secret_set', 'secret_delete', 'inbound_rotate', 'inbound_export', 'nezha_import'
+  'intent_set', 'secret_set', 'secret_delete', 'inbound_rotate', 'inbound_export', 'nezha_import', 'task_start_vps_deploy'
 ] as const;
 
 /** Methods the routing / inbound / Nezha pages call (pr-ui2-exec.yaml methods_called_by_new_pages). */

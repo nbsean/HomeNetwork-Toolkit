@@ -1,0 +1,78 @@
+package surface
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strconv"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/nezha"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/task"
+)
+
+// vps_deploy runner (__task-run process, T-C V2-5). This file must not
+// import txn: the deploy talks to the panel through curl only, writes the
+// Nezha LKG cache and, with auto_import, the nezha_import write sequence
+// (secrets.yaml first, then intent.json, under .cfg.lock). It never
+// compiles, syncs or applies. The one-time deploy PAT arrives on
+// task.SecretFD and is cleared by nezha.Deploy on every path.
+
+// deployCaller is the production deploy transport.
+var deployCaller nezha.SecretCaller = platform.CurlJSONRPCSecret
+
+// vpsDeployAction builds the closure; pat is owned (and cleared) by it.
+func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
+	req, ok := nezha.ParseDeployParams(params)
+	if !ok || pat == nil {
+		clear(pat)
+		return nil, false
+	}
+	return func(ctx context.Context, log io.Writer) task.Result {
+		defer clear(pat)
+		out := runVPSDeploy(ctx, req, pat, func(s string) { fmt.Fprintln(log, "[homenet] vps deploy: "+s) })
+		code := 0
+		if out.ResultCode == nezha.DeployFailed {
+			code = 1
+			fmt.Fprintf(log, "[homenet][ERR] vps deploy: stage %d failed (%s)\n", out.Stage, out.Reason)
+		}
+		return task.Result{ExitCode: code, ResultCode: out.ResultCode, Reason: out.Reason}
+	}, true
+}
+
+// runVPSDeploy resolves the persisted read-only configuration and the
+// packaged script, then runs the state machine (shared with the CLI).
+func runVPSDeploy(ctx context.Context, req nezha.DeployRequest, pat []byte, logf func(string)) nezha.DeployOutcome {
+	etc := platform.EtcDir()
+	cfg, err := nezha.LoadConfig(etc)
+	if err != nil {
+		clear(pat)
+		return nezha.DeployOutcome{ResultCode: nezha.DeployFailed, Reason: "not_configured"}
+	}
+	script, err := platform.ReadRegularFile(filepath.Join(platform.ShareDir(), filepath.FromSlash(nezha.ScriptRel)), nezha.MaxScriptBytes)
+	if err != nil {
+		clear(pat)
+		return nezha.DeployOutcome{ResultCode: nezha.DeployFailed, Reason: "script_missing"}
+	}
+	out := nezha.Deploy(ctx, nezha.DeploySpec{
+		Req: req, PAT: pat, Script: script, Call: deployCaller, Log: logf,
+		Pull: nezha.PullSpec{Etc: etc, URL: cfg.URL, Token: cfg.Token, Whitelist: cfg.Whitelist, Tools: cfg.Tools,
+			Call: nezhaCaller, Log: logf},
+		Import: func() string { return deployImport(req.VPSID, req.NodeName) },
+	})
+	cfg.Token = ""
+	return out
+}
+
+// deployImport is nezha_import for the deployed node (same lock, same
+// secrets-then-intent write order and rollback).
+func deployImport(id int, node string) string {
+	res := runNezhaImport(map[string]any{"vps_id": json.Number(strconv.Itoa(id)), "nodes": []any{node}})
+	if res["ok"] == false {
+		code, _ := res["code"].(string)
+		return code
+	}
+	return ""
+}

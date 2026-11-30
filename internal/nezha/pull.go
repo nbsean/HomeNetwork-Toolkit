@@ -23,7 +23,14 @@ type PullSpec struct {
 	Call      Caller
 	Log       func(string)
 	Now       func() time.Time
+	// Budget caps the whole pull (0 = PullBudget). T-C V2-5.
+	Budget time.Duration
 }
+
+// PullBudget is the overall time budget of one pull: it ends well before
+// the 90 s task deadline, so an exhausted budget is always a settled
+// NEZHA_UNKNOWN (reason pull_budget) instead of a timed-out task.
+const PullBudget = 78 * time.Second
 
 // Outcome is the result of one pull.
 type Outcome struct {
@@ -62,6 +69,12 @@ func Pull(ctx context.Context, s PullSpec) Outcome {
 	if now == nil {
 		now = time.Now
 	}
+	budget := s.Budget
+	if budget <= 0 {
+		budget = PullBudget
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
 	prev, _ := LoadState(s.Etc)
 	stamp := now().UTC().Format("2006-01-02T15:04:05Z")
 	url, ok := Endpoint(s.URL)
@@ -73,6 +86,9 @@ func Pull(ctx context.Context, s PullSpec) Outcome {
 	if c.tools["meta.whoami"] {
 		var w whoami
 		if err := c.tool(ctx, "meta.whoami", nil, &w); err != nil {
+			if ctx.Err() == context.DeadlineExceeded {
+				return finish(s, prev, st, "pull_budget")
+			}
 			return finish(s, prev, st, "whoami_"+FailClass(err))
 		}
 		st.Warnings = scopeWarnings(w, s.Whitelist)
@@ -80,6 +96,10 @@ func Pull(ctx context.Context, s PullSpec) Outcome {
 	online, listErr := c.serverList(ctx)
 	for _, id := range sortedIDs(s.Whitelist) {
 		st.VPS = append(st.VPS, c.pullOne(ctx, s, prev, id, online, listErr, stamp))
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		st.VPS = nil // budget spent: every VPS unknown, LKG metadata kept
+		return finish(s, prev, st, "pull_budget")
 	}
 	return finish(s, prev, st, "")
 }

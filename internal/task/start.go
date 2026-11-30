@@ -27,7 +27,22 @@ type StartSpec struct {
 	Exe    string
 	Env    []string
 	Now    func() time.Time // nil = time.Now
+	// Secret is a one-time credential handed to the runner through an
+	// anonymous pipe (T-C V2-5, vps_deploy only): the read end becomes the
+	// runner's SecretFD (ExtraFiles[1]; fd 3 stays task.lock) and argv gets
+	// SecretArg. It never reaches the task file, argv or the environment;
+	// Start overwrites it with clear() before returning.
+	Secret []byte
 }
+
+// SecretFD is the runner-side fd of the secret pipe (ExtraFiles[1]).
+const SecretFD = 4
+
+// SecretArg is the runner argv flag announcing SecretFD.
+const SecretArg = "--pat-fd=4"
+
+// MaxSecretBytes caps the secret read from the pipe.
+const MaxSecretBytes = 512
 
 // Start ports blueprint §2.3: take the task slot flock (BUSY when held),
 // GC old task files, atomically write the initial queued file, then spawn
@@ -35,6 +50,7 @@ type StartSpec struct {
 // copy of the lock fd is closed before Start returns; the runner now owns
 // the lock. Only Dir is ever written.
 func Start(s StartSpec) (Record, error) {
+	defer clear(s.Secret)
 	dl, ok := Deadline(s.Action)
 	if !ok {
 		return Record{}, ErrUnknownAction
@@ -62,11 +78,72 @@ func Start(s StartSpec) (Record, error) {
 	if err := writeRecord(s.Dir, &rec); err != nil {
 		return Record{}, err
 	}
-	if _, err := platform.SpawnDetached(s.Exe, []string{RunnerArg, rec.TaskID}, s.Env, []*os.File{lock}); err != nil {
+	argv, extra := []string{RunnerArg, rec.TaskID}, []*os.File{lock}
+	if s.Secret != nil {
+		r, err := secretPipe(s.Secret)
+		if err != nil {
+			failSpawn(s.Dir, &rec, now())
+			return Record{}, err
+		}
+		defer r.Close()
+		argv, extra = append(argv, SecretArg), append(extra, r)
+	}
+	if _, err := platform.SpawnDetached(s.Exe, argv, s.Env, extra); err != nil {
 		failSpawn(s.Dir, &rec, now())
 		return Record{}, err
 	}
 	return rec, nil
+}
+
+// secretPipe writes secret into a fresh pipe (it fits the kernel buffer),
+// closes the write end and returns the read end.
+func secretPipe(secret []byte) (*os.File, error) {
+	if len(secret) == 0 || len(secret) > MaxSecretBytes {
+		return nil, errors.New("secret size")
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	_, err = w.Write(secret)
+	if cerr := w.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		r.Close()
+		return nil, err
+	}
+	return r, nil
+}
+
+// ReadSecretFD reads the secret pipe inherited as fd (runner side) and
+// closes it at once, before anything else can fork. Only a pipe is
+// accepted; the caller clears the returned slice when done.
+func ReadSecretFD(fd uintptr) ([]byte, error) {
+	f := os.NewFile(fd, "secret")
+	if f == nil {
+		return nil, errors.New("secret fd invalid")
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
+		return nil, errors.New("secret fd is not a pipe")
+	}
+	buf := make([]byte, MaxSecretBytes+1)
+	n := 0
+	for n < len(buf) {
+		m, err := f.Read(buf[n:])
+		n += m
+		if err != nil || m == 0 {
+			break
+		}
+	}
+	if n == 0 || n > MaxSecretBytes {
+		clear(buf)
+		return nil, errors.New("secret size")
+	}
+	out := append([]byte(nil), buf[:n]...)
+	clear(buf)
+	return out, nil
 }
 
 func queuedRecord(s StartSpec, now time.Time, dl time.Duration) (Record, error) {

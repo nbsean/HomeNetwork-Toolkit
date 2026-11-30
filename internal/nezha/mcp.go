@@ -37,7 +37,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"strconv"
 	"strings"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
@@ -85,19 +84,6 @@ func toolRequest(id int, tool string, args map[string]any) ([]byte, error) {
 		"params": map[string]any{"name": tool, "arguments": args}})
 }
 
-// rpcReply is the subset of a JSON-RPC response read here.
-type rpcReply struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Error   *struct {
-		Code int `json:"code"`
-	} `json:"error"`
-	Result *struct {
-		IsError    bool            `json:"isError"`
-		Structured json.RawMessage `json:"structuredContent"`
-	} `json:"result"`
-}
-
 // isStream reports an SSE / event-stream reply (never waited on).
 func isStream(r platform.RPCReply) bool {
 	b := bytes.TrimSpace(r.Body)
@@ -106,36 +92,14 @@ func isStream(r platform.RPCReply) bool {
 }
 
 // parseToolReply checks one HTTP reply and returns structuredContent.
-// Only a single application/json JSON-RPC document is accepted.
+// Only a single application/json JSON-RPC document is accepted
+// (T-C V2-5: shared with the deploy client through parseResult).
 func parseToolReply(r platform.RPCReply, id int) (json.RawMessage, error) {
-	switch {
-	case isStream(r):
-		return nil, fail(FailStream)
-	case r.HTTPCode == 401 || r.HTTPCode == 403:
-		return nil, fail(FailAuth)
-	case r.HTTPCode != 200:
-		return nil, fail(FailHTTP)
-	case !strings.HasPrefix(strings.ToLower(r.ContentType), "application/json"):
-		return nil, fail(FailParse)
+	raw, err := parseResult(r, id)
+	if err != nil {
+		return nil, err
 	}
-	var rep rpcReply
-	dec := json.NewDecoder(bytes.NewReader(r.Body))
-	if err := dec.Decode(&rep); err != nil || dec.More() || rep.JSONRPC != "2.0" || string(rep.ID) != strconv.Itoa(id) {
-		return nil, fail(FailParse)
-	}
-	switch {
-	case rep.Error != nil && rep.Error.Code == -32001:
-		return nil, fail(FailAuth)
-	case rep.Error != nil:
-		return nil, fail(FailRPC)
-	case rep.Result == nil:
-		return nil, fail(FailParse)
-	case rep.Result.IsError:
-		return nil, fail(FailTool)
-	case len(rep.Result.Structured) == 0 || rep.Result.Structured[0] != '{':
-		return nil, fail(FailParse)
-	}
-	return rep.Result.Structured, nil
+	return toolResult(raw)
 }
 
 // client issues the calls of one pull.
