@@ -27,6 +27,13 @@ export type Scenario = {
   report?: 'clean' | 'warn' | 'fail' | 'stale';
   applyStale?: boolean;
   nezhaPull?: 'ok' | 'timeout';
+  deploy?: 'ok' | 'imported' | 'failed' | 'timeout' | 'running' | 'pending_tx' | 'validation';
+  deployReason?: string;
+  deployPatReject?: boolean;
+  deployErrors?: { path: string; code: string }[];
+  noNodeModes?: boolean;
+  emptyWhitelist?: boolean;
+  reportNoGen?: boolean;
 };
 
 export type LogEntry = { t: number; object: string; method: string; sid: string; params: Record<string, unknown>; reply?: string };
@@ -162,8 +169,9 @@ export function writesOf(l: StubLog, method?: string) {
   return l.log.filter((e) => e.object === 'homenet' && /^task_start_/.test(e.method) && (!method || e.method === method));
 }
 
-/** The 21 methods registered by the homenet rpcd plugin (rpcd ACL file). task_start_vps_deploy is
- * registered on dev but not integrated in this UI (PR-UI-3): tests assert it is never called. */
+/** The 21 methods registered by the homenet rpcd plugin (rpcd ACL file). Since PR-UI-3
+ * task_start_vps_deploy is a registered admin method used only by the one-click deploy dialog:
+ * tests assert it is sent exactly once per explicit submit and never by page visits. */
 export const REAL_METHODS = [
   'status', 'audit', 'snapshots', 'task_status', 'intent_get', 'secret_list', 'audit_v4', 'render_report', 'nezha_status',
   'task_start_probe', 'task_start_nezha_pull', 'task_start_sync', 'task_start_apply', 'task_start_rollback',
@@ -184,6 +192,14 @@ export const SHIPPED_SCRIPTS = ['hn-core', 'hn-qr', 'hn-common', 'hn-orchestrate
 export const CANARY_OTC = 'qa-canary-otc-5d1e';
 export const CANARY_EXPORT = 'qa-canary-export-9b2c';
 export const GEN = 'g4-20260101T000000Z-0000000a';
+/** Synthetic one-time deploy token (stub/server.js CANARY_PAT); the stub logs it only as a redaction marker. */
+export const CANARY_PAT = 'nzp_qa-canary-deploy-7f3a0c';
+
+/** rpcd ACL groups (hn-core.js REAL): methods a diag / read account is refused. */
+export const ADMIN_ONLY = ['task_start_sync', 'task_start_apply', 'task_start_rollback', 'intent_set', 'secret_set', 'secret_delete',
+  'inbound_rotate', 'inbound_export', 'nezha_import', 'task_start_vps_deploy'];
+export const DIAG_DENY = ADMIN_ONLY;
+export const READ_DENY = [...ADMIN_ONLY, 'task_start_probe', 'task_start_nezha_pull'];
 
 export function homenetMethods(l: StubLog) {
   return [...new Set(l.log.filter((e) => e.object === 'homenet').map((e) => e.method))].sort();

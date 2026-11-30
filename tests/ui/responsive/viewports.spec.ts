@@ -1,4 +1,5 @@
 import { test, expect, VIEWPORTS, THEMES, TABS, loginQwrt, openTab, noHorizontalOverflow, shot, modal } from '../fixtures';
+import { openDeploy, fillDeploy } from '../functional/deploy-helpers';
 
 // Matrix: 3 viewports x light / dark. Every page of the console must fit the
 // viewport width (no horizontal scrolling), with zero console errors and zero
@@ -51,6 +52,27 @@ for (const vp of VIEWPORTS) {
       await openTab(page, '维护与同步');
       await expect(page.locator('table.hn-vps')).toBeVisible();
       await noHorizontalOverflow(page, `${tag} nezha table`);
+      // PR-UI-3 one-click deploy dialog: form, then the result state.
+      const size = `${vp.w}x${vp.h}-${theme}`;
+      const dep = await openDeploy(page);
+      await fillDeploy(page);
+      await noHorizontalOverflow(page, `${tag} deploy dialog`);
+      await shot(page, `deploy-dialog-${size}`);
+      await dep.locator('button[data-action="deploy"]').click();
+      await expect(dep.locator('.hn-deploy-result')).toHaveAttribute('data-result', 'VPS_DEPLOY_OK', { timeout: 20_000 });
+      await noHorizontalOverflow(page, `${tag} deploy result`);
+      await shot(page, `deploy-result-${size}`);
+      await page.keyboard.press('Escape');
+      await expect(dep).toHaveCount(0);
+      // Older backend without enums.node_modes: the disabled mode select and its hint.
+      await stub.set({ noNodeModes: true });
+      await openTab(page, '线路与分流');
+      await page.locator('.hn-page[data-page="routing"] .hn-row', { hasText: 'QA 节点 1' }).getByRole('button', { name: '编辑' }).click();
+      await expect(modal(page, 'edit').getByLabel('模式', { exact: true })).toBeDisabled();
+      await expect(modal(page, 'edit').locator('.hn-field-off')).toBeVisible();
+      await noHorizontalOverflow(page, `${tag} node modes missing`);
+      await shot(page, `node-modes-missing-${size}`);
+      await page.keyboard.press('Escape');
     });
   }
 }

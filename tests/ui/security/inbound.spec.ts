@@ -22,8 +22,10 @@ test('firewall banner: always shown, no close button, Escape and clicks do not r
   await page.keyboard.press('Escape');
   await expect(modal(page, 'rotate')).toHaveCount(0);
   await expect(b).toBeVisible();
-  // WAN cell: read-only, no firewall write control anywhere on the page.
-  await expect(card(page, 'l1').locator('.hn-wan[data-state="readonly"]')).toContainText('不检查也不修改防火墙');
+  // WAN cell (UI-F19 wording, PR-UI-3): the exact full read-only text, no
+  // firewall write control anywhere on the page.
+  await expect(card(page, 'l1').locator('.hn-wan[data-state="readonly"]')).toHaveText('仅只读检查、绝不修改防火墙放行；同步 (sync) 任务日志会提示未见放行规则的端口');
+  await expect(page.locator('.hn-page[data-page="inbound"] .hn-wan')).toHaveCount(1);
   await expect(page.locator('.hn-page[data-page="inbound"] button')).not.toContainText([/防火墙|放行|开放端口/]);
   await shot(page, 'inbound-banner');
 });
