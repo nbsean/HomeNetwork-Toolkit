@@ -729,6 +729,36 @@ test('PR-UI-3 deploy: E_TIMEOUT and the 300 s client cap show 状态未知, not 
 	assert.doesNotMatch(res.textContent, /部署失败/);
 });
 
+test('UI-F20 deploy: an unknown outcome (E_TIMEOUT, 300 s cap) has no 失败/成功 wording anywhere in the dialog body', async () => {
+	const body = (dlg) => dlg.find((n) => n.className === 'hn-modal-body')[0];
+	const HN = load();
+	const be = deployBackend(HN, [{ state: 'timed_out', result_code: 'E_TIMEOUT', reason: 'deadline_exceeded' }]);
+	const r = await open(HN, be, 'maint');
+	deployBtn(r.mount).click();
+	let dlg = modal(r.mount, 'vps-deploy');
+	fillDeploy(dlg, {});
+	btn(dlg, '开始部署').click();
+	await drain(r.timers);
+	assert.equal(dlg.find((n) => n.className === 'hn-deploy-result')[0].attrs['data-result'], 'unknown');
+	assert.equal(dlg.find((n) => n.className === 'hn-task-state')[0].textContent, '状态未知');
+	assert.match(body(dlg).textContent, /部署状态未知（E_TIMEOUT）/);
+	assert.doesNotMatch(body(dlg).textContent, /失败|成功/);
+	const HN2 = load();
+	const be2 = deployBackend(HN2, [RUN1]);
+	const r2 = await open(HN2, be2, 'maint');
+	deployBtn(r2.mount).click();
+	dlg = modal(r2.mount, 'vps-deploy');
+	fillDeploy(dlg, {});
+	btn(dlg, '开始部署').click();
+	await flush();
+	let n = 0;
+	while (r2.timers.pending.length && n < 400) { await r2.timers.runNext(); n++; }
+	await flush();
+	assert.equal(dlg.find((n2) => n2.className === 'hn-deploy-result')[0].attrs['data-result'], 'unknown');
+	assert.match(body(dlg).textContent, /部署状态未知/);
+	assert.doesNotMatch(body(dlg).textContent, /失败|成功/);
+});
+
 test('PR-UI-3 deploy: unknown failure reason is shown as its code; E_VALIDATION shows code + Chinese label only', async () => {
 	assert.equal(load().nezhaDeployReason('brand_new_reason'), 'brand_new_reason');
 	const HN = load();

@@ -326,7 +326,7 @@
 				msg.appendChild(out);
 				if (capped || end.phase === 'timeout' || end.phase === 'stale' || end.phase === 'cancelled') {
 					out.setAttribute('data-result', 'unknown');
-					out.appendChild(c.notice('部署状态未知' + (d && d.result_code ? '（' + d.result_code + '）' : '') + '：已超出时限或无法继续观察，实际结果无法确认；这不表示失败。请稍后在本页拉取状态确认。', 'notice'));
+					out.appendChild(c.notice('部署状态未知' + (d && d.result_code ? '（' + d.result_code + '）' : '') + '：已超出时限或无法继续观察，实际结果无法确认，请稍后在本页拉取状态确认。', 'notice'));
 				} else if (end.phase === 'final' && d && DEPLOY_DONE[d.result_code]) {
 					out.setAttribute('data-result', d.result_code);
 					out.appendChild(h('p', { 'class': 'alert-message success', text: DEPLOY_DONE[d.result_code] }));
