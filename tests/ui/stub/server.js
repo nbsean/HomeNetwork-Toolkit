@@ -138,14 +138,22 @@ function typeOk(kind, v) {
 	return kind === 'int' ? Number.isInteger(v) : kind === 'bool' ? typeof v === 'boolean' : typeof v === 'string';
 }
 
+// Same as nezha.validHost (deploy.go:118): RE_HOST and vault.ValidDomain
+// (types.go:71-87): 1-253 bytes, '.'-separated labels of 1-63 [A-Za-z0-9-],
+// no leading or trailing '-', no empty label (so no '..' or trailing dot).
+function validHost(s) {
+	if (!RE_HOST.test(s) || s.length > 253) return false;
+	return s.split('.').every((l) => l.length >= 1 && l.length <= 63 && /^[A-Za-z0-9-]+$/.test(l) && l[0] !== '-' && l[l.length - 1] !== '-');
+}
+
 function deployField(p) {
 	const cut = p.dest.indexOf(':');
 	const host = cut < 0 ? '' : p.dest.slice(0, cut), dp = cut < 0 ? '' : p.dest.slice(cut + 1);
 	if (p.vps_id < 1 || p.vps_id > 2147483647) return 'vps_id';
 	if (p.protocol !== 'vless-reality') return 'protocol';
 	if (p.port !== 443 && (p.port < 1024 || p.port > 65535)) return 'port';
-	if (!RE_HOST.test(p.sni)) return 'sni';
-	if (!RE_HOST.test(host) || !/^[1-9][0-9]{0,4}$/.test(dp) || Number(dp) > 65535) return 'dest';
+	if (!validHost(p.sni)) return 'sni';
+	if (!validHost(host) || !/^[1-9][0-9]{0,4}$/.test(dp) || Number(dp) > 65535) return 'dest';
 	if (!RE_NODE.test(p.node_name)) return 'node_name';
 	if (ENUMS.regions.indexOf(p.region) < 0) return 'region';
 	return '';

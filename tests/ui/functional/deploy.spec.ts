@@ -310,3 +310,41 @@ test('empty generation_id in the report: 应用 cannot be clicked, no task_start
   expect(callsOf(l, 'render_report')).toHaveLength(1);
   expect(callsOf(l, 'task_start_apply')).toHaveLength(0);
 });
+
+// Final-review P1 (round 2): the stub's host rule equals the backend's
+// (deploy.go:118 validHost + vault.ValidDomain). The page's own pre-check is
+// bypassed by calling api.startVpsDeploy directly.
+test('backend host rule: sni / dest hosts with bad labels get E_VALIDATION (sni / dest) and create no task; a valid hyphenated host is accepted', async ({ page, stub }) => {
+  await stub.reset();
+  await loginQwrt(page);
+  const base = { vps_id: 1, protocol: 'vless-reality', port: 24443, sni: 'qa-sni.invalid', dest: 'qa-dest.invalid:443',
+    node_name: 'qa_node_1', region: 'QA-RA', auto_import: false, deploy_pat: CANARY_PAT };
+  const cases = [{ sni: '-ab.example' }, { sni: 'a..example' }, { sni: 'example.' }, { dest: 'ab-.cd:443' }, { sni: 'a-b.example' }];
+  const out = await page.evaluate(async ({ base, cases, pass }) => {
+    const HN = (window as any).HomeNet;
+    const api = HN.createApi(HN.pickTransport({ kind: 'qwrt', endpoint: '/ubus', onAuthRequired: () => ({ username: 'root', password: pass }) }));
+    const res: unknown[] = [];
+    for (const c of cases) {
+      const r = await api.startVpsDeploy({ ...base, ...c });
+      res.push(r.ok ? { ok: true, task_id: r.data.task_id, action: r.data.action } : { ok: false, code: r.code, errors: r.errors });
+    }
+    return res;
+  }, { base, cases, pass: 'qa-fixture-pw' });
+  expect(out).toEqual([
+    { ok: false, code: 'E_VALIDATION', errors: [{ path: 'sni', code: 'pattern' }] },
+    { ok: false, code: 'E_VALIDATION', errors: [{ path: 'sni', code: 'pattern' }] },
+    { ok: false, code: 'E_VALIDATION', errors: [{ path: 'sni', code: 'pattern' }] },
+    { ok: false, code: 'E_VALIDATION', errors: [{ path: 'dest', code: 'pattern' }] },
+    // The first and only task: the four rejected calls created none.
+    { ok: true, task_id: 't-20260101T000000Z-00000001', action: 'vps_deploy' }
+  ]);
+  const l = await stub.log();
+  expect(callsOf(l, 'task_start_vps_deploy').map((e) => [e.params.sni, e.params.dest, e.reply])).toEqual([
+    ['-ab.example', 'qa-dest.invalid:443', 'status 0'], ['a..example', 'qa-dest.invalid:443', 'status 0'],
+    ['example.', 'qa-dest.invalid:443', 'status 0'], ['qa-sni.invalid', 'ab-.cd:443', 'status 0'],
+    ['a-b.example', 'qa-dest.invalid:443', 'status 0']
+  ]);
+  expect(callsOf(l, 'task_status')).toEqual([]);
+  expect(JSON.stringify(l)).not.toContain(CANARY_PAT);
+  expect(await page.evaluate((x) => document.documentElement.outerHTML.includes(x), CANARY_PAT)).toBe(false);
+});
