@@ -120,6 +120,7 @@ func keysOf(m map[string]any) []string {
 }
 
 func TestInboundRotateRejectsInvalidAndConflicts(t *testing.T) {
+	t.Parallel() // rejection-only: own t.TempDir box, no task runner, no timing, no t.Setenv
 	b := inboundBox(t)
 	b.fail("inbound_rotate", `{"ref":"in_x","protocol":"http"}`, "E_VALIDATION")
 	b.fail("inbound_rotate", `{"ref":"in_x","protocol":"ss2022","ss_cipher":"aes-256-gcm"}`, "E_VALIDATION")

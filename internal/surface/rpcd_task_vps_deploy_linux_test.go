@@ -261,6 +261,7 @@ func TestVPSDeployRemoteSecretOutputRedactedInLogTail(t *testing.T) {
 // V25 #2 / #3 / #5: closed whitelist, typed values, string session only,
 // whitelisted VPS; every refusal writes nothing and echoes nothing.
 func TestVPSDeployRejectsInvalidParamsInjectionAndUnknownKeys(t *testing.T) {
+	t.Parallel() // rejection-only: own t.TempDir box, no task runner, no timing, no t.Setenv
 	b := nzBox(t)
 	fork := forkTrap(b)
 	inval := []map[string]any{
