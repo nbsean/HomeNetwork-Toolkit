@@ -18,10 +18,33 @@ import (
 func taskRunMain(args []string) int {
 	debug.SetMemoryLimit(64 << 20)
 	platform.SetUmask077()
-	if len(args) != 1 {
+	// T-C V2-5: `__task-run <id> --pat-fd=4` carries a one-time secret on
+	// fd 4 (fd 3 stays task.lock, checked by AdoptLockFD in task.Run). The
+	// pipe is drained and closed before anything else runs.
+	var secret []byte
+	switch {
+	case len(args) == 2 && args[1] == task.SecretArg:
+		s, err := task.ReadSecretFD(task.SecretFD)
+		if err != nil {
+			return task.RunnerRejected
+		}
+		secret = s
+	case len(args) != 1:
 		return task.RunnerRejected
 	}
-	return task.Run(task.RunSpec{Dir: platform.TaskRunDir(), TaskID: args[0], LockFD: task.LockFD, Resolve: resolveTaskAction})
+	defer clear(secret)
+	resolve := func(action string, params map[string]string) (task.Action, bool) {
+		if action == "vps_deploy" { // taskrun_nezha_deploy.go (no txn)
+			s := secret
+			secret = nil
+			return vpsDeployAction(params, s)
+		}
+		if secret != nil {
+			return nil, false
+		}
+		return resolveTaskAction(action, params)
+	}
+	return task.Run(task.RunSpec{Dir: platform.TaskRunDir(), TaskID: args[0], LockFD: task.LockFD, Resolve: resolve})
 }
 
 // resolveTaskAction maps a task file's action label to its closure.

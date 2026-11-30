@@ -41,6 +41,7 @@ var cliRoutes = [...]cliRoute{
 	{"secret", modeNative, cmdSecret},
 	{"inbound", modeNative, cmdInbound},
 	{"nezha", modeNative, cmdNezha},
+	{"vps", modeNative, cmdVPS}, // T-C V2-5
 	{"backup", modeExecLegacy, legacyScript("backup/backup-manager.sh", true)},
 	{"audit", modeExecLegacy, legacyScript("security/security-audit.sh", false)},
 	{"diag", modeExecLegacy, legacyScript("network/net-diag.sh", true)},
@@ -108,7 +109,11 @@ func cliMain(args []string) int {
 	return r.run(c, rest)
 }
 
-func cmdHelp(c *cli, _ []string) int {
+func cmdHelp(c *cli, args []string) int {
+	if len(args) == 1 && args[0] == "v4" { // T-C V2-5: separate section, cliUsage bytes unchanged
+		c.stdout(cliUsageV4)
+		return 0
+	}
 	c.stdout(cliUsage)
 	return 0
 }
