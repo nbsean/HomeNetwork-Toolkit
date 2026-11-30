@@ -138,7 +138,7 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	var m map[string]map[string]any                                 // T-C V2-1: values may be int / table
-	if err := json.Unmarshal(out, &m); err != nil || len(m) != 17 { // T-C V2-1: 8 -> 13  // T-C V2-2: 13 -> 15  // T-C V2-3: 15 -> 17
+	if err := json.Unmarshal(out, &m); err != nil || len(m) != 20 { // T-C V2-1: 8 -> 13  // T-C V2-2: 13 -> 15  // T-C V2-3: 15 -> 17  // T-C V2-4: 17 -> 20
 		t.Fatalf("list: %s", out)
 	}
 	if m["task_start_rollback"]["snapshot"] != "string" || m["task_status"]["task_id"] != "string" || len(m["task_start_rollback"]) != 1 || len(m["task_status"]) != 1 {
@@ -154,6 +154,7 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 	isTable := func(v any) bool { x, ok := v.(map[string]any); return ok && len(x) == 0 }
 	isInt := func(v any) bool { _, ok := v.(float64); return ok }
 	isStr := func(v any) bool { return v == "string" }
+	isArr := func(v any) bool { x, ok := v.([]any); return ok && len(x) == 0 } // T-C V2-4
 	want := map[string]map[string]func(any) bool{
 		"intent_get":       {},
 		"secret_list":      {},
@@ -166,6 +167,10 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 
 		"inbound_rotate": {"ref": isStr, "protocol": isStr, "ss_cipher": isStr}, // T-C V2-3
 		"inbound_export": {"listener_id": isStr, "endpoint_override": isTable},  // T-C V2-3
+
+		"nezha_status":          {},                                // T-C V2-4
+		"task_start_nezha_pull": {},                                // T-C V2-4
+		"nezha_import":          {"vps_id": isInt, "nodes": isArr}, // T-C V2-4
 	}
 	for name, keys := range want {
 		got, ok := m[name]

@@ -11,7 +11,8 @@
 					"intent_get",
 					"secret_list",
 					"audit_v4",
-					"render_report"
+					"render_report",
+					"nezha_status"
 				]
 			}
 		}
@@ -21,7 +22,8 @@
 		"write": {
 			"ubus": {
 				"homenet": [
-					"task_start_probe"
+					"task_start_probe",
+					"task_start_nezha_pull"
 				]
 			}
 		}
@@ -38,7 +40,8 @@
 					"secret_set",
 					"secret_delete",
 					"inbound_rotate",
-					"inbound_export"
+					"inbound_export",
+					"nezha_import"
 				]
 			}
 		}

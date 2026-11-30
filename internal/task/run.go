@@ -36,6 +36,9 @@ var windDown = map[string]time.Duration{
 	"sync":     windDownCap,
 	"apply":    windDownCap,
 	"rollback": windDownCap,
+	// T-C V2-4: like probe, the pull writes nothing live (only its own
+	// atomic cache files), so it is settled at the deadline.
+	"nezha_pull": 0,
 }
 
 // progressEvery is how often a running task file is refreshed with log_tail.

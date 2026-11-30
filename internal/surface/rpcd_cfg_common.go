@@ -47,6 +47,7 @@ const (
 	kindString paramKind = iota + 1
 	kindInt
 	kindObject
+	kindArray // T-C V2-4: nezha_import nodes
 )
 
 type paramSpec struct {
@@ -94,6 +95,9 @@ func lookupCfg(m string) (cfgMethod, bool) {
 		return spec, true
 	}
 	if spec, ok := cfgReportMethods[m]; ok {
+		return spec, true
+	}
+	if spec, ok := cfgNezhaMethods[m]; ok { // T-C V2-4
 		return spec, true
 	}
 	spec, ok := cfgInboundMethods[m] // T-C V2-3
@@ -166,6 +170,9 @@ func kindOK(k paramKind, v any) bool {
 		return err == nil
 	case kindObject:
 		_, ok := v.(map[string]any)
+		return ok
+	case kindArray:
+		_, ok := v.([]any)
 		return ok
 	}
 	return false

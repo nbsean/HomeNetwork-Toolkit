@@ -29,6 +29,8 @@ func resolveTaskAction(action string, params map[string]string) (task.Action, bo
 	switch action {
 	case "probe":
 		return probeAction, true
+	case "nezha_pull": // T-C V2-4: taskrun_nezha_pull.go (no txn)
+		return nezhaPullAction, true
 	case "sync":
 		return engineAction(func(ctx context.Context, e *txn.Engine) int { return e.Sync(ctx) }), true
 	case "apply":
