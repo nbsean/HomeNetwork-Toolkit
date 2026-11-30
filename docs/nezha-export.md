@@ -93,8 +93,11 @@ doc["nodes_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
 - 只读取 `intent.nezha.vps_whitelist` 中的服务器；
 - 传输：`curl` 的 argv 固定为 `--proto =https --proto-redir =https --max-redirs 0 --connect-timeout 5 --max-time 15 --max-filesize 1048576 -K -`；面板地址、`Authorization: Bearer` 头和单行 JSON-RPC 请求体只经 curl 标准输入传入，不出现在命令行或环境变量中；curl 的 stderr 直接丢弃；
 - 每台 VPS 的状态只有「在线 / 离线 / 未知」：只有面板 `server.list` 明确报告离线才记离线；网络、认证、解析错误、SSE 事件流应答、工具报错一律记「未知」，并保留缓存；
+- `server.list` 失败时，仍对白名单内每台 VPS 继续 `fs.read`：在线状态保持「未知」，但导出文件通过校验即照常刷新缓存；
+- 一次拉取的整体时间预算为 78 秒（早于 90 秒任务硬超时）；预算耗尽时整体结果稳定为 `NEZHA_UNKNOWN`（reason `pull_budget`），保留缓存；
 - 缓存位于 `$HOMENET_ETC/cache/nezha/`（目录 0700，`state.json` 与 `export-<vps_id>.json` 0600，原子写，拒绝软链）；
 - 拉取**永不**自动导入或发布。导入需要管理员显式执行 `nezha_import`（或 `homenet nezha import --vps <id> [--node <name>…]`）：先写 `secrets.yaml`，再写 `intent.json`；写 `intent.json` 失败时，在同一把锁内回滚刚写入的凭据。导入后仍需手动 `sync` / `apply`。
+- **重复导入会覆盖**：同一 VPS 的同名节点再次导入时，`self_nodes` 中对应条目（id 由 `vps_id` 与节点名确定）与同名 vault 凭据会被整条替换，之前在这些已导入条目上做的手工修改（例如 `label`、`mode`、`via`）不会保留；其他条目不受影响。
 
 ## 6. 只读 PAT 的最小 scope 建议
 
@@ -116,3 +119,18 @@ doc["nodes_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
 | `vps_not_visible` | 白名单里的某台 VPS 不在令牌的服务器列表中（带 `vps_id`） |
 
 即使令牌权限过高，路由器在结构上也只会发出上述 4 个只读工具调用。
+
+## 7. 一键部署（`task_start_vps_deploy`）
+
+管理员组（`luci-app-homenet-admin`）独有方法，CLI 为 `homenet vps deploy --vps-id <id> --port <端口> --sni <域名> --dest <主机:端口> --node-name <名> --region <区域> [--auto-import]`（一次性部署 PAT 只从标准输入读取一行）。
+
+- 参数闭集：`vps_id`（须在 `intent.nezha.vps_whitelist` 中）、`protocol`（只 `vless-reality`）、`port`（443 或 1024–65535）、`sni` 与 `dest` 的主机部分（`^[a-zA-Z0-9.-]{3,128}$` 且为合法域名）、`node_name`（`^[a-z0-9_]{1,24}$`）、`region`、`auto_import`（布尔）、`deploy_pat`（`^nzp_[A-Za-z0-9_-]{16,256}$`）；未知键或类型不符返回 `E_INVALID_PARAM`，值不合法返回 `E_VALIDATION`（只给字段路径，不回显值）。
+- **一次性部署 PAT** 不落盘：经匿名管道交给后台任务（任务进程的 fd 4，fd 3 仍是 `task.lock`），读出后立即关闭，只出现在 curl 的标准输入配置中，用后以 `clear()` 覆写；不进入 `secrets.yaml`、任务文件、命令行、环境变量或日志。
+- 部署 PAT 必须**只限定到目标这一台服务器**（`server_ids` 恰为 `[vps_id]`；为空即「不限服务器」、多台或不含目标一律拒绝），并同时具备 `nezha:server:exec` 与 `nezha:server:write`；`tools/list` 中须有 `fs.write` 与 `server.exec`。不满足时在触碰 VPS 之前失败。建议设置很短的过期时间，部署后在面板吊销。
+- 下发：`fs.write` 写 `/var/lib/homenet-deploy/deploy-vless-reality.sh`（0700，路由器上的原件为 `/usr/share/homenet/vps/deploy-vless-reality.sh`，校验回执 sha256）；执行：`server.exec` 只发送一个编译期固定的命令模板，参数全部来自上述校验过的字段并逐项单引号转义。
+- VPS 侧脚本幂等：固定 Xray 版本，下载后按官方 `.dgst` 的 SHA2-256 校验，不符即退出且不安装；X25519 私钥、UUID、short id 只在 VPS 本机生成并保存在 0600 文件中；独立配置 `/etc/homenet-xray/vless-reality.json` 与独立单元 `homenet-xray-reality.service`，覆写前保留 `.bak`；最后按本文第 2、3 节写出本文第 1 节的导出文件。
+- 回拉：清除部署 PAT 后，用持久化的只读 PAT 按第 5 节拉回并校验；`auto_import=true` 时按 `nezha_import` 的写序导入该节点。**无论如何都不会自动 `sync` / `apply`。**
+- 传输超时：`meta.whoami`、`tools/list`、`fs.write` 与回拉全部沿用第 5 节读侧 argv（`--max-time 15`）。相对原件 :116 的唯一超时例外：`server.exec` 为 170 s（远端执行超时 150 s + 余量），其余参数与读侧逐项一致。
+- 时间预算：整体部署预算 270 秒（低于 300 秒任务上限并留余量）；每个阶段开始前检查剩余预算，部署后的只读回拉只拿到剩余时间（不超过它自己的 78 秒）；预算不足或耗尽时提前结束，结果为 `VPS_DEPLOY_FAILED`、reason `deploy_budget`，而不是任务超时。
+- VPS 侧脚本在任何创建或安装动作之前先检查所需工具（含 `ss`、`ip`、`cmp`），缺失即报错退出（非零退出码，不改任何文件）。
+- 结果码：`VPS_DEPLOY_OK`（已部署并缓存，未导入）、`VPS_DEPLOY_IMPORTED`、`VPS_DEPLOY_FAILED`；总超时 300 秒。实机部署尚未验证（NOT_TESTED）。

@@ -19,7 +19,7 @@ func TestStaticPayloadsMatchTables(t *testing.T) {
 	}
 	caps := map[string]any{"schema_version": SchemaVersion, "min_core": baseCore, "protocols": protos,
 		"features": map[string]any{"intent_store": true, "secret_store": true, "v4_compiler": true, // T-C V2-3: v4_compiler true
-			"inbound_export": true, "nezha_pull": true, "vps_deploy": false}, // T-C V2-3: inbound_export true  // T-C V2-4: nezha_pull true
+			"inbound_export": true, "nezha_pull": true, "vps_deploy": true}, // T-C V2-3: inbound_export true  // T-C V2-4: nezha_pull true  // T-C V2-5: vps_deploy true
 		"limits": map[string]any{"airports": MaxAirports, "self_nodes": MaxSelfNodes, "self_pools": MaxSelfPools,
 			"pool_members": MaxPoolMember, "custom_rules": MaxRules, "tunnels": MaxTunnels, "tunnel_cidrs": MaxTunnelCIDR,
 			"lan_allow": MaxLANAllow, "listeners": MaxListeners, "vps_whitelist": MaxWhitelist, "intent_bytes": MaxFileBytes,

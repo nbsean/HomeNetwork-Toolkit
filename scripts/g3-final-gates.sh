@@ -67,9 +67,9 @@ build_and_check() {
   pkgarch="$1"; bin="$2"
   out="$TMP/ipk-$pkgarch"
   sh "$PKG/build-ipk.sh" "$pkgarch" "$bin" "$out"
-  ipk="$out/homenet_1.0.0-8_${pkgarch}.ipk"
+  ipk="$out/homenet_1.0.0-9_${pkgarch}.ipk"
   sz=$(stat -c%s "$ipk")
-  echo "homenet_1.0.0-8_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
+  echo "homenet_1.0.0-9_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
   [ "$sz" -le 2621440 ] || { echo "FAIL: $pkgarch IPK exceeds 2.5 MiB"; exit 1; }
   x="$out/x"; mkdir -p "$x/outer" "$x/root" "$x/ctrl"
   tar -xzf "$ipk" -C "$x/outer"
@@ -149,7 +149,7 @@ echo "== gate 5: exec-legacy lookup paths (internal/surface) == installed locati
 grep -q 'const DefaultShareDir = "/usr/share/homenet"' internal/platform/cli_env.go \
   || { echo "FAIL: platform.DefaultShareDir is not /usr/share/homenet"; exit 1; }
 grep -o 'legacyScript("[^"]*"' internal/surface/cli_main.go | sed 's/^legacyScript("//; s/"$//' | LC_ALL=C sort > "$TMP/legacy-go.txt"
-awk '$2 ~ /\.sh$/ {print $3}' "$TMP/manifest.txt" | LC_ALL=C sort > "$TMP/legacy-pkg.txt"
+awk '$2 ~ /\.sh$/ && $3 !~ /^vps\// {print $3}' "$TMP/manifest.txt" | LC_ALL=C sort > "$TMP/legacy-pkg.txt" # T-C V2-5: vps/ deploy script checked below
 echo "Go exec-legacy rel paths:"; cat "$TMP/legacy-go.txt"
 [ "$(wc -l < "$TMP/legacy-go.txt")" -eq 3 ] || { echo "FAIL: expected exactly 3 exec-legacy routes"; exit 1; }
 diff -u "$TMP/legacy-go.txt" "$TMP/legacy-pkg.txt" || { echo "FAIL: packaged scripts differ from Go exec-legacy routes"; exit 1; }
@@ -157,6 +157,20 @@ while read -r rel; do
   [ -f "$IROOT/$SHARE_PREFIX$rel" ] || { echo "FAIL: /$SHARE_PREFIX$rel not installed"; exit 1; }
   echo "lookup <share>/$rel == installed /$SHARE_PREFIX$rel OK"
 done < "$TMP/legacy-go.txt"
+# T-C V2-5: the VPS deploy script excluded above is still checked: exactly
+# one vps/ entry, the expected file, 0755, sha256 == repository original,
+# and never an exec-legacy route (it only travels to a VPS via fs.write).
+awk '$3 ~ /^vps\// {print $1, $2, $3}' "$TMP/manifest.txt" > "$TMP/vps-pkg.txt"
+[ "$(wc -l < "$TMP/vps-pkg.txt")" -eq 1 ] || { cat "$TMP/vps-pkg.txt"; echo "FAIL: expected exactly 1 vps/ MANIFEST entry"; exit 1; }
+[ "$(cat "$TMP/vps-pkg.txt")" = "0755 ${SHARE_PREFIX}vps/deploy-vless-reality.sh vps/deploy-vless-reality.sh" ] \
+  || { cat "$TMP/vps-pkg.txt"; echo "FAIL: vps/ MANIFEST entry must be 0755 ${SHARE_PREFIX}vps/deploy-vless-reality.sh"; exit 1; }
+VPS_INST="$IROOT/${SHARE_PREFIX}vps/deploy-vless-reality.sh"
+[ -f "$VPS_INST" ] || { echo "FAIL: $VPS_INST not installed"; exit 1; }
+[ "$(stat -c '%a' "$VPS_INST")" = "755" ] || { echo "FAIL: $VPS_INST mode is not 0755"; exit 1; }
+a=$(sha256sum "$VPS_INST" | awk '{print $1}'); b=$(sha256sum vps/deploy-vless-reality.sh | awk '{print $1}')
+[ "$a" = "$b" ] || { echo "FAIL: $VPS_INST sha256 differs from vps/deploy-vless-reality.sh"; exit 1; }
+echo "$a  /${SHARE_PREFIX}vps/deploy-vless-reality.sh  mode=755  SHA256_MATCH (deploy script, not an exec-legacy route)"
+if grep -q 'vps/' "$TMP/legacy-go.txt"; then echo "FAIL: the VPS deploy script must not be an exec-legacy route"; exit 1; fi
 if find "$TMP"/ipk-*/x/root -name 'secrets-engine.py' | grep -q .; then
   echo "FAIL: secrets-engine.py must not be packaged"; exit 1
 fi

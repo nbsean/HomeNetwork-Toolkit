@@ -39,6 +39,10 @@ var windDown = map[string]time.Duration{
 	// T-C V2-4: like probe, the pull writes nothing live (only its own
 	// atomic cache files), so it is settled at the deadline.
 	"nezha_pull": 0,
+	// T-C V2-5: the deploy writes nothing live on the router (cache files,
+	// and under auto_import the .cfg.lock-held secrets/intent writes, each
+	// atomic); settled at the deadline like the pull.
+	"vps_deploy": 0,
 }
 
 // progressEvery is how often a running task file is refreshed with log_tail.

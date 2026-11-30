@@ -70,6 +70,8 @@ var deadlines = map[string]time.Duration{
 	"rollback": 240 * time.Second,
 	// T-C V2-4: read-only Nezha MCP pull (writes only cache/nezha).
 	"nezha_pull": 90 * time.Second,
+	// T-C V2-5: one-click VPS deploy (MCP fs.write/server.exec + pull).
+	"vps_deploy": 300 * time.Second,
 }
 
 // Deadline returns the ceiling for an action label.

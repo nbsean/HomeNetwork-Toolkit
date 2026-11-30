@@ -17,14 +17,15 @@ set -eu
 
 PKG_NAME=homenet
 PKG_VERSION=1.0.0
-PKG_RELEASE=8
+PKG_RELEASE=9
 PKG_DEPENDS="bash"
 
 # "<mode> <destination path> <repo source | @BINARY@>"
 # The three exec-legacy scripts sit exactly where internal/surface/cli_main.go
 # looks for them: filepath.Join(platform.ShareDir(), rel) with ShareDir()
 # defaulting to /usr/share/homenet (ruling C2.9); they run under /bin/bash,
-# hence Depends: bash.
+# hence Depends: bash. vps/deploy-vless-reality.sh (T-C V2-5) is only ever
+# pushed to a VPS through Nezha fs.write; the router never runs it.
 MANIFEST="
 0755 usr/bin/homenet @BINARY@
 0755 usr/share/homenet/backup/backup-manager.sh backup/backup-manager.sh
@@ -37,6 +38,7 @@ MANIFEST="
 0644 usr/share/homenet/openclash/secrets.example.yaml openclash/secrets.example.yaml
 0644 usr/share/homenet/openclash/domestic-sensitive-direct.list openclash/domestic-sensitive-direct.list
 0644 usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml openclash/HomeNet-v4.skeleton.yaml
+0755 usr/share/homenet/vps/deploy-vless-reality.sh vps/deploy-vless-reality.sh
 0644 lib/upgrade/keep.d/homenet packaging/homenet/keep.d/homenet
 "
 

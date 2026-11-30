@@ -55,6 +55,21 @@ func TestCurlRPCArgsFixed(t *testing.T) {
 	}
 }
 
+// T-C V2-5: the deploy fs.write / server.exec argv is pinned token by
+// token; it differs from curlRPCArgs only in --max-time 170.
+func TestCurlRPCLongArgsFixed(t *testing.T) {
+	want := []string{"--proto", "=https", "--proto-redir", "=https", "--max-redirs", "0",
+		"--connect-timeout", "5", "--max-time", "170", "--max-filesize", "1048576", "-K", "-"}
+	if len(curlRPCLongArgs) != len(want) {
+		t.Fatalf("argv: %v", curlRPCLongArgs)
+	}
+	for i := range want {
+		if curlRPCLongArgs[i] != want[i] {
+			t.Fatalf("argv[%d]=%q want %q", i, curlRPCLongArgs[i], want[i])
+		}
+	}
+}
+
 func TestParseRPCReply(t *testing.T) {
 	r, err := parseRPCReply([]byte("{\"a\":1}\n200\napplication/json"))
 	if err != nil || r.HTTPCode != 200 || r.ContentType != "application/json" || string(r.Body) != `{"a":1}` {

@@ -78,9 +78,63 @@ func CurlJSONRPC(ctx context.Context, url, token string, body []byte) (RPCReply,
 	if err != nil {
 		return RPCReply{}, err
 	}
+	return curlRun(ctx, curlRPCArgs, strings.NewReader(cfg))
+}
+
+// T-C V2-5: curlRPCLongArgs is the fixed argv of the one-click deploy's
+// server.exec call only (fs.write uses curlRPCArgs): identical to
+// curlRPCArgs except --max-time 170. This is the single timeout exception
+// to the read-side argv (blueprint :116): server.exec 170 s = remote exec
+// timeout 150 s + margin.
+var curlRPCLongArgs = []string{
+	"--proto", "=https", "--proto-redir", "=https", "--max-redirs", "0",
+	"--connect-timeout", "5", "--max-time", "170", "--max-filesize", "1048576", "-K", "-",
+}
+
+// CurlJSONRPCSecret is CurlJSONRPC for a one-time token held in a byte
+// slice (T-C V2-5, one-click deploy): the token is copied only into the
+// curl stdin config buffer, which is overwritten with clear() once curl
+// exits. The token must be [A-Za-z0-9_-] only. long selects curlRPCLongArgs.
+func CurlJSONRPCSecret(ctx context.Context, url string, token, body []byte, long bool) (RPCReply, error) {
+	cfg, err := curlRPCConfigSecret(url, token, body)
+	if err != nil {
+		return RPCReply{}, err
+	}
+	defer clear(cfg)
+	args := curlRPCArgs
+	if long {
+		args = curlRPCLongArgs
+	}
+	return curlRun(ctx, args, bytes.NewReader(cfg))
+}
+
+// curlRPCConfigSecret is curlRPCConfig with the token appended as raw bytes
+// (its closed charset needs no escaping).
+func curlRPCConfigSecret(url string, token, body []byte) ([]byte, error) {
+	u, ok1 := curlQuote(url)
+	d, ok2 := curlQuote(string(body))
+	if !ok1 || !ok2 || !strings.HasPrefix(url, "https://") || len(token) == 0 || len(body) == 0 {
+		return nil, ErrCurlConfig
+	}
+	for _, c := range token {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return nil, ErrCurlConfig
+		}
+	}
+	cfg := make([]byte, 0, len(u)+len(d)+len(token)+256)
+	cfg = append(cfg, "silent\nurl = "+u+"\nheader = \"Authorization: Bearer "...)
+	cfg = append(cfg, token...)
+	cfg = append(cfg, "\"\nheader = \"Content-Type: application/json\"\nheader = \"Accept: application/json\"\n"+
+		"data-raw = "+d+"\nwrite-out = \"\\n%{http_code}\\n%{content_type}\"\n"...)
+	return cfg, nil
+}
+
+// curlRun runs curl with a fixed argv and the stdin config.
+func curlRun(ctx context.Context, args []string, cfg io.Reader) (RPCReply, error) {
 	var out limitedBuffer
 	out.max = curlRPCMaxReply + 512
-	cmd := newCmd("curl", curlRPCArgs, nil, "", strings.NewReader(cfg), &out, io.Discard)
+	cmd := newCmd("curl", args, nil, "", cfg, &out, io.Discard)
+	var err error
 	if err := cmd.Start(); err != nil {
 		return RPCReply{}, ErrCurlFailed
 	}

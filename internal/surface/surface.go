@@ -63,6 +63,9 @@ func rpcdMain(args []string) int {
 		for k, v := range nezhaSignatures() {
 			sig[k] = v
 		}
+		for k, v := range vpsDeploySignatures() { // T-C V2-5
+			sig[k] = v
+		}
 		return writeJSON(sig)
 	case "call":
 		if len(args) < 2 {
@@ -75,6 +78,8 @@ func rpcdMain(args []string) int {
 			return callMethod(method)
 		case method == "task_status":
 			return callTaskStatus()
+		case method == vpsDeployMethod: // T-C V2-5: typed parameters + secret pipe
+			return callVPSDeploy()
 		case isTaskMethod(method):
 			return callTaskStart(method)
 		case isCfgMethod(method):
