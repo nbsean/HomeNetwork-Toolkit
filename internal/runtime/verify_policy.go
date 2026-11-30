@@ -82,6 +82,10 @@ func (v PolicyEnv) uciOr(ctx context.Context, key, def string) string {
 	return def
 }
 
+// SmartAllowed is the v3 smart gate (RUNTIME_CORE_SMART override, else UCI
+// core_type=Smart | smart_enable=1 | auto_smart_switch=1) for the v4 check.
+func (v PolicyEnv) SmartAllowed(ctx context.Context) bool { return v.smartAllowed(ctx) == "1" }
+
 func (v PolicyEnv) smartAllowed(ctx context.Context) string {
 	switch v.RuntimeCoreSmart {
 	case "1":

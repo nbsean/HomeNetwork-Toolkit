@@ -186,12 +186,14 @@ func (e *Engine) lkgGlob() string {
 }
 
 // v4Verify is the runtime policy check of the v4 branch.
-func (e *Engine) v4Verify(runtimeCfg string) bool {
+// smartOK is the v3 smart gate (runtime.PolicyEnv.SmartAllowed); the
+// compiler never reads UCI itself.
+func (e *Engine) v4Verify(runtimeCfg string, smartOK bool) bool {
 	if _, err := os.Stat(runtimeCfg); err != nil {
 		e.Warn("RUNTIME_POLICY_DRIFT: 运行态配置不可读（偏离字段: runtime_config_unreadable）")
 		return false
 	}
-	if fs := compiler.VerifyRuntime(e.v4.target, runtimeCfg, e.v4.mode); compiler.FailCodes(fs) != "" {
+	if fs := compiler.VerifyRuntime(e.v4.target, runtimeCfg, e.v4.mode, smartOK); compiler.FailCodes(fs) != "" {
 		e.Warn("RUNTIME_POLICY_DRIFT: v4 生效配置与发布产物偏离（字段: " + compiler.FailCodes(fs) + "），触发回滚")
 		return false
 	}
@@ -226,5 +228,6 @@ func (e *Engine) v4VerifyPolicy(ctx context.Context, rendered string, exp runtim
 		e.Warn("RUNTIME_POLICY_DRIFT: 探活后策略校验前核心身份发生变化（偏离字段: runtime_core_identity_changed）")
 		return false
 	}
-	return e.v4Verify(rt.Cfg)
+	v := runtime.PolicyEnv{Probe: p, RuntimeCoreSmart: e.Env.RuntimeCoreSmart}
+	return e.v4Verify(rt.Cfg, v.SmartAllowed(ctx))
 }
