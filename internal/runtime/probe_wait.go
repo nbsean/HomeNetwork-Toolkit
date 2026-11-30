@@ -84,6 +84,10 @@ func (r *probeRun) readyOnce(explicitCfg string) bool {
 	if code != "200" {
 		return false
 	}
+	if r.p.V4 { // v4 providers are sub_<id> (FW2 F3)
+		ok, _, _ := subSummary(body)
+		return ok
+	}
 	_, _, total, _ := providerSummary(body)
 	return total > 0
 }

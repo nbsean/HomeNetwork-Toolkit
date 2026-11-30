@@ -153,9 +153,15 @@ func (e *Engine) fillPrecheckDir(tmp, landing, highRisk string) {
 			_ = os.Symlink(src, dst)
 		}
 	}
+	// v3 links SecDir/airport_*; v4 sub_* caches live in proxy_provider/ and
+	// are linked under the ./sec_providers/ path the v4 config names.
+	cacheDir := e.Env.SecDir
+	if e.v4 != nil {
+		cacheDir = e.providerDir()
+	}
 	for _, pat := range []struct{ glob, sub string }{
 		{filepath.Join(e.Env.OpenClashDir, "*.mmdb"), ""}, {filepath.Join(e.Env.OpenClashDir, "*.dat"), ""},
-		{filepath.Join(e.Env.SecDir, e.lkgGlob()), "sec_providers"}, {filepath.Join(e.Env.RuleDir, "*.mrs"), "rule_provider"},
+		{filepath.Join(cacheDir, e.lkgGlob()), "sec_providers"}, {filepath.Join(e.Env.RuleDir, "*.mrs"), "rule_provider"},
 	} {
 		matches, _ := filepath.Glob(pat.glob)
 		for _, f := range matches {

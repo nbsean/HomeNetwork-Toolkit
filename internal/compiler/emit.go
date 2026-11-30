@@ -173,6 +173,9 @@ func (e *emitter) providers(p *plan, st *vault.Store, subRefs map[string]string)
 		e.kv(4, "url", q(c.Value))
 		e.kv(4, "path", q("./sec_providers/"+name+".yaml"))
 		e.kv(4, "interval", "86400")
+		e.line(4, "header:")
+		e.line(6, "User-Agent:")
+		e.line(8, "- "+q(providerUA))
 		if s.filter != "" {
 			e.kv(4, "filter", q(s.filter))
 		}

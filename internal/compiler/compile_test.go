@@ -21,6 +21,11 @@ func TestCompileTwoSubscriptionsGroupsAndProviders(t *testing.T) {
 			t.Errorf("missing %s", want)
 		}
 	}
+	// FW2 F3: every http provider sends the v3 User-Agent.
+	ua := "    header:\n      User-Agent:\n        - \"clash-verge/v1.7.7\"\n"
+	if n := strings.Count(text, ua); n != 2 || n != strings.Count(text, "type: http\n    url:") {
+		t.Fatalf("provider User-Agent header count %d", n)
+	}
 	if strings.Count(text, "lazy: false") != 0 || strings.Contains(text, "include-all") {
 		t.Fatal("every provider and group must be lazy, no include-all")
 	}

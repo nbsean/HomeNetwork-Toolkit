@@ -69,8 +69,10 @@ func inboundMode(t *testing.T, protos ...string) Mode {
 }
 
 func TestCompileWithoutListenersIsByteIdentical(t *testing.T) {
-	// Digests recorded on dev (68062ff) before this change.
-	want := []string{"e10eb50d1f82380edc283624857b4df33a2d2a71138a1a6a3176644ba1a3c8b7", "8f81de249fe870869b4d8e31c8bcdc1664ffdb4e994ce0371a54c37d4ac8f8b2"}
+	// Digests recorded on dev (68062ff) before this change, re-recorded for
+	// the FW2 F3 provider User-Agent header (with the header lines removed
+	// the text still hashes to e10eb50d... / 8f81de24..., T-C).
+	want := []string{"ea35d8fc67dcf46bc75f1d8587346393513e4b74a10ac7aca44aa7e910cc1f5b", "ff0c2cf67c06fbd2ccacc4d1560dfc3fe97a615d2d10433626f39cc9e7042523"}
 	for i, mod := range []func(map[string]any){
 		func(map[string]any) {},
 		func(d map[string]any) { d["general"] = map[string]any{"rule_profile": "minimal", "ipv6": false} },
