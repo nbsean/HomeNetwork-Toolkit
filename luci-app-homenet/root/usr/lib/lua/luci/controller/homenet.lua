@@ -2,10 +2,10 @@
 --
 -- LuCI 2 renders this app client-side (htdocs/luci-static). On LuCI 2 the
 -- JS shim /www/luci-static/resources/rpc.js exists, so skip registering the
--- legacy Lua views to avoid duplicate menu entries. On LuCI 1 (e.g. QWRT
+-- legacy Lua views to avoid duplicate menu entries. On LuCI 1 (e.g. OpenWrt
 -- 21.02) that shim is absent and the two read-only pages below are registered.
 --
--- No nixio dependency: QWRT's LuCI controller environment does not expose the
+-- No nixio dependency: the LuCI 1 controller environment does not expose the
 -- nixio.fs module (its require returns nil there), so file existence is
 -- checked with pure Lua io.open.
 

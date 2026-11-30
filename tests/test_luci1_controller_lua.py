@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Regression guards for the LuCI 1 controller and the luci-app-homenet
-maintainer scripts (PR-G3.1 P0: blank /cgi-bin/luci/admin on QWRT 21.02).
+maintainer scripts (PR-G3.1 P0: blank /cgi-bin/luci/admin on LuCI 1 (OpenWrt 21.02)).
 
 1. Lua 5.1 stub harness: loads controller/homenet.lua with the real Lua 5.1
    `module(..., package.seeall)` and calls index() under stubbed
