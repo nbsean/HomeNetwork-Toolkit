@@ -323,7 +323,7 @@ test('inbound: fixed banner, WAN read-only state, rotate dialog shows once and c
 
 test('inbound: export needs confirmation, three tabs, Blob revoked, every close path destroys it', async () => {
 	const HN = load();
-	const bundle = { uri: 'ss://' + CANARY, clash_node_yaml: 'node: ' + CANARY, clash_portable_yaml: 'portable: ' + CANARY, client_json: { password: CANARY }, notice: '国内直连为精简规则' };
+	const bundle = { uri: 'share-uri-' + CANARY, clash_node_yaml: 'node: ' + CANARY, clash_portable_yaml: 'portable: ' + CANARY, client_json: { password: CANARY }, notice: '国内直连为精简规则' };
 	const be = v4Backend(HN, { inbound_export: { ok: true, schema_version: 1, export_bundle: bundle } });
 	const urls = [];
 	const deps = { URL: { createObjectURL: () => { urls.push('blob:1'); return 'blob:1'; }, revokeObjectURL: (u) => urls.push('revoked ' + u) }, Blob: function (parts) { this.parts = parts; } };
