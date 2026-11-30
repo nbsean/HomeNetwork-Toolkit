@@ -8,7 +8,7 @@ function add(tag, attrs) {
 return view.extend({
 	load: function() {
 		add('link', { rel: 'stylesheet', href: L.resource('homenet/hn.css') });
-		return ['hn-core', 'hn-qr', 'hn-common', 'hn-app'].reduce(function(p, f) {
+		return ['hn-core', 'hn-qr', 'hn-common', 'hn-orchestrate', 'hn-inbound', 'hn-nezha', 'hn-app'].reduce(function(p, f) {
 			return p.then(function() { return add('script', { src: L.resource('homenet/' + f + '.js') }); });
 		}, Promise.resolve());
 	},

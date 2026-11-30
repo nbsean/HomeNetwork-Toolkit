@@ -29,7 +29,7 @@ class Node {
 	getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
 	removeAttribute(k) { delete this.attrs[k]; }
 	addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); }
-	dispatch(t) { const ev = { preventDefault() {} }; return (this.listeners[t] || []).map((f) => f(ev)); }
+	dispatch(t, extra) { const ev = Object.assign({ preventDefault() {}, target: this }, extra); return (this.listeners[t] || []).map((f) => f(ev)); }
 	click() { return this.dispatch('click')[0]; }
 	get textContent() { return this.tagName === '#text' ? this._text : this._text + this.childNodes.map((c) => c.textContent).join(''); }
 	set textContent(v) { this.childNodes = []; this._text = String(v); }
@@ -38,7 +38,12 @@ class Node {
 }
 
 function createDocument() {
+	const listeners = {};
 	const doc = {
+		listeners,
+		addEventListener: (t, f) => { (listeners[t] = listeners[t] || []).push(f); },
+		removeEventListener: (t, f) => { listeners[t] = (listeners[t] || []).filter((g) => g !== f); },
+		key: (k) => (listeners.keydown || []).slice().forEach((f) => f({ key: k })),
 		createElement: (t) => new Node(doc, t),
 		createElementNS: (_ns, t) => new Node(doc, t),
 		createTextNode: (s) => { const n = new Node(doc, '#text'); n._text = String(s); return n; }

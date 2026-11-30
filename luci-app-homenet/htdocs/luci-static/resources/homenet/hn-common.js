@@ -1,15 +1,16 @@
 /*
  * HomeNet UI shared components: transaction blocking banner, task_status
- * poller, write-only credential input and the QR view.
+ * poller, write-only credential input and field, modal dialogs, tabs, copy /
+ * download helpers and the QR view.
  * Plain ES6, DOM built with createElement/textContent only.
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 (function (root, factory) {
 	var HN = root.HomeNet = root.HomeNet || {};
-	factory(HN);
+	factory(HN, root);
 	if (typeof module === 'object' && module.exports)
 		module.exports = HN;
-}(typeof window !== 'undefined' ? window : globalThis, function (HN) {
+}(typeof window !== 'undefined' ? window : globalThis, function (HN, root) {
 	'use strict';
 
 	function h(doc, tag, attrs, kids) {
@@ -109,7 +110,7 @@
 		queued: '排队中', running: '运行中', succeeded: '成功', failed: '失败',
 		recovered: '已恢复（变更未生效）', recovery_failed: '恢复失败', timed_out: '超时'
 	};
-	var ACTION_TEXT = { probe: '连通性探测', sync: '同步', apply: '应用', rollback: '回滚' };
+	var ACTION_TEXT = { probe: '连通性探测', sync: '同步', apply: '应用', rollback: '回滚', nezha_pull: '哪吒拉取' };
 
 	// task_status poller, one query every HN.TASK_POLL_MS (2 s). stale=true is
 	// shown as "status unknown": the runner can no longer be observed, which
@@ -121,6 +122,13 @@
 		var current = null;
 		var last = null;
 		var listeners = [];
+		var waiter = null;
+
+		function settle(v) {
+			var w = waiter;
+			waiter = null;
+			if (w) w(v);
+		}
 
 		function render(res, phase) {
 			clear(node);
@@ -132,11 +140,14 @@
 				return;
 			}
 			var d = res.data;
-			var label = phase === 'stale' ? '状态未知' : (STATE_TEXT[d.state] || d.state);
+			var unknown = phase === 'stale' || phase === 'timeout';
+			var label = unknown ? '状态未知' : (STATE_TEXT[d.state] || d.state);
 			node.appendChild(h(doc, 'span', { 'class': 'hn-task-action', text: (ACTION_TEXT[d.action] || d.action) + '：' }));
 			node.appendChild(h(doc, 'span', { 'class': 'hn-task-state', text: label }));
 			if (phase === 'stale')
 				node.appendChild(h(doc, 'span', { 'class': 'hn-hint', text: ' 执行进程已不可观察，结果无法确认；请以概览页与快照为准。' }));
+			if (phase === 'timeout')
+				node.appendChild(h(doc, 'span', { 'class': 'hn-hint', text: ' 任务已超出时限，实际结果无法确认；请以概览页与快照为准。' }));
 			if (d.result_code)
 				node.appendChild(h(doc, 'code', { text: d.result_code }));
 			if (typeof d.generation_id === 'string' && d.generation_id)
@@ -153,24 +164,31 @@
 				last = { res: res, phase: phase };
 				render(res, phase);
 				listeners.forEach(function (f) { f(res, phase); });
-				if (phase === 'poll')
+				if (phase === 'poll') {
 					timer = T.set(function () { tick(id); }, HN.TASK_POLL_MS);
-				else
+				} else {
 					current = null;
+					settle({ res: res, phase: phase });
+				}
 			});
 		}
 
 		return {
 			node: node,
+			// Resolves { res, phase } once the task leaves "poll"; a stop()
+			// (page switch) resolves phase "cancelled".
 			track: function (id) {
 				this.stop();
 				current = id;
+				var p = new Promise(function (ok) { waiter = ok; });
 				tick(id);
+				return p;
 			},
 			stop: function () {
 				if (timer !== null) T.clear(timer);
 				timer = null;
 				current = null;
+				settle({ res: null, phase: 'cancelled' });
 			},
 			active: function () { return current !== null; },
 			last: function () { return last; },
@@ -226,8 +244,276 @@
 		return svg;
 	}
 
+	// Modal dialog. Every close path (button, overlay click, Escape, page
+	// switch through closeModals) runs the same close(): the dialog DOM is
+	// detached and emptied, then onClose runs so the caller can drop its
+	// own references to anything shown inside.
+	var openModals = [];
+
+	function openModal(doc, host, opts) {
+		var body = h(doc, 'div', { 'class': 'hn-modal-body' });
+		var foot = h(doc, 'div', { 'class': 'hn-modal-foot' });
+		var box = h(doc, 'div', { 'class': 'hn-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': opts.title },
+			[ h(doc, 'h3', { text: opts.title }), body, foot ]);
+		var overlay = h(doc, 'div', { 'class': 'hn-overlay', 'data-modal': opts.id || 'dialog' }, [ box ]);
+		var closed = false;
+		var m = { node: overlay, body: body, foot: foot, close: close, closed: function () { return closed; } };
+
+		function onKey(ev) {
+			if (ev && ev.key === 'Escape') close();
+		}
+
+		function wipe(n) {
+			(n.childNodes ? Array.prototype.slice.call(n.childNodes) : []).forEach(wipe);
+			if (n.tagName === 'INPUT' || n.tagName === 'TEXTAREA' || n.tagName === 'input' || n.tagName === 'textarea') n.value = '';
+			clear(n);
+		}
+
+		function close() {
+			if (closed) return;
+			closed = true;
+			var i = openModals.indexOf(m);
+			if (i >= 0) openModals.splice(i, 1);
+			if (doc.removeEventListener) doc.removeEventListener('keydown', onKey);
+			if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+			wipe(overlay);
+			m.body = m.foot = body = foot = box = null;
+			var f = opts.onClose;
+			opts = null;
+			if (f) f();
+		}
+
+		overlay.addEventListener('click', function (ev) { if (ev && ev.target === overlay) close(); });
+		if (doc.addEventListener) doc.addEventListener('keydown', onKey);
+		if (opts.closeText !== false)
+			foot.appendChild(h(doc, 'button', { type: 'button', 'class': 'btn cbi-button hn-modal-close', text: opts.closeText || '关闭', onclick: close }));
+		host.appendChild(overlay);
+		openModals.push(m);
+		return m;
+	}
+
+	function closeModals() {
+		openModals.slice().forEach(function (m) { m.close(); });
+	}
+
+	// Simple tab strip; only the active panel is in the DOM.
+	function createTabs(doc, items) {
+		var bar = h(doc, 'div', { 'class': 'hn-subtabs', role: 'tablist' });
+		var panel = h(doc, 'div', { 'class': 'hn-subpanel', role: 'tabpanel' });
+		var btns = items.map(function (it, i) {
+			return h(doc, 'button', { type: 'button', role: 'tab', 'class': 'btn cbi-button', 'data-tab': it.id, text: it.title, onclick: function () { select(i); } });
+		});
+		function select(i) {
+			btns.forEach(function (b, j) { b.setAttribute('aria-selected', i === j ? 'true' : 'false'); });
+			clear(panel);
+			panel.setAttribute('data-tab', items[i].id);
+			panel.appendChild(items[i].render());
+		}
+		btns.forEach(function (b) { bar.appendChild(b); });
+		select(0);
+		return { node: h(doc, 'div', { 'class': 'hn-tabset' }, [ bar, panel ]), select: select };
+	}
+
+	function copyText(text) {
+		var nav = root.navigator;
+		var c = nav && nav.clipboard;
+		if (!c || typeof c.writeText !== 'function') return Promise.resolve(false);
+		return Promise.resolve().then(function () { return c.writeText(text); }).then(function () { return true; }, function () { return false; });
+	}
+
+	// In-memory download: Blob -> object URL -> click -> revoke at once.
+	function downloadText(doc, name, text, deps) {
+		var U = (deps && deps.URL) || root.URL;
+		var B = (deps && deps.Blob) || root.Blob;
+		if (!U || !B || typeof U.createObjectURL !== 'function') return false;
+		var url = U.createObjectURL(new B([ text ], { type: 'text/plain;charset=utf-8' }));
+		var a = h(doc, 'a', { href: url, download: name, hidden: true });
+		var parent = doc.body || null;
+		if (parent) parent.appendChild(a);
+		try { a.click(); } finally {
+			if (parent) parent.removeChild(a);
+			U.revokeObjectURL(url);
+			a = url = null;
+		}
+		return true;
+	}
+
+	var REF_RE = /^[a-z][a-z0-9_]{0,31}$/;
+
+	// Display form of an intent data path (errors[].path, in_use_by,
+	// findings): the data-layer key names are replaced by their Chinese
+	// labels, so no raw key name reaches the page.
+	var PATH_TEXT = {
+		self_nodes: '自建节点', self_pools: '自建池', custom_rules: '自定义规则', tunnels: '隧道', general: '全局',
+		sensitive: '高风险业务', inbound: '外部回连', listeners: '入站', nezha: '哪吒', personal_ref: '个人直连域名'
+	};
+
+	function showPath(p) {
+		return String(p).split('.').map(function (seg) {
+			var m = /^([^[]*)(.*)$/.exec(seg);
+			var k = m[1];
+			if (k === HN.SUB_KEY || k === HN.VIA_SUB_KEY) k = '订阅';
+			else if (PATH_TEXT[k]) k = PATH_TEXT[k];
+			return k + m[2];
+		}).join('.');
+	}
+
+	// Write-only credential field bound to one reference name.
+	// States: unset -> configured (host_masked, fingerprint prefix,
+	// updated_at) -> editing (blank password inputs, no reveal button) ->
+	// back to configured / unset. Submit reads the inputs once, empties them
+	// and removes the editing DOM before secret_set is sent; cancel empties
+	// them as well. A credential referenced by the intent cannot be deleted
+	// and shows the referencing paths.
+	//   o: { api, ref() -> string, type, meta, fields?: [{key, label, options?, multiline?}],
+	//        canWrite, label, showPath(p) -> string, onChange(meta) }
+	function createCredField(doc, o) {
+		var node = h(doc, 'div', { 'class': 'hn-cred' });
+		var meta = o.meta && o.meta.configured ? o.meta : null;
+		var state = meta ? 'configured' : 'unset';
+		var msg = '';
+		var showPath = o.showPath || HN.showPath;
+
+		function btn(text, f, cls) {
+			return h(doc, 'button', { type: 'button', 'class': 'btn cbi-button ' + (cls || ''), text: text, onclick: f });
+		}
+
+		function render() {
+			clear(node);
+			node.setAttribute('data-state', state);
+			node.appendChild(h(doc, 'span', { 'class': 'hn-cred-label', text: (o.label || '凭据') + '：' }));
+			if (state === 'editing') return renderEdit();
+			if (state === 'unset') {
+				node.appendChild(h(doc, 'span', { 'class': 'hn-hint', text: '未配置' }));
+				if (o.canWrite !== false) node.appendChild(btn('设置', edit));
+			} else {
+				node.appendChild(h(doc, 'span', { 'class': 'hn-cred-meta' }, [
+					meta.host_masked ? h(doc, 'code', { text: meta.host_masked }) : null,
+					' #' + String(meta.fingerprint || '').slice(0, 8),
+					h(doc, 'span', { 'class': 'hn-time', text: ' 更新于 ' + (meta.updated_at || '—') })
+				]));
+				var used = Array.isArray(meta.in_use_by) ? meta.in_use_by : [];
+				if (o.canWrite !== false) {
+					node.appendChild(btn('更换', edit));
+					var del = btn('删除', remove, 'cbi-button-remove');
+					if (used.length) del.disabled = true;
+					node.appendChild(del);
+				}
+				if (used.length)
+					node.appendChild(h(doc, 'span', { 'class': 'hn-hint hn-cred-used', text: ' 被引用：' + used.map(showPath).join('，') }));
+			}
+			if (msg) node.appendChild(h(doc, 'span', { 'class': 'hn-cred-msg', text: ' ' + msg }));
+		}
+
+		function edit() {
+			msg = '';
+			state = 'editing';
+			render();
+		}
+
+		function inputFor(f) {
+			if (f.options)
+				return h(doc, 'select', { 'class': 'cbi-input-select', 'aria-label': f.label }, f.options.map(function (v) { return h(doc, 'option', { value: v, text: v }); }));
+			if (f.multiline)
+				return h(doc, 'textarea', { 'class': 'cbi-input-textarea', rows: 4, autocomplete: 'off', spellcheck: 'false', 'aria-label': f.label });
+			return h(doc, 'input', { type: 'password', 'class': 'cbi-input-password', autocomplete: 'new-password', spellcheck: 'false', 'aria-label': f.label });
+		}
+
+		function renderEdit() {
+			var fields = o.fields || [ { key: '', label: o.label || '凭据', multiline: !!o.multiline } ];
+			var inputs = fields.map(function (f) { return { f: f, n: inputFor(f) }; });
+			var form = h(doc, 'span', { 'class': 'hn-cred-edit' });
+			inputs.forEach(function (x) {
+				form.appendChild(h(doc, 'label', { 'class': 'hn-cred-input' }, [ x.f.key ? x.f.label + ' ' : null, x.n ]));
+			});
+			function wipe() {
+				inputs.forEach(function (x) { if (!x.f.options) x.n.value = ''; });
+			}
+			form.appendChild(btn('保存', function () {
+				var values = {};
+				inputs.forEach(function (x) { values[x.f.key] = x.n.value; });
+				wipe();
+				inputs = null;
+				state = meta ? 'configured' : 'unset';
+				render();
+				submit(values);
+				values = null;
+			}, 'cbi-button-apply'));
+			form.appendChild(btn('取消', function () {
+				wipe();
+				inputs = null;
+				state = meta ? 'configured' : 'unset';
+				msg = '';
+				render();
+			}));
+			node.appendChild(form);
+		}
+
+		function submit(values) {
+			var ref = String(o.ref() || '');
+			if (!REF_RE.test(ref)) {
+				msg = '引用名无效（小写字母开头，字母数字下划线，至多 32 位）';
+				render();
+				return null;
+			}
+			var p = { ref: ref, type: o.type };
+			if (o.fields) {
+				p.fields = {};
+				Object.keys(values).forEach(function (k) { if (values[k] !== '') p.fields[k] = values[k]; });
+			} else {
+				p.value = values[''];
+			}
+			values = null;
+			msg = '正在保存…';
+			render();
+			return o.api.call('secret_set', p).then(function (r) {
+				p = null;
+				if (r.ok && r.data.secret) {
+					meta = r.data.secret;
+					msg = '已保存（不回显）';
+					if (o.onChange) o.onChange(meta);
+				} else {
+					msg = HN.errText(r) + validationText(r);
+				}
+				state = meta ? 'configured' : 'unset';
+				render();
+			});
+		}
+
+		function remove() {
+			if (!meta) return null;
+			if (o.confirm && !o.confirm('删除凭据 ' + meta.ref + '？')) return null;
+			return o.api.call('secret_delete', { ref: meta.ref }).then(function (r) {
+				if (r.ok) {
+					meta = null;
+					msg = '已删除';
+					if (o.onChange) o.onChange(null);
+				} else {
+					msg = HN.errText(r) + (r.in_use_by && r.in_use_by.length ? '：' + r.in_use_by.map(showPath).join('，') : '');
+				}
+				state = meta ? 'configured' : 'unset';
+				render();
+			});
+		}
+
+		function validationText(r) {
+			return r.errors && r.errors.length ? '：' + r.errors.map(function (e) { return e.path + ' ' + e.code; }).join('，') : '';
+		}
+
+		render();
+		return { node: node, state: function () { return state; }, meta: function () { return meta; } };
+	}
+
 	HN.h = h;
 	HN.clear = clear;
+	HN.openModal = openModal;
+	HN.closeModals = closeModals;
+	HN.createTabs = createTabs;
+	HN.copyText = copyText;
+	HN.downloadText = downloadText;
+	HN.createCredField = createCredField;
+	HN.REF_RE = REF_RE;
+	HN.showPath = showPath;
 	HN.createWriteGuard = createWriteGuard;
 	HN.createTxBanner = createTxBanner;
 	HN.createTaskBar = createTaskBar;

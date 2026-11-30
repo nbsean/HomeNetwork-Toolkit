@@ -77,6 +77,39 @@ PROVIDER_SHA256 = {
     "346d97a244fb0bfe0ebaad393e7cb28227c51a1f1158c01d16f9e9f2bd0ff27c",
 }
 
+# T-C UI-2: the only two exemptions from the wording rules, as a closed
+# list of (file, exact full line). They define the intent.json data-layer
+# key names kept by the v2.1 schema (subscription list and via binding);
+# every page module reaches them through these constants and never renders
+# them. Anything else (another file, a second occurrence in hn-core.js, any
+# other form, UI text, comments) still matches. Adding a third entry needs a
+# new ruling.
+WORDING_EXEMPT = (
+    ("hn-core.js", "\tvar SUB_KEY = 'airports'; // intent.json data-layer key (v2.1 schema), never rendered"),
+    ("hn-core.js", "\tvar VIA_SUB_KEY = 'airport'; // intent.json data-layer key (v2.1 schema), never rendered"),
+)
+WORDING_RULES = ("forbidden wording", "provider wording")
+
+
+def apply_exemptions(name: str, text: str) -> str:
+    """Blank out each exempt line once (exact full-line match only)."""
+    lines = text.split("\n")
+    for fname, line in WORDING_EXEMPT:
+        if fname != name:
+            continue
+        for i, cur in enumerate(lines):
+            if cur == line:
+                lines[i] = ""
+                break
+    return "\n".join(lines)
+
+
+def wording_hits(name: str, text: str) -> list[str]:
+    rules = dict(FORBIDDEN)
+    cleaned = apply_exemptions(name, text)
+    return [label for label in WORDING_RULES if rules[label].search(cleaned)]
+
+
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{2,40}|[\u4e00-\u9fff]{2,12}")
 
 
@@ -115,9 +148,11 @@ class TestUiStaticGuard(unittest.TestCase):
     def test_shipped_sources_have_no_forbidden_constructs(self) -> None:
         for path in _shipped():
             text = _read(path).replace(SVG_NS, "")
+            name = os.path.basename(path)
             for label, pattern in FORBIDDEN:
-                with self.subTest(file=os.path.basename(path), rule=label):
-                    match = pattern.search(text)
+                with self.subTest(file=name, rule=label):
+                    subject = apply_exemptions(name, text) if label in WORDING_RULES else text  # T-C UI-2
+                    match = pattern.search(subject)
                     self.assertIsNone(match, f"{label}: {match.group(0) if match else ''}")
 
     def test_guard_rules_catch_known_bad_snippets(self) -> None:
@@ -156,6 +191,37 @@ class TestUiStaticGuard(unittest.TestCase):
         for path in _shipped():
             with self.subTest(file=os.path.basename(path)):
                 self.assertEqual(provider_hits(_read(path)), [])
+
+    def test_wording_exemptions_are_exact_and_closed(self) -> None:
+        # T-C UI-2: exactly two exempt lines, both in hn-core.js, each present
+        # exactly once there.
+        self.assertEqual(len(WORDING_EXEMPT), 2)
+        self.assertEqual({f for f, _ in WORDING_EXEMPT}, {"hn-core.js"})
+        core = _read(CORE_JS)
+        for _f, line in WORDING_EXEMPT:
+            with self.subTest(line=line):
+                self.assertEqual(core.split("\n").count(line), 1)
+        sub, via = WORDING_EXEMPT[0][1], WORDING_EXEMPT[1][1]
+        # The exempt lines themselves do not match.
+        self.assertEqual(wording_hits("hn-core.js", sub + "\n" + via + "\n"), [])
+        # Same lines in another file still match.
+        self.assertTrue(wording_hits("hn-app.js", sub + "\n"))
+        self.assertTrue(wording_hits("hn-orchestrate.js", via + "\n"))
+        # A second occurrence in hn-core.js still matches.
+        self.assertTrue(wording_hits("hn-core.js", sub + "\n" + via + "\n" + sub + "\n"))
+        self.assertTrue(wording_hits("hn-core.js", sub + "\n" + via + "\n" + via + "\n"))
+        self.assertTrue(wording_hits("hn-core.js", sub + "\n" + via + "\n\tvar k = 'airport';\n"))
+        # Other forms and UI wording still match, also inside hn-core.js.
+        for snippet in ("d.airports.length", "x = `airports`", "// airports list", "text: 'Airport'",
+                        "\tvar SUB_KEY = 'airports';", "  var SUB_KEY = 'airports'; // intent.json data-layer key (v2.1 schema), never rendered",
+                        "text: '\u673a\u573a'"):
+            with self.subTest(snippet=snippet):
+                self.assertTrue(wording_hits("hn-core.js", sub + "\n" + via + "\n" + snippet + "\n"))
+        # Page modules reach the keys only through the constants.
+        for path in _shipped():
+            if os.path.basename(path) != "hn-core.js":
+                with self.subTest(file=os.path.basename(path)):
+                    self.assertNotRegex(_read(path), re.compile("airport", re.I))
 
     def test_policy_rules_do_not_fire_on_neutral_text(self) -> None:
         rules = dict(FORBIDDEN)

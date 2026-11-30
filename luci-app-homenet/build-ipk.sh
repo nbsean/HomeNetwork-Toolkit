@@ -12,7 +12,7 @@ set -eu
 
 PKG_NAME=luci-app-homenet
 PKG_VERSION=1.0.0
-PKG_RELEASE=9
+PKG_RELEASE=10
 PKG_ARCH=all
 
 # "<mode> <destination path> [<symlink target>]"; www/ paths come from htdocs/,
@@ -30,6 +30,9 @@ symlink usr/libexec/rpcd/homenet /usr/bin/homenet
 0644 www/luci-static/resources/homenet/hn-common.js
 0644 www/luci-static/resources/homenet/hn-app.js
 0644 www/luci-static/resources/homenet/hn.css
+0644 www/luci-static/resources/homenet/hn-orchestrate.js
+0644 www/luci-static/resources/homenet/hn-inbound.js
+0644 www/luci-static/resources/homenet/hn-nezha.js
 0644 usr/lib/lua/luci/controller/homenet.lua
 0644 usr/lib/lua/luci/view/homenet/overview.htm
 0644 usr/lib/lua/luci/view/homenet/audit.htm

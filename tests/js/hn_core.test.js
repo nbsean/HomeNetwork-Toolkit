@@ -195,9 +195,13 @@ test('adapter validates task_id and limits rollback to listed snapshots', async 
 		['task_status', { task_id: 't-20260101T000000Z-0000000a' }],
 		['task_start_rollback', { snapshot: listing.snapshots[0].name }]
 	]);
-	// Planned methods never reach the real transport.
-	assert.equal((await api.pending('intent_get')).code, 'UI_NOT_INTEGRATED');
+	// Planned methods never reach the real transport; call() only reaches
+	// registered non-task methods.
+	assert.equal((await api.pending('task_start_vps_deploy')).code, 'UI_NOT_INTEGRATED');
 	assert.equal((await api.pending('status')).code, 'UI_NOT_INTEGRATED');
+	assert.equal((await api.call('task_start_vps_deploy')).code, 'UI_NOT_INTEGRATED');
+	assert.equal((await api.call('task_start_apply')).code, 'UI_NOT_INTEGRATED');
+	assert.equal((await api.call('bogus')).code, 'UI_NOT_INTEGRATED');
 	assert.equal(calls.length, 2);
 });
 
@@ -215,7 +219,8 @@ test('single switch point: real by default, development transport only when load
 	assert.equal(t, mock);
 	const api = HN.createApi(t);
 	assert.equal(api.dev, true);
-	assert.equal((await api.pending('intent_get')).ok, true);
+	assert.equal((await api.call('intent_get')).ok, true);
+	assert.equal((await api.pending('task_start_vps_deploy')).code, 'UI_NOT_INTEGRATED', 'mock has no handler: ubus 3');
 	// Same adapter surface for real and mock.
 	const realApi = HN.createApi(real);
 	assert.deepEqual(Object.keys(realApi).sort(), Object.keys(api).sort());
@@ -223,8 +228,9 @@ test('single switch point: real by default, development transport only when load
 	delete globalThis.HN_DEV_TRANSPORT;
 	const back = HN.createApi(HN.pickTransport({ kind: 'qwrt', fetch: ub.fetch, onAuthRequired: () => null }));
 	assert.equal(back.dev, false);
-	assert.equal((await back.pending('intent_get')).code, 'UI_NOT_INTEGRATED');
-	assert.equal((await back.pending('inbound_export')).code, 'UI_NOT_INTEGRATED');
+	assert.equal((await back.pending('task_start_vps_deploy')).code, 'UI_NOT_INTEGRATED');
+	assert.deepEqual(HN.PENDING_METHODS, ['task_start_vps_deploy']);
+	assert.equal(HN.REAL_METHODS.length, 20);
 });
 
 test('LuCI 2 client goes through rpc.declare with sorted params', async () => {
@@ -256,6 +262,8 @@ test('taskPhase and byte formatting', () => {
 	assert.equal(HN.taskPhase(ok({ state: 'running', stale: false })), 'poll');
 	assert.equal(HN.taskPhase(ok({ state: 'queued', stale: true })), 'stale');
 	assert.equal(HN.taskPhase(ok({ state: 'failed', stale: false })), 'final');
+	// M2: a task ended by its deadline has an unknown outcome.
+	assert.equal(HN.taskPhase(ok({ state: 'timed_out', stale: false, result_code: 'E_TIMEOUT' })), 'timeout');
 	assert.equal(HN.taskPhase({ ok: false, code: 'E_NOT_FOUND' }), 'stop');
 	assert.equal(HN.taskPhase({ ok: false, code: 'UI_TRANSPORT' }), 'poll');
 	assert.equal(HN.TASK_POLL_MS, 2000);

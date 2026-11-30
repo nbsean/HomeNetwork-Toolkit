@@ -180,11 +180,13 @@ test('overview renders status and audit; tabs switch without reload', async () =
 	assert.doesNotMatch(mount.textContent, /代际/);
 	const tabs = mount.find((n) => n.tagName === 'a').map((n) => n.textContent);
 	assert.deepEqual(tabs, ['概览', '线路与分流', '外部回连', '维护与同步']);
+	// This backend does not implement intent_get (ubus 3): shown as an error,
+	// never as fabricated data. inbound_export is only sent on user action.
 	await a.show('routing');
-	assert.match(mount.textContent, /尚未接入/);
+	assert.match(mount.textContent, /无法读取配置/);
 	await a.show('inbound');
-	assert.match(mount.textContent, /尚未接入/);
-	assert.ok(!be.calls.some((c) => ['intent_get', 'inbound_export'].includes(c[1])));
+	assert.match(mount.textContent, /绝不修改防火墙/);
+	assert.ok(!be.calls.some((c) => ['inbound_export', 'inbound_rotate', 'intent_set'].includes(c[1])));
 });
 
 test('inbound tab hidden without admin access; rpcd ACL still decides calls', async () => {
@@ -209,7 +211,7 @@ test('mock transport drives the planned pages only in development', async () => 
 	assert.match(mount.textContent, /开发预览/);
 	assert.match(mount.textContent, /pool_a/);
 	await a.show('inbound');
-	assert.equal(mount.find((n) => n.tagName === 'svg').length, 1);
+	assert.match(mount.textContent, /l1/);
 });
 
 test('QR component: size, fixed colours, quiet zone, valid structure', () => {
