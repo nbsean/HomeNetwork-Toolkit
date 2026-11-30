@@ -134,7 +134,7 @@ func TestCfgReadMethodsWriteNothingWhenAbsent(t *testing.T) {
 	}
 	var caps, enums map[string]any
 	if json.Unmarshal(g["capabilities"].(json.RawMessage), &caps) != nil || caps["protocols"] == nil ||
-		json.Unmarshal(g["enums"].(json.RawMessage), &enums) != nil || enums["regions"] == nil ||
+		json.Unmarshal(g["enums"].(json.RawMessage), &enums) != nil || enums["regions"] == nil || enums["node_modes"] == nil ||
 		len(g["secrets_meta"].([]vault.Meta)) != 0 {
 		t.Fatal("aggregates missing")
 	}

@@ -29,7 +29,7 @@ func TestStaticPayloadsMatchTables(t *testing.T) {
 		"listener_protocols": ListenerProtocols, "route_modes": routeModes, "geodata_loader": geodataLoaders,
 		"find_process_mode": findProcModes, "rule_profile": ruleProfiles, "sensitive_fallback": sensitiveFallbk,
 		"secret_types": vault.Types, "node_protocols": vault.NodeProtocols, "error_codes": vault.FieldCodes,
-		"nezha_tools": DefaultNezhaTools}
+		"nezha_tools": DefaultNezhaTools, "node_modes": nodeModes} // T-C: + node_modes
 	for name, pair := range map[string][2]any{"capabilities": {caps, Capabilities()}, "enums": {enums, Enums()}} {
 		want, _ := json.Marshal(pair[0])
 		var a, b any

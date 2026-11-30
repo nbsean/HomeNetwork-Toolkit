@@ -346,6 +346,31 @@ func TestCLIVPSDeployPendingTxRefused(t *testing.T) {
 	}
 }
 
+// Same gate with an empty stdin: a PAT read would fail first, so
+// E_PENDING_TX here proves the pending-transaction check runs before the
+// PAT is read.
+func TestCLIVPSDeployPendingTxRefusedEmptyStdin(t *testing.T) {
+	b := nzBox(t)
+	mark := forkTrap(b)
+	os.WriteFile(filepath.Join(b.bdir, "tx-state.json"), []byte("{}\n"), 0o600)
+	cmd := exec.Command(os.Args[0], "vps", "deploy", "--vps-id", "7", "--port", "443", "--sni", "www.example.com",
+		"--dest", "www.example.com:443", "--node-name", "jp1", "--region", "JP")
+	cmd.Env = append(append([]string{}, b.env...), "SURFACE_TEST_AS_HOMENET=1")
+	cmd.Stdin = strings.NewReader("")
+	var o, e strings.Builder
+	cmd.Stdout, cmd.Stderr = &o, &e
+	_ = cmd.Run()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(o.String()), &m); err != nil || cmd.ProcessState.ExitCode() != 1 || m["ok"] != false || m["code"] != "E_PENDING_TX" {
+		t.Fatalf("cli pending tx (empty stdin): rc=%d code=%v", cmd.ProcessState.ExitCode(), m["code"])
+	}
+	noPAT(t, "cli pending empty-stdin stdout", o.String())
+	noPAT(t, "cli pending empty-stdin stderr", e.String())
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("pending-tx deploy forked")
+	}
+}
+
 // The runner refuses a secret for any other action and a deploy without one.
 func TestVPSDeployRunnerRejectsMissingSecretAndForeignAction(t *testing.T) {
 	r := nezha.DeployRequest{VPSID: 7, Port: 443, Protocol: nezha.DeployProtocol, SNI: "www.example.com", Dest: "www.example.com:443", NodeName: "jp1", Region: "JP"}
