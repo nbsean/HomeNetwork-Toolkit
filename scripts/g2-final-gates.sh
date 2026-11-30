@@ -8,13 +8,17 @@ cd "$ROOT"
 TMP="${RUNNER_TEMP:-$(mktemp -d)}"
 mkdir -p "$TMP"
 
-echo "== gate 1: stripped dual-arch build, 5 MiB cap"
-CGO_ENABLED=0 go build -ldflags="-s -w" -o ./homenet-amd64 ./cmd/homenet
-CGO_ENABLED=0 GOARCH=arm64 go build -ldflags="-s -w" -o ./homenet-arm64 ./cmd/homenet
+# T-C V2-3: plan A size gate (hard limit 5.5 MiB = 5767168 B, trigger #1
+# warning line 5.25 MiB = 5505024 B, warning only), built with the same
+# -trimpath -buildvcs=false flags as SIZE_BASE and the IPK binaries.
+echo "== gate 1: stripped dual-arch build, plan A limit 5.5 MiB (trigger #1 warning 5.25 MiB)"
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ./homenet-amd64 ./cmd/homenet
+CGO_ENABLED=0 GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ./homenet-arm64 ./cmd/homenet
 for bin in ./homenet-amd64 ./homenet-arm64; do
   sz=$(stat -c%s "$bin")
   echo "$bin stripped size: $sz bytes"
-  [ "$sz" -le 5242880 ] || { echo "FAIL: $bin exceeds 5 MiB"; exit 1; }
+  [ "$sz" -le 5767168 ] || { echo "FAIL: $bin exceeds the plan A hard limit 5767168 B (5.5 MiB)"; exit 1; }
+  [ "$sz" -le 5505024 ] || echo "::warning::WARN: $bin stripped $sz B exceeds trigger #1 line 5505024 B"
 done
 
 echo "== gate 2: Go vs the frozen 102-case golden corpus (byte identical)"

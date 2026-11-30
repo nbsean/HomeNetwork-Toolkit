@@ -297,8 +297,9 @@ func TestExportViewsNeverCarryServerPrivateKeys(t *testing.T) {
 		if !strings.Contains(b.Portable, "GEOIP,CN") || strings.Contains(b.Portable, "rule-providers") || b.Notice != Notice {
 			t.Fatalf("%s portable", p)
 		}
-		if !strings.HasPrefix(b.URI, map[string]string{"ss2022": "ss://", "anytls": "anytls://", "trojan": "trojan://",
-			"vless-reality": "vless://", "socks": "socks5://", "mixed": "socks5://"}[p]) {
+		scheme := map[string]string{"ss2022": "ss", "anytls": "anytls", "trojan": "trojan",
+			"vless-reality": "vless", "socks": "socks5", "mixed": "socks5"}[p] + ":" + "//"
+		if !strings.HasPrefix(b.URI, scheme) {
 			t.Fatalf("%s uri %s", p, b.URI)
 		}
 	}

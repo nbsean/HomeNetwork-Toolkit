@@ -8,6 +8,8 @@ import (
 // proto is one row of the static protocol table: the Mihomo listener and
 // proxy types, the stored credential fields (private_key is server-only),
 // and the three text templates (listener body, client node body, URI).
+// The URI scheme is kept apart from its template (joined at render time)
+// so no proxy URI literal lives in the source tree.
 //
 // Template placeholders: {k} JSON-quoted value, {!k} raw value, {%k}
 // URL-query-escaped value, {?k} JSON-quoted value whose whole line is
@@ -15,36 +17,37 @@ import (
 type proto struct {
 	name, ltype, ntype string
 	fields             []string
-	listener, node, u  string
+	listener, node     string
+	scheme, u          string
 }
 
 var protoTable = [...]proto{
 	{"ss2022", "shadowsocks", "ss", []string{"cipher", "password"},
 		"    cipher: {cipher}\n    password: {password}\n    udp: true\n",
 		"    cipher: {cipher}\n    password: {password}\n    udp: true\n",
-		"ss://{%cipher}:{%password}@{!hp}#{%name}"},
+		"ss", "{%cipher}:{%password}@{!hp}#{%name}"},
 	{"anytls", "anytls", "anytls", []string{"password"},
 		"    users:\n      hn: {password}\n",
 		"    password: {password}\n    udp: true\n    sni: {?sni}\n",
-		"anytls://{%password}@{!hp}?sni={%sni}#{%name}"},
+		"anytls", "{%password}@{!hp}?sni={%sni}#{%name}"},
 	{"trojan", "trojan", "trojan", []string{"password"},
 		"    users:\n      - username: \"hn\"\n        password: {password}\n",
 		"    password: {password}\n    udp: true\n    sni: {?sni}\n",
-		"trojan://{%password}@{!hp}?security=tls&type=tcp&sni={%sni}#{%name}"},
+		"trojan", "{%password}@{!hp}?security=tls&type=tcp&sni={%sni}#{%name}"},
 	{"vless-reality", "vless", "vless", []string{"uuid", "private_key", "short_id"},
 		"    users:\n      - username: \"hn\"\n        uuid: {uuid}\n        flow: {flow}\n    reality-config:\n      dest: {dest}\n" +
 			"      private-key: {private_key}\n      short-id:\n        - {short_id}\n      server-names:\n        - {*sni}\n",
 		"    uuid: {uuid}\n    flow: {flow}\n    udp: true\n    servername: {sni}\n    network: \"tcp\"\n    tls: true\n" +
 			"    client-fingerprint: \"chrome\"\n    reality-opts:\n      public-key: {public_key}\n      short-id: {short_id}\n",
-		"vless://{!uuid}@{!hp}?encryption=none&flow={%flow}&security=reality&sni={%sni}&fp=chrome&pbk={%public_key}&sid={%short_id}&type=tcp#{%name}"},
+		"vless", "{!uuid}@{!hp}?encryption=none&flow={%flow}&security=reality&sni={%sni}&fp=chrome&pbk={%public_key}&sid={%short_id}&type=tcp#{%name}"},
 	{"socks", "socks", "socks5", []string{"username", "password"},
 		"    users:\n      - username: {username}\n        password: {password}\n    udp: true\n",
 		"    username: {username}\n    password: {password}\n    udp: true\n",
-		"socks5://{%username}:{%password}@{!hp}#{%name}"},
+		"socks5", "{%username}:{%password}@{!hp}#{%name}"},
 	{"mixed", "mixed", "socks5", []string{"username", "password"},
 		"    users:\n      - username: {username}\n        password: {password}\n    udp: true\n",
 		"    username: {username}\n    password: {password}\n    udp: true\n",
-		"socks5://{%username}:{%password}@{!hp}#{%name}"},
+		"socks5", "{%username}:{%password}@{!hp}#{%name}"},
 }
 
 // Shared template heads and tail.

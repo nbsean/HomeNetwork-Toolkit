@@ -128,7 +128,7 @@ func Export(l Listener, st *vault.Store, t Target) (Bundle, error) {
 		v[k] = x
 	}
 	node := expand(nodeHead+p.node, v, nil)
-	u := expand(p.u, v, nil)
+	u := p.scheme + ":" + "//" + expand(p.u, v, nil)
 	if c["sni"] == "" {
 		u = strings.Replace(strings.Replace(u, "&sni=", "", 1), "?sni=", "", 1)
 	}

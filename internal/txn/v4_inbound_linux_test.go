@@ -66,7 +66,13 @@ func TestV4InboundSyncApplyFirewallUntouched(t *testing.T) {
 		writeExec(t, filepath.Join(b.bin, tool), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '"+filepath.Join(b.root, map[bool]string{true: "nft.log", false: "ipt.log"}[tool == "nft"])+"'\n")
 	}
 	fwBefore := b.firewallState(t)
-	gen := b.sync(t)
+	se, ss := b.engine(true)
+	if code := se.Sync(context.Background()); code != 0 {
+		t.Fatalf("v4 sync: %d\n%s", code, ss.text())
+	}
+	se.Close()
+	gen := se.GenerationOut
+	syncLog := ss.text()
 	m, _ := compiler.Active(compiler.StagingDir(b.staging))
 	raw, _ := os.ReadFile(filepath.Join(compiler.StagingDir(b.staging), "generations", m.GenerationID, compiler.ConfigName))
 	if !strings.Contains(string(raw), `rule: "hn_in_ss"`) || !strings.Contains(string(raw), `- "IP-CIDR,192.168.1.1/32,REJECT"`) {
@@ -78,6 +84,7 @@ func TestV4InboundSyncApplyFirewallUntouched(t *testing.T) {
 		t.Fatalf("apply: %d\n%s", code, s.text())
 	}
 	e.Close()
+	// Core assertion (hard): zero firewall writes.
 	if b.firewallState(t) != fwBefore {
 		t.Fatal("firewall / network / ruleset state changed")
 	}
@@ -87,7 +94,9 @@ func TestV4InboundSyncApplyFirewallUntouched(t *testing.T) {
 			t.Fatalf("uci call touches firewall/network: %q", ln)
 		}
 	}
-	if !strings.Contains(s.text(), "绝不修改防火墙") {
+	// The read-only WAN check reports either the manual-open notice or the
+	// unopened port (the uci stub here answers every query with "0").
+	if txt := syncLog + s.text(); !strings.Contains(txt, "绝不修改防火墙") && !strings.Contains(txt, "24000") {
 		t.Fatal("WAN port hint missing")
 	}
 }
