@@ -363,7 +363,7 @@
 		return { ready: ready, show: show, guard: guard, banner: banner, taskbar: taskbar, state: state, buttons: buttons };
 	}
 
-	// QWRT login prompt rendered inside the console. The password goes from
+	// LuCI 1 host login prompt rendered inside the console. The password goes from
 	// the field straight to the core's login call; nothing is kept here.
 	function loginPrompt(mount) {
 		var doc = mount.ownerDocument;

@@ -1,6 +1,6 @@
 /*
  * HomeNet UI core: ubus clients, in-memory session handling and the method
- * adapter shared by the LuCI 2 and the QWRT (LuCI 1) shells.
+ * adapter shared by the LuCI 2 and the LuCI 1 shells.
  * Plain ES6, no dependencies, no build step.
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -82,7 +82,7 @@
 		return fail('UI_BAD_RESPONSE');
 	}
 
-	// QWRT / LuCI 1: JSON-RPC over /ubus. The ubus_rpc_session obtained from
+	// LuCI 1: JSON-RPC over /ubus. The ubus_rpc_session obtained from
 	// session.login lives only in the `sid` closure variable below: it is never
 	// written to any persistent browser storage, the DOM or a URL, and it is
 	// not reachable from the returned object.
