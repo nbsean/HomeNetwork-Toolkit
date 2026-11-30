@@ -129,8 +129,222 @@
 				});
 			});
 			sec.appendChild(result);
-			sec.appendChild(settings(c, ig));
+			var s = settings(c, ig);
+			// Admin only (same check as the settings editor): accounts without
+			// write access get no deploy entry at all. rpcd's ACL on the call
+			// stays the security boundary.
+			if (s.canWrite) sec.appendChild(deployEntry(c, s.data));
+			sec.appendChild(s.fold);
 		});
+	}
+
+	// ---- One-click VPS deploy (task_start_vps_deploy, admin) ----
+	// Form fields follow the backend whitelist; the backend stays the final
+	// judge. The one-time deploy token is read once on submit, its input is
+	// emptied and removed before the request is sent, and nothing keeps it.
+	// The deploy never syncs or applies: the user goes to 「线路与分流」.
+	var DEPLOY_PROTOCOL = 'vless-reality';
+	var DEPLOY_DEADLINE_S = 300;
+	var DEPLOY_LABEL = {
+		vps_id: '目标服务器', protocol: '协议', port: '端口', sni: 'SNI', dest: '回落目标（dest）', node_name: '节点名',
+		region: '地区', auto_import: '自动导入', deploy_pat: '一次性部署令牌', intent: '声明式配置', nezha: '哪吒设置'
+	};
+	var DEPLOY_RE = {
+		sni: /^[a-zA-Z0-9.-]{3,128}$/,
+		dest: /^[a-zA-Z0-9.-]{3,128}:[1-9][0-9]{0,4}$/,
+		node_name: /^[a-z0-9_]{1,24}$/,
+		deploy_pat: /^nzp_[A-Za-z0-9_-]{16,256}$/
+	};
+	var DEPLOY_DONE = {
+		VPS_DEPLOY_OK: '已部署（未导入），请前往『线路与分流』手动执行预检与应用',
+		VPS_DEPLOY_IMPORTED: '已部署并已导入，请前往『线路与分流』手动执行预检与应用'
+	};
+	var DEPLOY_REASON = {
+		request: '部署参数无效', panel_url: '哪吒面板地址不可用', deploy_pat: '部署令牌无效', vps_not_whitelisted: '服务器不在白名单内',
+		script: '部署脚本无效', script_missing: '部署脚本缺失', not_configured: '哪吒尚未配置完成', deploy_budget: '部署超出时间预算',
+		tools_missing: '面板缺少部署所需工具', pat_scope_unbounded: '部署令牌未限定服务器范围', pat_scope_multiple_servers: '部署令牌覆盖多台服务器',
+		pat_scope_wrong_server: '部署令牌不属于目标服务器', pat_scope_insufficient: '部署令牌缺少执行或写入权限',
+		remote_timeout: '远端执行超时', remote_incomplete: '远端执行未完成', export_node_missing: '导出中未找到该节点', import_unavailable: '自动导入不可用'
+	};
+	var DEPLOY_REASON_PREFIX = [
+		[ 'whoami_', '令牌自检失败' ], [ 'tools_list_', '读取面板工具列表失败' ], [ 'fs_write_', '脚本写入服务器失败' ],
+		[ 'server_exec_', '远端执行失败' ], [ 'remote_exit_', '远端脚本异常退出' ], [ 'pull_', '只读拉回导出失败' ], [ 'import_', '自动导入失败' ]
+	];
+
+	function deployReason(r) {
+		var code = typeof r === 'string' && r ? r : '';
+		if (!code) return '部署失败（原因未知）';
+		if (DEPLOY_REASON[code]) return DEPLOY_REASON[code] + '（' + code + '）';
+		for (var i = 0; i < DEPLOY_REASON_PREFIX.length; i++)
+			if (code.indexOf(DEPLOY_REASON_PREFIX[i][0]) === 0) return DEPLOY_REASON_PREFIX[i][1] + '（' + code + '）';
+		return code;
+	}
+
+	// Highest stage number seen in the (redacted) log tail, 0 when none.
+	function deployStage(tail) {
+		var n = 0;
+		arr(tail).forEach(function (l) {
+			var m = /stage ([1-5])(?:\/([1-5]))?:/.exec(String(l));
+			if (m) n = Math.max(n, parseInt(m[2] || m[1], 10));
+		});
+		return n;
+	}
+
+	function whitelistOf(data) {
+		var nz = data && data.intent && data.intent.nezha;
+		return arr(nz && nz.vps_whitelist).filter(function (x) { return typeof x === 'number' && x > 0 && Math.floor(x) === x; });
+	}
+
+	function deployEntry(c, data) {
+		var h = c.h;
+		var box = h('div', { 'class': 'hn-deploy-entry' });
+		box.appendChild(h('h4', { text: '一键部署 VPS 节点（管理员）' }));
+		box.appendChild(h('p', { 'class': 'hn-hint', text: '部署完成后只写入本地缓存（可选导入配置），不会自动同步或应用；需到「线路与分流」手动预检与应用。' }));
+		c.writeButton(box, 'vps_deploy', '一键部署 VPS 节点', 'task_start_vps_deploy', {}, function () { return deployDialog(c, data); });
+		return box;
+	}
+
+	function deployDialog(c, data) {
+		var h = c.h;
+		var wl = whitelistOf(data);
+		var regions = arr(c.enums && c.enums.regions).filter(function (r) { return typeof r === 'string' && r; });
+		var bar = null;
+		var m = HN.openModal(c.doc, c.host, { id: 'vps-deploy', title: '一键部署 VPS 节点', closeText: '关闭', onClose: function () {
+			if (bar) bar.stop();
+			bar = null;
+		} });
+		var form = h('div', { 'class': 'hn-form hn-deploy-form' });
+		var msg = h('div', { 'class': 'hn-deploy-msg', 'aria-live': 'polite' });
+		function field(label, input, hint) {
+			return h('div', { 'class': 'cbi-value' }, [ h('label', { 'class': 'cbi-value-title', text: label }),
+				h('div', { 'class': 'cbi-value-field' }, [ input, hint ? h('span', { 'class': 'hn-hint', text: ' ' + hint }) : null ]) ]);
+		}
+		function text(label) {
+			return h('input', { type: 'text', 'class': 'cbi-input-text', autocomplete: 'off', spellcheck: 'false', 'aria-label': label });
+		}
+		var vps = h('select', { 'class': 'cbi-input-select', 'aria-label': DEPLOY_LABEL.vps_id }, wl.map(function (id) { return h('option', { value: String(id), text: '服务器 ' + id }); }));
+		var port = text(DEPLOY_LABEL.port), sni = text(DEPLOY_LABEL.sni), dest = text(DEPLOY_LABEL.dest), name = text(DEPLOY_LABEL.node_name);
+		var region = h('select', { 'class': 'cbi-input-select', 'aria-label': DEPLOY_LABEL.region }, regions.map(function (r) { return h('option', { value: r, text: r }); }));
+		vps.value = wl.length ? String(wl[0]) : '';
+		region.value = regions.length ? regions[0] : '';
+		var auto = h('input', { type: 'checkbox', 'aria-label': DEPLOY_LABEL.auto_import });
+		auto.checked = false;
+		var pat = h('input', { type: 'password', 'class': 'cbi-input-password', autocomplete: 'new-password', spellcheck: 'false', 'aria-label': DEPLOY_LABEL.deploy_pat });
+		var patRow = field(DEPLOY_LABEL.deploy_pat, pat, '一次性部署令牌，用完即焚，零落盘');
+		[ field(DEPLOY_LABEL.vps_id, vps, '只能从服务器白名单中选择'),
+			field(DEPLOY_LABEL.protocol, h('code', { 'class': 'hn-deploy-protocol', text: DEPLOY_PROTOCOL }), '首发仅支持此协议（只读）'),
+			field(DEPLOY_LABEL.port, port, '443 或 1024–65535'), field(DEPLOY_LABEL.sni, sni, '域名，3–128 位字母数字点横线'),
+			field(DEPLOY_LABEL.dest, dest, '主机:端口'), field(DEPLOY_LABEL.node_name, name, '小写字母、数字、下划线，至多 24 位'),
+			field(DEPLOY_LABEL.region, region, null), field(DEPLOY_LABEL.auto_import, auto, '默认不勾选：只写入本地缓存，不改配置'),
+			patRow ].forEach(function (r) { form.appendChild(r); });
+		m.body.appendChild(form);
+		m.body.appendChild(msg);
+		var go = h('button', { type: 'button', 'class': 'btn cbi-button cbi-button-apply', text: '开始部署', 'data-action': 'deploy' });
+		var blockers = [];
+		if (!wl.length) blockers.push('服务器白名单为空：请先在下方「哪吒面板、只读令牌、服务器白名单与全局选项」中配置白名单并完成检查与生效。');
+		if (!regions.length) blockers.push('后端未提供地区列表（enums.regions），无法部署。');
+		// Registered with the write guard: also held back while a transaction
+		// is pending; "denied" keeps it disabled for the blockers above.
+		var guard = c.guard.register(go, { denied: blockers.length > 0 });
+		if (blockers.length) {
+			go.setAttribute('aria-disabled', 'true');
+			vps.disabled = !wl.length;
+			blockers.forEach(function (t) { msg.appendChild(c.notice(t, 'warning')); });
+		}
+		m.foot.appendChild(go);
+
+		function showErrs(list) {
+			HN.clear(msg);
+			msg.appendChild(c.notice('校验未通过（E_VALIDATION）：' + list.map(function (k) { return DEPLOY_LABEL[k] + ' pattern'; }).join('，'), 'warning'));
+		}
+
+		go.addEventListener('click', function () {
+			if (go.disabled || !pat.parentNode) return null;
+			var bad = [];
+			var id = parseInt(vps.value, 10);
+			if (!(wl.indexOf(id) >= 0)) bad.push('vps_id');
+			var p = /^[0-9]{1,5}$/.test(port.value.trim()) ? parseInt(port.value.trim(), 10) : -1;
+			if (!(p === 443 || (p >= 1024 && p <= 65535))) bad.push('port');
+			if (!DEPLOY_RE.sni.test(sni.value.trim())) bad.push('sni');
+			var dv = dest.value.trim();
+			if (!DEPLOY_RE.dest.test(dv) || parseInt(dv.slice(dv.lastIndexOf(':') + 1), 10) > 65535) bad.push('dest');
+			if (!DEPLOY_RE.node_name.test(name.value.trim())) bad.push('node_name');
+			if (regions.indexOf(region.value) < 0) bad.push('region');
+			if (!DEPLOY_RE.deploy_pat.test(pat.value)) bad.push('deploy_pat');
+			if (bad.length) { showErrs(bad); return null; }
+			// Submit instant: token into the local params only, then the input
+			// is emptied and removed from the DOM before anything is sent.
+			var params = { vps_id: id, protocol: DEPLOY_PROTOCOL, port: p, sni: sni.value.trim(), dest: dv,
+				node_name: name.value.trim(), region: region.value, auto_import: auto.checked === true, deploy_pat: pat.value };
+			pat.value = '';
+			if (pat.parentNode) pat.parentNode.removeChild(pat);
+			if (patRow.parentNode) patRow.parentNode.removeChild(patRow);
+			HN.clear(patRow);
+			pat = patRow = null;
+			HN.clear(msg);
+			[ vps, port, sni, dest, name, region, auto ].forEach(function (x) { x.disabled = true; });
+			guard.busy(true);
+			if (go.parentNode) go.parentNode.removeChild(go);
+			msg.appendChild(h('p', { 'class': 'hn-step', text: '正在提交部署请求…' }));
+			// The adapter serialises params when the request goes out; once the
+			// reply (or a transport failure) is in, the token is dropped.
+			return c.api.startVpsDeploy(params).then(function (r) {
+				params.deploy_pat = null;
+				delete params.deploy_pat;
+				params = null;
+				if (m.closed()) return null;
+				HN.clear(msg);
+				if (!r.ok || typeof r.data.task_id !== 'string') {
+					// Code and Chinese field labels only; no detail, no value.
+					var code = r.ok ? 'UI_BAD_RESPONSE' : r.code;
+					msg.appendChild(c.notice('无法启动部署：' + HN.errText({ code: code }) + (r.ok ? '' : HN.validationText(r, DEPLOY_LABEL)), 'danger'));
+					return null;
+				}
+				return track(r.data.task_id);
+			});
+		});
+
+		function track(id) {
+			bar = HN.createTaskBar(c.doc, c.api, c.timers);
+			var stage = h('p', { 'class': 'hn-deploy-stage', text: '阶段进度：等待开始（共 5 个阶段）' });
+			var polls = 0, max = Math.ceil(DEPLOY_DEADLINE_S * 1000 / HN.TASK_POLL_MS);
+			var capped = false;
+			msg.appendChild(stage);
+			msg.appendChild(bar.node);
+			bar.onUpdate(function (res, phase) {
+				polls++;
+				var d = res && res.ok ? res.data : null;
+				var n = d ? deployStage(d.log_tail) : 0;
+				if (n) stage.textContent = '阶段进度：' + n + ' / 5';
+				// Client-side cap at the task deadline: stop polling, outcome unknown.
+				if (phase === 'poll' && polls >= max && bar) { capped = true; bar.stop(); }
+			});
+			return bar.track(id).then(function (end) {
+				if (m.closed()) return null;
+				var d = end.res && end.res.ok ? end.res.data : null;
+				var out = h('div', { 'class': 'hn-deploy-result' });
+				msg.appendChild(out);
+				if (capped || end.phase === 'timeout' || end.phase === 'stale' || end.phase === 'cancelled') {
+					out.setAttribute('data-result', 'unknown');
+					out.appendChild(c.notice('部署状态未知' + (d && d.result_code ? '（' + d.result_code + '）' : '') + '：已超出时限或无法继续观察，实际结果无法确认；这不表示失败。请稍后在本页拉取状态确认。', 'notice'));
+				} else if (end.phase === 'final' && d && DEPLOY_DONE[d.result_code]) {
+					out.setAttribute('data-result', d.result_code);
+					out.appendChild(h('p', { 'class': 'alert-message success', text: DEPLOY_DONE[d.result_code] }));
+					out.appendChild(h('button', { type: 'button', 'class': 'btn cbi-button cbi-button-action', text: '前往「线路与分流」', 'data-action': 'goto-routing', onclick: function () {
+						m.close();
+						return c.go ? c.go('routing') : null;
+					} }));
+				} else if (end.phase === 'final' && d && d.result_code === 'VPS_DEPLOY_FAILED') {
+					out.setAttribute('data-result', 'failed');
+					out.appendChild(c.notice('部署失败：' + deployReason(d.reason), 'danger'));
+				} else {
+					out.setAttribute('data-result', 'other');
+					out.appendChild(c.notice('部署结束：' + (d ? (HN.STATE_TEXT[d.state] || c.val(d.state)) + (d.result_code ? '（' + d.result_code + '）' : '') : HN.errText({ code: end.res ? end.res.code : 'UI_UNKNOWN_ERROR' })), 'warning'));
+				}
+				return null;
+			});
+		}
+		return m;
 	}
 
 	function settings(c, ig) {
@@ -138,7 +352,7 @@
 		var fold = h('details', { 'class': 'hn-fold' }, [ h('summary', { text: '哪吒面板、只读令牌、服务器白名单与全局选项' }) ]);
 		if (!ig.ok) {
 			fold.appendChild(c.notice('无法读取配置：' + c.errText(ig)));
-			return fold;
+			return { fold: fold, canWrite: false, data: null };
 		}
 		var data = ig.data;
 		c.enums = data.enums || {};
@@ -188,10 +402,12 @@
 		}
 		dr.onChange(draw);
 		draw();
-		return fold;
+		return { fold: fold, canWrite: dr.canWrite === true, data: data };
 	}
 
 	HN.pages = HN.pages || {};
 	HN.pages.nezha = render;
 	HN.nezhaReasonWarnings = reasonWarnings;
+	HN.nezhaDeployReason = deployReason;
+	HN.nezhaDeployStage = deployStage;
 }));

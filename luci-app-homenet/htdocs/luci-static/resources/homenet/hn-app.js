@@ -213,7 +213,9 @@
 				doc: doc, h: h, api: api, guard: guard, taskbar: taskbar, confirm: confirmFn, perms: state.perms,
 				host: rootNode, section: section, notice: notice, table: table, val: val, yesNo: yesNo,
 				errText: errText, writeButton: writeButton, runTask: runTask, refreshStatus: refreshStatus,
-				reload: function () { return show(state.page); }, timers: opts.timers, deps: opts.deps
+				reload: function () { return show(state.page); }, timers: opts.timers, deps: opts.deps,
+				// View switch only (no task is started by it).
+				go: function (id) { return show(id); }
 			};
 		}
 

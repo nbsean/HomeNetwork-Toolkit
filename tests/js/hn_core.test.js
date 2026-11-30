@@ -229,8 +229,26 @@ test('single switch point: real by default, development transport only when load
 	const back = HN.createApi(HN.pickTransport({ kind: 'qwrt', fetch: ub.fetch, onAuthRequired: () => null }));
 	assert.equal(back.dev, false);
 	assert.equal((await back.pending('task_start_vps_deploy')).code, 'UI_NOT_INTEGRATED');
-	assert.deepEqual(HN.PENDING_METHODS, ['task_start_vps_deploy']);
-	assert.equal(HN.REAL_METHODS.length, 20);
+	// PR-UI-3: task_start_vps_deploy moved from PENDING to REAL (admin); the
+	// PENDING mechanism stays (empty list, still answers UI_NOT_INTEGRATED).
+	assert.deepEqual(HN.PENDING_METHODS, []);
+	assert.equal(HN.REAL_METHODS.length, 21);
+	assert.ok(HN.REAL_METHODS.includes('task_start_vps_deploy'));
+	assert.equal(new Set(HN.REAL_METHODS).size, 21);
+	assert.equal(HN.NODE_MODES, undefined, 'no hard-coded node mode list (R4=A)');
+});
+
+test('PR-UI-3: startVpsDeploy sends exactly the given params to task_start_vps_deploy; call() still refuses task_*', async () => {
+	const HN = load();
+	const calls = [];
+	const api = HN.createApi({ call: async (o, m, p) => { calls.push([o, m, p]); return { ok: true, schema_version: 1, task_id: 't-20260101T000000Z-0000000b', state: 'queued' }; } });
+	const params = { vps_id: 3, protocol: 'vless-reality', port: 443, sni: 'a.example.test', dest: 'a.example.test:443', node_name: 'n1', region: 'R1', auto_import: false, deploy_pat: 'nzp_' + 'a'.repeat(20) };
+	const r = await api.startVpsDeploy(params);
+	assert.equal(r.ok, true);
+	assert.deepEqual(calls, [['homenet', 'task_start_vps_deploy', params]]);
+	assert.equal((await api.call('task_start_vps_deploy', params)).code, 'UI_NOT_INTEGRATED');
+	assert.equal((await api.pending('task_start_vps_deploy', params)).code, 'UI_NOT_INTEGRATED');
+	assert.equal(calls.length, 1);
 });
 
 test('LuCI 2 client goes through rpc.declare with sorted params', async () => {

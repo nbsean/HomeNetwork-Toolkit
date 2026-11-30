@@ -16,6 +16,20 @@
 
 	var ROLE_TEXT = { standard: '标准', low_cost: '低成本', fallback: '兜底' };
 	var DIFF_TEXT = { added: '新增', removed: '删除', modified: '修改' };
+	// Display text only; the closed set itself is intent_get.enums.node_modes.
+	var MODE_TEXT = { relay: '中转', direct: '直连' };
+	var OLD_BACKEND = '后端版本过旧，需升级 homenet ≥ 1.0.0-10';
+
+	function modeText(m) {
+		return m === undefined || m === null || m === '' ? '—' : MODE_TEXT[m] || String(m);
+	}
+
+	// UI-F14: node modes from intent_get.enums.node_modes only. Missing or not
+	// a non-empty array: null (fail-closed, the mode select is disabled).
+	function nodeModes(e) {
+		var m = e && e.node_modes;
+		return Array.isArray(m) && m.length && m.every(function (x) { return typeof x === 'string' && x; }) ? m : null;
+	}
 
 	function clone(x) {
 		return x === undefined ? undefined : JSON.parse(JSON.stringify(x));
@@ -23,6 +37,10 @@
 
 	function arr(x) {
 		return Array.isArray(x) ? x : [];
+	}
+
+	function hasGen(d) {
+		return !!d && typeof d.generation_id === 'string' && d.generation_id !== '';
 	}
 
 	function metaOf(data, ref) {
@@ -49,6 +67,13 @@
 					extra = h('select', { 'class': 'cbi-input-select', 'aria-label': '前置地区' }, [ h('option', { value: '', text: '（任意地区）' }) ]
 						.concat(arr(c.enums.regions).map(function (r) { return h('option', { value: r, text: r }); })));
 					extra.value = v && v.region ? v.region : '';
+				}
+				// Fail-closed field (e.g. node_modes missing from enums): the
+				// select is disabled, the stored value is kept as it is.
+				if (f.off) {
+					input.disabled = true;
+					input.setAttribute('aria-disabled', 'true');
+					extra = h('span', { 'class': 'hn-hint hn-field-off', role: 'alert', text: ' ' + f.off });
 				}
 			} else if (f.t === 'multi') {
 				input = h('span', { 'class': 'hn-multi' });
@@ -83,6 +108,7 @@
 			var out = clone(obj) || {};
 			rows.forEach(function (r) {
 				var f = r.f, x = r.input, s;
+				if (f.off) return;
 				if (f.t === 'bool') { out[f.k] = x.checked === true; return; }
 				if (f.t === 'multi') {
 					out[f.k] = Array.prototype.slice.call(x.childNodes).map(function (l) { return l.childNodes[0]; })
@@ -162,7 +188,7 @@
 					{ key: 'protocol', label: '协议', options: arr(e.node_protocols) }, { key: 'server', label: '服务器' }, { key: 'port', label: '端口' },
 					{ key: 'sni', label: 'SNI' }, { key: 'uuid', label: 'UUID' }, { key: 'public_key', label: '公钥' }, { key: 'short_id', label: 'short_id' },
 					{ key: 'password', label: '密码' } ] },
-				{ k: 'mode', label: '模式', t: 'enum', opts: HN.NODE_MODES, text: function (m) { return m === 'relay' ? '中转' : '直连'; } },
+				{ k: 'mode', label: '模式', t: 'enum', opts: nodeModes(e) || [], off: nodeModes(e) ? null : OLD_BACKEND, text: modeText },
 				{ k: 'via', label: '中转前置', t: 'via' }, label ] },
 			pool: { key: 'self_pools', title: '自建池', spec: [
 				{ k: 'id', label: '编号', t: 'text' }, { k: 'members', label: '成员节点', t: 'multi', opts: nodes },
@@ -342,7 +368,10 @@
 				} }
 			]).node);
 			var apply = h('button', { type: 'button', 'class': 'btn cbi-button cbi-button-apply', text: '应用', 'data-action': 'apply' });
-			var blocked = fails.length > 0 || d.can_apply !== true;
+			// UI-F16: apply needs the generation_id of this report; without a
+			// non-empty one it is blocked (never an apply without parameters).
+			var noGen = !hasGen(d);
+			var blocked = fails.length > 0 || d.can_apply !== true || noGen;
 			var ack = null, busy = false;
 			function sync() {
 				var off = busy || m.seq !== seq || blocked || (ack !== null && ack.checked !== true);
@@ -350,7 +379,9 @@
 				if (off) apply.setAttribute('aria-disabled', 'true');
 				else apply.removeAttribute('aria-disabled');
 			}
-			if (blocked) {
+			if (noGen) {
+				out.appendChild(c.notice('预检结果缺少代际（generation_id），已禁止应用。请重新预检；若仍缺失，请升级后端。', 'danger'));
+			} else if (blocked) {
 				out.appendChild(c.notice('存在 ' + fails.length + ' 项失败（fail），已禁止应用。请修改配置后重新检查。', 'danger'));
 			} else if (warns.length) {
 				ack = h('input', { type: 'checkbox', 'aria-label': '我已知晓上述告警项', onchange: sync, onclick: sync });
@@ -378,8 +409,9 @@
 			cm.foot.appendChild(h('button', { type: 'button', 'class': 'btn cbi-button cbi-button-apply', text: '确认应用', onclick: function () {
 				var gen = d.generation_id;
 				cm.close();
-				// Only the report of the latest precheck may be applied.
-				if (m.closed() || m.seq !== seq) return null;
+				// Only the report of the latest precheck may be applied, and
+				// only with its non-empty generation_id (UI-F16).
+				if (m.closed() || m.seq !== seq || !hasGen(d)) return null;
 				setBusy(true);
 				step('④ 应用（task_start_apply，代际 ' + gen + '）…');
 				return c.runTask(function () { return c.api.startApply(gen); }).then(function (t) {
@@ -495,7 +527,7 @@
 				}).concat(subs.length ? [ h('li', { 'class': 'hn-hint', text: subs.length === 1 ? '单订阅：精简模式' : '多订阅：主备模式（共 ' + subs.length + ' 个）' }) ] : []), [ add(K.sub, HN.SUB_KEY, '订阅') ]));
 				var g = d.general || {};
 				cards.appendChild(card('自建节点与池', listRows(K.node, 'self_nodes', function (n) {
-					return { name: n.label || n.id || '（未命名）', role: c.val(n.region) + ' · ' + (n.mode === 'relay' ? '中转' : '直连') + ' · ' + viaText(n.via), ok: refOk(n.node_ref) };
+					return { name: n.label || n.id || '（未命名）', role: c.val(n.region) + ' · ' + modeText(n.mode) + ' · ' + viaText(n.via), ok: refOk(n.node_ref) };
 				}).concat(listRows(K.pool, 'self_pools', function (p) {
 					return { name: '池 ' + (p.label || p.id || '（未命名）'), role: c.val(p.strategy) + ' · ' + arr(p.members).length + ' 个成员', ok: null };
 				})).concat([ row('基础落地与全局', '默认落地 ' + c.val(g.default_landing_pool) + ' · 低成本 ' + c.val(g.low_cost_pool), null, 'general', function () {

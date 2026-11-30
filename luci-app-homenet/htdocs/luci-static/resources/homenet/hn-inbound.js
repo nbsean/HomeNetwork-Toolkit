@@ -209,7 +209,7 @@
 						h('h4', {}, [ String(l.id), ' ', h('span', { 'class': 'hn-badge', 'data-mode': l.mode, text: MODE_TEXT[l.mode] || c.val(l.mode) }) ]),
 						c.table([
 							[ '协议', c.val(l.protocol) ], [ '端口', c.val(l.port) ], [ '路由模式', ROUTE_TEXT[l.route_mode] || c.val(l.route_mode) ],
-							[ 'WAN 端口', pub ? h('span', { 'class': 'hn-wan', 'data-state': 'readonly', text: '只读：本工具不检查也不修改防火墙放行；同步（sync）任务日志会提示未见放行规则的端口' })
+							[ 'WAN 端口', pub ? h('span', { 'class': 'hn-wan', 'data-state': 'readonly', text: '仅只读检查、绝不修改防火墙放行；同步 (sync) 任务日志会提示未见放行规则的端口' })
 								: h('span', { 'class': 'hn-hint', text: '内网入站，不经 WAN' }) ]
 						]),
 						h('div', { 'class': 'hn-action' }, [

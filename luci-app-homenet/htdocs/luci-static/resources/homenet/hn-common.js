@@ -110,7 +110,7 @@
 		queued: '排队中', running: '运行中', succeeded: '成功', failed: '失败',
 		recovered: '已恢复（变更未生效）', recovery_failed: '恢复失败', timed_out: '超时'
 	};
-	var ACTION_TEXT = { probe: '连通性探测', sync: '同步', apply: '应用', rollback: '回滚', nezha_pull: '哪吒拉取' };
+	var ACTION_TEXT = { probe: '连通性探测', sync: '同步', apply: '应用', rollback: '回滚', nezha_pull: '哪吒拉取', vps_deploy: '一键部署' };
 
 	// task_status poller, one query every HN.TASK_POLL_MS (2 s). stale=true is
 	// shown as "status unknown": the runner can no longer be observed, which
@@ -164,7 +164,8 @@
 				last = { res: res, phase: phase };
 				render(res, phase);
 				listeners.forEach(function (f) { f(res, phase); });
-				if (phase === 'poll') {
+				// A listener may stop() the poller (e.g. a client-side cap).
+				if (phase === 'poll' && current === id) {
 					timer = T.set(function () { tick(id); }, HN.TASK_POLL_MS);
 				} else {
 					current = null;
@@ -358,6 +359,30 @@
 		}).join('.');
 	}
 
+	// UI-F17: E_VALIDATION errors ({path, code}) as "：<label> <code>, ...".
+	// The label comes from a closed map (the caller's, else the credential
+	// one); "fields.<key>" looks up <key>. A path outside the map is shown as
+	// 「字段」, never as the raw path.
+	var CRED_PATH_TEXT = {
+		value: '凭据内容', ref: '引用名', type: '凭据类型', fields: '凭据字段', secrets: '凭据库',
+		protocol: '协议', server: '服务器', port: '端口', sni: 'SNI', uuid: 'UUID', public_key: '公钥',
+		short_id: 'short_id', password: '密码'
+	};
+
+	function pathLabel(p, labels) {
+		var map = labels || CRED_PATH_TEXT;
+		var s = String(p);
+		var has = function (k) { return Object.prototype.hasOwnProperty.call(map, k); };
+		if (has(s)) return map[s];
+		var m = /^fields\.([a-z0-9_]{1,32})$/.exec(s);
+		return m && has(m[1]) ? map[m[1]] : '字段';
+	}
+
+	function validationText(r, labels) {
+		var errs = r && Array.isArray(r.errors) ? r.errors : [];
+		return errs.length ? '：' + errs.map(function (e) { return pathLabel(e.path, labels) + ' ' + e.code; }).join('，') : '';
+	}
+
 	// Write-only credential field bound to one reference name.
 	// States: unset -> configured (host_masked, fingerprint prefix,
 	// updated_at) -> editing (blank password inputs, no reveal button) ->
@@ -473,7 +498,7 @@
 					msg = '已保存（不回显）';
 					if (o.onChange) o.onChange(meta);
 				} else {
-					msg = HN.errText(r) + validationText(r);
+					msg = HN.errText(r) + validationText(r, CRED_PATH_TEXT);
 				}
 				state = meta ? 'configured' : 'unset';
 				render();
@@ -496,10 +521,6 @@
 			});
 		}
 
-		function validationText(r) {
-			return r.errors && r.errors.length ? '：' + r.errors.map(function (e) { return e.path + ' ' + e.code; }).join('，') : '';
-		}
-
 		render();
 		return { node: node, state: function () { return state; }, meta: function () { return meta; } };
 	}
@@ -514,6 +535,8 @@
 	HN.createCredField = createCredField;
 	HN.REF_RE = REF_RE;
 	HN.showPath = showPath;
+	HN.pathLabel = pathLabel;
+	HN.validationText = validationText;
 	HN.createWriteGuard = createWriteGuard;
 	HN.createTxBanner = createTxBanner;
 	HN.createTaskBar = createTaskBar;

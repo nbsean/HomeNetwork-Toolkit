@@ -14,7 +14,8 @@ const ENUMS = {
 	roles: ['standard', 'low_cost', 'fallback'], regions: ['R1', 'R2'], pool_strategies: ['fallback', 'url-test'],
 	rule_types: ['DOMAIN'], rule_targets: ['DIRECT', 'pool:<id>'], geodata_loader: ['memconservative', 'standard'],
 	find_process_mode: ['off'], rule_profile: ['standard'], sensitive_fallback: ['REJECT', 'PROXY'], node_protocols: ['vless-reality'],
-	listener_modes: ['local', 'public'], listener_protocols: ['ss2022', 'trojan'], route_modes: ['split_isolated'], nezha_tools: ['meta.whoami']
+	listener_modes: ['local', 'public'], listener_protocols: ['ss2022', 'trojan'], route_modes: ['split_isolated'], nezha_tools: ['meta.whoami'],
+	node_modes: ['direct', 'relay']
 };
 
 function intentDoc(HN) {
@@ -440,7 +441,7 @@ test('overview: audit_v4 folded details and the router_addrs hint; Chinese UCI l
 	assert.match(mount.textContent, /未通过/);
 });
 
-test('page modules use only registered methods; vps deploy stays not integrated', async () => {
+test('page modules use only registered methods; visiting pages never starts a vps deploy', async () => {
 	const HN = load();
 	const be = v4Backend(HN);
 	const r = await open(HN, be, 'routing');
@@ -558,4 +559,294 @@ test('F1: repeated E_STALE never stacks footer buttons', async () => {
 	}
 	assert.deepEqual(footActs(loop).map((b) => b.textContent), ['重新预检']);
 	assert.ok(!be.calls.some((c) => c[0] === 'task_start_apply'));
+});
+
+// ---- PR-UI-3: one-click VPS deploy dialog and UI-F14/F16/F17/F19 ----
+const PAT = 'nzp_' + 'q'.repeat(24);
+const deployBtn = (mount) => btn(mount, '一键部署 VPS 节点');
+
+function fillDeploy(dlg, o) {
+	const inp = (label) => dlg.find((n) => (n.tagName === 'input' || n.tagName === 'select') && n.attrs['aria-label'] === label)[0];
+	const v = Object.assign({ port: '443', sni: 'www.example.test', dest: 'www.example.test:443', name: 'hk_a', pat: PAT }, o);
+	inp('端口').value = v.port;
+	inp('SNI').value = v.sni;
+	inp('回落目标（dest）').value = v.dest;
+	inp('节点名').value = v.name;
+	inp('一次性部署令牌').value = v.pat;
+	return inp;
+}
+
+function deployBackend(HN, states, extra) {
+	let i = 0;
+	return v4Backend(HN, Object.assign({
+		task_start_vps_deploy: (p) => ({ ok: true, schema_version: 1, method: 'task_start_vps_deploy', task_id: ID, action: 'vps_deploy', state: 'queued' }),
+		task_status: () => Object.assign({ ok: true, schema_version: 1, task_id: ID, action: 'vps_deploy', stale: false, log_tail: [] }, states[Math.min(i++, states.length - 1)])
+	}, extra));
+}
+
+const RUN1 = { state: 'running', log_tail: ['[homenet] vps deploy: stage 1: deploy token limited to vps 3 with exec+write scope'] };
+const RUN3 = { state: 'running', log_tail: ['[homenet] vps deploy: stage 1: x', '[homenet] vps deploy: stage 2: x', '[homenet] vps deploy: stage 3/4: remote deploy finished, export written'] };
+
+test('PR-UI-3 deploy: no entry for non-admin accounts (not rendered, not just disabled)', async () => {
+	const HN = load();
+	const be = v4Backend(HN, { deny: { intent_set: true, task_start_apply: true, secret_set: true, inbound_rotate: true, inbound_export: true, nezha_import: true } });
+	const { mount } = await open(HN, be, 'maint');
+	assert.equal(deployBtn(mount), undefined);
+	assert.equal(mount.find((n) => n.className === 'hn-deploy-entry').length, 0);
+	assert.doesNotMatch(mount.textContent, /一键部署/);
+	assert.ok(!be.calls.some((c) => c[0] === 'task_start_vps_deploy'));
+	// Admin sees it.
+	const HN2 = load();
+	const r2 = await open(HN2, v4Backend(HN2), 'maint');
+	assert.ok(deployBtn(r2.mount));
+});
+
+test('PR-UI-3 deploy: form from whitelist and enums.regions, protocol read-only, auto_import defaults to false', async () => {
+	const HN = load();
+	let sent = null;
+	const be = deployBackend(HN, [{ state: 'succeeded', result_code: 'VPS_DEPLOY_OK', reason: null }], {
+		// Snapshot at call time (a real transport serialises here).
+		task_start_vps_deploy: (p) => { sent = JSON.parse(JSON.stringify(p)); return { ok: true, schema_version: 1, task_id: ID, action: 'vps_deploy', state: 'queued' }; }
+	});
+	const { mount } = await open(HN, be, 'maint');
+	deployBtn(mount).click();
+	const dlg = modal(mount, 'vps-deploy');
+	const sel = (l) => dlg.find((n) => n.tagName === 'select' && n.attrs['aria-label'] === l)[0];
+	assert.deepEqual(sel('目标服务器').childNodes.map((o) => o.value), ['3', '4', '5']);
+	assert.deepEqual(sel('地区').childNodes.map((o) => o.value), ENUMS.regions);
+	assert.equal(dlg.find((n) => n.className === 'hn-deploy-protocol')[0].textContent, 'vless-reality');
+	assert.equal(dlg.find((n) => n.tagName === 'input' && n.attrs['aria-label'] === '协议').length, 0, 'protocol is not editable');
+	const auto = dlg.find((n) => n.tagName === 'input' && n.attrs['aria-label'] === '自动导入')[0];
+	assert.equal(auto.attrs.type, 'checkbox');
+	assert.equal(auto.checked, false);
+	const pat = dlg.find((n) => n.attrs && n.attrs['aria-label'] === '一次性部署令牌')[0];
+	assert.equal(pat.attrs.type, 'password');
+	assert.match(dlg.textContent, /一次性部署令牌，用完即焚，零落盘/);
+	fillDeploy(dlg, {});
+	await btn(dlg, '开始部署').click();
+	await flush();
+	assert.equal(be.calls.filter((c) => c[0] === 'task_start_vps_deploy').length, 1);
+	// After the reply the dialog dropped the token from its own params object.
+	assert.equal('deploy_pat' in be.calls.find((c) => c[0] === 'task_start_vps_deploy')[1], false);
+	assert.equal(sent.deploy_pat, PAT);
+	assert.deepEqual(Object.keys(sent).sort(), ['auto_import', 'deploy_pat', 'dest', 'node_name', 'port', 'protocol', 'region', 'sni', 'vps_id']);
+	assert.equal(sent.auto_import, false);
+	assert.equal(sent.vps_id, 3);
+	assert.equal(sent.port, 443);
+	assert.equal(sent.protocol, 'vless-reality');
+	assert.equal(sent.region, 'R1');
+});
+
+test('PR-UI-3 deploy: on submit the token input is emptied and removed; the token reaches no DOM, task bar or later call', async () => {
+	const HN = load();
+	let seen = null;
+	const be = deployBackend(HN, [RUN1, { state: 'failed', result_code: 'VPS_DEPLOY_FAILED', reason: 'pat_scope_insufficient' }], {
+		task_start_vps_deploy: (p) => { seen = p.deploy_pat; return { ok: true, schema_version: 1, task_id: ID, action: 'vps_deploy', state: 'queued' }; }
+	});
+	const { mount, timers } = await open(HN, be, 'maint');
+	deployBtn(mount).click();
+	const dlg = modal(mount, 'vps-deploy');
+	fillDeploy(dlg, {});
+	const pat = dlg.find((n) => n.attrs && n.attrs['aria-label'] === '一次性部署令牌')[0];
+	btn(dlg, '开始部署').click();
+	// Synchronously at submit: value empty, node detached, before any reply.
+	assert.equal(pat.value, '');
+	assert.equal(pat.parentNode, null);
+	assert.equal(dlg.find((n) => n.attrs && n.attrs['aria-label'] === '一次性部署令牌').length, 0);
+	assert.equal(dlg.find((n) => n.attrs && n.attrs.type === 'password').length, 0);
+	await flush();
+	assert.equal(seen, PAT, 'the token was sent once');
+	await drain(timers);
+	assert.doesNotMatch(mount.textContent, /nzp_/);
+	for (const n of mount.all()) {
+		assert.ok(!String(n.value || '').includes('nzp_'));
+		for (const v of Object.values(n.attrs || {})) assert.ok(!String(v).includes('nzp_'));
+	}
+	const later = be.calls.slice(be.calls.findIndex((c) => c[0] === 'task_start_vps_deploy') + 1);
+	assert.ok(later.length > 0);
+	assert.doesNotMatch(JSON.stringify(later), /nzp_/);
+	assert.equal(be.calls.filter((c) => c[0] === 'task_start_vps_deploy').length, 1);
+	assert.match(dlg.textContent, /部署失败：部署令牌缺少执行或写入权限（pat_scope_insufficient）/);
+});
+
+test('PR-UI-3 deploy: OK / IMPORTED end only with the manual guide, never sync or apply; polls every 2 s with stage progress', async () => {
+	for (const code of ['VPS_DEPLOY_OK', 'VPS_DEPLOY_IMPORTED']) {
+		const HN = load();
+		const be = deployBackend(HN, [RUN1, RUN3, { state: 'succeeded', result_code: code, reason: null, log_tail: RUN3.log_tail }]);
+		const r = await open(HN, be, 'maint');
+		deployBtn(r.mount).click();
+		const dlg = modal(r.mount, 'vps-deploy');
+		fillDeploy(dlg, {});
+		btn(dlg, '开始部署').click();
+		await flush();
+		assert.match(dlg.textContent, /阶段进度：1 \/ 5/);
+		assert.equal(r.timers.pending[0].ms, 2000);
+		await r.timers.runNext();
+		assert.match(dlg.textContent, /阶段进度：4 \/ 5/);
+		await drain(r.timers);
+		const res = dlg.find((n) => n.className === 'hn-deploy-result')[0];
+		assert.equal(res.attrs['data-result'], code, code);
+		assert.match(res.textContent, /请前往『线路与分流』手动执行预检与应用/);
+		assert.match(res.textContent, code === 'VPS_DEPLOY_OK' ? /已部署/ : /已导入/);
+		assert.ok(!be.calls.some((c) => c[0] === 'task_start_sync' || c[0] === 'task_start_apply' || c[0] === 'intent_set'), code + ': no sync/apply');
+		const go = res.find((n) => n.attrs && n.attrs['data-action'] === 'goto-routing')[0];
+		await go.click();
+		await flush();
+		assert.equal(r.a.state.page, 'routing', 'view switch only');
+		assert.equal(modal(r.mount, 'vps-deploy'), undefined);
+		assert.ok(!be.calls.some((c) => c[0] === 'task_start_sync' || c[0] === 'task_start_apply' || c[0] === 'intent_set'), code + ': still no sync/apply');
+	}
+});
+
+test('PR-UI-3 deploy: E_TIMEOUT and the 300 s client cap show 状态未知, not failure', async () => {
+	const HN = load();
+	const be = deployBackend(HN, [{ state: 'timed_out', result_code: 'E_TIMEOUT', reason: 'deadline_exceeded' }]);
+	const r = await open(HN, be, 'maint');
+	deployBtn(r.mount).click();
+	let dlg = modal(r.mount, 'vps-deploy');
+	fillDeploy(dlg, {});
+	btn(dlg, '开始部署').click();
+	await drain(r.timers);
+	let res = dlg.find((n) => n.className === 'hn-deploy-result')[0];
+	assert.equal(res.attrs['data-result'], 'unknown');
+	assert.match(res.textContent, /部署状态未知/);
+	assert.doesNotMatch(res.textContent, /部署失败/);
+	// Never-ending task: the poller stops after 300 s / 2 s = 150 polls.
+	const HN2 = load();
+	const be2 = deployBackend(HN2, [RUN1]);
+	const r2 = await open(HN2, be2, 'maint');
+	deployBtn(r2.mount).click();
+	dlg = modal(r2.mount, 'vps-deploy');
+	fillDeploy(dlg, {});
+	btn(dlg, '开始部署').click();
+	await flush();
+	let n = 0;
+	while (r2.timers.pending.length && n < 400) { await r2.timers.runNext(); n++; }
+	await flush();
+	assert.equal(be2.calls.filter((c) => c[0] === 'task_status').length, 150);
+	res = dlg.find((n2) => n2.className === 'hn-deploy-result')[0];
+	assert.equal(res.attrs['data-result'], 'unknown');
+	assert.doesNotMatch(res.textContent, /部署失败/);
+});
+
+test('PR-UI-3 deploy: unknown failure reason is shown as its code; E_VALIDATION shows code + Chinese label only', async () => {
+	assert.equal(load().nezhaDeployReason('brand_new_reason'), 'brand_new_reason');
+	const HN = load();
+	assert.match(HN.nezhaDeployReason('remote_exit_7'), /远端脚本异常退出（remote_exit_7）/);
+	const be = v4Backend(HN, { task_start_vps_deploy: { ok: false, schema_version: 1, code: 'E_VALIDATION', error: 'E_VALIDATION', errors: [{ path: 'vps_id', code: 'enum' }, { path: 'odd.path[0]', code: 'pattern' }] } });
+	const { mount } = await open(HN, be, 'maint');
+	deployBtn(mount).click();
+	const dlg = modal(mount, 'vps-deploy');
+	fillDeploy(dlg, {});
+	btn(dlg, '开始部署').click();
+	await flush();
+	assert.match(dlg.textContent, /校验未通过（E_VALIDATION）：目标服务器 enum，字段 pattern/);
+	assert.doesNotMatch(dlg.textContent, /vps_id|odd\.path|nzp_/);
+	assert.equal(dlg.find((n) => n.attrs && n.attrs.type === 'password').length, 0);
+});
+
+test('PR-UI-3 deploy: front-end pre-check blocks bad values without a request; empty whitelist disables submit', async () => {
+	const HN = load();
+	const be = v4Backend(HN);
+	const { mount } = await open(HN, be, 'maint');
+	deployBtn(mount).click();
+	const dlg = modal(mount, 'vps-deploy');
+	fillDeploy(dlg, { port: '80', sni: 'a;b', dest: 'nohost', name: 'Bad-Name', pat: 'nzp_short' });
+	btn(dlg, '开始部署').click();
+	await flush();
+	assert.ok(!be.calls.some((c) => c[0] === 'task_start_vps_deploy'));
+	assert.match(dlg.textContent, /端口 pattern，SNI pattern，回落目标（dest） pattern，节点名 pattern，一次性部署令牌 pattern/);
+	const HN2 = load();
+	const d = intentDoc(HN2);
+	d.nezha.vps_whitelist = [];
+	const be2 = v4Backend(HN2, { intent_get: Object.assign({ ok: true, schema_version: 1, present: true, valid: true, revision: 3, intent: d, enums: ENUMS, errors: [], secrets_meta: [] }) });
+	const r2 = await open(HN2, be2, 'maint');
+	deployBtn(r2.mount).click();
+	const dlg2 = modal(r2.mount, 'vps-deploy');
+	const go = btn(dlg2, '开始部署');
+	assert.equal(go.disabled, true);
+	assert.match(dlg2.textContent, /服务器白名单为空：请先/);
+	// A transaction-state refresh does not re-enable it.
+	r2.a.guard.setBlocked(false);
+	assert.equal(go.disabled, true);
+	fillDeploy(dlg2, {});
+	go.click();
+	await flush();
+	assert.ok(!be2.calls.some((c) => c[0] === 'task_start_vps_deploy'));
+});
+
+test('UI-F14: node mode select reads enums.node_modes; missing / empty is fail-closed', async () => {
+	const open1 = async (enums) => {
+		const HN = load();
+		const be = v4Backend(HN, { intent_get: { ok: true, schema_version: 1, present: true, valid: true, revision: 3, intent: intentDoc(HN), enums, errors: [], secrets_meta: [] } });
+		const r = await open(HN, be, 'routing');
+		const row = r.mount.find((n) => n.attrs && n.attrs['data-path'] === 'self_nodes[0]')[0];
+		btn(row, '编辑').click();
+		const dlg = modal(r.mount, 'edit');
+		return { r, be, dlg, sel: dlg.find((n) => n.tagName === 'select' && n.attrs['aria-label'] === '模式')[0] };
+	};
+	const ok = await open1(Object.assign({}, ENUMS, { node_modes: ['relay', 'direct', 'hop'] }));
+	assert.equal(ok.sel.disabled, false);
+	assert.deepEqual(ok.sel.childNodes.slice(1).map((o) => [o.value, o.textContent]), [['relay', '中转'], ['direct', '直连'], ['hop', 'hop']]);
+	for (const nm of [undefined, [], 'direct', null]) {
+		const e = Object.assign({}, ENUMS);
+		if (nm === undefined) delete e.node_modes; else e.node_modes = nm;
+		const x = await open1(e);
+		assert.equal(x.sel.disabled, true, String(nm));
+		assert.deepEqual(x.sel.childNodes.slice(1), [], 'no hard-coded fallback list');
+		assert.match(x.dlg.textContent, /后端版本过旧，需升级 homenet ≥ 1\.0\.0-10/);
+		// Saving keeps the stored mode unchanged.
+		btn(x.dlg, '保存到草稿').click();
+		await flush();
+		assert.match(x.r.mount.textContent, /R1 · 中转/);
+	}
+});
+
+test('UI-F16: a report without a non-empty generation_id blocks apply; no apply without parameters', async () => {
+	for (const gen of [undefined, '', null, 7]) {
+		const HN = load();
+		const be = v4Backend(HN, { render_report: { ok: true, schema_version: 1, mode: 'v4', generation_id: gen, can_apply: true, findings: [], diff: {} } });
+		const { mount, timers } = await open(HN, be, 'routing');
+		await dirty(mount);
+		await btn(mount, '检查并生效').click();
+		await drain(timers);
+		const loop = modal(mount, 'apply-loop');
+		const apply = btn(loop, '应用');
+		assert.equal(apply.disabled, true, String(gen));
+		assert.equal(apply.attrs['aria-disabled'], 'true');
+		assert.match(loop.textContent, /缺少代际（generation_id），已禁止应用/);
+		apply.click();
+		assert.equal(modal(mount, 'apply-confirm'), undefined);
+		assert.ok(!be.calls.some((c) => c[0] === 'task_start_apply'), String(gen));
+	}
+});
+
+test('UI-F17: validationText shows Chinese labels, never the raw path', async () => {
+	const HN = load();
+	const r = { errors: [{ path: 'value', code: 'pattern' }, { path: 'fields.server', code: 'required' }, { path: 'secrets.weird[3]', code: 'range' }, { path: 'fields.__proto__', code: 'type' }] };
+	const t = HN.validationText(r);
+	assert.equal(t, '：凭据内容 pattern，服务器 required，字段 range，字段 type');
+	assert.doesNotMatch(t, /value|fields|secrets|weird|__proto__/);
+	assert.equal(HN.validationText({ errors: [{ path: 'x', code: 'enum' }] }, { x: '自定义' }), '：自定义 enum');
+	assert.equal(HN.validationText({ errors: [{ path: 'toString', code: 'enum' }] }, {}), '：字段 enum');
+	assert.equal(HN.validationText({}), '');
+	// Through the credential field: the save error shows labels only.
+	const doc = createDocument();
+	const api = { call: async () => ({ ok: false, code: 'E_VALIDATION', errors: [{ path: 'fields.sni', code: 'pattern' }, { path: 'raw.key', code: 'type' }] }) };
+	const f = HN.createCredField(doc, { api, ref: () => 'node_a', type: 'node', fields: [{ key: 'sni', label: 'SNI' }], label: '节点' });
+	btn(f.node, '设置').click();
+	f.node.find((n) => n.tagName === 'input')[0].value = CANARY;
+	btn(f.node, '保存').click();
+	await flush();
+	assert.match(f.node.textContent, /：SNI pattern，字段 type/);
+	assert.doesNotMatch(f.node.textContent, /fields\.sni|raw\.key/);
+	assert.doesNotMatch(f.node.textContent, new RegExp(CANARY));
+});
+
+test('UI-F19: WAN hint wording (read-only check, never modifies the firewall)', async () => {
+	const HN = load();
+	const { mount } = await open(HN, v4Backend(HN), 'inbound');
+	const wan = mount.find((n) => n.className === 'hn-wan')[0];
+	assert.equal(wan.textContent, '仅只读检查、绝不修改防火墙放行；同步 (sync) 任务日志会提示未见放行规则的端口');
+	assert.doesNotMatch(wan.textContent, /不检查/);
 });
