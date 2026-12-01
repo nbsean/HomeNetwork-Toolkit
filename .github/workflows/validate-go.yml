@@ -18,6 +18,8 @@ on:
       - 'tests/test_go_cli_umask.py'
       - 'tests/helpers/**'
       - 'luci-app-homenet/**'
+      - 'LICENSE'
+      - 'THIRD_PARTY_NOTICES.md'
   pull_request:
     paths:
       - '.github/workflows/validate-go.yml'
@@ -34,6 +36,8 @@ on:
       - 'tests/test_go_cli_umask.py'
       - 'tests/helpers/**'
       - 'luci-app-homenet/**'
+      - 'LICENSE'
+      - 'THIRD_PARTY_NOTICES.md'
   workflow_dispatch:
 
 concurrency:

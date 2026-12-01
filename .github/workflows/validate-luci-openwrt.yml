@@ -16,6 +16,8 @@ on:
       - 'tests/helpers/**'
       - 'cmd/**'
       - 'internal/**'
+      - 'LICENSE'
+      - 'THIRD_PARTY_NOTICES.md'
   pull_request:
     paths:
       - '.github/workflows/validate-luci-openwrt.yml'
@@ -27,6 +29,8 @@ on:
       - 'tests/helpers/**'
       - 'cmd/**'
       - 'internal/**'
+      - 'LICENSE'
+      - 'THIRD_PARTY_NOTICES.md'
   workflow_dispatch:
 
 concurrency:

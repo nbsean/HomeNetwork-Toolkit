@@ -12,6 +12,8 @@ on:
       - 'scripts/**'
       - 'tests/**'
       - 'tests/helpers/**'
+      - 'LICENSE'
+      - 'THIRD_PARTY_NOTICES.md'
   push:
     branches: [dev, main]
     paths:
@@ -22,6 +24,8 @@ on:
       - 'scripts/**'
       - 'tests/**'
       - 'tests/helpers/**'
+      - 'LICENSE'
+      - 'THIRD_PARTY_NOTICES.md'
   workflow_dispatch:
 
 concurrency:
