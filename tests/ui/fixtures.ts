@@ -1,4 +1,4 @@
-import { test as base, expect, Page, APIRequestContext } from '@playwright/test';
+import { test as base, expect, Page, APIRequestContext, Locator } from '@playwright/test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -26,7 +26,10 @@ export type Scenario = {
   intentSet?: 'ok' | 'conflict' | 'validation';
   report?: 'clean' | 'warn' | 'fail' | 'stale';
   applyStale?: boolean;
-  nezhaPull?: 'ok' | 'timeout';
+  /** not_configured: succeeded + NEZHA_UNKNOWN reason not_configured; unknown: same with reason pull_budget. */
+  nezhaPull?: 'ok' | 'timeout' | 'not_configured' | 'unknown';
+  /** false: nezha_status.configured=false (enabled false, no VPS). */
+  nezhaConfigured?: boolean;
   deploy?: 'ok' | 'imported' | 'failed' | 'timeout' | 'running' | 'pending_tx' | 'validation';
   deployReason?: string;
   deployPatReject?: boolean;
@@ -140,6 +143,25 @@ export async function noHorizontalOverflow(page: Page, label: string) {
 export async function shot(page: Page, name: string) {
   fs.mkdirSync(SHOTS, { recursive: true });
   await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true });
+}
+
+/** Screenshot of one element (scrolled into view). */
+export async function elShot(loc: Locator, name: string) {
+  fs.mkdirSync(SHOTS, { recursive: true });
+  await loc.scrollIntoViewIfNeeded();
+  await loc.screenshot({ path: path.join(SHOTS, `${name}.png`) });
+}
+
+/** Resolved rgb() of a .hn-root custom property (e.g. --hn-amber) in the current theme. */
+export async function rootVarColor(page: Page, name: string) {
+  return page.evaluate((v) => {
+    const probe = document.createElement('span');
+    probe.style.color = `var(${v})`;
+    document.querySelector('.hn-root')!.appendChild(probe);
+    const c = getComputedStyle(probe).color;
+    probe.remove();
+    return c;
+  }, name);
 }
 
 export async function storageIsEmpty(page: Page) {
