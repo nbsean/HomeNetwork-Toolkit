@@ -1116,7 +1116,14 @@ class TestLuciAppHomenet(unittest.TestCase):
                 body = body.replace("$(dir " + m.group(2) + ")", os.path.dirname(m.group(2)) + "/")
                 return body.replace("$(PKG_BUILD_DIR)", build_dir)
             line = line.replace("$(PKG_BUILD_DIR)", build_dir).replace("$(1)", dest)
-            line = line.replace("$(INSTALL_DIR)", "install -d -m0755").replace("$(INSTALL_DATA)", "install -m0644")
+            # SDK $(INSTALL_DIR) / $(INSTALL_DATA) semantics with busybox-safe
+            # tools (the OpenWrt rootfs has no install(1)).
+            m = re.match(r"\$\(INSTALL_DIR\) (\S+)$", line)
+            if m:
+                return "mkdir -p " + m.group(1)
+            m = re.match(r"\$\(INSTALL_DATA\) (\S+) (\S+)$", line)
+            if m:
+                return "cp " + m.group(1) + " " + m.group(2) + " && chmod 0644 " + m.group(2)
             return line.replace("$(LN)", "ln -sf")
 
         with tempfile.TemporaryDirectory() as base:
