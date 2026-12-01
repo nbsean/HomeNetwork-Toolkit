@@ -1,37 +1,226 @@
-# HomeNetwork-Toolkit · 个人声明式家庭网络运维工具箱
+# HomeNetwork-Toolkit
 
-面向 OpenWrt 家庭网络的声明式运维工具箱，采用 **“结构化单一数据源（`secrets.yaml`）+ 五命令统一入口（`homenet`）”** 架构，服务于低内存 OpenWrt 路由器（如 378 MiB RAM）上的 OpenClash，以及中转服务 / Secret Gist 私有规则拉取。
+[简体中文](README.md) | [English](README.en.md)
 
-## 统一运维入口（`homenet`）
+HomeNetwork-Toolkit 是一套面向 OpenWrt 家庭路由器的声明式运维工具，用来管理 OpenClash（Mihomo 内核）。你只需描述想要的策略，`homenet` 负责把它编译成配置，再以带快照、探活和自动回滚的事务方式发布到路由器。它适合自己维护 OpenWrt 路由器、在低内存设备上运行 OpenClash 的个人用户。它**不是**代理内核、订阅服务或通用防火墙管理器：既不替代 OpenClash 或 Mihomo，也不会修改防火墙规则。
 
-```bash
-# 无参进入交互式菜单
-./homenet
+## 目录
 
-# 五大核心语义化子命令（全部支持 --dry-run 预演模式）
-./homenet init [--non-interactive] [--dry-run]   # 初始化 sec_providers(700) 与增量补全 secrets.yaml(600)
-./homenet sync [--dry-run]                       # 拉取 Gist/私库高风险规则 -> 渲染配置 -> 内核 -t 预检
-./homenet apply [--dry-run]                      # 备份至 /root/openclash_backups/ -> 清 cache.db -> 切换 UCI 并探活（失败自动回滚）
-./homenet doctor [--dry-run]                     # 一键只读体检（内存/OOM、fw3/fw4 WAN 端口边界、Fake-IP/DNS、双模节点、.mrs 规则集）
-./homenet rollback [backup_file] [--dry-run]     # 恢复最近（或指定）快照并重载网络与 OpenClash
+- [架构概览](#架构概览)
+- [功能矩阵](#功能矩阵)
+- [运行环境要求](#运行环境要求)
+- [快速开始](#快速开始)
+- [升级指南](#升级指南)
+- [安全与备份](#安全与备份)
+- [仓库目录与边界](#仓库目录与边界)
+- [分支与贡献规范](#分支与贡献规范)
+- [许可证](#许可证)
+- [致谢](#致谢)
+
+## 架构概览
+
+```text
+ 浏览器（LuCI）
+   │  LuCI 2（23.05+）：客户端 JS 视图（htdocs/）
+   │  LuCI 1（基于 21.02）：Lua 控制器 + .htm 页面（root/usr/lib/lua/）
+   ▼
+ /ubus ──► rpcd ──► /usr/libexec/rpcd/homenet ──(软链)──┐
+                     ACL：read / diag / admin 三组        │
+                                                         ▼
+ SSH 终端 ─────────────────────────────────────►  /usr/bin/homenet
+                                                 （Go 静态单二进制：CLI + rpcd 后端）
+                                                         │
+               ┌─────────────────────────────────────────┼───────────────────────┐
+               ▼                                         ▼                       ▼
+   v3：/etc/openclash/sec_providers/secrets.yaml   v4：/etc/homenet/          Nezha V2 面板
+       → 模板渲染                                  intent.json + secrets.yaml  （只读拉取 /
+                                                   → 编译器 → 暂存代际          一键部署）
+               └──────────────┬──────────────────────────┘
+                              ▼
+            事务引擎：快照 → 停服 → 发布 → 启服 → 探活 → 提交 / 自动回滚
+                              ▼
+                 OpenClash + Mihomo 内核（clash_meta）
 ```
+
+| 组件 | 说明 |
+|---|---|
+| `homenet`（IPK `homenet`） | Go 编写、`CGO_ENABLED=0` 静态链接的单一二进制，安装为 `/usr/bin/homenet`。同一个文件既是命令行工具，也是 rpcd 后端（通过 `/usr/libexec/rpcd/homenet` 软链被调用时进入 rpcd 模式）。 |
+| rpcd ubus 插件 | 对象名 `homenet`。只读方法有 `status`、`audit`、`snapshots`、`intent_get`、`secret_list`、`audit_v4`、`render_report`、`nezha_status` 等；写方法以 `task_start_*` 异步任务或带锁的配置写入实现，访问权限由 rpcd ACL 控制。 |
+| `luci-app-homenet` | LuCI 1 / LuCI 2 双外壳。检测到 `rpc.js` 时视为 LuCI 2，由 JS 视图渲染；否则由 Lua 控制器注册同名页面。两套外壳调用同一组 ubus 方法，执行同一份 ACL。 |
+| v3 / v4 模式 | 判定依据是 `/etc/homenet/intent.json`（可用 `HOMENET_ETC` 覆盖目录）是否存在。**不存在**时为 v3，沿用 `secrets.yaml` 加模板渲染的路径；**存在且有效**时为 v4，走意图编译器；**存在但无效**时拒绝执行 sync/apply，也不会回退到 v3。 |
+
+## 功能矩阵
+
+下表只列出已合入 `dev` 分支的功能。“起始版本”指首次带有该功能的 `homenet` 包版本。
+
+| 功能 | 说明 | 状态 / 起始版本 |
+|---|---|---|
+| 五命令统一入口 | `init` / `sync` / `apply` / `doctor` / `rollback`，均支持 `--dry-run` 预演；不带参数运行时进入交互菜单 | 已发布 · 1.0.0-4 |
+| 事务化发布与自动回滚 | `apply` 依次执行：加锁 → 预检 → 白名单快照（带 `.sha256`）→ 写入 pending 标记 → 停服、清缓存 → 原子发布 → 启服 → 探活。任一阶段失败或收到信号都会自动恢复快照。退出码含义：0 成功 / 1 预检失败 / 2 失败并已回滚 / 3 回滚失败 | 已发布 · 1.0.0-4 |
+| 显式回滚 | `homenet rollback [快照文件]`：校验清单完整性后原子恢复。显式指定的快照如果不存在或校验失败，直接报错，不会静默改用其他快照 | 已发布 · 1.0.0-4 |
+| v4 意图与凭据库 | `intent.json` 中不存放任何明文凭据，只引用 `secrets.yaml` 凭据库中的条目。写入需持有 `.cfg.lock` 锁，并按 `base_revision` 做乐观并发校验 | 已发布 · 1.0.0-5 |
+| v4 意图编译 | 用三色 DFS 检查不变量 I-1~I-5（无环、前置组不回指自身、中转拨号约束、敏感组隔离、回读一致）和 C1-C10 规则顺序；结果写入暂存代际 `g4-…`；`apply --generation <id>` 只发布与之绑定的代际，意图或凭据摘要发生变化时返回 `E_STALE` | 已发布 · 1.0.0-6 |
+| `audit_v4` / `render_report` | 只读的 v4 审计与渲染报告，供 LuCI 显示（配置漂移、意图漂移、能否发布） | 已发布 · 1.0.0-6 |
+| 外部回连入站隔离 | 监听器分为 `local`（回环或隧道地址）和 `public`（只能绑定 `0.0.0.0` / `::`，且必须使用加密协议）两种。每个监听器只经过自己的 `sub-rules`，规则前缀分三段隔离：路由器地址与回环地址拒绝、`lan_allow` 直连、其余私网地址拒绝。工具从不修改防火墙，WAN 端口需要手动放行 | 已发布 · 1.0.0-7 |
+| 入站凭据轮换与导出 | `homenet inbound rotate` / `inbound export`，导出格式支持 `uri` / `clash-node` / `clash-portable` / `json`；导出内容从不包含服务端私钥 | 已发布 · 1.0.0-7 |
+| Nezha V2 只读同步 | 使用只读 PAT 调用面板 MCP 接口，工具限定为 `meta.whoami`、`server.list`、`server.get`、`fs.read` 这个封闭集合。服务器需在 `vps_whitelist` 白名单内（最多 16 台），面板地址仅允许 HTTPS。令牌权限过宽时只给出警告，拉取结果写入 LKG 缓存。导入需用 `homenet nezha import` 手动执行，导入后不会自动 sync/apply | 已发布 · 1.0.0-8 |
+| 一键 VPS 部署 | `homenet vps deploy`：一次性部署 PAT 只从标准输入读取，权限必须限定在目标服务器上。部署脚本经 Nezha 推送到 VPS，安装固定版本并校验 SHA256 的 Xray，生成 VLESS-Reality 节点，再通过只读通道取回导出结果。部署脚本从不在路由器上运行 | 已发布 · 1.0.0-9 |
+| v3→v4 订阅缓存预置 | 首次 v4 apply 时，如果某个 v4 订阅 URL 与 v3 订阅完全相同，就复用 v3 已有的 provider 缓存作为种子（PR #13）。预置失败只给出警告，不会中断事务 | 已发布 · 1.0.0-11 |
+| Smart 改写容忍 | OpenClash 开启 Smart 时，会把渲染出的 `url-test` / `load-balance` 组改写为 `smart`。v4 运行时漂移检查只容忍这一种改写（PR #14） | 已发布 · 1.0.0-12 |
+| DNS 跟随落地组 | 编译器按规则顺序生成 `nameserver-policy`，让远端 DoH 带上 `#<落地组>` 跟随对应出口；`respect-rules: false`；国内与直连优先的目标走国内 DoH。运行时 DNS 段同样纳入漂移检查（PR #16） | 已发布 · 1.0.0-13 |
+| LuCI 1 / LuCI 2 双支持 | LuCI 2 使用 JS 视图，LuCI 1 使用 Lua 控制器加 `.htm`。菜单包括“运行总览”“安全审计与快照”“HomeNet 控制台” | 已发布（luci-app-homenet 1.0.0-11） |
+| 只读体检与辅助脚本 | `homenet doctor`（内存/OOM、fw3/fw4 WAN 端口边界、Fake-IP/DNS 等）；`homenet backup` / `audit` / `diag` 调用随包安装的 bash 脚本 | 已发布 · 1.0.0-4 |
+| `pull-vps` / `export` | 通过受限 SSH 拉取 VPS 参数并回填 v3 `secrets.yaml`；导出单文件 OpenClash YAML（v3 路径） | 已发布 · 1.0.0-4 |
+
+## 运行环境要求
+
+| 项 | 要求 |
+|---|---|
+| OpenWrt | 包定义面向 21.02、23.05、24.10。CI 在 OpenWrt 23.05.5 x86_64 rootfs 中完成真实安装测试 |
+| 架构（`homenet`） | `aarch64_cortex-a53`、`aarch64_generic`、`x86_64`（由 CI 构建）。不提供 armv7 / mipsel 版本 |
+| 架构（`luci-app-homenet`） | `all` |
+| IPK 依赖 | `homenet`：`bash`；`luci-app-homenet`：`luci-base`、`rpcd`、`homenet` |
+| OpenClash | 必需。默认路径为 `/etc/openclash`，服务脚本为 `/etc/init.d/openclash` |
+| Mihomo（Meta）内核 | 必需。默认路径为 `/etc/openclash/core/clash_meta`，最低版本 v1.19.2；部分协议要求更高（例如 AnyTLS 需 v1.19.34，Trojan 入站需 v1.19.3）。`sync` 时内核版本不足会拒绝编译 |
+| curl | 探活与 Nezha 调用会用到；它不在 IPK 的 `Depends` 中，需要系统里已经装有 |
+| 路由器上**不需要** | Python、Node.js、Ruby |
+| 自行构建 | Go 1.24（见 [go.mod](go.mod)）、POSIX `sh`、`tar`、`gzip` |
+
+## 快速开始
+
+### 1. 构建 IPK
+
+仓库目前不发布预编译 IPK，下面的命令与 CI 的构建方式一致：
+
+```sh
+# homenet：以 arm64 为例（x86_64 使用 GOARCH=amd64 GOAMD64=v1）
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false \
+  -ldflags="-s -w" -o ./homenet-arm64 ./cmd/homenet
+sh packaging/homenet/build-ipk.sh aarch64_cortex-a53 ./homenet-arm64 ./ipk
+
+# luci-app-homenet（与架构无关）
+sh luci-app-homenet/build-ipk.sh ./ipk
+```
+
+### 2. 安装
+
+把 `./ipk` 中的两个文件复制到路由器，然后执行：
+
+```sh
+opkg update            # 用于从软件源解析 bash 依赖
+opkg install ./homenet_1.0.0-13_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-11_all.ipk
+```
+
+`luci-app-homenet` 安装后会清理 LuCI 缓存并重载 rpcd。
+
+### 3. 第一条命令
+
+```sh
+homenet help            # 查看五大核心命令
+homenet help v4         # 查看 v4 子命令
+homenet doctor          # 只读体检，不修改任何内容
+```
+
+**v3 流程**（`/etc/homenet/intent.json` 不存在时）：
+
+```sh
+homenet init            # 生成或补全 /etc/openclash/sec_providers/secrets.yaml（目录 700、文件 600）
+homenet sync --dry-run  # 预演
+homenet sync            # 渲染并通过内核 -t 预检，只写入暂存区
+homenet apply           # 事务化发布；失败时自动回滚
+```
+
+**v4 流程**：
+
+```sh
+homenet intent import-v3 --dry-run   # 预览从 v3 导入的计划（只列出引用名与类型）
+homenet intent import-v3             # 生成 /etc/homenet/secrets.yaml 与 intent.json
+homenet intent validate              # 校验意图
+homenet sync                         # 编译 → 不变量检查 → 生成暂存代际 g4-…
+homenet apply                        # 发布当前暂存代际（也可加 --generation <id>）
+```
+
+### 4. LuCI 入口
+
+**服务 → HomeNet**（路径 `admin/services/homenet`）：运行总览、安全审计与快照、HomeNet 控制台。具体能看到哪些页面、能执行哪些操作，取决于账号被授予的 rpcd ACL 组：
+
+| ACL 组 | 权限 |
+|---|---|
+| `luci-app-homenet` | 只读：状态、审计、快照、任务状态、意图与凭据元数据、Nezha 状态 |
+| `luci-app-homenet-diag` | 发起探活任务、Nezha 拉取任务 |
+| `luci-app-homenet-admin` | sync / apply / rollback 任务、意图与凭据写入、入站轮换与导出、Nezha 导入、VPS 部署 |
+
+## 升级指南
+
+- **升级包**：直接用 `opkg install` 安装新版本 IPK 即可，**不需要也不应该**加任何 `--force-*` 参数。依赖解析或校验失败时，应先排查原因。
+- **sysupgrade**：`homenet` 安装了 `/lib/upgrade/keep.d/homenet`，系统升级时会保留 `/etc/homenet/`（v4 意图、凭据库和 Nezha 缓存）。
+- **v3→v4 迁移**：
+  1. 先运行 `homenet intent import-v3 --dry-run` 查看计划，以及 `retained_in_v3` 中仍留在 v3 的字段（例如 Gist 规则源、高风险域名）。
+  2. 运行 `homenet intent import-v3`。如果 v4 文件已存在，它会拒绝覆盖。
+  3. 依次运行 `homenet sync` 和 `homenet apply`。首次 apply 会尝试复用 v3 订阅缓存作为种子。
+  4. 原有 v3 `secrets.yaml` 不会被删除。
+- **回到 v3**：v4 模式只由 `intent.json` 是否存在决定。把 `/etc/homenet/intent.json` 移走后，下一次 `sync` / `apply` 就会走 v3 路径。
+- **回滚配置**：运行 `homenet rollback` 恢复最近一次快照，或用 `homenet rollback <快照文件名>` 指定快照。如果上次 apply 留有未完成事务（`pending` / `tx-state.json`），必须先执行 rollback，才能再次 apply。
+
+## 安全与备份
+
+| 主题 | 做法 |
+|---|---|
+| 快照位置 | `/root/openclash_backups/openclash-backup-<时间>-<pid>-<8hex>.tar.gz`，附带 `.sha256`，权限 600。默认保留 2 份（`KEEP_SNAPSHOTS`）。快照只包含白名单内的受管文件，不会写入 `/tmp` |
+| 自动回滚 | apply 的任一阶段失败、探活失败，或收到 SIGINT/SIGTERM，都会恢复快照并重载服务 |
+| 凭据权限 | 配置目录（`/etc/homenet`、`sec_providers`、Nezha 缓存）为 `0700`，凭据文件为 `0600`，均以原子方式写入，并拒绝软链 |
+| 不在命令行传递秘密 | 命令行参数会出现在进程列表和 shell 历史里，所以不要把秘密写在参数中。凭据请通过 LuCI 控制台写入（`secret_set` 的参数经 rpcd 标准输入传给后端）；`homenet vps deploy` 的部署 PAT 只从标准输入读取；调用 Nezha 时，令牌通过 curl 的标准输入配置（`-K -`）传递 |
+| 输出脱敏 | 读方法与 CLI 输出都要经过脱敏校验，校验不通过就拒绝打印。`secret list` 只显示元数据 |
+| 监听收窄 | v3 模板默认让管理 API 只绑定本机回环（`127.0.0.1:9090`）并强制认证；v4 入站监听器的 `public` 模式只能使用加密协议，并且要经过三段隔离 |
+| 防火墙 | 本工具从不修改防火墙，需要放行的 WAN 端口请手动配置 |
+| 仓库规范 | 严禁提交真实公网 IP、UUID、REALITY 密钥或 ShortID、订阅链接、面板密码、个人域名或 GitHub PAT，模板一律使用 `<INPUT_...>` 占位符；[.gitignore](.gitignore) 与 [validate.yml](.github/workflows/validate.yml) 会双重拦截。详见 [SECURITY.md](SECURITY.md) |
 
 ## 仓库目录与边界
 
-- `homenet`：统一声明式五命令入口（支持子命令直通与交互菜单），自 PR-G4 起为单一静态 Go 二进制（源码 [cmd/homenet](cmd/homenet) 与 [internal/](internal)，打包见 [packaging/homenet](packaging/homenet)，安装为 `/usr/bin/homenet`）。
-- [openclash/](openclash/README.md)：`secrets.example.yaml` 单一数据源模板、`OpenClash-v3.1.2-Final.example.yaml`（含 20 组二进制 `.mrs` 规则集）（渲染、校验与快照引擎已并入 Go 二进制 `internal/policy`）。
-- [backup/](backup/README.md)：`/root/openclash_backups/` 与 `/root/vps-backups/` 时间戳快照及自动回滚规范（严禁写 `/tmp`）。
-- [network/](network/README.md)：底层路由、MTU/UDP 与链路排障预留目录。
-- [docs/ROADMAP.md](docs/ROADMAP.md)：迭代路线图。
+| 路径 | 内容 |
+|---|---|
+| [cmd/homenet](cmd/homenet) | 二进制入口 |
+| [internal/](internal) | `surface`（CLI 与 rpcd 分发、输出约束）、`txn`（事务引擎）、`policy`（v3 渲染、校验、快照）、`compiler`（v4 编译器）、`intent`、`vault`、`inbound`、`nezha`、`runtime`（探活与审计）、`task`、`platform`、`redact` |
+| [packaging/homenet](packaging/homenet) | `homenet` IPK 的 Makefile、`build-ipk.sh` 与 `keep.d` |
+| [luci-app-homenet/](luci-app-homenet/README.md) | LuCI 插件（JS 视图、Lua 控制器、ACL、菜单） |
+| [openclash/](openclash/README.md) | `secrets.example.yaml`、`OpenClash-v3.1.2-Final.example.yaml`、v4 骨架 `HomeNet-v4.skeleton.yaml` 等模板 |
+| [backup/](backup/README.md) | `backup-manager.sh`，以及快照与回滚规范 |
+| [security/](security/README.md) | `security-audit.sh` 等 |
+| [network/](network/README.md) | `net-diag.sh`，以及路由与链路排障 |
+| [vps/](vps) | `deploy-vless-reality.sh`：只在 VPS 上运行；导出格式见 [docs/nezha-export.md](docs/nezha-export.md) |
+| [scripts/](scripts/README.md) | CI 门禁与 rootfs 冒烟脚本 |
+| [tests/](tests) | Python、JS 与 UI 测试 |
+| [docs/](docs/ROADMAP.md) | 路线图、已知问题、格式说明 |
 
-## 路由器最小运行时依赖（OpenWrt）
+边界说明：README 与 `docs/` 不会打进任何 IPK；路由器上只安装 Makefile 中列出的文件。
 
-- `homenet` 为静态链接的 Go 二进制（`CGO_ENABLED=0`），通过 `homenet` IPK 安装，路由器上**无需 Python 3 或 Ruby**。
-- `homenet backup|audit|diag` 调用随包安装的 `backup-manager.sh`、`security-audit.sh`、`net-diag.sh`，因此 IPK 依赖 `bash`（`Depends: bash`）。
+## 分支与贡献规范
 
-## 安全与分支规范
+- `main` 是审核主线，`dev` 是开发分支。所有改动都以 PR 形式提交到 `dev`，不要直接推送到 `main` 或 `dev`。
+- 提交前确认 CI 全部通过（Go 测试、Python/JS 测试、OpenWrt rootfs 安装测试、敏感信息扫描）。
+- 文本文件统一使用 UTF-8（无 BOM）和 LF 换行。
+- 更新记录见 [CHANGELOG.md](CHANGELOG.md)，路线图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
-- 仓库内严禁提交真实公网 IPv4/IPv6、UUID、REALITY 公私钥/ShortID、订阅链接、面板密码、个人专属域名或 GitHub PAT，所有模板统一使用 `<INPUT_...>` 占位符。
-- 路由器本地单一数据源隔离存放于 `/etc/openclash/sec_providers/secrets.yaml`（目录 `700`、文件 `600`），并由 [.gitignore](.gitignore) 与 [.github/workflows/validate.yml](.github/workflows/validate.yml) 双重拦截。
-- `main` 为审核主线，`dev` 为开发分支。详见 [SECURITY.md](SECURITY.md)。
-- 许可证：GPL-3.0-or-later，见 [LICENSE](LICENSE)。
+## 许可证
+
+GPL-3.0-or-later，见 [LICENSE](LICENSE)。
+
+## 致谢
+
+本项目依赖或对接以下开源项目。列出它们仅表示感谢，不代表这些项目为本项目背书，也不代表双方存在合作关系。
+
+**运行时依赖与集成**
+
+- [OpenWrt](https://openwrt.org/)：目标系统，以及 [rpcd](https://github.com/openwrt/rpcd) 和 ubus。
+- [LuCI](https://github.com/openwrt/luci)：Web 管理界面框架。
+- [OpenClash](https://github.com/vernesong/OpenClash)：被管理的代理客户端。
+- [Mihomo（Clash.Meta）](https://github.com/MetaCubeX/mihomo)：代理内核。
+- [meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat)：v4 规则集来源。
+- [Nezha 哪吒监控](https://github.com/nezhahq/nezha)：VPS 只读同步与一键部署所对接的面板（V2 MCP 接口）。
+- [Xray-core](https://github.com/XTLS/Xray-core)：一键部署在 VPS 上安装的服务端。
+- [Go](https://go.dev/) 与 [go-yaml](https://github.com/yaml/go-yaml)（`go.yaml.in/yaml/v3`）：`homenet` 的实现语言与唯一外部模块。
+- [GNU Bash](https://www.gnu.org/software/bash/)、[curl](https://curl.se/)：辅助脚本与网络调用。
+
+**设计灵感**
+
+- 感谢 [@hamster1963](https://github.com/hamster1963) 的 [nezha-dash](https://github.com/hamster1963/nezha-dash) 为 luci-app-homenet 的极简卡片式仪表盘提供视觉灵感。luci-app-homenet 以纯 CSS 与原生 JavaScript 独立实现，未复用上游任何源代码或素材。
