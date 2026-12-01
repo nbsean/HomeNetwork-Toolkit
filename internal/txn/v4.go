@@ -157,8 +157,11 @@ func (e *Engine) promoteV4() bool {
 }
 
 // uciValue is the A10 hook: v4 points config_path at HomeNet-v4.yaml and
-// derives ipv6_enable / ipv6_dns from intent.general.ipv6. The managed key
-// set is unchanged and nothing outside openclash.config is written.
+// derives ipv6_enable / ipv6_dns from intent.general.ipv6. PR-DNS R2:
+// enable_respect_rules is 0 in v4 (OpenClash yml_change.sh:556 rewrites
+// dns.respect-rules from it; the v4 config publishes false); v3 keeps 1 and
+// a rollback restores the UCI snapshot. The managed key set is unchanged
+// (25) and nothing outside openclash.config is written.
 func (e *Engine) uciValue(key, v3 string) string {
 	if e.v4 == nil {
 		return v3
@@ -168,6 +171,8 @@ func (e *Engine) uciValue(key, v3 string) string {
 		return e.v4.target
 	case "ipv6_enable", "ipv6_dns":
 		return compiler.UCIIPv6(e.v4.mode)
+	case "enable_respect_rules":
+		return "0"
 	}
 	return v3
 }

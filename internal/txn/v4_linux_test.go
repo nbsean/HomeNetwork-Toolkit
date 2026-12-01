@@ -202,7 +202,7 @@ func TestV4ApplyCommitsUCIDerivationNoFirewall(t *testing.T) {
 	e.Close()
 	log, _ := os.ReadFile(b.uciLog)
 	ul := string(log)
-	for _, want := range []string{"set openclash.config.config_path=" + b.v4Target(), "set openclash.config.ipv6_enable=0", "set openclash.config.ipv6_dns=0", "commit openclash"} {
+	for _, want := range []string{"set openclash.config.config_path=" + b.v4Target(), "set openclash.config.ipv6_enable=0", "set openclash.config.ipv6_dns=0", "set openclash.config.enable_respect_rules=0", "commit openclash"} {
 		if !strings.Contains(ul, want) {
 			t.Fatalf("missing uci %q:\n%s", want, ul)
 		}

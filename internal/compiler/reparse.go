@@ -8,7 +8,8 @@ import (
 
 // modelFromYAML rebuilds the structural model from a re-parsed config (I-5
 // and audit_v4). Only names, types, member lists, dialer-proxy, provider
-// filters and rules are kept: credential fields are never copied.
+// filters, rules, rule-provider behaviors and the owned dns subset are
+// kept: credential fields are never copied.
 func modelFromYAML(root *policy.BoundedNode) (*model, bool) {
 	m := newModel()
 	ok := true
@@ -30,6 +31,10 @@ func modelFromYAML(root *policy.BoundedNode) (*model, bool) {
 			ok = ok && readListeners(m, v)
 		case "sub-rules":
 			ok = ok && readSubRules(m, v)
+		case "rule-providers":
+			ok = ok && readRuleProviders(m, v)
+		case "dns":
+			ok = ok && readDNS(m, v)
 		}
 	}
 	return m, ok

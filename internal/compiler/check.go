@@ -58,6 +58,8 @@ type model struct {
 	topIncl   bool // include-all* seen outside proxy-groups
 	listeners []listenerModel
 	subRules  map[string][]string
+	ruleSets  map[string]string // rule-provider name -> behavior
+	dns       dnsModel
 }
 
 func newModel() *model {
@@ -157,6 +159,9 @@ type checker struct {
 	seen map[string]bool
 }
 
+// Kept out of line: inlining into ~15 call sites adds ~24 KB, and a call is negligible on compile/check paths.
+//
+//go:noinline
 func (c *checker) add(code, sev, path string) {
 	key := code + "\x00" + path
 	if c.seen[key] {
@@ -180,6 +185,7 @@ func checkModel(m *model, exp expect, pfx string) []Finding {
 	c.providers()
 	c.ruleTargets()
 	c.inboundChecks()
+	c.dnsChecks()
 	return c.out
 }
 

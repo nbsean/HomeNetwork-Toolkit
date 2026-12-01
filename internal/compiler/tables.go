@@ -178,3 +178,44 @@ var ruleProviders = map[string][2]string{
 }
 
 const ruleProviderBase = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/"
+
+// DNS upstreams (R-1 PR-DNS). Every server is an IP literal, so no upstream
+// needs a bootstrap lookup. dnsDomestic is default-nameserver (R8),
+// proxy-server-nameserver and direct-nameserver (both without a '#' suffix,
+// R3: an all-suffixed proxy-server-nameserver makes OpenClash append
+// '#Proxies' entries, yml_change.sh:913-931) and the domestic policy value.
+// dnsRemote is the remote pair each landing group binds with '#<group>'
+// (R7); the default nameserver binds dnsDefaultGroup and has no fallback.
+var (
+	dnsDomestic = []string{"https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"}
+	dnsRemote   = []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"}
+)
+
+const (
+	dnsDefaultGroup = gProxies
+	// dnsRespectRules is the emitted dns.respect-rules (R2: the v4 UCI
+	// enable_respect_rules is 0, so OpenClash keeps it false).
+	dnsRespectRules = "false"
+	// dnsFragBad: characters Mihomo's '#' fragment parser treats as syntax
+	// (& splits, = makes a param, % is unescaped, # nests). No generated
+	// group name may contain one (R1).
+	dnsFragBad = "&=%#"
+)
+
+// dnsSystemKeys resolve through the system resolver (unchanged from the
+// v4 skeleton).
+var dnsSystemKeys = []string{"+.lan", "+.local", "+.home.arpa", "+.arpa"}
+
+// dnsDirectSets form the single domestic policy key (R4): rule-set only,
+// no GeoSite.dat dependency. Sets not declared in this compile's
+// rule-providers are dropped from the key.
+var dnsDirectSets = []string{"cn_domain", "private_domain", "bilibili_domain"}
+
+// dnsDirectFirst (R5=B) are the rule targets whose domains resolve through
+// the domestic DoH instead of following the group: DIRECT itself and the
+// select groups whose default member is DIRECT (直连优先, 中国; build.go
+// businessGroups). On Chinese ISPs a direct connection to an overseas DoH
+// is blocked or reset, and with fake-ip a domain whose group is switched
+// to a proxy is still resolved remotely by the landing node, so following
+// the group buys nothing for these targets.
+var dnsDirectFirst = map[string]bool{"DIRECT": true, gDirect1st: true, gChina: true}
