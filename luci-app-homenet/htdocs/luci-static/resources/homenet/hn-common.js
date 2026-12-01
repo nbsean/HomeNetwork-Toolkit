@@ -119,24 +119,26 @@
 	// for every outcome, so NEZHA_UNKNOWN is shown amber, never as success.
 	var OUTCOME = {
 		nezha_pull: {
-			NEZHA_OK: [ 'ok', '全部成功' ], NEZHA_PARTIAL: [ 'warn', '部分成功' ],
-			NEZHA_UNKNOWN: [ 'warn', '状态未知' ]
+			NEZHA_OK: [ 'ok', '全部成功', 'ok' ], NEZHA_PARTIAL: [ 'warn', '部分成功', 'partial' ],
+			NEZHA_UNKNOWN: [ 'warn', '状态未知', 'unknown' ]
 		}
 	};
 	var STATE_OUTCOME = { succeeded: 'ok', failed: 'bad', recovery_failed: 'bad', timed_out: 'bad', recovered: 'warn' };
 	var NOT_CONFIGURED_RE = /(?:^|;)not_configured(?:;|$)/;
+	// 重试 only where a re-run is safe; apply / rollback / sync never.
+	var RETRY = { probe: 1, nezha_pull: 1 };
 
-	// -> [ outcome, label ]; outcome is ok / warn / bad / unknown.
+	// -> [ tone, label, id ]; tone ok / warn / bad / unknown; id is the
+	// outcome key (unknown, not_configured, ok, partial or the state).
 	function taskOutcome(d, phase) {
-		if (phase === 'stale' || phase === 'timeout') return [ 'unknown', '状态未知' ];
+		if (phase === 'stale' || phase === 'timeout') return [ 'unknown', '状态未知', 'unknown' ];
 		var map = OUTCOME[d.action];
 		if (map && d.state === 'succeeded') {
 			if (d.result_code === 'NEZHA_UNKNOWN' && NOT_CONFIGURED_RE.test(String(d.reason || '')))
-				return [ 'warn', '未配置（跳过）' ];
-			if (map[d.result_code]) return map[d.result_code];
-			return [ 'warn', '状态未知' ];
+				return [ 'warn', '未配置（跳过）', 'not_configured' ];
+			return map[d.result_code] || [ 'warn', '状态未知', 'unknown' ];
 		}
-		return [ STATE_OUTCOME[d.state] || 'unknown', STATE_TEXT[d.state] || d.state ];
+		return [ STATE_OUTCOME[d.state] || 'unknown', STATE_TEXT[d.state] || d.state, d.state ];
 	}
 
 	// Status micro badge: dot (CSS) + short text; tone ok / warn / bad / muted.
@@ -215,8 +217,9 @@
 				node.appendChild(h(doc, 'span', { 'class': 'hn-time', text: ' · 用时 ' + (s < 60 ? '' : Math.floor(s / 60) + ' 分 ') + Math.round(s % 60) + ' 秒' }));
 			if (typeof d.generation_id === 'string' && d.generation_id)
 				node.appendChild(h(doc, 'span', { 'class': 'hn-task-gen', text: ' 代际 ' + d.generation_id }));
-			// Contextual action: 去配置 (not configured) or 重试 (unknown).
-			var a = act && oc && act(oc[1] === '未配置（跳过）' ? 'cfg' : oc[1] === '状态未知' ? 'retry' : '', d);
+			// Contextual action by outcome id: 去配置 (not_configured) or 重试
+			// (unknown, probe / nezha_pull only).
+			var a = act && oc && act(oc[2] === 'not_configured' ? 'cfg' : oc[2] === 'unknown' && RETRY[d.action] ? 'retry' : '', d);
 			if (a)
 				node.appendChild(h(doc, 'button', { type: 'button', 'class': 'btn cbi-button hn-task-act', text: a[0], onclick: a[1] }));
 			var f = techFold(doc, d.result_code, d.reason, d.log_tail);

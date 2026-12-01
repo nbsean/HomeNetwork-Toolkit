@@ -44,16 +44,16 @@ const final = (o) => Object.assign({ task_id: ID, stale: false, state: 'succeede
 test('taskOutcome: NEZHA_UNKNOWN never green, not_configured skipped, others unchanged', () => {
 	const HN = load();
 	const o = HN.taskOutcome;
-	assert.deepEqual(o(final({ action: 'nezha_pull', result_code: 'NEZHA_UNKNOWN', reason: 'not_configured' }), 'final'), ['warn', '未配置（跳过）']);
-	assert.deepEqual(o(final({ action: 'nezha_pull', result_code: 'NEZHA_UNKNOWN', reason: 'pull_budget' }), 'final'), ['warn', '状态未知']);
-	assert.deepEqual(o(final({ action: 'nezha_pull', result_code: 'NEZHA_UNKNOWN', reason: null }), 'final'), ['warn', '状态未知']);
-	assert.deepEqual(o(final({ action: 'nezha_pull', result_code: 'NEZHA_UNKNOWN', reason: 'not_configured_x' }), 'final'), ['warn', '状态未知']);
-	assert.deepEqual(o(final({ action: 'nezha_pull', result_code: 'NEZHA_OK' }), 'final'), ['ok', '全部成功']);
-	assert.deepEqual(o(final({ action: 'nezha_pull', result_code: 'NEZHA_PARTIAL' }), 'final'), ['warn', '部分成功']);
-	assert.deepEqual(o(final({ action: 'nezha_pull', result_code: 'WHATEVER' }), 'final'), ['warn', '状态未知']);
-	assert.deepEqual(o(final({ action: 'probe', result_code: 'PROBE_OK' }), 'final'), ['ok', '成功']);
-	assert.deepEqual(o(final({ action: 'sync', state: 'failed', result_code: 'E_X' }), 'final'), ['bad', '失败']);
-	assert.deepEqual(o(final({ action: 'nezha_pull', state: 'timed_out', result_code: 'E_TIMEOUT' }), 'timeout'), ['unknown', '状态未知']);
+	assert.deepEqual(o(final({ action: 'nezha_pull', result_code: 'NEZHA_UNKNOWN', reason: 'not_configured' }), 'final'), ['warn', '未配置（跳过）', 'not_configured']);
+	assert.deepEqual(o(final({ action: 'nezha_pull', result_code: 'NEZHA_UNKNOWN', reason: 'pull_budget' }), 'final'), ['warn', '状态未知', 'unknown']);
+	assert.deepEqual(o(final({ action: 'nezha_pull', result_code: 'NEZHA_UNKNOWN', reason: null }), 'final'), ['warn', '状态未知', 'unknown']);
+	assert.deepEqual(o(final({ action: 'nezha_pull', result_code: 'NEZHA_UNKNOWN', reason: 'not_configured_x' }), 'final'), ['warn', '状态未知', 'unknown']);
+	assert.deepEqual(o(final({ action: 'nezha_pull', result_code: 'NEZHA_OK' }), 'final'), ['ok', '全部成功', 'ok']);
+	assert.deepEqual(o(final({ action: 'nezha_pull', result_code: 'NEZHA_PARTIAL' }), 'final'), ['warn', '部分成功', 'partial']);
+	assert.deepEqual(o(final({ action: 'nezha_pull', result_code: 'WHATEVER' }), 'final'), ['warn', '状态未知', 'unknown']);
+	assert.deepEqual(o(final({ action: 'probe', result_code: 'PROBE_OK' }), 'final'), ['ok', '成功', 'succeeded']);
+	assert.deepEqual(o(final({ action: 'sync', state: 'failed', result_code: 'E_X' }), 'final'), ['bad', '失败', 'failed']);
+	assert.deepEqual(o(final({ action: 'nezha_pull', state: 'timed_out', result_code: 'E_TIMEOUT' }), 'timeout'), ['unknown', '状态未知', 'unknown']);
 });
 
 async function barFor(d) {
@@ -379,7 +379,7 @@ test('task bar 重试: unknown re-clicks the same write button (confirm + gating
 	btn(bar, '重试').click();
 	await flush();
 	assert.equal(be.calls.filter((c) => c[0] === 'task_start_nezha_pull').length, 2);
-	// Rollback retry goes through the confirm dialog again.
+	// Rollback timeout: no 重试 (P2-1), nothing re-sent.
 	const be2 = liveBackend({ task: { action: 'rollback', state: 'timed_out', result_code: 'E_TIMEOUT' } });
 	const m2 = doc.createElement('div');
 	const a2 = HN.createApp(m2, { api: HN.createApi(be2), page: 'maint', confirm: () => { asked++; return true; }, timers: manualTimers() });
@@ -390,11 +390,26 @@ test('task bar 重试: unknown re-clicks the same write button (confirm + gating
 	await flush();
 	const bar2 = cls(m2, 'hn-taskbar')[0];
 	assert.equal(bar2.attrs['data-phase'], 'timeout');
-	btn(bar2, '重试').click();
+	assert.equal(btn(bar2, '重试'), undefined, 'no 重试 for rollback');
+	assert.equal(asked, 1);
+	assert.equal(be2.calls.filter((c) => c[0] === 'task_start_rollback').length, 1);
+	// Retry kind by outcome id + action: only probe / nezha_pull get 'retry'.
+	for (const [action, phase, want] of [['probe', 'timed_out', 'retry'], ['nezha_pull', 'timed_out', 'retry'], ['apply', 'timed_out', ''],
+		['rollback', 'timed_out', ''], ['sync', 'timed_out', ''], ['vps_deploy', 'timed_out', ''], ['probe', 'failed', '']]) {
+		const tb = HN.createTaskBar(doc, HN.createApi({ call: async () => Object.assign({ ok: true, schema_version: 1 }, final({ action, state: phase, result_code: phase === 'failed' ? 'E_X' : 'E_TIMEOUT' })) }), manualTimers());
+		const kinds = [];
+		tb.onAction((k) => { kinds.push(k); return null; });
+		tb.track(ID);
+		await flush();
+		assert.deepEqual(kinds, [want], action + '/' + phase);
+	}
+	// A not_configured label match alone no longer drives the action: the id does.
+	const cfgKinds = [];
+	const tb2 = HN.createTaskBar(doc, HN.createApi({ call: async () => Object.assign({ ok: true, schema_version: 1 }, final({ action: 'nezha_pull', result_code: 'NEZHA_UNKNOWN', reason: 'not_configured' })) }), manualTimers());
+	tb2.onAction((k) => { cfgKinds.push(k); return null; });
+	tb2.track(ID);
 	await flush();
-	assert.equal(asked, 2, 'confirm asked on retry too');
-	assert.deepEqual(be2.calls.filter((c) => c[0] === 'task_start_rollback').map((c) => c[1].snapshot),
-		['openclash-backup-20260102-000000-2-bbbbbbbb.tar.gz', 'openclash-backup-20260102-000000-2-bbbbbbbb.tar.gz']);
+	assert.deepEqual(cfgKinds, ['cfg']);
 	// A final success shows no action button.
 	const ok = await barFor({ action: 'probe', result_code: 'PROBE_OK' });
 	assert.equal(ok.find((n) => n.tagName === 'button').length, 0);
