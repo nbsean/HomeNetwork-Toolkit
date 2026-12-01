@@ -193,6 +193,40 @@ export async function techLogFolded(scope: Locator, codes: string[], label: stri
   await expect(f).not.toHaveAttribute('open');
 }
 
+/** WCAG 2.x contrast of each matched element's text colour against its effective
+ * background: the element's own and ancestors' backgrounds composited bottom-up
+ * from the first opaque one (canvas white if none). Colours are normalised through
+ * a 2D canvas so rgb(), rgba(), color(srgb ...) and color-mix results all parse. */
+export async function contrasts(loc: Locator) {
+  return loc.evaluateAll((ns) => {
+    const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+    const cx = cv.getContext('2d', { willReadFrequently: true })!;
+    const rgba = (c: string): number[] => {
+      cx.clearRect(0, 0, 1, 1); cx.fillStyle = '#000'; cx.fillStyle = c; cx.fillRect(0, 0, 1, 1);
+      const d = cx.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255];
+    };
+    const over = (top: number[], bot: number[]) => [0, 1, 2].map((i) => top[i] * top[3] + bot[i] * (1 - top[3])).concat(1);
+    const lum = (c: number[]) => {
+      const f = (v: number) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+      return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]);
+    };
+    return ns.map((n) => {
+      const layers: number[][] = [];
+      for (let e: Element | null = n; e; e = e.parentElement) {
+        const b = rgba(getComputedStyle(e).backgroundColor);
+        if (b[3] > 0) layers.push(b);
+        if (b[3] >= 1) break;
+      }
+      let bg = [255, 255, 255, 1];
+      for (let i = layers.length - 1; i >= 0; i--) bg = over(layers[i], bg);
+      const fg = over(rgba(getComputedStyle(n).color), bg);
+      const a = lum(fg), b = lum(bg);
+      return { text: (n.textContent || '').trim().slice(0, 24), fg: fg.slice(0, 3).map(Math.round).join(','), bg: bg.slice(0, 3).map(Math.round).join(','),
+        ratio: Math.round(((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)) * 100) / 100 };
+    });
+  });
+}
+
 export async function storageIsEmpty(page: Page) {
   const s = await page.evaluate(() => ({ ls: localStorage.length, ss: sessionStorage.length, ck: document.cookie }));
   expect(s).toEqual({ ls: 0, ss: 0, ck: '' });
