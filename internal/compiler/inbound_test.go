@@ -72,7 +72,13 @@ func TestCompileWithoutListenersIsByteIdentical(t *testing.T) {
 	// Digests recorded on dev (68062ff) before this change, re-recorded for
 	// the FW2 F3 provider User-Agent header (with the header lines removed
 	// the text still hashes to e10eb50d... / 8f81de24..., T-C).
-	want := []string{"ea35d8fc67dcf46bc75f1d8587346393513e4b74a10ac7aca44aa7e910cc1f5b", "ff0c2cf67c06fbd2ccacc4d1560dfc3fe97a615d2d10433626f39cc9e7042523"}
+	// Re-recorded for PR-DNS (homenet 1.0.0-13, T-C): with the dns tail
+	// put back to the 1.0.0-12 skeleton text (respect-rules true, the
+	// static nameserver keys), the provider path put back to
+	// ./sec_providers/ (P2-5) and the skeleton header comment line put back,
+	// the text hashes to the previous ea35d8fc... / ff0c2cf6..., so nothing
+	// else changed.
+	want := []string{"17090a077e6dab4b793c68ecaa544ea5c77462bb23e187cd40547a1512a0e973", "b87edeaa2f32c5bf225473dfdc944362da4170e2880ea2cca95966f557a405c2"}
 	for i, mod := range []func(map[string]any){
 		func(map[string]any) {},
 		func(d map[string]any) { d["general"] = map[string]any{"rule_profile": "minimal", "ipv6": false} },

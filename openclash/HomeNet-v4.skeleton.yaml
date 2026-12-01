@@ -1,7 +1,8 @@
 # ==============================================================================
 # HomeNet v4 skeleton: the non-policy sections of the v3 template.
 # The v4 compiler (`homenet sync` with /etc/homenet/intent.json present)
-# fills the three @homenet markers below and appends proxies,
+# fills the four @homenet markers below (the dns-policy marker receives
+# respect-rules and every nameserver key) and appends proxies,
 # proxy-providers, proxy-groups, rule-providers and rules. This file never
 # holds a credential and never declares any of those sections itself.
 # ==============================================================================
@@ -45,7 +46,6 @@ dns:
   listen: 127.0.0.1:7874
   # @homenet:dns-ipv6@
   prefer-h3: false
-  respect-rules: true
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
   fake-ip-filter:
@@ -60,24 +60,4 @@ dns:
     - "+.stun.*.*"
     - "+.stun.*.*.*"
     # @homenet:fake-ip-filter@
-  default-nameserver:
-    - https://223.5.5.5/dns-query
-    - https://1.12.12.12/dns-query
-  proxy-server-nameserver:
-    - https://223.5.5.5/dns-query
-    - https://1.12.12.12/dns-query
-  nameserver-policy:
-    "+.lan":
-      - system
-    "+.local":
-      - system
-    "+.home.arpa":
-      - system
-    "+.arpa":
-      - system
-    "rule-set:cn_domain,bilibili_domain":
-      - https://dns.alidns.com/dns-query#DIRECT
-      - https://doh.pub/dns-query#DIRECT
-  nameserver:
-    - https://8.8.8.8/dns-query#Proxies
-    - https://1.1.1.1/dns-query#Proxies
+  # @homenet:dns-policy@

@@ -12,7 +12,8 @@ import (
 
 // VerifyRuntime is the v4 runtime policy check run after apply: the config
 // the core actually loaded must carry exactly the published policy
-// sections (groups, self nodes and their dialers, providers, rules) and
+// sections (groups, self nodes and their dialers, providers, rules, the
+// OpenClash-stable dns fields) and
 // must itself satisfy I-1..I-4. Findings name the drifted section only.
 // smartOK (OpenClash Smart on, read by the caller like the v3 verifier)
 // tolerates exactly one rewrite: see smartRewrite.
@@ -44,6 +45,13 @@ func VerifyRuntime(renderedPath, runtimePath string, md Mode, smartOK bool) []Fi
 			out = append(out, Finding{"runtime_drift", sevFail, s.name})
 		}
 	}
+	// R6: the dns fields OpenClash never rewrites (dnsSig).
+	if dnsSig(ren.dns) != dnsSig(run.dns) {
+		out = append(out, Finding{"runtime_drift", sevFail, "dns"})
+	}
+	// OpenClash may append to proxy-server-nameserver (yml_change.sh:913-931):
+	// it is neither compared nor checked on the runtime copy.
+	run.dns.proxyServer = nil
 	exp := expect{sensitive: map[string]bool{}}
 	if md.V4() {
 		exp = newPlan(md.Intent.Doc).expectOf()

@@ -327,8 +327,13 @@ func TestV4PrecheckLinksProxyProviderCaches(t *testing.T) {
 	e, _ := b.seedEngine(t)
 	tmp := t.TempDir()
 	e.fillPrecheckDir(tmp, "", "")
-	if tgt, err := os.Readlink(filepath.Join(tmp, "sec_providers", "sub_a.yaml")); err != nil || tgt != b.pp("sub_a.yaml") {
+	// P2-5: the v4 config names ./proxy_provider/sub_<id>.yaml, so -t finds
+	// the cache there; nothing is linked under sec_providers/ any more.
+	if tgt, err := os.Readlink(filepath.Join(tmp, "proxy_provider", "sub_a.yaml")); err != nil || tgt != b.pp("sub_a.yaml") {
 		t.Fatalf("v4 precheck link: %q %v", tgt, err)
+	}
+	if _, err := os.Lstat(filepath.Join(tmp, "sec_providers", "sub_a.yaml")); err == nil {
+		t.Fatal("v4 precheck must not link sub_* under sec_providers/")
 	}
 	e.v4 = nil
 	os.WriteFile(filepath.Join(b.sec, "airport_primary.yaml"), []byte(seedValid), 0o600)
