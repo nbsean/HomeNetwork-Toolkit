@@ -97,6 +97,16 @@ for (const vp of VIEWPORTS) {
       await expect(nzh.locator('.hn-nezha-pullstate .hn-badge')).toHaveText('状态未知');
       await noHorizontalOverflow(page, `${tag} nezha unknown`);
       await shot(page, `nezha-unknown-${size}`);
+      // Task bar technical log: collapsed by default, then opened.
+      const tbar = page.locator('.hn-taskbar');
+      await expect(tbar.locator('details.hn-tech')).not.toHaveAttribute('open');
+      expect(await tbar.innerText()).not.toContain('NEZHA_UNKNOWN');
+      await elShot(tbar, `task-techlog-collapsed-${size}`);
+      await tbar.locator('details.hn-tech summary').click();
+      await expect(tbar.locator('details.hn-tech pre.hn-task-log')).toBeVisible();
+      await expect(tbar.locator('details.hn-tech code')).toHaveText('NEZHA_UNKNOWN');
+      await noHorizontalOverflow(page, `${tag} techlog open`);
+      await elShot(tbar, `task-techlog-open-${size}`);
     });
   }
 }

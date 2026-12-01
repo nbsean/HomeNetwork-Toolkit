@@ -30,6 +30,8 @@ export type Scenario = {
   nezhaPull?: 'ok' | 'timeout' | 'not_configured' | 'unknown';
   /** false: nezha_status.configured=false (enabled false, no VPS). */
   nezhaConfigured?: boolean;
+  /** task_status started_at / finished_at of non-deploy tasks. */
+  taskTimes?: 'both' | 'no_start' | 'no_finish';
   deploy?: 'ok' | 'imported' | 'failed' | 'timeout' | 'running' | 'pending_tx' | 'validation';
   deployReason?: string;
   deployPatReject?: boolean;
@@ -162,6 +164,31 @@ export async function rootVarColor(page: Page, name: string) {
     probe.remove();
     return c;
   }, name);
+}
+
+/** PR-UI-4 technical log: every raw code is absent from the visible text of scope, present in a
+ * closed details.hn-tech (no open attribute) and visible once the first fold is opened. */
+export async function techLogFolded(scope: Locator, codes: string[], label: string) {
+  const fold = scope.locator('details.hn-tech');
+  await expect(fold.first(), `${label}: technical log fold`).toBeVisible();
+  const n = await fold.count();
+  for (let i = 0; i < n; i++) {
+    await expect(fold.nth(i), `${label}: fold ${i} open by default`).not.toHaveAttribute('open');
+    expect(await fold.nth(i).evaluate((d) => (d as HTMLDetailsElement).open)).toBe(false);
+  }
+  await expect(fold.first().locator('summary')).toHaveText('查看技术日志');
+  const visible = await scope.innerText();
+  for (const c of [...codes, '[homenet]', '[WARN]']) expect(visible, `${label}: ${c} visible outside the fold`).not.toContain(c);
+  const folded = (await fold.allTextContents()).join('\n');
+  for (const c of codes) expect(folded, `${label}: ${c} missing from the fold`).toContain(c);
+  const f = fold.filter({ hasText: codes[0] }).first();
+  await f.locator('summary').click();
+  await expect(f).toHaveAttribute('open', '');
+  const opened = await f.innerText(), inside = (await f.textContent()) || '';
+  for (const c of codes) if (inside.includes(c)) expect(opened, `${label}: ${c} not shown after opening`).toContain(c);
+  await expect(f.locator('code').first()).toBeVisible();
+  await f.locator('summary').click();
+  await expect(f).not.toHaveAttribute('open');
 }
 
 export async function storageIsEmpty(page: Page) {

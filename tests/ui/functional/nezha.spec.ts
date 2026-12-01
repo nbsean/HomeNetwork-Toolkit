@@ -1,4 +1,4 @@
-import { test, expect, loginQwrt, openTab, callsOf, shot, writesOf } from '../fixtures';
+import { test, expect, loginQwrt, openTab, callsOf, shot, writesOf, techLogFolded } from '../fixtures';
 import type { Page } from '@playwright/test';
 
 const nz = (page: Page) => page.locator('.hn-nezha-host');
@@ -38,7 +38,7 @@ test('pull result E_TIMEOUT: shown as status unknown, not as failure', async ({ 
   await nz(page).getByRole('button', { name: '立即拉取' }).click();
   const res = nz(page).locator('.hn-nezha-result');
   await expect(res).toContainText('状态未知', { timeout: 20_000 });
-  await expect(res).toContainText('E_TIMEOUT');
+  await techLogFolded(res, ['E_TIMEOUT'], 'nezha pull E_TIMEOUT');
   await expect(res).not.toContainText(/失败|成功|全部/);
   const tb = page.locator('.hn-taskbar');
   await expect(tb).toHaveAttribute('data-phase', 'timeout');

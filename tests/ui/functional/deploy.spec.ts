@@ -1,4 +1,4 @@
-import { test, expect, loginQwrt, openTab, shot, writesOf, callsOf, modal, CANARY_PAT, READ_DENY, DIAG_DENY } from '../fixtures';
+import { test, expect, loginQwrt, openTab, shot, writesOf, callsOf, modal, CANARY_PAT, READ_DENY, DIAG_DENY, techLogFolded } from '../fixtures';
 import { startLoop } from './loop-helpers';
 import { openDeploy, fillDeploy, submitDeploy, tokenHits, deployEntry, DEPLOY_PARAMS } from './deploy-helpers';
 import type { Page } from '@playwright/test';
@@ -127,7 +127,7 @@ test('E_TIMEOUT: shown as 状态未知, never as failure or success', async ({ p
   await submitDeploy(page);
   await expect(result(page)).toHaveAttribute('data-result', 'unknown', { timeout: 20_000 });
   await expect(result(page)).toContainText('状态未知');
-  await expect(result(page)).toContainText('E_TIMEOUT');
+  await techLogFolded(result(page), ['E_TIMEOUT'], 'deploy E_TIMEOUT');
   await expect(dlg(page).locator('.hn-taskbar .hn-task-state')).toHaveText('状态未知');
   await shot(page, 'deploy-result-timeout');
   // Neither a failure nor a success wording anywhere in the dialog.

@@ -1,4 +1,4 @@
-import { test, expect, TABS, loginQwrt, openTab, shot, writesOf, SHIPPED_SCRIPTS, REAL_METHODS, NEW_PAGE_METHODS, GEN, homenetMethods, callsOf, modal } from '../fixtures';
+import { test, expect, TABS, loginQwrt, openTab, shot, writesOf, SHIPPED_SCRIPTS, REAL_METHODS, NEW_PAGE_METHODS, GEN, homenetMethods, callsOf, modal, techLogFolded } from '../fixtures';
 import { runLoopToApply } from './loop-helpers';
 import { openDeploy, fillDeploy, submitDeploy, DEPLOY_PARAMS } from './deploy-helpers';
 
@@ -174,7 +174,7 @@ test('maintenance: probe task polls task_status and reaches a final state', asyn
   const bar = page.locator('.hn-taskbar');
   await expect(bar).toHaveAttribute('data-phase', 'final', { timeout: 15_000 });
   await expect(bar).toContainText('成功');
-  await expect(bar).toContainText('PROBE_OK');
+  await techLogFolded(bar, ['PROBE_OK'], 'probe task bar');
   const l = await stub.log();
   expect(writesOf(l, 'task_start_probe')).toHaveLength(1);
   expect(l.log.filter((e) => e.method === 'task_status').length).toBeGreaterThanOrEqual(2);

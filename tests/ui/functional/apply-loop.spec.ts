@@ -1,4 +1,4 @@
-import { test, expect, loginQwrt, openTab, shot, writesOf, callsOf, modal, GEN } from '../fixtures';
+import { test, expect, loginQwrt, openTab, shot, writesOf, callsOf, modal, GEN, techLogFolded } from '../fixtures';
 import { startLoop } from './loop-helpers';
 import type { Page } from '@playwright/test';
 
@@ -122,8 +122,9 @@ test('E_STALE on apply: asks for a new precheck and never re-sends without gener
   await expect(apply).toBeEnabled({ timeout: 20_000 });
   await apply.click();
   await modal(page, 'apply-confirm').getByRole('button', { name: '确认应用' }).click();
-  await expect(m).toContainText('E_STALE');
   await expect(m).toContainText('请重新预检');
+  await techLogFolded(m.locator('.hn-step', { hasText: '预检结果已过期' }), ['E_STALE'], 'apply loop E_STALE');
+  expect(await m.innerText()).not.toContain('E_STALE');
   await expect(m.getByRole('button', { name: '重新预检' })).toBeVisible();
   await page.waitForTimeout(4500);
   let l = await stub.log();
@@ -147,7 +148,9 @@ test('E_STALE on render_report: asks for a new precheck, no apply', async ({ pag
   await loginQwrt(page);
   await editGeneral(page, '600');
   const m = await startLoop(page);
-  await expect(m).toContainText('E_STALE', { timeout: 20_000 });
+  await expect(m).toContainText('预检结果已过期，请重新预检。', { timeout: 20_000 });
+  await techLogFolded(m.locator('.hn-step', { hasText: '预检结果已过期' }), ['E_STALE'], 'apply loop E_STALE');
+  expect(await m.innerText()).not.toContain('E_STALE');
   await expect(m.getByRole('button', { name: '重新预检' })).toBeVisible();
   await expect(m.locator('button[data-action="apply"]')).toHaveCount(0);
   await page.waitForTimeout(3000);
@@ -165,7 +168,9 @@ test('E_STALE then re-precheck with a fail: no apply button of the old report st
   await expect(m.locator('button[data-action="apply"]')).toBeEnabled({ timeout: 20_000 });
   await m.locator('button[data-action="apply"]').click();
   await modal(page, 'apply-confirm').getByRole('button', { name: '确认应用' }).click();
-  await expect(m).toContainText('E_STALE');
+  await expect(m).toContainText('预检结果已过期');
+  await techLogFolded(m.locator('.hn-step', { hasText: '预检结果已过期' }), ['E_STALE'], 'apply loop E_STALE');
+  expect(await m.innerText()).not.toContain('E_STALE');
   await expect(m.locator('button[data-action="apply"]:enabled'), 'old apply button still enabled after E_STALE').toHaveCount(0);
   await stub.set({ report: 'fail' });
   await m.getByRole('button', { name: '重新预检' }).click();

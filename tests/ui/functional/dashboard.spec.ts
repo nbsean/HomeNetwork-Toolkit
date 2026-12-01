@@ -1,4 +1,4 @@
-import { test, expect, THEMES, TABS, loginQwrt, openTab, noHorizontalOverflow, callsOf, writesOf, rootVarColor, modal } from '../fixtures';
+import { test, expect, THEMES, TABS, loginQwrt, openTab, noHorizontalOverflow, callsOf, writesOf, rootVarColor, modal, techLogFolded } from '../fixtures';
 import type { Page } from '@playwright/test';
 
 // PR-UI-4 (pr-ui4-alignment.md section 8, A1-A10): metric strip, snapshot
@@ -85,6 +85,13 @@ for (const theme of THEMES) {
     for (let i = 0; i < SNAP_UTC.length; i++) {
       const c = cards.nth(i), want = SNAP_UTC[i];
       await expect(c).toHaveAttribute('data-snapshot', want.name);
+      // Two-row card (polish): row 1 name + size badge, row 2 UTC time + rollback.
+      const rows = c.locator('> .hn-snap-row');
+      await expect(rows).toHaveCount(2);
+      await expect(rows.nth(0).locator('> .hn-snap-name')).toHaveText(want.name);
+      await expect(rows.nth(0).locator('> .hn-badge')).toHaveText(want.size);
+      await expect(rows.nth(1).locator('> .hn-time')).toHaveText(want.time);
+      await expect(rows.nth(1).getByRole('button', { name: `回滚到快照 ${want.name}` })).toHaveCount(1);
       await expect(c.locator('.hn-snap-name')).toHaveText(want.name);
       await expect(c.locator('.hn-time')).toHaveText(want.time);
       expect(await c.locator('.hn-time').innerText()).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
@@ -137,14 +144,14 @@ test('A4b metric strip shows the values of the real status shape (string counter
   await stub.reset();
   await loginQwrt(page);
   const tiles = page.locator('.hn-metrics > .hn-metric');
-  // Soft expects: each tile is reported on its own; any miss still fails the test.
-  await expect.soft(tiles.nth(0).locator('b')).toHaveText('运行中');
-  await expect.soft(tiles.nth(1).locator('b')).toHaveText('40%');
-  await expect.soft(tiles.nth(2).locator('b')).toHaveText('0');
-  await expect.soft(tiles.nth(3).locator('b')).toHaveText('通过');
+  // UI-F23 fixed in 789e276: hard expects (stub 400000 / 1000000 kB, oom.count '0').
+  await expect(tiles.nth(0).locator('b')).toHaveText('运行中');
+  await expect(tiles.nth(1).locator('b')).toHaveText('40%');
+  await expect(tiles.nth(2).locator('b')).toHaveText('0');
+  await expect(tiles.nth(3).locator('b')).toHaveText('通过');
   // A running service is not a warning; zero OOM kills is not "unknown".
-  await expect.soft(tiles.nth(0)).toHaveAttribute('data-tone', 'ok');
-  await expect.soft(tiles.nth(2)).toHaveAttribute('data-tone', 'ok');
+  await expect(tiles.nth(0)).toHaveAttribute('data-tone', 'ok');
+  await expect(tiles.nth(2)).toHaveAttribute('data-tone', 'ok');
 });
 
 test('A5 Nezha not configured: pull disabled, amber 未配置（跳过）, no 成功, clicking sends nothing', async ({ page, stub }) => {
@@ -184,7 +191,8 @@ test('A6 pull ends NEZHA_UNKNOWN not_configured (configured still true): warn ou
   const amber = await rootVarColor(page, '--hn-amber'), ok = await rootVarColor(page, '--hn-ok');
   expect(await colorOf(page, '.hn-taskbar .hn-task-state')).toBe(amber);
   expect(await colorOf(page, '.hn-taskbar .hn-task-state')).not.toBe(ok);
-  await expect(tb).toContainText('NEZHA_UNKNOWN');
+  // Raw code and reason only inside the closed technical log, never in the visible line.
+  await techLogFolded(tb, ['NEZHA_UNKNOWN', 'not_configured'], 'A6 task bar');
   await expect(tb).not.toContainText('成功');
   const res = nz(page).locator('.hn-nezha-result');
   await expect(res).toHaveText('拉取跳过：哪吒未配置');
@@ -264,8 +272,9 @@ test('A10 regression: probe stays green 成功; NEZHA_OK stays 全部成功 (gre
   await expect(tb.locator('.hn-task-state')).toHaveText('成功');
   expect(await colorOf(page, '.hn-taskbar .hn-task-state')).toBe(ok);
   await pullBtn(page).click();
-  await expect(tb.locator('code')).toHaveText('NEZHA_OK', { timeout: 20_000 });
+  await expect(tb.locator('details.hn-tech code')).toHaveText('NEZHA_OK', { timeout: 20_000 });
   await expect(tb).toHaveAttribute('data-phase', 'final');
+  await techLogFolded(tb, ['NEZHA_OK'], 'A10 NEZHA_OK');
   await expect(tb).toHaveAttribute('data-outcome', 'ok');
   await expect(tb.locator('.hn-task-state')).toHaveText('全部成功');
   expect(await colorOf(page, '.hn-taskbar .hn-task-state')).toBe(ok);

@@ -28,6 +28,7 @@ const STUB_DIR = __dirname;
 const USER = 'root';
 const PASS = 'qa-fixture-pw';
 const NOW = '2026-01-01T00:00:00Z';
+const FINISHED = '2026-01-01T00:01:05Z'; // 65 s after NOW: task bar shows 用时 1 分 5 秒
 // Device-local mtimes with a +0800 offset (platform.go ModTime format), so
 // the UI must fold the zone into UTC: 2026-01-01 03:04 +0800 is the previous
 // UTC day (2025-12-31 19:04); 08:30:59.999999999 +0800 is 00:30 UTC
@@ -59,6 +60,9 @@ function defaults() {
 		// false: nezha_status.configured=false (enabled false, NEZHA_UNKNOWN
 		// reason not_configured, no VPS); a started pull then ends not_configured
 		nezhaConfigured: true,
+		// task_status times of non-deploy tasks: 'both' (started NOW, finished
+		// 65 s later) | 'no_start' (started_at null) | 'no_finish' (finished_at null)
+		taskTimes: 'both',
 		// task_start_vps_deploy: 'ok' | 'imported' | 'failed' | 'timeout' |
 		// 'running' (never ends) | 'pending_tx' (start answers E_PENDING_TX) |
 		// 'validation' (start answers E_VALIDATION with deployErrors)
@@ -397,10 +401,11 @@ function homenet(method, p) {
 		const nzReason = nz === 'not_configured' ? 'not_configured' : nz === 'unknown' ? 'pull_budget' : 'warnings=pat_scope_unbounded';
 		return env('task_status', {
 			task_id: p.task_id, action: t.action, state: !done ? 'running' : timeout ? 'timed_out' : 'succeeded', stale: scn.stale && !done,
-			accepted_at: NOW, started_at: NOW, finished_at: done ? NOW : null, deadline_seconds: t.action === 'nezha_pull' ? 90 : 60,
+			accepted_at: NOW, started_at: scn.taskTimes === 'no_start' ? null : NOW,
+			finished_at: done && scn.taskTimes !== 'no_finish' ? FINISHED : null, deadline_seconds: t.action === 'nezha_pull' ? 90 : 60,
 			exit_code: done ? (timeout ? 124 : 0) : null, result_code: rc,
 			reason: done && nz && !timeout ? nzReason : null,
-			generation_id: t.action === 'apply' || t.action === 'sync' ? GEN : null, log_tail: [ 'qa step ' + t.polls ]
+			generation_id: t.action === 'apply' || t.action === 'sync' ? GEN : null, log_tail: [ '[homenet] qa step ' + t.polls, '[WARN] qa-canary-log-line' ]
 		});
 	}
 	case 'task_start_probe':
