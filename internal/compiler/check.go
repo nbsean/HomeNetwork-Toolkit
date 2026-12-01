@@ -159,6 +159,9 @@ type checker struct {
 	seen map[string]bool
 }
 
+// Kept out of line: inlining into ~15 call sites adds ~24 KB, and a call is negligible on compile/check paths.
+//
+//go:noinline
 func (c *checker) add(code, sev, path string) {
 	key := code + "\x00" + path
 	if c.seen[key] {
