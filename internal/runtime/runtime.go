@@ -279,6 +279,7 @@ func Status(cfg platform.Config) map[string]any {
 		"uci":      uciObject(cfg),
 		"tx":       tx,
 		"warnings": w.array(),
+		"env":      EnvSummary(cfg.EnvCheckCache, time.Now()),
 	}
 }
 

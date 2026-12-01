@@ -19,6 +19,15 @@ import (
 // `__task-run` argv go through the real Main, so task.Start spawns this
 // same image exactly like production.
 func TestMain(m *testing.M) {
+	// PR-ENV-CHECK: sync refreshes the env cache; keep every test (and each
+	// re-exec'd child, which inherits the variable) off /tmp/homenet.
+	if os.Getenv("HOMENET_ENVCHECK_CACHE") == "" {
+		dir, err := os.MkdirTemp("", "hn-envcheck-test-")
+		if err != nil {
+			panic(err)
+		}
+		os.Setenv("HOMENET_ENVCHECK_CACHE", filepath.Join(dir, "envcheck.json"))
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "__rpcd" || os.Args[1] == "__task-run") {
 		os.Exit(Main(os.Args))
 	}
