@@ -166,7 +166,11 @@ test('nezha: pull ending NEZHA_UNKNOWN shows amber state, never 成功; other re
 	await flush();
 	const nz = cls(mount, 'hn-nezha-host')[0];
 	const res = cls(nz, 'hn-nezha-result')[0];
-	assert.match(res.textContent, /^拉取状态未知（pull_budget）/);
+	// Chinese sentence first; the reason code only inside the collapsed fold.
+	assert.match(res.textContent, /^拉取状态未知；已缓存的状态保持不变。查看技术日志pull_budget$/);
+	const fold = res.find((n) => n.tagName === 'details')[0];
+	assert.equal(fold.attrs.open, undefined);
+	assert.equal(fold.find((n) => n.tagName === 'code')[0].textContent, 'pull_budget');
 	assert.doesNotMatch(res.textContent, /成功|失败/);
 	const badge = cls(nz, 'hn-badge')[0];
 	assert.deepEqual([badge.attrs['data-tone'], badge.textContent], ['warn', '状态未知']);
@@ -260,4 +264,191 @@ test('badge helper: tone attribute and text only', () => {
 	assert.equal(b.attrs['data-tone'], 'warn');
 	assert.equal(b.textContent, '未配置（跳过）');
 	assert.equal(HN.badge(doc, null, 'x').attrs['data-tone'], 'muted');
+});
+
+// ---- polish round: UI-F23, readable task status, per-card rollback ----
+
+function statusBackend(status) {
+	return { call: async (object, method) => {
+		if (object === 'session') return { access: true };
+		const env = { ok: true, schema_version: 1, method };
+		if (method === 'status') return Object.assign(env, status);
+		if (method === 'audit') return Object.assign(env, { summary: {}, findings: [] });
+		if (method === 'audit_v4') return Object.assign(env, { mode: 'v4', pass: true, findings: [], summary: {} });
+		return 3;
+	} };
+}
+
+const tilesOf = async (status) => {
+	const { mount } = await open(load(), statusBackend(status), 'overview');
+	const t = cls(cls(mount, 'hn-metrics')[0], 'hn-metric');
+	return [t.map((x) => x.childNodes[1].textContent), t.map((x) => x.attrs['data-tone'])];
+};
+
+test('UI-F23 metrics: real backend shape (string counters, 运行中) and number shape', async () => {
+	// internal/runtime/runtime.go: strOrNull counters, state 运行中.
+	assert.deepEqual(await tilesOf({ runtime: { state: '运行中' }, memory: { available_kb: '400000', total_kb: '1000000' }, oom: { count: '0' }, tx: { pending_present: false } }),
+		[['运行中', '40%', '0', '通过'], ['ok', 'muted', 'ok', 'ok']]);
+	assert.deepEqual(await tilesOf({ runtime: { state: 'running' }, memory: { available_kb: 400000, total_kb: 1000000 }, oom: { count: 3 }, tx: { pending_present: false } }),
+		[['running', '40%', '3', '通过'], ['ok', 'muted', 'warn', 'ok']]);
+	assert.deepEqual((await tilesOf({ runtime: { state: '运行中' }, memory: { available_kb: ' 2 ', total_kb: '8' }, oom: { count: '2' } }))[0], ['运行中', '25%', '2', '通过']);
+	// Unparseable or missing values are 「—」, never NaN; a stopped service is amber.
+	for (const [mem, oom] of [[{ available_kb: 'n/a', total_kb: '1000' }, { count: 'x' }], [{ available_kb: '5', total_kb: '0' }, { count: '-1' }],
+		[{ available_kb: null, total_kb: '' }, { count: null }], [{ available_kb: '1e3', total_kb: '2000' }, { count: 1.5 }]]) {
+		const [v, tone] = await tilesOf({ runtime: { state: '已停止' }, memory: mem, oom });
+		assert.deepEqual(v.slice(1, 3), ['—', '—']);
+		assert.deepEqual(tone.slice(0, 3), ['warn', 'muted', 'muted']);
+		assert.doesNotMatch(v.join(), /NaN|成功/);
+	}
+});
+
+const fold = (n) => n.find((x) => x.tagName === 'details')[0];
+
+test('task bar: Chinese summary, elapsed time, raw code/reason/log only in a collapsed fold', async () => {
+	const n = await barFor({ action: 'nezha_pull', result_code: 'NEZHA_UNKNOWN', reason: 'pull_budget', log_tail: ['[homenet] a', '[WARN] b'],
+		started_at: '2026-01-01T00:00:00Z', finished_at: '2026-01-01T00:01:05Z' });
+	const main = n.childNodes.filter((c) => c.tagName !== 'details').map((c) => c.textContent).join('');
+	assert.equal(main, '哪吒拉取：状态未知 · 用时 1 分 5 秒');
+	assert.equal(cls(n, 'hn-time')[0].textContent, ' · 用时 1 分 5 秒');
+	const f = fold(n);
+	assert.equal(f.className, 'hn-fold hn-tech');
+	assert.equal(f.attrs.open, undefined, 'collapsed by default');
+	assert.equal(f.childNodes[0].tagName, 'summary');
+	assert.equal(f.childNodes[0].textContent, '查看技术日志');
+	assert.equal(f.find((x) => x.tagName === 'code')[0].textContent, 'NEZHA_UNKNOWN');
+	assert.match(f.textContent, /pull_budget/);
+	assert.equal(f.find((x) => x.tagName === 'pre')[0].textContent, '[homenet] a\n[WARN] b');
+	// Elapsed omitted when either stamp is missing or unparseable.
+	for (const o of [{ started_at: '2026-01-01T00:00:00Z' }, { finished_at: '2026-01-01T00:00:09Z' }, { started_at: 'x', finished_at: 'y' }]) {
+		const b = await barFor(Object.assign({ action: 'probe', result_code: 'PROBE_OK' }, o));
+		assert.doesNotMatch(b.textContent, /用时/);
+	}
+	const s = await barFor({ action: 'probe', result_code: 'PROBE_OK', started_at: '2026-01-01T00:00:00Z', finished_at: '2026-01-01T00:00:09Z' });
+	assert.match(s.textContent, /用时 9 秒/);
+	// Nothing to show: no fold at all.
+	assert.equal(fold(await barFor({ action: 'probe' })), undefined);
+});
+
+function liveBackend(o) {
+	const be = backend(o);
+	const inner = be.call;
+	be.call = async (object, method, p) => {
+		if (method === 'task_start_rollback' || method === 'task_start_probe') {
+			be.calls.push([method, p]);
+			return o.pending && method !== 'task_start_rollback' ? { ok: false, schema_version: 1, error: 'E_PENDING_TX' } : { ok: true, schema_version: 1, task_id: ID, state: 'queued' };
+		}
+		if (method === 'status' && o.pending) { be.calls.push([method, p]); return { ok: true, schema_version: 1, tx: { pending_present: true } }; }
+		if (method === 'task_status' && o.task) { be.calls.push([method, p]); return Object.assign({ ok: true, schema_version: 1 }, final(o.task)); }
+		return inner(object, method, p);
+	};
+	return be;
+}
+
+test('task bar 去配置: not_configured opens the Nezha settings fold and sends nothing', async () => {
+	const HN = load();
+	const be = backend({ pullReason: 'not_configured' });
+	const { mount } = await open(HN, be, 'maint');
+	await btn(mount, '立即拉取').click();
+	await flush();
+	const bar = cls(mount, 'hn-taskbar')[0];
+	const go = btn(bar, '去配置');
+	assert.ok(go, '去配置 shown');
+	assert.equal(btn(bar, '重试'), undefined);
+	const settings = mount.find((n) => n.tagName === 'details' && n.childNodes[0].textContent.startsWith('哪吒面板'))[0];
+	assert.ok(!settings.open);
+	const before = be.calls.length;
+	go.click();
+	await flush();
+	assert.equal(settings.open, true);
+	assert.equal(be.calls.length, before, 'no ubus call');
+});
+
+test('task bar 重试: unknown re-clicks the same write button (confirm + gating kept); final success has no action', async () => {
+	const HN = load();
+	const be = backend({ pullReason: 'pull_budget' });
+	let asked = 0;
+	const doc = createDocument();
+	const mount = doc.createElement('div');
+	const a = HN.createApp(mount, { api: HN.createApi(be), page: 'maint', confirm: () => { asked++; return true; }, timers: manualTimers() });
+	await a.ready;
+	await flush();
+	await btn(mount, '立即拉取').click();
+	await flush();
+	const bar = cls(mount, 'hn-taskbar')[0];
+	assert.equal(btn(bar, '去配置'), undefined);
+	btn(bar, '重试').click();
+	await flush();
+	assert.equal(be.calls.filter((c) => c[0] === 'task_start_nezha_pull').length, 2);
+	// Rollback retry goes through the confirm dialog again.
+	const be2 = liveBackend({ task: { action: 'rollback', state: 'timed_out', result_code: 'E_TIMEOUT' } });
+	const m2 = doc.createElement('div');
+	const a2 = HN.createApp(m2, { api: HN.createApi(be2), page: 'maint', confirm: () => { asked++; return true; }, timers: manualTimers() });
+	await a2.ready;
+	await flush();
+	asked = 0;
+	m2.find((n) => n.tagName === 'button' && n.attrs['aria-label'] === '回滚到快照 openclash-backup-20260102-000000-2-bbbbbbbb.tar.gz')[0].click();
+	await flush();
+	const bar2 = cls(m2, 'hn-taskbar')[0];
+	assert.equal(bar2.attrs['data-phase'], 'timeout');
+	btn(bar2, '重试').click();
+	await flush();
+	assert.equal(asked, 2, 'confirm asked on retry too');
+	assert.deepEqual(be2.calls.filter((c) => c[0] === 'task_start_rollback').map((c) => c[1].snapshot),
+		['openclash-backup-20260102-000000-2-bbbbbbbb.tar.gz', 'openclash-backup-20260102-000000-2-bbbbbbbb.tar.gz']);
+	// A final success shows no action button.
+	const ok = await barFor({ action: 'probe', result_code: 'PROBE_OK' });
+	assert.equal(ok.find((n) => n.tagName === 'button').length, 0);
+});
+
+test('snapshot cards: two rows, per-card rollback shares confirm, contract and E_PENDING_TX gating with the select', async () => {
+	const HN = load();
+	const be = liveBackend({ pending: true });
+	const msgs = [];
+	const doc = createDocument();
+	const mount = doc.createElement('div');
+	const a = HN.createApp(mount, { api: HN.createApi(be), page: 'maint', confirm: (m) => { msgs.push(m); return msgs.length !== 1; }, timers: manualTimers() });
+	await a.ready;
+	await flush();
+	const cards = cls(mount, 'hn-snap');
+	assert.equal(cards.length, 2);
+	for (const c of cards) {
+		const rows = c.childNodes;
+		assert.deepEqual(rows.map((r) => r.className), ['hn-snap-row', 'hn-snap-row']);
+		assert.deepEqual(rows[0].childNodes.map((x) => x.className), ['hn-snap-name', 'hn-badge']);
+		assert.equal(rows[1].childNodes[0].className, 'hn-time');
+		const b = rows[1].find((x) => x.tagName === 'button');
+		assert.equal(b.length, 1);
+		assert.equal(b[0].textContent, '回滚');
+		assert.equal(b[0].attrs['aria-label'], '回滚到快照 ' + c.attrs['data-snapshot']);
+		// Rollback stays enabled while a transaction is pending; probe does not.
+		assert.equal(b[0].disabled, false);
+		assert.match(c.attrs['aria-label'], /（UTC）/);
+	}
+	assert.equal(btn(mount, '连通性探测').disabled, true);
+	const name = cards[0].attrs['data-snapshot'];
+	const cardBtn = cards[0].find((x) => x.tagName === 'button')[0];
+	cardBtn.click(); // declined
+	await flush();
+	assert.equal(be.calls.filter((c) => c[0] === 'task_start_rollback').length, 0);
+	cardBtn.click();
+	await flush();
+	// Fallback select: same confirm text and same contract.
+	const sel = mount.find((n) => n.tagName === 'select')[0];
+	sel.value = name;
+	btn(mount, '回滚到所选快照').click();
+	await flush();
+	assert.deepEqual(msgs, ['将回滚到 ' + name + '，确定继续？', '将回滚到 ' + name + '，确定继续？', '将回滚到 ' + name + '，确定继续？']);
+	assert.deepEqual(be.calls.filter((c) => c[0] === 'task_start_rollback').map((c) => c[1]), [{ snapshot: name }, { snapshot: name }]);
+});
+
+test('apply loop: E_STALE step text is Chinese only, the code sits in a collapsed fold', async () => {
+	const HN = load();
+	const doc = createDocument();
+	const p = HN.say(doc.createElement('p'), '预检结果已过期，请重新预检。', 'E_STALE');
+	assert.equal(p.textContent, '预检结果已过期，请重新预检。查看技术日志E_STALE');
+	const f = fold(p);
+	assert.equal(f.attrs.open, undefined);
+	assert.equal(f.find((x) => x.tagName === 'code')[0].textContent, 'E_STALE');
+	assert.equal(HN.say(doc.createElement('p'), 'x', '').childNodes.length, 0);
+	assert.equal(HN.say(doc.createElement('p'), 'x', '').textContent, 'x');
 });

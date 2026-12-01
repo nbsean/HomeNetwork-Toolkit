@@ -129,15 +129,16 @@
 					HN.clear(taskWarn);
 					if (!t.end) { result.textContent = c.errText(t.res); return; }
 					var e = t.end, td = e.res && e.res.ok ? e.res.data : null;
+					var unk = '拉取状态未知；已缓存的状态保持不变。';
 					if (e.phase === 'timeout' || e.phase === 'stale' || !td) {
-						result.textContent = '拉取状态未知' + (td && td.result_code ? '（' + td.result_code + '）' : '') + '；已缓存的状态保持不变。';
+						HN.say(result, unk, td && td.result_code);
 						setPullState(null);
 					} else if (e.phase === 'final') {
 						var oc = HN.taskOutcome(td, e.phase);
 						if (td.result_code === 'NEZHA_UNKNOWN') {
 							var why = String(td.reason || '').split(';')[0];
-							result.textContent = oc[1] === '未配置（跳过）' ? '拉取跳过：哪吒未配置' :
-								'拉取状态未知' + (/^[a-z0-9_]{1,40}$/.test(why) ? '（' + why + '）' : '') + '；已缓存的状态保持不变。';
+							if (oc[1] === '未配置（跳过）') result.textContent = '拉取跳过：哪吒未配置';
+							else HN.say(result, unk, /^[a-z0-9_]{1,40}$/.test(why) ? why : '');
 						} else {
 							result.textContent = '拉取结束：' + (RESULT_TEXT[td.result_code] || c.val(td.result_code));
 						}
@@ -169,6 +170,7 @@
 			// stays the security boundary. Both conditions must hold.
 			if (s.canWrite && c.perms.task_start_vps_deploy !== false) sec.appendChild(deployEntry(c, s.data));
 			sec.appendChild(s.fold);
+			if (c.cfgFold) c.cfgFold(s.fold);
 		});
 	}
 
@@ -377,7 +379,7 @@
 				msg.appendChild(out);
 				if (capped || end.phase === 'timeout' || end.phase === 'stale' || end.phase === 'cancelled') {
 					out.setAttribute('data-result', 'unknown');
-					out.appendChild(c.notice('部署状态未知' + (d && d.result_code ? '（' + d.result_code + '）' : '') + '：已超出时限或无法继续观察，实际结果无法确认，请稍后在本页拉取状态确认。', 'notice'));
+					out.appendChild(HN.say(c.notice('', 'notice'), '部署状态未知：已超出时限或无法继续观察，实际结果无法确认，请稍后在本页拉取状态确认。', d && d.result_code));
 				} else if (end.phase === 'final' && d && DEPLOY_DONE[d.result_code]) {
 					out.setAttribute('data-result', d.result_code);
 					out.appendChild(h('p', { 'class': 'alert-message success', text: DEPLOY_DONE[d.result_code] }));
@@ -390,7 +392,7 @@
 					out.appendChild(c.notice('部署失败：' + deployReason(d.reason), 'danger'));
 				} else {
 					out.setAttribute('data-result', 'other');
-					out.appendChild(c.notice('部署结束：' + (d ? (HN.STATE_TEXT[d.state] || c.val(d.state)) + (d.result_code ? '（' + d.result_code + '）' : '') : HN.errText({ code: end.res ? end.res.code : 'UI_UNKNOWN_ERROR' })), 'warning'));
+					out.appendChild(HN.say(c.notice('', 'warning'), '部署结束：' + (d ? HN.STATE_TEXT[d.state] || c.val(d.state) : HN.errText({ code: end.res ? end.res.code : 'UI_UNKNOWN_ERROR' })), d && d.result_code));
 				}
 				return null;
 			});

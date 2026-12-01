@@ -35,3 +35,7 @@
 - 路由器本地单一数据源隔离存放于 `/etc/openclash/sec_providers/secrets.yaml`（目录 `700`、文件 `600`），并由 [.gitignore](.gitignore) 与 [.github/workflows/validate.yml](.github/workflows/validate.yml) 双重拦截。
 - `main` 为审核主线，`dev` 为开发分支。详见 [SECURITY.md](SECURITY.md)。
 - 许可证：GPL-3.0-or-later，见 [LICENSE](LICENSE)。
+
+## 致谢
+
+- 感谢 [@hamster1963](https://github.com/hamster1963) 的 [nezha-dash](https://github.com/hamster1963/nezha-dash) 为 luci-app-homenet 的极简卡片式仪表盘提供视觉灵感。luci-app-homenet 以纯 CSS 与原生 JavaScript 独立实现，未复用上游任何源代码或素材。

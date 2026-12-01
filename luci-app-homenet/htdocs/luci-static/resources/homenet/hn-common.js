@@ -151,6 +151,23 @@
 		]);
 	}
 
+	// Raw codes, reason and log tail: collapsed fold, text only; null if empty.
+	function techFold(doc, code, reason, tail) {
+		var t = Array.isArray(tail) ? tail.join('\n') : '';
+		if (!code && !reason && !t) return null;
+		return h(doc, 'details', { 'class': 'hn-fold hn-tech' }, [ h(doc, 'summary', { text: '查看技术日志' }),
+			code ? h(doc, 'code', { text: code }) : null, reason ? h(doc, 'span', { text: ' ' + reason }) : null,
+			t ? h(doc, 'pre', { 'class': 'hn-task-log', text: t }) : null ]);
+	}
+
+	// Chinese sentence in n; the raw code goes into the collapsed fold.
+	function say(n, text, code) {
+		n.textContent = text;
+		var f = code && techFold(n.ownerDocument, code);
+		if (f) n.appendChild(f);
+		return n;
+	}
+
 	// task_status poller, one query every HN.TASK_POLL_MS (2 s). stale=true is
 	// shown as "status unknown": the runner can no longer be observed, which
 	// is neither a failure nor offline.
@@ -162,6 +179,7 @@
 		var last = null;
 		var listeners = [];
 		var waiter = null;
+		var act = null;
 
 		function settle(v) {
 			var w = waiter;
@@ -176,13 +194,13 @@
 			node.removeAttribute('data-outcome');
 			if (!res.ok) {
 				node.appendChild(h(doc, 'span', { 'class': 'hn-task-state', text: phase === 'stop' ? '无法查询任务' : '查询中断，正在重试' }));
-				node.appendChild(h(doc, 'code', { text: res.code }));
+				node.appendChild(techFold(doc, res.code || '—'));
 				return;
 			}
-			var d = res.data;
+			var d = res.data, oc = null;
 			var label = STATE_TEXT[d.state] || d.state;
 			if (phase === 'final' || phase === 'stale' || phase === 'timeout') {
-				var oc = taskOutcome(d, phase);
+				oc = taskOutcome(d, phase);
 				label = oc[1];
 				node.setAttribute('data-outcome', oc[0]);
 			}
@@ -192,12 +210,17 @@
 				node.appendChild(h(doc, 'span', { 'class': 'hn-hint', text: ' 执行进程已不可观察，结果无法确认；请以概览页与快照为准。' }));
 			if (phase === 'timeout')
 				node.appendChild(h(doc, 'span', { 'class': 'hn-hint', text: ' 任务已超出时限，实际结果无法确认；请以概览页与快照为准。' }));
-			if (d.result_code)
-				node.appendChild(h(doc, 'code', { text: d.result_code }));
+			var s = (Date.parse(d.finished_at) - Date.parse(d.started_at)) / 1000;
+			if (s >= 0)
+				node.appendChild(h(doc, 'span', { 'class': 'hn-time', text: ' · 用时 ' + (s < 60 ? '' : Math.floor(s / 60) + ' 分 ') + Math.round(s % 60) + ' 秒' }));
 			if (typeof d.generation_id === 'string' && d.generation_id)
 				node.appendChild(h(doc, 'span', { 'class': 'hn-task-gen', text: ' 代际 ' + d.generation_id }));
-			if (Array.isArray(d.log_tail) && d.log_tail.length)
-				node.appendChild(h(doc, 'pre', { 'class': 'hn-task-log', text: d.log_tail.join('\n') }));
+			// Contextual action: 去配置 (not configured) or 重试 (unknown).
+			var a = act && oc && act(oc[1] === '未配置（跳过）' ? 'cfg' : oc[1] === '状态未知' ? 'retry' : '', d);
+			if (a)
+				node.appendChild(h(doc, 'button', { type: 'button', 'class': 'btn cbi-button hn-task-act', text: a[0], onclick: a[1] }));
+			var f = techFold(doc, d.result_code, d.reason, d.log_tail);
+			if (f) node.appendChild(f);
 		}
 
 		function tick(id) {
@@ -237,7 +260,9 @@
 			},
 			active: function () { return current !== null; },
 			last: function () { return last; },
-			onUpdate: function (f) { listeners.push(f); }
+			onUpdate: function (f) { listeners.push(f); },
+			// f(kind 'cfg' | 'retry' | '', data) -> [ label, onclick ] | null
+			onAction: function (f) { act = f; }
 		};
 	}
 
@@ -589,5 +614,7 @@
 	HN.STATE_TEXT = STATE_TEXT;
 	HN.taskOutcome = taskOutcome;
 	HN.badge = badge;
+	HN.techFold = techFold;
+	HN.say = say;
 	HN.metric = metric;
 }));

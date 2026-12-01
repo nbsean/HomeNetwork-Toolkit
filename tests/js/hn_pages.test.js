@@ -401,7 +401,7 @@ test('nezha: unknown stays unknown, warnings prominent, pull polls 2 s, E_TIMEOU
 	assert.equal(bar.attrs['data-phase'], 'timeout');
 	assert.match(bar.textContent, /状态未知/);
 	assert.doesNotMatch(bar.textContent, /失败|成功/);
-	assert.match(mount.textContent, /拉取状态未知（E_TIMEOUT）/);
+	assert.match(mount.textContent, /拉取状态未知；已缓存的状态保持不变。查看技术日志E_TIMEOUT/);
 	const cb = mount.find((n) => n.tagName === 'input' && n.attrs['aria-label'] === '导入 nb')[0];
 	cb.checked = true;
 	await btn(mount, '导入所选').click();
@@ -741,7 +741,7 @@ test('UI-F20 deploy: an unknown outcome (E_TIMEOUT, 300 s cap) has no 失败/成
 	await drain(r.timers);
 	assert.equal(dlg.find((n) => n.className === 'hn-deploy-result')[0].attrs['data-result'], 'unknown');
 	assert.equal(dlg.find((n) => n.className === 'hn-task-state')[0].textContent, '状态未知');
-	assert.match(body(dlg).textContent, /部署状态未知（E_TIMEOUT）/);
+	assert.match(body(dlg).textContent, /部署状态未知：[^（]*查看技术日志E_TIMEOUT/);
 	assert.doesNotMatch(body(dlg).textContent, /失败|成功/);
 	const HN2 = load();
 	const be2 = deployBackend(HN2, [RUN1]);
