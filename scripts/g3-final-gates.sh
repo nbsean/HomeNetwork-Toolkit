@@ -11,6 +11,7 @@ rm -rf "$TMP"
 mkdir -p "$TMP"
 PKG="$ROOT/packaging/homenet"
 SHARE_PREFIX="usr/share/homenet/"
+DOC_PREFIX="usr/share/doc/homenet/"
 
 echo "== gate 1: blueprint §1.3 stripped static build, both arches, plan A limit 5.5 MiB (trigger #1 warning 5.25 MiB)" # T-C V2-3
 VERSION="$(git describe --always --dirty 2>/dev/null || echo unknown)"
@@ -55,21 +56,30 @@ while read -r _mode dst src; do
     [ "$src" = "$KEEPD_SRC" ] || { echo "FAIL: $KEEPD_DST must come from $KEEPD_SRC, got $src"; exit 1; }
     continue
   fi
+  # Notices: exactly the two repository-root licence files, under the doc prefix.
+  case "$src" in
+    LICENSE|THIRD_PARTY_NOTICES.md)
+      [ "$dst" = "$DOC_PREFIX$src" ] || { echo "FAIL: $src must install at $DOC_PREFIX$src, got $dst"; exit 1; }
+      continue ;;
+  esac
   [ "$dst" = "$SHARE_PREFIX$src" ] || { echo "FAIL: $src must install at $SHARE_PREFIX$src, got $dst"; exit 1; }
 done < "$TMP/manifest.txt"
+for n in LICENSE THIRD_PARTY_NOTICES.md; do
+  [ "$(awk -v d="$DOC_PREFIX$n" '$2 == d' "$TMP/manifest.txt" | wc -l)" -eq 1 ] || { echo "FAIL: MANIFEST must ship /$DOC_PREFIX$n exactly once"; exit 1; }
+done
 mk_dep=$(sed -n 's/^[[:space:]]*DEPENDS:=//p' "$PKG/Makefile" | head -n 1 | sed 's/+//g; s/^[[:space:]]*//; s/[[:space:]]*$//; s/[[:space:]]\{1,\}/, /g')
 sh_dep=$(sh "$PKG/build-ipk.sh" --depends)
 echo "Makefile DEPENDS -> '$mk_dep'; build-ipk.sh Depends -> '$sh_dep'"
 [ "$mk_dep" = "$sh_dep" ] || { echo "FAIL: DEPENDS differ between Makefile and build-ipk.sh"; exit 1; }
 
-echo "== gate 3: homenet IPK per arch: <=2.5 MiB, payload == MANIFEST, sha256 == repo originals"
+echo "== gate 3: homenet IPK per arch: <=2.5 MiB, payload == MANIFEST, sha256 == repo originals (incl. /usr/share/doc/homenet notices)"
 build_and_check() {
   pkgarch="$1"; bin="$2"
   out="$TMP/ipk-$pkgarch"
   sh "$PKG/build-ipk.sh" "$pkgarch" "$bin" "$out"
-  ipk="$out/homenet_1.0.0-13_${pkgarch}.ipk"
+  ipk="$out/homenet_1.0.0-14_${pkgarch}.ipk"
   sz=$(stat -c%s "$ipk")
-  echo "homenet_1.0.0-13_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
+  echo "homenet_1.0.0-14_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
   [ "$sz" -le 2621440 ] || { echo "FAIL: $pkgarch IPK exceeds 2.5 MiB"; exit 1; }
   x="$out/x"; mkdir -p "$x/outer" "$x/root" "$x/ctrl"
   tar -xzf "$ipk" -C "$x/outer"
@@ -93,6 +103,12 @@ build_and_check() {
   done < "$TMP/manifest.txt"
   [ "$(cat "$x/root/$KEEPD_DST")" = "/etc/homenet/" ] && [ "$(wc -l < "$x/root/$KEEPD_DST")" -eq 1 ] \
     || { echo "FAIL: $pkgarch /$KEEPD_DST must contain exactly /etc/homenet/"; exit 1; }
+  # notices: present, non-empty, byte-identical to the repository root files
+  # (the sha256 loop above already compared them; this names the requirement).
+  for n in LICENSE THIRD_PARTY_NOTICES.md; do
+    [ -s "$x/root/$DOC_PREFIX$n" ] && cmp -s "$x/root/$DOC_PREFIX$n" "$ROOT/$n" \
+      || { echo "FAIL: $pkgarch /$DOC_PREFIX$n missing or differs from $n"; exit 1; }
+  done
 }
 build_and_check aarch64_cortex-a53 "$TMP/homenet-arm64"
 build_and_check x86_64 "$TMP/homenet-amd64"

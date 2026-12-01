@@ -1026,7 +1026,7 @@ class TestLuciAppHomenet(unittest.TestCase):
                 timeout=120,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            ipk = os.path.join(out_dir, "luci-app-homenet_1.0.0-13_all.ipk")
+            ipk = os.path.join(out_dir, "luci-app-homenet_1.0.0-14_all.ipk")
             self.assertTrue(os.path.isfile(ipk), proc.stdout)
 
             with tarfile.open(ipk, "r:gz") as outer:
@@ -1046,7 +1046,7 @@ class TestLuciAppHomenet(unittest.TestCase):
                 self.assertIsNotNone(postinst)
                 postinst_text = postinst.read()
             self.assertIn("Package: luci-app-homenet", control_text)
-            self.assertIn("Version: 1.0.0-13", control_text)
+            self.assertIn("Version: 1.0.0-14", control_text)
             self.assertIn("Architecture: all", control_text)
             self.assertIn("Depends: luci-base, rpcd, homenet", control_text)
             self.assertIn(b"rpcd reload", postinst_text)
@@ -1063,6 +1063,19 @@ class TestLuciAppHomenet(unittest.TestCase):
                     if not member.isfile():
                         continue
                     payload.append((rel, format(member.mode & 0o777, "04o")))
+                    # T-C S3-1: www/ js/css are stripped at build time; the
+                    # hn.css attribution survives in lines 1-2 and no shipped
+                    # JS keeps a whole-line // comment or an indented line.
+                    if rel.startswith("www/") and rel.endswith((".js", ".css")):
+                        body = data.extractfile(member).read().decode("utf-8")
+                        if rel.endswith("/hn.css"):
+                            head = "\n".join(body.split("\n")[:2])
+                            self.assertIn("nezha-dash", head)
+                            self.assertIn("@hamster1963", head)
+                        if rel.endswith(".js"):
+                            for line in body.split("\n"):
+                                self.assertFalse(line.startswith("//"), rel + ": " + line)
+                                self.assertEqual(line, line.strip(), rel)
             self.assertEqual(sorted(payload), sorted(EXPECTED_INSTALL))
             # T-C (go engine): rpcd entry is a symlink to the Go backend.
             self.assertEqual(rpcd_entry_link, RPCD_ENTRY_TARGET)
