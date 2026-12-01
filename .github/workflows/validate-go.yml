@@ -136,7 +136,8 @@ jobs:
             tar -xzf "$ipk" -C "$nd/o"; tar -xzf "$nd/o/data.tar.gz" -C "$nd/d"
             for n in LICENSE THIRD_PARTY_NOTICES.md; do
               cmp "$nd/d/usr/share/doc/homenet/$n" "$n" || { echo "FAIL: $pkgarch /usr/share/doc/homenet/$n missing or differs"; exit 1; }
-            done            echo "SIZE_BASE arch=$arch pkgarch=$pkgarch binary_bytes=$bsz ipk_bytes=$isz" | tee -a size-base.txt
+            done
+            echo "SIZE_BASE arch=$arch pkgarch=$pkgarch binary_bytes=$bsz ipk_bytes=$isz" | tee -a size-base.txt
           done
           { echo '### SIZE_BASE (homenet '"${ver}-${rel}"')'; echo '```'; cat size-base.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
