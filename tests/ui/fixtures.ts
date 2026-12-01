@@ -227,6 +227,47 @@ export async function contrasts(loc: Locator) {
   });
 }
 
+/** Rendered elements carrying their own text (a non-blank direct text node) in or under the selector;
+ * buttons and form controls are theme-owned and excluded. Marks them with data-qa-c and returns the count. */
+export async function markText(page: Page, sel: string) {
+  await page.evaluate(() => document.querySelectorAll('[data-qa-c]').forEach((n) => n.removeAttribute('data-qa-c')));
+  // Resolved by Playwright (supports :has / :text-is), then walked in the page.
+  return page.locator(sel).evaluateAll((roots) => {
+    const out = new Set<Element>();
+    for (const root of roots)
+      for (const n of [root, ...Array.from(root.querySelectorAll('*'))]) {
+        if (n.closest('button, select, option, input, textarea, .hn-tabs')) continue;
+        if (!n.getClientRects().length) continue;
+        if (Array.from(n.childNodes).some((c) => c.nodeType === 3 && (c.textContent || '').trim())) out.add(n);
+      }
+    out.forEach((n) => n.setAttribute('data-qa-c', ''));
+    return out.size;
+  });
+}
+
+/** F10 host backgrounds: Stage 2 measured design light rgb(241,244,245), bootstrap light #fff,
+ * design dark rgb(0,0,0), and a generic dark #111. dark = .hn-root must carry .hn-dark. */
+export const HOSTS = [
+  { id: 'host-fff', bg: '#ffffff', fg: '#222222', dark: false },
+  { id: 'host-f1f4f5', bg: 'rgb(241, 244, 245)', fg: '#222222', dark: false },
+  { id: 'host-000', bg: 'rgb(0, 0, 0)', fg: '#dddddd', dark: true },
+  { id: 'host-111', bg: '#111111', fg: '#dddddd', dark: true }
+] as const;
+export type Host = (typeof HOSTS)[number];
+
+/** Paint the host page background through body's style attribute (a live host change). */
+export async function setHostBg(page: Page, bg: string, fg: string) {
+  await page.evaluate(([b, f]) => { document.body.style.background = b; document.body.style.color = f; }, [bg, fg]);
+}
+
+/** .hn-root follows the host background: .hn-dark present iff dark (retried until the next frame). */
+export async function expectHostSync(page: Page, dark: boolean, label: string) {
+  const root = page.locator('.hn-root');
+  await expect(root, `${label}: one .hn-root`).toHaveCount(1);
+  if (dark) await expect(root, `${label}: .hn-dark`).toHaveClass(/(^|\s)hn-dark(\s|$)/);
+  else await expect(root, `${label}: no .hn-dark`).not.toHaveClass(/(^|\s)hn-dark(\s|$)/);
+}
+
 export async function storageIsEmpty(page: Page) {
   const s = await page.evaluate(() => ({ ls: localStorage.length, ss: sessionStorage.length, ck: document.cookie }));
   expect(s).toEqual({ ls: 0, ss: 0, ck: '' });

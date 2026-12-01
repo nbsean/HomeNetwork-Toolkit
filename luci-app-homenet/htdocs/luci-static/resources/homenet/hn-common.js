@@ -411,6 +411,34 @@
 		return true;
 	}
 
+	// F10: .hn-dark iff the first opaque background above n has L < .35 (none: light).
+	// .35 splits hosts (>= .9, <= .03); dark tokens paint #09090b, light need L >= ~.725
+	function syncTheme(n, w) {
+		var d = n.ownerDocument, r = 0, q, o;
+		function L(v) { v /= 255; return v > .03928 ? Math.pow((v + .055) / 1.055, 2.4) : v / 12.92; }
+		function m(a) { q.addEventListener ? q[a + 'EventListener']('change', g) : q[a + 'Listener'](g); }
+		function x() { o.disconnect(); m('remove'); }
+		function f() {
+			r = 0;
+			if (!n.isConnected) return x();
+			for (var e = n, l = 1, c; (e = e.parentElement);)
+				if ((c = w.getComputedStyle(e).backgroundColor.match(/[\d.]+/g) || [])[2] && +c[3] !== 0) {
+					l = .2126 * L(c[0]) + .7152 * L(c[1]) + .0722 * L(c[2]);
+					break;
+				}
+			n.classList.toggle('hn-dark', l < .35);
+		}
+		function g() { r = r || w.requestAnimationFrame(f); }
+		if (!(w = w || d.defaultView)) return;
+		if (n.hnOff) n.hnOff();
+		n.hnOff = x;
+		q = w.matchMedia('(prefers-color-scheme: dark)');
+		o = new w.MutationObserver(g);
+		[ d.documentElement, d.body ].forEach(function (e) { o.observe(e, { attributeFilter: [ 'class', 'data-theme', 'data-darkmode', 'data-argon-mode', 'style' ] }); });
+		m('add');
+		f();
+	}
+
 	var REF_RE = /^[a-z][a-z0-9_]{0,31}$/;
 
 	// Display form of an intent data path (errors[].path, in_use_by,
@@ -620,4 +648,5 @@
 	HN.techFold = techFold;
 	HN.say = say;
 	HN.metric = metric;
+	HN.syncTheme = syncTheme;
 }));

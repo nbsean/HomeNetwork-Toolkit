@@ -16,6 +16,15 @@ class Node {
 		this._text = '';
 	}
 	get firstChild() { return this.childNodes[0] || null; }
+	get parentElement() { return this.parentNode; }
+	get isConnected() { let n = this; while (n.parentNode) n = n.parentNode; return n === this.ownerDocument.documentElement; }
+	get classList() {
+		const list = () => this.className.split(/\s+/).filter(Boolean);
+		return {
+			contains: (c) => list().includes(c),
+			toggle: (c, on) => { const l = list().filter((x) => x !== c); if (on) l.push(c); this.className = l.join(' '); return !!on; }
+		};
+	}
 	appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.childNodes.push(c); return c; }
 	insertBefore(c, ref) {
 		if (!ref) return this.appendChild(c);

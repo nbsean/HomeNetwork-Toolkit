@@ -63,7 +63,7 @@ jobs:
           sudo rm -f /tmp/rootfs/etc/resolv.conf
           sudo cp /etc/resolv.conf /tmp/rootfs/etc/resolv.conf
 
-      - name: Install python3 and GNU stat into rootfs
+      - name: Install python3, GNU stat, GNU tar and GNU gzip into rootfs
         run: |
           set -eux
           # base rootfs tarball omits empty dirs opkg needs at runtime.
@@ -73,7 +73,9 @@ jobs:
           bash scripts/ci-openwrt-rootfs.sh opkg-update /tmp/rootfs
           # opkg install retried only on pure package-download failures (helper self-tested first).
           bash scripts/opkg-install-retry.sh --self-test
-          bash scripts/opkg-install-retry.sh /tmp/rootfs python3 python3-unittest coreutils-stat
+          # tar + gzip (F10): build-ipk.sh needs GNU tar (--sort, --mtime) and gzip -n; busybox has neither.
+          bash scripts/opkg-install-retry.sh /tmp/rootfs python3 python3-unittest coreutils-stat tar gzip
+          sudo chroot /tmp/rootfs /bin/sh -c 'tar --version | head -1; gzip --version | head -1'
 
       - name: Stage repo and run full handler test suite (Go rpcd backend)
         run: |
