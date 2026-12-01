@@ -58,6 +58,8 @@ type model struct {
 	topIncl   bool // include-all* seen outside proxy-groups
 	listeners []listenerModel
 	subRules  map[string][]string
+	ruleSets  map[string]string // rule-provider name -> behavior
+	dns       dnsModel
 }
 
 func newModel() *model {
@@ -180,6 +182,7 @@ func checkModel(m *model, exp expect, pfx string) []Finding {
 	c.providers()
 	c.ruleTargets()
 	c.inboundChecks()
+	c.dnsChecks()
 	return c.out
 }
 

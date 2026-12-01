@@ -19,6 +19,7 @@ const (
 	markGeneral = "# @homenet:general@"
 	markDNSIPv6 = "# @homenet:dns-ipv6@"
 	markFakeIP  = "# @homenet:fake-ip-filter@"
+	markDNS     = "# @homenet:dns-policy@"
 )
 
 var errSkeleton = errors.New("skeleton invalid")
@@ -44,12 +45,12 @@ func (e *emitter) line(indent int, s string) {
 
 func (e *emitter) kv(indent int, k, v string) { e.line(indent, k+": "+v) }
 
-// injectSkeleton fills the three markers with general.* and the fake-ip
-// filter list and refuses a skeleton that owns compiler sections or
-// include-all keys.
-func injectSkeleton(skel string, general map[string]any, fakeIP []string) (string, error) {
+// injectSkeleton fills the four markers with general.*, the fake-ip
+// filter list and the compiler-owned dns keys and refuses a skeleton that
+// owns compiler sections or include-all keys.
+func injectSkeleton(skel string, general map[string]any, fakeIP []string, dns dnsModel) (string, error) {
 	skel = strings.ReplaceAll(skel, "\r\n", "\n")
-	for _, m := range []string{markGeneral, markDNSIPv6, markFakeIP} {
+	for _, m := range []string{markGeneral, markDNSIPv6, markFakeIP, markDNS} {
 		if strings.Count(skel, m) != 1 {
 			return "", errSkeleton
 		}
@@ -79,6 +80,7 @@ func injectSkeleton(skel string, general map[string]any, fakeIP []string) (strin
 		}
 		return strings.Join(out, "\n")
 	})
+	skel = replaceIndented(skel, markDNS, func(ind string) string { return dnsBlock(dns, ind) })
 	return skel, nil
 }
 
@@ -171,7 +173,9 @@ func (e *emitter) providers(p *plan, st *vault.Store, subRefs map[string]string)
 		e.line(2, name+":")
 		e.kv(4, "type", "http")
 		e.kv(4, "url", q(c.Value))
-		e.kv(4, "path", q("./sec_providers/"+name+".yaml"))
+		// P2-5: the path OpenClash init.d would rewrite it to (no-op there);
+		// the F1 seed and the LKG already use proxy_provider/.
+		e.kv(4, "path", q("./proxy_provider/"+name+".yaml"))
 		e.kv(4, "interval", "86400")
 		e.line(4, "header:")
 		e.line(6, "User-Agent:")

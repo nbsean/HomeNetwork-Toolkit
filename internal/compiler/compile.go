@@ -66,9 +66,7 @@ func CompileEnv(md Mode, skeleton []byte, env Env) (Validated, error) {
 	p := newPlan(doc)
 	m := p.build()
 	rules := p.rules(doc, personalList(doc, md.Vault))
-	for _, r := range rules {
-		m.rules = append(m.rules, r.text)
-	}
+	m.setRules(rules)
 	block, bf := inboundBlock(doc, md.Vault, env, m)
 	if hasFail(bf) {
 		return Validated{}, &CompileError{bf}
@@ -82,7 +80,7 @@ func CompileEnv(md Mode, skeleton []byte, env Env) (Validated, error) {
 	if err != nil {
 		return Validated{}, &CompileError{[]Finding{{"render", sevFail, "config"}}}
 	}
-	if rf := recheckSubs(text, exp, m.rules, m.subRules); hasFail(rf) {
+	if rf := recheckDNS(text, exp, m.rules, m.subRules, &m.dns); hasFail(rf) {
 		return Validated{}, &CompileError{rf}
 	}
 	return Validated{text: text, intentSHA256: md.IntentSHA256, secretsSHA256: md.SecretsSHA256,
@@ -116,7 +114,7 @@ func render(p *plan, m *model, rules []taggedRule, st *vault.Store, doc map[stri
 
 // renderBlock renders the config with the inbound block appended last.
 func renderBlock(p *plan, m *model, rules []taggedRule, st *vault.Store, doc map[string]any, skel, block string) ([]byte, error) {
-	base, err := injectSkeleton(skel, p.general, fakeIPFilters(doc))
+	base, err := injectSkeleton(skel, p.general, fakeIPFilters(doc), m.dns)
 	if err != nil {
 		return nil, err
 	}
@@ -163,6 +161,12 @@ func recheck(text []byte, exp expect, want []string) []Finding {
 
 // recheckSubs is recheck that also pins the re-read sub-rules.
 func recheckSubs(text []byte, exp expect, want []string, subs map[string][]string) []Finding {
+	return recheckDNS(text, exp, want, subs, nil)
+}
+
+// recheckDNS is recheckSubs that also pins the re-read dns section to the
+// in-memory one (nil skips the comparison, the invariants still run).
+func recheckDNS(text []byte, exp expect, want []string, subs map[string][]string, dns *dnsModel) []Finding {
 	root, err := policy.ParseBoundedYAML(text, policy.MaxRuntimePolicyBytes, 0)
 	if err != nil || root.Kind != policy.YMap {
 		return []Finding{{"i5_reparse", sevFail, "config"}}
@@ -177,6 +181,9 @@ func recheckSubs(text []byte, exp expect, want []string, subs map[string][]strin
 	}
 	if !subRulesEqual(m.subRules, subs) {
 		fs = append(fs, Finding{"i5_rules_drift", sevFail, "sub-rules"})
+	}
+	if dns != nil && (dnsSig(m.dns) != dnsSig(*dns) || !sameList(m.dns.proxyServer, dns.proxyServer)) {
+		fs = append(fs, Finding{"i5_dns_drift", sevFail, "dns"})
 	}
 	for i := range fs {
 		if fs[i].Severity == sevFail {
