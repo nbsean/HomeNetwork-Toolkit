@@ -137,7 +137,7 @@
 						var oc = HN.taskOutcome(td, e.phase);
 						if (td.result_code === 'NEZHA_UNKNOWN') {
 							var why = String(td.reason || '').split(';')[0];
-							if (oc[1] === '未配置（跳过）') result.textContent = '拉取跳过：哪吒未配置';
+							if (oc[2] === 'not_configured') result.textContent = '拉取跳过：哪吒未配置';
 							else HN.say(result, unk, /^[a-z0-9_]{1,40}$/.test(why) ? why : '');
 						} else {
 							result.textContent = '拉取结束：' + (RESULT_TEXT[td.result_code] || c.val(td.result_code));
@@ -145,7 +145,7 @@
 						setPullState(oc);
 						// Skipped as not configured: re-read the config state; the
 						// button is held off only when configured is false.
-						if (oc[1] === '未配置（跳过）')
+						if (oc[2] === 'not_configured')
 							c.api.call('nezha_status').then(function (r) {
 								if (r.ok && r.data.configured === false) { notCfg = true; c.holdButton('nezha_pull', true); }
 							});
@@ -160,7 +160,7 @@
 			}
 			pull.parentNode.appendChild(pullBadge);
 			if (notCfg) {
-				setPullState([ 'warn', '未配置（跳过）' ]);
+				setPullState([ 'warn', '未配置（跳过）', 'not_configured' ]);
 				pull.setAttribute('title', '哪吒尚未配置，拉取已跳过');
 			}
 			sec.appendChild(result);
