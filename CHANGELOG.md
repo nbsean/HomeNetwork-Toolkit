@@ -1,5 +1,49 @@
 # 更新记录
 
+## 1.0.0（2026-12-01，首个公开正式版）
+
+包版本：`homenet` 1.0.0-13，`luci-app-homenet` 1.0.0-13。许可：GPL-3.0-or-later。
+
+### 新增
+
+- Go 实现的 `homenet` 后端（V2 主线）：v4 意图与凭据库、声明式编译器（不变量与规则顺序校验、暂存代际）、`audit_v4` / `render_report` 只读报告。
+- 外部回连入站：`local` / `public` 监听隔离、凭据轮换与导出（`uri` / `clash-node` / `clash-portable` / `json`）。
+- Nezha V2 只读拉取与手动导入；经 Nezha 推送的一键 VPS 部署（PR #6、#8）。
+- `intent_get` 暴露节点模式枚举，供界面选择节点模式（PR #9）。
+- 远端 DNS 跟随落地代理组：按规则顺序生成 `nameserver-policy`，DNS 段纳入漂移检查（PR #16）。
+- LuCI 1 / LuCI 2 双支持；nezha-dash 风格仪表盘、快照卡片、可读任务状态与可折叠技术日志（PR #11、#15）。
+- 中英双语 README（PR #17）。
+
+### 变更
+
+- `apply` 事务化发布：加锁、预检、带校验的白名单快照、原子发布与探活，失败或收到信号时自动回滚；退出码 0 / 1 / 2 / 3。
+- LuCI 界面跟随宿主主题亮度（`.hn-dark`）（PR #18）。
+
+### 修复
+
+- OpenClash Smart 将 `url-test` / `load-balance` 改写为 `smart` 时，v4 漂移检查只容忍这一种改写（PR #14）。
+- 首次 v4 apply 时复用 URL 完全相同的 v3 订阅缓存作为种子，失败只告警（PR #13）。
+- LuCI 1 下的 ubus 授权调用（PR #1）。
+
+### 安全
+
+- 公开仓卫生：移除注释与文档中的厂商名称（PR #10）。
+- 新增根目录 `THIRD_PARTY_NOTICES.md`，保留静态链接的 Go 标准库与 go-yaml 许可原文。
+
+### 构建
+
+- 可复现 IPK 构建（`SOURCE_DATE_EPOCH`），构建需要 GNU tar；CI 测试稳定性加固（PR #12）。
+
+### 已知问题
+
+- Argon 亮色主题下，宿主自带提示框的对比度偏低。
+- Design 主题在 LuCI 2 下不可用（主题自身问题）。
+- `data-argon-mode` 以外的现代 CSS 颜色空间解析留待后续版本。
+
+---
+
+以下 0.x 条目属于预发布阶段。
+
 ## 0.3.1（dev · P0/P1 安全与稳定性加固 + 9 项核心功能）
 
 - **阶段 1（P0 安全加固）**：PAT 域名白名单与防跨域重定向、`rollback` SHA256 与隔离预解压防穿越、OpenClash 默认 `localhost` 监听分离与 `doctor` 动态端口解析、Xray 新旧版密钥解析兼容（排除 `Password`/`Hash32`）与条件启用 `support-x25519mlkem768`。
