@@ -131,6 +131,12 @@ jobs:
             [ "$bsz" -le 5767168 ] || { echo "FAIL: $arch binary $bsz > plan A hard limit 5767168 B (5.5 MiB)"; exit 1; } # T-C V2-3
             [ "$bsz" -le 5505024 ] || echo "::warning::WARN: $arch stripped $bsz B exceeds trigger #1 line 5505024 B"
             [ "$isz" -le 2621440 ] || { echo "FAIL: $pkgarch IPK $isz > 2.5 MiB"; exit 1; }
+            # notices (LICENSE, THIRD_PARTY_NOTICES.md) ship byte-identical under /usr/share/doc/homenet
+            nd="$RUNNER_TEMP/notices-$pkgarch"; mkdir -p "$nd/o" "$nd/d"
+            tar -xzf "$ipk" -C "$nd/o"; tar -xzf "$nd/o/data.tar.gz" -C "$nd/d"
+            for n in LICENSE THIRD_PARTY_NOTICES.md; do
+              cmp "$nd/d/usr/share/doc/homenet/$n" "$n" || { echo "FAIL: $pkgarch /usr/share/doc/homenet/$n missing or differs"; exit 1; }
+            done
             echo "SIZE_BASE arch=$arch pkgarch=$pkgarch binary_bytes=$bsz ipk_bytes=$isz" | tee -a size-base.txt
           done
           { echo '### SIZE_BASE (homenet '"${ver}-${rel}"')'; echo '```'; cat size-base.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

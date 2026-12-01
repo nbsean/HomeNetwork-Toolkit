@@ -73,14 +73,14 @@ jobs:
         run: |
           set -eux
           test ! -e /tmp/rootfs/bin/bash
-          sudo cp /tmp/ipk/homenet_1.0.0-13_x86_64.ipk /tmp/rootfs/tmp/
+          sudo cp /tmp/ipk/homenet_1.0.0-14_x86_64.ipk /tmp/rootfs/tmp/
           # opkg update: mirror feeds first, official fallback; check_signature
           # stays on and every Packages.sig must pass with the rootfs keys.
           bash scripts/ci-openwrt-rootfs.sh opkg-update /tmp/rootfs
           # opkg install retried only on pure package-download failures; any
           # dependency/architecture resolution error (+bash) fails at once.
           bash scripts/opkg-install-retry.sh --self-test
-          bash scripts/opkg-install-retry.sh /tmp/rootfs /tmp/homenet_1.0.0-13_x86_64.ipk
+          bash scripts/opkg-install-retry.sh /tmp/rootfs /tmp/homenet_1.0.0-14_x86_64.ipk
           sudo chroot /tmp/rootfs /bin/sh -c 'opkg status homenet; opkg status bash | grep -E "^(Package|Status|Version)"'
           test -x /tmp/rootfs/bin/bash
           test -x /tmp/rootfs/usr/bin/homenet
@@ -95,7 +95,14 @@ jobs:
           test -f /tmp/rootfs/lib/upgrade/keep.d/homenet
           [ "$(cat /tmp/rootfs/lib/upgrade/keep.d/homenet)" = "/etc/homenet/" ]
           [ "$(wc -l < /tmp/rootfs/lib/upgrade/keep.d/homenet)" -eq 1 ]
-
+          # Notices ship in the package: byte-identical to the repository root.
+          for n in LICENSE THIRD_PARTY_NOTICES.md; do
+            test -s "/tmp/rootfs/usr/share/doc/homenet/$n"
+            cmp "/tmp/rootfs/usr/share/doc/homenet/$n" "$n"
+            echo "$(sha256sum "/tmp/rootfs/usr/share/doc/homenet/$n" | awk '{print $1}') /usr/share/doc/homenet/$n"
+          done
+          sudo chroot /tmp/rootfs /bin/sh -c 'opkg files homenet' | grep -Fx /usr/share/doc/homenet/LICENSE
+          sudo chroot /tmp/rootfs /bin/sh -c 'opkg files homenet' | grep -Fx /usr/share/doc/homenet/THIRD_PARTY_NOTICES.md
       - name: Run exec-legacy routes and packaged render on the device layout
         run: |
           set -eux

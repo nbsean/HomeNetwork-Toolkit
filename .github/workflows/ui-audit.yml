@@ -1,8 +1,9 @@
 name: UI audit (Playwright)
 # Independent browser QA for the HomeNet console UI: functional, responsive,
 # security and fault-injection suites against a local /ubus stub that serves
-# the real shipped files in release mode. Also checks that the luci-app-homenet
-# IPK carries no test, Node or mock files. No repository secrets are used.
+# the real shipped files in release mode: the build-time stripped payload of the
+# luci-app-homenet IPK. Also checks that the IPK carries no test, Node or mock
+# files, builds reproducibly and that the strip changed no code. No repository secrets are used.
 on:
   push:
     branches: [dev, main]
@@ -10,6 +11,8 @@ on:
       - 'luci-app-homenet/htdocs/**'
       - 'luci-app-homenet/root/**'
       - 'luci-app-homenet/dev/**'
+      - 'luci-app-homenet/build-ipk.sh'
+      - 'scripts/check-luci-strip.js'
       - 'tests/ui/**'
       - '.github/workflows/ui-audit.yml'
   pull_request:
@@ -17,6 +20,8 @@ on:
       - 'luci-app-homenet/htdocs/**'
       - 'luci-app-homenet/root/**'
       - 'luci-app-homenet/dev/**'
+      - 'luci-app-homenet/build-ipk.sh'
+      - 'scripts/check-luci-strip.js'
       - 'tests/ui/**'
       - '.github/workflows/ui-audit.yml'
   workflow_dispatch:
@@ -46,14 +51,14 @@ jobs:
         working-directory: tests/ui
         run: npx playwright install --with-deps chromium
 
-      - name: Run Playwright UI audit
-        working-directory: tests/ui
-        env:
-          CI: '1'
-        run: npx playwright test
-
+      # The IPK is built first so Playwright runs against the shipped bytes:
+      # luci-app-homenet/build-ipk.sh strips www/ *.js / *.css at build time,
+      # so after the payload, reproducibility and equivalence checks below the
+      # unpacked www/luci-static/resources overwrites the checkout's htdocs
+      # copy (CI workspace only, nothing is committed) and the unchanged stub
+      # (tests/ui/stub/server.js serves htdocs/luci-static/resources) then
+      # serves the stripped payload.
       - name: Build luci-app-homenet IPK and assert a test-free payload
-        if: always()
         run: |
           set -eu
           out="$RUNNER_TEMP/ipk"
@@ -75,9 +80,9 @@ jobs:
             exit 1
           fi
           echo "IPK_PAYLOAD_CLEAN: $(wc -l < "$x/files.txt") files"
+          echo "IPK_SIZE: $(stat -c%s "$ipk") B, data.tar.gz $(stat -c%s "$x/outer/data.tar.gz") B, www payload $(find "$x/data/www" -type f -exec cat {} + | wc -c) B"
 
       - name: Reproducible luci-app-homenet IPK (second build, same sha256)
-        if: always()
         run: |
           set -eu
           a=$(ls "$RUNNER_TEMP"/ipk/*.ipk)
@@ -88,6 +93,38 @@ jobs:
           [ "$(sha256sum < "$a")" = "$(sha256sum < "$b")" ] || { echo "FAIL: luci-app-homenet IPK is not reproducible" >&2; exit 1; }
           echo "IPK_REPRODUCIBLE: $(sha256sum < "$a" | cut -d' ' -f1) $(stat -c%s "$a") B"
 
+      - name: Stripped payload - node --check, token equivalence, attribution
+        run: |
+          set -eu
+          www="$RUNNER_TEMP/ipk-x/data/www"
+          n=0
+          for f in $(find "$www" -name '*.js' | LC_ALL=C sort); do
+            node --check "$f"
+            n=$((n + 1))
+          done
+          [ "$n" -gt 0 ] || { echo "FAIL: no JS in the payload" >&2; exit 1; }
+          echo "NODE_CHECK_OK: $n payload JS files"
+          # Comment/whitespace-free token sequence and per-token line-break
+          # flag (ASI) identical to htdocs; hn.css lines 1-2 keep nezha-dash
+          # and @hamster1963 (zero-dependency checker).
+          node scripts/check-luci-strip.js luci-app-homenet/htdocs "$www"
+
+      - name: Serve the stripped IPK payload to the UI audit
+        run: |
+          set -eu
+          res=luci-app-homenet/htdocs/luci-static/resources
+          cp -a "$RUNNER_TEMP/ipk-x/data/www/luci-static/resources/." "$res/"
+          for f in $(cd "$RUNNER_TEMP/ipk-x/data/www/luci-static/resources" && find . -type f | sed 's#^\./##' | LC_ALL=C sort); do
+            cmp "$RUNNER_TEMP/ipk-x/data/www/luci-static/resources/$f" "$res/$f"
+          done
+          git diff --stat -- "$res"
+          echo "PLAYWRIGHT_ON_STRIPPED: $(git diff --name-only -- "$res" | wc -l) htdocs files replaced by the IPK payload"
+
+      - name: Run Playwright UI audit (stripped IPK payload)
+        working-directory: tests/ui
+        env:
+          CI: '1'
+        run: npx playwright test
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
