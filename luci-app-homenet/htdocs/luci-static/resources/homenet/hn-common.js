@@ -41,19 +41,21 @@
 		var blocked = false;
 
 		function apply(it) {
-			var off = it.busy || it.denied || (blocked && !it.rollback);
+			var off = it.busy || it.denied || it.off || (blocked && !it.rollback);
 			it.btn.disabled = off;
-			if (blocked && !it.rollback) it.btn.setAttribute('aria-disabled', 'true');
+			if ((blocked && !it.rollback) || it.off) it.btn.setAttribute('aria-disabled', 'true');
 			else it.btn.removeAttribute('aria-disabled');
 		}
 
 		return {
 			register: function (btn, opts) {
-				var it = { btn: btn, rollback: !!(opts && opts.rollback), denied: !!(opts && opts.denied), busy: false };
+				var it = { btn: btn, rollback: !!(opts && opts.rollback), denied: !!(opts && opts.denied), off: !!(opts && opts.off), busy: false };
 				items.push(it);
 				apply(it);
 				return {
-					busy: function (b) { it.busy = !!b; apply(it); }
+					busy: function (b) { it.busy = !!b; apply(it); },
+					// Held off by configuration (e.g. Nezha not configured).
+					off: function (b) { it.off = !!b; apply(it); }
 				};
 			},
 			setBlocked: function (b) {
@@ -112,6 +114,43 @@
 	};
 	var ACTION_TEXT = { probe: '连通性探测', sync: '同步', apply: '应用', rollback: '回滚', nezha_pull: '哪吒拉取', vps_deploy: '一键部署' };
 
+	// Outcome of a final task: the colour follows result_code where an action
+	// maps it (closed table), never state alone. nezha_pull ends "succeeded"
+	// for every outcome, so NEZHA_UNKNOWN is shown amber, never as success.
+	var OUTCOME = {
+		nezha_pull: {
+			NEZHA_OK: [ 'ok', '全部成功' ], NEZHA_PARTIAL: [ 'warn', '部分成功' ],
+			NEZHA_UNKNOWN: [ 'warn', '状态未知' ]
+		}
+	};
+	var STATE_OUTCOME = { succeeded: 'ok', failed: 'bad', recovery_failed: 'bad', timed_out: 'bad', recovered: 'warn' };
+	var NOT_CONFIGURED_RE = /(?:^|;)not_configured(?:;|$)/;
+
+	// -> [ outcome, label ]; outcome is ok / warn / bad / unknown.
+	function taskOutcome(d, phase) {
+		if (phase === 'stale' || phase === 'timeout') return [ 'unknown', '状态未知' ];
+		var map = OUTCOME[d.action];
+		if (map && d.state === 'succeeded') {
+			if (d.result_code === 'NEZHA_UNKNOWN' && NOT_CONFIGURED_RE.test(String(d.reason || '')))
+				return [ 'warn', '未配置（跳过）' ];
+			if (map[d.result_code]) return map[d.result_code];
+			return [ 'warn', '状态未知' ];
+		}
+		return [ STATE_OUTCOME[d.state] || 'unknown', STATE_TEXT[d.state] || d.state ];
+	}
+
+	// Status micro badge: dot (CSS) + short text; tone ok / warn / bad / muted.
+	function badge(doc, tone, text, attrs) {
+		return h(doc, 'span', Object.assign({ 'class': 'hn-badge', 'data-tone': tone || 'muted', text: text }, attrs));
+	}
+
+	// Overview metric tile: label over a tabular value.
+	function metric(doc, label, value, tone) {
+		return h(doc, 'div', { 'class': 'hn-metric', 'data-tone': tone || 'muted' }, [
+			h(doc, 'span', { 'class': 'hn-metric-label', text: label }), h(doc, 'b', { text: value })
+		]);
+	}
+
 	// task_status poller, one query every HN.TASK_POLL_MS (2 s). stale=true is
 	// shown as "status unknown": the runner can no longer be observed, which
 	// is neither a failure nor offline.
@@ -134,14 +173,19 @@
 			clear(node);
 			node.hidden = false;
 			node.setAttribute('data-phase', phase);
+			node.removeAttribute('data-outcome');
 			if (!res.ok) {
 				node.appendChild(h(doc, 'span', { 'class': 'hn-task-state', text: phase === 'stop' ? '无法查询任务' : '查询中断，正在重试' }));
 				node.appendChild(h(doc, 'code', { text: res.code }));
 				return;
 			}
 			var d = res.data;
-			var unknown = phase === 'stale' || phase === 'timeout';
-			var label = unknown ? '状态未知' : (STATE_TEXT[d.state] || d.state);
+			var label = STATE_TEXT[d.state] || d.state;
+			if (phase === 'final' || phase === 'stale' || phase === 'timeout') {
+				var oc = taskOutcome(d, phase);
+				label = oc[1];
+				node.setAttribute('data-outcome', oc[0]);
+			}
 			node.appendChild(h(doc, 'span', { 'class': 'hn-task-action', text: (ACTION_TEXT[d.action] || d.action) + '：' }));
 			node.appendChild(h(doc, 'span', { 'class': 'hn-task-state', text: label }));
 			if (phase === 'stale')
@@ -543,4 +587,7 @@
 	HN.createSecretInput = createSecretInput;
 	HN.createQr = createQr;
 	HN.STATE_TEXT = STATE_TEXT;
+	HN.taskOutcome = taskOutcome;
+	HN.badge = badge;
+	HN.metric = metric;
 }));

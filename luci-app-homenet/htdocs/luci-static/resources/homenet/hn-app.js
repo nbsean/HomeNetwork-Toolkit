@@ -138,6 +138,7 @@
 		function renderOverview(box) {
 			return Promise.all([ refreshStatus(), api.audit(), api.call('audit_v4') ]).then(function (r) {
 				var s = r[0], a = r[1], v4 = r[2];
+				box.appendChild(metrics(s, v4));
 				if (!s.ok) {
 					box.appendChild(section('运行状态', [ notice('无法读取状态：' + errText(s)) ]));
 				} else {
@@ -179,6 +180,22 @@
 			});
 		}
 
+		// Overview metric strip: 4 tiles from replies already fetched (status,
+		// audit_v4); no extra call. Wording never claims success.
+		function metrics(s, v4) {
+			var d = s.ok ? s.data : {}, rt = d.runtime || {}, mem = d.memory || {}, oom = d.oom || {};
+			var avail = mem.available_kb, total = mem.total_kb;
+			var pct = typeof avail === 'number' && typeof total === 'number' && total > 0 ? Math.round(avail * 100 / total) + '%' : '—';
+			var oc = typeof oom.count === 'number' ? oom.count : null;
+			var vp = v4.ok ? v4.data.pass : null;
+			return h('div', { 'class': 'hn-metrics', role: 'group', 'aria-label': '运行概况' }, [
+				HN.metric(doc, '服务', val(rt.state), rt.state === 'running' ? 'ok' : rt.state ? 'warn' : 'muted'),
+				HN.metric(doc, '可用内存', pct, 'muted'),
+				HN.metric(doc, 'OOM 计数', val(oc), oc === null ? 'muted' : oc > 0 ? 'warn' : 'ok'),
+				HN.metric(doc, '策略审计', vp === true ? '通过' : vp === false ? '未通过' : '—', vp === true ? 'ok' : vp === false ? 'bad' : 'muted')
+			]);
+		}
+
 		// audit_v4: summary on top, findings folded by category.
 		function renderAuditV4(r) {
 			if (!r.ok)
@@ -213,6 +230,7 @@
 				doc: doc, h: h, api: api, guard: guard, taskbar: taskbar, confirm: confirmFn, perms: state.perms,
 				host: rootNode, section: section, notice: notice, table: table, val: val, yesNo: yesNo,
 				errText: errText, writeButton: writeButton, runTask: runTask, refreshStatus: refreshStatus,
+				holdButton: function (key, b) { if (buttons[key]) buttons[key].off(b); },
 				reload: function () { return show(state.page); }, timers: opts.timers, deps: opts.deps,
 				// View switch only (no task is started by it).
 				go: function (id) { return show(id); }
@@ -261,17 +279,28 @@
 		function writeButton(box, key, label, method, opts, onClick) {
 			var btn = h('button', { type: 'button', 'class': 'btn cbi-button ' + (opts.cls || 'cbi-button-action'), text: label, onclick: onClick });
 			var p = state.perms[method];
-			buttons[key] = guard.register(btn, { rollback: !!opts.rollback, denied: p === false });
+			buttons[key] = guard.register(btn, { rollback: !!opts.rollback, denied: p === false, off: !!opts.off });
 			var note = p === false ? h('span', { 'class': 'hn-hint', text: ' 当前账号无权执行' }) : null;
 			box.appendChild(h('div', { 'class': 'hn-action' }, [ btn, note ]));
 			return btn;
 		}
 
+		// Snapshot list as cards (RQ-5): name, UTC time, size badge; no table.
+		function snapCards(list) {
+			return h('ul', { 'class': 'hn-snaps' }, list.map(function (s) {
+				var t = HN.fmtTime(s.mtime), size = HN.fmtBytes(s.size);
+				return h('li', { 'class': 'hn-snap', 'data-snapshot': s.name, 'aria-label': '快照 ' + s.name + '，' + t + '（UTC），' + size }, [
+					h('code', { 'class': 'hn-snap-name', text: s.name }),
+					h('span', { 'class': 'hn-snap-meta' }, [ h('span', { 'class': 'hn-time', text: t }), HN.badge(doc, 'muted', size) ])
+				]);
+			}));
+		}
+
 		function renderMaint(box) {
 			return Promise.all([ refreshStatus(), refreshSnapshots() ]).then(function (r) {
 				var st = r[0], snaps = r[1];
-				var actions = section('任务', []);
-				box.appendChild(actions);
+				var actions = h('div', { 'class': 'hn-taskcard' });
+				box.appendChild(section('任务', [ actions ]));
 				// Unknown transaction state is never shown as "no transaction".
 				if (banner.mode() === 'unknown')
 					actions.appendChild(notice('事务状态未知：' + errText(st) + '。除回滚外的写操作已暂时禁用。'));
@@ -292,14 +321,8 @@
 					rb.appendChild(notice('无法读取快照：' + errText(snaps)));
 				} else {
 					var list = snaps.data.snapshots || [];
-					rb.appendChild(h('p', { 'class': 'hn-hint', text: '共 ' + val(snaps.data.total) + ' 个' + (snaps.data.truncated ? '（列表已截断）' : '') }));
-					rb.appendChild(h('table', { 'class': 'table' }, list.map(function (s) {
-						return h('tr', { 'class': 'tr' }, [
-							h('td', { 'class': 'td left' }, [ h('code', { text: s.name }) ]),
-							h('td', { 'class': 'td left', text: HN.fmtBytes(s.size) }),
-							h('td', { 'class': 'td left', text: val(s.mtime) })
-						]);
-					})));
+					rb.appendChild(h('p', { 'class': 'hn-hint', text: '共 ' + val(snaps.data.total) + ' 个' + (snaps.data.truncated ? '（列表已截断）' : '') + '；修改时间（UTC）' }));
+					rb.appendChild(snapCards(list));
 					select.appendChild(h('option', { value: '', text: '— 选择快照 —' }));
 					list.forEach(function (s) { select.appendChild(h('option', { value: s.name, text: s.name })); });
 				}
@@ -325,7 +348,9 @@
 			HN.clear(body);
 			var page = PAGES.filter(function (p) { return p.id === id; })[0];
 			Array.prototype.forEach.call(tabs.childNodes, function (li) {
-				li.className = 'tabmenu-item-' + li.getAttribute('data-page') + (li.getAttribute('data-page') === id ? ' cbi-tab' : ' cbi-tab-disabled');
+				var on = li.getAttribute('data-page') === id;
+				li.className = 'tabmenu-item-' + li.getAttribute('data-page') + (on ? ' cbi-tab' : ' cbi-tab-disabled');
+				if (li.firstChild) li.firstChild.setAttribute('aria-selected', on ? 'true' : 'false');
 			});
 			var box = h('div', { 'class': 'hn-page', 'data-page': id });
 			body.appendChild(box);
@@ -352,7 +377,7 @@
 			PAGES.forEach(function (p) {
 				if (p.admin && state.perms.task_start_apply === false) return;
 				tabs.appendChild(h('li', { 'data-page': p.id }, [
-					h('a', { href: '#', text: p.title, onclick: function (ev) { ev.preventDefault(); show(p.id); } })
+					h('a', { href: '#', role: 'tab', text: p.title, onclick: function (ev) { ev.preventDefault(); show(p.id); } })
 				]));
 			});
 			HN.clear(mount);

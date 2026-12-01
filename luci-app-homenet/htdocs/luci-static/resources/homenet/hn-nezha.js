@@ -31,6 +31,11 @@
 		return STATUS_TEXT[s] ? s : 'unknown';
 	}
 
+	// Empty / not-configured state: body-size hint, not an alert box.
+	function empty(c, text) {
+		return c.h('p', { 'class': 'hn-hint hn-empty', text: text });
+	}
+
 	function warnings(c, list) {
 		var h = c.h;
 		var ws = arr(list).filter(function (w) { return w && typeof w.code === 'string'; });
@@ -60,12 +65,16 @@
 			var c = Object.create(c0);
 			var taskWarn = h('div', { 'class': 'hn-nezha-taskwarn' });
 			var result = h('p', { 'class': 'hn-nezha-result' });
+			var pullBadge = h('span', { 'class': 'hn-nezha-pullstate' });
+			// RQ-1: only configured === false holds the pull back; an unreadable
+			// nezha_status is unknown, not "not configured".
+			var notCfg = !!(st.ok && st.data.configured === false);
 			if (!st.ok) {
 				sec.appendChild(c.notice('无法读取哪吒状态：' + c.errText(st)));
 			} else {
 				var d = st.data;
 				if (!d.configured)
-					sec.appendChild(c.notice('尚未完成配置：请在下方折叠区启用哪吒并绑定面板地址与只读令牌。', 'notice'));
+					sec.appendChild(empty(c, '尚未完成配置：请在下方折叠区启用哪吒并绑定面板地址与只读令牌。'));
 				var w = warnings(c, d.warnings);
 				if (w) sec.appendChild(w);
 				sec.appendChild(taskWarn);
@@ -99,7 +108,7 @@
 				});
 				sec.appendChild(rows.length ? h('div', { 'class': 'hn-table-scroll' }, [ h('table', { 'class': 'table hn-vps' }, [
 					h('tr', { 'class': 'tr table-titles' }, [ '服务器', '状态', '最近成功', '导出摘要', '候选节点' ].map(function (t) { return h('th', { 'class': 'th left', text: t }); }))
-				].concat(rows)) ]) : c.notice('白名单为空。', 'notice'));
+				].concat(rows)) ]) : empty(c, '白名单为空。'));
 
 				function doImport(id) {
 					var names = picks[id].filter(function (cb) { return cb.checked; }).map(function (cb) { return cb.value; });
@@ -111,9 +120,10 @@
 					});
 				}
 			}
-			var act = h('div', { 'class': 'hn-action' });
+			var act = h('div', { 'class': 'hn-taskcard' });
 			sec.appendChild(act);
-			c.writeButton(act, 'nezha_pull', '立即拉取', 'task_start_nezha_pull', {}, function () {
+			var pull = c.writeButton(act, 'nezha_pull', '立即拉取', 'task_start_nezha_pull', { off: notCfg }, function () {
+				if (notCfg) return null;
 				result.textContent = '';
 				return c.runTask(c.api.startNezhaPull).then(function (t) {
 					HN.clear(taskWarn);
@@ -121,13 +131,37 @@
 					var e = t.end, td = e.res && e.res.ok ? e.res.data : null;
 					if (e.phase === 'timeout' || e.phase === 'stale' || !td) {
 						result.textContent = '拉取状态未知' + (td && td.result_code ? '（' + td.result_code + '）' : '') + '；已缓存的状态保持不变。';
+						setPullState(null);
 					} else if (e.phase === 'final') {
-						result.textContent = '拉取结束：' + (RESULT_TEXT[td.result_code] || c.val(td.result_code));
+						var oc = HN.taskOutcome(td, e.phase);
+						if (td.result_code === 'NEZHA_UNKNOWN') {
+							var why = String(td.reason || '').split(';')[0];
+							result.textContent = oc[1] === '未配置（跳过）' ? '拉取跳过：哪吒未配置' :
+								'拉取状态未知' + (/^[a-z0-9_]{1,40}$/.test(why) ? '（' + why + '）' : '') + '；已缓存的状态保持不变。';
+						} else {
+							result.textContent = '拉取结束：' + (RESULT_TEXT[td.result_code] || c.val(td.result_code));
+						}
+						setPullState(oc);
+						// Skipped as not configured: re-read the config state; the
+						// button is held off only when configured is false.
+						if (oc[1] === '未配置（跳过）')
+							c.api.call('nezha_status').then(function (r) {
+								if (r.ok && r.data.configured === false) { notCfg = true; c.holdButton('nezha_pull', true); }
+							});
 						var w2 = warnings(c, reasonWarnings(td.reason));
 						if (w2) taskWarn.appendChild(w2);
 					}
 				});
 			});
+			function setPullState(oc) {
+				HN.clear(pullBadge);
+				if (oc && oc[0] === 'warn') pullBadge.appendChild(HN.badge(c.doc, 'warn', oc[1]));
+			}
+			pull.parentNode.appendChild(pullBadge);
+			if (notCfg) {
+				setPullState([ 'warn', '未配置（跳过）' ]);
+				pull.setAttribute('title', '哪吒尚未配置，拉取已跳过');
+			}
 			sec.appendChild(result);
 			var s = settings(c, ig);
 			// Admin only (same check as the settings editor): accounts without
