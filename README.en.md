@@ -102,6 +102,8 @@ sh packaging/homenet/build-ipk.sh aarch64_cortex-a53 ./homenet-arm64 ./ipk
 sh luci-app-homenet/build-ipk.sh ./ipk
 ```
 
+Building the IPKs requires GNU tar (busybox tar fails with an explicit error). Set `SOURCE_DATE_EPOCH` for reproducible builds (it defaults to the last commit time).
+
 ### 2. Install
 
 Copy the two files from `./ipk` to the router, then run:

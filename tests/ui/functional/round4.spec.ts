@@ -52,6 +52,40 @@ const MAINT: [string, string][] = [
   ['snapshot section text', '.hn-page[data-page="maint"] .cbi-section:has(> h3:text-is("快照与回滚"))']
 ];
 
+// F12 UI-F26: a bootstrap-light host defines its own medium text colour (#808080 = 3.95 on #fff,
+// 3.57 on rgb(241,244,245)); the light --hn-muted must not inherit it. Fails on the a64873e /
+// f5065f2 hn.css (var(--text-color-medium, ...)).
+const HOST_MUTED_VARS = ':root{--text-color-medium:#808080;--bs-secondary-color:#808080}';
+const MUTED: [string, string][] = [
+  ['hn-hint', '.hn-root .hn-hint'],
+  ['metric label', '.hn-metrics .hn-metric-label'],
+  ['snapshot time', 'li.hn-snap .hn-time'],
+  ['snapshot size badge', 'li.hn-snap .hn-badge'],
+  ['summary', '.hn-root summary'],
+  ['hn-tech', '.hn-taskbar .hn-tech']
+];
+for (const mm of HOSTS.filter((x) => !x.dark)) {
+  test(`C1-muted ${mm.id}: host --text-color-medium #808080 does not leak into light muted text (>= 4.5)`, async ({ page, stub }) => {
+    const bad: string[] = [], mins: Record<string, number> = {};
+    await stub.reset();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await loginQwrt(page, 'dark');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.addStyleTag({ content: HOST_MUTED_VARS });
+    await setHostBg(page, mm.bg, mm.fg);
+    await expectHostSync(page, false, mm.id);
+    expect(await page.evaluate(() => getComputedStyle(document.body).getPropertyValue('--text-color-medium').trim())).toBe('#808080');
+    await page.locator('.hn-page[data-page="overview"] details.hn-fold').evaluateAll((ds) => ds.forEach((d) => ((d as HTMLDetailsElement).open = true)));
+    await check(page, MUTED.slice(0, 2).concat([MUTED[4]]), `${mm.id} overview`, mins, () => 4.5, bad);
+    await openTab(page, '维护与同步');
+    await page.locator('.hn-page[data-page="maint"]').getByRole('button', { name: '连通性探测' }).click();
+    await expect(page.locator('.hn-taskbar')).toHaveAttribute('data-phase', 'final', { timeout: 20_000 });
+    await check(page, MUTED.slice(2), `${mm.id} maint`, mins, () => 4.5, bad);
+    test.info().annotations.push({ type: 'contrast-summary', description: `${mm.id} muted ${JSON.stringify(mins)}` });
+    expect(bad, `${mm.id}: muted text below 4.5`).toEqual([]);
+  });
+}
+
 for (const mm of HOSTS) {
   for (const vp of VIEWPORTS) {
     test(`C1-argon ${mm.id} ${vp.w}x${vp.h}: follows the host, text on Argon-like surfaces keeps contrast >= 4.5`, async ({ page, stub }) => {

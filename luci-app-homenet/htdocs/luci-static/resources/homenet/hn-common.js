@@ -411,14 +411,16 @@
 		return true;
 	}
 
-	// F10: .hn-dark iff the first opaque background above n has luminance < .35
-	// (none: light); rechecked per frame on host theme changes while n is shown.
+	// F10: .hn-dark iff the first opaque background above n has L < .35 (none: light).
+	// .35 splits hosts (>= .9, <= .03); dark tokens paint #09090b, light need L >= ~.725
 	function syncTheme(n, w) {
 		var d = n.ownerDocument, r = 0, q, o;
 		function L(v) { v /= 255; return v > .03928 ? Math.pow((v + .055) / 1.055, 2.4) : v / 12.92; }
+		function m(a) { q.addEventListener ? q[a + 'EventListener']('change', g) : q[a + 'Listener'](g); }
+		function x() { o.disconnect(); m('remove'); }
 		function f() {
 			r = 0;
-			if (!n.isConnected) return o.disconnect(), q.removeEventListener('change', g);
+			if (!n.isConnected) return x();
 			for (var e = n, l = 1, c; (e = e.parentElement);)
 				if ((c = w.getComputedStyle(e).backgroundColor.match(/[\d.]+/g) || [])[2] && +c[3] !== 0) {
 					l = .2126 * L(c[0]) + .7152 * L(c[1]) + .0722 * L(c[2]);
@@ -428,10 +430,12 @@
 		}
 		function g() { r = r || w.requestAnimationFrame(f); }
 		if (!(w = w || d.defaultView)) return;
+		if (n.hnOff) n.hnOff();
+		n.hnOff = x;
 		q = w.matchMedia('(prefers-color-scheme: dark)');
 		o = new w.MutationObserver(g);
-		[ d.documentElement, d.body ].forEach(function (x) { o.observe(x, { attributeFilter: [ 'class', 'data-theme', 'data-darkmode', 'style' ] }); });
-		q.addEventListener('change', g);
+		[ d.documentElement, d.body ].forEach(function (e) { o.observe(e, { attributeFilter: [ 'class', 'data-theme', 'data-darkmode', 'data-argon-mode', 'style' ] }); });
+		m('add');
 		f();
 	}
 

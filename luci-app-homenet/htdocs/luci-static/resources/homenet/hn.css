@@ -4,7 +4,7 @@
  * with plain fallbacks, so light and dark themes both apply. */
 .hn-root{
 	--hn-fg:var(--text-color-high,var(--bs-body-color,inherit));
-	--hn-muted:var(--text-color-medium,var(--bs-secondary-color,#5c636a));
+	--hn-muted:#5c636a;
 	--hn-border:var(--border-color-medium,var(--bs-border-color,#dee2e6));
 	--hn-warn-bg:var(--warning-color-low,var(--bs-warning-bg-subtle,#fff3cd));
 	--hn-warn-fg:var(--on-warning-color,var(--bs-warning-text-emphasis,#664d03));

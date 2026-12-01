@@ -102,6 +102,8 @@ sh packaging/homenet/build-ipk.sh aarch64_cortex-a53 ./homenet-arm64 ./ipk
 sh luci-app-homenet/build-ipk.sh ./ipk
 ```
 
+构建 IPK 需要 GNU tar（busybox tar 会直接报错退出）；设置 `SOURCE_DATE_EPOCH` 可得到可复现的构建结果（未设置时取最后一次提交的时间）。
+
 ### 2. 安装
 
 把 `./ipk` 中的两个文件复制到路由器，然后执行：

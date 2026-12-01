@@ -9,7 +9,7 @@ const { createDocument } = require('./fake-dom.js');
 
 const CLEAR = 'rgba(0, 0, 0, 0)';
 
-function host(bodyBg, htmlBg) {
+function host(bodyBg, htmlBg, legacy) {
 	const doc = createDocument();
 	const html = doc.createElement('html');
 	const body = doc.createElement('body');
@@ -25,11 +25,13 @@ function host(bodyBg, htmlBg) {
 		reads: 0,
 		getComputedStyle: (n) => { win.reads++; return { backgroundColor: n.bg || CLEAR }; },
 		requestAnimationFrame: (f) => { frames.push(f); return frames.length; },
-		matchMedia: (q) => ({
-			media: q,
-			addEventListener: (t, f) => mqListeners.push([t, f]),
-			removeEventListener: (t, f) => { const i = mqListeners.findIndex((x) => x[0] === t && x[1] === f); if (i >= 0) mqListeners.splice(i, 1); }
-		}),
+		matchMedia: (q) => {
+			const off = (t, f) => { const i = mqListeners.findIndex((x) => x[0] === t && x[1] === f); if (i >= 0) mqListeners.splice(i, 1); };
+			// legacy: Safari < 14 MediaQueryList with only addListener / removeListener.
+			return legacy
+				? { media: q, addListener: (f) => mqListeners.push(['legacy', f]), removeListener: (f) => off('legacy', f) }
+				: { media: q, addEventListener: (t, f) => mqListeners.push([t, f]), removeEventListener: off };
+		},
 		MutationObserver: class {
 			constructor(cb) { this.cb = cb; this.targets = []; this.live = true; observers.push(this); }
 			observe(n, o) { this.targets.push([n, o]); }
@@ -117,15 +119,61 @@ test('syncTheme: threshold .35 separates mid greys', () => {
 	}
 });
 
-test('syncTheme: html and body observed for class / data-theme / data-darkmode / style; scheme change listened', () => {
+test('syncTheme: html and body observed for class / data-theme / data-darkmode / data-argon-mode / style; scheme change listened', () => {
 	const HN = load();
 	const h = host('rgb(255, 255, 255)');
 	HN.syncTheme(h.root, h.win);
 	assert.equal(h.observers.length, 1);
 	const t = h.observers[0].targets;
 	assert.deepEqual(t.map((x) => x[0]), [h.html, h.body]);
-	for (const [, o] of t) assert.deepEqual(o.attributeFilter, ['class', 'data-theme', 'data-darkmode', 'style']);
+	for (const [, o] of t) assert.deepEqual(o.attributeFilter, ['class', 'data-theme', 'data-darkmode', 'data-argon-mode', 'style']);
 	assert.deepEqual(h.mqListeners.map((x) => x[0]), ['change']);
+});
+
+test('syncTheme: an Argon data-argon-mode flip recomputes on the next frame', () => {
+	const HN = load();
+	const h = host('rgb(241, 244, 245)');
+	HN.syncTheme(h.root, h.win);
+	assert.equal(dark(h), false);
+	// Argon sets html[data-argon-mode="dark"]; the observer filter must let that through.
+	h.html.setAttribute('data-argon-mode', 'dark');
+	h.body.bg = 'rgb(39, 43, 49)';
+	for (const o of h.observers) if (o.live && o.targets.some(([, opt]) => opt.attributeFilter.includes('data-argon-mode'))) o.cb([{ type: 'attributes', attributeName: 'data-argon-mode' }]);
+	assert.equal(h.flushFrames(), 1);
+	assert.equal(dark(h), true);
+});
+
+test('syncTheme: matchMedia without addEventListener falls back to addListener / removeListener', () => {
+	const HN = load();
+	const h = host('rgb(255, 255, 255)', null, true);
+	HN.syncTheme(h.root, h.win);
+	assert.deepEqual(h.mqListeners.map((x) => x[0]), ['legacy']);
+	h.body.bg = 'rgb(0, 0, 0)';
+	h.scheme();
+	assert.equal(h.flushFrames(), 1);
+	assert.equal(dark(h), true);
+	h.mount.removeChild(h.root);
+	h.mutate();
+	h.flushFrames();
+	assert.deepEqual(h.mqListeners, [], 'removeListener detached the legacy listener');
+	assert.equal(h.observers[0].live, false);
+});
+
+test('syncTheme: calling again on the same root replaces the previous observer and listener', () => {
+	const HN = load();
+	const h = host('rgb(255, 255, 255)');
+	HN.syncTheme(h.root, h.win);
+	HN.syncTheme(h.root, h.win);
+	HN.syncTheme(h.root, h.win);
+	assert.equal(h.observers.length, 3);
+	assert.deepEqual(h.observers.map((o) => o.live), [false, false, true]);
+	assert.equal(h.mqListeners.length, 1, 'one scheme listener');
+	h.body.bg = 'rgb(0, 0, 0)';
+	h.mutate();
+	h.scheme();
+	assert.equal(h.frames.length, 1, 'one frame for one live watcher');
+	h.flushFrames();
+	assert.equal(dark(h), true);
 });
 
 test('syncTheme: observer and scheme changes recompute on the next frame', () => {
