@@ -1,3 +1,5 @@
+/* Visual design inspired by nezha-dash (GitHub: hamster1963/nezha-dash) by @hamster1963.
+ * Independently implemented in vanilla CSS for luci-app-homenet (GPL-3.0-or-later); no upstream code/assets reused. */
 /* HomeNet console. Colours follow LuCI / Argon / Bootstrap semantic variables
  * with plain fallbacks, so light and dark themes both apply. */
 .hn-root {
@@ -11,7 +13,28 @@
 	--hn-amber: #b45309;
 	--hn-accent: var(--primary-color-high, var(--bs-primary, #0d6efd));
 	--hn-surface: var(--background-color-high, var(--bs-body-bg, #ffffff));
+	/* PR-UI-4 dashboard tokens (cards, pills, badges). */
+	--hn-card-bg: var(--hn-surface);
+	--hn-card-bd: var(--hn-border);
+	--hn-tint-ok: transparent;
+	--hn-tint-warn: transparent;
+	--hn-tint-bad: transparent;
+	--hn-radius: 10px;
+	--hn-bg: transparent;
+	--hn-fill: var(--hn-card-bg);
+	--hn-radius-pill: 999px;
+	--hn-gap: .6rem;
+	--hn-pad: .6rem .8rem;
+	--hn-fs-sm: .85em;
 	color: var(--hn-fg);
+	background: var(--hn-bg);
+}
+@supports (color: color-mix(in srgb, red 50%, transparent)) {
+	.hn-root {
+		--hn-tint-ok: color-mix(in srgb, var(--hn-ok) 14%, transparent);
+		--hn-tint-warn: color-mix(in srgb, var(--hn-amber) 14%, transparent);
+		--hn-tint-bad: color-mix(in srgb, var(--hn-bad) 14%, transparent);
+	}
 }
 .hn-txbar {
 	position: sticky;
@@ -55,10 +78,14 @@
 .hn-qr { background: #ffffff; display: inline-block; }
 .hn-time { color: var(--hn-muted); }
 /* UI-F10: brighter pass / time text on dark themes (Argon, Bootstrap, OS). */
-@media (prefers-color-scheme: dark) {
-	.hn-root { --hn-ok: #4ade80; --hn-muted: #b8c0cc; --hn-amber: #fbbf24; --hn-surface: #23272e; }
+@media (prefers-color-scheme:dark){
+	.hn-root{--hn-fg:#e4e4e7;--hn-ok:#4ade80;--hn-muted:#b8c0cc;--hn-amber:#fbbf24;--hn-bad:#f87171;--hn-bg:#09090b;--hn-surface:#111114;--hn-fill:#18181b;--hn-border:#ffffff14}
+	.hn-root :is(.cbi-section:not(.hn-card),table,tr,td,th,h3,code,.alert-message:not(.hn-txbar)){background:none!important}
+	.hn-root :is(.cbi-section,h3,.alert-message:not(.hn-txbar)){color:inherit!important}
 }
-[data-theme="dark"] .hn-root, body.dark .hn-root { --hn-ok: #4ade80; --hn-muted: #b8c0cc; --hn-amber: #fbbf24; --hn-surface: #23272e; }
+:is([data-theme="dark"],body.dark) .hn-root{--hn-fg:#e4e4e7;--hn-ok:#4ade80;--hn-muted:#b8c0cc;--hn-amber:#fbbf24;--hn-bad:#f87171;--hn-bg:#09090b;--hn-surface:#111114;--hn-fill:#18181b;--hn-border:#ffffff14}
+:is([data-theme="dark"],body.dark) .hn-root :is(.cbi-section:not(.hn-card),table,tr,td,th,h3,code,.alert-message:not(.hn-txbar)){background:none!important}
+:is([data-theme="dark"],body.dark) .hn-root :is(.cbi-section,h3,.alert-message:not(.hn-txbar)){color:inherit!important}
 .hn-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .8em; }
 .hn-card { border: 1px solid var(--hn-border); padding: .6em .8em; min-width: 0; overflow-wrap: anywhere; }
 .hn-rows { list-style: none; padding: 0; margin: 0 0 .5em; }
@@ -101,3 +128,50 @@
 .hn-cand { display: block; }
 .hn-cred-edit label { display: inline-block; margin: .2em .4em .2em 0; }
 .hn-form .cbi-value-field input, .hn-form .cbi-value-field select, .hn-form .cbi-value-field textarea { max-width: 100%; }
+/* PR-UI-4: minimal card dashboard. */
+.hn-root .hn-time, .hn-root .hn-badge, .hn-root .hn-metric b, .hn-root td, .hn-root .hn-task-gen, .hn-root .hn-tech { font-variant-numeric: tabular-nums; }
+/* Segmented pill tabs; ul.cbi-tabmenu.hn-tabs > li > a is kept. */
+.hn-root .hn-tabs { display: flex; flex-wrap: wrap; gap: 4px; list-style: none; padding: 4px; margin: 0 0 .8em; border: 1px solid var(--hn-card-bd); border-radius: var(--hn-radius-pill); background: var(--hn-fill); width: fit-content; max-width: 100%; box-sizing: border-box; }
+.hn-root .hn-tabs li, .hn-root .hn-tabs li.cbi-tab { margin: 0; padding: 0; border: 0; background: none; float: none; list-style: none; }
+.hn-root .hn-tabs li a { display: block; padding: .3em .9em; border: 0; border-radius: var(--hn-radius-pill); color: var(--hn-muted); text-decoration: none; white-space: nowrap; background: none; }
+.hn-root .hn-tabs li.cbi-tab a { color: var(--hn-fg); background: var(--hn-tint-ok); box-shadow: inset 0 0 0 1px var(--hn-accent); }
+.hn-root .hn-subtabs [role="tab"] { border-radius: var(--hn-radius-pill); }
+/* Metric strip: 4 columns, 2x2 on narrow screens. */
+.hn-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--hn-gap); margin: 0 0 .8em; }
+.hn-metric { background: var(--hn-card-bg); border: 1px solid var(--hn-card-bd); border-radius: var(--hn-radius); padding: var(--hn-pad); min-width: 0; display: flex; flex-direction: column; gap: .2em; }
+.hn-metric-label { color: var(--hn-muted); font-size: var(--hn-fs-sm); }
+.hn-metric b { font-size: 1.25em; overflow-wrap: anywhere; }
+.hn-metric[data-tone="ok"] b { color: var(--hn-ok); }
+.hn-metric[data-tone="warn"] b { color: var(--hn-amber); }
+.hn-metric[data-tone="bad"] b { color: var(--hn-bad); }
+@media (max-width: 600px) { .hn-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* Dot micro badges. */
+.hn-badge { display: inline-flex; align-items: center; gap: .35em; border-radius: var(--hn-radius-pill); white-space: nowrap; line-height: 1.5; }
+.hn-badge[data-tone]::before { content: ""; width: .5em; height: .5em; border-radius: 50%; background: currentColor; flex: none; }
+.hn-badge[data-tone="ok"] { color: var(--hn-ok); background: var(--hn-tint-ok); border-color: transparent; }
+.hn-badge[data-tone="warn"] { color: var(--hn-amber); background: var(--hn-tint-warn); border-color: currentColor; }
+.hn-badge[data-tone="bad"] { color: var(--hn-bad); background: var(--hn-tint-bad); border-color: transparent; }
+.hn-badge[data-tone="muted"] { color: var(--hn-muted); }
+/* Unified task action card. */
+.hn-taskcard { display: flex; flex-wrap: wrap; align-items: center; gap: var(--hn-gap); background: var(--hn-card-bg); border: 1px solid var(--hn-card-bd); border-radius: var(--hn-radius); padding: var(--hn-pad); margin: .4em 0; }
+.hn-taskcard .hn-action { margin: 0; }
+.hn-taskcard > .alert-message { flex: 1 1 100%; margin: 0; }
+.hn-taskbar { border-radius: var(--hn-radius); background: var(--hn-card-bg); border-color: var(--hn-card-bd); }
+.hn-taskbar[data-outcome="warn"] .hn-task-state { color: var(--hn-amber); }
+.hn-taskbar[data-outcome="bad"] .hn-task-state { color: var(--hn-bad); }
+.hn-taskbar[data-outcome="unknown"] .hn-task-state { color: var(--hn-muted); font-style: italic; }
+/* Snapshot cards (no table). */
+.hn-snaps { list-style: none; margin: 0 0 .6em; padding: 0; display: grid; gap: var(--hn-gap); }
+.hn-snap { background: var(--hn-card-bg); border: 1px solid var(--hn-card-bd); border-radius: var(--hn-radius); padding: var(--hn-pad); min-width: 0; display: flex; flex-direction: column; gap: .4em; }
+.hn-snap-row { display: flex; align-items: center; justify-content: space-between; gap: .6em; min-width: 0; }
+.hn-snap-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
+.hn-snap-row .hn-badge, .hn-snap-row .hn-action { flex: none; margin: 0; }
+.hn-snap-row .btn { white-space: nowrap; }
+/* Empty state: body size, no alert box. */
+.hn-root .hn-empty { font-size: 13px; margin: .4em 0; padding: 0; border: 0; background: none; }
+.hn-root .hn-card { border-radius: var(--hn-radius); border-color: var(--hn-card-bd); background: var(--hn-card-bg); color: var(--hn-fg); }
+/* Task status: readable line, optional action, collapsed technical log. */
+.hn-task-act { margin-left: .6em; }
+.hn-tech { margin: .3em 0 0; font-size: var(--hn-fs-sm); color: var(--hn-muted); }
+.hn-tech summary { cursor: pointer; }
+.hn-tech pre { background: var(--hn-fill); border-radius: 6px; padding: .4em .6em; }

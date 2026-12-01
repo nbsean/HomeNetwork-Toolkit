@@ -52,6 +52,11 @@
 		return x === null || x === undefined || x === '' ? '—' : String(x);
 	}
 
+	// Non-negative integer from a number or a numeric string, else null.
+	function num(x) {
+		return typeof x === 'number' && x >= 0 && Math.floor(x) === x ? x : typeof x === 'string' && /^\d{1,15}$/.test(x.trim()) ? Number(x) : null;
+	}
+
 	function yesNo(x) {
 		return x === true ? '是' : x === false ? '否' : '未知';
 	}
@@ -89,7 +94,7 @@
 		var taskbar = HN.createTaskBar(doc, api, opts.timers);
 		var body = h('div', { 'class': 'hn-body' });
 		var tabs = h('ul', { 'class': 'cbi-tabmenu hn-tabs', role: 'tablist' });
-		var state = { page: null, status: null, snapshots: null, perms: {} };
+		var state = { page: null, status: null, snapshots: null, perms: {}, btns: {} };
 		var buttons = {};
 
 		var PAGES = [
@@ -138,6 +143,7 @@
 		function renderOverview(box) {
 			return Promise.all([ refreshStatus(), api.audit(), api.call('audit_v4') ]).then(function (r) {
 				var s = r[0], a = r[1], v4 = r[2];
+				box.appendChild(metrics(s, v4));
 				if (!s.ok) {
 					box.appendChild(section('运行状态', [ notice('无法读取状态：' + errText(s)) ]));
 				} else {
@@ -179,6 +185,24 @@
 			});
 		}
 
+		// Overview metric strip: 4 tiles from replies already fetched (status,
+		// audit_v4); no extra call. Wording never claims success.
+		function metrics(s, v4) {
+			var d = s.ok ? s.data : {}, rt = d.runtime || {}, mem = d.memory || {}, oom = d.oom || {};
+			// UI-F23: the backend sends counters as strings ("400000") and the
+			// running state as 运行中; numbers are accepted as well.
+			var avail = num(mem.available_kb), total = num(mem.total_kb);
+			var pct = avail !== null && total > 0 ? Math.round(avail * 100 / total) + '%' : '—';
+			var oc = num(oom.count);
+			var vp = v4.ok ? v4.data.pass : null;
+			return h('div', { 'class': 'hn-metrics', role: 'group', 'aria-label': '运行概况' }, [
+				HN.metric(doc, '服务', val(rt.state), rt.state === 'running' || rt.state === '运行中' ? 'ok' : rt.state ? 'warn' : 'muted'),
+				HN.metric(doc, '可用内存', pct, 'muted'),
+				HN.metric(doc, 'OOM 计数', val(oc), oc === null ? 'muted' : oc > 0 ? 'warn' : 'ok'),
+				HN.metric(doc, '策略审计', vp === true ? '通过' : vp === false ? '未通过' : '—', vp === true ? 'ok' : vp === false ? 'bad' : 'muted')
+			]);
+		}
+
 		// audit_v4: summary on top, findings folded by category.
 		function renderAuditV4(r) {
 			if (!r.ok)
@@ -213,6 +237,8 @@
 				doc: doc, h: h, api: api, guard: guard, taskbar: taskbar, confirm: confirmFn, perms: state.perms,
 				host: rootNode, section: section, notice: notice, table: table, val: val, yesNo: yesNo,
 				errText: errText, writeButton: writeButton, runTask: runTask, refreshStatus: refreshStatus,
+				holdButton: function (key, b) { if (buttons[key]) buttons[key].off(b); },
+				cfgFold: function (f) { state.cfgFold = f; },
 				reload: function () { return show(state.page); }, timers: opts.timers, deps: opts.deps,
 				// View switch only (no task is started by it).
 				go: function (id) { return show(id); }
@@ -232,6 +258,7 @@
 
 		// Start a task and wait for its end: { res, end: {res, phase} | null }.
 		function runTask(start) {
+			state.taskKey = state.clicked;
 			Object.keys(buttons).forEach(function (k) { buttons[k].busy(true); });
 			return start().then(function (res) {
 				if (res.ok && typeof res.data.task_id === 'string')
@@ -243,6 +270,7 @@
 		function startTask(name, start, msg) {
 			if (msg && !confirmFn(msg))
 				return Promise.resolve(null);
+			state.taskKey = state.clicked;
 			Object.keys(buttons).forEach(function (k) { buttons[k].busy(true); });
 			// One request per click; a timed-out write is reported, not re-sent.
 			return start().then(function (res) {
@@ -259,19 +287,37 @@
 		}
 
 		function writeButton(box, key, label, method, opts, onClick) {
-			var btn = h('button', { type: 'button', 'class': 'btn cbi-button ' + (opts.cls || 'cbi-button-action'), text: label, onclick: onClick });
+			var btn = h('button', { type: 'button', 'class': 'btn cbi-button ' + (opts.cls || 'cbi-button-action'), text: label, onclick: function (ev) {
+				state.clicked = key;
+				try { return onClick(ev); } finally { state.clicked = null; }
+			} });
+			state.btns[key] = btn;
 			var p = state.perms[method];
-			buttons[key] = guard.register(btn, { rollback: !!opts.rollback, denied: p === false });
+			buttons[key] = guard.register(btn, { rollback: !!opts.rollback, denied: p === false, off: !!opts.off });
 			var note = p === false ? h('span', { 'class': 'hn-hint', text: ' 当前账号无权执行' }) : null;
 			box.appendChild(h('div', { 'class': 'hn-action' }, [ btn, note ]));
 			return btn;
 		}
 
+		// Snapshot cards (RQ-5, U4-b): row 1 name + size badge, row 2 UTC time
+		// + a rollback button on the shared write path (rollback()).
+		function snapCards(list, rollback) {
+			return h('ul', { 'class': 'hn-snaps' }, list.map(function (s, i) {
+				var t = HN.fmtTime(s.mtime), size = HN.fmtBytes(s.size);
+				var row = h('div', { 'class': 'hn-snap-row' }, [ h('span', { 'class': 'hn-time', text: t }) ]);
+				writeButton(row, 'rollback' + i, '回滚', 'task_start_rollback', { rollback: true, cls: 'cbi-button-reset' }, function () { return rollback(s.name); })
+					.setAttribute('aria-label', '回滚到快照 ' + s.name);
+				return h('li', { 'class': 'hn-snap', 'data-snapshot': s.name, 'aria-label': '快照 ' + s.name + '，' + t + '（UTC），' + size }, [
+					h('div', { 'class': 'hn-snap-row' }, [ h('code', { 'class': 'hn-snap-name', text: s.name }), HN.badge(doc, 'muted', size) ]), row
+				]);
+			}));
+		}
+
 		function renderMaint(box) {
 			return Promise.all([ refreshStatus(), refreshSnapshots() ]).then(function (r) {
 				var st = r[0], snaps = r[1];
-				var actions = section('任务', []);
-				box.appendChild(actions);
+				var actions = h('div', { 'class': 'hn-taskcard' });
+				box.appendChild(section('任务', [ actions ]));
 				// Unknown transaction state is never shown as "no transaction".
 				if (banner.mode() === 'unknown')
 					actions.appendChild(notice('事务状态未知：' + errText(st) + '。除回滚外的写操作已暂时禁用。'));
@@ -288,27 +334,24 @@
 				var rb = section('快照与回滚', []);
 				box.appendChild(rb);
 				var select = h('select', { 'class': 'cbi-input-select', 'aria-label': '回滚目标快照' });
+				// One write path for both entry points (cards and select).
+				var rollback = function (name) {
+					if (!name) return null;
+					return startTask('rollback', function () { return api.startRollback(name, snaps.ok ? snaps.data : null); },
+						'将回滚到 ' + name + '，确定继续？');
+				};
 				if (!snaps.ok) {
 					rb.appendChild(notice('无法读取快照：' + errText(snaps)));
 				} else {
 					var list = snaps.data.snapshots || [];
-					rb.appendChild(h('p', { 'class': 'hn-hint', text: '共 ' + val(snaps.data.total) + ' 个' + (snaps.data.truncated ? '（列表已截断）' : '') }));
-					rb.appendChild(h('table', { 'class': 'table' }, list.map(function (s) {
-						return h('tr', { 'class': 'tr' }, [
-							h('td', { 'class': 'td left' }, [ h('code', { text: s.name }) ]),
-							h('td', { 'class': 'td left', text: HN.fmtBytes(s.size) }),
-							h('td', { 'class': 'td left', text: val(s.mtime) })
-						]);
-					})));
+					rb.appendChild(h('p', { 'class': 'hn-hint', text: '共 ' + val(snaps.data.total) + ' 个' + (snaps.data.truncated ? '（列表已截断）' : '') + '；修改时间（UTC）' }));
+					rb.appendChild(snapCards(list, rollback));
 					select.appendChild(h('option', { value: '', text: '— 选择快照 —' }));
 					list.forEach(function (s) { select.appendChild(h('option', { value: s.name, text: s.name })); });
 				}
 				rb.appendChild(select);
 				writeButton(rb, 'rollback', '回滚到所选快照', 'task_start_rollback', { rollback: true, cls: 'cbi-button-reset' }, function () {
-					var name = select.value;
-					if (!name) return null;
-					return startTask('rollback', function () { return api.startRollback(name, snaps.ok ? snaps.data : null); },
-						'将回滚到 ' + name + '，确定继续？');
+					return rollback(select.value);
 				});
 				var nz = h('div', { 'class': 'hn-nezha-host' });
 				box.appendChild(nz);
@@ -320,12 +363,16 @@
 			HN.closeModals();
 			taskbar.stop();
 			Object.keys(buttons).forEach(function (k) { delete buttons[k]; });
+			state.btns = {};
+			state.cfgFold = state.taskKey = null;
 			guard.reset();
 			state.page = id;
 			HN.clear(body);
 			var page = PAGES.filter(function (p) { return p.id === id; })[0];
 			Array.prototype.forEach.call(tabs.childNodes, function (li) {
-				li.className = 'tabmenu-item-' + li.getAttribute('data-page') + (li.getAttribute('data-page') === id ? ' cbi-tab' : ' cbi-tab-disabled');
+				var on = li.getAttribute('data-page') === id;
+				li.className = 'tabmenu-item-' + li.getAttribute('data-page') + (on ? ' cbi-tab' : ' cbi-tab-disabled');
+				if (li.firstChild) li.firstChild.setAttribute('aria-selected', on ? 'true' : 'false');
 			});
 			var box = h('div', { 'class': 'hn-page', 'data-page': id });
 			body.appendChild(box);
@@ -333,6 +380,22 @@
 			if (api.dev) box.appendChild(h('p', { 'class': 'alert-message notice', text: '开发预览：以下数据来自本地模拟，不代表设备状态。' }));
 			return page.render(box);
 		}
+
+		// Task bar actions: 去配置 opens the Nezha settings fold (no call);
+		// 重试 clicks the write button that started the task, so its confirm
+		// and gating apply. A task not started from a page button (apply
+		// loop) has no safe retry and gets no button.
+		taskbar.onAction(function (kind) {
+			var k = state.taskKey;
+			if (kind === 'cfg' && state.cfgFold) return [ '去配置', function () {
+				var f = state.cfgFold;
+				if (f) { f.open = true; if (f.scrollIntoView) f.scrollIntoView(); }
+			} ];
+			return kind === 'retry' && k && state.btns[k] ? [ '重试', function () {
+				var b = state.btns[k];
+				if (b && b.parentNode && !b.disabled) b.click();
+			} ] : null;
+		});
 
 		taskbar.onUpdate(function (res, phase) {
 			if (phase === 'poll') return;
@@ -352,7 +415,7 @@
 			PAGES.forEach(function (p) {
 				if (p.admin && state.perms.task_start_apply === false) return;
 				tabs.appendChild(h('li', { 'data-page': p.id }, [
-					h('a', { href: '#', text: p.title, onclick: function (ev) { ev.preventDefault(); show(p.id); } })
+					h('a', { href: '#', role: 'tab', text: p.title, onclick: function (ev) { ev.preventDefault(); show(p.id); } })
 				]));
 			});
 			HN.clear(mount);

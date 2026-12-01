@@ -68,7 +68,7 @@ This table lists only features merged into `dev`. "Since" is the first `homenet`
 | v3→v4 provider cache seeding | On the first v4 apply, if a v4 subscription URL exactly matches a v3 subscription, the existing v3 provider cache seeds the v4 cache (PR #13). A seeding failure only produces a warning and never fails the transaction | Shipped · 1.0.0-11 |
 | Smart rewrite tolerance | When OpenClash Smart is enabled, it rewrites rendered `url-test` / `load-balance` groups to `smart`. The v4 runtime drift check tolerates exactly this rewrite and nothing else (PR #14) | Shipped · 1.0.0-12 |
 | DNS follows landing groups | The compiler derives `nameserver-policy` in rule order, adding `#<landing group>` to the remote DoH servers so DNS uses the same exit as the traffic. It emits `respect-rules: false`, and domestic and direct-first targets use domestic DoH. The runtime DNS section is included in the drift check (PR #16) | Shipped · 1.0.0-13 |
-| LuCI 1 / LuCI 2 support | JS views on LuCI 2; a Lua controller with `.htm` pages on LuCI 1. Menu pages: runtime overview, security audit & snapshots, HomeNet console | Shipped (luci-app-homenet 1.0.0-11) |
+| LuCI 1 / LuCI 2 support | JS views on LuCI 2; a Lua controller with `.htm` pages on LuCI 1. Menu pages: runtime overview, security audit & snapshots, HomeNet console | Shipped (luci-app-homenet 1.0.0-12) |
 | Read-only checks and helper scripts | `homenet doctor` checks memory/OOM, fw3/fw4 WAN port boundaries, Fake-IP/DNS and more. `homenet backup` / `audit` / `diag` run the bundled bash scripts | Shipped · 1.0.0-4 |
 | `pull-vps` / `export` | Pulls VPS parameters over restricted SSH into the v3 `secrets.yaml`, and exports a single-file OpenClash YAML (v3 path) | Shipped · 1.0.0-4 |
 
@@ -108,7 +108,7 @@ Copy the two files from `./ipk` to the router, then run:
 
 ```sh
 opkg update            # needed to resolve the bash dependency from the feed
-opkg install ./homenet_1.0.0-13_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-11_all.ipk
+opkg install ./homenet_1.0.0-13_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-12_all.ipk
 ```
 
 After installation, `luci-app-homenet` clears the LuCI caches and reloads rpcd.

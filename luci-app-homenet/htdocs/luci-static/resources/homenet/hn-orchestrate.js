@@ -259,8 +259,9 @@
 			var m = HN.openModal(c.doc, c.host, { id: 'apply-loop', title: '检查并生效' });
 			var out = h('div', { 'class': 'hn-steps' });
 			m.body.appendChild(out);
-			function step(t) {
-				var p = h('p', { 'class': 'hn-step', text: t });
+			// Chinese sentence; a raw code goes into the collapsed fold.
+			function step(t, code) {
+				var p = HN.say(h('p', { 'class': 'hn-step' }), t, code);
 				if (!m.closed()) out.appendChild(p);
 				return p;
 			}
@@ -320,14 +321,15 @@
 				var d = t.end.res && t.end.res.ok ? t.end.res.data : null;
 				if (t.end.phase !== 'final' || !d || d.state !== 'succeeded') {
 					step(t.end.phase === 'timeout' || t.end.phase === 'stale' ? '预检状态未知，请到概览页确认后重试。' :
-						t.end.phase === 'cancelled' ? '已离开页面。' : '预检未成功：' + (d ? HN.STATE_TEXT[d.state] || d.state : t.end.res.code) + (d && d.result_code ? '（' + d.result_code + '）' : ''));
+						t.end.phase === 'cancelled' ? '已离开页面。' : '预检未成功：' + (d ? HN.STATE_TEXT[d.state] || d.state : '无法查询任务'), d ? d.result_code : t.end.res && t.end.res.code);
 					return null;
 				}
 				step('③ 差异与审计审查（render_report）…');
 				return c.api.renderReport(t.res.data.task_id).then(function (rep) {
 					if (m.closed() || m.seq !== seq) return null;
 					if (!rep.ok) {
-						step(rep.code === 'E_STALE' ? '预检结果已过期（E_STALE），请重新预检。' : c.errText(rep));
+						if (rep.code === 'E_STALE') step('预检结果已过期，请重新预检。', 'E_STALE');
+						else step(c.errText(rep));
 						if (rep.code === 'E_STALE') retryButton(m, out, step);
 						return null;
 					}
@@ -417,13 +419,14 @@
 				return c.runTask(function () { return c.api.startApply(gen); }).then(function (t) {
 					if (m.closed() || m.seq !== seq) return null;
 					if (!t.end) {
-						step(t.res.code === 'E_STALE' ? '预检结果已过期（E_STALE），请重新预检；不会以不带代际的方式重试。' : c.errText(t.res));
+						if (t.res.code === 'E_STALE') step('预检结果已过期，请重新预检；不会以不带代际的方式重试。', 'E_STALE');
+						else step(c.errText(t.res));
 						if (t.res.code === 'E_STALE') retryButton(m, out, step);
 						else setBusy(false);
 						return null;
 					}
 					var s = t.end.res && t.end.res.ok ? t.end.res.data : null;
-					step(t.end.phase === 'final' && s ? '应用结束：' + (HN.STATE_TEXT[s.state] || s.state) + (s.result_code ? '（' + s.result_code + '）' : '') : '应用状态未知，请到概览页确认。');
+					step(t.end.phase === 'final' && s ? '应用结束：' + (HN.STATE_TEXT[s.state] || s.state) : '应用状态未知，请到概览页确认。', s && s.result_code);
 					if (c.refreshStatus) c.refreshStatus();
 					return null;
 				});

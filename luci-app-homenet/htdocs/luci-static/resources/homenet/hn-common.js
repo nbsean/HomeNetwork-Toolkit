@@ -41,19 +41,21 @@
 		var blocked = false;
 
 		function apply(it) {
-			var off = it.busy || it.denied || (blocked && !it.rollback);
+			var off = it.busy || it.denied || it.off || (blocked && !it.rollback);
 			it.btn.disabled = off;
-			if (blocked && !it.rollback) it.btn.setAttribute('aria-disabled', 'true');
+			if ((blocked && !it.rollback) || it.off) it.btn.setAttribute('aria-disabled', 'true');
 			else it.btn.removeAttribute('aria-disabled');
 		}
 
 		return {
 			register: function (btn, opts) {
-				var it = { btn: btn, rollback: !!(opts && opts.rollback), denied: !!(opts && opts.denied), busy: false };
+				var it = { btn: btn, rollback: !!(opts && opts.rollback), denied: !!(opts && opts.denied), off: !!(opts && opts.off), busy: false };
 				items.push(it);
 				apply(it);
 				return {
-					busy: function (b) { it.busy = !!b; apply(it); }
+					busy: function (b) { it.busy = !!b; apply(it); },
+					// Held off by configuration (e.g. Nezha not configured).
+					off: function (b) { it.off = !!b; apply(it); }
 				};
 			},
 			setBlocked: function (b) {
@@ -112,6 +114,62 @@
 	};
 	var ACTION_TEXT = { probe: '连通性探测', sync: '同步', apply: '应用', rollback: '回滚', nezha_pull: '哪吒拉取', vps_deploy: '一键部署' };
 
+	// Outcome of a final task: the colour follows result_code where an action
+	// maps it (closed table), never state alone. nezha_pull ends "succeeded"
+	// for every outcome, so NEZHA_UNKNOWN is shown amber, never as success.
+	var OUTCOME = {
+		nezha_pull: {
+			NEZHA_OK: [ 'ok', '全部成功', 'ok' ], NEZHA_PARTIAL: [ 'warn', '部分成功', 'partial' ],
+			NEZHA_UNKNOWN: [ 'warn', '状态未知', 'unknown' ]
+		}
+	};
+	var STATE_OUTCOME = { succeeded: 'ok', failed: 'bad', recovery_failed: 'bad', timed_out: 'bad', recovered: 'warn' };
+	var NOT_CONFIGURED_RE = /(?:^|;)not_configured(?:;|$)/;
+	// 重试 only where a re-run is safe; apply / rollback / sync never.
+	var RETRY = { probe: 1, nezha_pull: 1 };
+
+	// -> [ tone, label, id ]; tone ok / warn / bad / unknown; id is the
+	// outcome key (unknown, not_configured, ok, partial or the state).
+	function taskOutcome(d, phase) {
+		if (phase === 'stale' || phase === 'timeout') return [ 'unknown', '状态未知', 'unknown' ];
+		var map = OUTCOME[d.action];
+		if (map && d.state === 'succeeded') {
+			if (d.result_code === 'NEZHA_UNKNOWN' && NOT_CONFIGURED_RE.test(String(d.reason || '')))
+				return [ 'warn', '未配置（跳过）', 'not_configured' ];
+			return map[d.result_code] || [ 'warn', '状态未知', 'unknown' ];
+		}
+		return [ STATE_OUTCOME[d.state] || 'unknown', STATE_TEXT[d.state] || d.state, d.state ];
+	}
+
+	// Status micro badge: dot (CSS) + short text; tone ok / warn / bad / muted.
+	function badge(doc, tone, text, attrs) {
+		return h(doc, 'span', Object.assign({ 'class': 'hn-badge', 'data-tone': tone || 'muted', text: text }, attrs));
+	}
+
+	// Overview metric tile: label over a tabular value.
+	function metric(doc, label, value, tone) {
+		return h(doc, 'div', { 'class': 'hn-metric', 'data-tone': tone || 'muted' }, [
+			h(doc, 'span', { 'class': 'hn-metric-label', text: label }), h(doc, 'b', { text: value })
+		]);
+	}
+
+	// Raw codes, reason and log tail: collapsed fold, text only; null if empty.
+	function techFold(doc, code, reason, tail) {
+		var t = Array.isArray(tail) ? tail.join('\n') : '';
+		if (!code && !reason && !t) return null;
+		return h(doc, 'details', { 'class': 'hn-fold hn-tech' }, [ h(doc, 'summary', { text: '查看技术日志' }),
+			code ? h(doc, 'code', { text: code }) : null, reason ? h(doc, 'span', { text: ' ' + reason }) : null,
+			t ? h(doc, 'pre', { 'class': 'hn-task-log', text: t }) : null ]);
+	}
+
+	// Chinese sentence in n; the raw code goes into the collapsed fold.
+	function say(n, text, code) {
+		n.textContent = text;
+		var f = code && techFold(n.ownerDocument, code);
+		if (f) n.appendChild(f);
+		return n;
+	}
+
 	// task_status poller, one query every HN.TASK_POLL_MS (2 s). stale=true is
 	// shown as "status unknown": the runner can no longer be observed, which
 	// is neither a failure nor offline.
@@ -123,6 +181,7 @@
 		var last = null;
 		var listeners = [];
 		var waiter = null;
+		var act = null;
 
 		function settle(v) {
 			var w = waiter;
@@ -134,26 +193,37 @@
 			clear(node);
 			node.hidden = false;
 			node.setAttribute('data-phase', phase);
+			node.removeAttribute('data-outcome');
 			if (!res.ok) {
 				node.appendChild(h(doc, 'span', { 'class': 'hn-task-state', text: phase === 'stop' ? '无法查询任务' : '查询中断，正在重试' }));
-				node.appendChild(h(doc, 'code', { text: res.code }));
+				node.appendChild(techFold(doc, res.code || '—'));
 				return;
 			}
-			var d = res.data;
-			var unknown = phase === 'stale' || phase === 'timeout';
-			var label = unknown ? '状态未知' : (STATE_TEXT[d.state] || d.state);
+			var d = res.data, oc = null;
+			var label = STATE_TEXT[d.state] || d.state;
+			if (phase === 'final' || phase === 'stale' || phase === 'timeout') {
+				oc = taskOutcome(d, phase);
+				label = oc[1];
+				node.setAttribute('data-outcome', oc[0]);
+			}
 			node.appendChild(h(doc, 'span', { 'class': 'hn-task-action', text: (ACTION_TEXT[d.action] || d.action) + '：' }));
 			node.appendChild(h(doc, 'span', { 'class': 'hn-task-state', text: label }));
 			if (phase === 'stale')
 				node.appendChild(h(doc, 'span', { 'class': 'hn-hint', text: ' 执行进程已不可观察，结果无法确认；请以概览页与快照为准。' }));
 			if (phase === 'timeout')
 				node.appendChild(h(doc, 'span', { 'class': 'hn-hint', text: ' 任务已超出时限，实际结果无法确认；请以概览页与快照为准。' }));
-			if (d.result_code)
-				node.appendChild(h(doc, 'code', { text: d.result_code }));
+			var s = (Date.parse(d.finished_at) - Date.parse(d.started_at)) / 1000;
+			if (s >= 0)
+				node.appendChild(h(doc, 'span', { 'class': 'hn-time', text: ' · 用时 ' + (s < 60 ? '' : Math.floor(s / 60) + ' 分 ') + Math.round(s % 60) + ' 秒' }));
 			if (typeof d.generation_id === 'string' && d.generation_id)
 				node.appendChild(h(doc, 'span', { 'class': 'hn-task-gen', text: ' 代际 ' + d.generation_id }));
-			if (Array.isArray(d.log_tail) && d.log_tail.length)
-				node.appendChild(h(doc, 'pre', { 'class': 'hn-task-log', text: d.log_tail.join('\n') }));
+			// Contextual action by outcome id: 去配置 (not_configured) or 重试
+			// (unknown, probe / nezha_pull only).
+			var a = act && oc && act(oc[2] === 'not_configured' ? 'cfg' : oc[2] === 'unknown' && RETRY[d.action] ? 'retry' : '', d);
+			if (a)
+				node.appendChild(h(doc, 'button', { type: 'button', 'class': 'btn cbi-button hn-task-act', text: a[0], onclick: a[1] }));
+			var f = techFold(doc, d.result_code, d.reason, d.log_tail);
+			if (f) node.appendChild(f);
 		}
 
 		function tick(id) {
@@ -193,7 +263,9 @@
 			},
 			active: function () { return current !== null; },
 			last: function () { return last; },
-			onUpdate: function (f) { listeners.push(f); }
+			onUpdate: function (f) { listeners.push(f); },
+			// f(kind 'cfg' | 'retry' | '', data) -> [ label, onclick ] | null
+			onAction: function (f) { act = f; }
 		};
 	}
 
@@ -543,4 +615,9 @@
 	HN.createSecretInput = createSecretInput;
 	HN.createQr = createQr;
 	HN.STATE_TEXT = STATE_TEXT;
+	HN.taskOutcome = taskOutcome;
+	HN.badge = badge;
+	HN.techFold = techFold;
+	HN.say = say;
+	HN.metric = metric;
 }));

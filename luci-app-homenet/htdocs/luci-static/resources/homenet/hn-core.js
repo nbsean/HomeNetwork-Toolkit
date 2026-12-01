@@ -375,6 +375,36 @@
 		return n.toFixed(1) + ' ' + u[i];
 	}
 
+	// Snapshot times (RQ-2): shown in UTC as "YYYY-MM-DD HH:mm". Accepts epoch
+	// seconds, RFC3339 and the backend form "2006-01-02 15:04:05.000000000
+	// -0700"; the offset is folded into UTC, fraction and zone are dropped.
+	// Unparseable input is returned as is, empty input as "—".
+	var TIME_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:[.,]\d+)?)?\s*(Z|UTC|[+-]\d{2}:?\d{2})?$/i;
+
+	function fmtTime(x) {
+		if (x === null || x === undefined || x === '') return '—';
+		var ms, s = String(x).trim(), m;
+		if (typeof x === 'number' || /^\d{9,11}$/.test(s)) {
+			ms = Number(s) * 1000;
+		} else if ((m = TIME_RE.exec(s))) {
+			if (+m[2] < 1 || +m[2] > 12 || +m[3] < 1 || +m[3] > 31 || +m[4] > 23 || +m[5] > 59 || +(m[6] || 0) > 59) return String(x);
+			var z = (m[7] || 'Z').toUpperCase(), off = 0;
+			if (z !== 'Z' && z !== 'UTC') {
+				z = z.replace(':', '');
+				off = (z.charAt(0) === '-' ? -1 : 1) * (parseInt(z.slice(1, 3), 10) * 60 + parseInt(z.slice(3, 5), 10));
+			}
+			ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
+			if (new Date(ms).getUTCDate() !== +m[3]) return String(x);
+			ms -= off * 60000;
+		} else {
+			return String(x);
+		}
+		var t = new Date(ms);
+		if (!isFinite(ms) || isNaN(t.getTime())) return String(x);
+		var p = function (n) { return (n < 10 ? '0' : '') + n; };
+		return t.getUTCFullYear() + '-' + p(t.getUTCMonth() + 1) + '-' + p(t.getUTCDate()) + ' ' + p(t.getUTCHours()) + ':' + p(t.getUTCMinutes());
+	}
+
 	HN.REAL_METHODS = Object.keys(REAL);
 	HN.PENDING_METHODS = PENDING.slice();
 	HN.SUB_KEY = SUB_KEY;
@@ -386,5 +416,6 @@
 	HN.createApi = createApi;
 	HN.taskPhase = taskPhase;
 	HN.fmtBytes = fmtBytes;
+	HN.fmtTime = fmtTime;
 	HN.TASK_POLL_MS = 2000;
 }));

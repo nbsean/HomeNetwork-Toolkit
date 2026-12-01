@@ -1,4 +1,4 @@
-import { test, expect, VIEWPORTS, THEMES, TABS, loginQwrt, openTab, noHorizontalOverflow, shot, modal } from '../fixtures';
+import { test, expect, VIEWPORTS, THEMES, TABS, loginQwrt, openTab, noHorizontalOverflow, shot, elShot, modal } from '../fixtures';
 import { openDeploy, fillDeploy } from '../functional/deploy-helpers';
 
 // Matrix: 3 viewports x light / dark. Every page of the console must fit the
@@ -16,6 +16,15 @@ for (const vp of VIEWPORTS) {
       }
       await noHorizontalOverflow(page, `${vp.w} ${theme} overview`);
       await shot(page, `home-${vp.w}x${vp.h}-${theme}`);
+      // PR-UI-4: metric strip and snapshot cards.
+      const sz = `${vp.w}x${vp.h}-${theme}`;
+      await expect(page.locator('.hn-metrics > .hn-metric')).toHaveCount(4);
+      await elShot(page.locator('.hn-metrics'), `dash-metrics-${sz}`);
+      await openTab(page, '维护与同步');
+      const snaps = page.locator('ul.hn-snaps');
+      await expect(snaps.locator('> li.hn-snap')).toHaveCount(2);
+      await noHorizontalOverflow(page, `${vp.w} ${theme} snapshot cards`);
+      await elShot(snaps, `snap-cards-${sz}`);
       for (const t of TABS) {
         await openTab(page, t);
         await noHorizontalOverflow(page, `${vp.w} ${theme} ${t}`);
@@ -73,6 +82,31 @@ for (const vp of VIEWPORTS) {
       await noHorizontalOverflow(page, `${tag} node modes missing`);
       await shot(page, `node-modes-missing-${size}`);
       await page.keyboard.press('Escape');
+      // PR-UI-4 Nezha states: not configured (pull held off) and NEZHA_UNKNOWN pull_budget.
+      const nzh = page.locator('.hn-nezha-host');
+      await stub.set({ noNodeModes: false, nezhaConfigured: false });
+      await openTab(page, '维护与同步');
+      await expect(nzh.locator('.hn-nezha-pullstate .hn-badge')).toHaveText('未配置（跳过）');
+      await expect(nzh.getByRole('button', { name: '立即拉取' })).toBeDisabled();
+      await noHorizontalOverflow(page, `${tag} nezha not configured`);
+      await elShot(nzh, `nezha-unconfigured-${size}`);
+      await stub.set({ nezhaConfigured: true, nezhaPull: 'unknown' });
+      await openTab(page, '维护与同步');
+      await nzh.getByRole('button', { name: '立即拉取' }).click();
+      await expect(page.locator('.hn-taskbar')).toHaveAttribute('data-outcome', 'warn', { timeout: 20_000 });
+      await expect(nzh.locator('.hn-nezha-pullstate .hn-badge')).toHaveText('状态未知');
+      await noHorizontalOverflow(page, `${tag} nezha unknown`);
+      await shot(page, `nezha-unknown-${size}`);
+      // Task bar technical log: collapsed by default, then opened.
+      const tbar = page.locator('.hn-taskbar');
+      await expect(tbar.locator('details.hn-tech')).not.toHaveAttribute('open');
+      expect(await tbar.innerText()).not.toContain('NEZHA_UNKNOWN');
+      await elShot(tbar, `task-techlog-collapsed-${size}`);
+      await tbar.locator('details.hn-tech summary').click();
+      await expect(tbar.locator('details.hn-tech pre.hn-task-log')).toBeVisible();
+      await expect(tbar.locator('details.hn-tech code')).toHaveText('NEZHA_UNKNOWN');
+      await noHorizontalOverflow(page, `${tag} techlog open`);
+      await elShot(tbar, `task-techlog-open-${size}`);
     });
   }
 }

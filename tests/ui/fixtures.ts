@@ -1,4 +1,4 @@
-import { test as base, expect, Page, APIRequestContext } from '@playwright/test';
+import { test as base, expect, Page, APIRequestContext, Locator } from '@playwright/test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -26,7 +26,14 @@ export type Scenario = {
   intentSet?: 'ok' | 'conflict' | 'validation';
   report?: 'clean' | 'warn' | 'fail' | 'stale';
   applyStale?: boolean;
-  nezhaPull?: 'ok' | 'timeout';
+  /** not_configured: succeeded + NEZHA_UNKNOWN reason not_configured; unknown: same with reason pull_budget. */
+  nezhaPull?: 'ok' | 'timeout' | 'not_configured' | 'unknown';
+  /** false: nezha_status.configured=false (enabled false, no VPS). */
+  nezhaConfigured?: boolean;
+  /** task_status started_at / finished_at of non-deploy tasks. */
+  taskTimes?: 'both' | 'no_start' | 'no_finish';
+  /** Non-deploy actions whose task ends timed_out with E_TIMEOUT. */
+  timeoutActions?: string[];
   deploy?: 'ok' | 'imported' | 'failed' | 'timeout' | 'running' | 'pending_tx' | 'validation';
   deployReason?: string;
   deployPatReject?: boolean;
@@ -140,6 +147,84 @@ export async function noHorizontalOverflow(page: Page, label: string) {
 export async function shot(page: Page, name: string) {
   fs.mkdirSync(SHOTS, { recursive: true });
   await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true });
+}
+
+/** Screenshot of one element (scrolled into view). */
+export async function elShot(loc: Locator, name: string) {
+  fs.mkdirSync(SHOTS, { recursive: true });
+  await loc.scrollIntoViewIfNeeded();
+  await loc.screenshot({ path: path.join(SHOTS, `${name}.png`) });
+}
+
+/** Resolved rgb() of a .hn-root custom property (e.g. --hn-amber) in the current theme. */
+export async function rootVarColor(page: Page, name: string) {
+  return page.evaluate((v) => {
+    const probe = document.createElement('span');
+    probe.style.color = `var(${v})`;
+    document.querySelector('.hn-root')!.appendChild(probe);
+    const c = getComputedStyle(probe).color;
+    probe.remove();
+    return c;
+  }, name);
+}
+
+/** PR-UI-4 technical log: every raw code is absent from the visible text of scope, present in a
+ * closed details.hn-tech (no open attribute) and visible once the first fold is opened. */
+export async function techLogFolded(scope: Locator, codes: string[], label: string) {
+  const fold = scope.locator('details.hn-tech');
+  await expect(fold.first(), `${label}: technical log fold`).toBeVisible();
+  const n = await fold.count();
+  for (let i = 0; i < n; i++) {
+    await expect(fold.nth(i), `${label}: fold ${i} open by default`).not.toHaveAttribute('open');
+    expect(await fold.nth(i).evaluate((d) => (d as HTMLDetailsElement).open)).toBe(false);
+  }
+  await expect(fold.first().locator('summary')).toHaveText('查看技术日志');
+  const visible = await scope.innerText();
+  for (const c of [...codes, '[homenet]', '[WARN]']) expect(visible, `${label}: ${c} visible outside the fold`).not.toContain(c);
+  const folded = (await fold.allTextContents()).join('\n');
+  for (const c of codes) expect(folded, `${label}: ${c} missing from the fold`).toContain(c);
+  const f = fold.filter({ hasText: codes[0] }).first();
+  await f.locator('summary').click();
+  await expect(f).toHaveAttribute('open', '');
+  const opened = await f.innerText(), inside = (await f.textContent()) || '';
+  for (const c of codes) if (inside.includes(c)) expect(opened, `${label}: ${c} not shown after opening`).toContain(c);
+  await expect(f.locator('code').first()).toBeVisible();
+  await f.locator('summary').click();
+  await expect(f).not.toHaveAttribute('open');
+}
+
+/** WCAG 2.x contrast of each matched element's text colour against its effective
+ * background: the element's own and ancestors' backgrounds composited bottom-up
+ * from the first opaque one (canvas white if none). Colours are normalised through
+ * a 2D canvas so rgb(), rgba(), color(srgb ...) and color-mix results all parse. */
+export async function contrasts(loc: Locator) {
+  return loc.evaluateAll((ns) => {
+    const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+    const cx = cv.getContext('2d', { willReadFrequently: true })!;
+    const rgba = (c: string): number[] => {
+      cx.clearRect(0, 0, 1, 1); cx.fillStyle = '#000'; cx.fillStyle = c; cx.fillRect(0, 0, 1, 1);
+      const d = cx.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255];
+    };
+    const over = (top: number[], bot: number[]) => [0, 1, 2].map((i) => top[i] * top[3] + bot[i] * (1 - top[3])).concat(1);
+    const lum = (c: number[]) => {
+      const f = (v: number) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+      return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]);
+    };
+    return ns.map((n) => {
+      const layers: number[][] = [];
+      for (let e: Element | null = n; e; e = e.parentElement) {
+        const b = rgba(getComputedStyle(e).backgroundColor);
+        if (b[3] > 0) layers.push(b);
+        if (b[3] >= 1) break;
+      }
+      let bg = [255, 255, 255, 1];
+      for (let i = layers.length - 1; i >= 0; i--) bg = over(layers[i], bg);
+      const fg = over(rgba(getComputedStyle(n).color), bg);
+      const a = lum(fg), b = lum(bg);
+      return { text: (n.textContent || '').trim().slice(0, 24), fg: fg.slice(0, 3).map(Math.round).join(','), bg: bg.slice(0, 3).map(Math.round).join(','),
+        ratio: Math.round(((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)) * 100) / 100 };
+    });
+  });
 }
 
 export async function storageIsEmpty(page: Page) {

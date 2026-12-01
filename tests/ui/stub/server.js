@@ -28,10 +28,16 @@ const STUB_DIR = __dirname;
 const USER = 'root';
 const PASS = 'qa-fixture-pw';
 const NOW = '2026-01-01T00:00:00Z';
+const FINISHED = '2026-01-01T00:01:05Z'; // 65 s after NOW: task bar shows 用时 1 分 5 秒
+// Device-local mtimes with a +0800 offset (platform.go ModTime format), so
+// the UI must fold the zone into UTC: 2026-01-01 03:04 +0800 is the previous
+// UTC day (2025-12-31 19:04); 08:30:59.999999999 +0800 is 00:30 UTC
+// (truncated, never rounded up). latest_epoch = 2026-01-02T00:30:59Z.
 const SNAPS = [
-	{ name: 'openclash-backup-20260101-000000-1-aaaaaaaa.tar.gz', size: 20480, mtime: '2026-01-01 00:00:00.000000000 +0000' },
-	{ name: 'openclash-backup-20260102-000000-2-bbbbbbbb.tar.gz', size: 3145728, mtime: '2026-01-02 00:00:00.000000000 +0000' }
+	{ name: 'openclash-backup-20260101-000000-1-aaaaaaaa.tar.gz', size: 20480, mtime: '2026-01-01 03:04:05.000000000 +0800' },
+	{ name: 'openclash-backup-20260102-000000-2-bbbbbbbb.tar.gz', size: 3145728, mtime: '2026-01-02 08:30:59.999999999 +0800' }
 ];
+const SNAPS_LATEST_EPOCH = 1767313859;
 const WRITE = /^task_start_/;
 
 function defaults() {
@@ -47,7 +53,18 @@ function defaults() {
 		intentSet: 'ok',       // 'ok' | 'conflict' | 'validation'
 		report: 'clean',       // render_report: 'clean' | 'warn' | 'fail' | 'stale'
 		applyStale: false,     // task_start_apply{generation_id} answers E_STALE
-		nezhaPull: 'ok',       // task_start_nezha_pull result: 'ok' | 'timeout'
+		// task_start_nezha_pull result: 'ok' | 'timeout' | 'not_configured'
+		// (succeeded, NEZHA_UNKNOWN, reason not_configured) | 'unknown'
+		// (succeeded, NEZHA_UNKNOWN, reason pull_budget)
+		nezhaPull: 'ok',
+		// false: nezha_status.configured=false (enabled false, NEZHA_UNKNOWN
+		// reason not_configured, no VPS); a started pull then ends not_configured
+		nezhaConfigured: true,
+		// task_status times of non-deploy tasks: 'both' (started NOW, finished
+		// 65 s later) | 'no_start' (started_at null) | 'no_finish' (finished_at null)
+		taskTimes: 'both',
+		// non-deploy actions whose task ends timed_out / E_TIMEOUT (e.g. [ 'apply' ])
+		timeoutActions: [],
 		// task_start_vps_deploy: 'ok' | 'imported' | 'failed' | 'timeout' |
 		// 'running' (never ends) | 'pending_tx' (start answers E_PENDING_TX) |
 		// 'validation' (start answers E_VALIDATION with deployErrors)
@@ -263,6 +280,11 @@ function reportBody() {
 }
 
 function nezhaStatus() {
+	if (scn.nezhaConfigured === false)
+		return env('nezha_status', {
+			enabled: false, configured: false, export_path: '/etc/homenet/export/nezha', cache_readable: true,
+			pulled_at: null, result_code: 'NEZHA_UNKNOWN', reason: 'not_configured', warnings: [], vps: []
+		});
 	return env('nezha_status', {
 		enabled: true, configured: true, export_path: '/etc/homenet/export/nezha', cache_readable: true,
 		pulled_at: NOW, result_code: 'NEZHA_PARTIAL', reason: null,
@@ -363,7 +385,7 @@ function homenet(method, p) {
 			summary: { pass: 1, warn: 1, fail: 0, unknown: 0 }
 		});
 	case 'snapshots':
-		return env('snapshots', { dir: '/root/openclash_backups', total: SNAPS.length, truncated: false, latest_epoch: 1767312000, latest_mtime: SNAPS[1].mtime, snapshots: SNAPS });
+		return env('snapshots', { dir: '/root/openclash_backups', total: SNAPS.length, truncated: false, latest_epoch: SNAPS_LATEST_EPOCH, latest_mtime: SNAPS[1].mtime, snapshots: SNAPS });
 	case 'task_status': {
 		const keys = Object.keys(p).filter((k) => k !== 'ubus_rpc_session');
 		if (keys.length !== 1 || typeof p.task_id !== 'string' || !/^t-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/.test(p.task_id))
@@ -373,14 +395,19 @@ function homenet(method, p) {
 		t.polls++;
 		if (t.action === 'vps_deploy') return deployStatus(p.task_id, t);
 		const done = !scn.stale && t.polls >= scn.taskPolls;
-		const timeout = done && t.action === 'nezha_pull' && scn.nezhaPull === 'timeout';
-		const rc = !done ? null : timeout ? 'E_TIMEOUT' : t.action === 'probe' ? 'PROBE_OK' : t.action === 'nezha_pull' ? 'NEZHA_OK' : 'OK';
+		const nz = t.action === 'nezha_pull' ? (scn.nezhaConfigured === false ? 'not_configured' : scn.nezhaPull) : '';
+		const timeout = done && (nz === 'timeout' || scn.timeoutActions.indexOf(t.action) >= 0);
+		const nzUnknown = nz === 'not_configured' || nz === 'unknown';
+		const rc = !done ? null : timeout ? 'E_TIMEOUT' : t.action === 'probe' ? 'PROBE_OK' : nzUnknown ? 'NEZHA_UNKNOWN' : nz ? 'NEZHA_OK' : 'OK';
+		// taskrun_nezha_pull.go:30 (not_configured), nezha/pull.go:90,102 (pull_budget)
+		const nzReason = nz === 'not_configured' ? 'not_configured' : nz === 'unknown' ? 'pull_budget' : 'warnings=pat_scope_unbounded';
 		return env('task_status', {
 			task_id: p.task_id, action: t.action, state: !done ? 'running' : timeout ? 'timed_out' : 'succeeded', stale: scn.stale && !done,
-			accepted_at: NOW, started_at: NOW, finished_at: done ? NOW : null, deadline_seconds: t.action === 'nezha_pull' ? 90 : 60,
+			accepted_at: NOW, started_at: scn.taskTimes === 'no_start' ? null : NOW,
+			finished_at: done && scn.taskTimes !== 'no_finish' ? FINISHED : null, deadline_seconds: t.action === 'nezha_pull' ? 90 : 60,
 			exit_code: done ? (timeout ? 124 : 0) : null, result_code: rc,
-			reason: done && t.action === 'nezha_pull' && !timeout ? 'warnings=pat_scope_unbounded' : null,
-			generation_id: t.action === 'apply' || t.action === 'sync' ? GEN : null, log_tail: [ 'qa step ' + t.polls ]
+			reason: done && nz && !timeout ? nzReason : null,
+			generation_id: t.action === 'apply' || t.action === 'sync' ? GEN : null, log_tail: [ '[homenet] qa step ' + t.polls, '[WARN] qa-canary-log-line' ]
 		});
 	}
 	case 'task_start_probe':
