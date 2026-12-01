@@ -68,7 +68,7 @@ HomeNetwork-Toolkit 是一套面向 OpenWrt 家庭路由器的声明式运维工
 | v3→v4 订阅缓存预置 | 首次 v4 apply 时，如果某个 v4 订阅 URL 与 v3 订阅完全相同，就复用 v3 已有的 provider 缓存作为种子（PR #13）。预置失败只给出警告，不会中断事务 | 已发布 · 1.0.0-11 |
 | Smart 改写容忍 | OpenClash 开启 Smart 时，会把渲染出的 `url-test` / `load-balance` 组改写为 `smart`。v4 运行时漂移检查只容忍这一种改写（PR #14） | 已发布 · 1.0.0-12 |
 | DNS 跟随落地组 | 编译器按规则顺序生成 `nameserver-policy`，让远端 DoH 带上 `#<落地组>` 跟随对应出口；`respect-rules: false`；国内与直连优先的目标走国内 DoH。运行时 DNS 段同样纳入漂移检查（PR #16） | 已发布 · 1.0.0-13 |
-| LuCI 1 / LuCI 2 双支持 | LuCI 2 使用 JS 视图，LuCI 1 使用 Lua 控制器加 `.htm`。菜单包括“运行总览”“安全审计与快照”“HomeNet 控制台” | 已发布（luci-app-homenet 1.0.0-12） |
+| LuCI 1 / LuCI 2 双支持 | LuCI 2 使用 JS 视图，LuCI 1 使用 Lua 控制器加 `.htm`。菜单包括“运行总览”“安全审计与快照”“HomeNet 控制台” | 已发布（luci-app-homenet 1.0.0-13） |
 | 只读体检与辅助脚本 | `homenet doctor`（内存/OOM、fw3/fw4 WAN 端口边界、Fake-IP/DNS 等）；`homenet backup` / `audit` / `diag` 调用随包安装的 bash 脚本 | 已发布 · 1.0.0-4 |
 | `pull-vps` / `export` | 通过受限 SSH 拉取 VPS 参数并回填 v3 `secrets.yaml`；导出单文件 OpenClash YAML（v3 路径） | 已发布 · 1.0.0-4 |
 
@@ -108,7 +108,7 @@ sh luci-app-homenet/build-ipk.sh ./ipk
 
 ```sh
 opkg update            # 用于从软件源解析 bash 依赖
-opkg install ./homenet_1.0.0-13_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-12_all.ipk
+opkg install ./homenet_1.0.0-13_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-13_all.ipk
 ```
 
 `luci-app-homenet` 安装后会清理 LuCI 缓存并重载 rpcd。

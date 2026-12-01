@@ -421,6 +421,7 @@
 			HN.clear(mount);
 			[ h('h2', { text: 'HomeNet 控制台' }), banner.node, tabs, taskbar.node, body ].forEach(function (n) { rootNode.appendChild(n); });
 			mount.appendChild(rootNode);
+			HN.syncTheme(rootNode);
 			return show(opts.page || 'overview');
 		});
 
