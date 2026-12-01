@@ -435,7 +435,8 @@ test('overview: audit_v4 folded details and the router_addrs hint; Chinese UCI l
 	assert.match(mount.textContent, /虚拟 IP 模式/);
 	assert.match(mount.textContent, /Meta 内核/);
 	assert.match(mount.textContent, /仅在同步（sync）时采集；路由器接口 IP 变化后须重新同步/);
-	const fold = mount.find((n) => n.tagName === 'details')[0];
+	// PR-ENV-CHECK: the E6 card adds its own fold before; pick the audit fold.
+	const fold = mount.find((n) => n.tagName === 'details' && n.find((k) => k.tagName === 'h4').length)[0];
 	assert.deepEqual(fold.find((n) => n.tagName === 'h4').map((n) => n.textContent), ['拓扑防成环', '高敏隔离', 'C1–C10 规则顺序']);
 	assert.equal(fold.find((n) => n.tagName === 'li' && n.attrs['data-status'] === 'warn').length, 1);
 	assert.match(mount.textContent, /未通过/);
@@ -945,4 +946,57 @@ test('UI-F19: WAN hint wording (read-only check, never modifies the firewall)', 
 	const wan = mount.find((n) => n.className === 'hn-wan')[0];
 	assert.equal(wan.textContent, '仅只读检查、绝不修改防火墙放行；同步 (sync) 任务日志会提示未见放行规则的端口');
 	assert.doesNotMatch(wan.textContent, /不检查/);
+});
+// PR-ENV-CHECK E6: the runtime environment card renders status.env (state
+// badge, F/W counts, core, firewall, UTC time; checks folded), maps the 33
+// codes to Chinese, shows unknown codes raw and never starts a check.
+const ENV_CODES = ['bash_missing', 'ca_bundle_missing', 'core_exec_failed', 'core_missing', 'core_version_alpha', 'core_version_old',
+	'core_version_unreadable', 'curl_missing', 'dep_dnsmasq_full_missing', 'dep_ip_full_missing', 'dep_jsonfilter_missing',
+	'dep_kmod_tun_missing', 'dep_unzip_missing', 'dns_ipv6_uci_mismatch', 'firewall_none', 'intent_protocol_unsupported', 'ip_missing',
+	'mem_low', 'netstat_ss_missing', 'nslookup_missing', 'openclash_config_missing', 'openclash_init_missing', 'openclash_not_installed',
+	'openclash_version_untested', 'overlay_space_low', 'pkg_db_unreadable', 'ruby_missing', 'ruby_yaml_missing',
+	'smart_enabled_unsupported', 'tmp_space_low', 'tproxy_module_missing', 'ubus_missing', 'uci_missing'];
+
+test('E6: env code map is exactly the frozen 33-code closed set, short Chinese text', () => {
+	const HN = load();
+	assert.deepEqual(Object.keys(HN.ENV_TEXT).sort(), ENV_CODES);
+	for (const c of ENV_CODES) assert.ok(HN.ENV_TEXT[c].length <= 24 && /[\u4e00-\u9fff]/.test(HN.ENV_TEXT[c]), c);
+});
+
+test('E6: runtime environment card after 配置与运行, four states, unknown code raw', async () => {
+	const envOf = (state, checks, extra) => Object.assign({ schema_version: 1, state, cache_state: 'present', stale: false, source: 'doctor_env',
+		probe_state: 'skipped_low_mem', checked_at: '2026-12-01T00:00:00Z', mem_available_kib: 40000,
+		core: { version: 'v1.19.34', flavor: 'meta' }, capabilities: { smart: 'unsupported', anytls_out: 'supported', anytls_in: 'supported',
+			trojan_in: 'supported', hysteria2: 'unknown', direct_nameserver: 'supported' }, firewall: 'fw4',
+		counts: { fatal: checks.filter((c) => c.level === 'fatal').length, warn: checks.filter((c) => c.level === 'warn').length, info: 0 }, checks }, extra);
+	for (const [env, badge, text] of [
+		[envOf('ok', []), 'ok', '正常'],
+		[envOf('warn', [{ code: 'mem_low', level: 'warn' }, { code: 'zz_new_code', level: 'warn' }], { stale: true }), 'warn', '有警告'],
+		[envOf('bad', [{ code: 'core_missing', level: 'fatal' }]), 'bad', '有严重问题'],
+		[{ schema_version: 1, state: 'not_checked', cache_state: 'missing', stale: false, source: null, probe_state: 'not_run', checked_at: null,
+			mem_available_kib: null, core: { version: null, flavor: 'unknown' }, capabilities: {}, firewall: 'unknown', counts: { fatal: 0, warn: 0, info: 0 }, checks: [] }, 'muted', '未检测']
+	]) {
+		const HN = load();
+		const be = v4Backend(HN, { status: { ok: true, schema_version: 1, tx: { pending_present: false }, env } });
+		const { mount } = await open(HN, be);
+		const h3 = mount.find((n) => n.tagName === 'h3').map((n) => n.textContent);
+		assert.equal(h3.indexOf('运行环境'), h3.indexOf('配置与运行') + 1, h3.join(','));
+		const card = mount.find((n) => n.tagName === 'h3' && n.textContent === '运行环境')[0].parentNode;
+		const head = card.find((n) => n.className === 'hn-env-head')[0];
+		const b = head.find((n) => n.className === 'hn-badge');
+		assert.equal(b[0].attrs['data-tone'], badge);
+		assert.equal(b[0].textContent, text);
+		assert.match(head.textContent, new RegExp('严重 ' + env.counts.fatal + '.*警告 ' + env.counts.warn));
+		if (env.checked_at) assert.match(card.textContent, /v1\.19\.34 \/ meta.*fw4.*2026-12-01T00:00:00Z/);
+		else assert.match(card.textContent, /尚未检测/);
+		if (env.stale) assert.match(head.textContent, /结果可能过期/);
+		const fold = card.find((n) => n.tagName === 'details')[0];
+		assert.ok(fold && !fold.attrs.open, 'details folded');
+		if (badge === 'warn') {
+			assert.match(fold.textContent, /警告：可用内存低于 24 MiB mem_low/);
+			assert.match(fold.textContent, /zz_new_code zz_new_code/, 'unknown code shown raw');
+			assert.match(fold.textContent, /内存不足，已跳过/);
+		}
+		assert.ok(!be.calls.some((c) => /^task_start_/.test(c[0])), 'the card never starts a task');
+	}
 });

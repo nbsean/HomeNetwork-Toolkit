@@ -74,7 +74,8 @@ function defaults() {
 		deployErrors: [ { path: 'vps_id', code: 'enum' }, { path: 'odd.path[0]', code: 'pattern' } ],
 		noNodeModes: false,    // intent_get.enums without node_modes (older backend)
 		emptyWhitelist: false, // intent.nezha.vps_whitelist = [] (applied by reset)
-		reportNoGen: false     // render_report.generation_id = ''
+		reportNoGen: false,    // render_report.generation_id = ''
+		env: 'warn'            // status.env: 'ok' | 'warn' | 'bad' | 'not_checked' (PR-ENV-CHECK E6)
 	};
 }
 
@@ -99,6 +100,22 @@ function reset(over) {
 	secrets = fixtureSecrets();
 	intentDoc = fixtureIntent();
 	if (scn.emptyWhitelist) intentDoc.nezha.vps_whitelist = [];
+}
+
+// status.env fixture (frozen schema_version 1); not_checked is the constant
+// cache-missing shape.
+function envFixture(state) {
+	const u = 'unknown';
+	const checks = { ok: [], warn: [ { code: 'mem_low', level: 'warn' }, { code: 'dep_unzip_missing', level: 'info' } ],
+		bad: [ { code: 'core_missing', level: 'fatal' }, { code: 'dns_ipv6_uci_mismatch', level: 'warn' } ] }[state];
+	if (!checks) return { schema_version: 1, state: 'not_checked', cache_state: 'missing', stale: false, source: null, probe_state: 'not_run',
+		checked_at: null, mem_available_kib: null, core: { version: null, flavor: u }, capabilities: { smart: u, anytls_out: u, anytls_in: u,
+		trojan_in: u, hysteria2: u, direct_nameserver: u }, firewall: u, counts: { fatal: 0, warn: 0, info: 0 }, checks: [] };
+	const n = (l) => checks.filter((c) => c.level === l).length;
+	return { schema_version: 1, state, cache_state: 'present', stale: false, source: 'doctor_env', probe_state: 'skipped_low_mem',
+		checked_at: NOW, mem_available_kib: 41000, core: { version: 'v1.19.34', flavor: 'meta' }, capabilities: { smart: 'unsupported',
+		anytls_out: 'supported', anytls_in: 'supported', trojan_in: 'supported', hysteria2: 'supported', direct_nameserver: 'supported' },
+		firewall: 'fw4', counts: { fatal: n('fatal'), warn: n('warn'), info: n('info') }, checks };
 }
 
 function env(method, extra) {
@@ -373,7 +390,8 @@ function homenet(method, p) {
 			uci: { enable: '1', smart_enable: '0', core_type: 'Meta', operation_mode: 'fake-ip', mixed_port: '7890' },
 			tx: { state_present: scn.pending, pending_present: scn.pending, state: scn.pending ? '已加载' : '未知',
 				phase: scn.pending ? 'staged' : null, generation_id: null, updated_at_utc: null, history_proven: false, source: '/etc/homenet/tx-state.json' },
-			warnings: []
+			warnings: [],
+			env: envFixture(scn.env)
 		});
 	case 'audit':
 		return env('audit', {

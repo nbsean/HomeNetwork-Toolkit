@@ -41,6 +41,7 @@ export type Scenario = {
   noNodeModes?: boolean;
   emptyWhitelist?: boolean;
   reportNoGen?: boolean;
+  env?: 'ok' | 'warn' | 'bad' | 'not_checked';
 };
 
 export type LogEntry = { t: number; object: string; method: string; sid: string; params: Record<string, unknown>; reply?: string };

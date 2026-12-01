@@ -71,6 +71,26 @@
 		return UCI_TEXT[v] ? v + '（' + UCI_TEXT[v] + '）' : v;
 	}
 
+	// E6 status.env: code -> short Chinese text; unknown codes show raw.
+	var ENV_TEXT = {
+		openclash_not_installed: '未安装 OpenClash', openclash_init_missing: '缺少 OpenClash 启动脚本',
+		openclash_config_missing: '缺少 OpenClash UCI 配置', uci_missing: '缺少 uci', core_missing: '未找到内核',
+		core_exec_failed: '内核无法运行', core_version_unreadable: '无法读取内核版本', core_version_old: '内核低于 v1.19.2',
+		smart_enabled_unsupported: '已开 Smart 但内核不支持', intent_protocol_unsupported: '配置用到内核不支持的协议',
+		ruby_missing: '缺少 ruby', ruby_yaml_missing: '缺少 ruby-yaml', curl_missing: '缺少 curl',
+		ca_bundle_missing: '缺少 CA 证书', bash_missing: '缺少 bash', ubus_missing: '缺少 ubus', firewall_none: '未识别防火墙',
+		tproxy_module_missing: '缺少 TPROXY 模块', overlay_space_low: 'overlay 空间不足', tmp_space_low: '/tmp 空间不足',
+		mem_low: '可用内存低于 24 MiB', dns_ipv6_uci_mismatch: 'DNS IPv6 与 UCI 不一致', core_version_alpha: 'Alpha 内核，无版本号',
+		openclash_version_untested: 'OpenClash 低于 0.48.002', pkg_db_unreadable: '无法读取软件包库', ip_missing: '缺少 ip',
+		nslookup_missing: '缺少 nslookup', netstat_ss_missing: '缺少 netstat / ss', dep_dnsmasq_full_missing: '缺少 dnsmasq-full',
+		dep_ip_full_missing: '缺少 ip-full', dep_kmod_tun_missing: '缺少 kmod-tun', dep_unzip_missing: '缺少 unzip',
+		dep_jsonfilter_missing: '缺少 jsonfilter'
+	};
+	var ENV_STATE = { ok: [ 'ok', '正常' ], warn: [ 'warn', '有警告' ], bad: [ 'bad', '有严重问题' ] };
+	var ENV_CAP = { supported: '支持', unsupported: '不支持', unknown: '未知' };
+	var ENV_CAP_NAME = { smart: 'Smart', anytls_out: 'AnyTLS 出站', anytls_in: 'AnyTLS 入站', trojan_in: 'Trojan 入站', hysteria2: 'Hysteria2', direct_nameserver: 'direct-nameserver' };
+	var ENV_PROBE = { done: '已探测', skipped_low_mem: '内存不足，已跳过', skipped_busy: '事务进行中，已跳过', not_run: '未探测' };
+
 	var FINDING_GROUPS = [
 		[ /^i1_|^graph/, '拓扑防成环' ], [ /^i2_|^i3_/, '前置隔离' ], [ /^i4_|^sensitive_/, '高敏隔离' ],
 		[ /^rule_/, 'C1–C10 规则顺序' ], [ /inbound/, '入站隔离' ]
@@ -162,6 +182,7 @@
 						[ 'OOM 计数', val(oom.count) ],
 						[ '内核类型（core_type）', uciVal(uci.core_type) ], [ '运行模式（operation_mode）', uciVal(uci.operation_mode) ]
 					]) ]));
+					box.appendChild(renderEnv(d.env));
 					var txRows = [
 						[ '事务状态', val(tx.state) ], [ '未完成事务标记', yesNo(tx.pending_present) ],
 						[ '阶段', val(tx.phase) ], [ '更新时间（UTC）', val(tx.updated_at_utc) ]
@@ -201,6 +222,31 @@
 				HN.metric(doc, 'OOM 计数', val(oc), oc === null ? 'muted' : oc > 0 ? 'warn' : 'ok'),
 				HN.metric(doc, '策略审计', vp === true ? '通过' : vp === false ? '未通过' : '—', vp === true ? 'ok' : vp === false ? 'bad' : 'muted')
 			]);
+		}
+
+		// E6 runtime environment (status.env): state badge, F/W counts, core
+		// and firewall in the head, checks folded. Detected by doctor --env
+		// or sync; this card never starts a check.
+		function renderEnv(e) {
+			e = e || {};
+			var st = ENV_STATE[e.state] || [ 'muted', '未检测' ], c = e.counts || {}, core = e.core || {}, caps = e.capabilities || {};
+			var checks = Array.isArray(e.checks) ? e.checks : [];
+			var head = h('p', { 'class': 'hn-env-head' }, [
+				HN.badge(doc, st[0], st[1]), ' ', HN.badge(doc, c.fatal ? 'bad' : 'muted', '严重 ' + val(c.fatal)), ' ',
+				HN.badge(doc, c.warn ? 'warn' : 'muted', '警告 ' + val(c.warn)),
+				e.stale ? HN.badge(doc, 'warn', '结果可能过期') : ''
+			]);
+			var fold = h('details', { 'class': 'hn-fold' }, [ h('summary', { text: '检测明细（' + checks.length + ' 项）' }),
+				h('ul', { 'class': 'hn-findings' }, checks.map(function (k) {
+					return h('li', { 'data-status': k.level }, [ (SEV_TEXT[k.level] || val(k.level)) + '：' + (ENV_TEXT[k.code] || val(k.code)) + ' ', h('code', { text: val(k.code) }) ]);
+				})),
+				table(Object.keys(ENV_CAP_NAME).map(function (k) { return [ ENV_CAP_NAME[k], ENV_CAP[caps[k]] || val(caps[k]) ]; })
+					.concat([ [ '能力探测', ENV_PROBE[e.probe_state] || val(e.probe_state) ] ]))
+			]);
+			return section('运行环境', [ head, table([
+				[ '内核', val(core.version) + ' / ' + val(core.flavor) ], [ '防火墙', val(e.firewall) ],
+				[ '检测时间（UTC）', e.checked_at ? val(e.checked_at) : '尚未检测（运行 homenet doctor --env 或同步后生成）' ]
+			]), fold ]);
 		}
 
 		// audit_v4: summary on top, findings folded by category.
@@ -458,4 +504,5 @@
 	HN.boot = boot;
 	HN.errText = errText;
 	HN.val = val;
+	HN.ENV_TEXT = ENV_TEXT;
 }));

@@ -68,8 +68,9 @@ This table lists only features merged into `dev`. "Since" is the first `homenet`
 | v3→v4 provider cache seeding | On the first v4 apply, if a v4 subscription URL exactly matches a v3 subscription, the existing v3 provider cache seeds the v4 cache (PR #13). A seeding failure only produces a warning and never fails the transaction | Shipped · 1.0.0-11 |
 | Smart rewrite tolerance | When OpenClash Smart is enabled, it rewrites rendered `url-test` / `load-balance` groups to `smart`. The v4 runtime drift check tolerates exactly this rewrite and nothing else (PR #14) | Shipped · 1.0.0-12 |
 | DNS follows landing groups | The compiler derives `nameserver-policy` in rule order, adding `#<landing group>` to the remote DoH servers so DNS uses the same exit as the traffic. It emits `respect-rules: false`, and domestic and direct-first targets use domestic DoH. The runtime DNS section is included in the drift check (PR #16) | Shipped · 1.0.0-13 |
-| LuCI 1 / LuCI 2 support | JS views on LuCI 2; a Lua controller with `.htm` pages on LuCI 1. Menu pages: runtime overview, security audit & snapshots, HomeNet console | Shipped (luci-app-homenet 1.0.0-14) |
+| LuCI 1 / LuCI 2 support | JS views on LuCI 2; a Lua controller with `.htm` pages on LuCI 1. Menu pages: runtime overview, security audit & snapshots, HomeNet console | Shipped (luci-app-homenet 1.0.0-15) |
 | Read-only checks and helper scripts | `homenet doctor` checks memory/OOM, fw3/fw4 WAN port boundaries, Fake-IP/DNS and more. `homenet backup` / `audit` / `diag` run the bundled bash scripts | Shipped · 1.0.0-4 |
+| Environment check | `homenet doctor --env` (with core `-t` capability probes, skipped below 48 MiB of available memory) and the end of every `sync` run a read-only check of OpenClash, the core version and capabilities, dependencies, firewall, space and memory, cached in `/tmp/homenet/envcheck.json`. `status` only reads that cache and returns it as `env`; the LuCI overview shows a runtime environment card | Shipped · 1.0.0-15 |
 | `pull-vps` / `export` | Pulls VPS parameters over restricted SSH into the v3 `secrets.yaml`, and exports a single-file OpenClash YAML (v3 path) | Shipped · 1.0.0-4 |
 
 ## Requirements
@@ -110,7 +111,7 @@ Copy the two files from `./ipk` to the router, then run:
 
 ```sh
 opkg update            # needed to resolve the bash dependency from the feed
-opkg install ./homenet_1.0.0-14_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-14_all.ipk
+opkg install ./homenet_1.0.0-15_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-15_all.ipk
 ```
 
 After installation, `luci-app-homenet` clears the LuCI caches and reloads rpcd.
@@ -121,6 +122,7 @@ After installation, `luci-app-homenet` clears the LuCI caches and reloads rpcd.
 homenet help            # the five core commands
 homenet help v4         # the v4 subcommands
 homenet doctor          # read-only health check; changes nothing
+homenet doctor --env    # read-only environment check (JSON output); refreshes the LuCI environment card
 ```
 
 **v3 flow** (no `/etc/homenet/intent.json`):
@@ -161,6 +163,7 @@ Go to **Services → HomeNet** (path `admin/services/homenet`). It contains the 
   2. Run `homenet intent import-v3`. It refuses to overwrite existing v4 files.
   3. Run `homenet sync`, then `homenet apply`. The first apply tries to seed the v4 provider cache from the v3 one.
   4. The v3 `secrets.yaml` is never deleted.
+  5. IPv6 behaviour change: v4 defaults to `general.ipv6: true`, which turns on both OpenClash IPv6 transparent proxying (UCI `ipv6_enable`) and AAAA resolution (`ipv6_dns`); v3 forces both to 0. Set `general.ipv6: false` in the intent if you do not want IPv6.
 - **Going back to v3**: the mode depends only on whether `intent.json` exists. Move `/etc/homenet/intent.json` away, and the next `sync` / `apply` takes the v3 path.
 - **Rolling back the config**: run `homenet rollback` to restore the latest snapshot, or `homenet rollback <snapshot file name>` to pick one. If the last apply left an unfinished transaction (`pending` / `tx-state.json`), you must run rollback before you can apply again.
 
