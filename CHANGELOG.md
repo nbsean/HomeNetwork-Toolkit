@@ -32,13 +32,14 @@
 
 ### 构建
 
-- 可复现 IPK 构建（`SOURCE_DATE_EPOCH`），构建需要 GNU tar；CI 测试稳定性加固（PR #12）。
+- 可复现 IPK 构建（固定 `SOURCE_DATE_EPOCH`、排序 tar、数值属主、`gzip -n`），CI 双构建 sha256 一致性校验；构建需要 GNU tar（PR #18）。
+- CI 测试稳定性加固（PR #12）。
 
 ### 已知问题
 
 - Argon 亮色主题下，宿主自带提示框的对比度偏低。
 - Design 主题在 LuCI 2 下不可用（主题自身问题）。
-- `data-argon-mode` 以外的现代 CSS 颜色空间解析留待后续版本。
+- 主题明暗跟随目前按 `rgb()`/`rgba()` 计算宿主背景亮度；若宿主主题使用 `color(srgb …)`、`oklch()`、`display-p3` 或半透明背景，明暗判定可能有误（当前 Bootstrap 与 Argon 不受影响），留待后续版本。
 
 ---
 
