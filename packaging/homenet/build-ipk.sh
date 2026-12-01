@@ -75,6 +75,32 @@ esac
 command -v tar >/dev/null 2>&1 || die "tar is required"
 command -v gzip >/dev/null 2>&1 || die "gzip is required"
 
+# Reproducible archives: GNU tar (--sort, --mtime, --numeric-owner), one
+# timestamp for every entry (SOURCE_DATE_EPOCH, else the last commit time),
+# uid/gid 0, fixed directory modes and gzip without name or time.
+tar --version 2>/dev/null | grep -q GNU || die "GNU tar is required (--sort=name, --mtime, --numeric-owner)"
+if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
+	SOURCE_DATE_EPOCH=$(git -C "$repo_root" log -1 --format=%ct 2>/dev/null) || SOURCE_DATE_EPOCH=
+	if [ -z "$SOURCE_DATE_EPOCH" ]; then
+		SOURCE_DATE_EPOCH=1767225600
+		printf '[homenet-ipk] WARNING: no SOURCE_DATE_EPOCH and no git commit; using fixed %s\n' "$SOURCE_DATE_EPOCH" >&2
+	fi
+fi
+case "$SOURCE_DATE_EPOCH" in
+	''|*[!0-9]*) die "SOURCE_DATE_EPOCH must be a non-negative integer" ;;
+esac
+umask 022
+
+# pack <output.tar.gz> <directory> <member>...
+pack() {
+	p_out=$1 p_dir=$2
+	shift 2
+	( cd "$p_dir" && LC_ALL=C tar --format=gnu --sort=name --mtime="@$SOURCE_DATE_EPOCH" \
+		--owner=0 --group=0 --numeric-owner -cf "$p_out.tar" "$@" ) || return 1
+	gzip -n -9 -c "$p_out.tar" > "$p_out" || return 1
+	rm -f "$p_out.tar"
+}
+
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/homenet-ipk.XXXXXX") || die "mktemp failed"
 trap 'rm -rf "$work_dir"' EXIT HUP INT TERM
 
@@ -118,11 +144,12 @@ EOF
 
 printf '2.0\n' > "$work_dir/debian-binary"
 
-( cd "$ctrl_dir" && tar --owner=0 --group=0 -czf "$work_dir/control.tar.gz" ./control ) || die "control.tar.gz failed"
-( cd "$data_dir" && tar --owner=0 --group=0 -czf "$work_dir/data.tar.gz" ./usr ./lib ) || die "data.tar.gz failed"
+pack "$work_dir/control.tar.gz" "$ctrl_dir" ./control || die "control.tar.gz failed"
+pack "$work_dir/data.tar.gz" "$data_dir" ./usr ./lib || die "data.tar.gz failed"
 
 mkdir -p "$out_dir" || die "cannot create output directory"
 ipk="$out_dir/${PKG_NAME}_${PKG_VERSION}-${PKG_RELEASE}_${pkg_arch}.ipk"
-( cd "$work_dir" && tar --owner=0 --group=0 -czf "$ipk" ./debian-binary ./control.tar.gz ./data.tar.gz ) || die "outer ipk failed"
+pack "$work_dir/outer.tar.gz" "$work_dir" ./debian-binary ./control.tar.gz ./data.tar.gz || die "outer ipk failed"
+mv -f "$work_dir/outer.tar.gz" "$ipk" || die "cannot write $ipk"
 
 printf '[homenet-ipk] wrote %s\n' "$ipk"

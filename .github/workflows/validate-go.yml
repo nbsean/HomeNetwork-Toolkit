@@ -135,6 +135,21 @@ jobs:
           done
           { echo '### SIZE_BASE (homenet '"${ver}-${rel}"')'; echo '```'; cat size-base.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Reproducible homenet IPKs (second build per arch, same sha256)
+        run: |
+          set -eu
+          sleep 2
+          for pair in arm64:aarch64_cortex-a53 arm64:aarch64_generic amd64:x86_64; do
+            arch=${pair%%:*}; pkgarch=${pair#*:}
+            sh packaging/homenet/build-ipk.sh "$pkgarch" "./homenet-$arch" "$RUNNER_TEMP/ipk-repro"
+          done
+          for a in ./ipk/*.ipk; do
+            b="$RUNNER_TEMP/ipk-repro/$(basename "$a")"
+            sha256sum "$a" "$b"
+            [ "$(sha256sum < "$a")" = "$(sha256sum < "$b")" ] || { echo "FAIL: $(basename "$a") is not reproducible"; exit 1; }
+          done
+          echo "IPK_REPRODUCIBLE: $(ls ./ipk/*.ipk | wc -l) homenet IPKs"
+
       - name: Upload SIZE_BASE
         uses: actions/upload-artifact@v4
         with:

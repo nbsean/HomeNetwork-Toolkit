@@ -76,6 +76,18 @@ jobs:
           fi
           echo "IPK_PAYLOAD_CLEAN: $(wc -l < "$x/files.txt") files"
 
+      - name: Reproducible luci-app-homenet IPK (second build, same sha256)
+        if: always()
+        run: |
+          set -eu
+          a=$(ls "$RUNNER_TEMP"/ipk/*.ipk)
+          sleep 2
+          sh luci-app-homenet/build-ipk.sh "$RUNNER_TEMP/ipk-repro"
+          b="$RUNNER_TEMP/ipk-repro/$(basename "$a")"
+          sha256sum "$a" "$b"
+          [ "$(sha256sum < "$a")" = "$(sha256sum < "$b")" ] || { echo "FAIL: luci-app-homenet IPK is not reproducible" >&2; exit 1; }
+          echo "IPK_REPRODUCIBLE: $(sha256sum < "$a" | cut -d' ' -f1) $(stat -c%s "$a") B"
+
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
