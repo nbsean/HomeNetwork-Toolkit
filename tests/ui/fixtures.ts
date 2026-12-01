@@ -32,6 +32,8 @@ export type Scenario = {
   nezhaConfigured?: boolean;
   /** task_status started_at / finished_at of non-deploy tasks. */
   taskTimes?: 'both' | 'no_start' | 'no_finish';
+  /** Non-deploy actions whose task ends timed_out with E_TIMEOUT. */
+  timeoutActions?: string[];
   deploy?: 'ok' | 'imported' | 'failed' | 'timeout' | 'running' | 'pending_tx' | 'validation';
   deployReason?: string;
   deployPatReject?: boolean;

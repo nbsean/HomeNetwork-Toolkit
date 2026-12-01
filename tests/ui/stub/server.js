@@ -63,6 +63,8 @@ function defaults() {
 		// task_status times of non-deploy tasks: 'both' (started NOW, finished
 		// 65 s later) | 'no_start' (started_at null) | 'no_finish' (finished_at null)
 		taskTimes: 'both',
+		// non-deploy actions whose task ends timed_out / E_TIMEOUT (e.g. [ 'apply' ])
+		timeoutActions: [],
 		// task_start_vps_deploy: 'ok' | 'imported' | 'failed' | 'timeout' |
 		// 'running' (never ends) | 'pending_tx' (start answers E_PENDING_TX) |
 		// 'validation' (start answers E_VALIDATION with deployErrors)
@@ -394,7 +396,7 @@ function homenet(method, p) {
 		if (t.action === 'vps_deploy') return deployStatus(p.task_id, t);
 		const done = !scn.stale && t.polls >= scn.taskPolls;
 		const nz = t.action === 'nezha_pull' ? (scn.nezhaConfigured === false ? 'not_configured' : scn.nezhaPull) : '';
-		const timeout = done && nz === 'timeout';
+		const timeout = done && (nz === 'timeout' || scn.timeoutActions.indexOf(t.action) >= 0);
 		const nzUnknown = nz === 'not_configured' || nz === 'unknown';
 		const rc = !done ? null : timeout ? 'E_TIMEOUT' : t.action === 'probe' ? 'PROBE_OK' : nzUnknown ? 'NEZHA_UNKNOWN' : nz ? 'NEZHA_OK' : 'OK';
 		// taskrun_nezha_pull.go:30 (not_configured), nezha/pull.go:90,102 (pull_budget)
