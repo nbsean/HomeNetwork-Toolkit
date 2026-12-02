@@ -1055,6 +1055,19 @@ test('V6 deploy: hysteria2 submit sends all 9 keys with sni / dest "" and protoc
 	assert.match(res.textContent, /需在 VPS 防火墙手动放行 UDP 端口；本工具不会修改防火墙：udp\/24443/);
 });
 
+test('V6 deploy: an over-long or out-of-range firewall port is never truncated or shown (P2-1)', async () => {
+	for (const [line, want] of [['firewall: action_required udp/123456', null], ['firewall: action_required udp/70000', null], ['firewall: action_required udp/65535', '65535']]) {
+		const r = await v6Deploy('hysteria2', [{ state: 'succeeded', result_code: 'VPS_DEPLOY_OK', reason: null, log_tail: [line] }]);
+		await btn(r.dlg, '开始部署').click();
+		await flush();
+		await drain(r.timers);
+		const text = r.dlg.find((n) => n.className === 'hn-deploy-result')[0].textContent;
+		assert.match(text, /需在 VPS 防火墙手动放行 UDP 端口；本工具不会修改防火墙/, line);
+		if (want) assert.match(text, new RegExp('防火墙：udp/' + want + '(?!\\d)'), line);
+		else assert.doesNotMatch(text, /udp\/|12345|7000/, line);
+	}
+});
+
 test('V6 deploy: vless-reality still validates and sends sni / dest; no firewall reminder in the result', async () => {
 	const r = await v6Deploy('vless-reality', [{ state: 'succeeded', result_code: 'VPS_DEPLOY_OK', reason: null }]);
 	r.inp('SNI').value = 'bad..host';

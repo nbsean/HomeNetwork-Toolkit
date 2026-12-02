@@ -393,8 +393,8 @@
 				} else if (end.phase === 'final' && d && DEPLOY_DONE[d.result_code]) {
 					out.setAttribute('data-result', d.result_code);
 					out.appendChild(h('p', { 'class': 'alert-message success', text: DEPLOY_DONE[d.result_code] }));
-					var fwm = /firewall: action_required (udp\/[0-9]{1,5})/.exec(arr(d.log_tail).join('\n'));
-					if (hy || fwm) out.appendChild(c.notice(DEPLOY_FW + (fwm ? '：' + fwm[1] : ''), 'warning'));
+					var fwm = /firewall: action_required udp\/(\d{1,5})\b/.exec(arr(d.log_tail).join('\n'));
+					if (hy || fwm) out.appendChild(c.notice(DEPLOY_FW + (fwm && fwm[1] <= 65535 ? '：udp/' + fwm[1] : ''), 'warning'));
 					out.appendChild(h('button', { type: 'button', 'class': 'btn cbi-button cbi-button-action', text: '前往「线路与分流」', 'data-action': 'goto-routing', onclick: function () {
 						m.close();
 						return c.go ? c.go('routing') : null;
