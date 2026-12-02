@@ -2,7 +2,10 @@
 
 ## 未发布
 
-包版本：`homenet` 1.0.0-15，`luci-app-homenet` 1.0.0-15。新增运行环境检测（`homenet doctor --env`，LuCI 概览「运行环境」卡片）。
+包版本：`homenet` 1.0.0-16，`luci-app-homenet` 1.0.0-15。新增运行环境检测（`homenet doctor --env`，LuCI 概览「运行环境」卡片）。
+
+- 自建节点新增 Hysteria2（`homenet` 1.0.0-16）：凭据库 `node` 类型支持 `protocol: hysteria2`，必填 `password` 与证书指纹 `fingerprint`（证书 DER 的 SHA-256，64 位小写十六进制，不带冒号），可选 `sni`、`up` / `down`（整数 Mbps）；字段集封闭，拒收 `skip-cert-verify`、`insecure`、`obfs`、`obfs-password` 等。编译输出 `type: hysteria2`、`alpn: ["h3"]` 与 `fingerprint`，从不输出 `skip-cert-verify`；最低内核 v1.19.2。新增节点分享链接 `hysteria2://…/?pinSHA256=<指纹>[&sni=…]#<名称>`，不含 `insecure`。
+- CI：G2 门禁的 `mihomo -t` 改用离线合成的最小 GeoSite.dat，不再在运行时下载（T-FLAKE-2）。
 
 ## 1.0.0（2026-12-01，首个公开正式版）
 

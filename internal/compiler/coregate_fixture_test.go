@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -75,10 +76,71 @@ func TestWriteCoreCheckFixtures(t *testing.T) {
 		}
 		write("portable-"+strings.ReplaceAll(l.Protocol, "-", "_")+".yaml", []byte(b.Portable))
 	}
+	// T-FLAKE-2: an offline synthetic GeoSite.dat for mihomo -t (moved to
+	// the -d directory by g2-final-gates.sh), so no run downloads one.
+	write("GeoSite.dat", synthGeoSite(t))
 }
 
-// baseOnly keeps only the vless-reality self node (base-core outbound).
+// synthGeoSite encodes a minimal v2ray GeoSiteList protobuf (field numbers
+// of mihomo component/geodata/router/config.proto) holding CN (loaded by
+// mihomo's GeoSite.dat Verify) and every list a static GEOSITE rule uses;
+// each "@attr" becomes a boolean attribute of the list's one domain entry,
+// so the attribute filter really matches. Synthetic domains only.
+func synthGeoSite(t *testing.T) []byte {
+	lists := map[string]map[string]bool{"cn": {}}
+	for _, r := range staticRules {
+		rest, ok := strings.CutPrefix(r.text, "GEOSITE,")
+		if !ok {
+			continue
+		}
+		parts := strings.Split(strings.Split(rest, ",")[0], "@")
+		if lists[parts[0]] == nil {
+			lists[parts[0]] = map[string]bool{}
+		}
+		for _, a := range parts[1:] {
+			lists[parts[0]][a] = true
+		}
+	}
+	if len(lists) < 2 {
+		t.Fatal("no static GEOSITE rule found")
+	}
+	field := func(n byte, b []byte) []byte { // length-delimited field n
+		out := []byte{n<<3 | 2}
+		for v := len(b); ; v >>= 7 {
+			if v < 0x80 {
+				out = append(out, byte(v))
+				break
+			}
+			out = append(out, byte(v)|0x80)
+		}
+		return append(out, b...)
+	}
+	names := make([]string, 0, len(lists))
+	for n := range lists {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var dat []byte
+	for _, n := range names {
+		dom := append([]byte{1<<3 | 0, 2}, field(2, []byte(n+".synthetic.invalid"))...) // type Domain, value
+		attrs := make([]string, 0, len(lists[n]))
+		for a := range lists[n] {
+			attrs = append(attrs, a)
+		}
+		sort.Strings(attrs)
+		for _, a := range attrs {
+			dom = append(dom, field(3, append(field(1, []byte(a)), 2<<3|0, 1))...) // attribute{key, bool_value: true}
+		}
+		dat = append(dat, field(1, append(field(1, []byte(strings.ToUpper(n))), field(2, dom)...))...)
+	}
+	return dat
+}
+
+// baseOnly keeps the base-core outbounds: the vless-reality self node plus
+// a hysteria2 self node (pinned fingerprint, no skip-cert-verify), so
+// mihomo -t covers hysteria2 on both v1.19.2 and v1.19.34.
 func baseOnly(doc map[string]any) {
-	doc["self_nodes"] = doc["self_nodes"].([]any)[:1]
-	doc["self_pools"] = []any{map[string]any{"id": "main", "members": []any{"hk1"}}, map[string]any{"id": "ai", "members": []any{"hk1"}}}
+	hy := map[string]any{"id": "hy1", "region": "JP", "node_ref": "node_hy2", "mode": "direct", "via": nil}
+	doc["self_nodes"] = append(doc["self_nodes"].([]any)[:1:1], hy)
+	doc["self_pools"] = []any{map[string]any{"id": "main", "members": []any{"hk1", "hy1"}}, map[string]any{"id": "ai", "members": []any{"hk1"}}}
 }

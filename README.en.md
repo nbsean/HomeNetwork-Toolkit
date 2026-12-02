@@ -111,7 +111,7 @@ Copy the two files from `./ipk` to the router, then run:
 
 ```sh
 opkg update            # needed to resolve the bash dependency from the feed
-opkg install ./homenet_1.0.0-15_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-15_all.ipk
+opkg install ./homenet_1.0.0-16_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-15_all.ipk
 ```
 
 After installation, `luci-app-homenet` clears the LuCI caches and reloads rpcd.

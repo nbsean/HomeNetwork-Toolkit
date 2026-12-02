@@ -110,7 +110,7 @@ const capabilitiesJSON = `{"features":{"inbound_export":true,"intent_store":true
 const enumsJSON = `{"error_codes":["required","unknown_key","type","range","count","pattern","enum","duplicate","ref_missing","ref_type","sensitive","conflict"],` +
 	`"find_process_mode":["off","strict","always"],"geodata_loader":["memconservative","standard"],"listener_modes":["local","public"],` +
 	`"listener_protocols":["ss2022","anytls","trojan","vless-reality","socks","mixed"],"nezha_tools":["meta.whoami","server.list","server.get","fs.read"],` +
-	`"node_modes":["direct","relay"],"node_protocols":["vless-reality","anytls"],"pool_strategies":["fallback","url-test","load-balance"],"regions":["HK","TW","JP","SG","US","KR","GB","DE"],` +
+	`"node_modes":["direct","relay"],"node_protocols":["vless-reality","anytls","hysteria2"],"pool_strategies":["fallback","url-test","load-balance"],"regions":["HK","TW","JP","SG","US","KR","GB","DE"],` +
 	`"roles":["standard","low_cost","fallback"],"route_modes":["split_isolated","home_direct"],"rule_profile":["standard","no_adblock","minimal"],` +
 	`"rule_targets":["DIRECT","REJECT","PROXY","LOW_COST","pool:<id>"],` +
 	`"rule_types":["DOMAIN","DOMAIN-SUFFIX","DOMAIN-KEYWORD","IP-CIDR","IP-CIDR6","GEOSITE","GEOIP","DST-PORT","PROCESS-NAME"],` +

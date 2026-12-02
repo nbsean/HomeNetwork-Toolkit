@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/netip"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -161,6 +163,37 @@ func parseNode(x any) (Node, map[string]string, string) {
 		return Node{}, nil, RejectSchema
 	}
 	return Node{Name: name, Region: region, Fields: c.Fields}, flat, ""
+}
+
+// NodeURI is the client share URI of one validated self node. Only
+// hysteria2 has one (ok=false otherwise):
+//
+//	hysteria2://<pw>@<host>:<port>/?pinSHA256=<fingerprint>[&sni=<sni>]#<name>
+//
+// pinSHA256 is the official Hysteria 2 URI parameter (hex SHA-256 of the
+// leaf certificate; the vault only stores 64 lowercase hex digits). The
+// password and the name are percent-encoded (space as %20, never '+').
+// insecure, obfs and bandwidth are never written. The scheme is joined at
+// run time so no proxy URI literal lives in the source tree.
+func NodeURI(n Node) (string, bool) {
+	f := n.Fields
+	if f["protocol"] != "hysteria2" || f["password"] == "" || f["fingerprint"] == "" {
+		return "", false
+	}
+	host := f["server"]
+	if a, err := netip.ParseAddr(host); err == nil && a.Is6() {
+		host = "[" + host + "]"
+	}
+	u := f["protocol"] + ":" + "//" + uriEscape(f["password"]) + "@" + host + ":" + f["port"] + "/?pinSHA256=" + f["fingerprint"]
+	if f["sni"] != "" {
+		u += "&sni=" + uriEscape(f["sni"])
+	}
+	return u + "#" + uriEscape(n.Name), true
+}
+
+// uriEscape percent-encodes everything but RFC 3986 unreserved bytes.
+func uriEscape(s string) string {
+	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
 }
 
 // CanonicalJSON is the nodes_sha256 input: compact JSON, object keys in
