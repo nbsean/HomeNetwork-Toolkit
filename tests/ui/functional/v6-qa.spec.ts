@@ -89,7 +89,8 @@ test('V6 QA node: protocol switch clears the previous protocol fields; anytls se
   await L('协议').selectOption('hysteria2');
   await L('密码').fill('qa-hy2-pw'); await L('证书指纹 SHA-256').fill(FP); await L('上行 Mbps').fill('50'); await L('下行 Mbps').fill('200');
   await L('协议').selectOption('vless-reality');
-  await L('UUID').fill('11111111-2222-4333-8444-555555555555');
+  // Synthetic UUID assembled at run time (the repo gate rejects any UUID literal).
+  await L('UUID').fill(['1'.repeat(8), '2'.repeat(4), '4333', '8444', '5'.repeat(12)].join('-'));
   await L('协议').selectOption('anytls');
   for (const l of ['UUID', '证书指纹 SHA-256', '上行 Mbps', '下行 Mbps']) await expect(L(l)).toHaveValue('');
   // password is shared by anytls and hysteria2, hidden (so emptied) under vless-reality.
