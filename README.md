@@ -204,7 +204,7 @@ homenet apply                        # 发布当前暂存代际（也可加 --ge
 - `main` 是审核主线，`dev` 是开发分支。所有改动都以 PR 形式提交到 `dev`，不要直接推送到 `main` 或 `dev`。
 - 提交前确认 CI 全部通过（Go 测试、Python/JS 测试、OpenWrt rootfs 安装测试、敏感信息扫描）。
 - 文本文件统一使用 UTF-8（无 BOM）和 LF 换行。
-- 更新记录见 [CHANGELOG.md](CHANGELOG.md)，路线图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+- 更新记录与当前版本（v1.1.0）的已知问题见 [CHANGELOG.md](CHANGELOG.md)，路线图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 许可证
 
