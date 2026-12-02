@@ -91,7 +91,7 @@ This table lists only features merged into `dev`. "Since" is the first `homenet`
 
 ### 1. Build the IPKs
 
-Prebuilt IPKs for each release (with `sha256sums`) are available on [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest); if you download them, skip to step 2. To build them yourself, use these commands, which match the CI build:
+Prebuilt IPKs for each stable release (with `sha256sums`) are available on [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest); if you download them, skip to step 2. To build them yourself, use these commands, which match the CI build:
 
 ```sh
 # homenet, arm64 example (for x86_64 use GOARCH=amd64 GOAMD64=v1)
@@ -107,7 +107,7 @@ Building the IPKs requires GNU tar (busybox tar fails with an explicit error). S
 
 ### 2. Install
 
-Copy the two files from `./ipk` to the router, then run:
+Copy the two downloaded IPKs (or, if you built them yourself, the two files from `./ipk`) to the router, then run:
 
 ```sh
 opkg update            # needed to resolve the bash dependency from the feed

@@ -91,7 +91,7 @@ HomeNetwork-Toolkit 是一套面向 OpenWrt 家庭路由器的声明式运维工
 
 ### 1. 构建 IPK
 
-正式版本的预编译 IPK（附 `sha256sums`）可在 [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest) 下载，下载后可直接跳到第 2 步。也可以自行构建，下面的命令与 CI 的构建方式一致：
+每个正式版本的预编译 IPK（附 `sha256sums`）可在 [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest) 下载，下载后可直接跳到第 2 步。也可以自行构建，下面的命令与 CI 的构建方式一致：
 
 ```sh
 # homenet：以 arm64 为例（x86_64 使用 GOARCH=amd64 GOAMD64=v1）
@@ -107,7 +107,7 @@ sh luci-app-homenet/build-ipk.sh ./ipk
 
 ### 2. 安装
 
-把 `./ipk` 中的两个文件复制到路由器，然后执行：
+把下载的两个 IPK（或自行构建时 `./ipk` 中的两个文件）复制到路由器，然后执行：
 
 ```sh
 opkg update            # 用于从软件源解析 bash 依赖
