@@ -1026,7 +1026,7 @@ class TestLuciAppHomenet(unittest.TestCase):
                 timeout=120,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            ipk = os.path.join(out_dir, "luci-app-homenet_1.0.0-14_all.ipk")
+            ipk = os.path.join(out_dir, "luci-app-homenet_1.0.0-15_all.ipk")
             self.assertTrue(os.path.isfile(ipk), proc.stdout)
 
             with tarfile.open(ipk, "r:gz") as outer:
@@ -1046,7 +1046,7 @@ class TestLuciAppHomenet(unittest.TestCase):
                 self.assertIsNotNone(postinst)
                 postinst_text = postinst.read()
             self.assertIn("Package: luci-app-homenet", control_text)
-            self.assertIn("Version: 1.0.0-14", control_text)
+            self.assertIn("Version: 1.0.0-15", control_text)
             self.assertIn("Architecture: all", control_text)
             self.assertIn("Depends: luci-base, rpcd, homenet", control_text)
             self.assertIn(b"rpcd reload", postinst_text)
@@ -1080,6 +1080,83 @@ class TestLuciAppHomenet(unittest.TestCase):
             # T-C (go engine): rpcd entry is a symlink to the Go backend.
             self.assertEqual(rpcd_entry_link, RPCD_ENTRY_TARGET)
 
+
+    def test_sdk_makefile_strips_through_shared_helper(self) -> None:
+        """PR-ENV-CHECK P2-3: build-ipk.sh and the SDK/feed Makefile run the one
+        build-time helper strip.awk (no copy of the awk program anywhere); the
+        helper lives in the package directory and is never installed. The
+        Makefile install recipe is expanded by sh (HomeNetStrip + INSTALL_DATA,
+        the SDK path cannot run in CI) and its www/ payload must be
+        byte-identical to the one build-ipk.sh stages."""
+        self._require_sh()
+        helper = os.path.join(APP_DIR, "strip.awk")
+        self.assertTrue(os.path.isfile(helper))
+        makefile, build = _read(MAKEFILE), _read(BUILD_SCRIPT)
+        self.assertIn('-f "$script_dir/strip.awk"', build)
+        self.assertIn("-f ./strip.awk ./htdocs/$(2)", makefile)
+        for text in (makefile, build):
+            self.assertNotIn("STRIP_AWK", text)
+            self.assertNotIn("function opener", text)
+        self.assertNotIn("strip.awk", json.dumps(EXPECTED_INSTALL))
+        define = re.search(r"define HomeNetStrip\n(.*?)\nendef", makefile, re.S)
+        self.assertIsNotNone(define)
+        recipe = re.search(r"define Package/luci-app-homenet/install\n(.*?)\nendef", makefile, re.S).group(1)
+        calls = re.findall(r"\$\(call HomeNetStrip,(js|css),(\S+?)\)", recipe)
+        www = sorted(rel for rel, _mode in EXPECTED_INSTALL if rel.startswith("www/") and rel.endswith((".js", ".css")))
+        self.assertEqual(sorted("www/" + rel for _m, rel in calls), www)
+        for mode, rel in calls:
+            self.assertEqual(mode, "css" if rel.endswith(".css") else "js")
+            self.assertIn("$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/" + rel + " $(1)/www/" + rel, recipe)
+            self.assertNotIn("./htdocs/" + rel + " $(1)", recipe)
+
+        def expand(line: str, build_dir: str, dest: str) -> str:
+            m = re.match(r"\$\(call HomeNetStrip,(js|css),(\S+?)\)$", line)
+            if m:
+                body = define.group(1).replace("$(1)", m.group(1)).replace("$(2)", m.group(2))
+                body = body.replace("$(dir " + m.group(2) + ")", os.path.dirname(m.group(2)) + "/")
+                return body.replace("$(PKG_BUILD_DIR)", build_dir)
+            line = line.replace("$(PKG_BUILD_DIR)", build_dir).replace("$(1)", dest)
+            # SDK $(INSTALL_DIR) / $(INSTALL_DATA) semantics with busybox-safe
+            # tools (the OpenWrt rootfs has no install(1)).
+            m = re.match(r"\$\(INSTALL_DIR\) (\S+)$", line)
+            if m:
+                return "mkdir -p " + m.group(1)
+            m = re.match(r"\$\(INSTALL_DATA\) (\S+) (\S+)$", line)
+            if m:
+                return "cp " + m.group(1) + " " + m.group(2) + " && chmod 0644 " + m.group(2)
+            return line.replace("$(LN)", "ln -sf")
+
+        with tempfile.TemporaryDirectory() as base:
+            build_dir, dest, out_dir = (os.path.join(base, d) for d in ("build", "dest", "out"))
+            os.makedirs(build_dir)
+            script = "set -e\n" + "\n".join(expand(l.strip(), build_dir, dest) for l in recipe.splitlines() if l.strip()) + "\n"
+            proc = subprocess.run([SH, "-c", script], cwd=APP_DIR, capture_output=True, text=True, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            proc = subprocess.run([SH, BUILD_SCRIPT, out_dir], capture_output=True, text=True, timeout=120)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            (ipk,) = [os.path.join(out_dir, f) for f in os.listdir(out_dir) if f.endswith(".ipk")]
+            with tarfile.open(ipk, "r:gz") as outer:
+                data_bytes = outer.extractfile("./data.tar.gz").read()
+            with tarfile.open(fileobj=io.BytesIO(data_bytes), mode="r:gz") as data:
+                staged = {m.name[2:]: data.extractfile(m).read() for m in data.getmembers()
+                          if m.isfile() and m.name[2:].startswith("www/")}
+            for rel in www:
+                with open(os.path.join(dest, rel), "rb") as handle:
+                    sdk = handle.read()
+                with open(os.path.join(APP_DIR, "htdocs", rel[len("www/"):]), "rb") as handle:
+                    src = handle.read()
+                self.assertEqual(sdk, staged[rel], rel)
+                self.assertLess(len(sdk), len(src), rel + " was not stripped")
+                self.assertEqual(format(os.stat(os.path.join(dest, rel)).st_mode & 0o777, "04o"), "0644")
+            self.assertFalse(os.path.exists(os.path.join(dest, "strip.awk")))
+            # A guard failure in the helper stops the SDK recipe too.
+            bad = os.path.join(base, "bad.js")
+            with open(bad, "w", encoding="utf-8") as handle:
+                handle.write("var a = `x`;\n")
+            proc = subprocess.run([SH, "-c", "set -e; awk -v mode=js -v rel=www/bad.js -f ./strip.awk " + shlex.quote(bad) + " > /dev/null"],
+                                  cwd=APP_DIR, capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("strip guard (js) www/bad.js:1: backtick", proc.stderr)
 
 if __name__ == "__main__":
     unittest.main()

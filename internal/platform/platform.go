@@ -27,6 +27,8 @@ type Config struct {
 	MeminfoPath  string
 	ProcDir      string
 	MaxSnapshots int
+	// EnvCheckCache is the envcheck cache status reads (never writes).
+	EnvCheckCache string
 
 	uciVals map[string]string
 }
@@ -60,16 +62,17 @@ func LoadPaths() Config {
 		}
 	}
 	return Config{
-		OpenClashDir: oc,
-		BackupDir:    bk,
-		TXState:      envOr("HOMENET_TX_STATE", filepath.Join(bk, "tx-state.json")),
-		Pending:      envOr("HOMENET_PENDING", filepath.Join(bk, "pending")),
-		SnapshotDir:  envOr("HOMENET_SNAPSHOT_DIR", bk),
-		LoadedConfig: envOr("HOMENET_LOADED_CONFIG", filepath.Join(oc, "OpenClash-v3.1.2-Final.yaml")),
-		MeminfoPath:  envOr("HOMENET_PROC_MEMINFO", "/proc/meminfo"),
-		ProcDir:      envOr("HOMENET_PROC_DIR", "/proc"),
-		MaxSnapshots: max,
-		uciVals:      map[string]string{},
+		OpenClashDir:  oc,
+		BackupDir:     bk,
+		TXState:       envOr("HOMENET_TX_STATE", filepath.Join(bk, "tx-state.json")),
+		Pending:       envOr("HOMENET_PENDING", filepath.Join(bk, "pending")),
+		SnapshotDir:   envOr("HOMENET_SNAPSHOT_DIR", bk),
+		LoadedConfig:  envOr("HOMENET_LOADED_CONFIG", filepath.Join(oc, "OpenClash-v3.1.2-Final.yaml")),
+		MeminfoPath:   envOr("HOMENET_PROC_MEMINFO", "/proc/meminfo"),
+		ProcDir:       envOr("HOMENET_PROC_DIR", "/proc"),
+		MaxSnapshots:  max,
+		EnvCheckCache: envOr("HOMENET_ENVCHECK_CACHE", DefaultEnvCheckCache),
+		uciVals:       map[string]string{},
 	}
 }
 

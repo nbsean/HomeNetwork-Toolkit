@@ -55,7 +55,11 @@ func resolveTaskAction(action string, params map[string]string) (task.Action, bo
 	case "nezha_pull": // T-C V2-4: taskrun_nezha_pull.go (no txn)
 		return nezhaPullAction, true
 	case "sync":
-		return engineAction(func(ctx context.Context, e *txn.Engine) int { return e.Sync(ctx) }), true
+		return engineAction(func(ctx context.Context, e *txn.Engine) int {
+			code := e.Sync(ctx)
+			envRefresh(nil, false)
+			return code
+		}), true
 	case "apply":
 		gen := params["generation_id"]
 		return engineAction(func(ctx context.Context, e *txn.Engine) int { e.GenerationID = gen; return e.Apply(ctx) }), true

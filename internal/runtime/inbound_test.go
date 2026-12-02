@@ -51,12 +51,16 @@ func TestRouterAddrsFailClosed(t *testing.T) {
 func TestCoreVersionParsing(t *testing.T) {
 	for out, want := range map[string]string{
 		"Mihomo Meta v1.19.34 linux arm64 with go1.24.4 Mon Oct  6 2025\nUse tags: with_gvisor": "v1.19.34",
-		"Mihomo Meta alpha-abc123 linux amd64":                                                  "",
+		"Mihomo Meta alpha-abc123 linux amd64":                                                  "", // no semver: CoreVersion stays "" (coreGate); flavor via ParseCoreVersion
 		"":                                                                                      "",
 	} {
 		if got := CoreVersion(context.Background(), &fakeRun{out: map[string]string{"core": out}}, "core"); got != want {
 			t.Errorf("%q -> %q", out, got)
 		}
+	}
+	// PR-ENV-CHECK: the alpha build is no longer an anonymous unknown for env.
+	if v, f := ParseCoreVersion([]byte("Mihomo Meta alpha-abc123 linux amd64")); v != "" || f != "alpha" {
+		t.Fatalf("alpha flavor: %q %q", v, f)
 	}
 	if got := CoreVersion(context.Background(), &fakeRun{fail: map[string]bool{"core": true}}, "core"); got != "" {
 		t.Fatal("failed -v must be unknown")

@@ -9,7 +9,7 @@
 	--hn-warn-bg:var(--warning-color-low,var(--bs-warning-bg-subtle,#fff3cd));
 	--hn-warn-fg:var(--on-warning-color,var(--bs-warning-text-emphasis,#664d03));
 	--hn-ok:#146c43;
-	--hn-bad:var(--error-color-high,var(--bs-danger,#b02a37));
+	--hn-bad:#b02a37;
 	--hn-amber:#92400e;
 	--hn-accent:var(--primary-color-high,var(--bs-primary,#0d6efd));
 	--hn-surface:var(--background-color-high,var(--bs-body-bg,#ffffff));
@@ -67,7 +67,8 @@
 }
 .hn-hint{color:var(--hn-muted)}
 .hn-action{margin:.4em 0}
-.hn-findings li[data-status="fail"]{color:var(--hn-bad)}
+.hn-findings li[data-status="fail"],.hn-findings li[data-status="fatal"]{color:var(--hn-bad)}
+.hn-findings li[data-status="info"]{color:var(--hn-fg)}
 .hn-findings li[data-status="pass"]{color:var(--hn-ok)}
 /* UI-F11: warn in amber, distinct from fail and pass. */
 .hn-findings li[data-status="warn"],[data-status="warn"].hn-sev,.hn-dot[data-status="warn"]{color:var(--hn-amber)}

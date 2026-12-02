@@ -1,0 +1,19 @@
+proxy-groups:
+- {name: p, type: smart, proxies: [DIRECT]}
+rules: ["MATCH,DIRECT"]
+---
+proxies:
+- {name: p, type: anytls, server: 127.0.0.1, port: 1, password: p}
+rules: ["MATCH,DIRECT"]
+---
+listeners:
+- {name: p, type: anytls, port: 1, listen: 127.0.0.1, users: {u: p}}
+rules: ["MATCH,DIRECT"]
+---
+listeners:
+- {name: p, type: trojan, port: 1, listen: 127.0.0.1, users: [{username: u, password: p}]}
+rules: ["MATCH,DIRECT"]
+---
+proxies:
+- {name: p, type: hysteria2, server: 127.0.0.1, port: 1, password: p}
+rules: ["MATCH,DIRECT"]

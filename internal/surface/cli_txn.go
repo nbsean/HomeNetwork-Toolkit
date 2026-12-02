@@ -14,7 +14,11 @@ import (
 func cmdSync(c *cli, _ []string) int {
 	e := c.newEngine()
 	defer e.Close()
-	return e.Sync(context.Background())
+	code := e.Sync(context.Background())
+	if !c.flags.dryRun {
+		envRefresh(c, false)
+	}
+	return code
 }
 
 func cmdApply(c *cli, args []string) int {

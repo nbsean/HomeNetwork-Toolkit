@@ -12,7 +12,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-homenet
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=14
+PKG_RELEASE:=15
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=HomeNetwork Toolkit
 
@@ -37,7 +37,8 @@ endef
 # Pure POSIX sh + LuCI JS payloads, nothing to compile. The explicit empty
 # Build/Compile stops the SDK default from running `make` inside PKG_BUILD_DIR,
 # and Build/Prepare creates PKG_BUILD_DIR; the install rules below read ./root
-# and ./htdocs straight from the package directory.
+# straight from the package directory and the stripped www/ copies from
+# PKG_BUILD_DIR (see HomeNetStrip).
 define Build/Prepare
 	$(call Build/Prepare/Default)
 	mkdir -p $(PKG_BUILD_DIR)
@@ -45,6 +46,15 @@ endef
 
 define Build/Compile
 	# Pure script package: nothing to compile.
+endef
+
+# www/ *.js and *.css are stripped by the shared build-time helper
+# ./strip.awk (the same file build-ipk.sh runs, never installed) into
+# PKG_BUILD_DIR/www/ and installed from there; a strip guard failure stops
+# the build. $(1)=js|css $(2)=path under htdocs/.
+define HomeNetStrip
+	mkdir -p $(PKG_BUILD_DIR)/www/$(dir $(2))
+	awk -v mode=$(1) -v rel=www/$(2) -f ./strip.awk ./htdocs/$(2) > $(PKG_BUILD_DIR)/www/$(2)
 endef
 
 define Package/luci-app-homenet/install
@@ -55,18 +65,29 @@ define Package/luci-app-homenet/install
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d
 	$(INSTALL_DATA) ./root/usr/share/luci/menu.d/luci-app-homenet.json $(1)/usr/share/luci/menu.d/luci-app-homenet.json
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/homenet
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/homenet/overview.js $(1)/www/luci-static/resources/view/homenet/overview.js
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/homenet/audit.js $(1)/www/luci-static/resources/view/homenet/audit.js
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/homenet/console.js $(1)/www/luci-static/resources/view/homenet/console.js
+	$(call HomeNetStrip,js,luci-static/resources/view/homenet/overview.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/luci-static/resources/view/homenet/overview.js $(1)/www/luci-static/resources/view/homenet/overview.js
+	$(call HomeNetStrip,js,luci-static/resources/view/homenet/audit.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/luci-static/resources/view/homenet/audit.js $(1)/www/luci-static/resources/view/homenet/audit.js
+	$(call HomeNetStrip,js,luci-static/resources/view/homenet/console.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/luci-static/resources/view/homenet/console.js $(1)/www/luci-static/resources/view/homenet/console.js
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/homenet
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-core.js $(1)/www/luci-static/resources/homenet/hn-core.js
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-qr.js $(1)/www/luci-static/resources/homenet/hn-qr.js
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-common.js $(1)/www/luci-static/resources/homenet/hn-common.js
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-app.js $(1)/www/luci-static/resources/homenet/hn-app.js
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn.css $(1)/www/luci-static/resources/homenet/hn.css
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-orchestrate.js $(1)/www/luci-static/resources/homenet/hn-orchestrate.js
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-inbound.js $(1)/www/luci-static/resources/homenet/hn-inbound.js
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/homenet/hn-nezha.js $(1)/www/luci-static/resources/homenet/hn-nezha.js
+	$(call HomeNetStrip,js,luci-static/resources/homenet/hn-core.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/luci-static/resources/homenet/hn-core.js $(1)/www/luci-static/resources/homenet/hn-core.js
+	$(call HomeNetStrip,js,luci-static/resources/homenet/hn-qr.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/luci-static/resources/homenet/hn-qr.js $(1)/www/luci-static/resources/homenet/hn-qr.js
+	$(call HomeNetStrip,js,luci-static/resources/homenet/hn-common.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/luci-static/resources/homenet/hn-common.js $(1)/www/luci-static/resources/homenet/hn-common.js
+	$(call HomeNetStrip,js,luci-static/resources/homenet/hn-app.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/luci-static/resources/homenet/hn-app.js $(1)/www/luci-static/resources/homenet/hn-app.js
+	$(call HomeNetStrip,css,luci-static/resources/homenet/hn.css)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/luci-static/resources/homenet/hn.css $(1)/www/luci-static/resources/homenet/hn.css
+	$(call HomeNetStrip,js,luci-static/resources/homenet/hn-orchestrate.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/luci-static/resources/homenet/hn-orchestrate.js $(1)/www/luci-static/resources/homenet/hn-orchestrate.js
+	$(call HomeNetStrip,js,luci-static/resources/homenet/hn-inbound.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/luci-static/resources/homenet/hn-inbound.js $(1)/www/luci-static/resources/homenet/hn-inbound.js
+	$(call HomeNetStrip,js,luci-static/resources/homenet/hn-nezha.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/luci-static/resources/homenet/hn-nezha.js $(1)/www/luci-static/resources/homenet/hn-nezha.js
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/controller
 	$(INSTALL_DATA) ./root/usr/lib/lua/luci/controller/homenet.lua $(1)/usr/lib/lua/luci/controller/homenet.lua
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/view/homenet

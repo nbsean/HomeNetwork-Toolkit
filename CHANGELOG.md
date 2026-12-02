@@ -1,5 +1,9 @@
 # 更新记录
 
+## 未发布
+
+包版本：`homenet` 1.0.0-15，`luci-app-homenet` 1.0.0-15。新增运行环境检测（`homenet doctor --env`，LuCI 概览「运行环境」卡片）。
+
 ## 1.0.0（2026-12-01，首个公开正式版）
 
 包版本：`homenet` 1.0.0-13，`luci-app-homenet` 1.0.0-13。许可：GPL-3.0-or-later。

@@ -26,10 +26,25 @@ type CLIEnv struct {
 	MainTpl                                               string
 	MemWarnMB, SecretsTpl                                 string // raw (doctor prints MEM_WARN_MB verbatim)
 	SSHBin, VPSPullKey                                    string // pull-vps: ${SSH_BIN:-ssh}, ${VPS_PULL_KEY:-$SEC_DIR/vps_pull.key}
+	EnvCheckCache                                         string // HOMENET_ENVCHECK_CACHE (doctor --env / sync refresh)
 }
 
 // DefaultShareDir is the packaged template location (blueprint §1.3).
 const DefaultShareDir = "/usr/share/homenet"
+
+// Env-check host locations: the cache (HOMENET_ENVCHECK_CACHE overrides it)
+// and the fixed OpenWrt paths the read-only environment check inspects
+// (runtime joins them under an injected root, "/" in production).
+const (
+	DefaultEnvCheckCache = "/tmp/homenet/envcheck.json"
+	HostOverlayDir       = "/overlay"
+	HostTmpDir           = "/tmp"
+	HostOpkgInfo         = "/usr/lib/opkg/info"
+	HostCABundle         = "/etc/ssl/certs/ca-certificates.crt"
+	HostUCIOpenClash     = "/etc/config/openclash"
+	HostSysModule        = "/sys/module"
+	HostLibModules       = "/lib/modules"
+)
 
 // mainTplDefault implements the §1.3 lookup order: MAIN_TPL >
 // $HOMENET_SHARE_DIR/openclash/... > /usr/share/homenet/openclash/...
@@ -93,10 +108,11 @@ func LoadCLIEnv() CLIEnv {
 		RecoveryHealthInterval: os.Getenv("RECOVERY_HEALTH_INTERVAL"),
 		ProbeDatapathVerify:    os.Getenv("PROBE_DATAPATH_VERIFY") == "1",
 		MainTpl:                mainTplDefault(),
-		MemWarnMB:              envDefault("MEM_WARN_MB", "64"),
+		MemWarnMB:              envDefault("MEM_WARN_MB", "24"),
 		SecretsTpl:             envDefault("SECRETS_TPL", filepath.Join(ShareDir(), "openclash", "secrets.example.yaml")),
 		SSHBin:                 envDefault("SSH_BIN", "ssh"),
 		VPSPullKey:             envDefault("VPS_PULL_KEY", filepath.Join(sec, "vps_pull.key")),
+		EnvCheckCache:          envDefault("HOMENET_ENVCHECK_CACHE", DefaultEnvCheckCache),
 	}
 	return e
 }

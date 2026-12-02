@@ -267,6 +267,36 @@ class TestGoNegativeExamples(unittest.TestCase):
             self.assertLessEqual(count, 2, f"status forked {count} times (>2)")
 
 
+    def test_status_env_reads_cache_only(self):
+        """PR-ENV-CHECK: status.env reads the envcheck cache (HOMENET_ENVCHECK_CACHE)
+        and nothing else: missing -> constant not_checked shape, present -> the
+        cached object; still fork <= 2 and zero writes (the cache included)."""
+        with tempfile.TemporaryDirectory() as base:
+            oc, bu = _tree(base)
+            env = _env(base, oc, bu)
+            cache = os.path.join(base, "run", "envcheck.json")
+            env["HOMENET_ENVCHECK_CACHE"] = cache
+            status, _ = _json_call(env, "status")
+            self.assertEqual(status["env"]["state"], "not_checked")
+            self.assertEqual(status["env"]["cache_state"], "missing")
+            self.assertFalse(os.path.exists(os.path.dirname(cache)), "status created the cache dir")
+            rec = ["sync", "not_run", "2026-12-01T00:00:00Z", "40000", "v1.19.34", "meta", "unsupported", "supported",
+                   "supported", "supported", "supported", "supported", "fw4", "20000", "null", "null", "-", "/nonexistent/core"]
+            _write(cache, " ".join(rec) + "\n", 0o600)
+            mtime = os.stat(cache).st_mtime_ns
+            log = os.path.join(base, "forks.log")
+            env["FAKE_INVOKE_LOG"] = log
+            status, _ = _json_call(env, "status")
+            e = status["env"]
+            self.assertEqual((e["state"], e["cache_state"], e["source"], e["mem_available_kib"], e["firewall"]),
+                             ("warn", "present", "sync", 40000, "fw4"))
+            self.assertEqual(e["checks"], [{"code": "mem_low", "level": "warn"}])
+            self.assertEqual(e["counts"], {"fatal": 0, "warn": 1, "info": 0})
+            with open(log) as f:
+                self.assertLessEqual(len(f.read().splitlines()), 2)
+            self.assertEqual(os.stat(cache).st_mtime_ns, mtime)
+            self.assertNotIn("/nonexistent/core", json.dumps(status))
+
 @unittest.skipUnless(GO_IMPL, "requires HOMENET_RPCD_IMPL=go")
 class TestGoBudget(unittest.TestCase):
     def test_binary_size_le_5mib(self):
