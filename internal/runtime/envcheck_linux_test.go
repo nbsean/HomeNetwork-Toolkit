@@ -127,10 +127,10 @@ func (b *envBox) check(t *testing.T, probe CoreProbe, prev []string) (envView, [
 	} else {
 		a = EnvCheck(context.Background(), b.run, probe, &b.e, b.root, prev, time.Now())
 	}
-	if !envValid(a) {
+	line, ok := envRender(envRecordOf(a), time.Time{})
+	if !ok || len(a) != rN {
 		t.Fatalf("record off-schema: %q", a)
 	}
-	line := envRender(a, false)
 	var v envView
 	if err := json.Unmarshal([]byte(line), &v); err != nil {
 		t.Fatalf("not JSON (%v): %s", err, line)
@@ -474,7 +474,7 @@ func assertEnvSchema(t *testing.T, line string) {
 // envNames / envLevel read the production table.
 var envNames = func() (n []string) {
 	for _, r := range strings.Split(envTable, "\n") {
-		n = append(n, strings.Fields(r)[1])
+		n = append(n, envCode(strings.Fields(r)))
 	}
 	return
 }()
@@ -569,5 +569,136 @@ func TestEnvRefreshWritesPrivateCacheAndStale(t *testing.T) {
 	}
 	if ents, _ := os.ReadDir(filepath.Dir(b.e.EnvCheckCache)); len(ents) != 1 {
 		t.Fatalf("temp file left behind: %v", ents)
+	}
+}
+
+// Separator safety, writer side: every value parsed from outside (core -v
+// output, the opkg control file, meminfo, the previous cache record) either
+// lands in the record as a closed-set token / canonical number or not at
+// all, so the written record always splits back into exactly rN fields and
+// status renders schema JSON. A core path with a control byte is never
+// written (corrupt shape, error).
+func TestEnvRejectInjectedFieldsOnWrite(t *testing.T) {
+	for _, out := range []string{
+		"Mihomo Meta v1.19.34 x\"y linux",
+		"Mihomo Meta v1.19.34\tlinux\r\nalpha smart",
+		"Mihomo v1.19.34 \x00\x01\x7f \"},\"x\":{\" |",
+		"v1.19.34\nv1.19.1",
+		"Mihomo Meta v01.19.34 linux", // non-canonical: version null, flavor unknown
+		"Mihomo Meta 1.19.34 linux",
+		"Mihomo Meta v1.19.34-rc1\" linux",
+		"Mihomo Meta alpha-smart \t\r\n x y z",
+		strings.Repeat("v9.9.9 ", 3000),
+	} {
+		b := newEnvBox(t, allTools...)
+		b.healthy()
+		b.core(out)
+		b.put("usr/lib/opkg/info/luci-app-openclash.control", "Package: x\nVersion: 0.48.002 \t\"x\r\n", 0o600)
+		os.WriteFile(filepath.Join(b.root, "meminfo"), []byte("MemAvailable: 1 2\t\"3 kB\n"), 0o600)
+		os.MkdirAll(filepath.Dir(b.e.EnvCheckCache), 0o700)
+		size, mtime := fileStamp(b.e.CoreBin) // same core: the prev scan field would be reused if it were in its set
+		os.WriteFile(b.e.EnvCheckCache, []byte("sync not_run 2026-12-01T00:00:00Z null null meta unknown unknown unknown unknown unknown unknown fw4 0 "+size+" "+mtime+" x\"y\t "+b.e.CoreBin+"\n"), 0o600)
+		line, err := EnvRefresh(&b.e, false)
+		if err != nil {
+			t.Fatalf("%q: %v", out, err)
+		}
+		assertEnvSchema(t, line)
+		raw, _ := os.ReadFile(b.e.EnvCheckCache)
+		rec := strings.TrimSuffix(string(raw), "\n")
+		if f := strings.Split(rec, " "); len(f) != rN || strings.ContainsAny(rec, "\t\r\n\x00\"\\") || f[rCore] != b.e.CoreBin {
+			t.Fatalf("%q: record %q", out, raw)
+		}
+		if s := string(EnvSummary(b.e.EnvCheckCache, time.Now())); s != line {
+			t.Fatalf("%q: read back\n%s\nwant\n%s", out, s, line)
+		}
+	}
+	b := newEnvBox(t, allTools...)
+	b.healthy()
+	for _, p := range []string{"core\nbin", "core\rbin", "core\tbin", "core\x01bin"} {
+		b.e.CoreBin = filepath.Join(b.root, "oc", "core", p)
+		os.WriteFile(b.e.CoreBin, []byte("#!/bin/sh\n"), 0o755)
+		b.run.out[b.e.CoreBin] = "Mihomo Meta v1.19.34 linux"
+		line, err := EnvRefresh(&b.e, false)
+		if _, serr := os.Stat(b.e.EnvCheckCache); err == nil || !os.IsNotExist(serr) || line != strings.Replace(missingShape, `"missing"`, `"corrupt"`, 1) {
+			t.Fatalf("%q: written or not corrupt (%v): %s", p, err, line)
+		}
+	}
+	b.e.CoreBin = filepath.Join(b.root, "oc", "core", "clash meta") // spaces are fine: last field
+	os.WriteFile(b.e.CoreBin, []byte("#!/bin/sh\n"), 0o755)
+	b.run.out[b.e.CoreBin] = "Mihomo Meta v1.19.34 linux"
+	if line, err := EnvRefresh(&b.e, false); err != nil || string(EnvSummary(b.e.EnvCheckCache, time.Now())) != line {
+		t.Fatalf("core path with a space: %v", err)
+	}
+}
+
+// Separator safety, read side: status only checks the record format and
+// falls back to the corrupt shape on any wrong field count, separator,
+// control byte, out-of-set token or overlong number; whatever the bytes,
+// the output is one of the two constant shapes or a schema object.
+func TestEnvSummaryMalformedRecordsFallBackToCorrupt(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "envcheck.json")
+	corrupt := strings.Replace(missingShape, `"missing"`, `"corrupt"`, 1)
+	good := strings.Fields("sync not_run 2026-12-01T00:00:00Z 5 v1.19.34 meta unsupported supported supported supported supported supported fw4 20008 null null - /c")
+	set := func(i int, v string) string {
+		a := append([]string(nil), good...)
+		a[i] = v
+		return strings.Join(a, " ")
+	}
+	cases := []string{
+		strings.Join(good[:rN-1], " "), strings.Join(good, " ") + "\n\n", strings.Join(good, "\t"), strings.Join(good, "  "),
+		" " + strings.Join(good, " "), "\r" + strings.Join(good, " "), strings.Join(good, " ") + "\r", strings.Join(good, " ") + "\x00",
+		set(rVer, "v1.19.34 x"), set(rVer, "v1.19.34\tx"), set(rVer, "v1.19.34\r"), set(rVer, "v1.19.034"), set(rVer, "1.19.34"),
+		set(rFlavor, "meta\"},\"x\":{\""), set(rFlavor, "META"), set(rFlavor, ""), set(rMem, "12345678901234567"), set(rMem, "1e5"),
+		set(rMem, "+5"), set(rAt, "2026-02-30T00:00:00Z"), set(rAt, "2026-12-01T00:00:60Z"), set(rAt, "2026-12-01t00:00:00z"),
+		set(rCaps+2, "supported\\"), set(rFW, "fw4|fw3"), set(rMask, "1ffffffff0"), set(rMask, "2ffffffff"), set(rMask, "A"),
+		set(rSize, "-1"), set(rTime, "0x10"), set(rScan, "unknown"), set(rCore, "/c\nx"), set(rCore, "/c\x7f"), set(rCore, "/c\x1b[0m"),
+		set(rSource, "doctor_env\x00"), "\xef\xbb\xbf" + strings.Join(good, " "),
+	}
+	for _, body := range cases {
+		os.WriteFile(p, []byte(body), 0o600)
+		if got := string(EnvSummary(p, time.Now())); got != corrupt {
+			t.Errorf("%q: %s", body, got)
+		}
+	}
+	for _, body := range []string{set(rCore, "/a b\tc"), set(rCore, "")} {
+		os.WriteFile(p, []byte(body), 0o600)
+		if got := string(EnvSummary(p, time.Now())); body == set(rCore, "") && got == corrupt || body != set(rCore, "") && got != corrupt {
+			t.Errorf("core path %q: %s", body, got)
+		}
+	}
+	for _, body := range []string{set(rCore, "/a b c \"d\" é"), set(rMem, "1125899906842623"), set(rMask, "1ffffffff"), set(rVer, "null")} {
+		os.WriteFile(p, []byte(body), 0o600)
+		got := string(EnvSummary(p, time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)))
+		var v map[string]any
+		if json.Unmarshal([]byte(got), &v) != nil || strings.Contains(got, "/a b") {
+			t.Fatalf("%q: %s", body, got)
+		}
+		assertEnvSchema(t, got)
+	}
+}
+
+// The status renderer never escapes the record: any byte in any field
+// yields valid JSON (fuzz over random single-field mutations).
+func TestEnvSummaryNeverEscapesSchema(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "envcheck.json")
+	good := strings.Fields("doctor_env done 2026-12-01T00:00:00Z null v0.0.0 alpha_smart unknown unsupported supported unknown unknown unsupported fw3 1ffffffff 0 0 supported /c")
+	seed := uint32(1)
+	for n := 0; n < 3000; n++ {
+		a := append([]string(nil), good...)
+		seed = seed*1664525 + 1013904223
+		i := int(seed>>8) % rN
+		v := []byte(a[i])
+		for k := 0; k < 1+int(seed>>4)%3; k++ {
+			seed = seed*1664525 + 1013904223
+			v = append(v[:int(seed>>5)%(len(v)+1)], append([]byte{byte(seed >> 16)}, v[int(seed>>5)%(len(v)+1):]...)...)
+		}
+		a[i] = string(v)
+		os.WriteFile(p, []byte(strings.Join(a, " ")), 0o600)
+		got := string(EnvSummary(p, time.Now()))
+		if !strings.Contains(got, `"cache_state":"corrupt"`) {
+			assertEnvSchema(t, got)
+		} else if !json.Valid([]byte(got)) {
+			t.Fatalf("invalid JSON for %q", a)
+		}
 	}
 }

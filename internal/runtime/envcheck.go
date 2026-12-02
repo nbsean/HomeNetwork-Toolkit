@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -26,9 +28,10 @@ import (
 // integer or a UTC timestamp; all wording lives in LuCI.
 //
 // The cache is one record line of space separated fields (rSource .. rCore,
-// the core path last). Status checks every field against its closed set
-// (envSets) and renders the env object from envTpl, so only schema fields
-// are ever emitted; the core size/mtime, scan result and path stay private.
+// the core path last). envRender is the one gate of both sides: the writer
+// stores only a record it accepts, status renders the env object from envTpl
+// or the corrupt shape, so only schema values are ever emitted; the core
+// size/mtime, scan result and path stay private.
 
 const (
 	envLayout       = "2006-01-02T15:04:05Z"
@@ -44,7 +47,10 @@ const (
 // byte order (checks come out sorted): fixed level, code and an optional
 // rule ("t" every listed tool missing on PATH, "f" host file missing, "d"
 // host directory missing, "p" opkg package missing). Codes without a rule
-// are computed in EnvCheck by row index (constants below).
+// are computed in EnvCheck by row index (constants below). Compact info
+// rows name their code by a prefix ending in "_" ("_" = none): prefix +
+// the argument with "-" and "|" as "_" + "_missing", e.g. "info dep_ p
+// kmod-tun" is dep_kmod_tun_missing, "info _ t netstat|ss" netstat_ss_missing.
 const envTable = `warn bash_missing t bash
 warn ca_bundle_missing f ` + platform.HostCABundle + `
 fatal core_exec_failed
@@ -53,18 +59,18 @@ info core_version_alpha
 warn core_version_old
 warn core_version_unreadable
 warn curl_missing t curl
-info dep_dnsmasq_full_missing p dnsmasq-full
-info dep_ip_full_missing p ip-full
-info dep_jsonfilter_missing p jsonfilter
-info dep_kmod_tun_missing p kmod-tun
-info dep_unzip_missing p unzip
+info dep_ p dnsmasq-full
+info dep_ p ip-full
+info dep_ p jsonfilter
+info dep_ p kmod-tun
+info dep_ p unzip
 warn dns_ipv6_uci_mismatch
 warn firewall_none
 warn intent_protocol_unsupported
-info ip_missing t ip
+info _ t ip
 warn mem_low
-info netstat_ss_missing t netstat|ss
-info nslookup_missing t nslookup
+info _ t netstat|ss
+info _ t nslookup
 fatal openclash_config_missing
 fatal openclash_init_missing
 fatal openclash_not_installed
@@ -119,20 +125,30 @@ const (
 	rN    = rCore + 1
 )
 
-// envClass is each record field's class; envAllowed lists the closed sets
-// as "|<class>:<value>|" tokens. T (UTC timestamp), N (null or canonical
-// decimal), V (null or vX.Y.Z), H (mask of the 33 codes, hex) and P (core
-// path, never emitted) are checked in envValid.
-const envClass = "SQTNVFCCCCCCWHNNXP"
+// envRecord is the record format (rSource .. rCore, one space between
+// fields, 18 fields = the record layout version): closed sets, canonical
+// integers (at most 16 digits), null or vX.Y.Z, a UTC timestamp, the 33-bit
+// code mask in hex and last the core path (any bytes but control bytes,
+// never emitted). A separator, control byte or out-of-set value anywhere
+// fails the match.
+// (envRecord + 6 x envRecordCap + envRecordTail).
+const envRecord = `^(doctor_env|sync) (done|skipped_low_mem|skipped_busy|not_run) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) ` +
+	`(null|0|[1-9][0-9]{0,15}) (null|v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)) (meta|alpha|alpha_smart|unknown)`
 
-const envAllowed = "|S:doctor_env|S:sync|Q:done|Q:skipped_low_mem|Q:skipped_busy|Q:not_run|F:meta|F:alpha|F:alpha_smart|" +
-	"F:unknown|C:supported|C:unsupported|C:unknown|W:fw3|W:fw4|W:none|X:-|X:supported|X:unsupported|"
+const envRecordCap = ` (supported|unsupported|unknown)`
 
-// envTpl is the env object; \x01..\x13 are filled by envRender in order.
-const envTpl = "{\"schema_version\":1,\"state\":\"\x01\",\"cache_state\":\"present\",\"stale\":\x02,\"source\":\"\x03\"," +
-	"\"probe_state\":\"\x04\",\"checked_at\":\"\x05\",\"mem_available_kib\":\x06,\"core\":{\"version\":\x07,\"flavor\":\"\x08\"}," +
-	"\"capabilities\":{\"smart\":\"\x09\",\"anytls_out\":\"\x0a\",\"anytls_in\":\"\x0b\",\"trojan_in\":\"\x0c\",\"hysteria2\":\"\x0d\"," +
-	"\"direct_nameserver\":\"\x0e\"},\"firewall\":\"\x0f\",\"counts\":{\"fatal\":\x10,\"warn\":\x11,\"info\":\x12},\"checks\":[\x13]}"
+const envRecordTail = ` (fw3|fw4|none) (0|[1-9a-f][0-9a-f]{0,7}|1[0-9a-f]{8}) (null|0|[1-9][0-9]{0,15}) (null|0|[1-9][0-9]{0,15}) (-|supported|unsupported) ([^\x00-\x1f\x7f]*)$`
+
+// envRecordOf joins the record fields; envRender(envRecordOf(a), ...) is the
+// writer-side gate.
+func envRecordOf(a []string) string { return strings.Join(a, " ") }
+
+// envTpl is the env object: ${n} are record fields (tokens without "%"),
+// then the % verbs are filled by envRender (state, stale, counts, checks).
+const envTpl = `{"schema_version":1,"state":"%s","cache_state":"present","stale":%t,"source":"${1}",` +
+	`"probe_state":"${2}","checked_at":"${3}","mem_available_kib":${4},"core":{"version":"${5}","flavor":"${6}"},` +
+	`"capabilities":{"smart":"${7}","anytls_out":"${8}","anytls_in":"${9}","trojan_in":"${10}","hysteria2":"${11}",` +
+	`"direct_nameserver":"${12}"},"firewall":"${13}","counts":{"fatal":%d,"warn":%d,"info":%d},"checks":[%s]}`
 
 // envMissing is the constant not_checked shape; corrupt differs only in
 // cache_state.
@@ -141,17 +157,37 @@ const envMissing = `{"schema_version":1,"state":"not_checked","cache_state":"mis
 	`"capabilities":{"smart":"unknown","anytls_out":"unknown","anytls_in":"unknown","trojan_in":"unknown",` +
 	`"hysteria2":"unknown","direct_nameserver":"unknown"},"firewall":"unknown","counts":{"fatal":0,"warn":0,"info":0},"checks":[]}`
 
-// envRender renders a valid record as the env object.
-func envRender(a []string, stale bool) string {
+// envRender is the one record gate of both sides: the record line matches
+// envRecord (format only: field count, separators, bounded lexical tokens)
+// and the timestamp is a real date, or ok=false (corrupt). The env object is then
+// expanded from the matched fields, so it is valid JSON holding only schema
+// values whatever the input. The writer renders with a zero now (fresh) and
+// writes only an ok record; status passes the clock (stale: older than
+// 86,400 s or the core size/mtime changed, marked only).
+func envRender(rec string, now time.Time) (string, bool) {
+	re := regexp.MustCompile(envRecord + strings.Repeat(envRecordCap, 6) + envRecordTail)
+	m := re.FindStringSubmatch(rec)
+	if m == nil {
+		return "", false
+	}
+	a := m[1:]
+	t, err := time.Parse(envLayout, a[rAt])
+	if err != nil {
+		return "", false
+	}
+	stale := false
+	if !now.IsZero() {
+		size, mtime := fileStamp(a[rCore])
+		stale = now.Sub(t) > envStaleSecs*time.Second || size != a[rSize] || mtime != a[rTime]
+	}
 	mask, _ := strconv.ParseUint(a[rMask], 16, 33)
 	var n [3]int
 	ck, st := "", "ok"
 	for i, row := range strings.Split(envTable, "\n") {
 		if mask>>i&1 != 0 {
 			f := strings.Fields(row)
-			k := strings.Index("fatalwarn info", f[0]) / 5
-			n[k]++
-			ck += `,{"code":"` + f[1] + `","level":"` + f[0] + `"}`
+			n[strings.Index("fatalwarn info", f[0])/5]++
+			ck += `,{"code":"` + envCode(f) + `","level":"` + f[0] + `"}`
 		}
 	}
 	if n[0] > 0 {
@@ -159,79 +195,61 @@ func envRender(a []string, stale bool) string {
 	} else if n[1] > 0 {
 		st = "warn"
 	}
-	ver := a[rVer]
-	if ver != "null" {
-		ver = `"` + ver + `"`
-	}
-	v := append([]string{st, strconv.FormatBool(stale), a[rSource], a[rProbe], a[rAt], a[rMem], ver}, a[rFlavor:rMask]...)
-	out := envTpl
-	for i, x := range append(v, strconv.Itoa(n[0]), strconv.Itoa(n[1]), strconv.Itoa(n[2]), strings.TrimPrefix(ck, ",")) {
-		out = strings.Replace(out, string(rune(i+1)), x, 1)
-	}
-	return out
+	// No quoted schema value is ever the word null: unquote the null fields.
+	out := strings.ReplaceAll(re.ReplaceAllString(rec, envTpl), `"null"`, `null`)
+	return fmt.Sprintf(out, st, stale, n[0], n[1], n[2], strings.TrimPrefix(ck, ",")), true
 }
 
-// envValid checks a record against envClass / envAllowed.
-func envValid(a []string) bool {
-	if len(a) != rN {
-		return false
+// envCode is the code of an envTable row (its fields); a compact info row
+// derives it from the prefix and the rule argument.
+func envCode(f []string) string {
+	if c := f[1]; c[len(c)-1] == '_' {
+		return strings.TrimLeft(c, "_") + strings.Map(func(r rune) rune {
+			if r == '-' || r == '|' {
+				return '_'
+			}
+			return r
+		}, f[3]) + "_missing"
 	}
-	for i, x := range a {
-		ok := strings.Contains(envAllowed, "|"+envClass[i:i+1]+":"+x+"|")
-		switch envClass[i] {
-		case 'T':
-			t, err := time.Parse(envLayout, x)
-			ok = err == nil && t.Format(envLayout) == x
-		case 'N':
-			n, err := strconv.ParseUint(x, 10, 50)
-			ok = x == "null" || err == nil && strconv.FormatUint(n, 10) == x
-		case 'V':
-			ok = x == "null" || intent.CoreAtLeast(x, "v0.0.0")
-		case 'H':
-			n, err := strconv.ParseUint(x, 16, 33)
-			ok = err == nil && strconv.FormatUint(n, 16) == x
-		case 'P':
-			ok = true
-		}
-		if !ok {
-			return false
-		}
-	}
-	return true
+	return f[1]
 }
+
+// envCorrupt is the not_checked shape with cache_state corrupt.
+func envCorrupt() string { return strings.Replace(envMissing, `"missing"`, `"corrupt"`, 1) }
 
 // EnvSummary is the status-side reader: zero forks, zero writes. Missing
-// cache: the constant shape; above 16 KiB or any field outside its closed
-// set: the same shape with cache_state corrupt. stale: older than 86,400 s
-// or the core binary size/mtime changed since the check (marked only).
+// cache: the constant shape; above 16 KiB or rejected by envRender: the
+// same shape with cache_state corrupt.
 func EnvSummary(path string, now time.Time) json.RawMessage {
 	b, err := platform.ReadRegularFile(path, envCacheMax)
 	if os.IsNotExist(err) {
 		return json.RawMessage(envMissing)
 	}
-	a := strings.SplitN(strings.TrimSuffix(string(b), "\n"), " ", rN)
-	if err != nil || !envValid(a) {
-		return json.RawMessage(strings.Replace(envMissing, `"missing"`, `"corrupt"`, 1))
+	s, ok := envRender(strings.TrimSuffix(string(b), "\n"), now)
+	if err != nil || !ok {
+		s = envCorrupt()
 	}
-	t, _ := time.Parse(envLayout, a[rAt])
-	size, mtime := fileStamp(a[rCore])
-	return json.RawMessage(envRender(a, now.Sub(t) > envStaleSecs*time.Second || size != a[rSize] || mtime != a[rTime]))
+	return json.RawMessage(s)
 }
 
-// fileStamp is the size and mtime of a file ("null" when absent).
+// fileStamp is the size and mtime of a file ("null" when absent; a pre-1970
+// mtime counts as 0).
 func fileStamp(p string) (string, string) {
 	st, err := os.Stat(p)
 	if err != nil {
 		return "null", "null"
 	}
-	return strconv.FormatInt(st.Size(), 10), strconv.FormatInt(st.ModTime().Unix(), 10)
+	return strconv.FormatInt(st.Size(), 10), strconv.FormatInt(max(st.ModTime().Unix(), 0), 10)
 }
 
 // ParseCoreVersion reads `<core> -v` output: the semver (or "") and the
 // flavor (alpha + smart -> alpha_smart, like OpenClash `-v | grep smart`).
 // CoreVersion keeps returning only the semver ("" = unknown, coreGate).
 func ParseCoreVersion(out []byte) (version, flavor string) {
-	version = reCoreVersion.FindString(string(out))
+	// canonical vX.Y.Z or "" (cached as null): never raw -v text
+	if m := reCoreVersion.FindStringSubmatch(string(out)); m != nil && intent.CoreAtLeast(m[0], "v0.0.0") {
+		version = m[0]
+	}
 	s := strings.ToLower(string(out))
 	alpha := strings.Contains(s, "alpha")
 	switch {
@@ -272,54 +290,58 @@ const envProbeCfgs = "proxy-groups:\n- {name: p, type: smart, proxies: [DIRECT]}
 // scanFile reports whether needle occurs in the file, streaming it through
 // one fixed buffer; consecutive windows overlap by len(needle)-1 bytes so a
 // match across a read boundary is never lost. The file is never read whole.
-func scanFile(path string, needle []byte, bufSize int) (bool, error) {
+func scanFile(path string, needle []byte, bufSize int) (found bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return false, err
 	}
-	defer f.Close()
 	buf := make([]byte, bufSize)
 	keep := 0
-	for {
-		n, err := f.Read(buf[keep:])
+	for err == nil && !found {
+		var n int
+		n, err = f.Read(buf[keep:])
 		win := buf[:keep+n]
-		if bytes.Contains(win, needle) {
-			return true, nil
-		}
-		if err == io.EOF {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
+		found = bytes.Contains(win, needle)
 		keep = min(len(needle)-1, len(win))
 		copy(buf, win[len(win)-keep:])
 	}
+	f.Close()
+	if found || err == io.EOF {
+		err = nil
+	}
+	return
 }
 
-// runtimeDNSIPv6 streams the running config for dns.ipv6 in the block
-// style OpenClash writes (top-level "dns:", two-space "  ipv6: <bool>");
-// ok=false when absent or not a plain bool.
+// runtimeDNSIPv6 reads dns.ipv6 from the running config in the block style
+// OpenClash writes (top-level "dns:", two-space "  ipv6: <bool>"), line by
+// line through one fixed 4 KiB buffer (never read whole); it stops at the
+// first top-level key after "dns:" or at a line longer than the buffer.
+// ok=false when absent, not a plain bool or not reached.
 func runtimeDNSIPv6(path string) (v, ok bool) {
 	f, err := os.Open(path)
 	if err != nil {
 		return
 	}
-	defer f.Close()
+	var buf [4096]byte
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 4096), 1<<20)
+	sc.Buffer(buf[:], len(buf)) // fixed: a longer line ends the scan (ok=false)
 	in := false
 	for sc.Scan() {
-		l := strings.TrimRight(sc.Text(), " ")
-		if l != "" && l[0] != ' ' && l[0] != '#' {
-			in = l == "dns:"
-		}
+		l := strings.TrimRight(sc.Text(), " \r")
 		if s, found := strings.CutPrefix(l, "  ipv6: "); in && found {
 			s, _, _ = strings.Cut(s, " #")
 			s = strings.TrimSpace(s)
-			return s == "true", s == "true" || s == "false"
+			v, ok = s == "true", s == "true" || s == "false"
+			break
+		}
+		if l != "" && l[0] != ' ' && l[0] != '#' {
+			if in {
+				break // the next top-level key closes the dns block
+			}
+			in = l == "dns:"
 		}
 	}
+	f.Close()
 	return
 }
 
@@ -361,15 +383,15 @@ func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
 // unchanged core binary).
 func EnvCheck(ctx context.Context, run platform.Runner, probe CoreProbe, e *platform.CLIEnv, root string, prev []string, now time.Time) []string {
 	u := "unknown"
-	a := []string{"sync", "not_run", now.UTC().Format(envLayout), "null", "null", u, u, u, u, u, u, u, "none", "", "", "", "-", e.CoreBin}
+	a := strings.Fields("sync not_run T null null unknown unknown unknown unknown unknown unknown unknown none M S Z - P")
+	a[rAt], a[rCore] = now.UTC().Format(envLayout), e.CoreBin
 	if probe != nil {
 		a[rSource] = "doctor_env"
 	}
 	a[rSize], a[rTime] = fileStamp(e.CoreBin)
 	var m envMask
 	info := root + platform.HostOpkgInfo + "/"
-	rows := strings.Split(envTable, "\n")
-	for i, row := range rows {
+	for i, row := range strings.Split(envTable, "\n") {
 		f := append(strings.Fields(row), "", "")
 		bad := f[2] == "t"
 		for _, n := range strings.Split(f[3], "|") {
@@ -436,7 +458,12 @@ func EnvCheck(ctx context.Context, run platform.Runner, probe CoreProbe, e *plat
 			caps[0] = capOf(flavor == "alpha_smart")
 		}
 		if ver == "" && !m.has(cCoreExec) {
-			if len(prev) == rN && prev[rSize] == a[rSize] && prev[rTime] == a[rTime] && prev[rCore] == e.CoreBin {
+			// prev is read from disk: only a closed-set scan result is reused
+			same := len(prev) == rN && prev[rScan] == capOf(prev[rScan] == "supported")
+			for _, i := range [...]int{rSize, rTime, rCore} {
+				same = same && prev[i] == a[i]
+			}
+			if same {
 				a[rScan] = prev[rScan]
 			}
 			if a[rScan] == "-" {
@@ -493,7 +520,8 @@ func EnvCheck(ctx context.Context, run platform.Runner, probe CoreProbe, e *plat
 
 // EnvRefresh runs EnvCheck (with the -t probes when probe is true) and
 // replaces the cache atomically (directory 0700 when created, file 0600).
-// It returns the env object.
+// It returns the env object. A record envRender rejects (e.g. a core path
+// with a control byte) is never written: the corrupt shape and an error.
 func EnvRefresh(e *platform.CLIEnv, probe bool) (string, error) {
 	var p CoreProbe
 	if probe {
@@ -501,9 +529,13 @@ func EnvRefresh(e *platform.CLIEnv, probe bool) (string, error) {
 	}
 	b, _ := platform.ReadRegularFile(e.EnvCheckCache, envCacheMax)
 	a := EnvCheck(context.Background(), platform.ExecRunner{}, p, e, "", strings.SplitN(strings.TrimSuffix(string(b), "\n"), " ", rN), time.Now())
-	err := os.MkdirAll(filepath.Dir(e.EnvCheckCache), 0o700)
-	if err == nil && !strings.ContainsRune(e.CoreBin, '\n') {
-		err = platform.WritePrivateFile(e.EnvCheckCache, []byte(strings.Join(a, " ")+"\n"))
+	line, ok := envRender(envRecordOf(a), time.Time{})
+	if !ok {
+		return envCorrupt(), os.ErrInvalid
 	}
-	return envRender(a, false), err
+	err := os.MkdirAll(filepath.Dir(e.EnvCheckCache), 0o700)
+	if err == nil {
+		err = platform.WritePrivateFile(e.EnvCheckCache, []byte(envRecordOf(a)+"\n"))
+	}
+	return line, err
 }
