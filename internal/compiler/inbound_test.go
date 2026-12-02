@@ -78,7 +78,11 @@ func TestCompileWithoutListenersIsByteIdentical(t *testing.T) {
 	// ./sec_providers/ (P2-5) and the skeleton header comment line put back,
 	// the text hashes to the previous ea35d8fc... / ff0c2cf6..., so nothing
 	// else changed.
-	want := []string{"17090a077e6dab4b793c68ecaa544ea5c77462bb23e187cd40547a1512a0e973", "b87edeaa2f32c5bf225473dfdc944362da4170e2880ea2cca95966f557a405c2"}
+	// Re-recorded for E2 (homenet 1.0.0-20, T-C): rule 0 quicReject is the
+	// only change; with that one rules line removed the text still hashes to
+	// the 1.0.0-19 digests in prev.
+	want := []string{"63b33b837b5cc7f222537301d3df60320c022aa4378ebfd97f9efa89af92abed", "747f54d9f9137bf6612b80d11f1ff7c7dc69cff46f02d39c459453e85f8d6a84"}
+	prev := []string{"17090a077e6dab4b793c68ecaa544ea5c77462bb23e187cd40547a1512a0e973", "b87edeaa2f32c5bf225473dfdc944362da4170e2880ea2cca95966f557a405c2"}
 	for i, mod := range []func(map[string]any){
 		func(map[string]any) {},
 		func(d map[string]any) { d["general"] = map[string]any{"rule_profile": "minimal", "ipv6": false} },
@@ -90,6 +94,10 @@ func TestCompileWithoutListenersIsByteIdentical(t *testing.T) {
 			v, err := CompileEnv(md, skeleton(t), env)
 			if err != nil || sha256Hex(v.text) != want[i] {
 				t.Fatalf("case %d: v4 output changed without listeners (%v)", i, err)
+			}
+			old := strings.Replace(string(v.text), "rules:\n  - \""+quicReject+"\"\n", "rules:\n", 1)
+			if sha256Hex([]byte(old)) != prev[i] {
+				t.Fatalf("case %d: more than the quicReject line changed", i)
 			}
 		}
 	}

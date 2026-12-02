@@ -299,9 +299,10 @@ func (p *plan) expectOf() expect {
 }
 
 // rules emits C1..C10 with their segment tags. personal is the C4 domain
-// list (already resolved from the vault, "" when none).
+// list (already resolved from the vault, "" when none). quicReject is
+// always first.
 func (p *plan) rules(doc map[string]any, personal string) []taggedRule {
-	var out []taggedRule
+	out := []taggedRule{{segCustom, quicReject}}
 	add := func(seg uint8, s string) { out = append(out, taggedRule{seg, s}) }
 	for _, r := range asList(doc["custom_rules"]) {
 		add(segCustom, customRule(asMap(r)))
