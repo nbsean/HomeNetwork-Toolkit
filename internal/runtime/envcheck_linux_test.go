@@ -182,6 +182,11 @@ func TestEnvCoreVersionCases(t *testing.T) {
 		{"Mihomo Meta v1.19.1 linux", "meta", "core_version_old", "v1.19.1", false},
 		{"Mihomo Meta alpha-abc123 linux", "alpha", "core_version_alpha", "", false},
 		{"Mihomo Meta alpha-smart-abc linux", "alpha_smart", "core_version_alpha", "", false},
+		// alpha fixture samples: commit hash only -> null (schema: null|vX.Y.Z);
+		// an embedded release is kept and the alpha code is not raised
+		{"Mihomo Meta alpha-smart-2c8c9e1 linux arm64 with go1.24.4", "alpha_smart", "core_version_alpha", "", false},
+		{"Mihomo Meta alpha-abc123 linux amd64 with go1.24.4", "alpha", "core_version_alpha", "", false},
+		{"Mihomo Meta v1.19.10-alpha-smart-1a2b linux arm64", "alpha_smart", "", "v1.19.10", false},
 		{"", "unknown", "core_version_unreadable", "", false},
 		{"", "unknown", "core_exec_failed", "", true},
 	} {

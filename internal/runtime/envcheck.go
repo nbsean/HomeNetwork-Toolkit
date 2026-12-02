@@ -248,6 +248,14 @@ func fileStamp(p string) (string, string) {
 // ParseCoreVersion reads `<core> -v` output: the semver (or "") and the
 // flavor (alpha + smart -> alpha_smart, like OpenClash `-v | grep smart`).
 // CoreVersion keeps returning only the semver ("" = unknown, coreGate).
+//
+// Alpha builds stay version "" (null) on purpose: their -v string carries a
+// commit hash, not a release (fixtures "alpha-abc123", "alpha-smart-2c8c9e1"),
+// and status.env schema v1 core.version is frozen to null or vX.Y.Z. Any
+// vX.Y.Z made up from such a string would feed the capability table and
+// core_version_old with a release the core is not, so the build is reported
+// as flavor alpha / alpha_smart plus info core_version_alpha. An alpha string
+// that does embed a release ("v1.19.10-alpha-smart-1a2b") already yields it.
 func ParseCoreVersion(out []byte) (version, flavor string) {
 	// canonical vX.Y.Z or "" (cached as null): never raw -v text
 	if m := reCoreVersion.FindStringSubmatch(string(out)); m != nil && intent.CoreAtLeast(m[0], "v0.0.0") {
