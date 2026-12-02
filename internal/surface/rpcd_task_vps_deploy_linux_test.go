@@ -391,6 +391,39 @@ func TestVPSDeployRunnerRejectsMissingSecretAndForeignAction(t *testing.T) {
 	}
 }
 
+// PR-C review P2-5, the PR-D contract: the LuCI form always sends all 9
+// keys; for hysteria2 it sends sni "" and dest "". parseVPSDeploy accepts
+// exactly that and refuses a non-empty sni or dest (E_VALIDATION path).
+func TestVPSDeployParseHysteria2EmptySNIDestAcceptedNonEmptyRejected(t *testing.T) {
+	ok9 := vdParams(map[string]any{"protocol": "hysteria2", "port": 8443, "sni": "", "dest": "", "node_name": "jp2", "auto_import": false})
+	if len(ok9) != 9 || len(ok9) != len(vpsDeployParams) {
+		t.Fatalf("payload has %d keys", len(ok9))
+	}
+	for k := range ok9 {
+		if _, known := vpsDeployParams[k]; !known {
+			t.Fatalf("payload key %q is not a ubus key", k)
+		}
+	}
+	req, pat, field, ok := parseVPSDeploy([]byte(js(t, ok9)))
+	if !ok || field != "" || req.Protocol != nezha.DeployHy2 || req.SNI != "" || req.Dest != "" || req.Port != 8443 || req.NodeName != "jp2" || string(pat) != vdCanaryPAT {
+		t.Fatalf("hysteria2 with empty sni/dest: ok=%v field=%q %+v", ok, field, req)
+	}
+	clear(pat)
+	for f, v := range map[string]string{"sni": "www.example.com", "dest": "www.example.com:443"} {
+		bad := vdParams(map[string]any{"protocol": "hysteria2", "port": 8443, "sni": "", "dest": "", "node_name": "jp2", "auto_import": false, f: v})
+		_, pat, field, ok := parseVPSDeploy([]byte(js(t, bad)))
+		if !ok || field != f || pat != nil {
+			t.Fatalf("hysteria2 with %s set: ok=%v field=%q", f, ok, field)
+		}
+	}
+	for _, missing := range []string{"sni", "dest"} {
+		short := vdParams(map[string]any{"protocol": "hysteria2", "port": 8443, "sni": "", "dest": "", missing: nil})
+		if _, _, _, ok := parseVPSDeploy([]byte(js(t, short))); ok {
+			t.Fatalf("hysteria2 without the %s key accepted", missing)
+		}
+	}
+}
+
 // PR-C: the CLI takes --protocol (default vless-reality); hysteria2 is
 // valid without --sni / --dest and rejected with either of them.
 func TestCLIVPSDeployFlagsHysteria2(t *testing.T) {

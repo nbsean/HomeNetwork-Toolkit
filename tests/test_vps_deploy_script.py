@@ -128,6 +128,15 @@ VLESS_NODES_GOLDEN = ('[{"fingerprint":"chrome","flow":"xtls-rprx-vision","name"
 
 ARGS = ["--protocol", "vless-reality", "--port", "443", "--sni", "www.example.com", "--dest", "www.example.com:443",
         "--node-name", "jp1", "--region", "JP", "--vps-id", "7"]
+EXPORT_REL = "etc/homenet-export/nodes.v1.json"
+
+# The released deploy-vless-reality.sh (homenet 1.0.0-9..16), executed by
+# the upgrade tests. A committed fixture, not `git show 15af1b7:` at run
+# time: the CI checkout is shallow (actions/checkout depth 1) and a source
+# tarball has no history. It is pinned to the git blob id of
+# 15af1b7:vps/deploy-vless-reality.sh, so it cannot drift.
+LEGACY_SCRIPT = os.path.join(REPO_ROOT, "tests", "fixtures", "deploy-vless-reality.15af1b7.sh")
+LEGACY_BLOB = "55b069a44545d119c10bcb274211b44ea945fb7d"
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "POSIX sh sandbox runs on the Linux CI runner")
@@ -467,6 +476,235 @@ class TestDeployScriptIdempotent(unittest.TestCase):
         self.assertNotIn("anytls", low)
         check = text.index("for t in sha256sum awk sed od head mktemp systemctl ss ip cmp; do")
         self.assertNotIn("openssl", text[check:text.index("done", check)])
+
+    # ---- PR-C review P1: upgrade from the released deploy-vless-reality.sh ----
+
+    def _run_legacy(self, args=None) -> subprocess.CompletedProcess:
+        """Run the released script itself (fixture == blob of 15af1b7)."""
+        args = [a for a in ARGS[2:]] if args is None else args
+        env = {"PATH": self.bin + ":" + os.environ.get("PATH", "/usr/bin:/bin"), "HOMENET_DEPLOY_ROOT": self.root,
+               "FAKE_LOG": self.log, "FAKE_PORT": "443", "LC_ALL": "C"}
+        return subprocess.run(["sh", LEGACY_SCRIPT, *args], env=env, capture_output=True, text=True, timeout=60)
+
+    def _legacy_deployed(self) -> bytes:
+        self._preinstall_xray()
+        self._fw("none")
+        res = self._run_legacy()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+        self.assertEqual([f for f in os.listdir(state) if f.startswith("node.")], [], "the released script writes no fragment")
+        return open(os.path.join(self.root, EXPORT_REL), "rb").read()
+
+    @staticmethod
+    def _nodes_bytes(raw: bytes) -> bytes:
+        m = re.match(rb'^\{"schema":"homenet\.node-export","version":1,"vps_id":7,"generated_at":"[^"]+","nodes":(\[.*\]),"nodes_sha256":"([0-9a-f]{64})"\}\n$', raw)
+        assert m, raw[:80]
+        return m.group(1)
+
+    def test_legacy_fixture_is_the_released_script(self) -> None:
+        data = open(LEGACY_SCRIPT, "rb").read()
+        self.assertEqual(hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest(), LEGACY_BLOB)
+
+    def test_upgrade_legacy_vless_then_hy2_keeps_both_nodes(self) -> None:
+        """(a) released script deploys vless jp1, then hy2 jp2: both nodes,
+        the vless node byte for byte."""
+        old = self._legacy_deployed()
+        vless = self._nodes_bytes(old)[1:-1]
+        vconf = open(os.path.join(self.root, "etc/homenet-xray/vless-reality.json"), "rb").read()
+        os.truncate(os.path.join(self.log, "systemctl"), 0)
+        res = self._run(HY2_ARGS, port="8443")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("homenet-deploy: existing export migrated to per-protocol state", res.stdout)
+        self.assertLessEqual(len(res.stdout.splitlines()), 8, "fits the router's 8-line remote log")
+        raw = open(os.path.join(self.root, EXPORT_REL), "rb").read()
+        nodes = self._nodes_bytes(raw)
+        self.assertTrue(nodes.startswith(b"[" + vless + b",{"), nodes[:60])
+        doc = json.loads(raw)
+        self.assertEqual([(n["protocol"], n["name"]) for n in doc["nodes"]], [("vless-reality", "jp1"), ("hysteria2", "jp2")])
+        self.assertEqual(hashlib.sha256(nodes).hexdigest(), doc["nodes_sha256"])
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+        self.assertEqual(open(os.path.join(state, "node.vless-reality.json"), "rb").read(), vless + b"\n")
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(state, "node.vless-reality.json")).st_mode), 0o600)
+        self.assertFalse(os.path.exists(os.path.join(state, "node.migrating")))
+        self.assertEqual(open(os.path.join(self.root, "etc/homenet-xray/vless-reality.json"), "rb").read(), vconf)
+        self.assertNotIn("homenet-xray-reality", self._log("systemctl"), "the vless service is not touched")
+        again = self._run(HY2_ARGS, port="8443")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertNotIn("migrated", again.stdout, "migration runs once")
+        self.assertIn("export unchanged", again.stdout)
+
+    def test_upgrade_legacy_vless_same_name_hy2_refused(self) -> None:
+        """(b) released script deploys vless jp1, then hy2 jp1: refused,
+        nothing changes."""
+        self._legacy_deployed()
+        before = self._tree()
+        clash = list(HY2_ARGS)
+        clash[9] = "jp1"
+        res = self._run(clash, port="8443")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("node name already used by another protocol", res.stderr)
+        self.assertNotIn("homenet-deploy: done", res.stdout)
+        self.assertEqual(self._tree(), before, "a refused deploy changes nothing (export included)")
+        self.assertEqual(self._log("xray-tls"), "")
+
+    def test_upgrade_legacy_vless_redeploy_byte_identical(self) -> None:
+        """(c) released script, then the new script with the same vless
+        arguments: config, unit and export stay byte for byte."""
+        old = self._legacy_deployed()
+        files = ("etc/homenet-xray/vless-reality.json", "etc/systemd/system/homenet-xray-reality.service", EXPORT_REL,
+                 "var/lib/homenet-deploy/reality.env")
+        want = {f: open(os.path.join(self.root, f), "rb").read() for f in files}
+        os.truncate(os.path.join(self.log, "systemctl"), 0)
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("service unchanged", res.stdout)
+        self.assertIn("export unchanged", res.stdout)
+        self.assertEqual({f: open(os.path.join(self.root, f), "rb").read() for f in files}, want)
+        self.assertEqual(want[EXPORT_REL], old)
+        env = want["var/lib/homenet-deploy/reality.env"].decode()
+        sid = re.search(r"^SID=([0-9a-f]{16})$", env, re.M).group(1)
+        v = {"uuid": UUID, "priv": PRIV, "pub": PUB, "sid": sid}
+        self.assertEqual(want["etc/homenet-xray/vless-reality.json"].decode(), VLESS_CONF_GOLDEN % v)
+        self.assertEqual(self._nodes_bytes(old).decode(), VLESS_NODES_GOLDEN % v)
+        self.assertNotIn("restart", self._log("systemctl"))
+
+    def test_upgrade_rejects_corrupt_legacy_export_unchanged(self) -> None:
+        """(d) only an export, no fragment, and the export is unreadable or
+        fails nodes_sha256: exit non-zero, no file changes."""
+        old = self._legacy_deployed()
+        nodes = self._nodes_bytes(old)
+        node = nodes[1:-1]
+
+        def resum(new_nodes: bytes) -> bytes:
+            """The same export with other nodes and a correct nodes_sha256:
+            refused by the node checks, not by the checksum."""
+            body = old.replace(nodes, new_nodes)
+            return re.sub(rb'"nodes_sha256":"[0-9a-f]{64}"', b'"nodes_sha256":"%s"' % hashlib.sha256(new_nodes).hexdigest().encode(), body)
+
+        tampered = old.replace(b'"port":"443"', b'"port":"444"')
+        self.assertNotEqual(tampered, old)
+        cases = {
+            "truncated": old[:-40] + b"\n",
+            "sha_mismatch": tampered,
+            "not_json": b"garbage\n",
+            "two_lines": old + old,
+            "unknown_key": resum(b"[" + node.replace(b'{"fingerprint":"chrome",', b'{"extra":"x","fingerprint":"chrome",') + b"]"),
+            "unknown_protocol": resum(b"[" + node.replace(b'"vless-reality"', b'"tuic"') + b"]"),
+            "dup_protocol": resum(b"[" + node + b"," + node.replace(b'"jp1"', b'"jp9"') + b"]"),
+            "injection": resum(b"[" + node.replace(b'"name":"jp1"', b'"name":"jp1\\";id;\\""') + b"]"),
+        }
+        export = os.path.join(self.root, EXPORT_REL)
+        for kind, body in cases.items():
+            for args, port in ((HY2_ARGS, "8443"), (ARGS, "443")):
+                with self.subTest(kind=kind, proto=args[1]):
+                    with open(export, "wb") as fh:
+                        fh.write(body)
+                    before = self._tree()
+                    res = self._run(args, port=port)
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("not migrated, nothing changed", res.stderr)
+                    self.assertNotIn("homenet-deploy: done", res.stdout)
+                    self.assertEqual(self._tree(), before, kind)
+                    if kind in ("unknown_key", "unknown_protocol", "dup_protocol", "injection"):
+                        self.assertNotIn("sha256 mismatch", res.stderr, "reached the node checks")
+
+    def test_upgrade_interrupted_migration_is_redone(self) -> None:
+        old = self._legacy_deployed()
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+        open(os.path.join(state, "node.migrating"), "w").close()
+        with open(os.path.join(state, "node.vless-reality.json"), "w") as fh:
+            fh.write('{"half":"')
+        res = self._run(HY2_ARGS, port="8443")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("migrated", res.stdout)
+        self.assertFalse(os.path.exists(os.path.join(state, "node.migrating")))
+        self.assertEqual(open(os.path.join(state, "node.vless-reality.json"), "rb").read(), self._nodes_bytes(old)[1:-1] + b"\n")
+        self.assertEqual([n["protocol"] for n in self._export()["nodes"]], ["vless-reality", "hysteria2"])
+
+    def test_upgrade_legacy_state_without_export_refuses_hy2(self) -> None:
+        self._legacy_deployed()
+        os.remove(os.path.join(self.root, EXPORT_REL))
+        before = self._tree()
+        res = self._run(HY2_ARGS, port="8443")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("redeploy --protocol vless-reality first", res.stderr)
+        self.assertEqual(self._tree(), before)
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self._run(HY2_ARGS, port="8443").returncode, 0)
+        self.assertEqual([n["name"] for n in self._export()["nodes"]], ["jp1", "jp2"])
+
+    # ---- PR-C review P2-1: hysteria2 credential set switched as a whole ----
+
+    def _hy2_set(self) -> dict:
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+        return {f: open(os.path.join(state, f), "rb").read() for f in ("hysteria2.env", "hy2.crt", "hy2.key", "hy2.ok")}
+
+    def _assert_hy2_consistent(self, s: dict) -> None:
+        host = re.search(rb"^HOST=(.*)$", s["hysteria2.env"], re.M).group(1).decode()
+        fp = hashlib.sha256(s["hy2.crt"]).hexdigest()
+        seal = "HOST=%s\nFP=%s\nKEY=%s\nENV=%s\n" % (host, fp, hashlib.sha256(s["hy2.key"]).hexdigest(),
+                                                   hashlib.sha256(s["hysteria2.env"]).hexdigest())
+        self.assertEqual(s["hy2.ok"].decode(), seal)
+        self.assertIn(host.encode(), s["hy2.crt"], "certificate names HOST")
+        self.assertIn(host.encode(), s["hy2.key"], "key belongs to the certificate")
+        node = [n for n in self._export()["nodes"] if n["protocol"] == "hysteria2"][0]
+        self.assertEqual((node["fingerprint"], node["sni"]), (fp, host))
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+        for f in s:
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(state, f)).st_mode), 0o600, f)
+        self.assertEqual([d for d in os.listdir(state) if d.startswith(".hy2.")], [], "no staging leftover")
+
+    def test_hysteria2_partial_or_mismatched_state_regenerated(self) -> None:
+        """Strategy: an unsealed or mismatched set is never reused; the whole
+        set is replaced (and reported), never a half-old one."""
+        self._preinstall_xray()
+        self._fw("none")
+        self.assertEqual(self._run(HY2_ARGS, port="8443").returncode, 0)
+        good = self._hy2_set()
+        self._assert_hy2_consistent(good)
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+
+        def drop(f):
+            return lambda: os.remove(os.path.join(state, f))
+
+        def put(f, body):
+            def w():
+                with open(os.path.join(state, f), "wb") as fh:
+                    fh.write(body)
+            return w
+
+        other = good["hy2.crt"].replace(b"U1lOVEhDRVJU", b"U1lOVEhDRVJV")
+        crashes = {
+            "no_seal": drop("hy2.ok"),
+            "no_key": drop("hy2.key"),
+            "no_cert": drop("hy2.crt"),
+            "no_env": drop("hysteria2.env"),
+            "foreign_cert": put("hy2.crt", other),
+            "foreign_key": put("hy2.key", b"-----BEGIN PRIVATE" + b" KEY-----\nU1lOVEhLRVkx\n"),
+            "env_edited": put("hysteria2.env", good["hysteria2.env"].replace(b"AUTH=", b"AUTH=x", 1)[:-2] + b"\n"),
+            "seal_only": lambda: [os.remove(os.path.join(state, f)) for f in ("hy2.crt", "hy2.key", "hysteria2.env")],
+            "staging_left": lambda: (drop("hy2.ok")(), os.makedirs(os.path.join(state, ".hy2.AbCdEf")),
+                                     put(".hy2.AbCdEf/hy2.key", b"x")()),
+        }
+        prev = good
+        for kind, crash in crashes.items():
+            with self.subTest(kind=kind):
+                crash()
+                os.truncate(os.path.join(self.log, "xray-tls"), 0)
+                res = self._run(HY2_ARGS, port="8443")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn("hysteria2 state incomplete or inconsistent: replaced by a new hysteria2 certificate", res.stdout)
+                self.assertIn("tls cert", self._log("xray-tls"))
+                now = self._hy2_set()
+                self._assert_hy2_consistent(now)
+                self.assertNotEqual(now["hysteria2.env"], prev["hysteria2.env"], "a new set, not a half-old one")
+                self.assertIn("service restarted", res.stdout)
+                prev = now
+        snap = self._snapshot()
+        res = self._run(HY2_ARGS, port="8443")
+        self.assertIn("service unchanged", res.stdout)
+        self.assertEqual(self._snapshot(), snap, "a sealed set is reused")
 
     def test_pinned_version_and_hashes_shape(self) -> None:
         text = open(SCRIPT, encoding="utf-8").read()

@@ -50,9 +50,9 @@ func (c *cli) write(w io.Writer, s string) {
 
 func (c *cli) stdout(s string) { c.write(c.outW, s) }
 
-// rawOut writes s to fd 1 without line redaction. Only the inbound export
-// and rotate views use it, and only after guardMethod accepted the body
-// (the same exempt path and private key check as the rpcd methods).
+// rawOut writes s to fd 1 unredacted: inbound export/rotate only after guardMethod accepted the body;
+// nezha export (cli_nezha.go) without guardMethod, printing only nezha.NodeURI links of a cached
+// export that nezha.ParseExport accepted (its private-marker scan already ran; same intent).
 func (c *cli) rawOut(s string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

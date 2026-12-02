@@ -20,7 +20,9 @@
 #      self-signed certificate for it made by `xray tls cert` (10 years,
 #      xray only), the 32-byte base64url auth; the pin is the leaf DER
 #      SHA-256 from `xray tls hash`. Reuse, never silent rotation: delete
-#      the state files to rotate;
+#      the state files to rotate. The hysteria2 set is built in a staging
+#      directory and sealed by hy2.ok (written last); a set that is not
+#      sealed or does not match it is never reused but replaced;
 #   3. writes the protocol's own config (/etc/homenet-xray/<proto>.json)
 #      and unit (homenet-xray-reality / homenet-xray-hy2), keeping a .bak of
 #      a changed file, restarts only when one of them changed and checks the
@@ -31,6 +33,8 @@
 #   4. writes the client-only export /etc/homenet-export/nodes.v1.json
 #      (0600, atomic; see docs/nezha-export.md) with nodes_sha256: one node
 #      per deployed protocol (vless-reality first), no key or certificate.
+#      It is rebuilt from node.<proto>.json; an export of the older
+#      deploy-vless-reality.sh (no such file) is first migrated (step 0).
 # The last stdout line on success is "homenet-deploy: done".
 #
 # HOMENET_DEPLOY_ROOT prefixes every path (tests run in a temporary root);
@@ -104,6 +108,75 @@ case "$NAME" in ''|*[!a-z0-9_]*) die "invalid --node-name" ;; esac
 [ ${#NAME} -le 24 ] || die "invalid --node-name"
 case "$REGION" in HK|TW|JP|SG|US|KR|GB|DE) ;; *) die "invalid --region" ;; esac
 is_num "$VPS_ID" || die "invalid --vps-id"
+
+# ---- 0. upgrade: seed node.<proto>.json from an existing export ----
+# deploy-vless-reality.sh (homenet 1.0.0-9..16) wrote nodes.v1.json and
+# reality.env but no node.<proto>.json. Before the name check and before
+# the export is rebuilt, every node of such an export becomes its
+# protocol's fragment, byte for byte, so no node is dropped and a name stays
+# refused across protocols. The export must be the one line this script
+# family writes and match its nodes_sha256, else exit with nothing changed.
+# Idempotent: node.migrating marks a seeding in progress; an interrupted
+# one is redone from the unchanged export on the next run.
+SEED="$STATE_DIR/node.migrating"
+has_frag() {
+	for f in "$STATE_DIR"/node.*.json; do [ -f "$f" ] && return 0; done
+	return 1
+}
+# seed_nodes check|write: validate (check) or write (write) every node.
+seed_nodes() {
+	SEEN=" "
+	while IFS= read -r n; do
+		printf '%s\n' "$n" | grep -Eq '^\{"[a-z_]+":"[A-Za-z0-9._:-]*"(,"[a-z_]+":"[A-Za-z0-9._:-]*")*\}$' \
+			|| die "existing export has an unreadable node; not migrated, nothing changed"
+		p=$(printf '%s\n' "$n" | sed -n 's/.*,"protocol":"\([a-z0-9-]*\)",.*/\1/p')
+		k=$(printf '%s\n' "$n" | sed 's/"\([a-z_]*\)":"[A-Za-z0-9._:-]*"/\1/g')
+		m=$(printf '%s\n' "$n" | sed -n 's/.*,"name":"\([a-z0-9_]\{1,24\}\)",.*/\1/p')
+		case "$p:$k" in
+			"vless-reality:{fingerprint,flow,name,port,protocol,public_key,region,server,short_id,sni,uuid}") ;;
+			"hysteria2:{fingerprint,name,password,port,protocol,region,server,sni}") ;;
+			*) die "existing export has an unknown node; not migrated, nothing changed" ;;
+		esac
+		[ -n "$m" ] || die "existing export has an unreadable node; not migrated, nothing changed"
+		case "$SEEN" in
+			*" $p "*|*" name=$m "*) die "existing export has a duplicate protocol or name; not migrated, nothing changed" ;;
+		esac
+		SEEN="$SEEN$p name=$m "
+		# the cross-protocol name rule, before anything is written
+		[ "$p" = "$PROTO" ] || [ "$m" != "$NAME" ] || die "node name already used by another protocol"
+		if [ "$1" = write ]; then
+			printf '%s\n' "$n" > "$STATE_DIR/node.$p.json.tmp"
+			chmod 600 "$STATE_DIR/node.$p.json.tmp"
+			mv -f "$STATE_DIR/node.$p.json.tmp" "$STATE_DIR/node.$p.json"
+		fi
+	done <<EOF
+$SEEDS
+EOF
+}
+if [ -f "$EXPORT" ] && { [ -f "$SEED" ] || ! has_frag; }; then
+	[ "$(awk 'END {print NR}' "$EXPORT")" = 1 ] || die "existing export is not readable; not migrated, nothing changed"
+	OLD=$(cat "$EXPORT")
+	ONODES=$(printf '%s\n' "$OLD" | sed -n 's/^{"schema":"homenet\.node-export","version":1,"vps_id":[1-9][0-9]\{0,9\},"generated_at":"[0-9TZ:-]\{20\}","nodes":\(\[{.*}]\),"nodes_sha256":"[0-9a-f]\{64\}"}$/\1/p')
+	OSUM=$(printf '%s\n' "$OLD" | sed -n 's/.*,"nodes_sha256":"\([0-9a-f]\{64\}\)"}$/\1/p')
+	[ -n "$ONODES" ] && [ -n "$OSUM" ] || die "existing export is not readable; not migrated, nothing changed"
+	[ "$(printf '%s' "$ONODES" | sha256sum | awk '{print $1}')" = "$OSUM" ] \
+		|| die "existing export nodes_sha256 mismatch; not migrated, nothing changed"
+	SEEDS=$(printf '%s\n' "$ONODES" | awk '{s = substr($0, 2, length($0) - 2)
+		while ((i = index(s, "},{")) > 0) {print substr(s, 1, i); s = substr(s, i + 2)}
+		print s}')
+	seed_nodes check
+	mkdir -p "$STATE_DIR"
+	chmod 700 "$STATE_DIR"
+	: > "$SEED"
+	seed_nodes write
+	rm -f "$SEED"
+	say "existing export migrated to per-protocol state"
+elif [ ! -f "$EXPORT" ] && [ "$PROTO" != vless-reality ] && [ -f "$STATE_DIR/reality.env" ] && ! has_frag; then
+	# an older vless-reality deployment whose export is gone: its node would
+	# be lost from the new export, so refuse instead of guessing it
+	die "vless-reality state without an export: redeploy --protocol vless-reality first; nothing changed"
+fi
+
 # node names are unique across the protocols of one export
 for f in "$STATE_DIR"/node.*.json; do
 	if [ -f "$f" ] && [ "$f" != "$STATE_DIR/node.$PROTO.json" ] && grep -q "\"name\":\"$NAME\"," "$f"; then
@@ -223,20 +296,43 @@ if [ "$PROTO" = vless-reality ]; then
 EOF
 else
 	# ---- 2. hysteria2 name, certificate and auth (created once, kept) ----
+	# One set: hysteria2.env (HOST, AUTH), hy2.crt, hy2.key and the seal
+	# hy2.ok = HOST, the pin and the sha256 of the key and of the env file.
+	# A set is reused only when it is complete and matches its seal (the pin
+	# is re-derived by `xray tls hash` on every run); a missing seal or a
+	# mismatch (an interrupted switch, a hand-edited file) never reuses a
+	# half-written set: the whole set is replaced and that is reported.
 	HY2="$STATE_DIR/hysteria2.env"
 	CRT="$STATE_DIR/hy2.crt"
 	KEY="$STATE_DIR/hy2.key"
-	HOST="" AUTH=""
-	if [ -f "$HY2" ]; then
-		HOST=$(sed -n 's/^HOST=//p' "$HY2")
-		AUTH=$(sed -n 's/^AUTH=//p' "$HY2")
-	fi
+	OK="$STATE_DIR/hy2.ok"
+	HOST="" AUTH="" FP=""
 	valid_secret() {
 		printf '%s' "$HOST" | grep -Eq '^[a-z][a-z0-9]{7,11}\.local$' && neutral "$HOST" || return 1
 		case "$AUTH" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
 		[ ${#AUTH} -eq 43 ] && neutral "$AUTH"
 	}
-	if ! valid_secret || [ ! -s "$CRT" ] || [ ! -s "$KEY" ]; then
+	sha_of() { sha256sum < "$1" | awk '{print $1}'; }
+	# hy2_seal <dir>: the seal text of the set in <dir> (HOST and FP set)
+	hy2_seal() { printf 'HOST=%s\nFP=%s\nKEY=%s\nENV=%s' "$HOST" "$FP" "$(sha_of "$1/hy2.key")" "$(sha_of "$1/hysteria2.env")"; }
+	# hy2_sealed <dir>: loads HOST, AUTH and FP; true only for a complete,
+	# valid set that matches its seal
+	hy2_sealed() {
+		[ -f "$1/hy2.ok" ] && [ -s "$1/hy2.crt" ] && [ -s "$1/hy2.key" ] && [ -f "$1/hysteria2.env" ] || return 1
+		HOST=$(sed -n 's/^HOST=//p' "$1/hysteria2.env")
+		AUTH=$(sed -n 's/^AUTH=//p' "$1/hysteria2.env")
+		valid_secret || return 1
+		# pin derived from the certificate: leaf DER SHA-256
+		FP=$("$XRAY_BIN" tls hash --cert="$1/hy2.crt" 2>/dev/null | awk '/^Leaf SHA256:/ {print $NF; exit}')
+		printf '%s' "$FP" | grep -Eq '^[0-9a-f]{64}$' || return 1
+		[ "$(cat "$1/hy2.ok")" = "$(hy2_seal "$1")" ]
+	}
+	if ! hy2_sealed "$STATE_DIR"; then
+		if [ -e "$OK" ] || [ -e "$CRT" ] || [ -e "$KEY" ] || [ -e "$HY2" ]; then
+			WHAT="hysteria2 state incomplete or inconsistent: replaced by a new"
+		else
+			WHAT="new"
+		fi
 		n=0
 		HOST="" AUTH=""
 		until valid_secret; do
@@ -245,24 +341,32 @@ else
 			HOST="$(rand_str 1 abcdefghijklmnopqrstuvwxyz)$(rand_str $(($(rand_str 1 01234) + 7)) abcdefghijklmnopqrstuvwxyz0123456789).local"
 			AUTH=$(b64url32)
 		done
-		rm -f "$STATE_DIR/hy2.new.crt" "$STATE_DIR/hy2.new.key"
+		# the new set is built and checked in a staging directory of the
+		# same file system (0700, umask 077), then switched: unseal, move
+		# the three files, seal last
+		rm -rf "$STATE_DIR"/.hy2.*
+		STG=$(mktemp -d "$STATE_DIR/.hy2.XXXXXX")
 		# CN, SAN and O are the random name (never the xray default or a
-		# real site); --json=false: the key is never printed; 0600 (umask 077)
+		# real site); --json=false: the key is never printed
 		"$XRAY_BIN" tls cert --json=false --domain="$HOST" --name="$HOST" --org="$HOST" --expire=87600h \
-			--file="$STATE_DIR/hy2.new" >/dev/null 2>&1 || die "certificate generation failed"
-		[ -s "$STATE_DIR/hy2.new.crt" ] && [ -s "$STATE_DIR/hy2.new.key" ] || die "certificate generation failed"
-		chmod 600 "$STATE_DIR/hy2.new.crt" "$STATE_DIR/hy2.new.key"
-		mv -f "$STATE_DIR/hy2.new.crt" "$CRT"
-		mv -f "$STATE_DIR/hy2.new.key" "$KEY"
-		printf 'HOST=%s\nAUTH=%s\n' "$HOST" "$AUTH" > "$HY2.tmp"
-		chmod 600 "$HY2.tmp"
-		mv -f "$HY2.tmp" "$HY2"
-		say "new hysteria2 certificate (random neutral name) and auth created"
+			--file="$STG/hy2" >/dev/null 2>&1 || die "certificate generation failed"
+		[ -s "$STG/hy2.crt" ] && [ -s "$STG/hy2.key" ] || die "certificate generation failed"
+		printf 'HOST=%s\nAUTH=%s\n' "$HOST" "$AUTH" > "$STG/hysteria2.env"
+		FP=$("$XRAY_BIN" tls hash --cert="$STG/hy2.crt" 2>/dev/null | awk '/^Leaf SHA256:/ {print $NF; exit}')
+		printf '%s' "$FP" | grep -Eq '^[0-9a-f]{64}$' || die "certificate pin derivation failed"
+		printf '%s\n' "$(hy2_seal "$STG")" > "$STG/hy2.ok"
+		chmod 600 "$STG/hy2.crt" "$STG/hy2.key" "$STG/hysteria2.env" "$STG/hy2.ok"
+		hy2_sealed "$STG" || die "hysteria2 state check failed"
+		rm -f "$OK"
+		mv -f "$STG/hy2.crt" "$CRT"
+		mv -f "$STG/hy2.key" "$KEY"
+		mv -f "$STG/hysteria2.env" "$HY2"
+		mv -f "$STG/hy2.ok" "$OK"
+		rmdir "$STG"
+		hy2_sealed "$STATE_DIR" || die "hysteria2 state check failed"
+		say "$WHAT hysteria2 certificate (random neutral name) and auth created"
 	fi
-	chmod 600 "$CRT" "$KEY" "$HY2"
-	# pin derived from the certificate on every run: leaf DER SHA-256
-	FP=$("$XRAY_BIN" tls hash --cert="$CRT" | awk '/^Leaf SHA256:/ {print $NF; exit}')
-	printf '%s' "$FP" | grep -Eq '^[0-9a-f]{64}$' || die "certificate pin derivation failed"
+	chmod 600 "$CRT" "$KEY" "$HY2" "$OK"
 
 	# ---- 3. config (default freedom outbound, no extra rules) ----
 	cat > "$CONF.tmp" <<EOF
