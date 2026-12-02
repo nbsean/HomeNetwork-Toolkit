@@ -34,11 +34,11 @@ test('admin session: the deploy entry is shown; form from whitelist and enums, p
   const m = await openDeploy(page);
   await expect(m.getByLabel('目标服务器').locator('option')).toHaveText(['服务器 1', '服务器 2', '服务器 3']);
   await expect(m.getByLabel('地区').locator('option')).toHaveText(['QA-RA', 'QA-RB', 'QA-RC']);
-  await expect(m.locator('.hn-deploy-protocol')).toHaveText('vless-reality');
-  // Read-only: a <code> label, not a form control; no protocol input or select exists.
-  expect(await m.locator('.hn-deploy-protocol').evaluate((n) => n.tagName)).toBe('CODE');
-  await expect(m.getByLabel('协议', { exact: true })).toHaveCount(0);
-  await expect(m.locator('input:not([type="checkbox"]):not([type="password"]), select')).toHaveCount(6);
+  // V6: protocol is a closed select (vless-reality default | hysteria2), never free text.
+  await expect(m.getByLabel('协议', { exact: true }).locator('option')).toHaveText(['vless-reality', 'hysteria2']);
+  await expect(m.getByLabel('协议', { exact: true })).toHaveValue('vless-reality');
+  expect(await m.getByLabel('协议', { exact: true }).evaluate((n) => n.tagName)).toBe('SELECT');
+  await expect(m.locator('input:not([type="checkbox"]):not([type="password"]), select')).toHaveCount(7);
   await expect(m.getByLabel('自动导入')).not.toBeChecked();
   await expect(m.getByLabel('一次性部署令牌')).toHaveAttribute('type', 'password');
   expect(await deploys(stub)).toEqual([]);

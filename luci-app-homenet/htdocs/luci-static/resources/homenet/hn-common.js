@@ -466,7 +466,7 @@
 	var CRED_PATH_TEXT = {
 		value: '凭据内容', ref: '引用名', type: '凭据类型', fields: '凭据字段', secrets: '凭据库',
 		protocol: '协议', server: '服务器', port: '端口', sni: 'SNI', uuid: 'UUID', public_key: '公钥',
-		short_id: 'short_id', password: '密码'
+		short_id: 'short_id', password: '密码', fingerprint: '证书指纹', up: '上行', down: '下行'
 	};
 
 	function pathLabel(p, labels) {
@@ -548,20 +548,34 @@
 			var fields = o.fields || [ { key: '', label: o.label || '凭据', multiline: !!o.multiline } ];
 			var inputs = fields.map(function (f) { return { f: f, n: inputFor(f) }; });
 			var form = h(doc, 'span', { 'class': 'hn-cred-edit' });
+			// V6: f.p = protocols (field 0) showing f; hidden = emptied, unsent.
+			var pr = inputs[0];
+			function sync() {
+				inputs.forEach(function (x) {
+					if ((x.l.hidden = !!(x.f.p && x.f.p.indexOf(pr.n.value) < 0))) x.n.value = '';
+				});
+			}
 			inputs.forEach(function (x) {
-				form.appendChild(h(doc, 'label', { 'class': 'hn-cred-input' }, [ x.f.key ? x.f.label + ' ' : null, x.n ]));
+				form.appendChild(x.l = h(doc, 'label', { 'class': 'hn-cred-input' }, [ x.f.key ? x.f.label + ' ' : null, x.n ]));
 			});
+			pr.n.addEventListener('change', sync);
+			sync();
 			function wipe() {
 				inputs.forEach(function (x) { if (!x.f.options) x.n.value = ''; });
 			}
 			form.appendChild(btn('保存', function () {
-				var values = {};
-				inputs.forEach(function (x) { values[x.f.key] = x.n.value; });
+				var values = {}, bad = [];
+				inputs.forEach(function (x) {
+					if (x.l.hidden) return;
+					values[x.f.key] = x.n.value;
+					if (x.f.ok && x.n.value && !x.f.ok(x.n.value)) bad.push(x.f.label + ' pattern');
+				});
 				wipe();
 				inputs = null;
 				state = meta ? 'configured' : 'unset';
+				if (bad.length) { msg = '校验未通过（E_VALIDATION）：' + bad.join('，'); values = null; }
 				render();
-				submit(values);
+				if (values) submit(values);
 				values = null;
 			}, 'cbi-button-apply'));
 			form.appendChild(btn('取消', function () {

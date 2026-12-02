@@ -141,7 +141,7 @@ const ENUMS = {
 	error_codes: [ 'required', 'unknown_key', 'type', 'range', 'count', 'pattern', 'enum', 'duplicate', 'ref_missing', 'ref_type', 'sensitive', 'conflict' ],
 	find_process_mode: [ 'off', 'strict', 'always' ], geodata_loader: [ 'memconservative', 'standard' ],
 	listener_modes: [ 'local', 'public' ], listener_protocols: [ 'ss2022', 'anytls', 'socks' ],
-	nezha_tools: [ 'meta.whoami', 'server.list', 'server.get', 'fs.read' ], node_protocols: [ 'vless-reality', 'anytls' ],
+	nezha_tools: [ 'meta.whoami', 'server.list', 'server.get', 'fs.read' ], node_protocols: [ 'vless-reality', 'anytls', 'hysteria2' ],
 	pool_strategies: [ 'fallback', 'url-test' ], regions: [ 'QA-RA', 'QA-RB', 'QA-RC' ],
 	roles: [ 'standard', 'low_cost', 'fallback' ], route_modes: [ 'split_isolated', 'home_direct' ],
 	rule_profile: [ 'standard', 'minimal' ], rule_targets: [ 'DIRECT', 'REJECT', 'PROXY', 'pool:<id>' ],
@@ -187,10 +187,16 @@ function deployField(p) {
 	const cut = p.dest.indexOf(':');
 	const host = cut < 0 ? '' : p.dest.slice(0, cut), dp = cut < 0 ? '' : p.dest.slice(cut + 1);
 	if (p.vps_id < 1 || p.vps_id > 2147483647) return 'vps_id';
-	if (p.protocol !== 'vless-reality') return 'protocol';
+	if (p.protocol !== 'vless-reality' && p.protocol !== 'hysteria2') return 'protocol';
 	if (p.port !== 443 && (p.port < 1024 || p.port > 65535)) return 'port';
-	if (!validHost(p.sni)) return 'sni';
-	if (!validHost(host) || !/^[1-9][0-9]{0,4}$/.test(dp) || Number(dp) > 65535) return 'dest';
+	// V6 (PR-C contract): hysteria2 requires sni and dest to be "" (the script picks the SNI).
+	if (p.protocol === 'hysteria2') {
+		if (p.sni !== '') return 'sni';
+		if (p.dest !== '') return 'dest';
+	} else {
+		if (!validHost(p.sni)) return 'sni';
+		if (!validHost(host) || !/^[1-9][0-9]{0,4}$/.test(dp) || Number(dp) > 65535) return 'dest';
+	}
 	if (!RE_NODE.test(p.node_name)) return 'node_name';
 	if (ENUMS.regions.indexOf(p.region) < 0) return 'region';
 	return '';
@@ -210,7 +216,7 @@ function startDeploy(method, p) {
 		return bizErr(method, 'E_PENDING_TX', 'an unfinished transaction exists; only task_start_rollback is allowed');
 	if (scn.deploy === 'validation') return vErr(scn.deployErrors);
 	const id = 't-20260101T000000Z-' + ('0000000' + (++seq).toString(16)).slice(-8);
-	tasks[id] = { action: 'vps_deploy', polls: 0 };
+	tasks[id] = { action: 'vps_deploy', polls: 0, udp: p.protocol === 'hysteria2' ? p.port : 0 };
 	return { ok: true, schema_version: 1, method: method, task_id: id, action: 'vps_deploy', state: 'queued', accepted_at: NOW };
 }
 
@@ -226,6 +232,7 @@ function deployStatus(id, t) {
 		if (mode === 'timeout') { state = 'timed_out'; rc = 'E_TIMEOUT'; reason = 'deadline_exceeded'; exit = 124; }
 		else if (mode === 'failed') { state = 'failed'; rc = 'VPS_DEPLOY_FAILED'; reason = scn.deployReason; exit = 1; }
 		else { state = 'succeeded'; rc = mode === 'imported' ? 'VPS_DEPLOY_IMPORTED' : 'VPS_DEPLOY_OK'; exit = 0; tail.push('[homenet] vps deploy: stage 5: qa'); }
+		if (t.udp) tail.push('firewall: action_required udp/' + t.udp);
 	}
 	tail.push('[homenet] qa poll ' + t.polls);
 	return env('task_status', {

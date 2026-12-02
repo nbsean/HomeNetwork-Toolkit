@@ -615,8 +615,10 @@ test('PR-UI-3 deploy: form from whitelist and enums.regions, protocol read-only,
 	const sel = (l) => dlg.find((n) => n.tagName === 'select' && n.attrs['aria-label'] === l)[0];
 	assert.deepEqual(sel('目标服务器').childNodes.map((o) => o.value), ['3', '4', '5']);
 	assert.deepEqual(sel('地区').childNodes.map((o) => o.value), ENUMS.regions);
-	assert.equal(dlg.find((n) => n.className === 'hn-deploy-protocol')[0].textContent, 'vless-reality');
-	assert.equal(dlg.find((n) => n.tagName === 'input' && n.attrs['aria-label'] === '协议').length, 0, 'protocol is not editable');
+	// V6: protocol is a closed select (vless-reality | hysteria2), no free text input.
+	assert.deepEqual(sel('协议').childNodes.map((o) => o.value), ['vless-reality', 'hysteria2']);
+	assert.equal(dlg.find((n) => n.tagName === 'input' && n.attrs['aria-label'] === '协议').length, 0, 'protocol is not free text');
+	sel('协议').value = 'vless-reality';
 	const auto = dlg.find((n) => n.tagName === 'input' && n.attrs['aria-label'] === '自动导入')[0];
 	assert.equal(auto.attrs.type, 'checkbox');
 	assert.equal(auto.checked, false);
@@ -999,4 +1001,143 @@ test('E6: runtime environment card after 配置与运行, four states, unknown c
 		}
 		assert.ok(!be.calls.some((c) => /^task_start_/.test(c[0])), 'the card never starts a task');
 	}
+});
+
+// ---- V6 (luci-app-homenet 1.0.0-16): deploy protocol select, hysteria2 node fields, firewall reminder, UI-F31 ----
+const FP = '0123456789abcdef'.repeat(4);
+const rowOf = (dlg, label) => dlg.find((n) => n.className === 'cbi-value' && n.childNodes[0].textContent === label)[0];
+
+async function v6Deploy(proto, states) {
+	const HN = load();
+	let sent = null;
+	const be = deployBackend(HN, states || [{ state: 'succeeded', result_code: 'VPS_DEPLOY_OK', reason: null, log_tail: ['firewall: action_required udp/24443'] }], {
+		task_start_vps_deploy: (p) => { sent = JSON.parse(JSON.stringify(p)); return { ok: true, schema_version: 1, task_id: ID, action: 'vps_deploy', state: 'queued' }; }
+	});
+	const { mount, timers } = await open(HN, be, 'maint');
+	deployBtn(mount).click();
+	const dlg = modal(mount, 'vps-deploy');
+	const sel = dlg.find((n) => n.tagName === 'select' && n.attrs['aria-label'] === '协议')[0];
+	const inp = fillDeploy(dlg, {});
+	sel.value = proto;
+	sel.dispatch('change');
+	return { HN, be, dlg, sel, inp, timers, sent: () => sent };
+}
+
+test('V6 deploy: hysteria2 hides sni / dest, empties them, shows the firewall reminder; vless-reality restores them', async () => {
+	const { dlg, sel, inp } = await v6Deploy('hysteria2');
+	const fw = dlg.find((n) => n.className === 'hn-hint hn-deploy-fw')[0];
+	assert.equal(fw.textContent, '需在 VPS 防火墙手动放行 UDP 端口；本工具不会修改防火墙');
+	assert.equal(fw.hidden, false);
+	assert.equal(rowOf(dlg, 'SNI').hidden, true);
+	assert.equal(rowOf(dlg, '回落目标（dest）').hidden, true);
+	assert.equal(inp('SNI').value, '');
+	assert.equal(inp('回落目标（dest）').value, '');
+	sel.value = 'vless-reality';
+	sel.dispatch('change');
+	assert.equal(fw.hidden, true);
+	assert.equal(rowOf(dlg, 'SNI').hidden, false);
+	assert.equal(rowOf(dlg, '回落目标（dest）').hidden, false);
+});
+
+test('V6 deploy: hysteria2 submit sends all 9 keys with sni / dest "" and protocol hysteria2; result shows udp/<port>', async () => {
+	const r = await v6Deploy('hysteria2');
+	await btn(r.dlg, '开始部署').click();
+	await flush();
+	const sent = r.sent();
+	assert.deepEqual(Object.keys(sent).sort(), ['auto_import', 'deploy_pat', 'dest', 'node_name', 'port', 'protocol', 'region', 'sni', 'vps_id']);
+	assert.equal(sent.protocol, 'hysteria2');
+	assert.equal(sent.sni, '');
+	assert.equal(sent.dest, '');
+	assert.equal(sent.port, 443);
+	await drain(r.timers);
+	const res = r.dlg.find((n) => n.className === 'hn-deploy-result')[0];
+	assert.equal(res.attrs['data-result'], 'VPS_DEPLOY_OK');
+	assert.match(res.textContent, /需在 VPS 防火墙手动放行 UDP 端口；本工具不会修改防火墙：udp\/24443/);
+});
+
+test('V6 deploy: vless-reality still validates and sends sni / dest; no firewall reminder in the result', async () => {
+	const r = await v6Deploy('vless-reality', [{ state: 'succeeded', result_code: 'VPS_DEPLOY_OK', reason: null }]);
+	r.inp('SNI').value = 'bad..host';
+	await btn(r.dlg, '开始部署').click();
+	await flush();
+	assert.equal(r.sent(), null, 'invalid sni blocks the request');
+	assert.match(msgOf(r.dlg), /SNI pattern/);
+	r.inp('SNI').value = 'www.example.test';
+	await btn(r.dlg, '开始部署').click();
+	await flush();
+	assert.equal(r.sent().protocol, 'vless-reality');
+	assert.equal(r.sent().sni, 'www.example.test');
+	assert.equal(r.sent().dest, 'www.example.test:443');
+	await drain(r.timers);
+	assert.doesNotMatch(r.dlg.find((n) => n.className === 'hn-deploy-result')[0].textContent, /防火墙/);
+});
+
+function nodeCred(api) {
+	const HN = load();
+	const doc = createDocument();
+	const V = ['vless-reality'], H = ['hysteria2'];
+	const f = HN.createCredField(doc, { api, ref: () => 'node_h', type: 'node', label: '节点', fields: [
+		{ key: 'protocol', label: '协议', options: ['vless-reality', 'anytls', 'hysteria2'] }, { key: 'server', label: '服务器' }, { key: 'port', label: '端口' },
+		{ key: 'sni', label: 'SNI' }, { key: 'uuid', label: 'UUID', p: V }, { key: 'public_key', label: '公钥', p: V },
+		{ key: 'password', label: '密码', p: ['anytls', 'hysteria2'] }, { key: 'fingerprint', label: '证书指纹 SHA-256', p: H, ok: (v) => /^[0-9a-f]{64}$/.test(v) },
+		{ key: 'up', label: '上行 Mbps', p: H, ok: (v) => /^[1-9][0-9]{0,4}$/.test(v) && v <= 65535 }] });
+	btn(f.node, '设置').click();
+	const el = (l) => f.node.find((n) => n.attrs && n.attrs['aria-label'] === l)[0];
+	const shown = () => f.node.find((n) => n.className === 'hn-cred-input' && !n.hidden).map((n) => n.childNodes[1].attrs['aria-label']);
+	const pick = (p) => { el('协议').value = p; el('协议').dispatch('change'); };
+	return { f, el, shown, pick };
+}
+
+test('V6 node: fields follow the protocol; switching hides and empties the others', () => {
+	const n = nodeCred({ call: async () => ({ ok: true, data: {} }) });
+	n.pick('vless-reality');
+	assert.deepEqual(n.shown(), ['协议', '服务器', '端口', 'SNI', 'UUID', '公钥']);
+	n.el('UUID').value = 'u-1';
+	n.pick('anytls');
+	assert.deepEqual(n.shown(), ['协议', '服务器', '端口', 'SNI', '密码']);
+	assert.equal(n.el('UUID').value, '', 'hidden field emptied');
+	n.pick('hysteria2');
+	assert.deepEqual(n.shown(), ['协议', '服务器', '端口', 'SNI', '密码', '证书指纹 SHA-256', '上行 Mbps']);
+});
+
+test('V6 node: hysteria2 sends only its own keys; fingerprint / up pre-checked without a request', async () => {
+	const calls = [];
+	const api = { call: async (m, p) => { calls.push(JSON.parse(JSON.stringify(p))); return { ok: true, data: { secret: { ref: 'node_h', configured: true, fingerprint: 'aa', in_use_by: [] } } }; } };
+	let n = nodeCred(api);
+	n.pick('hysteria2');
+	const fill = (o) => Object.entries(o).forEach(([k, v]) => { n.el(k).value = v; });
+	for (const bad of [FP.toUpperCase(), FP.slice(0, 63), FP.match(/../g).join(':')]) {
+		n = nodeCred(api);
+		n.pick('hysteria2');
+		fill({ 服务器: 'hy2.example.test', 端口: '8443', 密码: 'pw', '证书指纹 SHA-256': bad });
+		btn(n.f.node, '保存').click();
+		await flush();
+		assert.match(n.f.node.textContent, /校验未通过（E_VALIDATION）：证书指纹 SHA-256 pattern/);
+	}
+	n = nodeCred(api);
+	n.pick('hysteria2');
+	fill({ 服务器: 'hy2.example.test', 端口: '8443', 密码: 'pw', '证书指纹 SHA-256': FP, '上行 Mbps': '70000' });
+	btn(n.f.node, '保存').click();
+	await flush();
+	assert.match(n.f.node.textContent, /上行 Mbps pattern/);
+	assert.equal(calls.length, 0, 'pre-check failures send nothing');
+	n = nodeCred(api);
+	n.pick('hysteria2');
+	fill({ 服务器: 'hy2.example.test', 端口: '8443', 密码: 'pw', '证书指纹 SHA-256': FP, '上行 Mbps': '50' });
+	btn(n.f.node, '保存').click();
+	await flush();
+	assert.equal(calls.length, 1);
+	assert.deepEqual(calls[0].fields, { protocol: 'hysteria2', server: 'hy2.example.test', port: '8443', password: 'pw', fingerprint: FP, up: '50' });
+});
+
+test('V6 node: E_VALIDATION on fingerprint / up / down shows Chinese labels', () => {
+	const HN = load();
+	assert.equal(HN.validationText({ errors: [{ path: 'fields.fingerprint', code: 'pattern' }, { path: 'fields.up', code: 'range' }, { path: 'fields.down', code: 'range' }] }),
+		'：证书指纹 pattern，上行 range，下行 range');
+});
+
+test('UI-F31: hn.css colours audit rows with status unknown in --hn-muted', () => {
+	const css = require('fs').readFileSync(require('path').join(__dirname, '../../luci-app-homenet/htdocs/luci-static/resources/homenet/hn.css'), 'utf8');
+	assert.match(css, /\.hn-findings li\[data-status="unknown"\]\{color:var\(--hn-muted\)\}/);
+	assert.match(css, /\.hn-root \[hidden\]\{display:none!important\}/);
 });
