@@ -176,6 +176,9 @@
 			else targets.push(t);
 		});
 		var label = { k: 'label', label: '显示名', t: 'text' };
+		// V6: node fields per protocol (vault closed set).
+		var V = [ 'vless-reality' ], H = [ 'hysteria2' ];
+		function mbps(v) { return /^[1-9][0-9]{0,4}$/.test(v) && v <= 65535; }
 		return {
 			sub: { key: HN.SUB_KEY, title: '订阅', spec: [
 				{ k: 'id', label: '编号', t: 'text' }, { k: 'role', label: '角色', t: 'enum', opts: e.roles, text: function (r) { return ROLE_TEXT[r] || r; } },
@@ -186,8 +189,9 @@
 				{ k: 'id', label: '编号', t: 'text' }, { k: 'region', label: '地区', t: 'enum', opts: e.regions },
 				{ k: 'node_ref', label: '节点参数凭据引用', t: 'ref', ref: 'node', fields: [
 					{ key: 'protocol', label: '协议', options: arr(e.node_protocols) }, { key: 'server', label: '服务器' }, { key: 'port', label: '端口' },
-					{ key: 'sni', label: 'SNI' }, { key: 'uuid', label: 'UUID' }, { key: 'public_key', label: '公钥' }, { key: 'short_id', label: 'short_id' },
-					{ key: 'password', label: '密码' } ] },
+					{ key: 'sni', label: 'SNI' }, { key: 'uuid', label: 'UUID', p: V }, { key: 'public_key', label: '公钥', p: V }, { key: 'short_id', label: 'short_id', p: V },
+					{ key: 'password', label: '密码', p: [ 'anytls', H[0] ] }, { key: 'fingerprint', label: '证书指纹 SHA-256', p: H, ok: function (v) { return /^[0-9a-f]{64}$/.test(v); } },
+					{ key: 'up', label: '上行 Mbps', p: H, ok: mbps }, { key: 'down', label: '下行 Mbps', p: H, ok: mbps } ] },
 				{ k: 'mode', label: '模式', t: 'enum', opts: nodeModes(e) || [], off: nodeModes(e) ? null : OLD_BACKEND, text: modeText },
 				{ k: 'via', label: '中转前置', t: 'via' }, label ] },
 			pool: { key: 'self_pools', title: '自建池', spec: [

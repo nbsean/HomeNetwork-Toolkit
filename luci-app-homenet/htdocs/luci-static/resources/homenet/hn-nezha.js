@@ -179,7 +179,9 @@
 	// judge. The one-time deploy token is read once on submit, its input is
 	// emptied and removed before the request is sent, and nothing keeps it.
 	// The deploy never syncs or applies: the user goes to 「线路与分流」.
-	var DEPLOY_PROTOCOL = 'vless-reality';
+	// V6: hysteria2 sends sni / dest as "" (UDP; firewall is manual).
+	var DEPLOY_PROTOCOLS = [ 'vless-reality', 'hysteria2' ];
+	var DEPLOY_FW = '需在 VPS 防火墙手动放行 UDP 端口；本工具不会修改防火墙';
 	var DEPLOY_DEADLINE_S = 300;
 	var DEPLOY_LABEL = {
 		vps_id: '目标服务器', protocol: '协议', port: '端口', sni: 'SNI', dest: '回落目标（dest）', node_name: '节点名',
@@ -284,12 +286,20 @@
 		auto.checked = false;
 		var pat = h('input', { type: 'password', 'class': 'cbi-input-password', autocomplete: 'new-password', spellcheck: 'false', 'aria-label': DEPLOY_LABEL.deploy_pat });
 		var patRow = field(DEPLOY_LABEL.deploy_pat, pat, '一次性部署令牌，用完即焚，零落盘');
-		[ field(DEPLOY_LABEL.vps_id, vps, '只能从服务器白名单中选择'),
-			field(DEPLOY_LABEL.protocol, h('code', { 'class': 'hn-deploy-protocol', text: DEPLOY_PROTOCOL }), '首发仅支持此协议（只读）'),
-			field(DEPLOY_LABEL.port, port, '443 或 1024–65535'), field(DEPLOY_LABEL.sni, sni, '域名，3–128 位字母数字点横线'),
-			field(DEPLOY_LABEL.dest, dest, '主机:端口'), field(DEPLOY_LABEL.node_name, name, '小写字母、数字、下划线，至多 24 位'),
+		var proto = h('select', { 'class': 'cbi-input-select', 'aria-label': DEPLOY_LABEL.protocol, onchange: onProto },
+			DEPLOY_PROTOCOLS.map(function (p) { return h('option', { value: p, text: p }); }));
+		var fw = h('p', { 'class': 'hn-hint hn-deploy-fw', text: DEPLOY_FW });
+		var sniRow = field(DEPLOY_LABEL.sni, sni, '域名，3–128 位字母数字点横线'), destRow = field(DEPLOY_LABEL.dest, dest, '主机:端口');
+		function onProto() {
+			var hy = sniRow.hidden = destRow.hidden = proto.value === DEPLOY_PROTOCOLS[1];
+			fw.hidden = !hy;
+			if (hy) sni.value = dest.value = '';
+		}
+		[ field(DEPLOY_LABEL.vps_id, vps, '只能从服务器白名单中选择'), field(DEPLOY_LABEL.protocol, proto, null), fw,
+			field(DEPLOY_LABEL.port, port, '443 或 1024–65535'), sniRow, destRow, field(DEPLOY_LABEL.node_name, name, '小写字母、数字、下划线，至多 24 位'),
 			field(DEPLOY_LABEL.region, region, null), field(DEPLOY_LABEL.auto_import, auto, '默认不勾选：只写入本地缓存，不改配置'),
 			patRow ].forEach(function (r) { form.appendChild(r); });
+		onProto();
 		m.body.appendChild(form);
 		m.body.appendChild(msg);
 		var go = h('button', { type: 'button', 'class': 'btn cbi-button cbi-button-apply', text: '开始部署', 'data-action': 'deploy' });
@@ -318,16 +328,16 @@
 			if (!(wl.indexOf(id) >= 0)) bad.push('vps_id');
 			var p = /^[0-9]{1,5}$/.test(port.value.trim()) ? parseInt(port.value.trim(), 10) : -1;
 			if (!(p === 443 || (p >= 1024 && p <= 65535))) bad.push('port');
-			if (!validHost(sni.value.trim())) bad.push('sni');
-			var dv = dest.value.trim();
-			if (!validDest(dv)) bad.push('dest');
+			var hy = sniRow.hidden, dv = dest.value.trim();
+			if (!hy && !validHost(sni.value.trim())) bad.push('sni');
+			if (!hy && !validDest(dv)) bad.push('dest');
 			if (!DEPLOY_RE.node_name.test(name.value.trim())) bad.push('node_name');
 			if (regions.indexOf(region.value) < 0) bad.push('region');
 			if (!DEPLOY_RE.deploy_pat.test(pat.value)) bad.push('deploy_pat');
 			if (bad.length) { showErrs(bad); return null; }
 			// Submit instant: token into the local params only, then the input
 			// is emptied and removed from the DOM before anything is sent.
-			var params = { vps_id: id, protocol: DEPLOY_PROTOCOL, port: p, sni: sni.value.trim(), dest: dv,
+			var params = { vps_id: id, protocol: DEPLOY_PROTOCOLS[+hy], port: p, sni: hy ? '' : sni.value.trim(), dest: hy ? '' : dv,
 				node_name: name.value.trim(), region: region.value, auto_import: auto.checked === true, deploy_pat: pat.value };
 			pat.value = '';
 			if (pat.parentNode) pat.parentNode.removeChild(pat);
@@ -335,7 +345,7 @@
 			HN.clear(patRow);
 			pat = patRow = null;
 			HN.clear(msg);
-			[ vps, port, sni, dest, name, region, auto ].forEach(function (x) { x.disabled = true; });
+			[ vps, proto, port, sni, dest, name, region, auto ].forEach(function (x) { x.disabled = true; });
 			guard.busy(true);
 			if (go.parentNode) go.parentNode.removeChild(go);
 			msg.appendChild(h('p', { 'class': 'hn-step', text: '正在提交部署请求…' }));
@@ -353,11 +363,11 @@
 					msg.appendChild(c.notice('无法启动部署：' + HN.errText({ code: code }) + (r.ok ? '' : HN.validationText(r, DEPLOY_LABEL)), 'danger'));
 					return null;
 				}
-				return track(r.data.task_id);
+				return track(r.data.task_id, hy);
 			});
 		});
 
-		function track(id) {
+		function track(id, hy) {
 			bar = HN.createTaskBar(c.doc, c.api, c.timers);
 			var stage = h('p', { 'class': 'hn-deploy-stage', text: '阶段进度：等待开始（共 5 个阶段）' });
 			var polls = 0, max = Math.ceil(DEPLOY_DEADLINE_S * 1000 / HN.TASK_POLL_MS);
@@ -383,6 +393,8 @@
 				} else if (end.phase === 'final' && d && DEPLOY_DONE[d.result_code]) {
 					out.setAttribute('data-result', d.result_code);
 					out.appendChild(h('p', { 'class': 'alert-message success', text: DEPLOY_DONE[d.result_code] }));
+					var fwm = /firewall: action_required udp\/(\d{1,5})\b/.exec(arr(d.log_tail).join('\n'));
+					if (hy || fwm) out.appendChild(c.notice(DEPLOY_FW + (fwm && fwm[1] <= 65535 ? '：udp/' + fwm[1] : ''), 'warning'));
 					out.appendChild(h('button', { type: 'button', 'class': 'btn cbi-button cbi-button-action', text: '前往「线路与分流」', 'data-action': 'goto-routing', onclick: function () {
 						m.close();
 						return c.go ? c.go('routing') : null;

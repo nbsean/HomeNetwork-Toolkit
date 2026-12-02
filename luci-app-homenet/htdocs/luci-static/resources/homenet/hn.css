@@ -70,6 +70,8 @@
 .hn-findings li[data-status="fail"],.hn-findings li[data-status="fatal"]{color:var(--hn-bad)}
 .hn-findings li[data-status="info"]{color:var(--hn-fg)}
 .hn-findings li[data-status="pass"]{color:var(--hn-ok)}
+.hn-findings li[data-status="unknown"]{color:var(--hn-muted)}
+.hn-root [hidden]{display:none!important}
 /* UI-F11: warn in amber, distinct from fail and pass. */
 .hn-findings li[data-status="warn"],[data-status="warn"].hn-sev,.hn-dot[data-status="warn"]{color:var(--hn-amber)}
 .hn-sev[data-status="pass"]{color:var(--hn-ok)}
