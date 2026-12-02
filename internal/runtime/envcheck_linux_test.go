@@ -182,6 +182,11 @@ func TestEnvCoreVersionCases(t *testing.T) {
 		{"Mihomo Meta v1.19.1 linux", "meta", "core_version_old", "v1.19.1", false},
 		{"Mihomo Meta alpha-abc123 linux", "alpha", "core_version_alpha", "", false},
 		{"Mihomo Meta alpha-smart-abc linux", "alpha_smart", "core_version_alpha", "", false},
+		// alpha fixture samples: commit hash only -> null (schema: null|vX.Y.Z);
+		// an embedded release is kept and the alpha code is not raised
+		{"Mihomo Meta alpha-smart-2c8c9e1 linux arm64 with go1.24.4", "alpha_smart", "core_version_alpha", "", false},
+		{"Mihomo Meta alpha-abc123 linux amd64 with go1.24.4", "alpha", "core_version_alpha", "", false},
+		{"Mihomo Meta v1.19.10-alpha-smart-1a2b linux arm64", "alpha_smart", "", "v1.19.10", false},
 		{"", "unknown", "core_version_unreadable", "", false},
 		{"", "unknown", "core_exec_failed", "", true},
 	} {
@@ -260,6 +265,63 @@ func TestEnvLowMemorySkipsProbesNeutrally(t *testing.T) {
 	b.put("bk/pending", "", 0o600)
 	if v, _ := b.check(t, pr, nil); v.ProbeState != "skipped_busy" || v.State != "ok" {
 		t.Fatalf("busy: %q %q", v.ProbeState, v.State)
+	}
+}
+
+// The core -v child is skipped like the -t probes below 48 MiB
+// (envProbeMinKiB) of a known MemAvailable: no fork at all, version null,
+// flavor/capabilities unknown, no core code, probe_state from the existing
+// closed set (skipped_busy before skipped_low_mem; not_run for sync).
+func TestEnvLowMemorySkipsCoreVersionChild(t *testing.T) {
+	coreCalls := func(b *envBox) (n int) {
+		for _, c := range b.run.calls {
+			if strings.HasPrefix(c, b.e.CoreBin+" ") {
+				n++
+			}
+		}
+		return
+	}
+	for _, c := range []struct {
+		name         string
+		kib          int // 0: meminfo unreadable
+		probe, busy  bool
+		runs         bool
+		state, flav  string
+		checks, caps string
+	}{
+		{"doctor 49151", 49151, true, false, false, "skipped_low_mem", "unknown", "", "unknown unknown unknown unknown unknown unknown"},
+		{"doctor 24575", 24575, true, false, false, "skipped_low_mem", "unknown", "mem_low", "unknown unknown unknown unknown unknown unknown"},
+		{"doctor busy 30000", 30000, true, true, false, "skipped_busy", "unknown", "", "unknown unknown unknown unknown unknown unknown"},
+		{"sync 49151", 49151, false, false, false, "not_run", "unknown", "", "unknown unknown unknown unknown unknown unknown"},
+		{"doctor 49152", 49152, true, false, true, "done", "meta", "", "unknown unknown unknown unknown unknown supported"},
+		{"sync 49152", 49152, false, false, true, "not_run", "meta", "", "unsupported supported supported supported supported supported"},
+		{"doctor meminfo unreadable", 0, true, false, true, "skipped_low_mem", "meta", "", "unsupported supported supported supported supported supported"},
+	} {
+		b := newEnvBox(t, allTools...)
+		b.healthy()
+		if c.kib > 0 {
+			b.mem(c.kib)
+		} else {
+			os.Remove(filepath.Join(b.root, "meminfo"))
+		}
+		if c.busy {
+			b.put("bk/pending", "", 0o600)
+		}
+		var pr *fakeProbe
+		var v envView
+		if c.probe {
+			pr = &fakeProbe{fail: map[int]bool{0: true, 1: true, 2: true, 3: true, 4: true}}
+			v, _ = b.check(t, pr, nil)
+		} else {
+			v, _ = b.check(t, nil, nil)
+		}
+		n := coreCalls(b)
+		if (n == 1) != c.runs || n > 1 || v.ProbeState != c.state || v.Core.Flavor != c.flav || codes(v) != c.checks || capsOf(v) != c.caps {
+			t.Errorf("%s: core calls %d probe_state %q flavor %q checks %q caps %s", c.name, n, v.ProbeState, v.Core.Flavor, codes(v), capsOf(v))
+		}
+		if !c.runs && (v.Core.Version != nil || (pr != nil && len(pr.calls) != 0)) {
+			t.Errorf("%s: skipped -v must leave version null and run no -t probe", c.name)
+		}
 	}
 }
 

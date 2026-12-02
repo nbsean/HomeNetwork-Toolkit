@@ -139,6 +139,9 @@ const envRecordCap = ` (supported|unsupported|unknown)`
 
 const envRecordTail = ` (fw3|fw4|none) (0|[1-9a-f][0-9a-f]{0,7}|1[0-9a-f]{8}) (null|0|[1-9][0-9]{0,15}) (null|0|[1-9][0-9]{0,15}) (-|supported|unsupported) ([^\x00-\x1f\x7f]*)$`
 
+// envRecordRe is the compiled record gate (compiled once, not per render).
+var envRecordRe = regexp.MustCompile(envRecord + strings.Repeat(envRecordCap, 6) + envRecordTail)
+
 // envRecordOf joins the record fields; envRender(envRecordOf(a), ...) is the
 // writer-side gate.
 func envRecordOf(a []string) string { return strings.Join(a, " ") }
@@ -165,7 +168,7 @@ const envMissing = `{"schema_version":1,"state":"not_checked","cache_state":"mis
 // writes only an ok record; status passes the clock (stale: older than
 // 86,400 s or the core size/mtime changed, marked only).
 func envRender(rec string, now time.Time) (string, bool) {
-	re := regexp.MustCompile(envRecord + strings.Repeat(envRecordCap, 6) + envRecordTail)
+	re := envRecordRe
 	m := re.FindStringSubmatch(rec)
 	if m == nil {
 		return "", false
@@ -245,6 +248,14 @@ func fileStamp(p string) (string, string) {
 // ParseCoreVersion reads `<core> -v` output: the semver (or "") and the
 // flavor (alpha + smart -> alpha_smart, like OpenClash `-v | grep smart`).
 // CoreVersion keeps returning only the semver ("" = unknown, coreGate).
+//
+// Alpha builds stay version "" (null) on purpose: their -v string carries a
+// commit hash, not a release (fixtures "alpha-abc123", "alpha-smart-2c8c9e1"),
+// and status.env schema v1 core.version is frozen to null or vX.Y.Z. Any
+// vX.Y.Z made up from such a string would feed the capability table and
+// core_version_old with a release the core is not, so the build is reported
+// as flavor alpha / alpha_smart plus info core_version_alpha. An alpha string
+// that does embed a release ("v1.19.10-alpha-smart-1a2b") already yields it.
 func ParseCoreVersion(out []byte) (version, flavor string) {
 	// canonical vX.Y.Z or "" (cached as null): never raw -v text
 	if m := reCoreVersion.FindStringSubmatch(string(out)); m != nil && intent.CoreAtLeast(m[0], "v0.0.0") {
@@ -435,7 +446,20 @@ func EnvCheck(ctx context.Context, run platform.Runner, probe CoreProbe, e *plat
 	// a version) and, for doctor --env, the serial -t probes.
 	caps := a[rCaps:rFW]
 	m.add(cCoreMissing, a[rSize] == "null" || !isExecutable(e.CoreBin))
-	if !m.has(cCoreMissing) {
+	// A known MemAvailable below envProbeMinKiB skips every core child, -v
+	// included: its start-up peak is that of a -t probe (the core runtime,
+	// ~68 MB VmHWM). Neutral like the -t skip: version null, flavor and
+	// capabilities unknown, no core code; doctor --env reports the existing
+	// probe_state (skipped_busy before skipped_low_mem, as below). An
+	// unreadable meminfo still runs -v (only -t needs a known reading).
+	lowMem := memOK && kib < envProbeMinKiB
+	if !m.has(cCoreMissing) && lowMem && probe != nil {
+		a[rProbe] = "skipped_low_mem"
+		if busy {
+			a[rProbe] = "skipped_busy"
+		}
+	}
+	if !m.has(cCoreMissing) && !lowMem {
 		cx, cancel := context.WithTimeout(ctx, envProbeTimeout)
 		out, _, code, err := run.Run(cx, e.CoreBin, []string{"-v"}, nil)
 		cancel()
@@ -477,7 +501,7 @@ func EnvCheck(ctx context.Context, run platform.Runner, probe CoreProbe, e *plat
 		case probe == nil || m.has(cCoreExec):
 		case busy:
 			a[rProbe] = "skipped_busy"
-		case !memOK || kib < envProbeMinKiB:
+		case !memOK:
 			a[rProbe] = "skipped_low_mem"
 		default:
 			a[rProbe] = "done"
