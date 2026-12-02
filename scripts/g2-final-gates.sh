@@ -86,7 +86,10 @@ for ver in v1.19.2 v1.19.34; do
   gzip -dc "$bin.gz" > "$bin"
   chmod 755 "$bin"
   "$bin" -v
-  "$bin" -t -d "$FIX" -f "$CFG"
+  "$bin" -t -d "$FIX" -f "$CFG" > "$FIX/t-$ver.log" 2>&1 || { tail -n 15 "$FIX/t-$ver.log"; echo "FAIL: mihomo $ver -t rendered.yaml"; exit 1; }
+  tail -n 2 "$FIX/t-$ver.log"
+  # HY2-F1: no -t of this gate may fetch anything (see dlguard below).
+  if grep -Eiq 'download' "$FIX/t-$ver.log"; then tail -n 15 "$FIX/t-$ver.log"; echo "FAIL: mihomo $ver -t rendered.yaml attempted a download"; exit 1; fi
 done
 # PR-V2-3: v4 compiler output on both cores (synthetic fixtures written by
 # internal/compiler TestWriteCoreCheckFixtures). v1.19.2 has no trojan /
@@ -95,6 +98,33 @@ done
 V4FIX="$TMP/v4core"
 mkdir -p "$V4FIX/rule_provider"
 HOMENET_CORE_FIXTURE_DIR="$V4FIX/cfg" go test -count=1 -run '^TestWriteCoreCheckFixtures$' ./internal/compiler
+# T-FLAKE-2: mihomo -t used to download GeoSite.dat at run time (an
+# occasionally truncated download failed GEOSITE,paypal@cn). The fixture
+# test writes a synthetic minimal GeoSite.dat (CN + every static GEOSITE
+# list/attribute); placed in the -d home it is loaded and verified by both
+# cores, so the GEOSITE rule is still really parsed and nothing is fetched.
+mv "$V4FIX/cfg/GeoSite.dat" "$V4FIX/GeoSite.dat"
+test -s "$V4FIX/GeoSite.dat"
+# HY2-F1: portable-*.yaml carry GEOIP,CN without geodata-mode, so both cores
+# open the MaxMind DB of the -d home (Country.mmdb / geoip.db /
+# geoip.metadb, default geoip.metadb) and download one when it is missing or
+# invalid. The fixture test writes a synthetic minimal geoip.metadb
+# (Meta-geoip0, only cn); placed next to GeoSite.dat it is opened and
+# verified, so GEOIP,CN is still really parsed and nothing is fetched.
+mv "$V4FIX/cfg/geoip.metadb" "$V4FIX/geoip.metadb"
+test -s "$V4FIX/geoip.metadb"
+for f in "$V4FIX"/cfg/portable-*.yaml; do
+  grep -q '^  - "GEOIP,CN,' "$f" || { echo "FAIL: $(basename "$f") lost its GEOIP,CN rule"; exit 1; }
+done
+# Every fixture stays on the MMDB loader (no geodata-mode: true), so the
+# synthetic geoip.metadb is the GeoIP database each -t opens.
+if grep -l '^geodata-mode: *true' "$V4FIX"/cfg/*.yaml; then echo "FAIL: a fixture enables geodata-mode"; exit 1; fi
+grep -q '^  - "GEOSITE,paypal@cn,DIRECT"$' "$V4FIX/cfg/v4-plain-base.yaml" \
+  || { echo "FAIL: v4-plain-base.yaml lost its GEOSITE rule"; exit 1; }
+for f in v4-plain-base v4-inbound-base; do
+  grep -q '^    type: hysteria2$' "$V4FIX/cfg/$f.yaml" || { echo "FAIL: $f.yaml has no hysteria2 self node"; exit 1; }
+  if grep -Eq 'skip-cert-verify|obfs' "$V4FIX/cfg/$f.yaml"; then echo "FAIL: $f.yaml carries skip-cert-verify/obfs"; exit 1; fi
+done
 for f in v4-plain-base v4-inbound-base; do
   grep -qx 'accepted' "$V4FIX/cfg/$f.v1.19.2" || { echo "FAIL: $f must be accepted for v1.19.2"; exit 1; }
 done
@@ -102,10 +132,52 @@ for f in v4-plain v4-inbound-full; do
   grep -q '^refused:.*core_version' "$V4FIX/cfg/$f.v1.19.2" || { echo "FAIL: $f must be refused for v1.19.2"; exit 1; }
   echo "$f on v1.19.2: $(cat "$V4FIX/cfg/$f.v1.19.2") (compiler refusal, as required)"
 done
+GEODB="GeoSite.dat geoip.metadb"
+geosums() { (cd "$V4FIX" && sha256sum $GEODB); }
+GEOSUMS=$(geosums)
+# HY2-F1 / review P2-1: any download attempt of any geodata (mihomo logs
+# "Can't find <db>, start download", "<db> invalid, remove and download",
+# "can't download <db>", "Download <db> finish") fails the gate, whatever the
+# -t verdict; the synthetic databases must be byte-identical after each run.
+DLRE='download'
+dlguard() { # dlguard <log> <what>
+  if grep -Eiq "$DLRE" "$1"; then tail -n 15 "$1"; echo "FAIL: $2 attempted a download"; exit 1; fi
+}
 v4t() {
   echo "--- mihomo $1 -t $2"
-  "$TMP/mihomo-$1" -t -d "$V4FIX" -f "$V4FIX/cfg/$2" || { echo "FAIL: mihomo $1 -t $2"; exit 1; }
+  "$TMP/mihomo-$1" -t -d "$V4FIX" -f "$V4FIX/cfg/$2" > "$V4FIX/t.log" 2>&1 || { tail -n 15 "$V4FIX/t.log"; echo "FAIL: mihomo $1 -t $2"; exit 1; }
+  tail -n 2 "$V4FIX/t.log"
+  dlguard "$V4FIX/t.log" "mihomo $1 -t $2"
+  [ "$(geosums)" = "$GEOSUMS" ] || { echo "FAIL: synthetic geodata changed during -t $2"; geosums; exit 1; }
 }
+# Negative controls, each on a scratch -d home. The scratch copy of the
+# config (fixtures untouched) points geox-url at a closed local port, so a
+# control never fetches anything even on a networked runner: mihomo logs the
+# download attempt, the fetch is refused and -t fails deterministically.
+negt() { # negt <ver> <cfg> <label> -> the -t log in $NEG/t.log, rc in $negrc
+  negrc=0
+  { cat "$V4FIX/cfg/$2"; printf 'geox-url:\n  geoip: "http://127.0.0.1:9/GeoIP.dat"\n  mmdb: "http://127.0.0.1:9/geoip.metadb"\n  geosite: "http://127.0.0.1:9/GeoSite.dat"\n'; } > "$NEG/neg.yaml"
+  "$TMP/mihomo-$1" -t -d "$NEG" -f "$NEG/neg.yaml" > "$NEG/t.log" 2>&1 || negrc=$?
+  echo "negative control $3 ($1, $2): rc=$negrc, download lines=$(grep -Eic "$DLRE" "$NEG/t.log" || true)"
+  grep -Eiq "$DLRE" "$NEG/t.log" || { tail -n 15 "$NEG/t.log"; echo "FAIL: negative control $3 not flagged by the download guard"; exit 1; }
+  [ "$negrc" -ne 0 ] || { tail -n 15 "$NEG/t.log"; echo "FAIL: negative control $3: -t passed"; exit 1; }
+}
+for ver in v1.19.2 v1.19.34; do
+  NEG="$TMP/v4neg-$ver"
+  # (a) no GeoIP database: mihomo must try to download one (guard fires).
+  rm -rf "$NEG"; mkdir -p "$NEG"; cp "$V4FIX/GeoSite.dat" "$NEG/"
+  negt "$ver" portable-ss2022.yaml no-geoip
+  # (b) garbage GeoIP database: rejected ("MMDB invalid, remove and
+  # download"), -t fails.
+  rm -rf "$NEG"; mkdir -p "$NEG"; cp "$V4FIX/GeoSite.dat" "$NEG/"
+  head -c 4096 /dev/urandom > "$NEG/geoip.metadb"
+  negt "$ver" portable-ss2022.yaml garbage-geoip
+  # (c) garbage GeoSite.dat (T-FLAKE-2 control): rejected, -t fails.
+  rm -rf "$NEG"; mkdir -p "$NEG"; cp "$V4FIX/geoip.metadb" "$NEG/"
+  head -c 4096 /dev/urandom > "$NEG/GeoSite.dat"
+  negt "$ver" v4-plain-base.yaml garbage-geosite
+  rm -rf "$NEG"
+done
 # portable-anytls.yaml is v1.19.34 only (no anytls outbound on v1.19.2).
 for cfg in v4-plain-base.yaml v4-inbound-base.yaml portable-ss2022.yaml portable-vless_reality.yaml portable-trojan.yaml; do
   v4t v1.19.2 "$cfg"

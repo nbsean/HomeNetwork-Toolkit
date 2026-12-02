@@ -111,7 +111,7 @@ sh luci-app-homenet/build-ipk.sh ./ipk
 
 ```sh
 opkg update            # 用于从软件源解析 bash 依赖
-opkg install ./homenet_1.0.0-15_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-15_all.ipk
+opkg install ./homenet_1.0.0-16_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-15_all.ipk
 ```
 
 `luci-app-homenet` 安装后会清理 LuCI 缓存并重载 rpcd。

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -385,6 +386,57 @@ func TestParseExportRejectsWholeFile(t *testing.T) {
 	}
 	if _, r := ParseExport(exportDoc(t, 7, anytls), 7); r != "" {
 		t.Fatalf("anytls rejected: %q", r)
+	}
+}
+
+const testPin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func hy2Node(name string) map[string]any {
+	return map[string]any{"name": name, "region": "JP", "protocol": "hysteria2", "server": "198.51.100.9",
+		"port": "8443", "password": "SynthHy2Pw-0001", "fingerprint": testPin, "sni": "www.example.com"}
+}
+
+// A hysteria2 export is accepted only with its closed field set: a TLS
+// bypass, obfuscation or a non-canonical pin rejects the whole file.
+func TestParseExportRejectsInvalidHysteria2(t *testing.T) {
+	if e, r := ParseExport(exportDoc(t, 7, hy2Node("jp1")), 7); r != "" || e.Nodes[0].Fields["fingerprint"] != testPin {
+		t.Fatalf("hysteria2 export rejected: %q", r)
+	}
+	for k, v := range map[string]string{"skip-cert-verify": "true", "insecure": "1", "obfs": "salamander", "obfs-password": "x",
+		"fingerprint": strings.ToUpper(testPin), "up": "0"} {
+		n := hy2Node("jp1")
+		n[k] = v
+		if _, r := ParseExport(exportDoc(t, 7, n), 7); r != RejectSchema {
+			t.Errorf("%s=%s: got %q", k, v, r)
+		}
+	}
+}
+
+func TestNodeURIHysteria2EscapesAndNeverInsecure(t *testing.T) {
+	n := Node{Name: "jp 1#x", Region: "JP", Fields: map[string]string{"protocol": "hysteria2", "server": "198.51.100.9", "port": "8443",
+		"password": "a@b:c/d?e#f%g h+i&j=k", "fingerprint": testPin, "sni": "www.example.com"}}
+	got, ok := NodeURI(n)
+	want := "hysteria2" + "://a%40b%3Ac%2Fd%3Fe%23f%25g%20h%2Bi%26j%3Dk@198.51.100.9:8443/?pinSHA256=" + testPin + "&sni=www.example.com#jp%201%23x"
+	if !ok || got != want {
+		t.Fatalf("uri:\n got %s\nwant %s", got, want)
+	}
+	u, err := url.Parse(got)
+	if err != nil || u.User.Username() != n.Fields["password"] || u.Fragment != n.Name || u.Query().Get("pinSHA256") != testPin || u.Port() != "8443" {
+		t.Fatalf("uri does not round-trip: %v %+v", err, u)
+	}
+	for _, bad := range []string{"insecure", "obfs", "skip", "up=", "down="} {
+		if strings.Contains(got, bad) {
+			t.Fatalf("uri carries %s: %s", bad, got)
+		}
+	}
+	delete(n.Fields, "sni")
+	n.Fields["server"] = "2001:db8::1"
+	if got, _ := NodeURI(n); !strings.Contains(got, "@[2001:db8::1]:8443/?pinSHA256="+testPin+"#") {
+		t.Fatalf("ipv6 / no sni: %s", got)
+	}
+	n.Fields["protocol"] = "vless-reality"
+	if _, ok := NodeURI(n); ok {
+		t.Fatal("only hysteria2 has a node URI")
 	}
 }
 

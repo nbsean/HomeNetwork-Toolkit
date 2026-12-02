@@ -55,7 +55,7 @@ var nodeFingerprints = map[string]bool{
 }
 
 // NodeProtocols is the closed node protocol set.
-var NodeProtocols = []string{"vless-reality", "anytls"}
+var NodeProtocols = []string{"vless-reality", "anytls", "hysteria2"}
 
 // Cred is one stored credential. Exactly one of Value / Fields is used,
 // according to the type.
@@ -311,7 +311,26 @@ var (
 	ruleSNI    = fieldRule{false, ValidDomain, CodePattern}
 	ruleFP     = fieldRule{false, func(s string) bool { return nodeFingerprints[s] }, CodePattern}
 	ruleProto  = fieldRule{true, func(string) bool { return true }, CodePattern}
+	rulePW     = fieldRule{true, func(s string) bool { return len(s) <= 256 }, CodePattern}
+	// rulePin: hysteria2 certificate pin, sha256 of the leaf DER as 64
+	// lowercase hex digits without colons (the only accepted spelling).
+	rulePin = fieldRule{true, isPin, CodePattern}
+	// ruleMbps: optional up/down bandwidth, a canonical integer Mbps in
+	// 1..65535 (the port range check is reused on purpose).
+	ruleMbps = fieldRule{false, validPort, CodeRange}
 )
+
+func isPin(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
 
 // fieldSpecs is the closed field table per structured type (node by
 // protocol). pem_pair only checks PEM block types (no certificate parsing):
@@ -322,8 +341,10 @@ var fieldSpecs = map[string]map[string]fieldRule{
 		"public_key": {true, rePubKey.MatchString, CodePattern},
 		"short_id":   {false, reShortID.MatchString, CodePattern},
 		"flow":       {false, func(s string) bool { return s == "xtls-rprx-vision" }, CodePattern}},
-	"anytls": {"protocol": ruleProto, "server": ruleServer, "port": rulePort, "sni": ruleSNI, "fingerprint": ruleFP,
-		"password": {true, func(s string) bool { return len(s) <= 256 }, CodePattern}},
+	"anytls": {"protocol": ruleProto, "server": ruleServer, "port": rulePort, "sni": ruleSNI, "fingerprint": ruleFP, "password": rulePW},
+	// hysteria2 is closed: no skip-cert-verify / insecure / obfs / obfs-password / ports.
+	"hysteria2": {"protocol": ruleProto, "server": ruleServer, "port": rulePort, "sni": ruleSNI, "fingerprint": rulePin,
+		"password": rulePW, "up": ruleMbps, "down": ruleMbps},
 	TypeEndpoint: {"host": {true, ValidHost, CodePattern}, "external_port": {false, validPort, CodeRange}},
 	TypePEMPair:  {"cert": {true, isCert, CodePattern}, "key": {true, isKey, CodePattern}},
 }

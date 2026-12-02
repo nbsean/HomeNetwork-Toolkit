@@ -100,6 +100,14 @@ func orDefault(s, d string) string {
 
 var errCred = errors.New("credential missing")
 
+// pwNodeKeys are the optional (vault field, Mihomo key) pairs of the
+// password node protocols: [0] anytls, [1] hysteria2 (fingerprint is the
+// required certificate pin there, always present after vault validation).
+var pwNodeKeys = [...][]string{
+	{"sni", "sni", "fingerprint", "client-fingerprint"},
+	{"sni", "sni", "fingerprint", "fingerprint", "up", "up", "down", "down"},
+}
+
 // proxies writes the self nodes (credential fields from the vault).
 func (e *emitter) proxies(p *plan, st *vault.Store) error {
 	if len(p.nodes) == 0 {
@@ -140,13 +148,22 @@ func (e *emitter) node(n selfNode, f map[string]string) error {
 		e.line(4, "reality-opts:")
 		e.kv(6, "public-key", q(f["public_key"]))
 		e.kv(6, "short-id", q(f["short_id"]))
-	case "anytls":
-		e.kv(4, "type", "anytls")
+	case "anytls", "hysteria2":
+		// Password nodes share one table-driven body; hysteria2 never gets
+		// skip-cert-verify or obfs (its certificate is pinned by fingerprint).
+		p := f["protocol"]
+		e.kv(4, "type", p)
 		e.kv(4, "server", q(f["server"]))
 		e.kv(4, "port", strconv.Itoa(port))
 		e.kv(4, "password", q(f["password"]))
-		e.optional("sni", f["sni"])
-		e.optional("client-fingerprint", f["fingerprint"])
+		opt := pwNodeKeys[0]
+		if p == "hysteria2" {
+			opt = pwNodeKeys[1]
+			e.kv(4, "alpn", `["h3"]`)
+		}
+		for i := 0; i+1 < len(opt); i += 2 {
+			e.optional(opt[i+1], f[opt[i]])
+		}
 	default:
 		return errCred
 	}

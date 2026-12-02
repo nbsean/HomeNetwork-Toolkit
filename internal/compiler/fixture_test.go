@@ -17,6 +17,8 @@ import (
 const (
 	canaryURLHost = "canary-sub-host.example.net"
 	canaryPass    = "CanaryPw-77x-never-echo"
+	// synthPin is a synthetic hysteria2 certificate pin (no real certificate).
+	synthPin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
 
 func canaryUUID() string {
@@ -50,6 +52,9 @@ func fixtureStore(t *testing.T) *vault.Store {
 		"uuid": canaryUUID(), "sni": "www.example.com", "public_key": strings.Repeat("A", 43), "short_id": "ab12"}})
 	put("node_us", vault.Cred{Type: vault.TypeNode, Fields: map[string]string{"protocol": "anytls", "server": "203.0.113.20", "port": "8443",
 		"password": canaryPass, "sni": "www.example.org"}})
+	// node_hy2 is only referenced by the core-check fixtures (baseOnly).
+	put("node_hy2", vault.Cred{Type: vault.TypeNode, Fields: map[string]string{"protocol": "hysteria2", "server": "203.0.113.30", "port": "8443",
+		"password": "SynthHy2Pw-0001", "fingerprint": synthPin, "sni": "www.example.net", "up": "50", "down": "200"}})
 	put("personal", vault.Cred{Type: vault.TypeDomainList, Value: "home.example\n+.lab.example"})
 	return st
 }

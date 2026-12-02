@@ -135,6 +135,69 @@ func TestValidateRejectsMalformedNodes(t *testing.T) {
 	wantCode(t, errs, "fields.*", CodeUnknownKey)
 }
 
+// hy2Fields is a synthetic hysteria2 node (no real certificate behind the pin).
+func hy2Fields() map[string]string {
+	return map[string]string{"protocol": "hysteria2", "server": "hy2.example.invalid", "port": "8443", "password": "SynthHy2Pw-0001",
+		"fingerprint": strings.Repeat("0123456789abcdef", 4), "sni": "www.example.com", "up": "50", "down": "200"}
+}
+
+func TestValidateAcceptsHysteria2Node(t *testing.T) {
+	c, errs := Validate(TypeNode, nil, hy2Fields())
+	if len(errs) > 0 || c.Fields["fingerprint"] != strings.Repeat("0123456789abcdef", 4) {
+		t.Fatalf("hysteria2 node: %v", errs)
+	}
+	f := hy2Fields()
+	delete(f, "sni")
+	delete(f, "up")
+	delete(f, "down")
+	if _, errs := Validate(TypeNode, nil, f); len(errs) > 0 {
+		t.Fatalf("hysteria2 minimal node: %v", errs)
+	}
+}
+
+// The hysteria2 field set is closed: no TLS bypass, no obfuscation, no
+// port hopping, no private key; the pin is 64 lowercase hex digits only.
+func TestValidateRejectsInvalidHysteria2Nodes(t *testing.T) {
+	for _, k := range []string{"skip-cert-verify", "skip_cert_verify", "insecure", "obfs", "obfs-password", "obfs_password", "ports",
+		"alpn", "private_key", "key", "cert", "ca", "uuid"} {
+		f := hy2Fields()
+		f[k] = "1"
+		_, errs := Validate(TypeNode, nil, f)
+		if len(errs) != 1 || errs[0].Code != CodeUnknownKey {
+			t.Fatalf("%s: %v", k, errs)
+		}
+	}
+	pin := strings.Repeat("0123456789abcdef", 4)
+	colon := ""
+	for i := 0; i < 64; i += 2 {
+		colon += pin[i:i+2] + ":"
+	}
+	for _, fp := range []string{strings.ToUpper(pin), colon[:len(colon)-1], pin[:63], pin + "0", pin[:62] + "g0", "chrome", pin[:63] + "F"} {
+		f := hy2Fields()
+		f["fingerprint"] = fp
+		_, errs := Validate(TypeNode, nil, f)
+		wantCode(t, errs, "fields.fingerprint", CodePattern)
+	}
+	for _, k := range []string{"password", "fingerprint", "server", "port"} {
+		f := hy2Fields()
+		delete(f, k)
+		_, errs := Validate(TypeNode, nil, f)
+		wantCode(t, errs, "fields."+k, CodeRequired)
+	}
+	for _, v := range []string{"0", "-1", "65536", "050", "1.5", "50 Mbps", "x"} {
+		f := hy2Fields()
+		f["up"], f["down"] = v, v
+		_, errs := Validate(TypeNode, nil, f)
+		wantCode(t, errs, "fields.up", CodeRange)
+		wantCode(t, errs, "fields.down", CodeRange)
+	}
+	f := hy2Fields()
+	f["password"], f["sni"] = strings.Repeat("p", 257), "bad sni"
+	_, errs := Validate(TypeNode, nil, f)
+	wantCode(t, errs, "fields.password", CodePattern)
+	wantCode(t, errs, "fields.sni", CodePattern)
+}
+
 func TestValidateRejectsInvalidEndpointsAndPEM(t *testing.T) {
 	for _, h := range []string{"https" + "://a.invalid", "user@a.invalid", "a b.invalid", "a.invalid\n", "a..invalid"} {
 		_, errs := Validate(TypeEndpoint, nil, map[string]string{"host": h})
