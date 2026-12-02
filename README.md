@@ -64,7 +64,7 @@ HomeNetwork-Toolkit 是一套面向 OpenWrt 家庭路由器的声明式运维工
 | 外部回连入站隔离 | 监听器分为 `local`（回环或隧道地址）和 `public`（只能绑定 `0.0.0.0` / `::`，且必须使用加密协议）两种。每个监听器只经过自己的 `sub-rules`，规则前缀分三段隔离：路由器地址与回环地址拒绝、`lan_allow` 直连、其余私网地址拒绝。工具从不修改防火墙，WAN 端口需要手动放行 | 已发布 · 1.0.0-7 |
 | 入站凭据轮换与导出 | `homenet inbound rotate` / `inbound export`，导出格式支持 `uri` / `clash-node` / `clash-portable` / `json`；导出内容从不包含服务端私钥 | 已发布 · 1.0.0-7 |
 | Nezha V2 只读同步 | 使用只读 PAT 调用面板 MCP 接口，工具限定为 `meta.whoami`、`server.list`、`server.get`、`fs.read` 这个封闭集合。服务器需在 `vps_whitelist` 白名单内（最多 16 台），面板地址仅允许 HTTPS。令牌权限过宽时只给出警告，拉取结果写入 LKG 缓存。导入需用 `homenet nezha import` 手动执行，导入后不会自动 sync/apply | 已发布 · 1.0.0-8 |
-| 一键 VPS 部署 | `homenet vps deploy`：一次性部署 PAT 只从标准输入读取，权限必须限定在目标服务器上。部署脚本经 Nezha 推送到 VPS，安装固定版本并校验 SHA256 的 Xray，生成 VLESS-Reality 节点，再通过只读通道取回导出结果。部署脚本从不在路由器上运行 | 已发布 · 1.0.0-9 |
+| 一键 VPS 部署 | `homenet vps deploy`：一次性部署 PAT 只从标准输入读取，权限必须限定在目标服务器上。部署脚本经 Nezha 推送到 VPS，安装固定版本并校验 SHA256 的 Xray，生成 VLESS-Reality 或 Hysteria2 节点（`--protocol`；Hysteria2 使用 VPS 本机签发的自签证书与随机中性主机名，按证书指纹校验，防火墙只检测不修改），再通过只读通道取回导出结果；`homenet nezha export` 打印 Hysteria2 分享链接。部署脚本从不在路由器上运行 | 已发布 · 1.0.0-9（Hysteria2：1.0.0-17） |
 | v3→v4 订阅缓存预置 | 首次 v4 apply 时，如果某个 v4 订阅 URL 与 v3 订阅完全相同，就复用 v3 已有的 provider 缓存作为种子（PR #13）。预置失败只给出警告，不会中断事务 | 已发布 · 1.0.0-11 |
 | Smart 改写容忍 | OpenClash 开启 Smart 时，会把渲染出的 `url-test` / `load-balance` 组改写为 `smart`。v4 运行时漂移检查只容忍这一种改写（PR #14） | 已发布 · 1.0.0-12 |
 | DNS 跟随落地组 | 编译器按规则顺序生成 `nameserver-policy`，让远端 DoH 带上 `#<落地组>` 跟随对应出口；`respect-rules: false`；国内与直连优先的目标走国内 DoH。运行时 DNS 段同样纳入漂移检查（PR #16） | 已发布 · 1.0.0-13 |
@@ -111,7 +111,7 @@ sh luci-app-homenet/build-ipk.sh ./ipk
 
 ```sh
 opkg update            # 用于从软件源解析 bash 依赖
-opkg install ./homenet_1.0.0-16_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-15_all.ipk
+opkg install ./homenet_1.0.0-17_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-15_all.ipk
 ```
 
 `luci-app-homenet` 安装后会清理 LuCI 缓存并重载 rpcd。
@@ -192,7 +192,7 @@ homenet apply                        # 发布当前暂存代际（也可加 --ge
 | [backup/](backup/README.md) | `backup-manager.sh`，以及快照与回滚规范 |
 | [security/](security/README.md) | `security-audit.sh` 等 |
 | [network/](network/README.md) | `net-diag.sh`，以及路由与链路排障 |
-| [vps/](vps) | `deploy-vless-reality.sh`：只在 VPS 上运行；导出格式见 [docs/nezha-export.md](docs/nezha-export.md) |
+| [vps/](vps) | `deploy-node.sh`：只在 VPS 上运行；导出格式见 [docs/nezha-export.md](docs/nezha-export.md) |
 | [scripts/](scripts/README.md) | CI 门禁与 rootfs 冒烟脚本 |
 | [tests/](tests) | Python、JS 与 UI 测试 |
 | [docs/](docs/ROADMAP.md) | 路线图、已知问题、格式说明 |

@@ -57,8 +57,8 @@
 |---|---|
 | `name` | `^[a-z0-9_]{1,24}$` |
 | `region` | `HK` `TW` `JP` `SG` `US` `KR` `GB` `DE` 之一 |
-| `protocol` | 只允许 `vless-reality` 或 `anytls` |
-| 其余字段 | 与路由器 vault 的 `node` 凭据字段完全一致：`vless-reality` 需要 `server` `port` `uuid` `public_key`，可选 `short_id` `sni` `fingerprint` `flow`；`anytls` 需要 `server` `port` `password`，可选 `sni` `fingerprint`。出现未知字段即拒绝 |
+| `protocol` | 只允许 `vless-reality`、`anytls` 或 `hysteria2` |
+| 其余字段 | 与路由器 vault 的 `node` 凭据字段完全一致：`vless-reality` 需要 `server` `port` `uuid` `public_key`，可选 `short_id` `sni` `fingerprint` `flow`；`anytls` 需要 `server` `port` `password`，可选 `sni` `fingerprint`；`hysteria2` 需要 `server` `port` `password` `fingerprint`（证书 DER 的 SHA-256，64 位小写十六进制），可选 `sni` `up` `down`。`server` 不接受带 zone 的 IPv6（如 `fe80::1%eth0`）。出现未知字段即拒绝 |
 
 ## 3. `nodes_sha256` 算法
 
@@ -80,7 +80,7 @@ doc["nodes_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 - 文件超过 64 KiB，或 `fs.read` 报告被截断；
 - 出现私钥、ACME 或证书材料：任意位置（不区分大小写）出现 `-----begin`、`private`、`privkey`、`acme`、`certificate`、`fullchain`，或出现以 `cert` 开头的键、`key` 键；
-- 节点协议不是 `vless-reality` / `anytls`；
+- 节点协议不是 `vless-reality` / `anytls` / `hysteria2`；
 - `nodes_sha256` 与第 3 节算法的结果不符；
 - 结构不符合第 2 节（未知键、类型错误、字段格式不合法、`vps_id` 与服务器不符）；
 - `fs.read` 返回的 `sha256` 与内容不符。
@@ -122,13 +122,17 @@ doc["nodes_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 ## 7. 一键部署（`task_start_vps_deploy`）
 
-管理员组（`luci-app-homenet-admin`）独有方法，CLI 为 `homenet vps deploy --vps-id <id> --port <端口> --sni <域名> --dest <主机:端口> --node-name <名> --region <区域> [--auto-import]`（一次性部署 PAT 只从标准输入读取一行）。
+管理员组（`luci-app-homenet-admin`）独有方法，CLI 为 `homenet vps deploy [--protocol vless-reality|hysteria2] --vps-id <id> --port <端口> [--sni <域名> --dest <主机:端口>] --node-name <名> --region <区域> [--auto-import]`（一次性部署 PAT 只从标准输入读取一行；不给 `--protocol` 时为 `vless-reality`）。
 
-- 参数闭集：`vps_id`（须在 `intent.nezha.vps_whitelist` 中）、`protocol`（只 `vless-reality`）、`port`（443 或 1024–65535）、`sni` 与 `dest` 的主机部分（`^[a-zA-Z0-9.-]{3,128}$` 且为合法域名）、`node_name`（`^[a-z0-9_]{1,24}$`）、`region`、`auto_import`（布尔）、`deploy_pat`（`^nzp_[A-Za-z0-9_-]{16,256}$`）；未知键或类型不符返回 `E_INVALID_PARAM`，值不合法返回 `E_VALIDATION`（只给字段路径，不回显值）。
+- 参数闭集：`vps_id`（须在 `intent.nezha.vps_whitelist` 中）、`protocol`（`vless-reality` 或 `hysteria2`）、`port`（443 或 1024–65535）、`sni` 与 `dest` 的主机部分（`vless-reality`：`^[a-zA-Z0-9.-]{3,128}$` 且为合法域名；`hysteria2`：两者都必须为空字符串，证书主机名由 VPS 生成）、`node_name`（`^[a-z0-9_]{1,24}$`）、`region`、`auto_import`（布尔）、`deploy_pat`（`^nzp_[A-Za-z0-9_-]{16,256}$`）；未知键或类型不符返回 `E_INVALID_PARAM`，值不合法返回 `E_VALIDATION`（只给字段路径，不回显值）。
 - **一次性部署 PAT** 不落盘：经匿名管道交给后台任务（任务进程的 fd 4，fd 3 仍是 `task.lock`），读出后立即关闭，只出现在 curl 的标准输入配置中，用后以 `clear()` 覆写；不进入 `secrets.yaml`、任务文件、命令行、环境变量或日志。
 - 部署 PAT 必须**只限定到目标这一台服务器**（`server_ids` 恰为 `[vps_id]`；为空即「不限服务器」、多台或不含目标一律拒绝），并同时具备 `nezha:server:exec` 与 `nezha:server:write`；`tools/list` 中须有 `fs.write` 与 `server.exec`。不满足时在触碰 VPS 之前失败。建议设置很短的过期时间，部署后在面板吊销。
-- 下发：`fs.write` 写 `/var/lib/homenet-deploy/deploy-vless-reality.sh`（0700，路由器上的原件为 `/usr/share/homenet/vps/deploy-vless-reality.sh`，校验回执 sha256）；执行：`server.exec` 只发送一个编译期固定的命令模板，参数全部来自上述校验过的字段并逐项单引号转义。
+- 下发：`fs.write` 写 `/var/lib/homenet-deploy/deploy-node.sh`（0700，路由器上的原件为 `/usr/share/homenet/vps/deploy-node.sh`，校验回执 sha256）；执行：`server.exec` 只发送一个编译期固定的命令模板，参数全部来自上述校验过的字段并逐项单引号转义。
 - VPS 侧脚本幂等：固定 Xray 版本，下载后按官方 `.dgst` 的 SHA2-256 校验，不符即退出且不安装；X25519 私钥、UUID、short id 只在 VPS 本机生成并保存在 0600 文件中；独立配置 `/etc/homenet-xray/vless-reality.json` 与独立单元 `homenet-xray-reality.service`，覆写前保留 `.bak`；最后按本文第 2、3 节写出本文第 1 节的导出文件。
+- Hysteria2（`--protocol hysteria2`）：VPS 本机生成随机中性主机名（首字符为小写字母、共 8–12 位小写字母数字，再接 `.local`；不使用、不冒充任何真实站点域名），用 `xray tls cert` 签发以它为 CN/SAN 的自签证书（有效期 10 年，不依赖 openssl），用 `xray tls hash` 计算叶证书 DER 的 SHA-256 作为 `fingerprint`；`auth` 为 32 字节随机 base64url（43 位）。证书、私钥与 `auth` 保存在 `/var/lib/homenet-deploy/`（目录 0700，文件 0600），私钥与证书从不离开 VPS；配置 `/etc/homenet-xray/hysteria2.json`（Xray `hysteria` 入站 version 2、TLS `alpn ["h3"]`，freedom 出站使用默认规则），独立单元 `homenet-xray-hy2.service`（与 Reality 可并存，互不重启）。导出节点只含 `protocol` `server` `port` `password` `fingerprint` `sni`（即随机主机名）以及 `name` `region`。
+- 幂等：两种协议都是「沿用」语义，重复部署复用已有密钥、证书与 `auth`，不自动轮换；要轮换，删除 VPS 上对应状态文件（Reality：`reality.env`；Hysteria2：`hysteria2.env`、`hy2.crt`、`hy2.key`）后重新部署。导出文件包含本机已部署的每个协议的节点（各一个，节点名不得重复）。
+- 防火墙：Hysteria2 部署只读检测本机防火墙（ufw / nft / iptables），输出一行 `homenet-deploy: firewall: ok|action_required|unknown udp/<端口>`；脚本**从不修改**防火墙，`action_required` 时需管理员自行放行该 UDP 端口（云厂商安全组无法在本机检测）。
+- 分享链接：`homenet nezha export --vps <id> [--node <名>…]` 打印已缓存导出中 Hysteria2 节点的分享链接（`pinSHA256=<fingerprint>`，可选 `sni`，不含 `insecure`）。官方 Hysteria 客户端对自签证书需导入证书，v2rayN 类客户端可直接使用。路由器侧 Mihomo 配置用 `fingerprint` 校验，从不输出 `skip-cert-verify`。
 - 回拉：清除部署 PAT 后，用持久化的只读 PAT 按第 5 节拉回并校验；`auto_import=true` 时按 `nezha_import` 的写序导入该节点。**无论如何都不会自动 `sync` / `apply`。**
 - 传输超时：`meta.whoami`、`tools/list`、`fs.write` 与回拉全部沿用第 5 节读侧 argv（`--max-time 15`）。相对原件 :116 的唯一超时例外：`server.exec` 为 170 s（远端执行超时 150 s + 余量），其余参数与读侧逐项一致。
 - 时间预算：整体部署预算 270 秒（低于 300 秒任务上限并留余量）；每个阶段开始前检查剩余预算，部署后的只读回拉只拿到剩余时间（不超过它自己的 78 秒）；预算不足或耗尽时提前结束，结果为 `VPS_DEPLOY_FAILED`、reason `deploy_budget`，而不是任务超时。

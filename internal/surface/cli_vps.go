@@ -11,8 +11,9 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/nezha"
 )
 
-// `homenet vps deploy --vps-id N --port P --sni DOMAIN --dest HOST:PORT
-// --node-name NAME --region REG [--auto-import]` (T-C V2-5): the foreground
+// `homenet vps deploy [--protocol vless-reality|hysteria2] --vps-id N
+// --port P [--sni DOMAIN --dest HOST:PORT] --node-name NAME --region REG
+// [--auto-import]` (T-C V2-5; hysteria2 takes no --sni / --dest): the foreground
 // form of task_start_vps_deploy under the same 300 s ceiling. The one-time
 // deploy PAT is read from stdin only (one line); there is no flag for it.
 
@@ -24,8 +25,9 @@ const cliUsageV4 = `v4 子命令（help v4）:
   inbound rotate | export ...                       入站回连密钥轮换与导出
   nezha status | pull | import --vps <id> [--node <名>...]
                                                     Nezha 只读拉取节点导出并手动导入（不 sync/apply）
-  vps deploy --vps-id <id> --port <端口> --sni <域名> --dest <主机:端口> --node-name <名> --region <区域> [--auto-import]
-                                                    经 Nezha 一键部署 VLESS-Reality 节点；一次性部署 PAT 只从标准输入读取
+  nezha export --vps <id> [--node <名>...]          打印已缓存导出中 Hysteria2 节点的分享链接（pinSHA256）
+  vps deploy [--protocol vless-reality|hysteria2] --vps-id <id> --port <端口> [--sni <域名> --dest <主机:端口>] --node-name <名> --region <区域> [--auto-import]
+                                                    经 Nezha 一键部署 VLESS-Reality / Hysteria2 节点；一次性部署 PAT 只从标准输入读取
 `
 
 func cmdVPS(c *cli, args []string) int {
@@ -34,7 +36,7 @@ func cmdVPS(c *cli, args []string) int {
 			return cliVPSDeploy(c, req)
 		}
 	}
-	c.err("用法: homenet vps deploy --vps-id <id> --port <端口> --sni <域名> --dest <主机:端口> --node-name <名> --region <区域> [--auto-import]（部署 PAT 从标准输入读取）")
+	c.err("用法: homenet vps deploy [--protocol vless-reality|hysteria2] --vps-id <id> --port <端口> [--sni <域名> --dest <主机:端口>] --node-name <名> --region <区域> [--auto-import]（部署 PAT 从标准输入读取）")
 	return 1
 }
 
@@ -57,6 +59,8 @@ func vpsDeployFlags(args []string) (nezha.DeployRequest, bool) {
 		v := args[i+1]
 		i++
 		switch k {
+		case "--protocol":
+			r.Protocol = v
 		case "--vps-id":
 			r.VPSID = strictAtoi(v)
 		case "--port":
@@ -73,7 +77,7 @@ func vpsDeployFlags(args []string) (nezha.DeployRequest, bool) {
 			return r, false
 		}
 	}
-	return r, len(seen) >= 6 && r.Validate() == ""
+	return r, r.Validate() == ""
 }
 
 func strictAtoi(s string) int {

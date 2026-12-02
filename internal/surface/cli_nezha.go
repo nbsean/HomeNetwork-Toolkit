@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/nezha"
@@ -24,9 +25,39 @@ func cmdNezha(c *cli, args []string) int {
 		if p, ok := nezhaImportFlags(args[1:]); ok {
 			return cliNezhaEmit(c, "nezha_import", runNezhaImport(p))
 		}
+	case len(args) >= 3 && args[0] == "export":
+		if p, ok := nezhaImportFlags(args[1:]); ok {
+			return cliNezhaExport(c, p)
+		}
 	}
-	c.err("用法: homenet nezha status | nezha pull | nezha import --vps <id> [--node <name>...]")
+	c.err("用法: homenet nezha status | nezha pull | nezha import|export --vps <id> [--node <name>...]")
 	return 1
+}
+
+// cliNezhaExport prints the share URI (nezha.NodeURI) of every hysteria2
+// node of a cached, re-validated export, or of exactly the named ones (a
+// named node without a URI fails). CLI only: no ubus method or field. The
+// export passed the private-material scan, so a URI holds client fields.
+func cliNezhaExport(c *cli, p map[string]any) int {
+	id, names, e := nezhaImportArgs(p)
+	if e != nil {
+		return cliNezhaEmit(c, "nezha_export", e)
+	}
+	exp, reject, err := nezha.ReadExport(cfgDir(), id)
+	plan, ok := nezha.Plan(exp, names)
+	var b strings.Builder
+	for _, pl := range plan {
+		u, isURI := nezha.NodeURI(pl.Node)
+		ok = ok && (isURI || len(names) == 0)
+		if isURI {
+			b.WriteString(u + "\n")
+		}
+	}
+	if err != nil || reject != "" || !ok || b.Len() == 0 {
+		return cliNezhaEmit(c, "nezha_export", map[string]any{"ok": false, "code": codeValidation})
+	}
+	c.rawOut(b.String())
+	return 0
 }
 
 func nezhaImportFlags(args []string) (map[string]any, bool) {

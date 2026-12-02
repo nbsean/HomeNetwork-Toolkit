@@ -391,6 +391,29 @@ func TestVPSDeployRunnerRejectsMissingSecretAndForeignAction(t *testing.T) {
 	}
 }
 
+// PR-C: the CLI takes --protocol (default vless-reality); hysteria2 is
+// valid without --sni / --dest and rejected with either of them.
+func TestCLIVPSDeployFlagsHysteria2(t *testing.T) {
+	base := []string{"--vps-id", "7", "--port", "8443", "--node-name", "jp2", "--region", "JP"}
+	r, ok := vpsDeployFlags(append([]string{"--protocol", "hysteria2"}, base...))
+	if !ok || r.Protocol != nezha.DeployHy2 || r.SNI != "" || r.Dest != "" {
+		t.Fatalf("%+v %v", r, ok)
+	}
+	for _, extra := range [][]string{{"--sni", "www.example.com"}, {"--dest", "www.example.com:443"}, {"--protocol", "tuic"}} {
+		args := append(append([]string{"--protocol", "hysteria2"}, base...), extra...)
+		if _, ok := vpsDeployFlags(args); ok {
+			t.Fatalf("accepted %v", extra)
+		}
+	}
+	if _, ok := vpsDeployFlags(base); ok {
+		t.Fatal("vless-reality default without --sni/--dest accepted")
+	}
+	r, ok = vpsDeployFlags(append(base, "--sni", "www.example.com", "--dest", "www.example.com:443"))
+	if !ok || r.Protocol != nezha.DeployProtocol {
+		t.Fatalf("default protocol %+v %v", r, ok)
+	}
+}
+
 func TestCLIVPSDeployPATOnlyFromStdinAndHelpV4(t *testing.T) {
 	o, _, c := cliRun(t, nil, "help", "v4")
 	if c != 0 || !strings.Contains(o, "vps deploy") || !strings.Contains(o, "nezha status | pull | import") {
