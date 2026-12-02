@@ -1,15 +1,46 @@
 # 更新记录
 
-## 未发布
+## 1.1.0（2026-12-02）
 
-包版本：`homenet` 1.0.0-17，`luci-app-homenet` 1.0.0-16。新增运行环境检测（`homenet doctor --env`，LuCI 概览「运行环境」卡片）。
+包版本：`homenet` 1.0.0-17，`luci-app-homenet` 1.0.0-16。许可：GPL-3.0-or-later。
 
-- 自建节点新增 Hysteria2（`homenet` 1.0.0-16）：凭据库 `node` 类型支持 `protocol: hysteria2`，必填 `password` 与证书指纹 `fingerprint`（证书 DER 的 SHA-256，64 位小写十六进制，不带冒号），可选 `sni`、`up` / `down`（整数 Mbps）；字段集封闭，拒收 `skip-cert-verify`、`insecure`、`obfs`、`obfs-password` 等。编译输出 `type: hysteria2`、`alpn: ["h3"]` 与 `fingerprint`，从不输出 `skip-cert-verify`；最低内核 v1.19.2。新增节点分享链接（`hysteria2` 协议头，查询参数 `pinSHA256=<指纹>`，可选 `sni`，名称作片段），不含 `insecure`。
-- LuCI V6（`luci-app-homenet` 1.0.0-16，零后端改动）：一键部署新增协议下拉（vless-reality / hysteria2），hysteria2 隐藏 SNI 与回落目标并提交空串，表单与结果区提示需在 VPS 防火墙手动放行 UDP 端口（本工具不修改防火墙）；自建节点凭据按协议显示字段，hysteria2 提供证书指纹（前端预校验 64 位小写十六进制）、上行 / 下行（1–65535 Mbps），只提交当前协议的字段；审计中 `unknown` 状态行改用弱化色（UI-F31）。
-- CI：G2 门禁的 `mihomo -t` 改用离线合成的最小 GeoSite.dat，不再在运行时下载（T-FLAKE-2）。
-- 一键 VPS 部署支持 Hysteria2（`homenet` 1.0.0-17）：VPS 脚本改名为通用的 `vps/deploy-node.sh`，新增 `--protocol vless-reality|hysteria2`（VLESS-Reality 行为不变）。Hysteria2 由 VPS 本机用 `xray tls cert` 签发自签证书（随机中性主机名，如 8–12 位小写字母数字加 `.local`，不冒充任何真实站点；不依赖 openssl），指纹由 `xray tls hash` 计算，`auth` 为 32 字节随机 base64url；证书与私钥只留在 VPS（0600），导出文件只含客户端字段。重复部署沿用已有凭据（删除状态文件才轮换）。脚本只读检测防火墙并输出 `firewall: ok|action_required|unknown udp/<端口>`（尽力而为，看不到云厂商安全组），从不修改防火墙规则。从旧版 `deploy-vless-reality.sh`（1.0.0-9 至 16）部署过的 VPS 升级时，先把已有导出中的节点迁移为各协议状态，再做同名检查，原有 VLESS 节点不会丢失，跨协议同名仍被拒绝；导出损坏或校验失败时报错退出、不改文件。Hysteria2 的证书、私钥与状态整组生成并以封印文件校验，不完整或不一致时整组重新生成。`task_start_vps_deploy` 的 `protocol` 接受 `vless-reality` / `hysteria2`（Hysteria2 要求 `sni`、`dest` 为空），参数键不变。
-- 新增 `homenet nezha export --vps <id> [--node <名>…]`：打印已缓存导出中 Hysteria2 节点的分享链接（只含 `pinSHA256`，不含 `insecure`）。官方 Hysteria 客户端对自签证书需导入证书，v2rayN 类客户端可直接使用。
-- 凭据库拒收带 zone 的 IPv6 主机（如 `fe80::1%eth0`）。
+### 新增
+
+- 运行环境检测（`homenet` 1.0.0-15，PR #22）：`homenet doctor --env`（含内核 `-t` 能力探测，可用内存低于 48 MiB 或事务进行中时跳过）与每次 `sync` 结束时，只读检测 OpenClash、内核版本与能力、依赖、防火墙、空间与内存，结果以 33 个封闭代码原子写入缓存 `/tmp/homenet/envcheck.json`（0700 / 0600）；`status` 只读取该缓存并以 `status.env` 字段返回（schema v1，不派生进程、不写文件）；LuCI 概览新增「运行环境」卡片（E6）。
+- 自建节点支持 Hysteria2（`homenet` 1.0.0-16，PR #23）：凭据库 `node` 类型支持 `protocol: hysteria2`，必填 `password` 与证书指纹 `fingerprint`（证书 DER 的 SHA-256，64 位小写十六进制），可选 `sni`、`up` / `down`（整数 Mbps）。编译输出 `type: hysteria2`、`alpn: ["h3"]` 与 `fingerprint` 证书指纹 pin，从不输出 `skip-cert-verify`；最低内核 v1.19.2。
+- 一键 VPS 部署支持 Hysteria2（`homenet` 1.0.0-17，PR #25）：VPS 脚本改为通用的 `vps/deploy-node.sh`，新增 `--protocol vless-reality|hysteria2`（VLESS-Reality 行为不变）。Hysteria2 由 VPS 本机用 `xray tls cert` 签发自签证书（随机中性主机名，不冒充任何真实站点），指纹由 `xray tls hash` 计算；证书与私钥只留在 VPS（0600），导出只含客户端字段；重复部署沿用已有凭据。防火墙只检测并报告（`firewall: ok|action_required|unknown udp/<端口>`），从不修改。从旧版 `deploy-vless-reality.sh`（1.0.0-9 至 16）部署过的 VPS 升级时，旧版 `nodes.v1.json` 导出中的节点会自动迁移为各协议状态，原有 VLESS 节点不丢失；导出损坏时报错退出、不改文件。
+- `homenet nezha export --vps <id> [--node <名>…]` 命令行（PR #25）：打印已缓存导出中 Hysteria2 节点的 `hysteria2` 分享链接，只含 `pinSHA256=<指纹>`（可选 `sni`），不含 `insecure`。
+- LuCI V6（`luci-app-homenet` 1.0.0-16，PR #24，零后端改动）：一键部署新增协议下拉（vless-reality / hysteria2），hysteria2 隐藏 SNI 与回落目标，并提示需在 VPS 防火墙手动放行 UDP 端口；自建节点凭据按协议显示字段，hysteria2 提供证书指纹（前端预校验 64 位小写十六进制）与上行 / 下行（1–65535 Mbps），只提交当前协议的字段。
+
+### 变更
+
+- `doctor` 的 `MEM_WARN_MB` 默认值由 64 改为 24，与运行环境检测的低内存阈值一致；显式设置的值仍然优先（PR #22）。
+- `task_start_vps_deploy` 的 `protocol` 接受 `vless-reality` / `hysteria2`（Hysteria2 要求 `sni`、`dest` 为空），参数键不变（PR #25）。
+- 21 个 ubus 方法及其参数形状、rpcd ACL 均无变化。
+
+### 修复
+
+- 凭据库拒收带 zone 的 IPv6 主机（如 `fe80::1%eth0`）（PR #25）。
+- LuCI：亮色主题下 `--hn-bad` 固定取色，不再受宿主主题变量影响（UI-F30，PR #22）；审计中 `unknown` 状态行改用弱化色（UI-F31，PR #24）。
+
+### 安全
+
+- `homenet` IPK 内附 `LICENSE` 与 `THIRD_PARTY_NOTICES.md`（安装到 `/usr/share/doc/homenet/`，含静态链接的 Go 标准库与 go-yaml 许可原文），CI 逐字节比对；`luci-app-homenet` 依赖 `homenet`，自身声明 GPL-3.0-or-later 并保留 nezha-dash 致谢（PR #21）。
+- Hysteria2 节点字段集封闭，拒收 `skip-cert-verify`、`insecure`、`obfs`、`obfs-password` 等；路由器侧始终按证书指纹 pin 校验，从不写入 `skip-cert-verify`（PR #23）。
+- VPS 上 Hysteria2 的证书、私钥与状态整组生成并以封印文件校验，不完整或不一致时整组重新生成（PR #25）。
+
+### 构建
+
+- `luci-app-homenet` 构建时对打包的 `www/` JS / CSS 做保守精简（只删整行注释、缩进、行尾空白与空行，保留换行与首行致谢），git 中的源码不变；遇到可能被误改的输入（模板字符串、续行、CR、注释与代码交错等）直接构建失败；`build-ipk.sh` 与 SDK Makefile 共用 `strip.awk`；CI 校验精简前后 token 序列一致，并对解包后的载荷跑 UI 测试（PR #21、#22）。
+- CI：G2 门禁的 `mihomo -t` 改用离线合成的最小 GeoSite / GeoIP 数据，不再在运行时下载（T-FLAKE-2，PR #23）。
+
+### 已知问题
+
+- **HY2-F2**：官方 Hysteria 客户端遇到自签证书时，只用分享链接会因证书链校验失败而无法连接；需要把 VPS 的证书导入为受信 CA，或在分享链接的 pin 之外再加 `insecure=1`。即使加了 `insecure=1`，证书指纹 pin（`pinSHA256`）仍然严格校验，指纹不符照样拒绝连接（已在实机上用官方 Hysteria v2.14.0 客户端验证）。路由器侧 Mihomo 内核使用 `fingerprint` pin，不需要任何放宽。
+- **`.local` SNI**：Hysteria2 自签证书与客户端 SNI 使用随机生成的 `.local` 主机名，在公网 QUIC 握手中可能比较显眼；后续版本再评估（可选自有域名加真实 CA 证书，已列入积压）。
+- **UDP 端口需手动放行**：Hysteria2 使用 UDP。部署脚本只检测并报告主机防火墙状态（`firewall: ok|action_required|unknown udp/<端口>`），看不到云厂商的安全组，从不修改防火墙；需要在 VPS 防火墙和云安全组中手动放行对应的 UDP 端口。
+- **UI-F32**：Argon 主题在 390 px 宽度下，部署弹窗每一行都偏高，需要较多滚动。
+- 沿用 1.0.0：Argon 亮色主题下宿主自带提示框的对比度偏低；Design 主题在 LuCI 2 下不可用（主题自身问题）；主题明暗跟随目前只按 `rgb()` / `rgba()` 判定宿主背景亮度，`color(srgb …)`、`oklch()`、`display-p3` 或半透明背景可能误判。
 
 ## 1.0.0（2026-12-01，首个公开正式版）
 
