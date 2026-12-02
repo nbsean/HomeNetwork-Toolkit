@@ -150,34 +150,32 @@ v4t() {
   dlguard "$V4FIX/t.log" "mihomo $1 -t $2"
   [ "$(geosums)" = "$GEOSUMS" ] || { echo "FAIL: synthetic geodata changed during -t $2"; geosums; exit 1; }
 }
-# Negative controls (offline by construction: a run that would fetch must be
-# caught by dlguard or fail -t). Each one works on a scratch -d home.
+# Negative controls, each on a scratch -d home. The scratch copy of the
+# config (fixtures untouched) points geox-url at a closed local port, so a
+# control never fetches anything even on a networked runner: mihomo logs the
+# download attempt, the fetch is refused and -t fails deterministically.
 negt() { # negt <ver> <cfg> <label> -> the -t log in $NEG/t.log, rc in $negrc
   negrc=0
-  "$TMP/mihomo-$1" -t -d "$NEG" -f "$V4FIX/cfg/$2" > "$NEG/t.log" 2>&1 || negrc=$?
+  { cat "$V4FIX/cfg/$2"; printf 'geox-url:\n  geoip: "http://127.0.0.1:9/GeoIP.dat"\n  mmdb: "http://127.0.0.1:9/geoip.metadb"\n  geosite: "http://127.0.0.1:9/GeoSite.dat"\n'; } > "$NEG/neg.yaml"
+  "$TMP/mihomo-$1" -t -d "$NEG" -f "$NEG/neg.yaml" > "$NEG/t.log" 2>&1 || negrc=$?
   echo "negative control $3 ($1, $2): rc=$negrc, download lines=$(grep -Eic "$DLRE" "$NEG/t.log" || true)"
+  grep -Eiq "$DLRE" "$NEG/t.log" || { tail -n 15 "$NEG/t.log"; echo "FAIL: negative control $3 not flagged by the download guard"; exit 1; }
+  [ "$negrc" -ne 0 ] || { tail -n 15 "$NEG/t.log"; echo "FAIL: negative control $3: -t passed"; exit 1; }
 }
 for ver in v1.19.2 v1.19.34; do
   NEG="$TMP/v4neg-$ver"
-  # (a) no GeoIP database: the guard must see the download attempt.
+  # (a) no GeoIP database: mihomo must try to download one (guard fires).
   rm -rf "$NEG"; mkdir -p "$NEG"; cp "$V4FIX/GeoSite.dat" "$NEG/"
   negt "$ver" portable-ss2022.yaml no-geoip
-  grep -Eiq "$DLRE" "$NEG/t.log" || { tail -n 15 "$NEG/t.log"; echo "FAIL: missing geoip.metadb not flagged as a download"; exit 1; }
-  # (b) garbage GeoIP database: -t must fail (mihomo rejects it, then tries
-  # to download a replacement, which the guard flags as well).
+  # (b) garbage GeoIP database: rejected ("MMDB invalid, remove and
+  # download"), -t fails.
   rm -rf "$NEG"; mkdir -p "$NEG"; cp "$V4FIX/GeoSite.dat" "$NEG/"
   head -c 4096 /dev/urandom > "$NEG/geoip.metadb"
   negt "$ver" portable-ss2022.yaml garbage-geoip
-  if [ "$negrc" -eq 0 ] && ! grep -Eiq "$DLRE" "$NEG/t.log"; then
-    tail -n 15 "$NEG/t.log"; echo "FAIL: garbage geoip.metadb accepted silently"; exit 1
-  fi
-  # (c) garbage GeoSite.dat (T-FLAKE-2 control, unchanged expectation).
+  # (c) garbage GeoSite.dat (T-FLAKE-2 control): rejected, -t fails.
   rm -rf "$NEG"; mkdir -p "$NEG"; cp "$V4FIX/geoip.metadb" "$NEG/"
   head -c 4096 /dev/urandom > "$NEG/GeoSite.dat"
   negt "$ver" v4-plain-base.yaml garbage-geosite
-  if [ "$negrc" -eq 0 ] && ! grep -Eiq "$DLRE" "$NEG/t.log"; then
-    tail -n 15 "$NEG/t.log"; echo "FAIL: garbage GeoSite.dat accepted silently"; exit 1
-  fi
   rm -rf "$NEG"
 done
 # portable-anytls.yaml is v1.19.34 only (no anytls outbound on v1.19.2).
