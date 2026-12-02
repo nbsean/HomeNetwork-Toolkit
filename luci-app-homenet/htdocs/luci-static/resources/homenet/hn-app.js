@@ -96,7 +96,7 @@
 		[ /^rule_/, 'C1–C10 规则顺序' ], [ /inbound/, '入站隔离' ]
 	];
 
-	var SEV_TEXT = { fail: '失败', warn: '警告', info: '提示' };
+	var SEV_TEXT = { fatal: '严重', fail: '失败', warn: '警告', info: '提示' };
 
 	function findingGroup(code) {
 		for (var i = 0; i < FINDING_GROUPS.length; i++)

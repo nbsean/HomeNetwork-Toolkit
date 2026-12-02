@@ -15,7 +15,8 @@ import (
 
 // cmdDoctor ports cmd_doctor (homenet:2764-2884): a read-only health check.
 // Platform tools (dmesg, nft, iptables, pgrep) run shell-free; the bash
-// awk/grep/sed/find/python glue is native. Always exit 0. doctor --env`n// is the separate environment check (cli_doctor_env.go).
+// awk/grep/sed/find/python glue is native. Always exit 0. doctor --env
+// is the separate environment check (cli_doctor_env.go).
 func cmdDoctor(c *cli, args []string) int {
 	if len(args) > 0 && args[0] == "--env" {
 		return envRefresh(c, true)

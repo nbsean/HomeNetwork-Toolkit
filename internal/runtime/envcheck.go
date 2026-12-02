@@ -533,7 +533,7 @@ func EnvRefresh(e *platform.CLIEnv, probe bool) (string, error) {
 	if !ok {
 		return envCorrupt(), os.ErrInvalid
 	}
-	err := os.MkdirAll(filepath.Dir(e.EnvCheckCache), 0o700)
+	err := platform.EnsurePrivateDir(filepath.Dir(e.EnvCheckCache))
 	if err == nil {
 		err = platform.WritePrivateFile(e.EnvCheckCache, []byte(envRecordOf(a)+"\n"))
 	}
