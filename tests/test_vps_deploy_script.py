@@ -1025,6 +1025,202 @@ esac
         self.assertFalse(os.path.exists(os.path.join(self.root, "etc/homenet-xray/vless-reality.json")))
         self.assertFalse(os.path.exists(lock))
 
+    # ---- cleanup review fixes ----
+
+    def test_cleanup_uninstall_removes_dl_staging_dirs(self) -> None:
+        """(P1-1) a leftover xray download staging DIRECTORY (.dl.XXXXXX)
+        does not abort --uninstall: it is removed, "done" is printed, and a
+        repeat changes nothing. The script itself goes last."""
+        self._deploy_both()
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+        with open(os.path.join(state, "deploy-node.sh"), "w") as fh:
+            fh.write("#!/bin/sh\n")
+        dl = os.path.join(state, ".dl.ABC123")
+        os.makedirs(dl)
+        with open(os.path.join(dl, "x.zip"), "wb") as fh:
+            fh.write(b"partial download")
+        self._cleanup_systemctl()
+        res = self._run_cleanup(["--uninstall"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(res.stdout.rstrip().endswith("homenet-deploy: done"))
+        self.assertFalse(os.path.exists(dl))
+        self.assertFalse(os.path.exists(state))
+        snap = self._snapshot()
+        again = self._run_cleanup(["--uninstall"])
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertTrue(again.stdout.rstrip().endswith("homenet-deploy: done"))
+        self.assertEqual(self._snapshot(), snap, "second --uninstall changed files")
+        self.assertFalse(os.path.exists(state))
+        text = open(SCRIPT, encoding="utf-8").read()
+        body = text[text.index("remove_shared() {"):text.index("do_remove() {")]
+        self.assertIn('rm -rf "$STATE_DIR"/.dl.*', body)
+        self.assertLess(body.index('rm -rf "$STATE_DIR"/.dl.*'), body.index('rm -f "$SELF"'))
+        self.assertLess(body.index('rm -f "$SELF"'), body.index("release_lock"))
+        last_rm = max(i for i in range(len(body)) if body.startswith("rm -", i) and i < body.index("release_lock"))
+        self.assertEqual(body.index('rm -f "$SELF"'), last_rm, "the script is the last managed file removed")
+
+    def _lock_setup(self) -> tuple:
+        self._preinstall_xray()
+        self.assertEqual(self._run().returncode, 0)
+        self._cleanup_systemctl()
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+        return state, os.path.join(state, "cleanup.lock")
+
+    def test_cleanup_lock_without_pid_refused(self) -> None:
+        """(P1-2) a lock dir with a missing or empty pid file is treated as
+        held: refused, nothing changed, the lock stays."""
+        state, lock = self._lock_setup()
+        for body in (None, "", "abc\n"):
+            with self.subTest(pid=body):
+                shutil.rmtree(lock, ignore_errors=True)
+                os.makedirs(lock)
+                if body is not None:
+                    with open(os.path.join(lock, "pid"), "w") as fh:
+                        fh.write(body)
+                before = self._tree()
+                res = self._run_cleanup(["--remove", "vless-reality"])
+                self.assertEqual(res.returncode, 1, res.stderr)
+                self.assertIn("has no valid pid", res.stderr)
+                self.assertEqual(self._tree(), before)
+                self.assertEqual([f for f in os.listdir(state) if ".stale." in f], [])
+
+    def _fake_mv(self, hook: str) -> None:
+        """An mv wrapper that runs <hook> just before renaming cleanup.lock
+        (the steal), then delegates to the real mv: a deterministic stand-in
+        for another cleanup acting between observation and steal."""
+        real = shutil.which("mv")
+        self.assertTrue(real)
+        self._exe(os.path.join(self.bin, "mv"), """#!/bin/sh
+case "$1" in */cleanup.lock) %s ;; esac
+exec %s "$@"
+""" % (hook, real))
+
+    def test_cleanup_lock_steal_dead_pid_reclaimed(self) -> None:
+        """(P1-2) a stale lock (dead pid) is stolen by rename, not rm+mkdir;
+        the removal proceeds, no .stale dir and no lock remain."""
+        state, lock = self._lock_setup()
+        self._fake_mv('echo "mv $*" >> "$FAKE_LOG/mv"')
+        os.makedirs(lock)
+        with open(os.path.join(lock, "pid"), "w") as fh:
+            fh.write("999999999\n")
+        res = self._run_cleanup(["--remove", "vless-reality"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("cleanup.lock.stale.", self._log("mv"), "the stale lock is renamed away")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "etc/homenet-xray/vless-reality.json")))
+        self.assertFalse(os.path.exists(lock))
+        if os.path.isdir(state):
+            self.assertEqual([f for f in os.listdir(state) if "cleanup.lock" in f], [])
+
+    def test_cleanup_lock_changed_before_steal_not_deleted(self) -> None:
+        """(P1-2) the lock's pid changes between observation (dead) and the
+        rename (another cleanup took it over): the lock is not deleted but
+        put back, rc 1, nothing else changed."""
+        state, lock = self._lock_setup()
+        os.makedirs(lock)
+        with open(os.path.join(lock, "pid"), "w") as fh:
+            fh.write("999999999\n")
+        self._fake_mv('printf "424242\\n" > "$1/pid"')
+        before_files = self._snapshot()
+        res = self._run_cleanup(["--remove", "vless-reality"])
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("another cleanup is already running", res.stderr)
+        self.assertNotIn("homenet-deploy: done", res.stdout)
+        self.assertTrue(os.path.isdir(lock), "the other cleanup's lock was deleted")
+        self.assertEqual(open(os.path.join(lock, "pid")).read(), "424242\n")
+        self.assertEqual([f for f in os.listdir(state) if ".stale." in f], [])
+        after = self._snapshot()
+        before_files.pop("var/lib/homenet-deploy/cleanup.lock/pid")
+        after.pop("var/lib/homenet-deploy/cleanup.lock/pid")
+        self.assertEqual(after, before_files)
+        self.assertNotIn("stop", self._log("systemctl"))
+
+    def test_cleanup_lock_release_only_own(self) -> None:
+        """(P1-2) release_lock removes the lock only while it carries this
+        cleanup's pid."""
+        state, lock = self._lock_setup()
+        self._exe(os.path.join(self.bin, "systemctl"), """#!/bin/sh
+echo "$*" >> "$FAKE_LOG/systemctl"
+[ "$1" = stop ] && printf '424242\\n' > "$HOMENET_DEPLOY_ROOT/var/lib/homenet-deploy/cleanup.lock/pid"
+exit 0
+""")
+        res = self._run_cleanup(["--remove", "vless-reality"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(os.path.isdir(lock), "a lock now owned by another pid was removed")
+        self.assertEqual(open(os.path.join(lock, "pid")).read(), "424242\n")
+
+    def _restricted_path(self, tools, without) -> str:
+        sysd = os.path.join(self.tmp.name, "sys-restricted")
+        fake = os.path.join(self.tmp.name, "fake-restricted")
+        os.makedirs(sysd)
+        os.makedirs(fake)
+        for t in tools:
+            if t not in FAKES and t not in without:
+                src = shutil.which(t)
+                self.assertTrue(src, t)
+                os.symlink(src, os.path.join(sysd, t))
+        for name in FAKES:
+            if name not in without:
+                shutil.copy(os.path.join(self.bin, name), os.path.join(fake, name))
+        return fake + ":" + sysd
+
+    def test_deploy_missing_tool_wins_over_bad_args(self) -> None:
+        """(P2-1) base precedence: on the deploy path the tool pre-check runs
+        before argument parsing, so a missing tool is reported even when the
+        arguments are invalid, and nothing changes."""
+        tools = ["sha256sum", "awk", "sed", "od", "head", "mktemp", "cmp", "mkdir", "chmod", "cat", "grep",
+                 "tr", "date", "dirname", "rm", "cp", "mv", "uname"]
+        path = self._restricted_path(tools, ("ss",))
+        sh = shutil.which("sh")
+        bad = (["--protocol", "tuic"], list(ARGS[:3]) + ["80"] + list(ARGS[4:]), ["--bogus", "x"], ["--port"])
+        before = self._tree()
+        for args in bad:
+            with self.subTest(args=args):
+                env = {"PATH": path, "HOMENET_DEPLOY_ROOT": self.root, "FAKE_LOG": self.log, "LC_ALL": "C"}
+                res = subprocess.run([sh, SCRIPT, *args], env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(res.returncode, 1)
+                self.assertEqual(res.stderr, "homenet-deploy: ERROR missing tool: ss\n")
+                self.assertEqual(self._tree(), before)
+        # with every tool present the same invocations report the argument
+        res = self._run(["--protocol", "tuic"])
+        self.assertIn("invalid --protocol", res.stderr)
+
+    def test_cleanup_runs_without_deploy_only_tools(self) -> None:
+        """(P2-1) cleanup keeps its narrower pre-check: no ss/ip/curl/unzip/
+        cmp/od/head/mktemp is needed."""
+        self._deploy_both()
+        self._cleanup_systemctl()
+        tools = ["sha256sum", "awk", "sed", "grep", "date", "mkdir", "chmod", "cat", "rm", "rmdir", "mv"]
+        path = self._restricted_path(tools, ("ss", "ip", "curl", "unzip"))
+        sh = shutil.which("sh")
+        env = {"PATH": path, "HOMENET_DEPLOY_ROOT": self.root, "FAKE_LOG": self.log, "LC_ALL": "C"}
+        res = subprocess.run([sh, SCRIPT, "--uninstall"], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(res.stdout.rstrip().endswith("homenet-deploy: done"))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "var/lib/homenet-deploy")))
+
+    def test_cleanup_empty_values_rejected(self) -> None:
+        """(P2-2) --remove "" and --vps-id "" are rejected (rc 1, clear
+        message), nothing changed."""
+        self._preinstall_xray()
+        self.assertEqual(self._run().returncode, 0)
+        self._cleanup_systemctl()
+        before = self._tree()
+        cases = (
+            (["--remove", ""], "invalid --remove protocol"),
+            (["--remove", "", "--vps-id", "7"], "invalid --remove protocol"),
+            (["--remove", "vless-reality", "--vps-id", ""], "invalid --vps-id"),
+            (["--remove", "hysteria2", "--vps-id", ""], "invalid --vps-id"),
+            (["--uninstall", "--vps-id", ""], "--vps-id is only valid with --remove"),
+        )
+        for args, msg in cases:
+            with self.subTest(args=args):
+                res = self._run_cleanup(args)
+                self.assertEqual(res.returncode, 1, res.stderr)
+                self.assertEqual(res.stderr, "homenet-deploy: ERROR %s\n" % msg)
+                self.assertEqual(res.stdout, "")
+                self.assertEqual(self._tree(), before)
+        self.assertEqual(self._log("systemctl").count("stop"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

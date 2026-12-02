@@ -166,29 +166,52 @@ migrate() {
 # ---- exclusive cleanup lock (cleanup modes only; deploy never takes it) ----
 LOCK="$STATE_DIR/cleanup.lock"
 LOCK_HELD=""
+# The lock is the directory $LOCK holding its owner's pid. A lock whose pid
+# file is missing, empty or not a number is treated as held (refused,
+# nothing changed): mkdir and the pid write are two steps, so it may belong
+# to a cleanup that has just started; if no cleanup is running, the
+# operator removes it by hand. A lock whose pid is dead is stale and is
+# stolen atomically: rename(2) of $LOCK succeeds for one contender only,
+# and the moved directory must still carry the dead pid that was observed
+# (else it is put back and nothing changes); then a fresh mkdir, which
+# fails if another cleanup got there first. The pid file is created
+# exclusively (noclobber) and re-read, so one cleanup owns the lock.
 acquire_lock() {
 	mkdir -p "$STATE_DIR"
 	chmod 700 "$STATE_DIR"
-	if mkdir "$LOCK" 2>/dev/null; then
-		printf '%s\n' "$$" > "$LOCK/pid"
-		LOCK_HELD=1
-		trap release_lock EXIT
-		return 0
+	if ! mkdir "$LOCK" 2>/dev/null; then
+		pid=$(cat "$LOCK/pid" 2>/dev/null || true)
+		case "$pid" in
+			''|*[!0-9]*) die "cleanup lock $LOCK has no valid pid: if no cleanup is running, remove it by hand; nothing changed" ;;
+		esac
+		if kill -0 "$pid" 2>/dev/null; then
+			die "another cleanup is already running (pid $pid); nothing changed"
+		fi
+		STALE="$LOCK.stale.$$"
+		rm -rf "$STALE"
+		mv "$LOCK" "$STALE" 2>/dev/null || die "another cleanup is already running; nothing changed"
+		spid=$(cat "$STALE/pid" 2>/dev/null || true)
+		if [ "$spid" != "$pid" ]; then
+			# not the stale lock observed: another cleanup replaced it
+			if [ ! -e "$LOCK" ]; then
+				mv "$STALE" "$LOCK" 2>/dev/null || true
+			fi
+			die "another cleanup is already running; nothing changed"
+		fi
+		rm -rf "$STALE"
+		mkdir "$LOCK" 2>/dev/null || die "another cleanup is already running; nothing changed"
 	fi
-	pid=$(cat "$LOCK/pid" 2>/dev/null || true)
-	case "$pid" in ''|*[!0-9]*) pid="" ;; esac
-	if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-		die "another cleanup is already running (pid $pid); nothing changed"
-	fi
-	rm -rf "$LOCK" 2>/dev/null || true
-	mkdir "$LOCK" 2>/dev/null || die "cannot create cleanup lock"
-	printf '%s\n' "$$" > "$LOCK/pid"
+	(set -C; printf '%s\n' "$$" > "$LOCK/pid") 2>/dev/null || die "cleanup lock taken by another cleanup; nothing changed"
+	[ "$(cat "$LOCK/pid" 2>/dev/null || true)" = "$$" ] || die "cleanup lock lost to another cleanup; nothing changed"
 	LOCK_HELD=1
 	trap release_lock EXIT
 }
+# release_lock: removes the lock only while it still carries this pid.
 release_lock() {
 	if [ -n "$LOCK_HELD" ]; then
-		rm -rf "$LOCK" 2>/dev/null || true
+		if [ "$(cat "$LOCK/pid" 2>/dev/null || true)" = "$$" ]; then
+			rm -rf "$LOCK" 2>/dev/null || true
+		fi
 		LOCK_HELD=""
 	fi
 }
@@ -299,14 +322,18 @@ remove_protocol() {
 		rm -rf "$STATE_DIR"/.hy2.*
 	fi
 }
+# remove_shared: every other managed file first; the script itself and the
+# lock go last, so a failure before that leaves the script for a rerun.
 remove_shared() {
 	rm -f "$XRAY_DIR/xray" "$XRAY_DIR/xray.new"
 	rm -f "$EXPORT" "$EXPORT.tmp"
-	rm -f "$SELF"
 	rm -f "$STATE_DIR/deploy-vless-reality.sh"
 	rm -f "$STATE_DIR/xray.installed"
 	rm -f "$STATE_DIR/node.migrating"
-	rm -f "$STATE_DIR"/.dl.*
+	# xray download staging directories (mktemp -d .dl.XXXXXX) of an
+	# interrupted deploy
+	rm -rf "$STATE_DIR"/.dl.*
+	rm -f "$SELF"
 	release_lock
 	for d in "$STATE_DIR" "$CONF_DIR" "$EXPORT_DIR" "$XRAY_DIR"; do
 		if rmdir "$d" 2>/dev/null; then
@@ -343,7 +370,7 @@ for a in "$@"; do
 done
 
 if [ "$MODE" = cleanup ]; then
-	REMOVE="" VPS_ID="" HAVE_REMOVE=0 HAVE_UNINSTALL=0
+	REMOVE="" VPS_ID="" HAVE_REMOVE=0 HAVE_UNINSTALL=0 HAVE_VPS_ID=0
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--remove)
@@ -360,6 +387,7 @@ if [ "$MODE" = cleanup ]; then
 			--vps-id)
 				[ $# -ge 2 ] || die "missing value for --vps-id"
 				VPS_ID=$2
+				HAVE_VPS_ID=1
 				shift 2
 				;;
 			--protocol|--port|--sni|--dest|--node-name|--region)
@@ -372,14 +400,16 @@ if [ "$MODE" = cleanup ]; then
 	done
 	[ "$HAVE_REMOVE" = 1 ] || [ "$HAVE_UNINSTALL" = 1 ] || die "missing --remove or --uninstall"
 	[ "$HAVE_REMOVE" = 1 ] && [ "$HAVE_UNINSTALL" = 1 ] && die "cannot combine --remove and --uninstall"
-	if [ "$HAVE_UNINSTALL" = 1 ] && [ -n "$VPS_ID" ]; then
+	if [ "$HAVE_UNINSTALL" = 1 ] && [ "$HAVE_VPS_ID" = 1 ]; then
 		die "--vps-id is only valid with --remove"
 	fi
-	case "$REMOVE" in
-		""|vless-reality|hysteria2) ;;
-		*) die "invalid --remove protocol" ;;
-	esac
-	if [ -n "$VPS_ID" ] && ! is_num "$VPS_ID"; then
+	if [ "$HAVE_REMOVE" = 1 ]; then
+		case "$REMOVE" in
+			vless-reality|hysteria2) ;;
+			*) die "invalid --remove protocol" ;;
+		esac
+	fi
+	if [ "$HAVE_VPS_ID" = 1 ] && ! is_num "$VPS_ID"; then
 		die "invalid --vps-id"
 	fi
 	precheck_cleanup
@@ -390,6 +420,10 @@ if [ "$MODE" = cleanup ]; then
 	fi
 	exit 0
 fi
+
+# deploy: the tool pre-check comes first, before the deploy arguments are
+# parsed (the scan above only selects the mode)
+precheck_deploy
 
 # ---- arguments (re-validated here; the router already checked them) ----
 PROTO="" PORT="" SNI="" DEST="" NAME="" REGION="" VPS_ID=""
@@ -429,8 +463,6 @@ case "$NAME" in ''|*[!a-z0-9_]*) die "invalid --node-name" ;; esac
 [ ${#NAME} -le 24 ] || die "invalid --node-name"
 case "$REGION" in HK|TW|JP|SG|US|KR|GB|DE) ;; *) die "invalid --region" ;; esac
 is_num "$VPS_ID" || die "invalid --vps-id"
-
-precheck_deploy
 
 # ---- 0. upgrade: seed node.<proto>.json from an existing export ----
 migrate
