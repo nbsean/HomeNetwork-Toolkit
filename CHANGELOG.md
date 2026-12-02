@@ -37,7 +37,7 @@
 ### 已知问题
 
 - **HY2-F2**：官方 Hysteria 客户端遇到自签证书时，只用分享链接会因证书链校验失败而无法连接；需要把 VPS 的证书导入为受信 CA，或在分享链接的 pin 之外再加 `insecure=1`。即使加了 `insecure=1`，证书指纹 pin（`pinSHA256`）仍然严格校验，指纹不符照样拒绝连接（已在实机上用官方 Hysteria v2.14.0 客户端验证）。路由器侧 Mihomo 内核使用 `fingerprint` pin，不需要任何放宽。
-- **`.local` SNI**：Hysteria2 自签证书与客户端 SNI 使用随机生成的 `.local` 主机名，在公网 QUIC 握手中可能比较显眼；后续版本再评估（可选自有域名加真实 CA 证书，已列入积压）。
+- **`.local` SNI**：Hysteria2 自签证书与客户端 SNI 使用随机生成的 `.local` 主机名，在公网 QUIC 握手中可能比较显眼；计划在后续版本中评估改进方案（例如可选使用自有域名与受信 CA 签发的证书）。
 - **UDP 端口需手动放行**：Hysteria2 使用 UDP。部署脚本只检测并报告主机防火墙状态（`firewall: ok|action_required|unknown udp/<端口>`），看不到云厂商的安全组，从不修改防火墙；需要在 VPS 防火墙和云安全组中手动放行对应的 UDP 端口。
 - **UI-F32**：Argon 主题在 390 px 宽度下，部署弹窗每一行都偏高，需要较多滚动。
 - 沿用 1.0.0：Argon 亮色主题下宿主自带提示框的对比度偏低；Design 主题在 LuCI 2 下不可用（主题自身问题）；主题明暗跟随目前只按 `rgb()` / `rgba()` 判定宿主背景亮度，`color(srgb …)`、`oklch()`、`display-p3` 或半透明背景可能误判。

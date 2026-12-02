@@ -91,7 +91,7 @@ HomeNetwork-Toolkit 是一套面向 OpenWrt 家庭路由器的声明式运维工
 
 ### 1. 构建 IPK
 
-仓库目前不发布预编译 IPK，下面的命令与 CI 的构建方式一致：
+每个正式版本的预编译 IPK（附 `sha256sums`）可在 [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest) 下载，下载后可直接跳到第 2 步。也可以自行构建，下面的命令与 CI 的构建方式一致：
 
 ```sh
 # homenet：以 arm64 为例（x86_64 使用 GOARCH=amd64 GOAMD64=v1）
@@ -107,7 +107,7 @@ sh luci-app-homenet/build-ipk.sh ./ipk
 
 ### 2. 安装
 
-把 `./ipk` 中的两个文件复制到路由器，然后执行：
+把下载的两个 IPK（或自行构建时 `./ipk` 中的两个文件）复制到路由器，然后执行：
 
 ```sh
 opkg update            # 用于从软件源解析 bash 依赖
@@ -195,7 +195,7 @@ homenet apply                        # 发布当前暂存代际（也可加 --ge
 | [vps/](vps) | `deploy-node.sh`：只在 VPS 上运行；导出格式见 [docs/nezha-export.md](docs/nezha-export.md) |
 | [scripts/](scripts/README.md) | CI 门禁与 rootfs 冒烟脚本 |
 | [tests/](tests) | Python、JS 与 UI 测试 |
-| [docs/](docs/ROADMAP.md) | 路线图、已知问题、格式说明 |
+| [docs/](docs/ROADMAP.md) | 路线图、格式说明、已修复问题的历史记录（当前版本的已知问题见 [CHANGELOG.md](CHANGELOG.md)） |
 
 边界说明：README 与 `docs/` 不会打进任何 IPK；路由器上只安装 Makefile 中列出的文件。
 

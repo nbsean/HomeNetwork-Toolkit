@@ -34,7 +34,6 @@
 ## 明确不做（Out of Scope）
 
 以下协议已确认**不在本仓库规划与支持范围内**：
-- **Hysteria 2**（Out of Scope）
 - **AnyTLS**（Out of Scope）
 - **TUIC v5**（Out of Scope）
 - **Shadowsocks 2022**（Out of Scope）

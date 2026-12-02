@@ -91,7 +91,7 @@ This table lists only features merged into `dev`. "Since" is the first `homenet`
 
 ### 1. Build the IPKs
 
-The repository does not publish prebuilt IPKs. These commands match the CI build:
+Prebuilt IPKs for each stable release (with `sha256sums`) are available on [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest); if you download them, skip to step 2. To build them yourself, use these commands, which match the CI build:
 
 ```sh
 # homenet, arm64 example (for x86_64 use GOARCH=amd64 GOAMD64=v1)
@@ -107,7 +107,7 @@ Building the IPKs requires GNU tar (busybox tar fails with an explicit error). S
 
 ### 2. Install
 
-Copy the two files from `./ipk` to the router, then run:
+Copy the two downloaded IPKs (or, if you built them yourself, the two files from `./ipk`) to the router, then run:
 
 ```sh
 opkg update            # needed to resolve the bash dependency from the feed
@@ -195,7 +195,7 @@ Go to **Services → HomeNet** (path `admin/services/homenet`). It contains the 
 | [vps/](vps) | `deploy-node.sh`, which runs only on the VPS. Export format: [docs/nezha-export.md](docs/nezha-export.md) |
 | [scripts/](scripts/README.md) | CI gates and rootfs smoke scripts |
 | [tests/](tests) | Python, JS and UI tests |
-| [docs/](docs/ROADMAP.md) | Roadmap, known issues, format specs |
+| [docs/](docs/ROADMAP.md) | Roadmap, format specs, historical records of fixed issues (known issues of the current release are in [CHANGELOG.md](CHANGELOG.md)) |
 
 Boundary: the READMEs and `docs/` are never packaged into any IPK. Only the files listed in the Makefiles are installed on the router.
 
