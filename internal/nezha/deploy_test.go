@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -286,11 +287,11 @@ func mustCmd(t *testing.T, r DeployRequest) string {
 // R8: the command is the compile-time template, every field quoted.
 func TestDeployCommandTemplateConstantQuotesEveryField(t *testing.T) {
 	got := mustCmd(t, goodReq())
-	want := "exec /var/lib/homenet-deploy/deploy-vless-reality.sh --port '443' --sni 'www.example.com' --dest 'www.example.com:443' --node-name 'jp1' --region 'JP' --vps-id '7'"
+	want := "exec /var/lib/homenet-deploy/deploy-node.sh --protocol 'vless-reality' --port '443' --sni 'www.example.com' --dest 'www.example.com:443' --node-name 'jp1' --region 'JP' --vps-id '7'"
 	if got != want {
 		t.Fatalf("command %q", got)
 	}
-	if strings.Count(deployCommand, "%s") != 6 || !strings.HasPrefix(deployCommand, "exec "+RemoteScript+" ") {
+	if strings.Count(deployCommand, "%s") != 7 || !strings.HasPrefix(deployCommand, "exec "+RemoteScript+" ") {
 		t.Fatal("template shape")
 	}
 	if q := shellQuote(`a'b;$(c)`); q != `'a'\''b;$(c)'` {
@@ -300,6 +301,83 @@ func TestDeployCommandTemplateConstantQuotesEveryField(t *testing.T) {
 		if strings.Contains(got, s) {
 			t.Fatalf("metachar %q in command", s)
 		}
+	}
+}
+
+func hy2Req() DeployRequest {
+	return DeployRequest{VPSID: 7, Port: 8443, Protocol: DeployHy2, NodeName: "jp2", Region: "JP"}
+}
+
+// PR-C: the deploy protocol set is closed {vless-reality, hysteria2}; the
+// template gains --protocol (golden), the 8 task params keep their keys.
+func TestDeployHysteria2CommandGoldenAndParams(t *testing.T) {
+	got := mustCmd(t, hy2Req())
+	want := "exec /var/lib/homenet-deploy/deploy-node.sh --protocol 'hysteria2' --port '8443' --sni '' --dest '' --node-name 'jp2' --region 'JP' --vps-id '7'"
+	if got != want {
+		t.Fatalf("command %q", got)
+	}
+	r := hy2Req()
+	r.AutoImport = true
+	back, ok := ParseDeployParams(r.Params())
+	if !ok || back != r || len(r.Params()) != 8 {
+		t.Fatalf("%+v %v", back, ok)
+	}
+	keys := []string{}
+	for k := range r.Params() {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	if strings.Join(keys, ",") != "auto_import,dest,node_name,port,protocol,region,sni,vps_id" {
+		t.Fatalf("param keys %v", keys)
+	}
+}
+
+// PR-C: hysteria2 rejects a caller sni or dest (the VPS generates the
+// certificate name; nothing is proxied to a dest); protocols outside the
+// closed set (tuic, anytls, case variants) are rejected.
+func TestDeployRejectsHysteria2DestSNIAndUnknownProtocol(t *testing.T) {
+	for _, c := range []struct {
+		f    func(*DeployRequest)
+		want string
+	}{
+		{func(r *DeployRequest) { r.Dest = "www.example.com:443" }, "dest"},
+		{func(r *DeployRequest) { r.SNI = "www.example.com" }, "sni"},
+		{func(r *DeployRequest) { r.SNI = "a;b" }, "sni"},
+		{func(r *DeployRequest) { r.Port = 80 }, "port"},
+		{func(r *DeployRequest) { r.NodeName = "Bad" }, "node_name"},
+		{func(r *DeployRequest) { r.Protocol = "tuic" }, "protocol"},
+		{func(r *DeployRequest) { r.Protocol = "anytls" }, "protocol"},
+		{func(r *DeployRequest) { r.Protocol = "Hysteria2" }, "protocol"},
+		{func(r *DeployRequest) { r.Protocol = "" }, "protocol"},
+	} {
+		r := hy2Req()
+		c.f(&r)
+		if got := r.Validate(); got != c.want {
+			t.Fatalf("%+v: got %q want %q", r, got, c.want)
+		}
+		if _, ok := renderCommand(r); ok {
+			t.Fatal("renderCommand accepted an invalid request")
+		}
+	}
+	r := goodReq()
+	r.SNI, r.Dest = "", ""
+	if r.Validate() != "sni" {
+		t.Fatal("vless-reality without sni accepted")
+	}
+}
+
+// PR-C: a hysteria2 deploy is found in the pulled export by its own
+// protocol (a vless node of the same name does not satisfy it).
+func TestDeployHysteria2FindsOwnProtocolNode(t *testing.T) {
+	ro := goodPanel(t)
+	ro.files[7] = exportDoc(t, 7, nodeFields("jp2"))
+	if r := runDeploy(t, t.TempDir(), hy2Req(), goodDeployPanel(), ro); r.out.Reason != "export_node_missing" {
+		t.Fatalf("%+v", r.out)
+	}
+	ro = goodPanel(t)
+	ro.files[7] = exportDoc(t, 7, nodeFields("jp1"), hy2Node("jp2"))
+	if r := runDeploy(t, t.TempDir(), hy2Req(), goodDeployPanel(), ro); r.out.ResultCode != DeployOK {
+		t.Fatalf("%+v", r.out)
 	}
 }
 

@@ -49,11 +49,14 @@ import (
 // Deploy constants.
 const (
 	// RemoteScript is the VPS-side path of the deploy script.
-	RemoteScript = "/var/lib/homenet-deploy/deploy-vless-reality.sh"
+	RemoteScript = "/var/lib/homenet-deploy/deploy-node.sh"
 	// ScriptRel is the packaged script below the share directory.
-	ScriptRel = "vps/deploy-vless-reality.sh"
-	// DeployProtocol is the only protocol of this release.
+	ScriptRel = "vps/deploy-node.sh"
+	// DeployProtocol is the default protocol (CLI without --protocol).
 	DeployProtocol = "vless-reality"
+	// DeployHy2 is the second protocol: the VPS script generates the
+	// certificate name, so its sni and dest are empty.
+	DeployHy2 = "hysteria2"
 	// MaxScriptBytes caps the packaged script.
 	MaxScriptBytes = 128 << 10
 	// execTimeout is the server.exec timeout_seconds.
@@ -85,7 +88,7 @@ const ReasonBudget = "deploy_budget"
 // deployCommand is the only command ever sent to server.exec (as
 // `/bin/sh -c <command>`). It is a compile-time constant; renderCommand
 // fills each %s with one shell-quoted, whitelist-validated field.
-const deployCommand = "exec " + RemoteScript + " --port %s --sni %s --dest %s --node-name %s --region %s --vps-id %s"
+const deployCommand = "exec " + RemoteScript + " --protocol %s --port %s --sni %s --dest %s --node-name %s --region %s --vps-id %s"
 
 // Deploy result codes.
 const (
@@ -125,14 +128,23 @@ func (r DeployRequest) Validate() string {
 	switch {
 	case r.VPSID < 1 || r.VPSID > 1<<31-1:
 		return "vps_id"
-	case r.Protocol != DeployProtocol:
+	case r.Protocol != DeployProtocol && r.Protocol != DeployHy2:
 		return "protocol"
 	case r.Port != 443 && (r.Port < 1024 || r.Port > 65535):
 		return "port"
+	case r.Protocol == DeployHy2:
+		if r.SNI != "" {
+			return "sni"
+		}
+		if r.Dest != "" {
+			return "dest"
+		}
 	case !validHost(r.SNI):
 		return "sni"
 	case !cut || !validHost(host) || err != nil || dp < 1 || dp > 65535 || strconv.Itoa(dp) != port:
 		return "dest"
+	}
+	switch {
 	case !reNodeName.MatchString(r.NodeName):
 		return "node_name"
 	case !has(intent.Regions, r.Region):
@@ -166,7 +178,7 @@ func renderCommand(r DeployRequest) (string, bool) {
 		return "", false
 	}
 	q := shellQuote
-	return fmt.Sprintf(deployCommand, q(strconv.Itoa(r.Port)), q(r.SNI), q(r.Dest), q(r.NodeName), q(r.Region), q(strconv.Itoa(r.VPSID))), true
+	return fmt.Sprintf(deployCommand, q(r.Protocol), q(strconv.Itoa(r.Port)), q(r.SNI), q(r.Dest), q(r.NodeName), q(r.Region), q(strconv.Itoa(r.VPSID))), true
 }
 
 // SecretCaller is the deploy transport (platform.CurlJSONRPCSecret).
@@ -297,7 +309,7 @@ func finishDeploy(ctx context.Context, s DeploySpec, left time.Duration) DeployO
 	}
 	found := false
 	for _, n := range v.Export.Nodes {
-		found = found || (n.Name == s.Req.NodeName && n.Protocol == DeployProtocol && n.Region == s.Req.Region)
+		found = found || (n.Name == s.Req.NodeName && n.Protocol == s.Req.Protocol && n.Region == s.Req.Region)
 	}
 	if !found {
 		return deployFail(5, "export_node_missing")

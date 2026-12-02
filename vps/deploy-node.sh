@@ -1,0 +1,497 @@
+#!/bin/sh
+# HomeNetwork Toolkit one-click VPS deploy: idempotent VLESS-Reality or
+# Hysteria2 node.
+#
+# Pushed to the VPS by the router (`task_start_vps_deploy`, Nezha MCP
+# fs.write) as /var/lib/homenet-deploy/deploy-node.sh and run by
+# server.exec with a fixed command template:
+#   deploy-node.sh --protocol vless-reality|hysteria2 --port P --sni S \
+#     --dest H:P --node-name N --region R --vps-id ID
+# (hysteria2: --sni '' --dest '', the certificate name is generated here).
+# It never runs on the router.
+#
+# What it does (every step is a no-op when nothing changed):
+#   1. installs the pinned Xray release after checking the official
+#      .dgst SHA2-256 of the release zip (mismatch: exit, nothing installed);
+#   2. keeps (or creates once) the node secrets in 0600 files below the
+#      0700 state directory; private keys never leave this host and are
+#      never printed. vless-reality: X25519 key pair, UUID, short id.
+#      hysteria2: a random neutral host name (8-12 [a-z0-9], ".local"), a
+#      self-signed certificate for it made by `xray tls cert` (10 years,
+#      xray only), the 32-byte base64url auth; the pin is the leaf DER
+#      SHA-256 from `xray tls hash`. Reuse, never silent rotation: delete
+#      the state files to rotate. The hysteria2 set is built in a staging
+#      directory and sealed by hy2.ok (written last); a set that is not
+#      sealed or does not match it is never reused but replaced;
+#   3. writes the protocol's own config (/etc/homenet-xray/<proto>.json)
+#      and unit (homenet-xray-reality / homenet-xray-hy2), keeping a .bak of
+#      a changed file, restarts only when one of them changed and checks the
+#      listening port (tcp / udp). hysteria2 also reports, read-only, whether
+#      a host firewall (ufw / nft / iptables) admits udp/<port>:
+#      "firewall: ok|action_required|unknown udp/<port>". The firewall is
+#      never changed;
+#   4. writes the client-only export /etc/homenet-export/nodes.v1.json
+#      (0600, atomic; see docs/nezha-export.md) with nodes_sha256: one node
+#      per deployed protocol (vless-reality first), no key or certificate.
+#      It is rebuilt from node.<proto>.json; an export of the older
+#      deploy-vless-reality.sh (no such file) is first migrated (step 0).
+# The last stdout line on success is "homenet-deploy: done".
+#
+# HOMENET_DEPLOY_ROOT prefixes every path (tests run in a temporary root);
+# it is empty in production.
+set -eu
+umask 077
+
+XRAY_VERSION="v26.11.9"
+XRAY_SHA256_64="b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82"
+XRAY_SHA256_ARM64="64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be"
+XRAY_BASE="https://github.com/XTLS/Xray-core/releases/download"
+
+R="${HOMENET_DEPLOY_ROOT:-}"
+SELF="$R/var/lib/homenet-deploy/deploy-node.sh"
+STATE_DIR=${SELF%/*}
+XRAY_DIR="$R/usr/local/lib/homenet-xray"
+XRAY_BIN="$XRAY_DIR/xray"
+CONF_DIR="$R/etc/homenet-xray"
+EXPORT="$R/etc/homenet-export/nodes.v1.json"
+EXPORT_DIR=${EXPORT%/*}
+
+say() { printf 'homenet-deploy: %s\n' "$1"; }
+die() { printf 'homenet-deploy: ERROR %s\n' "$1" >&2; exit 1; }
+
+# ---- tool pre-check: first, before anything is created or installed ----
+# (ss, ip and cmp are used only later; a missing one fails closed here.)
+for t in sha256sum awk sed od head mktemp systemctl ss ip cmp; do
+	command -v "$t" >/dev/null 2>&1 || die "missing tool: $t"
+done
+
+# ---- arguments (re-validated here; the router already checked them) ----
+PROTO="" PORT="" SNI="" DEST="" NAME="" REGION="" VPS_ID=""
+while [ $# -gt 0 ]; do
+	[ $# -ge 2 ] || die "missing value for $1"
+	case "$1" in
+		--protocol) PROTO=$2 ;;
+		--port) PORT=$2 ;;
+		--sni) SNI=$2 ;;
+		--dest) DEST=$2 ;;
+		--node-name) NAME=$2 ;;
+		--region) REGION=$2 ;;
+		--vps-id) VPS_ID=$2 ;;
+		*) die "unknown argument" ;;
+	esac
+	shift 2
+done
+
+is_num() { case "$1" in ''|*[!0-9]*|0*) return 1 ;; esac; [ ${#1} -le 10 ]; }
+is_host() {
+	case "$1" in ''|*[!A-Za-z0-9.-]*|.*|*.|*..*|-*|*-) return 1 ;; esac
+	[ ${#1} -ge 3 ] && [ ${#1} -le 128 ]
+}
+case "$PROTO" in
+	vless-reality) CONF_NAME="vless-reality.json"; UNIT_NAME="homenet-xray-reality.service"; DESC="VLESS-Reality"; SSF="-Hltn" ;;
+	hysteria2) CONF_NAME="hysteria2.json"; UNIT_NAME="homenet-xray-hy2.service"; DESC="Hysteria2"; SSF="-Hlun" ;;
+	*) die "invalid --protocol" ;;
+esac
+CONF="$CONF_DIR/$CONF_NAME"
+UNIT="$R/etc/systemd/system/$UNIT_NAME"
+is_num "$PORT" && { [ "$PORT" -eq 443 ] || { [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ]; }; } || die "invalid --port"
+if [ "$PROTO" = hysteria2 ]; then
+	[ -z "$SNI" ] || die "invalid --sni"
+	[ -z "$DEST" ] || die "invalid --dest"
+else
+	is_host "$SNI" || die "invalid --sni"
+	DEST_HOST=${DEST%:*}
+	DEST_PORT=${DEST##*:}
+	[ "$DEST_HOST:$DEST_PORT" = "$DEST" ] && is_host "$DEST_HOST" && is_num "$DEST_PORT" && [ "$DEST_PORT" -le 65535 ] || die "invalid --dest"
+fi
+case "$NAME" in ''|*[!a-z0-9_]*) die "invalid --node-name" ;; esac
+[ ${#NAME} -le 24 ] || die "invalid --node-name"
+case "$REGION" in HK|TW|JP|SG|US|KR|GB|DE) ;; *) die "invalid --region" ;; esac
+is_num "$VPS_ID" || die "invalid --vps-id"
+
+# ---- 0. upgrade: seed node.<proto>.json from an existing export ----
+# deploy-vless-reality.sh (homenet 1.0.0-9..16) wrote nodes.v1.json and
+# reality.env but no node.<proto>.json. Before the name check and before
+# the export is rebuilt, every node of such an export becomes its
+# protocol's fragment, byte for byte, so no node is dropped and a name stays
+# refused across protocols. The export must be the one line this script
+# family writes and match its nodes_sha256, else exit with nothing changed.
+# Idempotent: node.migrating marks a seeding in progress; an interrupted
+# one is redone from the unchanged export on the next run.
+SEED="$STATE_DIR/node.migrating"
+has_frag() {
+	for f in "$STATE_DIR"/node.*.json; do [ -f "$f" ] && return 0; done
+	return 1
+}
+# seed_nodes check|write: validate (check) or write (write) every node.
+seed_nodes() {
+	SEEN=" "
+	while IFS= read -r n; do
+		printf '%s\n' "$n" | grep -Eq '^\{"[a-z_]+":"[A-Za-z0-9._:-]*"(,"[a-z_]+":"[A-Za-z0-9._:-]*")*\}$' \
+			|| die "existing export has an unreadable node; not migrated, nothing changed"
+		p=$(printf '%s\n' "$n" | sed -n 's/.*,"protocol":"\([a-z0-9-]*\)",.*/\1/p')
+		k=$(printf '%s\n' "$n" | sed 's/"\([a-z_]*\)":"[A-Za-z0-9._:-]*"/\1/g')
+		m=$(printf '%s\n' "$n" | sed -n 's/.*,"name":"\([a-z0-9_]\{1,24\}\)",.*/\1/p')
+		case "$p:$k" in
+			"vless-reality:{fingerprint,flow,name,port,protocol,public_key,region,server,short_id,sni,uuid}") ;;
+			"hysteria2:{fingerprint,name,password,port,protocol,region,server,sni}") ;;
+			*) die "existing export has an unknown node; not migrated, nothing changed" ;;
+		esac
+		[ -n "$m" ] || die "existing export has an unreadable node; not migrated, nothing changed"
+		case "$SEEN" in
+			*" $p "*|*" name=$m "*) die "existing export has a duplicate protocol or name; not migrated, nothing changed" ;;
+		esac
+		SEEN="$SEEN$p name=$m "
+		# the cross-protocol name rule, before anything is written
+		[ "$p" = "$PROTO" ] || [ "$m" != "$NAME" ] || die "node name already used by another protocol"
+		if [ "$1" = write ]; then
+			printf '%s\n' "$n" > "$STATE_DIR/node.$p.json.tmp"
+			chmod 600 "$STATE_DIR/node.$p.json.tmp"
+			mv -f "$STATE_DIR/node.$p.json.tmp" "$STATE_DIR/node.$p.json"
+		fi
+	done <<EOF
+$SEEDS
+EOF
+}
+if [ -f "$EXPORT" ] && { [ -f "$SEED" ] || ! has_frag; }; then
+	[ "$(awk 'END {print NR}' "$EXPORT")" = 1 ] || die "existing export is not readable; not migrated, nothing changed"
+	OLD=$(cat "$EXPORT")
+	ONODES=$(printf '%s\n' "$OLD" | sed -n 's/^{"schema":"homenet\.node-export","version":1,"vps_id":[1-9][0-9]\{0,9\},"generated_at":"[0-9TZ:-]\{20\}","nodes":\(\[{.*}]\),"nodes_sha256":"[0-9a-f]\{64\}"}$/\1/p')
+	OSUM=$(printf '%s\n' "$OLD" | sed -n 's/.*,"nodes_sha256":"\([0-9a-f]\{64\}\)"}$/\1/p')
+	[ -n "$ONODES" ] && [ -n "$OSUM" ] || die "existing export is not readable; not migrated, nothing changed"
+	[ "$(printf '%s' "$ONODES" | sha256sum | awk '{print $1}')" = "$OSUM" ] \
+		|| die "existing export nodes_sha256 mismatch; not migrated, nothing changed"
+	SEEDS=$(printf '%s\n' "$ONODES" | awk '{s = substr($0, 2, length($0) - 2)
+		while ((i = index(s, "},{")) > 0) {print substr(s, 1, i); s = substr(s, i + 2)}
+		print s}')
+	seed_nodes check
+	mkdir -p "$STATE_DIR"
+	chmod 700 "$STATE_DIR"
+	: > "$SEED"
+	seed_nodes write
+	rm -f "$SEED"
+	say "existing export migrated to per-protocol state"
+elif [ ! -f "$EXPORT" ] && [ "$PROTO" != vless-reality ] && [ -f "$STATE_DIR/reality.env" ] && ! has_frag; then
+	# an older vless-reality deployment whose export is gone: its node would
+	# be lost from the new export, so refuse instead of guessing it
+	die "vless-reality state without an export: redeploy --protocol vless-reality first; nothing changed"
+fi
+
+# node names are unique across the protocols of one export
+for f in "$STATE_DIR"/node.*.json; do
+	if [ -f "$f" ] && [ "$f" != "$STATE_DIR/node.$PROTO.json" ] && grep -q "\"name\":\"$NAME\"," "$f"; then
+		die "node name already used by another protocol"
+	fi
+done
+
+mkdir -p "$STATE_DIR" "$XRAY_DIR" "$CONF_DIR" "$EXPORT_DIR" "$(dirname "$UNIT")"
+chmod 700 "$STATE_DIR" "$CONF_DIR" "$EXPORT_DIR"
+
+# ---- 1. pinned Xray ----
+case "$(uname -m)" in
+	x86_64|amd64) ASSET="Xray-linux-64.zip"; WANT=$XRAY_SHA256_64 ;;
+	aarch64|arm64) ASSET="Xray-linux-arm64-v8a.zip"; WANT=$XRAY_SHA256_ARM64 ;;
+	*) die "unsupported architecture" ;;
+esac
+MARK="$STATE_DIR/xray.installed"
+if [ -x "$XRAY_BIN" ] && [ -f "$MARK" ] && [ "$(cat "$MARK")" = "$XRAY_VERSION $WANT" ]; then
+	say "xray $XRAY_VERSION already installed"
+	XRAY_CHANGED=0
+else
+	command -v curl >/dev/null 2>&1 || die "missing tool: curl"
+	command -v unzip >/dev/null 2>&1 || die "missing tool: unzip"
+	TMPD=$(mktemp -d "$STATE_DIR/.dl.XXXXXX")
+	trap 'rm -rf "$TMPD"' EXIT
+	curl -fsSL --proto =https --proto-redir =https --max-time 120 -o "$TMPD/x.zip" "$XRAY_BASE/$XRAY_VERSION/$ASSET" \
+		|| die "xray download failed"
+	GOT=$(sha256sum "$TMPD/x.zip" | awk '{print $1}')
+	[ "$GOT" = "$WANT" ] || die "xray sha256 mismatch (fail closed, nothing installed)"
+	unzip -o -q "$TMPD/x.zip" xray -d "$TMPD" || die "xray unzip failed"
+	chmod 755 "$TMPD/xray"
+	mv -f "$TMPD/xray" "$XRAY_BIN.new"
+	mv -f "$XRAY_BIN.new" "$XRAY_BIN"
+	printf '%s %s\n' "$XRAY_VERSION" "$WANT" > "$MARK"
+	say "xray $XRAY_VERSION installed (sha256 verified)"
+	XRAY_CHANGED=1
+fi
+
+# install_file <tmp> <dest> <mode>: replace when different (keeping .bak);
+# prints 1 when the file changed, 0 otherwise.
+install_file() {
+	if [ -f "$2" ] && cmp -s "$1" "$2"; then
+		rm -f "$1"
+		echo 0
+		return
+	fi
+	[ -f "$2" ] && cp -p "$2" "$2.bak"
+	chmod "$3" "$1"
+	mv -f "$1" "$2"
+	echo 1
+}
+
+# rand_str <n> <alphabet>: n characters of alphabet from /dev/urandom.
+rand_str() {
+	od -An -tu1 -N"$1" /dev/urandom | awk -v a="$2" '{for (i = 1; i <= NF; i++) printf "%s", substr(a, $i % length(a) + 1, 1)}'
+}
+# b64url32: 32 random bytes, base64url without padding (43 characters).
+b64url32() {
+	od -An -tu1 -N32 /dev/urandom | awk 'BEGIN {a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"}
+		{for (i = 1; i <= NF; i++) b[n++] = $i}
+		END {for (i = 0; i < n; i += 3) {
+			v = b[i] * 65536 + (i + 1 < n ? b[i + 1] * 256 : 0) + (i + 2 < n ? b[i + 2] : 0)
+			k = i + 2 < n ? 4 : (i + 1 < n ? 3 : 2)
+			for (j = 0; j < k; j++) printf "%s", substr(a, int(v / 2 ^ (18 - 6 * j)) % 64 + 1, 1)
+		}}'
+}
+# neutral: a generated value never trips the router's private-material scan
+neutral() { case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in *acme*|*cert*|*priv*|*key*|*fullchain*|*begin*) return 1 ;; esac; }
+
+if [ "$PROTO" = vless-reality ]; then
+	# ---- 2. keys (created once, kept on later runs) ----
+	KEYS="$STATE_DIR/reality.env"
+	PRIV="" UUID="" SID=""
+	if [ -f "$KEYS" ]; then
+		PRIV=$(sed -n 's/^PRIV=//p' "$KEYS")
+		UUID=$(sed -n 's/^UUID=//p' "$KEYS")
+		SID=$(sed -n 's/^SID=//p' "$KEYS")
+	fi
+	valid_keys() {
+		case "$PRIV" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
+		case "$SID" in ''|*[!0-9a-f]*) return 1 ;; esac
+		[ ${#PRIV} -eq 43 ] && [ ${#SID} -eq 16 ] && printf '%s' "$UUID" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+	}
+	if ! valid_keys; then
+		PRIV=$("$XRAY_BIN" x25519 | awk -F': *' 'tolower($1) ~ /private/ {print $2; exit}')
+		UUID=$("$XRAY_BIN" uuid | tr 'A-F' 'a-f')
+		SID=$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')
+		valid_keys || die "key generation failed"
+		printf 'PRIV=%s\nUUID=%s\nSID=%s\n' "$PRIV" "$UUID" "$SID" > "$KEYS.tmp"
+		chmod 600 "$KEYS.tmp"
+		mv -f "$KEYS.tmp" "$KEYS"
+		say "new reality key pair, uuid and short id created"
+	fi
+	# public key derived from the private key on every run (never stored apart)
+	PUB=$("$XRAY_BIN" x25519 -i "$PRIV" | awk -F': *' 'tolower($1) ~ /public|password/ {print $2; exit}')
+	case "$PUB" in ''|*[!A-Za-z0-9_-]*) die "public key derivation failed" ;; esac
+	[ ${#PUB} -eq 43 ] || die "public key derivation failed"
+
+	# ---- 3. config ----
+	cat > "$CONF.tmp" <<EOF
+{
+  "log": {"loglevel": "warning"},
+  "inbounds": [{
+    "tag": "homenet-reality",
+    "listen": "0.0.0.0",
+    "port": $PORT,
+    "protocol": "vless",
+    "settings": {"clients": [{"id": "$UUID", "flow": "xtls-rprx-vision"}], "decryption": "none"},
+    "streamSettings": {
+      "network": "tcp",
+      "security": "reality",
+      "realitySettings": {"dest": "$DEST", "serverNames": ["$SNI"], "privateKey": "$PRIV", "shortIds": ["$SID"]}
+    }
+  }],
+  "outbounds": [{"protocol": "freedom", "tag": "direct"}]
+}
+EOF
+else
+	# ---- 2. hysteria2 name, certificate and auth (created once, kept) ----
+	# One set: hysteria2.env (HOST, AUTH), hy2.crt, hy2.key and the seal
+	# hy2.ok = HOST, the pin and the sha256 of the key and of the env file.
+	# A set is reused only when it is complete and matches its seal (the pin
+	# is re-derived by `xray tls hash` on every run); a missing seal or a
+	# mismatch (an interrupted switch, a hand-edited file) never reuses a
+	# half-written set: the whole set is replaced and that is reported.
+	HY2="$STATE_DIR/hysteria2.env"
+	CRT="$STATE_DIR/hy2.crt"
+	KEY="$STATE_DIR/hy2.key"
+	OK="$STATE_DIR/hy2.ok"
+	HOST="" AUTH="" FP=""
+	valid_secret() {
+		printf '%s' "$HOST" | grep -Eq '^[a-z][a-z0-9]{7,11}\.local$' && neutral "$HOST" || return 1
+		case "$AUTH" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
+		[ ${#AUTH} -eq 43 ] && neutral "$AUTH"
+	}
+	sha_of() { sha256sum < "$1" | awk '{print $1}'; }
+	# hy2_seal <dir>: the seal text of the set in <dir> (HOST and FP set)
+	hy2_seal() { printf 'HOST=%s\nFP=%s\nKEY=%s\nENV=%s' "$HOST" "$FP" "$(sha_of "$1/hy2.key")" "$(sha_of "$1/hysteria2.env")"; }
+	# hy2_sealed <dir>: loads HOST, AUTH and FP; true only for a complete,
+	# valid set that matches its seal
+	hy2_sealed() {
+		[ -f "$1/hy2.ok" ] && [ -s "$1/hy2.crt" ] && [ -s "$1/hy2.key" ] && [ -f "$1/hysteria2.env" ] || return 1
+		HOST=$(sed -n 's/^HOST=//p' "$1/hysteria2.env")
+		AUTH=$(sed -n 's/^AUTH=//p' "$1/hysteria2.env")
+		valid_secret || return 1
+		# pin derived from the certificate: leaf DER SHA-256
+		FP=$("$XRAY_BIN" tls hash --cert="$1/hy2.crt" 2>/dev/null | awk '/^Leaf SHA256:/ {print $NF; exit}')
+		printf '%s' "$FP" | grep -Eq '^[0-9a-f]{64}$' || return 1
+		[ "$(cat "$1/hy2.ok")" = "$(hy2_seal "$1")" ]
+	}
+	if ! hy2_sealed "$STATE_DIR"; then
+		if [ -e "$OK" ] || [ -e "$CRT" ] || [ -e "$KEY" ] || [ -e "$HY2" ]; then
+			WHAT="hysteria2 state incomplete or inconsistent: replaced by a new"
+		else
+			WHAT="new"
+		fi
+		n=0
+		HOST="" AUTH=""
+		until valid_secret; do
+			n=$((n + 1))
+			[ "$n" -le 8 ] || die "hysteria2 credential generation failed"
+			HOST="$(rand_str 1 abcdefghijklmnopqrstuvwxyz)$(rand_str $(($(rand_str 1 01234) + 7)) abcdefghijklmnopqrstuvwxyz0123456789).local"
+			AUTH=$(b64url32)
+		done
+		# the new set is built and checked in a staging directory of the
+		# same file system (0700, umask 077), then switched: unseal, move
+		# the three files, seal last
+		rm -rf "$STATE_DIR"/.hy2.*
+		STG=$(mktemp -d "$STATE_DIR/.hy2.XXXXXX")
+		# CN, SAN and O are the random name (never the xray default or a
+		# real site); --json=false: the key is never printed
+		"$XRAY_BIN" tls cert --json=false --domain="$HOST" --name="$HOST" --org="$HOST" --expire=87600h \
+			--file="$STG/hy2" >/dev/null 2>&1 || die "certificate generation failed"
+		[ -s "$STG/hy2.crt" ] && [ -s "$STG/hy2.key" ] || die "certificate generation failed"
+		printf 'HOST=%s\nAUTH=%s\n' "$HOST" "$AUTH" > "$STG/hysteria2.env"
+		FP=$("$XRAY_BIN" tls hash --cert="$STG/hy2.crt" 2>/dev/null | awk '/^Leaf SHA256:/ {print $NF; exit}')
+		printf '%s' "$FP" | grep -Eq '^[0-9a-f]{64}$' || die "certificate pin derivation failed"
+		printf '%s\n' "$(hy2_seal "$STG")" > "$STG/hy2.ok"
+		chmod 600 "$STG/hy2.crt" "$STG/hy2.key" "$STG/hysteria2.env" "$STG/hy2.ok"
+		hy2_sealed "$STG" || die "hysteria2 state check failed"
+		rm -f "$OK"
+		mv -f "$STG/hy2.crt" "$CRT"
+		mv -f "$STG/hy2.key" "$KEY"
+		mv -f "$STG/hysteria2.env" "$HY2"
+		mv -f "$STG/hy2.ok" "$OK"
+		rmdir "$STG"
+		hy2_sealed "$STATE_DIR" || die "hysteria2 state check failed"
+		say "$WHAT hysteria2 certificate (random neutral name) and auth created"
+	fi
+	chmod 600 "$CRT" "$KEY" "$HY2" "$OK"
+
+	# ---- 3. config (default freedom outbound, no extra rules) ----
+	cat > "$CONF.tmp" <<EOF
+{
+  "log": {"loglevel": "warning"},
+  "inbounds": [{
+    "tag": "homenet-hy2",
+    "listen": "0.0.0.0",
+    "port": $PORT,
+    "protocol": "hysteria",
+    "settings": {"version": 2, "clients": [{"auth": "$AUTH"}]},
+    "streamSettings": {
+      "network": "hysteria",
+      "hysteriaSettings": {"version": 2},
+      "security": "tls",
+      "tlsSettings": {"alpn": ["h3"], "certificates": [{"certificateFile": "/var/lib/homenet-deploy/hy2.crt", "keyFile": "/var/lib/homenet-deploy/hy2.key"}]}
+    }
+  }],
+  "outbounds": [{"protocol": "freedom", "tag": "direct"}]
+}
+EOF
+fi
+CONF_CHANGED=$(install_file "$CONF.tmp" "$CONF" 600)
+
+# ---- 3. unit (one per protocol: both can run side by side) ----
+cat > "$UNIT.tmp" <<EOF
+[Unit]
+Description=HomeNetwork Toolkit $DESC (homenet-xray)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/lib/homenet-xray/xray run -config /etc/homenet-xray/$CONF_NAME
+Restart=on-failure
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+UNIT_CHANGED=$(install_file "$UNIT.tmp" "$UNIT" 644)
+
+if [ "$UNIT_CHANGED" = 1 ]; then
+	systemctl daemon-reload
+fi
+systemctl enable "$UNIT_NAME" >/dev/null 2>&1 || die "systemctl enable failed"
+if [ "$CONF_CHANGED" = 1 ] || [ "$UNIT_CHANGED" = 1 ] || [ "$XRAY_CHANGED" = 1 ]; then
+	systemctl restart "$UNIT_NAME" || die "service restart failed"
+	say "service restarted"
+elif ! systemctl is-active --quiet "$UNIT_NAME"; then
+	systemctl start "$UNIT_NAME" || die "service start failed"
+	say "service started"
+else
+	say "service unchanged"
+fi
+
+listening() { ss "$SSF" 2>/dev/null | awk -v p=":$PORT" '$4 ~ p"$" {f=1} END {exit !f}'; }
+n=0
+until listening; do
+	n=$((n + 1))
+	[ "$n" -le 10 ] || die "port $PORT not listening"
+	sleep 1
+done
+say "port $PORT listening"
+
+# ---- hysteria2: read-only host firewall report (never changes rules) ----
+# ok: no active filter, or an accept rule for udp/<port>; action_required:
+# an input drop policy (or active ufw) without one; unknown: no tool or no
+# readable ruleset. Provider security groups are not visible from here.
+fw_state() {
+	if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+		ufw status 2>/dev/null | awk -v p="$PORT" '($1 == p "/udp" || $1 == p) && $2 == "ALLOW" {f=1} END {exit !f}' && echo ok || echo action_required
+	elif command -v nft >/dev/null 2>&1 && FWR=$(nft list ruleset 2>/dev/null) && [ -n "$FWR" ]; then
+		if printf '%s\n' "$FWR" | grep -q 'hook input.*policy drop'; then
+			printf '%s\n' "$FWR" | grep -Eq "udp dport ([{] )?([0-9]+, )*${PORT}[ ,}].*accept" && echo ok || echo action_required
+		else
+			echo ok
+		fi
+	elif command -v iptables >/dev/null 2>&1 && FWR=$(iptables -S INPUT 2>/dev/null) && [ -n "$FWR" ]; then
+		if printf '%s\n' "$FWR" | grep -Eq '^-P INPUT (DROP|REJECT)|-j (DROP|REJECT)( |$)'; then
+			printf '%s\n' "$FWR" | grep -E -- '-p udp' | grep -E -- "--dport $PORT( |\$)" | grep -q -- '-j ACCEPT' && echo ok || echo action_required
+		else
+			echo ok
+		fi
+	else
+		echo unknown
+	fi
+}
+if [ "$PROTO" = hysteria2 ]; then
+	say "firewall: $(fw_state) udp/$PORT"
+fi
+
+# ---- 4. client-only export ----
+SERVER=$(ip -4 route get 192.0.2.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}')
+case "$SERVER" in ''|*[!0-9.]*) die "cannot determine the server address" ;; esac
+# canonical node JSON: keys in byte order, compact (docs/nezha-export.md section 3)
+if [ "$PROTO" = vless-reality ]; then
+	NODE=$(printf '{"fingerprint":"chrome","flow":"xtls-rprx-vision","name":"%s","port":"%s","protocol":"vless-reality","public_key":"%s","region":"%s","server":"%s","short_id":"%s","sni":"%s","uuid":"%s"}' \
+		"$NAME" "$PORT" "$PUB" "$REGION" "$SERVER" "$SID" "$SNI" "$UUID")
+else
+	NODE=$(printf '{"fingerprint":"%s","name":"%s","password":"%s","port":"%s","protocol":"hysteria2","region":"%s","server":"%s","sni":"%s"}' \
+		"$FP" "$NAME" "$AUTH" "$PORT" "$REGION" "$SERVER" "$HOST")
+fi
+FRAG="$STATE_DIR/node.$PROTO.json"
+if [ ! -f "$FRAG" ] || [ "$(cat "$FRAG")" != "$NODE" ]; then
+	printf '%s\n' "$NODE" > "$FRAG.tmp"
+	chmod 600 "$FRAG.tmp"
+	mv -f "$FRAG.tmp" "$FRAG"
+fi
+# every deployed protocol's node, in a fixed order
+NODES=""
+for p in vless-reality hysteria2; do
+	if [ -f "$STATE_DIR/node.$p.json" ]; then
+		NODES="$NODES${NODES:+,}$(cat "$STATE_DIR/node.$p.json")"
+	fi
+done
+NODES="[$NODES]"
+SUM=$(printf '%s' "$NODES" | sha256sum | awk '{print $1}')
+if [ -f "$EXPORT" ] && grep -q "\"nodes_sha256\":\"$SUM\"" "$EXPORT" && grep -q "\"vps_id\":$VPS_ID," "$EXPORT"; then
+	say "export unchanged"
+else
+	NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	printf '{"schema":"homenet.node-export","version":1,"vps_id":%s,"generated_at":"%s","nodes":%s,"nodes_sha256":"%s"}\n' \
+		"$VPS_ID" "$NOW" "$NODES" "$SUM" > "$EXPORT.tmp"
+	chmod 600 "$EXPORT.tmp"
+	mv -f "$EXPORT.tmp" "$EXPORT"
+	say "export written"
+fi
+say "done"

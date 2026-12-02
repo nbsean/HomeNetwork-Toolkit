@@ -2,10 +2,13 @@
 
 ## 未发布
 
-包版本：`homenet` 1.0.0-16，`luci-app-homenet` 1.0.0-15。新增运行环境检测（`homenet doctor --env`，LuCI 概览「运行环境」卡片）。
+包版本：`homenet` 1.0.0-17，`luci-app-homenet` 1.0.0-15。新增运行环境检测（`homenet doctor --env`，LuCI 概览「运行环境」卡片）。
 
 - 自建节点新增 Hysteria2（`homenet` 1.0.0-16）：凭据库 `node` 类型支持 `protocol: hysteria2`，必填 `password` 与证书指纹 `fingerprint`（证书 DER 的 SHA-256，64 位小写十六进制，不带冒号），可选 `sni`、`up` / `down`（整数 Mbps）；字段集封闭，拒收 `skip-cert-verify`、`insecure`、`obfs`、`obfs-password` 等。编译输出 `type: hysteria2`、`alpn: ["h3"]` 与 `fingerprint`，从不输出 `skip-cert-verify`；最低内核 v1.19.2。新增节点分享链接（`hysteria2` 协议头，查询参数 `pinSHA256=<指纹>`，可选 `sni`，名称作片段），不含 `insecure`。
 - CI：G2 门禁的 `mihomo -t` 改用离线合成的最小 GeoSite.dat，不再在运行时下载（T-FLAKE-2）。
+- 一键 VPS 部署支持 Hysteria2（`homenet` 1.0.0-17）：VPS 脚本改名为通用的 `vps/deploy-node.sh`，新增 `--protocol vless-reality|hysteria2`（VLESS-Reality 行为不变）。Hysteria2 由 VPS 本机用 `xray tls cert` 签发自签证书（随机中性主机名，如 8–12 位小写字母数字加 `.local`，不冒充任何真实站点；不依赖 openssl），指纹由 `xray tls hash` 计算，`auth` 为 32 字节随机 base64url；证书与私钥只留在 VPS（0600），导出文件只含客户端字段。重复部署沿用已有凭据（删除状态文件才轮换）。脚本只读检测防火墙并输出 `firewall: ok|action_required|unknown udp/<端口>`（尽力而为，看不到云厂商安全组），从不修改防火墙规则。从旧版 `deploy-vless-reality.sh`（1.0.0-9 至 16）部署过的 VPS 升级时，先把已有导出中的节点迁移为各协议状态，再做同名检查，原有 VLESS 节点不会丢失，跨协议同名仍被拒绝；导出损坏或校验失败时报错退出、不改文件。Hysteria2 的证书、私钥与状态整组生成并以封印文件校验，不完整或不一致时整组重新生成。`task_start_vps_deploy` 的 `protocol` 接受 `vless-reality` / `hysteria2`（Hysteria2 要求 `sni`、`dest` 为空），参数键不变。
+- 新增 `homenet nezha export --vps <id> [--node <名>…]`：打印已缓存导出中 Hysteria2 节点的分享链接（只含 `pinSHA256`，不含 `insecure`）。官方 Hysteria 客户端对自签证书需导入证书，v2rayN 类客户端可直接使用。
+- 凭据库拒收带 zone 的 IPv6 主机（如 `fe80::1%eth0`）。
 
 ## 1.0.0（2026-12-01，首个公开正式版）
 

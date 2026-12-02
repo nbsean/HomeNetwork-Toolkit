@@ -155,6 +155,26 @@ func TestValidateAcceptsHysteria2Node(t *testing.T) {
 	}
 }
 
+// Review P2-3: an IPv6 literal with a zone is rejected as a host (node
+// server and endpoint host); the unzoned forms stay valid.
+func TestValidHostRejectsZonedIPv6(t *testing.T) {
+	for _, h := range []string{"fe80::1%eth0", "fe80::1%1", "2001:db8::1%br-lan"} {
+		if ValidHost(h) {
+			t.Errorf("%q accepted", h)
+		}
+		f := hy2Fields()
+		f["server"] = h
+		if _, errs := Validate(TypeNode, nil, f); len(errs) != 1 || errs[0].Path != "fields.server" {
+			t.Errorf("node server %q: %v", h, errs)
+		}
+	}
+	for _, h := range []string{"fe80::1", "2001:db8::1", "198.51.100.9", "hy2.example.invalid"} {
+		if !ValidHost(h) {
+			t.Errorf("%q rejected", h)
+		}
+	}
+}
+
 // The hysteria2 field set is closed: no TLS bypass, no obfuscation, no
 // port hopping, no private key; the pin is 64 lowercase hex digits only.
 func TestValidateRejectsInvalidHysteria2Nodes(t *testing.T) {

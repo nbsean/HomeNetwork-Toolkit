@@ -86,11 +86,9 @@ for ver in v1.19.2 v1.19.34; do
   gzip -dc "$bin.gz" > "$bin"
   chmod 755 "$bin"
   "$bin" -v
-  "$bin" -t -d "$FIX" -f "$CFG" > "$FIX/t-$ver.log" 2>&1 || { tail -n 15 "$FIX/t-$ver.log"; echo "FAIL: mihomo $ver -t rendered.yaml"; exit 1; }
-  tail -n 2 "$FIX/t-$ver.log"
-  # HY2-F1: no -t of this gate may fetch anything (see dlguard below).
-  if grep -Eiq 'download' "$FIX/t-$ver.log"; then tail -n 15 "$FIX/t-$ver.log"; echo "FAIL: mihomo $ver -t rendered.yaml attempted a download"; exit 1; fi
 done
+# The rendered.yaml -t runs below, once the synthetic geodata exists, so it
+# is offline even if the template gains a GEOIP / GEOSITE rule (review P2).
 # PR-V2-3: v4 compiler output on both cores (synthetic fixtures written by
 # internal/compiler TestWriteCoreCheckFixtures). v1.19.2 has no trojan /
 # anytls inbound and no anytls outbound: those configs must be refused by
@@ -116,9 +114,29 @@ test -s "$V4FIX/geoip.metadb"
 for f in "$V4FIX"/cfg/portable-*.yaml; do
   grep -q '^  - "GEOIP,CN,' "$f" || { echo "FAIL: $(basename "$f") lost its GEOIP,CN rule"; exit 1; }
 done
-# Every fixture stays on the MMDB loader (no geodata-mode: true), so the
-# synthetic geoip.metadb is the GeoIP database each -t opens.
-if grep -l '^geodata-mode: *true' "$V4FIX"/cfg/*.yaml; then echo "FAIL: a fixture enables geodata-mode"; exit 1; fi
+# Every config stays on the MMDB loader (no geodata-mode true / "true" /
+# 'true' / yes / on, any case or indentation), so the synthetic geoip.metadb
+# is the GeoIP database each -t opens.
+GDRE="^[[:space:]]*[\"']?geodata-mode[\"']?[[:space:]]*:[[:space:]]*[\"']?(true|yes|on)[\"']?[[:space:]]*(#.*)?$"
+if grep -Eil "$GDRE" "$V4FIX"/cfg/*.yaml "$CFG"; then echo "FAIL: a config enables geodata-mode"; exit 1; fi
+# self-check of the pattern on its own spellings (positive and negative)
+for v in 'geodata-mode: true' 'geodata-mode: "true"' "geodata-mode: 'true'" 'geodata-mode: yes' 'geodata-mode: On' '  "geodata-mode": TRUE'; do
+  printf '%s\n' "$v" | grep -Eiq "$GDRE" || { echo "FAIL: geodata-mode guard misses: $v"; exit 1; }
+done
+for v in 'geodata-mode: false' 'geodata-mode: "false"' '# geodata-mode: true' 'geodata-mode-x: true'; do
+  if printf '%s\n' "$v" | grep -Eiq "$GDRE"; then echo "FAIL: geodata-mode guard false positive: $v"; exit 1; fi
+done
+# rendered.yaml -t on both cores with the same synthetic databases in its -d
+# home: nothing is fetched and the databases stay byte-identical.
+cp "$V4FIX/GeoSite.dat" "$V4FIX/geoip.metadb" "$FIX/"
+RSUMS=$(cd "$FIX" && sha256sum GeoSite.dat geoip.metadb)
+for ver in v1.19.2 v1.19.34; do
+  "$TMP/mihomo-$ver" -t -d "$FIX" -f "$CFG" > "$FIX/t-$ver.log" 2>&1 || { tail -n 15 "$FIX/t-$ver.log"; echo "FAIL: mihomo $ver -t rendered.yaml"; exit 1; }
+  tail -n 2 "$FIX/t-$ver.log"
+  # HY2-F1: no -t of this gate may fetch anything (see dlguard below).
+  if grep -Eiq 'download' "$FIX/t-$ver.log"; then tail -n 15 "$FIX/t-$ver.log"; echo "FAIL: mihomo $ver -t rendered.yaml attempted a download"; exit 1; fi
+  [ "$(cd "$FIX" && sha256sum GeoSite.dat geoip.metadb)" = "$RSUMS" ] || { echo "FAIL: synthetic geodata changed during -t rendered.yaml"; exit 1; }
+done
 grep -q '^  - "GEOSITE,paypal@cn,DIRECT"$' "$V4FIX/cfg/v4-plain-base.yaml" \
   || { echo "FAIL: v4-plain-base.yaml lost its GEOSITE rule"; exit 1; }
 for f in v4-plain-base v4-inbound-base; do

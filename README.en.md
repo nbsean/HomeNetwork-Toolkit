@@ -64,7 +64,7 @@ This table lists only features merged into `dev`. "Since" is the first `homenet`
 | Inbound (return-home) isolation | Listeners are either `local` (loopback or tunnel address) or `public` (bound only to `0.0.0.0` / `::`, encrypted protocols only). Each listener routes only through its own `sub-rules`, which begin with a three-tier isolation prefix: router and loopback addresses are rejected, `lan_allow` goes direct, and other private ranges are rejected. The tool never touches the firewall, so you must open WAN ports yourself | Shipped · 1.0.0-7 |
 | Inbound credential rotation and export | `homenet inbound rotate` / `inbound export`, with export formats `uri` / `clash-node` / `clash-portable` / `json`. Exports never contain server private keys | Shipped · 1.0.0-7 |
 | Nezha V2 read-only sync | Uses a read-only PAT against the panel's MCP endpoint. Calls are limited to a closed set of tools: `meta.whoami`, `server.list`, `server.get` and `fs.read`. Servers must be on the `vps_whitelist` (up to 16), and the panel must use HTTPS. An over-scoped token only produces a warning. Pull results go to an LKG cache. Importing is a manual step (`homenet nezha import`) and never triggers sync or apply | Shipped · 1.0.0-8 |
-| One-click VPS deploy | `homenet vps deploy`. The one-time deploy PAT is read from stdin only and must be scoped to the target server. The deploy script is pushed through Nezha, installs a pinned, SHA256-checked Xray, creates a VLESS-Reality node, and the result is pulled back over the read-only path. The script never runs on the router | Shipped · 1.0.0-9 |
+| One-click VPS deploy | `homenet vps deploy`. The one-time deploy PAT is read from stdin only and must be scoped to the target server. The deploy script is pushed through Nezha, installs a pinned, SHA256-checked Xray, creates a VLESS-Reality or Hysteria2 node (`--protocol`; Hysteria2 uses a self-signed certificate made on the VPS for a random neutral host name, verified by its fingerprint; the firewall is only checked, never changed), and the result is pulled back over the read-only path. `homenet nezha export` prints the Hysteria2 share link. The script never runs on the router | Shipped · 1.0.0-9 (Hysteria2: 1.0.0-17) |
 | v3→v4 provider cache seeding | On the first v4 apply, if a v4 subscription URL exactly matches a v3 subscription, the existing v3 provider cache seeds the v4 cache (PR #13). A seeding failure only produces a warning and never fails the transaction | Shipped · 1.0.0-11 |
 | Smart rewrite tolerance | When OpenClash Smart is enabled, it rewrites rendered `url-test` / `load-balance` groups to `smart`. The v4 runtime drift check tolerates exactly this rewrite and nothing else (PR #14) | Shipped · 1.0.0-12 |
 | DNS follows landing groups | The compiler derives `nameserver-policy` in rule order, adding `#<landing group>` to the remote DoH servers so DNS uses the same exit as the traffic. It emits `respect-rules: false`, and domestic and direct-first targets use domestic DoH. The runtime DNS section is included in the drift check (PR #16) | Shipped · 1.0.0-13 |
@@ -111,7 +111,7 @@ Copy the two files from `./ipk` to the router, then run:
 
 ```sh
 opkg update            # needed to resolve the bash dependency from the feed
-opkg install ./homenet_1.0.0-16_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-15_all.ipk
+opkg install ./homenet_1.0.0-17_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-15_all.ipk
 ```
 
 After installation, `luci-app-homenet` clears the LuCI caches and reloads rpcd.
@@ -192,7 +192,7 @@ Go to **Services → HomeNet** (path `admin/services/homenet`). It contains the 
 | [backup/](backup/README.md) | `backup-manager.sh` and the snapshot and rollback conventions |
 | [security/](security/README.md) | `security-audit.sh` and related scripts |
 | [network/](network/README.md) | `net-diag.sh`, routing and link troubleshooting |
-| [vps/](vps) | `deploy-vless-reality.sh`, which runs only on the VPS. Export format: [docs/nezha-export.md](docs/nezha-export.md) |
+| [vps/](vps) | `deploy-node.sh`, which runs only on the VPS. Export format: [docs/nezha-export.md](docs/nezha-export.md) |
 | [scripts/](scripts/README.md) | CI gates and rootfs smoke scripts |
 | [tests/](tests) | Python, JS and UI tests |
 | [docs/](docs/ROADMAP.md) | Roadmap, known issues, format specs |

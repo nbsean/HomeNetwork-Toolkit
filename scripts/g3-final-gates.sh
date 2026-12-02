@@ -77,9 +77,9 @@ build_and_check() {
   pkgarch="$1"; bin="$2"
   out="$TMP/ipk-$pkgarch"
   sh "$PKG/build-ipk.sh" "$pkgarch" "$bin" "$out"
-  ipk="$out/homenet_1.0.0-16_${pkgarch}.ipk"
+  ipk="$out/homenet_1.0.0-17_${pkgarch}.ipk"
   sz=$(stat -c%s "$ipk")
-  echo "homenet_1.0.0-16_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
+  echo "homenet_1.0.0-17_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
   [ "$sz" -le 2621440 ] || { echo "FAIL: $pkgarch IPK exceeds 2.5 MiB"; exit 1; }
   x="$out/x"; mkdir -p "$x/outer" "$x/root" "$x/ctrl"
   tar -xzf "$ipk" -C "$x/outer"
@@ -178,14 +178,14 @@ done < "$TMP/legacy-go.txt"
 # and never an exec-legacy route (it only travels to a VPS via fs.write).
 awk '$3 ~ /^vps\// {print $1, $2, $3}' "$TMP/manifest.txt" > "$TMP/vps-pkg.txt"
 [ "$(wc -l < "$TMP/vps-pkg.txt")" -eq 1 ] || { cat "$TMP/vps-pkg.txt"; echo "FAIL: expected exactly 1 vps/ MANIFEST entry"; exit 1; }
-[ "$(cat "$TMP/vps-pkg.txt")" = "0755 ${SHARE_PREFIX}vps/deploy-vless-reality.sh vps/deploy-vless-reality.sh" ] \
-  || { cat "$TMP/vps-pkg.txt"; echo "FAIL: vps/ MANIFEST entry must be 0755 ${SHARE_PREFIX}vps/deploy-vless-reality.sh"; exit 1; }
-VPS_INST="$IROOT/${SHARE_PREFIX}vps/deploy-vless-reality.sh"
+[ "$(cat "$TMP/vps-pkg.txt")" = "0755 ${SHARE_PREFIX}vps/deploy-node.sh vps/deploy-node.sh" ] \
+  || { cat "$TMP/vps-pkg.txt"; echo "FAIL: vps/ MANIFEST entry must be 0755 ${SHARE_PREFIX}vps/deploy-node.sh"; exit 1; }
+VPS_INST="$IROOT/${SHARE_PREFIX}vps/deploy-node.sh"
 [ -f "$VPS_INST" ] || { echo "FAIL: $VPS_INST not installed"; exit 1; }
 [ "$(stat -c '%a' "$VPS_INST")" = "755" ] || { echo "FAIL: $VPS_INST mode is not 0755"; exit 1; }
-a=$(sha256sum "$VPS_INST" | awk '{print $1}'); b=$(sha256sum vps/deploy-vless-reality.sh | awk '{print $1}')
-[ "$a" = "$b" ] || { echo "FAIL: $VPS_INST sha256 differs from vps/deploy-vless-reality.sh"; exit 1; }
-echo "$a  /${SHARE_PREFIX}vps/deploy-vless-reality.sh  mode=755  SHA256_MATCH (deploy script, not an exec-legacy route)"
+a=$(sha256sum "$VPS_INST" | awk '{print $1}'); b=$(sha256sum vps/deploy-node.sh | awk '{print $1}')
+[ "$a" = "$b" ] || { echo "FAIL: $VPS_INST sha256 differs from vps/deploy-node.sh"; exit 1; }
+echo "$a  /${SHARE_PREFIX}vps/deploy-node.sh  mode=755  SHA256_MATCH (deploy script, not an exec-legacy route)"
 if grep -q 'vps/' "$TMP/legacy-go.txt"; then echo "FAIL: the VPS deploy script must not be an exec-legacy route"; exit 1; fi
 if find "$TMP"/ipk-*/x/root -name 'secrets-engine.py' | grep -q .; then
   echo "FAIL: secrets-engine.py must not be packaged"; exit 1

@@ -86,10 +86,11 @@ func ValidDomain(s string) bool {
 	return true
 }
 
-// ValidHost is a domain name or a literal IP address.
+// ValidHost is a domain name or a literal IP address without an IPv6
+// zone (fe80::1%eth0 is interface-local and has no portable URI form).
 func ValidHost(s string) bool {
-	if _, err := netip.ParseAddr(s); err == nil {
-		return true
+	if a, err := netip.ParseAddr(s); err == nil {
+		return a.Zone() == ""
 	}
 	return ValidDomain(s)
 }

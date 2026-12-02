@@ -121,6 +121,36 @@ func TestNezhaStatusReadOnlyZeroForkZeroCredential(t *testing.T) {
 	b.fail("nezha_status", `{"ubus_rpc_session":1}`, "E_INVALID_PARAM")
 }
 
+// PR-C: `homenet nezha export` prints the hysteria2 share URI of a cached
+// export (CLI only: the 21 ubus methods and their shapes are unchanged);
+// a vless-only selection, an unknown node or no cache fail closed.
+func TestCLINezhaExportPrintsHysteria2URIOnly(t *testing.T) {
+	b := nzBox(t)
+	pin := strings.Repeat("0123456789abcdef", 4)
+	hy := map[string]any{"name": "jp2", "region": "JP", "protocol": "hysteria2", "server": "198.51.100.9", "port": "8443",
+		"password": "SynthHy2Pw-0001", "fingerprint": pin, "sni": "abcdefgh12.local"}
+	env := []string{"HOMENET_ETC=" + b.etc}
+	if _, _, c := cliRun(t, env, "nezha", "export", "--vps", "7"); c != 1 {
+		t.Fatalf("no cache: rc=%d", c)
+	}
+	writeCachedExport(t, b.etc, 7, nzExport(t, 7, nzNode("jp1"), hy))
+	o, e, c := cliRun(t, env, "nezha", "export", "--vps", "7")
+	want := "hysteria2" + "://SynthHy2Pw-0001@198.51.100.9:8443/?pinSHA256=" + pin + "&sni=abcdefgh12.local#jp2\n"
+	if c != 0 || o != want {
+		t.Fatalf("rc=%d out=%q err=%q", c, o, e)
+	}
+	for _, bad := range []string{"insecure", "skip-cert", nzNodeUUID, "PRIVATE"} {
+		if strings.Contains(o, bad) {
+			t.Fatalf("export carries %s", bad)
+		}
+	}
+	for _, args := range [][]string{{"--vps", "7", "--node", "jp1"}, {"--vps", "7", "--node", "nope"}, {"--vps", "8"}, {"--vps", "x"}} {
+		if o, _, c := cliRun(t, env, append([]string{"nezha", "export"}, args...)...); c != 1 || strings.Contains(o, "://") {
+			t.Fatalf("%v: rc=%d out=%q", args, c, o)
+		}
+	}
+}
+
 func TestNezhaImportWritesSecretsThenIntent(t *testing.T) {
 	b := nzBox(t)
 	writeCachedExport(t, b.etc, 7, nzExport(t, 7, nzNode("jp1"), nzNode("jp2")))

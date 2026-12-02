@@ -440,6 +440,32 @@ func TestNodeURIHysteria2EscapesAndNeverInsecure(t *testing.T) {
 	}
 }
 
+// Review P2-3: a zoned link-local IPv6 server (fe80::1%eth0) is rejected
+// by the vault (and so by the export parser); NodeURI never sees one and
+// every URI it builds parses back with net/url.
+func TestRejectsZonedIPv6ServerNoBrokenURI(t *testing.T) {
+	for _, s := range []string{"fe80::1%eth0", "fe80::1%25eth0", "[fe80::1]", "2001:db8::1%1"} {
+		n := hy2Node("jp1")
+		n["server"] = s
+		if _, r := ParseExport(exportDoc(t, 7, n), 7); r != RejectSchema {
+			t.Errorf("server %q: got %q", s, r)
+		}
+	}
+	for _, s := range []string{"198.51.100.9", "2001:db8::1", "fe80::1", "hy2.example.com"} {
+		n := hy2Node("jp1")
+		n["server"] = s
+		e, r := ParseExport(exportDoc(t, 7, n), 7)
+		if r != "" {
+			t.Fatalf("server %q rejected: %q", s, r)
+		}
+		u, _ := NodeURI(e.Nodes[0])
+		p, err := url.Parse(u)
+		if err != nil || p.Hostname() != s || p.Port() != "8443" {
+			t.Fatalf("%q -> %q: %v", s, u, err)
+		}
+	}
+}
+
 func TestCanonicalJSONIsSortedCompact(t *testing.T) {
 	b, _ := CanonicalJSON([]map[string]string{{"z": "1", "a": "<&>"}})
 	if string(b) != `[{"a":"<&>","z":"1"}]` {
