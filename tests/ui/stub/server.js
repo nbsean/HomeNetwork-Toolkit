@@ -75,7 +75,9 @@ function defaults() {
 		noNodeModes: false,    // intent_get.enums without node_modes (older backend)
 		emptyWhitelist: false, // intent.nezha.vps_whitelist = [] (applied by reset)
 		reportNoGen: false,    // render_report.generation_id = ''
-		env: 'warn'            // status.env: 'ok' | 'warn' | 'bad' | 'not_checked' (PR-ENV-CHECK E6)
+		// status.env: 'ok' | 'warn' | 'bad' | 'not_checked' | 'corrupt' (PR-ENV-CHECK E6),
+		// or a whole env object sent verbatim (QA cases: probe_state, codes, unknown code)
+		env: 'warn'
 	};
 }
 
@@ -108,7 +110,8 @@ function envFixture(state) {
 	const u = 'unknown';
 	const checks = { ok: [], warn: [ { code: 'mem_low', level: 'warn' }, { code: 'dep_unzip_missing', level: 'info' } ],
 		bad: [ { code: 'core_missing', level: 'fatal' }, { code: 'dns_ipv6_uci_mismatch', level: 'warn' } ] }[state];
-	if (!checks) return { schema_version: 1, state: 'not_checked', cache_state: 'missing', stale: false, source: null, probe_state: 'not_run',
+	if (state && typeof state === 'object') return state;
+	if (!checks) return { schema_version: 1, state: 'not_checked', cache_state: state === 'corrupt' ? 'corrupt' : 'missing', stale: false, source: null, probe_state: 'not_run',
 		checked_at: null, mem_available_kib: null, core: { version: null, flavor: u }, capabilities: { smart: u, anytls_out: u, anytls_in: u,
 		trojan_in: u, hysteria2: u, direct_nameserver: u }, firewall: u, counts: { fatal: 0, warn: 0, info: 0 }, checks: [] };
 	const n = (l) => checks.filter((c) => c.level === l).length;
