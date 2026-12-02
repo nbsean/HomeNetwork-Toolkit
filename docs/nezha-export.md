@@ -143,3 +143,13 @@ doc["nodes_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
 - 时间预算：整体部署预算 270 秒（低于 300 秒任务上限并留余量）；每个阶段开始前检查剩余预算，部署后的只读回拉只拿到剩余时间（不超过它自己的 78 秒）；预算不足或耗尽时提前结束，结果为 `VPS_DEPLOY_FAILED`、reason `deploy_budget`，而不是任务超时。
 - VPS 侧脚本在任何创建或安装动作之前先检查所需工具（含 `ss`、`ip`、`cmp`），缺失即报错退出（非零退出码，不改任何文件）。
 - 结果码：`VPS_DEPLOY_OK`（已部署并缓存，未导入）、`VPS_DEPLOY_IMPORTED`、`VPS_DEPLOY_FAILED`；总超时 300 秒。实机部署尚未验证（NOT_TESTED）。
+
+## 8. 手动清理（VPS 侧 `deploy-node.sh --remove` / `--uninstall`）
+
+部署脚本还提供两个**仅限操作员在 VPS 上手动执行**的清理模式（路由器从不发送这些参数，LuCI 暂不暴露；脚本经 `fs.write` 固定在 `/var/lib/homenet-deploy/deploy-node.sh`）：
+
+- `deploy-node.sh --remove vless-reality|hysteria2 [--vps-id ID]`：按协议移除单个节点。先在需要时执行第 7 节的旧导出迁移（当 `node.migrating` 存在或没有任何 `node.<协议>.json` 时，把导出中的节点原样写成各协议状态，避免丢失另一协议节点），再 `systemctl stop` / `disable` 并删除**恰好**该协议的单元（只碰 `homenet-xray-reality.service` / `homenet-xray-hy2.service` 这一个单元名，从不使用通配符或其它单元），用剩余协议状态原子重建 `nodes.v1.json`（临时文件 + `chmod 600` + `mv`，`nodes_sha256` 与部署路径一致；`vps_id` 取自已校验的现有导出或 `--vps-id`；**最后一个节点时删除导出文件**而不是写入空数组，因为 schema 要求 1–16 个节点），最后删除该协议的配置、凭据与状态文件（含脚本自身产生的 `.bak` / `.tmp`）。只要另一协议仍在部署，共享的 Xray 二进制、`xray.installed`、脚本与目录都保留。幂等：协议已不存在时输出「nothing to remove」并返回 0，不改任何文件（含 mtime）。
+- `deploy-node.sh --uninstall`：对两个协议各执行一次 `--remove`（同样的安全顺序），再删除其余托管文件（`/usr/local/lib/homenet-xray/{xray,xray.new}`、`/etc/homenet-export/nodes.v1.json(.tmp)`、状态目录里的 `deploy-node.sh`、旧版 `deploy-vless-reality.sh`、`xray.installed`、`node.migrating`、`.dl.*`、清理锁），最后对 `/var/lib/homenet-deploy`、`/etc/homenet-xray`、`/etc/homenet-export`、`/usr/local/lib/homenet-xray` 逐个 `rmdir`，**仅在目录为空时删除**；有未托管文件残留时保留目录并报告（绝不 `rm -rf` 顶层目录）。重复执行返回 0、无操作。
+- 两个模式都持有一把**排它锁**（状态目录内用 `mkdir` 原子创建的锁目录，内含 pid；pid 已死的陈旧锁会被回收，活的锁直接报错退出且不改任何文件）。**不得在路由器触发的部署进行期间运行清理，也不得同时运行两个清理**（锁只串行化清理，部署路径不取锁）。
+- 清理**从不修改防火墙**（不调用 `ufw` / `nft` / `iptables` / `ip6tables` / `firewall-cmd`，即使只读），也不会关闭已手工放行的端口；只删除本脚本家族创建的文件，不触碰其它单元或文件（如 `xray.service`、`xray@.service`、`/usr/local/bin/xray`、`/etc/xray/*`）。
+- **路由器侧的已导入节点 / LKG 缓存不会被清理**：`--remove` / `--uninstall` 只改 VPS。已通过 `nezha_import` 导入该节点的凭据与意图、以及拉取的 LKG 缓存仍留在路由器上，需要时在 LuCI 中手动删除该节点后再 `sync` / `apply`。

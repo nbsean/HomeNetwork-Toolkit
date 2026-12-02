@@ -1,6 +1,6 @@
 #!/bin/sh
 # HomeNetwork Toolkit one-click VPS deploy: idempotent VLESS-Reality or
-# Hysteria2 node.
+# Hysteria2 node, plus two operator-only cleanup modes.
 #
 # Pushed to the VPS by the router (`task_start_vps_deploy`, Nezha MCP
 # fs.write) as /var/lib/homenet-deploy/deploy-node.sh and run by
@@ -10,7 +10,22 @@
 # (hysteria2: --sni '' --dest '', the certificate name is generated here).
 # It never runs on the router.
 #
-# What it does (every step is a no-op when nothing changed):
+# Cleanup (run manually by an operator on the VPS only; the router never
+# sends these flags and LuCI exposure is out of scope for now):
+#   deploy-node.sh --remove vless-reality|hysteria2 [--vps-id ID]
+#   deploy-node.sh --uninstall
+# --remove stops and disables exactly one protocol's unit, rebuilds the
+# client-only export from the remaining node (or deletes it on the last
+# node), then deletes that protocol's config, credentials and fragment; the
+# shared xray binary, xray.installed and the script stay while the other
+# protocol is deployed. --uninstall removes both protocols and then every
+# other homenet-managed file, and rmdirs each managed directory only when
+# empty. Both modes are idempotent, hold an exclusive lock in the state dir
+# and never touch the firewall. Never run a cleanup while the router is
+# deploying, or two cleanups concurrently (the lock only serialises
+# cleanups).
+#
+# Deploy does (every step is a no-op when nothing changed):
 #   1. installs the pinned Xray release after checking the official
 #      .dgst SHA2-256 of the release zip (mismatch: exit, nothing installed);
 #   2. keeps (or creates once) the node secrets in 0600 files below the
@@ -59,65 +74,36 @@ EXPORT_DIR=${EXPORT%/*}
 say() { printf 'homenet-deploy: %s\n' "$1"; }
 die() { printf 'homenet-deploy: ERROR %s\n' "$1" >&2; exit 1; }
 
-# ---- tool pre-check: first, before anything is created or installed ----
-# (ss, ip and cmp are used only later; a missing one fails closed here.)
-for t in sha256sum awk sed od head mktemp systemctl ss ip cmp; do
-	command -v "$t" >/dev/null 2>&1 || die "missing tool: $t"
-done
-
-# ---- arguments (re-validated here; the router already checked them) ----
-PROTO="" PORT="" SNI="" DEST="" NAME="" REGION="" VPS_ID=""
-while [ $# -gt 0 ]; do
-	[ $# -ge 2 ] || die "missing value for $1"
-	case "$1" in
-		--protocol) PROTO=$2 ;;
-		--port) PORT=$2 ;;
-		--sni) SNI=$2 ;;
-		--dest) DEST=$2 ;;
-		--node-name) NAME=$2 ;;
-		--region) REGION=$2 ;;
-		--vps-id) VPS_ID=$2 ;;
-		*) die "unknown argument" ;;
-	esac
-	shift 2
-done
-
 is_num() { case "$1" in ''|*[!0-9]*|0*) return 1 ;; esac; [ ${#1} -le 10 ]; }
 is_host() {
 	case "$1" in ''|*[!A-Za-z0-9.-]*|.*|*.|*..*|-*|*-) return 1 ;; esac
 	[ ${#1} -ge 3 ] && [ ${#1} -le 128 ]
 }
-case "$PROTO" in
-	vless-reality) CONF_NAME="vless-reality.json"; UNIT_NAME="homenet-xray-reality.service"; DESC="VLESS-Reality"; SSF="-Hltn" ;;
-	hysteria2) CONF_NAME="hysteria2.json"; UNIT_NAME="homenet-xray-hy2.service"; DESC="Hysteria2"; SSF="-Hlun" ;;
-	*) die "invalid --protocol" ;;
-esac
-CONF="$CONF_DIR/$CONF_NAME"
-UNIT="$R/etc/systemd/system/$UNIT_NAME"
-is_num "$PORT" && { [ "$PORT" -eq 443 ] || { [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ]; }; } || die "invalid --port"
-if [ "$PROTO" = hysteria2 ]; then
-	[ -z "$SNI" ] || die "invalid --sni"
-	[ -z "$DEST" ] || die "invalid --dest"
-else
-	is_host "$SNI" || die "invalid --sni"
-	DEST_HOST=${DEST%:*}
-	DEST_PORT=${DEST##*:}
-	[ "$DEST_HOST:$DEST_PORT" = "$DEST" ] && is_host "$DEST_HOST" && is_num "$DEST_PORT" && [ "$DEST_PORT" -le 65535 ] || die "invalid --dest"
-fi
-case "$NAME" in ''|*[!a-z0-9_]*) die "invalid --node-name" ;; esac
-[ ${#NAME} -le 24 ] || die "invalid --node-name"
-case "$REGION" in HK|TW|JP|SG|US|KR|GB|DE) ;; *) die "invalid --region" ;; esac
-is_num "$VPS_ID" || die "invalid --vps-id"
+
+# ---- tool pre-checks: first, before anything is created or installed ----
+# (Deploy checks ss, ip and cmp too; cleanup never uses them, so a cleanup
+# runs even on a host without ss/ip/curl/unzip. A missing tool fails closed.)
+precheck_deploy() {
+	for t in sha256sum awk sed od head mktemp systemctl ss ip cmp; do
+		command -v "$t" >/dev/null 2>&1 || die "missing tool: $t"
+	done
+}
+precheck_cleanup() {
+	for t in sha256sum awk sed grep date systemctl; do
+		command -v "$t" >/dev/null 2>&1 || die "missing tool: $t"
+	done
+}
 
 # ---- 0. upgrade: seed node.<proto>.json from an existing export ----
 # deploy-vless-reality.sh (homenet 1.0.0-9..16) wrote nodes.v1.json and
-# reality.env but no node.<proto>.json. Before the name check and before
-# the export is rebuilt, every node of such an export becomes its
-# protocol's fragment, byte for byte, so no node is dropped and a name stays
-# refused across protocols. The export must be the one line this script
-# family writes and match its nodes_sha256, else exit with nothing changed.
+# reality.env but no node.<proto>.json. Before the export is rebuilt, every
+# node of such an export becomes its protocol's fragment, byte for byte, so
+# no node is dropped. The export must be the one line this script family
+# writes and match its nodes_sha256, else exit with nothing changed.
 # Idempotent: node.migrating marks a seeding in progress; an interrupted
-# one is redone from the unchanged export on the next run.
+# one is redone from the unchanged export on the next run. Cleanup runs the
+# same seeding before removing anything, so the other protocol's node is
+# never lost.
 SEED="$STATE_DIR/node.migrating"
 has_frag() {
 	for f in "$STATE_DIR"/node.*.json; do [ -f "$f" ] && return 0; done
@@ -142,8 +128,10 @@ seed_nodes() {
 			*" $p "*|*" name=$m "*) die "existing export has a duplicate protocol or name; not migrated, nothing changed" ;;
 		esac
 		SEEN="$SEEN$p name=$m "
-		# the cross-protocol name rule, before anything is written
-		[ "$p" = "$PROTO" ] || [ "$m" != "$NAME" ] || die "node name already used by another protocol"
+		if [ -n "$NAME" ]; then
+			# the cross-protocol name rule, before anything is written
+			[ "$p" = "$PROTO" ] || [ "$m" != "$NAME" ] || die "node name already used by another protocol"
+		fi
 		if [ "$1" = write ]; then
 			printf '%s\n' "$n" > "$STATE_DIR/node.$p.json.tmp"
 			chmod 600 "$STATE_DIR/node.$p.json.tmp"
@@ -153,25 +141,300 @@ seed_nodes() {
 $SEEDS
 EOF
 }
-if [ -f "$EXPORT" ] && { [ -f "$SEED" ] || ! has_frag; }; then
-	[ "$(awk 'END {print NR}' "$EXPORT")" = 1 ] || die "existing export is not readable; not migrated, nothing changed"
-	OLD=$(cat "$EXPORT")
-	ONODES=$(printf '%s\n' "$OLD" | sed -n 's/^{"schema":"homenet\.node-export","version":1,"vps_id":[1-9][0-9]\{0,9\},"generated_at":"[0-9TZ:-]\{20\}","nodes":\(\[{.*}]\),"nodes_sha256":"[0-9a-f]\{64\}"}$/\1/p')
-	OSUM=$(printf '%s\n' "$OLD" | sed -n 's/.*,"nodes_sha256":"\([0-9a-f]\{64\}\)"}$/\1/p')
-	[ -n "$ONODES" ] && [ -n "$OSUM" ] || die "existing export is not readable; not migrated, nothing changed"
-	[ "$(printf '%s' "$ONODES" | sha256sum | awk '{print $1}')" = "$OSUM" ] \
-		|| die "existing export nodes_sha256 mismatch; not migrated, nothing changed"
-	SEEDS=$(printf '%s\n' "$ONODES" | awk '{s = substr($0, 2, length($0) - 2)
-		while ((i = index(s, "},{")) > 0) {print substr(s, 1, i); s = substr(s, i + 2)}
-		print s}')
-	seed_nodes check
+migrate() {
+	if [ -f "$EXPORT" ] && { [ -f "$SEED" ] || ! has_frag; }; then
+		[ "$(awk 'END {print NR}' "$EXPORT")" = 1 ] || die "existing export is not readable; not migrated, nothing changed"
+		OLD=$(cat "$EXPORT")
+		ONODES=$(printf '%s\n' "$OLD" | sed -n 's/^{"schema":"homenet\.node-export","version":1,"vps_id":[1-9][0-9]\{0,9\},"generated_at":"[0-9TZ:-]\{20\}","nodes":\(\[{.*}]\),"nodes_sha256":"[0-9a-f]\{64\}"}$/\1/p')
+		OSUM=$(printf '%s\n' "$OLD" | sed -n 's/.*,"nodes_sha256":"\([0-9a-f]\{64\}\)"}$/\1/p')
+		[ -n "$ONODES" ] && [ -n "$OSUM" ] || die "existing export is not readable; not migrated, nothing changed"
+		[ "$(printf '%s' "$ONODES" | sha256sum | awk '{print $1}')" = "$OSUM" ] \
+			|| die "existing export nodes_sha256 mismatch; not migrated, nothing changed"
+		SEEDS=$(printf '%s\n' "$ONODES" | awk '{s = substr($0, 2, length($0) - 2)
+			while ((i = index(s, "},{")) > 0) {print substr(s, 1, i); s = substr(s, i + 2)}
+			print s}')
+		seed_nodes check
+		mkdir -p "$STATE_DIR"
+		chmod 700 "$STATE_DIR"
+		: > "$SEED"
+		seed_nodes write
+		rm -f "$SEED"
+		say "existing export migrated to per-protocol state"
+	fi
+}
+
+# ---- exclusive cleanup lock (cleanup modes only; deploy never takes it) ----
+LOCK="$STATE_DIR/cleanup.lock"
+LOCK_HELD=""
+acquire_lock() {
 	mkdir -p "$STATE_DIR"
 	chmod 700 "$STATE_DIR"
-	: > "$SEED"
-	seed_nodes write
-	rm -f "$SEED"
-	say "existing export migrated to per-protocol state"
-elif [ ! -f "$EXPORT" ] && [ "$PROTO" != vless-reality ] && [ -f "$STATE_DIR/reality.env" ] && ! has_frag; then
+	if mkdir "$LOCK" 2>/dev/null; then
+		printf '%s\n' "$$" > "$LOCK/pid"
+		LOCK_HELD=1
+		trap release_lock EXIT
+		return 0
+	fi
+	pid=$(cat "$LOCK/pid" 2>/dev/null || true)
+	case "$pid" in ''|*[!0-9]*) pid="" ;; esac
+	if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+		die "another cleanup is already running (pid $pid); nothing changed"
+	fi
+	rm -rf "$LOCK" 2>/dev/null || true
+	mkdir "$LOCK" 2>/dev/null || die "cannot create cleanup lock"
+	printf '%s\n' "$$" > "$LOCK/pid"
+	LOCK_HELD=1
+	trap release_lock EXIT
+}
+release_lock() {
+	if [ -n "$LOCK_HELD" ]; then
+		rm -rf "$LOCK" 2>/dev/null || true
+		LOCK_HELD=""
+	fi
+}
+
+# ---- cleanup helpers ----
+# export_vps_id: the vps_id of a one-line, schema-matching export, or empty.
+export_vps_id() {
+	[ -f "$EXPORT" ] || return 0
+	sed -n 's/^{"schema":"homenet\.node-export","version":1,"vps_id":\([1-9][0-9]\{0,9\}\),"generated_at":"[0-9TZ:-]\{20\}","nodes":\[{.*}],"nodes_sha256":"[0-9a-f]\{64\}"}$/\1/p' "$EXPORT"
+}
+# rebuild_export <vps_id>: write the export from NEW_NODES (HAVE_NODES says
+# whether any remain), atomically, same canonical format as the deploy path.
+rebuild_export() {
+	EVID="$1"
+	if [ "$HAVE_NODES" = 0 ]; then
+		# last node removed: the schema requires 1..16 nodes, so delete
+		if [ -f "$EXPORT" ]; then
+			rm -f "$EXPORT" "$EXPORT.tmp"
+			say "last node removed: export deleted"
+		fi
+		return 0
+	fi
+	SUM=$(printf '%s' "$NEW_NODES" | sha256sum | awk '{print $1}')
+	if [ -f "$EXPORT" ] && grep -q "\"nodes_sha256\":\"$SUM\"" "$EXPORT" && grep -q "\"vps_id\":$EVID," "$EXPORT"; then
+		say "export unchanged"
+	else
+		mkdir -p "$EXPORT_DIR"
+		NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+		printf '{"schema":"homenet.node-export","version":1,"vps_id":%s,"generated_at":"%s","nodes":%s,"nodes_sha256":"%s"}\n' \
+			"$EVID" "$NOW" "$NEW_NODES" "$SUM" > "$EXPORT.tmp"
+		chmod 600 "$EXPORT.tmp"
+		mv -f "$EXPORT.tmp" "$EXPORT"
+		say "export written"
+	fi
+}
+# remove_protocol <proto>: one protocol, safety order (validate -> unit ->
+# export -> files). Idempotent.
+remove_protocol() {
+	PROTO_="$1"
+	case "$PROTO_" in
+		vless-reality) CONF_NAME="vless-reality.json"; UNIT_NAME="homenet-xray-reality.service" ;;
+		hysteria2) CONF_NAME="hysteria2.json"; UNIT_NAME="homenet-xray-hy2.service" ;;
+	esac
+	CONF="$CONF_DIR/$CONF_NAME"
+	UNIT="$R/etc/systemd/system/$UNIT_NAME"
+	FRAG="$STATE_DIR/node.$PROTO_.json"
+
+	PRESENT=0
+	if [ -f "$UNIT" ] || [ -f "$UNIT.tmp" ] || [ -f "$UNIT.bak" ] \
+		|| [ -f "$CONF" ] || [ -f "$CONF.tmp" ] || [ -f "$CONF.bak" ] \
+		|| [ -f "$FRAG" ] || [ -f "$FRAG.tmp" ]; then
+		PRESENT=1
+	fi
+	if [ "$PROTO_" = vless-reality ]; then
+		if [ -f "$STATE_DIR/reality.env" ] || [ -f "$STATE_DIR/reality.env.tmp" ]; then
+			PRESENT=1
+		fi
+	else
+		if [ -f "$STATE_DIR/hysteria2.env" ] || [ -f "$STATE_DIR/hy2.crt" ] || [ -f "$STATE_DIR/hy2.key" ] || [ -f "$STATE_DIR/hy2.ok" ]; then
+			PRESENT=1
+		fi
+		for d in "$STATE_DIR"/.hy2.*; do
+			[ -d "$d" ] && PRESENT=1
+		done
+	fi
+	if [ "$PRESENT" = 0 ]; then
+		say "nothing to remove for $PROTO_"
+		return 0
+	fi
+
+	# remaining fragments (fixed order), excluding the target
+	NEW_NODES="" HAVE_NODES=0
+	for p in vless-reality hysteria2; do
+		[ "$p" = "$PROTO_" ] && continue
+		if [ -f "$STATE_DIR/node.$p.json" ]; then
+			NEW_NODES="$NEW_NODES${NEW_NODES:+,}$(cat "$STATE_DIR/node.$p.json")"
+			HAVE_NODES=1
+		fi
+	done
+	NEW_NODES="[$NEW_NODES]"
+
+	EXVID="${VPS_ID:-}"
+	if [ -z "$EXVID" ]; then
+		EXVID=$(export_vps_id)
+	fi
+	if [ "$HAVE_NODES" = 1 ] && [ -z "$EXVID" ]; then
+		die "cannot determine vps_id for the remaining node(s); pass --vps-id; nothing changed"
+	fi
+
+	# stop and disable the exact unit, then drop its files
+	if [ -f "$UNIT" ] || systemctl cat "$UNIT_NAME" >/dev/null 2>&1; then
+		systemctl stop "$UNIT_NAME" || die "systemctl stop $UNIT_NAME failed; nothing else changed"
+		systemctl disable "$UNIT_NAME" >/dev/null 2>&1 || die "systemctl disable $UNIT_NAME failed; nothing else changed"
+		rm -f "$UNIT" "$UNIT.tmp" "$UNIT.bak"
+		systemctl daemon-reload || die "systemctl daemon-reload failed"
+	fi
+
+	# rebuild the export from the remaining nodes BEFORE deleting the target
+	# fragment/credentials, so a crash here never resurrects the removed node
+	rebuild_export "$EXVID"
+
+	rm -f "$CONF" "$CONF.tmp" "$CONF.bak"
+	rm -f "$FRAG" "$FRAG.tmp"
+	if [ "$PROTO_" = vless-reality ]; then
+		rm -f "$STATE_DIR/reality.env" "$STATE_DIR/reality.env.tmp"
+	else
+		rm -f "$STATE_DIR/hysteria2.env" "$STATE_DIR/hy2.crt" "$STATE_DIR/hy2.key" "$STATE_DIR/hy2.ok"
+		rm -rf "$STATE_DIR"/.hy2.*
+	fi
+}
+remove_shared() {
+	rm -f "$XRAY_DIR/xray" "$XRAY_DIR/xray.new"
+	rm -f "$EXPORT" "$EXPORT.tmp"
+	rm -f "$SELF"
+	rm -f "$STATE_DIR/deploy-vless-reality.sh"
+	rm -f "$STATE_DIR/xray.installed"
+	rm -f "$STATE_DIR/node.migrating"
+	rm -f "$STATE_DIR"/.dl.*
+	release_lock
+	for d in "$STATE_DIR" "$CONF_DIR" "$EXPORT_DIR" "$XRAY_DIR"; do
+		if rmdir "$d" 2>/dev/null; then
+			say "removed empty directory $d"
+		elif [ -d "$d" ]; then
+			say "directory $d not empty: left in place"
+		fi
+	done
+}
+do_remove() {
+	acquire_lock
+	migrate
+	remove_protocol "$REMOVE"
+	release_lock
+	rmdir "$STATE_DIR" 2>/dev/null || true
+	say "done"
+}
+do_uninstall() {
+	acquire_lock
+	migrate
+	remove_protocol vless-reality
+	remove_protocol hysteria2
+	remove_shared
+	say "done"
+}
+
+# ---- arguments ----
+MODE=deploy
+PROTO="" NAME=""
+for a in "$@"; do
+	case "$a" in
+		--remove|--uninstall) MODE=cleanup ;;
+	esac
+done
+
+if [ "$MODE" = cleanup ]; then
+	REMOVE="" VPS_ID="" HAVE_REMOVE=0 HAVE_UNINSTALL=0
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--remove)
+				[ $# -ge 2 ] || die "missing value for --remove"
+				[ "$HAVE_REMOVE" = 0 ] || die "duplicate --remove"
+				REMOVE=$2
+				HAVE_REMOVE=1
+				shift 2
+				;;
+			--uninstall)
+				HAVE_UNINSTALL=1
+				shift
+				;;
+			--vps-id)
+				[ $# -ge 2 ] || die "missing value for --vps-id"
+				VPS_ID=$2
+				shift 2
+				;;
+			--protocol|--port|--sni|--dest|--node-name|--region)
+				die "cleanup flags cannot be mixed with deploy flags"
+				;;
+			*)
+				die "unknown argument"
+				;;
+		esac
+	done
+	[ "$HAVE_REMOVE" = 1 ] || [ "$HAVE_UNINSTALL" = 1 ] || die "missing --remove or --uninstall"
+	[ "$HAVE_REMOVE" = 1 ] && [ "$HAVE_UNINSTALL" = 1 ] && die "cannot combine --remove and --uninstall"
+	if [ "$HAVE_UNINSTALL" = 1 ] && [ -n "$VPS_ID" ]; then
+		die "--vps-id is only valid with --remove"
+	fi
+	case "$REMOVE" in
+		""|vless-reality|hysteria2) ;;
+		*) die "invalid --remove protocol" ;;
+	esac
+	if [ -n "$VPS_ID" ] && ! is_num "$VPS_ID"; then
+		die "invalid --vps-id"
+	fi
+	precheck_cleanup
+	if [ "$HAVE_UNINSTALL" = 1 ]; then
+		do_uninstall
+	else
+		do_remove
+	fi
+	exit 0
+fi
+
+# ---- arguments (re-validated here; the router already checked them) ----
+PROTO="" PORT="" SNI="" DEST="" NAME="" REGION="" VPS_ID=""
+while [ $# -gt 0 ]; do
+	[ $# -ge 2 ] || die "missing value for $1"
+	case "$1" in
+		--protocol) PROTO=$2 ;;
+		--port) PORT=$2 ;;
+		--sni) SNI=$2 ;;
+		--dest) DEST=$2 ;;
+		--node-name) NAME=$2 ;;
+		--region) REGION=$2 ;;
+		--vps-id) VPS_ID=$2 ;;
+		*) die "unknown argument" ;;
+	esac
+	shift 2
+done
+
+case "$PROTO" in
+	vless-reality) CONF_NAME="vless-reality.json"; UNIT_NAME="homenet-xray-reality.service"; DESC="VLESS-Reality"; SSF="-Hltn" ;;
+	hysteria2) CONF_NAME="hysteria2.json"; UNIT_NAME="homenet-xray-hy2.service"; DESC="Hysteria2"; SSF="-Hlun" ;;
+	*) die "invalid --protocol" ;;
+esac
+CONF="$CONF_DIR/$CONF_NAME"
+UNIT="$R/etc/systemd/system/$UNIT_NAME"
+is_num "$PORT" && { [ "$PORT" -eq 443 ] || { [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ]; }; } || die "invalid --port"
+if [ "$PROTO" = hysteria2 ]; then
+	[ -z "$SNI" ] || die "invalid --sni"
+	[ -z "$DEST" ] || die "invalid --dest"
+else
+	is_host "$SNI" || die "invalid --sni"
+	DEST_HOST=${DEST%:*}
+	DEST_PORT=${DEST##*:}
+	[ "$DEST_HOST:$DEST_PORT" = "$DEST" ] && is_host "$DEST_HOST" && is_num "$DEST_PORT" && [ "$DEST_PORT" -le 65535 ] || die "invalid --dest"
+fi
+case "$NAME" in ''|*[!a-z0-9_]*) die "invalid --node-name" ;; esac
+[ ${#NAME} -le 24 ] || die "invalid --node-name"
+case "$REGION" in HK|TW|JP|SG|US|KR|GB|DE) ;; *) die "invalid --region" ;; esac
+is_num "$VPS_ID" || die "invalid --vps-id"
+
+precheck_deploy
+
+# ---- 0. upgrade: seed node.<proto>.json from an existing export ----
+migrate
+if [ ! -f "$EXPORT" ] && [ "$PROTO" != vless-reality ] && [ -f "$STATE_DIR/reality.env" ] && ! has_frag; then
 	# an older vless-reality deployment whose export is gone: its node would
 	# be lost from the new export, so refuse instead of guessing it
 	die "vless-reality state without an export: redeploy --protocol vless-reality first; nothing changed"

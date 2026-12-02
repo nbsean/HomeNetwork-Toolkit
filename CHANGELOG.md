@@ -1,5 +1,17 @@
 # 更新记录
 
+## 未发布
+
+包版本：`homenet` 1.0.0-18，`luci-app-homenet` 1.0.0-16。许可：GPL-3.0-or-later。
+
+### 新增
+
+- VPS 节点清理（`homenet` 1.0.0-18，PR #28）：`vps/deploy-node.sh` 新增两个仅限操作员在 VPS 上手动执行的幂等清理模式——`deploy-node.sh --remove vless-reality|hysteria2 [--vps-id ID]` 与 `deploy-node.sh --uninstall`。`--remove` 先按需执行旧导出迁移（保留另一协议节点），再停止并禁用该协议的**唯一**单元（从不使用通配符或其它单元），用剩余节点原子重建导出（临时文件 + `chmod 600` + `mv`，`nodes_sha256` 与部署路径一致；最后一个节点时删除导出而非写空数组），最后删除该协议的配置 / 凭据 / 状态；`--uninstall` 在移除两个协议后删除其余托管文件，并仅在目录为空时 `rmdir` 各托管目录。清理路径不依赖 `ss` / `ip` / `curl` / `unzip`，持排它锁，从不修改防火墙，也不触碰无关单元或文件（如 `xray.service`、`/usr/local/bin/xray`）；路由器侧已导入节点与 LKG 缓存不受影响（需在 LuCI 手动删除）。
+
+### 变更
+
+- 21 个 ubus 方法及其参数形状、rpcd ACL 均无变化；路由器侧 Go 代码零改动，`./cmd/homenet` 产品二进制与 1.0.0-17 逐字节一致（CI 双架构比对）。
+
 ## 1.1.0（2026-12-02）
 
 包版本：`homenet` 1.0.0-17，`luci-app-homenet` 1.0.0-16。许可：GPL-3.0-or-later。

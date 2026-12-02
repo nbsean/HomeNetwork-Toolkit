@@ -713,6 +713,318 @@ class TestDeployScriptIdempotent(unittest.TestCase):
         self.assertRegex(text, r'(?m)^XRAY_SHA256_ARM64="[0-9a-f]{64}"$')
         self.assertIn('[ "$GOT" = "$WANT" ] || die', text)
 
+    # ---- PR: cleanup modes (--remove / --uninstall), operator-only ----
+
+    def _cleanup_systemctl(self) -> None:
+        """systemctl fake for cleanup: stop/disable/daemon-reload log and
+        succeed (a fail-<verb> marker makes them fail); cat reports a unit as
+        known when a known/<unit> marker exists."""
+        self._exe(os.path.join(self.bin, "systemctl"), """#!/bin/sh
+echo "$*" >> "$FAKE_LOG/systemctl"
+case "$1" in
+  stop|disable|daemon-reload)
+    [ -f "$FAKE_LOG/fail-$1" ] && exit 1
+    exit 0 ;;
+  cat)
+    [ -f "$FAKE_LOG/known/$2" ] || exit 1
+    exit 0 ;;
+  *) exit 0 ;;
+esac
+""")
+
+    def _run_cleanup(self, args) -> subprocess.CompletedProcess:
+        env = {"PATH": self.bin + ":" + os.environ.get("PATH", "/usr/bin:/bin"),
+               "HOMENET_DEPLOY_ROOT": self.root, "FAKE_LOG": self.log, "LC_ALL": "C"}
+        return subprocess.run(["sh", SCRIPT, *args], env=env, capture_output=True, text=True, timeout=60)
+
+    def _deploy_both(self) -> None:
+        self._preinstall_xray()
+        self._fw("none")
+        self.assertEqual(self._run().returncode, 0)
+        self.assertEqual(self._run(HY2_ARGS, port="8443").returncode, 0)
+
+    def test_cleanup_remove_hy2_keeps_vless(self) -> None:
+        """(1) both deployed, remove hysteria2: the other protocol's unit,
+        config, state and fragment stay byte-identical, the export is rebuilt
+        with exactly the remaining node and a valid nodes_sha256, and only the
+        target unit appears in the systemctl log."""
+        self._deploy_both()
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+        vless = {
+            "conf": open(os.path.join(self.root, "etc/homenet-xray/vless-reality.json"), "rb").read(),
+            "unit": open(os.path.join(self.root, "etc/systemd/system/homenet-xray-reality.service"), "rb").read(),
+            "frag": open(os.path.join(state, "node.vless-reality.json"), "rb").read(),
+            "keys": open(os.path.join(state, "reality.env"), "rb").read(),
+        }
+        os.truncate(os.path.join(self.log, "systemctl"), 0)
+        self._cleanup_systemctl()
+        res = self._run_cleanup(["--remove", "hysteria2"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(res.stdout.rstrip().endswith("homenet-deploy: done"))
+        self.assertIn("export written", res.stdout)
+        self.assertEqual(open(os.path.join(self.root, "etc/homenet-xray/vless-reality.json"), "rb").read(), vless["conf"])
+        self.assertEqual(open(os.path.join(self.root, "etc/systemd/system/homenet-xray-reality.service"), "rb").read(), vless["unit"])
+        self.assertEqual(open(os.path.join(state, "node.vless-reality.json"), "rb").read(), vless["frag"])
+        self.assertEqual(open(os.path.join(state, "reality.env"), "rb").read(), vless["keys"])
+        for f in ("etc/homenet-xray/hysteria2.json", "etc/systemd/system/homenet-xray-hy2.service",
+                  "var/lib/homenet-deploy/hysteria2.env", "var/lib/homenet-deploy/hy2.crt",
+                  "var/lib/homenet-deploy/hy2.key", "var/lib/homenet-deploy/hy2.ok",
+                  "var/lib/homenet-deploy/node.hysteria2.json"):
+            self.assertFalse(os.path.exists(os.path.join(self.root, f)), f)
+        doc = self._export()
+        self.assertEqual([(n["protocol"], n["name"]) for n in doc["nodes"]], [("vless-reality", "jp1")])
+        canon = json.dumps(doc["nodes"], sort_keys=True, separators=(",", ":"))
+        self.assertEqual(hashlib.sha256(canon.encode()).hexdigest(), doc["nodes_sha256"])
+        self.assertEqual(doc["vps_id"], 7)
+        sc = self._log("systemctl")
+        self.assertIn("stop homenet-xray-hy2.service", sc)
+        self.assertIn("disable homenet-xray-hy2.service", sc)
+        self.assertNotIn("homenet-xray-reality.service", sc)
+        self.assertTrue(os.path.exists(os.path.join(self.root, "usr/local/lib/homenet-xray/xray")))
+        self.assertTrue(os.path.exists(os.path.join(state, "xray.installed")))
+
+    def test_cleanup_last_node_deletes_export(self) -> None:
+        """(2) removing the only node deletes nodes.v1.json (the schema needs
+        1..16 nodes) instead of writing an empty list."""
+        self._preinstall_xray()
+        self.assertEqual(self._run().returncode, 0)
+        self._cleanup_systemctl()
+        res = self._run_cleanup(["--remove", "vless-reality"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("last node removed: export deleted", res.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.root, EXPORT_REL)))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "var/lib/homenet-deploy/node.vless-reality.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "etc/homenet-xray/vless-reality.json")))
+
+    def test_cleanup_uninstall_removes_all_managed(self) -> None:
+        """(3) --uninstall leaves no managed file, removes empty managed dirs,
+        preserves and reports unmanaged files."""
+        self._deploy_both()
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+        open(os.path.join(state, "deploy-node.sh"), "w").close()
+        open(os.path.join(state, "deploy-vless-reality.sh"), "w").close()
+        unmanaged = os.path.join(self.root, "etc/homenet-xray", "keep.txt")
+        os.makedirs(os.path.dirname(unmanaged), exist_ok=True)
+        with open(unmanaged, "wb") as fh:
+            fh.write(b"operator data\n")
+        self._cleanup_systemctl()
+        res = self._run_cleanup(["--uninstall"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(res.stdout.rstrip().endswith("homenet-deploy: done"))
+        for rel in ("usr/local/lib/homenet-xray/xray", "var/lib/homenet-deploy/xray.installed",
+                    "var/lib/homenet-deploy/deploy-node.sh", "var/lib/homenet-deploy/deploy-vless-reality.sh",
+                    "etc/homenet-export/nodes.v1.json", "etc/homenet-xray/vless-reality.json",
+                    "etc/homenet-xray/hysteria2.json", "etc/systemd/system/homenet-xray-reality.service",
+                    "etc/systemd/system/homenet-xray-hy2.service", "var/lib/homenet-deploy/node.vless-reality.json",
+                    "var/lib/homenet-deploy/node.hysteria2.json"):
+            self.assertFalse(os.path.exists(os.path.join(self.root, rel)), rel)
+        for d in ("var/lib/homenet-deploy", "etc/homenet-export", "usr/local/lib/homenet-xray"):
+            self.assertFalse(os.path.exists(os.path.join(self.root, d)), d)
+        self.assertTrue(os.path.exists(unmanaged))
+        self.assertEqual(open(unmanaged, "rb").read(), b"operator data\n")
+        self.assertTrue(os.path.exists(os.path.join(self.root, "etc/homenet-xray")))
+        self.assertIn("etc/homenet-xray not empty", res.stdout)
+
+    def test_cleanup_idempotent_repeat(self) -> None:
+        """(4) repeat runs of --remove and --uninstall change nothing,
+        including file mtimes."""
+        self._deploy_both()
+        self._cleanup_systemctl()
+        self.assertEqual(self._run_cleanup(["--remove", "hysteria2"]).returncode, 0)
+        snap = self._snapshot()
+        again = self._run_cleanup(["--remove", "hysteria2"])
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("nothing to remove for hysteria2", again.stdout)
+        self.assertEqual(self._snapshot(), snap, "second --remove changed files")
+        self.assertEqual(self._run_cleanup(["--uninstall"]).returncode, 0)
+        snap2 = self._snapshot()
+        again2 = self._run_cleanup(["--uninstall"])
+        self.assertEqual(again2.returncode, 0, again2.stderr)
+        self.assertIn("nothing to remove for vless-reality", again2.stdout)
+        self.assertEqual(self._snapshot(), snap2, "second --uninstall changed files")
+
+    def test_cleanup_unrelated_untouched(self) -> None:
+        """(5) unrelated units/files stay byte-identical and never appear in
+        any systemctl call."""
+        self._deploy_both()
+        unrelated = {
+            "etc/systemd/system/xray.service": b"[Unit]\nDescription=dummy xray\n",
+            "etc/systemd/system/xray@.service": b"[Unit]\nDescription=dummy xray@\n",
+            "etc/systemd/system/sing-box-anytls.service": b"[Unit]\nDescription=dummy anytls\n",
+            "usr/local/bin/xray": b"#!/bin/sh\nexit 0\n",
+            "etc/xray/config.json": b'{"unmanaged": true}\n',
+        }
+        for rel, body in unrelated.items():
+            p = os.path.join(self.root, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as fh:
+                fh.write(body)
+        self._cleanup_systemctl()
+        self.assertEqual(self._run_cleanup(["--remove", "hysteria2"]).returncode, 0)
+        self.assertEqual(self._run_cleanup(["--uninstall"]).returncode, 0)
+        for rel, body in unrelated.items():
+            self.assertEqual(open(os.path.join(self.root, rel), "rb").read(), body, rel)
+        sc = self._log("systemctl")
+        for name in ("xray.service", "xray@.service", "sing-box-anytls.service"):
+            self.assertNotIn(name, sc)
+
+    def test_cleanup_firewall_zero_calls(self) -> None:
+        """(6) cleanup makes zero ufw/nft/iptables/ip6tables/firewall-cmd
+        calls and never touches fake ruleset files."""
+        self._deploy_both()
+        for tool in ("ufw", "nft", "iptables", "ip6tables", "firewall-cmd"):
+            self._exe(os.path.join(self.bin, tool), "#!/bin/sh\necho \"%s $*\" >> \"$FAKE_LOG/fw\"\nexit 1\n" % tool)
+        rules = {
+            "etc/nftables.conf": b"table inet filter { chain input { policy accept; } }\n",
+            "etc/ufw/before.rules": b"*filter\nCOMMIT\n",
+            "etc/iptables/rules.v4": b"*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n",
+        }
+        for rel, body in rules.items():
+            p = os.path.join(self.root, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as fh:
+                fh.write(body)
+        os.truncate(os.path.join(self.log, "fw"), 0)
+        self._cleanup_systemctl()
+        self.assertEqual(self._run_cleanup(["--remove", "hysteria2"]).returncode, 0)
+        self.assertEqual(self._run_cleanup(["--uninstall"]).returncode, 0)
+        self.assertEqual(self._log("fw"), "", "cleanup called a firewall tool")
+        for rel, body in rules.items():
+            self.assertEqual(open(os.path.join(self.root, rel), "rb").read(), body, rel)
+
+    def test_cleanup_legacy_vless_remove(self) -> None:
+        """(7a) a legacy (1.0.0-9..16) vless-only deploy + --remove
+        vless-reality migrates first, then removes the node."""
+        self._legacy_deployed()
+        self._cleanup_systemctl()
+        res = self._run_cleanup(["--remove", "vless-reality"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("existing export migrated to per-protocol state", res.stdout)
+        self.assertIn("last node removed: export deleted", res.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.root, EXPORT_REL)))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "var/lib/homenet-deploy/node.vless-reality.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "etc/homenet-xray/vless-reality.json")))
+
+    def test_cleanup_legacy_hy2_remove_keeps_vless(self) -> None:
+        """(7b) legacy vless + new hy2, then --remove hysteria2: the vless
+        node and config stay byte-identical."""
+        old = self._legacy_deployed()
+        vless = self._nodes_bytes(old)[1:-1]
+        vconf = open(os.path.join(self.root, "etc/homenet-xray/vless-reality.json"), "rb").read()
+        self.assertEqual(self._run(HY2_ARGS, port="8443").returncode, 0)
+        self._cleanup_systemctl()
+        os.truncate(os.path.join(self.log, "systemctl"), 0)
+        res = self._run_cleanup(["--remove", "hysteria2"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        doc = self._export()
+        self.assertEqual([(n["protocol"], n["name"]) for n in doc["nodes"]], [("vless-reality", "jp1")])
+        canon = json.dumps(doc["nodes"], sort_keys=True, separators=(",", ":"))
+        self.assertEqual(hashlib.sha256(canon.encode()).hexdigest(), doc["nodes_sha256"])
+        self.assertEqual(open(os.path.join(self.root, "etc/homenet-xray/vless-reality.json"), "rb").read(), vconf)
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+        self.assertEqual(open(os.path.join(state, "node.vless-reality.json"), "rb").read(), vless + b"\n")
+        self.assertFalse(os.path.exists(os.path.join(state, "node.hysteria2.json")))
+        self.assertNotIn("homenet-xray-reality.service", self._log("systemctl"))
+
+    def test_cleanup_interruption_rerun_converges(self) -> None:
+        """(8) a failure at each unit step leaves a rerun-converging state and
+        never resurrects the removed node."""
+        for fault in ("stop", "disable"):
+            with self.subTest(fault=fault):
+                self._deploy_both()
+                state = os.path.join(self.root, "var/lib/homenet-deploy")
+                before = self._snapshot()
+                self._cleanup_systemctl()
+                open(os.path.join(self.log, "fail-" + fault), "w").close()
+                res = self._run_cleanup(["--remove", "hysteria2"])
+                self.assertNotEqual(res.returncode, 0, fault)
+                self.assertNotIn("homenet-deploy: done", res.stdout)
+                self.assertEqual(self._snapshot(), before, "a %s failure changed files" % fault)
+                os.remove(os.path.join(self.log, "fail-" + fault))
+                res2 = self._run_cleanup(["--remove", "hysteria2"])
+                self.assertEqual(res2.returncode, 0, res2.stderr)
+                self.assertEqual([n["protocol"] for n in self._export()["nodes"]], ["vless-reality"])
+                self.assertFalse(os.path.exists(os.path.join(state, "node.hysteria2.json")))
+        # daemon-reload failure: the unit file is already dropped but the
+        # export and fragment still carry the node; the rerun (systemd still
+        # knows the unit) finishes without resurrecting it.
+        with self.subTest(fault="daemon-reload"):
+            self._deploy_both()
+            state = os.path.join(self.root, "var/lib/homenet-deploy")
+            self._cleanup_systemctl()
+            open(os.path.join(self.log, "fail-daemon-reload"), "w").close()
+            res = self._run_cleanup(["--remove", "hysteria2"])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertFalse(os.path.exists(os.path.join(self.root, "etc/systemd/system/homenet-xray-hy2.service")))
+            self.assertTrue(os.path.exists(os.path.join(state, "node.hysteria2.json")))
+            os.remove(os.path.join(self.log, "fail-daemon-reload"))
+            known = os.path.join(self.log, "known")
+            os.makedirs(known, exist_ok=True)
+            open(os.path.join(known, "homenet-xray-hy2.service"), "w").close()
+            res2 = self._run_cleanup(["--remove", "hysteria2"])
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            self.assertEqual([n["protocol"] for n in self._export()["nodes"]], ["vless-reality"])
+            self.assertFalse(os.path.exists(os.path.join(state, "node.hysteria2.json")))
+
+    def test_cleanup_bad_usage_unchanged(self) -> None:
+        """(9) unknown proto, mixed flags, extra args and bad --vps-id: rc != 0,
+        zero change."""
+        self._preinstall_xray()
+        self.assertEqual(self._run().returncode, 0)
+        before = self._tree()
+        cases = [
+            ["--remove", "tuic"],
+            ["--remove", "anytls"],
+            ["--remove"],
+            ["--remove", "vless-reality", "--uninstall"],
+            ["--remove", "vless-reality", "--protocol", "hysteria2", "--port", "8443", "--sni", "",
+             "--dest", "", "--node-name", "x", "--region", "JP", "--vps-id", "7"],
+            ["--remove", "vless-reality", "extra"],
+            ["--uninstall", "--vps-id", "7"],
+            ["--remove", "vless-reality", "--vps-id", "abc"],
+            ["--remove", "vless-reality", "--vps-id", "0"],
+            ["--vps-id", "7"],
+        ]
+        self._cleanup_systemctl()
+        for args in cases:
+            with self.subTest(args=args):
+                res = self._run_cleanup(args)
+                self.assertNotEqual(res.returncode, 0, args)
+                self.assertNotIn("homenet-deploy: done", res.stdout)
+                self.assertEqual(self._tree(), before, args)
+
+    def test_cleanup_lock_live_refuses_stale_reclaimed(self) -> None:
+        """(10) a live lock refuses (nothing changed); a stale lock is
+        reclaimed and the removal proceeds."""
+        self._preinstall_xray()
+        self.assertEqual(self._run().returncode, 0)
+        self._cleanup_systemctl()
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+        lock = os.path.join(state, "cleanup.lock")
+
+        live = subprocess.Popen(["sh", "-c", "sleep 30"])
+        try:
+            os.makedirs(lock)
+            with open(os.path.join(lock, "pid"), "w") as fh:
+                fh.write("%d\n" % live.pid)
+            before = self._snapshot()
+            res = self._run_cleanup(["--remove", "vless-reality"])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("another cleanup is already running", res.stderr)
+            self.assertEqual(self._snapshot(), before, "a live lock must change nothing")
+        finally:
+            live.terminate()
+            live.wait()
+            shutil.rmtree(lock, ignore_errors=True)
+
+        os.makedirs(lock)
+        with open(os.path.join(lock, "pid"), "w") as fh:
+            fh.write("999999999\n")
+        res = self._run_cleanup(["--remove", "vless-reality"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "etc/homenet-xray/vless-reality.json")))
+        self.assertFalse(os.path.exists(lock))
+
 
 if __name__ == "__main__":
     unittest.main()
