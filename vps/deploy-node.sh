@@ -8,7 +8,9 @@
 #   deploy-node.sh --protocol vless-reality|hysteria2 --port P --sni S \
 #     --dest H:P --node-name N --region R --vps-id ID
 # (hysteria2: --sni '' --dest '', the certificate name is generated here).
-# It never runs on the router.
+# It never runs on the router. An operator running it by hand on the VPS
+# may pass a hysteria2 certificate name instead: --sni <hostname> (see
+# step 2; the router itself always sends --sni '' for hysteria2).
 #
 # Cleanup (run manually by an operator on the VPS only; the router never
 # sends these flags and LuCI exposure is out of scope for now):
@@ -31,13 +33,18 @@
 #   2. keeps (or creates once) the node secrets in 0600 files below the
 #      0700 state directory; private keys never leave this host and are
 #      never printed. vless-reality: X25519 key pair, UUID, short id.
-#      hysteria2: a random neutral host name (8-12 [a-z0-9], ".local"), a
+#      hysteria2: a random neutral host name (8-12 [a-z0-9], ".internal";
+#      sets made by older versions with ".local" names are kept), a
 #      self-signed certificate for it made by `xray tls cert` (10 years,
 #      xray only), the 32-byte base64url auth; the pin is the leaf DER
 #      SHA-256 from `xray tls hash`. Reuse, never silent rotation: delete
 #      the state files to rotate. The hysteria2 set is built in a staging
 #      directory and sealed by hy2.ok (written last); a set that is not
-#      sealed or does not match it is never reused but replaced;
+#      sealed or does not match it is never reused but replaced.
+#      --sni '' keeps any valid sealed set (whatever its name); --sni X
+#      (operator only: lowercase DNS name of 2+ labels, no IP literal)
+#      keeps a sealed set named X and otherwise replaces the whole set
+#      with one named X (new pin and auth: clients must re-import);
 #   3. writes the protocol's own config (/etc/homenet-xray/<proto>.json)
 #      and unit (homenet-xray-reality / homenet-xray-hy2), keeping a .bak of
 #      a changed file, restarts only when one of them changed and checks the
@@ -78,6 +85,32 @@ is_num() { case "$1" in ''|*[!0-9]*|0*) return 1 ;; esac; [ ${#1} -le 10 ]; }
 is_host() {
 	case "$1" in ''|*[!A-Za-z0-9.-]*|.*|*.|*..*|-*|*-) return 1 ;; esac
 	[ ${#1} -ge 3 ] && [ ${#1} -le 128 ]
+}
+# neutral: a generated value never trips the router's private-material scan
+neutral() { case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in *acme*|*cert*|*priv*|*key*|*fullchain*|*begin*) return 1 ;; esac; }
+# hy2_name <s>: a hysteria2 certificate name. vault.ValidDomain (1-253
+# bytes, labels of 1-63 [a-z0-9-] without a leading or trailing '-', no
+# empty label) plus: lowercase only (uppercase is rejected, not folded, so
+# the certificate and the export carry the same bytes), 2+ labels, a
+# non-numeric last label (no IP literal) and neutral. The explicit
+# character list rejects any metacharacter, quote, space, control or
+# non-ASCII byte before the value is used anywhere.
+hy2_name() {
+	case "$1" in
+		''|*[!abcdefghijklmnopqrstuvwxyz0123456789.-]*|.*|*.|*..*|-*|*-|*.-*|*-.*) return 1 ;;
+		*.*) ;;
+		*) return 1 ;;
+	esac
+	[ ${#1} -le 253 ] || return 1
+	case "${1##*.}" in *[!0123456789]*) ;; *) return 1 ;; esac
+	rest=$1
+	while :; do
+		lab=${rest%%.*}
+		[ ${#lab} -le 63 ] || return 1
+		[ "$lab" = "$rest" ] && break
+		rest=${rest#*.}
+	done
+	neutral "$1"
 }
 
 # ---- tool pre-checks: first, before anything is created or installed ----
@@ -174,8 +207,13 @@ LOCK_HELD=""
 # stolen atomically: rename(2) of $LOCK succeeds for one contender only,
 # and the moved directory must still carry the dead pid that was observed
 # (else it is put back and nothing changes); then a fresh mkdir, which
-# fails if another cleanup got there first. The pid file is created
-# exclusively (noclobber) and re-read, so one cleanup owns the lock.
+# fails if another cleanup got there first. Putting back never moves a
+# directory onto $LOCK (`mv dir existing_dir` would nest it): it is a fresh
+# `mkdir $LOCK` (fails if a lock appeared meanwhile) and only then the pid
+# file moved into it; when the mkdir fails the newer lock wins and the
+# moved-away one is deleted. Either way nothing else changes. The pid file
+# is created exclusively (noclobber) and re-read, so one cleanup owns the
+# lock.
 acquire_lock() {
 	mkdir -p "$STATE_DIR"
 	chmod 700 "$STATE_DIR"
@@ -192,10 +230,12 @@ acquire_lock() {
 		mv "$LOCK" "$STALE" 2>/dev/null || die "another cleanup is already running; nothing changed"
 		spid=$(cat "$STALE/pid" 2>/dev/null || true)
 		if [ "$spid" != "$pid" ]; then
-			# not the stale lock observed: another cleanup replaced it
-			if [ ! -e "$LOCK" ]; then
-				mv "$STALE" "$LOCK" 2>/dev/null || true
+			# not the stale lock observed: another cleanup replaced it; put
+			# its pid back without ever nesting (mkdir fails if $LOCK exists)
+			if mkdir "$LOCK" 2>/dev/null; then
+				mv -f "$STALE/pid" "$LOCK/pid" 2>/dev/null || true
 			fi
+			rm -rf "$STALE"
 			die "another cleanup is already running; nothing changed"
 		fi
 		rm -rf "$STALE"
@@ -333,6 +373,8 @@ remove_shared() {
 	# xray download staging directories (mktemp -d .dl.XXXXXX) of an
 	# interrupted deploy
 	rm -rf "$STATE_DIR"/.dl.*
+	# moved-away locks left by an interrupted stale-lock steal
+	rm -rf "$STATE_DIR"/cleanup.lock.stale.*
 	rm -f "$SELF"
 	release_lock
 	for d in "$STATE_DIR" "$CONF_DIR" "$EXPORT_DIR" "$XRAY_DIR"; do
@@ -386,6 +428,7 @@ if [ "$MODE" = cleanup ]; then
 				;;
 			--vps-id)
 				[ $# -ge 2 ] || die "missing value for --vps-id"
+				[ "$HAVE_VPS_ID" = 0 ] || die "duplicate --vps-id"
 				VPS_ID=$2
 				HAVE_VPS_ID=1
 				shift 2
@@ -451,7 +494,8 @@ CONF="$CONF_DIR/$CONF_NAME"
 UNIT="$R/etc/systemd/system/$UNIT_NAME"
 is_num "$PORT" && { [ "$PORT" -eq 443 ] || { [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ]; }; } || die "invalid --port"
 if [ "$PROTO" = hysteria2 ]; then
-	[ -z "$SNI" ] || die "invalid --sni"
+	# '' (the router): keep or generate; a name: operator-only, see step 2
+	[ -z "$SNI" ] || hy2_name "$SNI" || die "invalid --sni"
 	[ -z "$DEST" ] || die "invalid --dest"
 else
 	is_host "$SNI" || die "invalid --sni"
@@ -538,8 +582,6 @@ b64url32() {
 			for (j = 0; j < k; j++) printf "%s", substr(a, int(v / 2 ^ (18 - 6 * j)) % 64 + 1, 1)
 		}}'
 }
-# neutral: a generated value never trips the router's private-material scan
-neutral() { case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in *acme*|*cert*|*priv*|*key*|*fullchain*|*begin*) return 1 ;; esac; }
 
 if [ "$PROTO" = vless-reality ]; then
 	# ---- 2. keys (created once, kept on later runs) ----
@@ -603,7 +645,7 @@ else
 	OK="$STATE_DIR/hy2.ok"
 	HOST="" AUTH="" FP=""
 	valid_secret() {
-		printf '%s' "$HOST" | grep -Eq '^[a-z][a-z0-9]{7,11}\.local$' && neutral "$HOST" || return 1
+		hy2_name "$HOST" || return 1
 		case "$AUTH" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
 		[ ${#AUTH} -eq 43 ] && neutral "$AUTH"
 	}
@@ -622,18 +664,30 @@ else
 		printf '%s' "$FP" | grep -Eq '^[0-9a-f]{64}$' || return 1
 		[ "$(cat "$1/hy2.ok")" = "$(hy2_seal "$1")" ]
 	}
-	if ! hy2_sealed "$STATE_DIR"; then
-		if [ -e "$OK" ] || [ -e "$CRT" ] || [ -e "$KEY" ] || [ -e "$HY2" ]; then
-			WHAT="hysteria2 state incomplete or inconsistent: replaced by a new"
+	# reuse: a sealed set, when --sni is '' or names that same set; else
+	# a new set (named --sni, or a random neutral .internal name)
+	if hy2_sealed "$STATE_DIR"; then
+		if [ -z "$SNI" ] || [ "$SNI" = "$HOST" ]; then
+			WHAT=""
 		else
-			WHAT="new"
+			WHAT="hysteria2 certificate name changed by --sni: replaced by a new"
 		fi
+	elif [ -e "$OK" ] || [ -e "$CRT" ] || [ -e "$KEY" ] || [ -e "$HY2" ]; then
+		WHAT="hysteria2 state incomplete or inconsistent: replaced by a new"
+	else
+		WHAT="new"
+	fi
+	if [ -n "$WHAT" ]; then
 		n=0
 		HOST="" AUTH=""
 		until valid_secret; do
 			n=$((n + 1))
 			[ "$n" -le 8 ] || die "hysteria2 credential generation failed"
-			HOST="$(rand_str 1 abcdefghijklmnopqrstuvwxyz)$(rand_str $(($(rand_str 1 01234) + 7)) abcdefghijklmnopqrstuvwxyz0123456789).local"
+			if [ -n "$SNI" ]; then
+				HOST=$SNI
+			else
+				HOST="$(rand_str 1 abcdefghijklmnopqrstuvwxyz)$(rand_str $(($(rand_str 1 01234) + 7)) abcdefghijklmnopqrstuvwxyz0123456789).internal"
+			fi
 			AUTH=$(b64url32)
 		done
 		# the new set is built and checked in a staging directory of the
@@ -641,8 +695,8 @@ else
 		# the three files, seal last
 		rm -rf "$STATE_DIR"/.hy2.*
 		STG=$(mktemp -d "$STATE_DIR/.hy2.XXXXXX")
-		# CN, SAN and O are the random name (never the xray default or a
-		# real site); --json=false: the key is never printed
+		# CN, SAN and O are the name (never the xray default; a random name
+		# never names a real site); --json=false: the key is never printed
 		"$XRAY_BIN" tls cert --json=false --domain="$HOST" --name="$HOST" --org="$HOST" --expire=87600h \
 			--file="$STG/hy2" >/dev/null 2>&1 || die "certificate generation failed"
 		[ -s "$STG/hy2.crt" ] && [ -s "$STG/hy2.key" ] || die "certificate generation failed"
@@ -659,7 +713,11 @@ else
 		mv -f "$STG/hy2.ok" "$OK"
 		rmdir "$STG"
 		hy2_sealed "$STATE_DIR" || die "hysteria2 state check failed"
-		say "$WHAT hysteria2 certificate (random neutral name) and auth created"
+		if [ -n "$SNI" ]; then
+			say "$WHAT hysteria2 certificate (name from --sni) and auth created"
+		else
+			say "$WHAT hysteria2 certificate (random neutral name) and auth created"
+		fi
 	fi
 	chmod 600 "$CRT" "$KEY" "$HY2" "$OK"
 
