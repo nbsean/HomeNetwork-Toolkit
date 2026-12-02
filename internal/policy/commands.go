@@ -393,12 +393,11 @@ func collectInspectPorts(path string) inspectPortsInfo {
 		}
 		if indent == 0 {
 			inDNS = strings.HasPrefix(stripped, "dns:")
-			for _, pkey := range []string{"mixed-port", "port", "socks-port", "redir-port", "tproxy-port"} {
-				re := regexp.MustCompile(`^` + regexp.QuoteMeta(pkey) + `:\s*(\d+)`)
+			for i, re := range inspectPortKeyRes {
 				if m := re.FindStringSubmatch(stripped); m != nil {
 					n, _ := strconv.Atoi(m[1])
 					ports[n] = true
-					if pkey == "mixed-port" {
+					if i == 0 { // mixed-port
 						info.MixedPort = n
 					}
 				}
@@ -443,6 +442,15 @@ var (
 	bindAddressRe        = regexp.MustCompile(`^bind-address:\s*(.+)$`)
 	secretRe             = regexp.MustCompile(`^secret:\s*(.+)$`)
 	listenRe             = regexp.MustCompile(`^listen:\s*(.+)$`)
+	// inspectPortKeyRes are the top-level port keys in cmd_inspect_ports
+	// order (mixed-port first), compiled once instead of per line and key.
+	inspectPortKeyRes = [...]*regexp.Regexp{
+		regexp.MustCompile(`^mixed-port:\s*(\d+)`),
+		regexp.MustCompile(`^port:\s*(\d+)`),
+		regexp.MustCompile(`^socks-port:\s*(\d+)`),
+		regexp.MustCompile(`^redir-port:\s*(\d+)`),
+		regexp.MustCompile(`^tproxy-port:\s*(\d+)`),
+	}
 )
 
 func portFromHostPort(val string) (int, bool) {

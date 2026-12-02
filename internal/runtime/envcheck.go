@@ -139,6 +139,9 @@ const envRecordCap = ` (supported|unsupported|unknown)`
 
 const envRecordTail = ` (fw3|fw4|none) (0|[1-9a-f][0-9a-f]{0,7}|1[0-9a-f]{8}) (null|0|[1-9][0-9]{0,15}) (null|0|[1-9][0-9]{0,15}) (-|supported|unsupported) ([^\x00-\x1f\x7f]*)$`
 
+// envRecordRe is the compiled record gate (compiled once, not per render).
+var envRecordRe = regexp.MustCompile(envRecord + strings.Repeat(envRecordCap, 6) + envRecordTail)
+
 // envRecordOf joins the record fields; envRender(envRecordOf(a), ...) is the
 // writer-side gate.
 func envRecordOf(a []string) string { return strings.Join(a, " ") }
@@ -165,7 +168,7 @@ const envMissing = `{"schema_version":1,"state":"not_checked","cache_state":"mis
 // writes only an ok record; status passes the clock (stale: older than
 // 86,400 s or the core size/mtime changed, marked only).
 func envRender(rec string, now time.Time) (string, bool) {
-	re := regexp.MustCompile(envRecord + strings.Repeat(envRecordCap, 6) + envRecordTail)
+	re := envRecordRe
 	m := re.FindStringSubmatch(rec)
 	if m == nil {
 		return "", false
