@@ -174,8 +174,13 @@ LOCK_HELD=""
 # stolen atomically: rename(2) of $LOCK succeeds for one contender only,
 # and the moved directory must still carry the dead pid that was observed
 # (else it is put back and nothing changes); then a fresh mkdir, which
-# fails if another cleanup got there first. The pid file is created
-# exclusively (noclobber) and re-read, so one cleanup owns the lock.
+# fails if another cleanup got there first. Putting back never moves a
+# directory onto $LOCK (`mv dir existing_dir` would nest it): it is a fresh
+# `mkdir $LOCK` (fails if a lock appeared meanwhile) and only then the pid
+# file moved into it; when the mkdir fails the newer lock wins and the
+# moved-away one is deleted. Either way nothing else changes. The pid file
+# is created exclusively (noclobber) and re-read, so one cleanup owns the
+# lock.
 acquire_lock() {
 	mkdir -p "$STATE_DIR"
 	chmod 700 "$STATE_DIR"
@@ -192,10 +197,12 @@ acquire_lock() {
 		mv "$LOCK" "$STALE" 2>/dev/null || die "another cleanup is already running; nothing changed"
 		spid=$(cat "$STALE/pid" 2>/dev/null || true)
 		if [ "$spid" != "$pid" ]; then
-			# not the stale lock observed: another cleanup replaced it
-			if [ ! -e "$LOCK" ]; then
-				mv "$STALE" "$LOCK" 2>/dev/null || true
+			# not the stale lock observed: another cleanup replaced it; put
+			# its pid back without ever nesting (mkdir fails if $LOCK exists)
+			if mkdir "$LOCK" 2>/dev/null; then
+				mv -f "$STALE/pid" "$LOCK/pid" 2>/dev/null || true
 			fi
+			rm -rf "$STALE"
 			die "another cleanup is already running; nothing changed"
 		fi
 		rm -rf "$STALE"
@@ -333,6 +340,8 @@ remove_shared() {
 	# xray download staging directories (mktemp -d .dl.XXXXXX) of an
 	# interrupted deploy
 	rm -rf "$STATE_DIR"/.dl.*
+	# moved-away locks left by an interrupted stale-lock steal
+	rm -rf "$STATE_DIR"/cleanup.lock.stale.*
 	rm -f "$SELF"
 	release_lock
 	for d in "$STATE_DIR" "$CONF_DIR" "$EXPORT_DIR" "$XRAY_DIR"; do
@@ -386,6 +395,7 @@ if [ "$MODE" = cleanup ]; then
 				;;
 			--vps-id)
 				[ $# -ge 2 ] || die "missing value for --vps-id"
+				[ "$HAVE_VPS_ID" = 0 ] || die "duplicate --vps-id"
 				VPS_ID=$2
 				HAVE_VPS_ID=1
 				shift 2

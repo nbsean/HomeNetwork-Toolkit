@@ -1221,6 +1221,97 @@ exit 0
                 self.assertEqual(self._tree(), before)
         self.assertEqual(self._log("systemctl").count("stop"), 0)
 
+    # ---- cleanup polish (PR #28 review) ----
+
+    def _fake_mv_race(self, hook_steal: str, hook_restore: str) -> None:
+        """mv wrapper: <hook_steal> runs before the steal rename of
+        cleanup.lock (the observed pid changes), the real mv runs, then
+        <hook_restore> runs (another cleanup creates cleanup.lock right
+        after the steal); any later mv touching a cleanup.lock.stale path
+        first creates cleanup.lock if absent (the TOCTOU window of a
+        check-then-mv restore)."""
+        real = shutil.which("mv")
+        self.assertTrue(real)
+        self._exe(os.path.join(self.bin, "mv"), """#!/bin/sh
+echo "mv $*" >> "$FAKE_LOG/mv"
+L="$HOMENET_DEPLOY_ROOT/var/lib/homenet-deploy/cleanup.lock"
+case "$1" in
+  */cleanup.lock) %s; %s "$@"; rc=$?; %s; exit $rc ;;
+esac
+case "$*" in
+  *cleanup.lock.stale.*) [ -e "$L" ] || { mkdir "$L"; printf '434343\\n' > "$L/pid"; } ;;
+esac
+exec %s "$@"
+""" % (hook_steal, real, hook_restore, real))
+
+    def test_cleanup_lock_restore_never_nests(self) -> None:
+        """(a) the moved-away lock is never moved INTO a cleanup.lock that
+        appeared meanwhile: rc 1, cleanup.lock holds only a pid file (the
+        replacing cleanup's), no .stale directory remains, nothing else
+        changed. before-restore: the lock appears between an existence
+        check and the restore; after-steal: right after the steal."""
+        for when, restore, want in (("before-restore", ":", "424242\n"),
+                                     ("after-steal", 'mkdir "$L"; printf "434343\\n" > "$L/pid"', "434343\n")):
+            with self.subTest(when=when):
+                state, lock = self._lock_setup()
+                os.makedirs(lock)
+                with open(os.path.join(lock, "pid"), "w") as fh:
+                    fh.write("999999999\n")
+                self._fake_mv_race('printf "424242\\n" > "$1/pid"', restore)
+                before = self._snapshot()
+                before.pop("var/lib/homenet-deploy/cleanup.lock/pid")
+                res = self._run_cleanup(["--remove", "vless-reality"])
+                os.remove(os.path.join(self.bin, "mv"))
+                self.assertEqual(res.returncode, 1, res.stderr)
+                self.assertIn("another cleanup is already running", res.stderr)
+                self.assertTrue(os.path.isdir(lock))
+                self.assertEqual(os.listdir(lock), ["pid"], "a lock directory nested inside cleanup.lock")
+                self.assertEqual(open(os.path.join(lock, "pid")).read(), want)
+                self.assertEqual([f for f in os.listdir(state) if ".stale." in f], [])
+                after = self._snapshot()
+                after.pop("var/lib/homenet-deploy/cleanup.lock/pid")
+                self.assertEqual(after, before)
+                self.assertNotIn("stop", self._log("systemctl"))
+                shutil.rmtree(lock)
+
+    def test_cleanup_uninstall_removes_stale_lock_dirs(self) -> None:
+        """(c) --uninstall removes leftover cleanup.lock.stale.* directories
+        so the state directory itself can be removed."""
+        self._deploy_both()
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+        for n in ("12345", "67890"):
+            d = os.path.join(state, "cleanup.lock.stale." + n)
+            os.makedirs(d)
+            with open(os.path.join(d, "pid"), "w") as fh:
+                fh.write("999999999\n")
+        self._cleanup_systemctl()
+        res = self._run_cleanup(["--uninstall"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(res.stdout.rstrip().endswith("homenet-deploy: done"))
+        self.assertFalse(os.path.exists(state))
+        text = open(SCRIPT, encoding="utf-8").read()
+        body = text[text.index("remove_shared() {"):text.index("do_remove() {")]
+        self.assertIn('rm -rf "$STATE_DIR"/cleanup.lock.stale.*', body)
+        self.assertLess(body.index('rm -rf "$STATE_DIR"/cleanup.lock.stale.*'), body.index('rm -f "$SELF"'))
+
+    def test_cleanup_duplicate_vps_id_rejected(self) -> None:
+        """A repeated --vps-id is refused like a repeated --remove: rc 1,
+        nothing changed."""
+        self._preinstall_xray()
+        self.assertEqual(self._run().returncode, 0)
+        self._cleanup_systemctl()
+        before = self._tree()
+        for args in (["--remove", "vless-reality", "--vps-id", "7", "--vps-id", "7"],
+                     ["--remove", "hysteria2", "--vps-id", "7", "--vps-id", "8"],
+                     ["--vps-id", "7", "--vps-id", "7", "--remove", "vless-reality"]):
+            with self.subTest(args=args):
+                res = self._run_cleanup(args)
+                self.assertEqual(res.returncode, 1, res.stderr)
+                self.assertEqual(res.stderr, "homenet-deploy: ERROR duplicate --vps-id\n")
+                self.assertEqual(res.stdout, "")
+                self.assertEqual(self._tree(), before)
+        self.assertEqual(self._log("systemctl").count("stop"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
