@@ -86,6 +86,8 @@ esac
 HY2_ARGS = ["--protocol", "hysteria2", "--port", "8443", "--sni", "", "--dest", "",
             "--node-name", "jp2", "--region", "JP", "--vps-id", "7"]
 HOST_RE = re.compile(r"^[a-z][a-z0-9]{7,11}\.local$")
+# hysteria2 names generated since the .internal change (legacy .local sets are kept)
+HOST_INTERNAL_RE = re.compile(r"^[a-z][a-z0-9]{7,11}\.internal$")
 # Hosts a self-signed certificate must never name (no impersonation).
 VENDOR_DOMAINS = ("bing.com", "apple.com", "microsoft.com", "google.com", "cloudflare.com", "amazon.com", "yahoo.com",
                   "icloud.com", "office.com", "live.com", "amd.com", "nvidia.com", "samsung.com", "speedtest.net")
@@ -367,7 +369,7 @@ class TestDeployScriptIdempotent(unittest.TestCase):
         env = open(os.path.join(state, "hysteria2.env"), encoding="utf-8").read()
         host = re.search(r"^HOST=(.*)$", env, re.M).group(1)
         auth = re.search(r"^AUTH=(.*)$", env, re.M).group(1)
-        self.assertRegex(host, HOST_RE)
+        self.assertRegex(host, HOST_INTERNAL_RE)
         self.assertRegex(auth, r"^[A-Za-z0-9_-]{43}$")
         tls = self._log("xray-tls")
         self.assertIn("--domain=%s " % host, tls)
@@ -433,7 +435,7 @@ class TestDeployScriptIdempotent(unittest.TestCase):
 
     def test_hysteria2_rejects_sni_dest_and_bad_args(self) -> None:
         self._preinstall_xray()
-        for i, bad in ((5, "www.example.com"), (7, "www.example.com:443"), (3, "80"), (9, "Bad"), (1, "Hysteria2")):
+        for i, bad in ((5, "a;b.com"), (7, "www.example.com:443"), (3, "80"), (9, "Bad"), (1, "Hysteria2")):
             args = list(HY2_ARGS)
             args[i] = bad
             res = self._run(args, port="8443")
@@ -1220,6 +1222,219 @@ exit 0
                 self.assertEqual(res.stdout, "")
                 self.assertEqual(self._tree(), before)
         self.assertEqual(self._log("systemctl").count("stop"), 0)
+
+    # ---- hysteria2 certificate name: .internal default, --sni, legacy .local ----
+
+    def _hy2_host(self) -> str:
+        env = open(os.path.join(self.root, "var/lib/homenet-deploy/hysteria2.env"), encoding="utf-8").read()
+        return re.search(r"^HOST=(.*)$", env, re.M).group(1)
+
+    def _hy2_node(self) -> dict:
+        return [n for n in self._export()["nodes"] if n["protocol"] == "hysteria2"][0]
+
+    def _sni_args(self, sni: str) -> list:
+        args = list(HY2_ARGS)
+        args[5] = sni
+        return args
+
+    def _legacy_local_set(self, host: str) -> None:
+        """A sealed hysteria2 set exactly as the pre-.internal script left
+        it (random .local name), made with the same fake xray."""
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+        os.makedirs(state, exist_ok=True)
+        xray = os.path.join(self.root, "usr/local/lib/homenet-xray/xray")
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "FAKE_LOG": self.log, "LC_ALL": "C"}
+        subprocess.run([xray, "tls", "cert", "--json=false", "--domain=" + host, "--name=" + host, "--org=" + host,
+                        "--expire=87600h", "--file=" + os.path.join(state, "hy2")], env=env, check=True)
+        auth = "SynthHy2AuthLegacy" + "0" * 25
+        with open(os.path.join(state, "hysteria2.env"), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("HOST=%s\nAUTH=%s\n" % (host, auth))
+        s = {f: open(os.path.join(state, f), "rb").read() for f in ("hysteria2.env", "hy2.crt", "hy2.key")}
+        seal = "HOST=%s\nFP=%s\nKEY=%s\nENV=%s\n" % (host, hashlib.sha256(s["hy2.crt"]).hexdigest(),
+                                                   hashlib.sha256(s["hy2.key"]).hexdigest(),
+                                                   hashlib.sha256(s["hysteria2.env"]).hexdigest())
+        with open(os.path.join(state, "hy2.ok"), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(seal)
+        for f in ("hysteria2.env", "hy2.crt", "hy2.key", "hy2.ok"):
+            os.chmod(os.path.join(state, f), 0o600)
+        os.truncate(os.path.join(self.log, "xray-tls"), 0)
+
+    def _hy2_files(self) -> dict:
+        snap = self._snapshot()
+        return {k: v for k, v in snap.items() if os.path.basename(k) in ("hysteria2.env", "hy2.crt", "hy2.key", "hy2.ok")}
+
+    def test_hysteria2_fresh_default_name_is_internal(self) -> None:
+        """A fresh hysteria2 deploy (the router's --sni '') names the
+        certificate [a-z][a-z0-9]{7,11}.internal, never .local."""
+        self._preinstall_xray()
+        self._fw("none")
+        res = self._run(HY2_ARGS, port="8443")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("new hysteria2 certificate (random neutral name) and auth created", res.stdout)
+        host = self._hy2_host()
+        self.assertRegex(host, HOST_INTERNAL_RE)
+        self.assertNotRegex(host, HOST_RE)
+        self.assertIn("--domain=%s " % host, self._log("xray-tls"))
+        self._assert_hy2_consistent(self._hy2_set())
+        self.assertEqual(self._hy2_node()["sni"], host)
+
+    def test_hysteria2_legacy_local_set_kept_byte_identical(self) -> None:
+        """No silent rotation: a sealed set with a legacy .local name is
+        still valid and reused; cert, key, env, seal, export fingerprint and
+        sni stay byte-identical and a redeploy restarts nothing."""
+        self._preinstall_xray()
+        self._fw("none")
+        host = "lgcyhost01.local"
+        self.assertRegex(host, HOST_RE)
+        self._legacy_local_set(host)
+        before = self._hy2_files()
+        crt = before["var/lib/homenet-deploy/hy2.crt"][0]
+        first = self._run(HY2_ARGS, port="8443")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertNotIn("hysteria2 certificate", first.stdout, "the legacy set is not replaced")
+        self.assertNotIn("tls cert", self._log("xray-tls"))
+        self.assertEqual(self._hy2_files(), before, "legacy set changed (bytes, mtime or mode)")
+        node = self._hy2_node()
+        self.assertEqual((node["sni"], node["fingerprint"]), (host, hashlib.sha256(crt).hexdigest()))
+        snap = self._snapshot()
+        os.truncate(os.path.join(self.log, "systemctl"), 0)
+        os.truncate(os.path.join(self.log, "xray-tls"), 0)
+        again = self._run(HY2_ARGS, port="8443")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("service unchanged", again.stdout)
+        self.assertIn("export unchanged", again.stdout)
+        self.assertEqual(self._snapshot(), snap, "redeploy over a legacy .local set changed files")
+        self.assertNotIn("restart", self._log("systemctl"))
+        self.assertNotIn("tls cert", self._log("xray-tls"))
+        self.assertEqual(self._hy2_node(), node)
+
+    def test_hysteria2_remove_or_uninstall_then_deploy_is_internal(self) -> None:
+        """A legacy .local set is replaced only after the operator removed
+        it: --remove hysteria2 or --uninstall, then deploy -> .internal."""
+        for mode in (["--remove", "hysteria2"], ["--uninstall"]):
+            with self.subTest(mode=mode):
+                self._preinstall_xray()
+                self._fw("none")
+                self._legacy_local_set("lgcyhost02.local")
+                self.assertEqual(self._run(HY2_ARGS, port="8443").returncode, 0)
+                self.assertEqual(self._hy2_host(), "lgcyhost02.local")
+                self._exe(os.path.join(self.bin, "systemctl"), FAKES["systemctl"])
+                res = self._run_cleanup(mode)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertFalse(os.path.exists(os.path.join(self.root, "var/lib/homenet-deploy/hysteria2.env")))
+                self._preinstall_xray()
+                res = self._run(HY2_ARGS, port="8443")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn("new hysteria2 certificate (random neutral name)", res.stdout)
+                self.assertRegex(self._hy2_host(), HOST_INTERNAL_RE)
+                self.assertEqual(self._hy2_node()["sni"], self._hy2_host())
+
+    def test_hysteria2_custom_sni_lifecycle(self) -> None:
+        """--sni X (operator-only): fresh -> set named X; the same X again
+        and then --sni '' reuse it unchanged; a different X replaces the
+        whole set (new pin, reported)."""
+        self._preinstall_xray()
+        self._fw("none")
+        first = self._run(self._sni_args("node1.example.org"), port="8443")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("new hysteria2 certificate (name from --sni) and auth created", first.stdout)
+        self.assertEqual(self._hy2_host(), "node1.example.org")
+        tls = self._log("xray-tls")
+        for flag in ("--domain=", "--name=", "--org="):
+            self.assertIn(flag + "node1.example.org ", tls)
+        s1 = self._hy2_set()
+        self._assert_hy2_consistent(s1)
+        n1 = self._hy2_node()
+        self.assertEqual((n1["sni"], n1["fingerprint"]), ("node1.example.org", hashlib.sha256(s1["hy2.crt"]).hexdigest()))
+        for args in (self._sni_args("node1.example.org"), HY2_ARGS):
+            with self.subTest(sni=args[5]):
+                snap = self._snapshot()
+                os.truncate(os.path.join(self.log, "systemctl"), 0)
+                os.truncate(os.path.join(self.log, "xray-tls"), 0)
+                res = self._run(args, port="8443")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn("service unchanged", res.stdout)
+                self.assertIn("export unchanged", res.stdout)
+                self.assertNotIn("hysteria2 certificate", res.stdout)
+                self.assertEqual(self._snapshot(), snap)
+                self.assertNotIn("tls cert", self._log("xray-tls"))
+                self.assertNotIn("restart", self._log("systemctl"))
+        res = self._run(self._sni_args("node2.example.org"), port="8443")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("hysteria2 certificate name changed by --sni: replaced by a new hysteria2 certificate (name from --sni)", res.stdout)
+        self.assertIn("service restarted", res.stdout)
+        self.assertIn("export written", res.stdout)
+        s2 = self._hy2_set()
+        self._assert_hy2_consistent(s2)
+        n2 = self._hy2_node()
+        self.assertEqual(n2["sni"], "node2.example.org")
+        self.assertNotEqual(n2["fingerprint"], n1["fingerprint"], "a new pin: clients must re-import")
+        self.assertNotEqual(s2["hysteria2.env"], s1["hysteria2.env"])
+
+    def test_hysteria2_sni_boundaries_accepted(self) -> None:
+        """hy2_name accepts every vault.ValidDomain name that is lowercase,
+        has 2+ labels and a non-numeric last label (63-byte label, 253 bytes
+        total, inner hyphens, digits)."""
+        self._preinstall_xray()
+        self._fw("none")
+        long253 = ".".join(["a" * 63, "b" * 63, "c" * 63, "d" * 61])
+        self.assertEqual(len(long253), 253)
+        for name in ("a.bc", "x" * 63 + ".example.org", long253, "my-node-1.example-2.org", "1.2.3.4a", "n0de.internal"):
+            with self.subTest(name=name[:20]):
+                res = self._run(self._sni_args(name), port="8443")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(self._hy2_host(), name)
+                self.assertEqual(self._hy2_node()["sni"], name)
+
+    def test_hysteria2_invalid_sni_rejected_unchanged(self) -> None:
+        """Every invalid --sni: rc != 0, "invalid --sni", zero change
+        (tree incl. mtime and mode), no certificate made."""
+        self._preinstall_xray()
+        self._fw("none")
+        self.assertEqual(self._run(HY2_ARGS, port="8443").returncode, 0)
+        bad = [
+            "a;b.com", "a$b.com", "a`b`.com", 'a"b.com', "a'b.com", "a\\b.com", "a b.com", "a.com\n", "a\nb.com",
+            "a\tb.com", "a\x01b.com", "a|b.com", "a&b.com", "a>b.com", "a*b.com", "a?b.com", "a{b}.com", "a,b.com",
+            "a/b.com", "a:b.com", "a=b.com", "a_b.com", "a@b.com", "a#b.com", "a%b.com",
+            "Node1.example.org", "node1.EXAMPLE.org", "-a.example.org", "a-.example.org", "a.-b.org", "a.b-.org",
+            "a..example.org", ".a.example.org", "a.example.org.", ".", "localhost", "node1",
+            "x" * 64 + ".example.org", ".".join(["a" * 63, "b" * 63, "c" * 63, "d" * 62]),
+            "1.2.3.4", "198.51.100.20", "a.123", "[::1]", "::1", "b\u00fccher.example.org", "\u0430.example.org",
+            "my" + "cert.example.org", "pri" + "vkey.example.org", "ac" + "me.example.org", "a.k" + "ey.org",
+            "full" + "chain.example.org", "be" + "gin.example.org",
+        ]
+        before = self._tree()
+        os.truncate(os.path.join(self.log, "xray-tls"), 0)
+        os.truncate(os.path.join(self.log, "systemctl"), 0)
+        for sni in bad:
+            with self.subTest(sni=repr(sni)[:40]):
+                res = self._run(self._sni_args(sni), port="8443")
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(res.stderr, "homenet-deploy: ERROR invalid --sni\n")
+                self.assertNotIn("homenet-deploy: done", res.stdout)
+                self.assertEqual(self._tree(), before)
+        self.assertEqual(self._log("xray-tls"), "")
+        self.assertEqual(self._log("systemctl"), "")
+
+    def test_vless_sni_path_unchanged(self) -> None:
+        """The hysteria2 name rule is not applied to vless-reality: its
+        --sni keeps the old is_host check (uppercase still accepted as
+        before, metacharacters still rejected)."""
+        self._preinstall_xray()
+        args = list(ARGS)
+        args[5] = "Www.Example.com"
+        res = self._run(args)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('"serverNames": ["Www.Example.com"]', open(os.path.join(self.root, "etc/homenet-xray/vless-reality.json"), encoding="utf-8").read())
+        self.assertEqual(self._export()["nodes"][0]["sni"], "Www.Example.com")
+        before = self._tree()
+        for bad in ("a;b.com", "a b.com", "-a.com", "ab"):
+            with self.subTest(sni=bad):
+                args[5] = bad
+                res = self._run(args)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("invalid --sni", res.stderr)
+                self.assertEqual(self._tree(), before)
 
     # ---- cleanup polish (PR #28 review) ----
 

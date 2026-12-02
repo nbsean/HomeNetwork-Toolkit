@@ -7,9 +7,12 @@
 ### 新增
 
 - VPS 节点清理（`homenet` 1.0.0-18，PR #28）：`vps/deploy-node.sh` 新增两个仅限操作员在 VPS 上手动执行的幂等清理模式——`deploy-node.sh --remove vless-reality|hysteria2 [--vps-id ID]` 与 `deploy-node.sh --uninstall`。`--remove` 先按需执行旧导出迁移（保留另一协议节点），再停止并禁用该协议的**唯一**单元（从不使用通配符或其它单元），用剩余节点原子重建导出（临时文件 + `chmod 600` + `mv`，`nodes_sha256` 与部署路径一致；最后一个节点时删除导出而非写空数组），最后删除该协议的配置 / 凭据 / 状态；`--uninstall` 在移除两个协议后删除其余托管文件，并仅在目录为空时 `rmdir` 各托管目录。清理路径不依赖 `ss` / `ip` / `curl` / `unzip`，持排它锁，从不修改防火墙，也不触碰无关单元或文件（如 `xray.service`、`/usr/local/bin/xray`）；路由器侧已导入节点与 LKG 缓存不受影响（需在 LuCI 手动删除）。
+- Hysteria2 证书名 `--sni <主机名>`（`vps/deploy-node.sh`，仅限操作员在 VPS 上手动执行）：与封印组同名则沿用，名称不同则整组重新生成（新证书、新 pin 与新 `auth`，输出「replaced」，客户端需重新导入）；之后路由器的 `--sni ''` 会沿用该自定义名称。校验与 Go `vault.ValidDomain` 等价，另要求至少两个标签、仅小写、非 IP 字面量、不含私密材料相关词，元字符 / 引号 / 空格 / 控制字符 / 非 ASCII 字节一律拒绝且不改任何文件。路由器路径在 v1.2.0 Contract v2 之前仍无法发送自定义 Hysteria2 `sni`（`nezha.DeployRequest.Validate` 拒绝）；证书仍为自签、依赖 pin，ACME 不在范围内。
 
 ### 变更
 
+- Hysteria2 新生成的随机证书名改为 `[a-z][a-z0-9]{7,11}.internal`（原为 `.local`）。旧版本留下的、与封印一致的 `.local` 组继续沿用，重复部署时证书、私钥、env、封印以及导出的 `fingerprint` / `sni` 均逐字节不变、不重启（「export unchanged」）；只有在没有有效封印组时（首次部署、`--remove hysteria2` / `--uninstall` 之后、不完整或不一致的组被替换时）才生成 `.internal` 名称。Reality 路径逐字节不变。
+- 清理细节（PR #28 评审跟进）：回收陈旧清理锁时，若改名后的锁已不是先前观察到的那把，放回只用 `mkdir` 新建锁目录再移回 pid 文件，从不把目录 `mv` 进中途出现的 `cleanup.lock`（不会嵌套），`mkdir` 失败则删除改名的旧锁并报错退出；`--uninstall` 在删除脚本自身之前清除遗留的 `cleanup.lock.stale.*`；清理模式重复给出 `--vps-id` 报错 `duplicate --vps-id`（退出码 1，不改任何文件）。`homenet` PKG_RELEASE 保持 18。
 - 21 个 ubus 方法及其参数形状、rpcd ACL 均无变化；路由器侧 Go 代码零改动，`./cmd/homenet` 产品二进制与 1.0.0-17 逐字节一致（CI 双架构比对）。
 
 ## 1.1.0（2026-12-02）
