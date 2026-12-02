@@ -435,7 +435,20 @@ func EnvCheck(ctx context.Context, run platform.Runner, probe CoreProbe, e *plat
 	// a version) and, for doctor --env, the serial -t probes.
 	caps := a[rCaps:rFW]
 	m.add(cCoreMissing, a[rSize] == "null" || !isExecutable(e.CoreBin))
-	if !m.has(cCoreMissing) {
+	// A known MemAvailable below envProbeMinKiB skips every core child, -v
+	// included: its start-up peak is that of a -t probe (the core runtime,
+	// ~68 MB VmHWM). Neutral like the -t skip: version null, flavor and
+	// capabilities unknown, no core code; doctor --env reports the existing
+	// probe_state (skipped_busy before skipped_low_mem, as below). An
+	// unreadable meminfo still runs -v (only -t needs a known reading).
+	lowMem := memOK && kib < envProbeMinKiB
+	if !m.has(cCoreMissing) && lowMem && probe != nil {
+		a[rProbe] = "skipped_low_mem"
+		if busy {
+			a[rProbe] = "skipped_busy"
+		}
+	}
+	if !m.has(cCoreMissing) && !lowMem {
 		cx, cancel := context.WithTimeout(ctx, envProbeTimeout)
 		out, _, code, err := run.Run(cx, e.CoreBin, []string{"-v"}, nil)
 		cancel()
@@ -477,7 +490,7 @@ func EnvCheck(ctx context.Context, run platform.Runner, probe CoreProbe, e *plat
 		case probe == nil || m.has(cCoreExec):
 		case busy:
 			a[rProbe] = "skipped_busy"
-		case !memOK || kib < envProbeMinKiB:
+		case !memOK:
 			a[rProbe] = "skipped_low_mem"
 		default:
 			a[rProbe] = "done"
