@@ -2,7 +2,7 @@
 
 ## 未发布
 
-包版本：`homenet` 1.0.0-18，`luci-app-homenet` 1.0.0-16。许可：GPL-3.0-or-later。
+包版本：`homenet` 1.0.0-19，`luci-app-homenet` 1.0.0-16。许可：GPL-3.0-or-later。
 
 ### 新增
 
@@ -13,7 +13,15 @@
 
 - Hysteria2 新生成的随机证书名改为 `[a-z][a-z0-9]{7,11}.internal`（原为 `.local`）。旧版本留下的、与封印一致的 `.local` 组继续沿用，重复部署时证书、私钥、env、封印以及导出的 `fingerprint` / `sni` 均逐字节不变、不重启（「export unchanged」）；只有在没有有效封印组时（首次部署、`--remove hysteria2` / `--uninstall` 之后、不完整或不一致的组被替换时）才生成 `.internal` 名称。Reality 路径逐字节不变。
 - 清理细节（PR #28 评审跟进）：回收陈旧清理锁时，若改名后的锁已不是先前观察到的那把，放回只用 `mkdir` 新建锁目录再移回 pid 文件，从不把目录 `mv` 进中途出现的 `cleanup.lock`（不会嵌套），`mkdir` 失败则删除改名的旧锁并报错退出；`--uninstall` 在删除脚本自身之前清除遗留的 `cleanup.lock.stale.*`；清理模式重复给出 `--vps-id` 报错 `duplicate --vps-id`（退出码 1，不改任何文件）。`homenet` PKG_RELEASE 保持 18。
-- 21 个 ubus 方法及其参数形状、rpcd ACL 均无变化；路由器侧 Go 代码零改动，`./cmd/homenet` 产品二进制与 1.0.0-17 逐字节一致（CI 双架构比对）。
+- 运行环境检测低内存保护（`homenet` 1.0.0-19）：已知可用内存低于 48 MiB 时，`doctor --env` 与 `sync` 不再派生内核 `-v` 子进程（与 `-t` 探测共用同一阈值），内核版本保持 `null`、版本类型与能力为 `unknown`、不产生内核相关代码，`doctor --env` 的 `probe_state` 为 `skipped_low_mem`（事务进行中为 `skipped_busy`）；无法读取内存信息时仍照常执行 `-v`。`status.env` schema v1 与 33 个封闭代码不变。
+- 运行环境检测与 `inspect_ports` 等重复路径中的正则改为包级预编译，输出逐字节不变。
+- Alpha 内核的 `core.version` 继续为 `null`：Alpha 的 `-v` 输出只有提交哈希而非版本号，schema v1 冻结为 `null` 或 `vX.Y.Z`，以 `core_version_alpha` 提示（仅补充代码注释与测试）。
+- 文档：`docs/nezha-export.md` 第 8 节补充并发清理的竞态说明与遗留空 `cleanup.lock` 的手动处理方法（PR #29 评审跟进）。
+- 21 个 ubus 方法及其参数形状、rpcd ACL 均无变化；PR #28、#29 路由器侧 Go 代码零改动，`./cmd/homenet` 产品二进制与 1.0.0-17 逐字节一致（CI 双架构比对）。
+
+### 修复
+
+- 测试：修复偶发失败的 `TestRunInheritCtxCancelKills`（T-FLAKE-1）：其子进程 `sleep 30` 会被并行运行的 `internal/txn` 测试中的 `pkill -f "sleep 30"` 提前杀掉；改用不会被匹配的子进程，并断言错误为超时、耗时不早于截止时间、子进程已被回收（仅改测试）。
 
 ## 1.1.0（2026-12-02）
 
