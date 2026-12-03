@@ -234,6 +234,13 @@ func (e *emitter) groups(m *model, p *plan) {
 			e.kv(4, "url", q(probeURL))
 			e.kv(4, "interval", strconv.Itoa(p.health))
 			e.kv(4, "lazy", "true")
+			// B1 anti-avalanche: a probe is abandoned after groupTimeoutMS and
+			// a member is marked down only after groupMaxFailed failures.
+			// Group-level only: max-failed-times is a group option, and no G2
+			// fixture proves a health-check timeout key on v1.19.2, so the
+			// provider health-check block is left unchanged.
+			e.kv(4, "timeout", groupTimeoutMS)
+			e.kv(4, "max-failed-times", groupMaxFailed)
 		}
 		if g.typ == "url-test" {
 			e.kv(4, "tolerance", "50")

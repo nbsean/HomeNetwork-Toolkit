@@ -1,0 +1,140 @@
+package compiler
+
+import (
+	"strings"
+	"testing"
+)
+
+// B1 (v1.2.0) L1 anti-avalanche defaults: lazy probing, a bounded probe
+// timeout and a failure limit on every non-select group. Synthetic
+// fixtures only.
+
+// section returns the text between the top-level key "from:" and "to:".
+func section(t *testing.T, text, from, to string) string {
+	t.Helper()
+	i := strings.Index(text, "\n"+from+":\n")
+	j := strings.Index(text, "\n"+to+":\n")
+	if i < 0 || j < i {
+		t.Fatalf("section %s..%s not found", from, to)
+	}
+	return text[i : j+1]
+}
+
+// groupBlocks splits the proxy-groups section into one block per group.
+func groupBlocks(t *testing.T, text string) []string {
+	t.Helper()
+	parts := strings.Split(section(t, text, "proxy-groups", "rule-providers"), "\n  - name: ")
+	if len(parts) < 2 {
+		t.Fatal("no groups rendered")
+	}
+	out := parts[1:]
+	for i := range out {
+		out[i] = strings.TrimRight(out[i], "\n") + "\n"
+	}
+	return out
+}
+
+// providerBlocks splits the proxy-providers section into provider blocks.
+func providerBlocks(t *testing.T, text string) []string {
+	t.Helper()
+	var out []string
+	for _, b := range strings.Split(section(t, text, "proxy-providers", "proxy-groups"), "\n  sub_") {
+		if strings.Contains(b, "    type: http\n") {
+			out = append(out, strings.TrimRight(b, "\n")+"\n")
+		}
+	}
+	return out
+}
+
+// b1Normalize undoes the B1 change classes on a rendered config so the
+// rest can be pinned to the 1.0.0-20 output: the timeout and
+// max-failed-times lines are dropped, every group interval is put back to
+// health, and every region group block (<R>-<id>, <R>-主备) is removed
+// (B1 prunes them; a kept one is dropped from both sides alike).
+func b1Normalize(t *testing.T, text string, health int) string {
+	t.Helper()
+	i := strings.Index(text, "\nproxy-groups:\n")
+	j := strings.Index(text, "\nrule-providers:\n")
+	if i < 0 || j < i {
+		t.Fatal("proxy-groups section not found")
+	}
+	var b strings.Builder
+	b.WriteString(text[:i] + "\nproxy-groups:\n")
+	for _, g := range strings.Split(text[i+len("\nproxy-groups:\n"):j+1], "  - name: ")[1:] {
+		name, _, _ := strings.Cut(g, "\n")
+		if n := strings.Trim(name, `"`); regionGroupID(n) != "" || strings.HasSuffix(n, backupSuffix) {
+			continue
+		}
+		b.WriteString("  - name: ")
+		for _, l := range strings.SplitAfter(g, "\n") {
+			switch {
+			case l == "    timeout: "+groupTimeoutMS+"\n", l == "    max-failed-times: "+groupMaxFailed+"\n":
+			case strings.HasPrefix(l, "    interval: "):
+				b.WriteString("    interval: " + itoa(health) + "\n")
+			default:
+				b.WriteString(l)
+			}
+		}
+	}
+	b.WriteString(text[j+1:])
+	return b.String()
+}
+
+func antiAvalancheDocs() map[string]map[string]any {
+	return map[string]map[string]any{"two-subs": fixtureDoc(), "fw3": fw3Doc(), "load-balance": smartDoc()}
+}
+
+func TestLazyOnEveryNonSelectGroupAndProviderHealthCheck(t *testing.T) {
+	for name, doc := range antiAvalancheDocs() {
+		text := string(mustCompile(t, mustV4(t, doc)).text)
+		nonSelect := 0
+		for _, b := range groupBlocks(t, text) {
+			if strings.Contains(b, "\n    type: select\n") {
+				if strings.Contains(b, "    lazy:") {
+					t.Fatalf("%s: select group carries lazy: %s", name, b)
+				}
+				continue
+			}
+			nonSelect++
+			if strings.Count(b, "\n    lazy: true\n") != 1 {
+				t.Fatalf("%s: non-select group without lazy: true: %s", name, b)
+			}
+		}
+		if nonSelect == 0 {
+			t.Fatalf("%s: fixture renders no non-select group", name)
+		}
+		ps := providerBlocks(t, text)
+		if len(ps) == 0 {
+			t.Fatalf("%s: no provider rendered", name)
+		}
+		for _, b := range ps {
+			hc := b[strings.Index(b, "    health-check:\n"):]
+			if !strings.Contains(hc, "\n      lazy: true\n") {
+				t.Fatalf("%s: provider health-check without lazy: true: %s", name, b)
+			}
+		}
+	}
+}
+
+func TestTimeoutAndMaxFailedOnEveryNonSelectGroup(t *testing.T) {
+	for name, doc := range antiAvalancheDocs() {
+		text := string(mustCompile(t, mustV4(t, doc)).text)
+		for _, b := range groupBlocks(t, text) {
+			sel := strings.Contains(b, "\n    type: select\n")
+			to := strings.Count(b, "\n    timeout: 5000\n")
+			mf := strings.Count(b, "\n    max-failed-times: 5\n")
+			if sel && (strings.Contains(b, "timeout:") || strings.Contains(b, "max-failed-times:")) {
+				t.Fatalf("%s: select group carries probe keys: %s", name, b)
+			}
+			if !sel && (to != 1 || mf != 1) {
+				t.Fatalf("%s: non-select group needs timeout: 5000 and max-failed-times: 5: %s", name, b)
+			}
+		}
+		// Group-level only: the provider health-check block is unchanged.
+		for _, b := range providerBlocks(t, text) {
+			if strings.Contains(b, "timeout") || strings.Contains(b, "max-failed-times") {
+				t.Fatalf("%s: provider carries group-only keys: %s", name, b)
+			}
+		}
+	}
+}
