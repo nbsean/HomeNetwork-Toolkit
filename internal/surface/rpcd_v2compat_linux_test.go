@@ -126,6 +126,11 @@ var v3CapsAdditive = []string{"acme", "ca_fingerprint", "ca_fingerprint_protocol
 // reordered or removed value still fails.
 var enumsAdditive = map[string][]string{"node_protocols": {"vless-ws-tls"}}
 
+// listAdditive are the only methods a later tree adds to the v2 `list`
+// (v1.3 B3b: task_start_acme_renew, admin). The golden stays as recorded;
+// the added method and its exact signature are pinned here.
+var listAdditive = map[string]string{"task_start_acme_renew": `{"deploy_pat":"string","force":true,"host":"string","vps_id":0}`}
+
 // stripAdditive removes from a reply body the documented additive keys the
 // recorded body does not carry, top-level and inside capabilities, and the
 // documented appended enums values.
@@ -224,6 +229,14 @@ func listCompatible(t *testing.T, g, w any) {
 			if gs == nil || string(gj) != string(wj) {
 				t.Fatalf("list: method %s param %s changed", m, p)
 			}
+		}
+	}
+	for m, sig := range gm {
+		if _, recorded := wm[m]; recorded {
+			continue
+		}
+		if gj, _ := json.Marshal(sig); listAdditive[m] != string(gj) {
+			t.Fatalf("list: unexpected added method %s %s", m, gj)
 		}
 	}
 }
