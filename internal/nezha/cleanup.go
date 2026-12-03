@@ -30,8 +30,10 @@ func (r DeployRequest) validateCleanup() string {
 		}
 	case r.Mode != CleanupRemove:
 		return "mode"
-	case r.Protocol != DeployProtocol && r.Protocol != DeployHy2:
-		return "protocol"
+	default:
+		if _, ok := lookupProto(r.Protocol); !ok {
+			return "protocol"
+		}
 	}
 	if r.Port != 0 || r.SNI != "" || r.Dest != "" || r.NodeName != "" || r.Region != "" || r.AutoImport {
 		return "mode"
@@ -52,25 +54,23 @@ func (r DeployRequest) stage3() string {
 // the output does not tell; two protocols at most, so 1 when rewritten).
 func (s DeploySpec) cleanupDone(out string) DeployOutcome {
 	r := s.Req
-	removed := []any{}
+	res := CleanupResult{Mode: r.Mode, Removed: []string{}, ExportNodesLeft: -1}
 	for _, p := range []string{DeployProtocol, DeployHy2} {
 		if (r.Mode == CleanupUninstall || p == r.Protocol) && !strings.Contains(out, "nothing to remove for "+p+"\n") {
-			removed = append(removed, p)
+			res.Removed = append(res.Removed, p)
 		}
 	}
-	gone := r.Mode == CleanupUninstall || strings.Contains(out, "export deleted")
-	var left, proto any
+	res.ExportDeleted = r.Mode == CleanupUninstall || strings.Contains(out, "export deleted")
 	switch {
-	case gone:
-		left = 0
+	case res.ExportDeleted:
+		res.ExportNodesLeft = 0
 	case strings.Contains(out, "homenet-deploy: export "):
-		left = 1
+		res.ExportNodesLeft = 1
 	}
 	if r.Mode == CleanupUninstall {
-		removed = append(removed, "shared")
+		res.Removed = append(res.Removed, "shared")
 	} else {
-		proto = r.Protocol
+		res.Protocol = r.Protocol
 	}
-	return DeployOutcome{ResultCode: CleanupOK, Stage: 3, Data: map[string]any{"mode": r.Mode, "protocol": proto,
-		"removed": removed, "export_deleted": gone, "export_nodes_left": left}}
+	return DeployOutcome{ResultCode: CleanupOK, Stage: 3, Data: res.Data(), Cleanup: &res}
 }

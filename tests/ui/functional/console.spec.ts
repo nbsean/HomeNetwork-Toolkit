@@ -2,7 +2,7 @@ import { test, expect, TABS, loginQwrt, openTab, shot, writesOf, SHIPPED_SCRIPTS
 import { runLoopToApply } from './loop-helpers';
 import { openDeploy, fillDeploy, submitDeploy, DEPLOY_PARAMS } from './deploy-helpers';
 
-test('QWRT host: login, overview data and in-app tab switching without reload', async ({ page, stub }) => {
+test('OpenWrt 21.02 (LuCI 1) host: login, overview data and in-app tab switching without reload', async ({ page, stub }) => {
   await stub.reset();
   let navigations = 0;
   page.on('framenavigated', (f) => { if (f === page.mainFrame()) navigations++; });

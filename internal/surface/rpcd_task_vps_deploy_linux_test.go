@@ -396,11 +396,12 @@ func TestVPSDeployRunnerRejectsMissingSecretAndForeignAction(t *testing.T) {
 // exactly that and refuses a non-empty sni or dest (E_VALIDATION path).
 func TestVPSDeployParseHysteria2EmptySNIDestAcceptedNonEmptyRejected(t *testing.T) {
 	ok9 := vdParams(map[string]any{"protocol": "hysteria2", "port": 8443, "sni": "", "dest": "", "node_name": "jp2", "auto_import": false})
-	if len(ok9) != 9 || len(ok9) != len(vpsDeployParams) {
+	spec := vpsDeploySpec("hysteria2") // B1: common keys + the hysteria2 row
+	if len(ok9) != 9 || len(ok9) != len(spec) {
 		t.Fatalf("payload has %d keys", len(ok9))
 	}
 	for k := range ok9 {
-		if _, known := vpsDeployParams[k]; !known {
+		if _, known := spec[k]; !known {
 			t.Fatalf("payload key %q is not a ubus key", k)
 		}
 	}

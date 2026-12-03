@@ -13,6 +13,7 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/redact"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/task"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
 // rpcd entry for the P2 task methods (blueprint §2.2). This file runs in the
@@ -34,7 +35,7 @@ var taskStartActions = map[string]string{
 func rpcdSignatures() map[string]any {
 	return map[string]any{
 		"status": map[string]any{}, "audit": map[string]any{}, "snapshots": map[string]any{},
-		"task_start_probe": map[string]any{"scope": "string", "groups": "string"}, // B4: optional scope/groups
+		"task_start_probe": map[string]any{"scope": "string", "groups": "string"}, // B4: optional scope/groups (B1: groups may also be a string array)
 		"task_start_sync": map[string]any{}, "task_start_apply": map[string]any{"generation_id": "string"}, // T-C V2-2
 		"task_start_rollback":   map[string]any{"snapshot": "string"},
 		"task_status":           map[string]any{"task_id": "string"},
@@ -64,6 +65,9 @@ func readParams() (map[string]string, bool) {
 	out := map[string]string{}
 	for k, v := range m {
 		s, ok := v.(string)
+		if !ok && k == "groups" { // B1: task_start_probe groups may be a JSON array
+			s, ok = probeGroupsArray(v)
+		}
 		if !ok {
 			return nil, false
 		}
@@ -106,11 +110,18 @@ func callTaskStart(method string) int {
 	if code, msg := checkGenerationEntry(action, params); code != "" {
 		return emitBusiness(method, code, msg)
 	}
+	if _, has := params["groups"]; has && action == "probe" { // B1: names must exist
+		names, known := compiler.GroupNames(compiler.StagingDir(platform.LoadCLIEnv().StagingDir))
+		if probeGroupsUnknown(params, names, known) {
+			return emitVPSFieldError(method, "groups", vault.CodeEnum)
+		}
+	}
 	cfg := platform.LoadPaths()
 	if action != "rollback" && (exists(cfg.TXState) || exists(cfg.Pending)) {
 		return emitBusiness(method, "E_PENDING_TX", "an unfinished transaction exists; only task_start_rollback is allowed")
 	}
-	if left := probeCooldown(params, cfg.EnvCheckCache, time.Now()); left > 0 {
+	probe := action == "probe"
+	if left := probeCooldown(params, cfg.EnvCheckCache, time.Now()); probe && left > 0 {
 		return writeJSON(map[string]any{"ok": false, "schema_version": policy.SchemaVersion, "method": method,
 			"error": "E_RATE_LIMIT", "code": "E_RATE_LIMIT", "retry_after_s": left})
 	}
@@ -124,6 +135,9 @@ func callTaskStart(method string) int {
 		return emitBusiness(method, "E_BUSY", "another task is active")
 	case err != nil:
 		return emitBusiness(method, "E_INTERNAL", "task start failed")
+	}
+	if probe { // B1: only an accepted task starts the scope's cooldown
+		probeCooldownStamp(params, cfg.EnvCheckCache, time.Now())
 	}
 	return writeJSON(map[string]any{
 		"ok": true, "schema_version": policy.SchemaVersion, "method": method,

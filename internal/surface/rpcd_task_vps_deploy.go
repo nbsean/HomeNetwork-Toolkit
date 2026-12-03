@@ -40,10 +40,28 @@ const (
 	codeConfirm      = "E_CONFIRM"
 )
 
-var vpsDeployParams = map[string]paramSpec{
+// vpsDeployCommon are the deploy keys shared by every protocol; each
+// protocol adds its own closed key set from the nezha dispatch table
+// (nezha.DeployProtoParams: all required strings), see vpsDeploySpec.
+var vpsDeployCommon = map[string]paramSpec{
 	"vps_id": {kindInt, true}, "protocol": {kindString, true}, "port": {kindInt, true},
-	"sni": {kindString, true}, "dest": {kindString, true}, "node_name": {kindString, true},
-	"region": {kindString, true}, "auto_import": {kindBool, false}, "deploy_pat": {kindString, true},
+	"node_name": {kindString, true}, "region": {kindString, true}, "auto_import": {kindBool, false},
+	"deploy_pat": {kindString, true},
+}
+
+// vpsDeploySpec is the closed parameter whitelist of one deploy request:
+// the common keys plus the keys of its protocol row (an unknown or
+// non-string protocol gets the union, so it still fails as path protocol).
+func vpsDeploySpec(protocol any) map[string]paramSpec {
+	s, _ := protocol.(string)
+	spec := make(map[string]paramSpec, len(vpsDeployCommon)+2)
+	for k, v := range vpsDeployCommon {
+		spec[k] = v
+	}
+	for _, k := range nezha.DeployProtoParams(s) {
+		spec[k] = paramSpec{kindString, true}
+	}
+	return spec
 }
 
 var vpsCleanupParams = map[string]paramSpec{
@@ -118,10 +136,6 @@ func parseVPSDeploy(raw []byte) (nezha.DeployRequest, []byte, string, bool) {
 // echoed) or is codeConfirm. The PAT is returned as a fresh byte slice
 // copied out of the raw JSON string.
 func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, string, bool) {
-	spec := vpsDeployParams
-	if method == vpsCleanupMethod {
-		spec = vpsCleanupParams
-	}
 	var top map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(bytes.TrimSpace(raw)))
 	if err := dec.Decode(&top); err != nil || top == nil || dec.More() {
@@ -148,6 +162,10 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 		return nezha.DeployRequest{}, nil, "", false
 	}
 	vals["deploy_pat"] = ""
+	spec := vpsCleanupParams
+	if method != vpsCleanupMethod {
+		spec = vpsDeploySpec(vals["protocol"])
+	}
 	for k, v := range vals {
 		if ps, known := spec[k]; !known || !kindOK(ps.kind, v) {
 			return nezha.DeployRequest{}, nil, "", false

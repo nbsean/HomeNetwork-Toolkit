@@ -140,30 +140,21 @@ func hy2Name(s string) bool {
 }
 
 // Validate returns the first offending field ("" when valid). The value is
-// never echoed.
+// never echoed. The protocol fields are checked by the protocol's row of
+// the closed dispatch table (protocols.go).
 func (r DeployRequest) Validate() string {
-	host, port, cut := strings.Cut(r.Dest, ":")
-	dp, err := strconv.Atoi(port)
 	switch {
 	case r.VPSID < 1 || r.VPSID > 1<<31-1:
 		return "vps_id"
 	case r.Mode != "":
 		return r.validateCleanup()
-	case r.Protocol != DeployProtocol && r.Protocol != DeployHy2:
+	}
+	p, ok := lookupProto(r.Protocol)
+	if !ok {
 		return "protocol"
-	case r.Port != 443 && (r.Port < 1024 || r.Port > 65535):
-		return "port"
-	case r.Protocol == DeployHy2:
-		if r.SNI != "" && !hy2Name(r.SNI) {
-			return "sni"
-		}
-		if r.Dest != "" {
-			return "dest"
-		}
-	case !validHost(r.SNI):
-		return "sni"
-	case !cut || !validHost(host) || err != nil || dp < 1 || dp > 65535 || strconv.Itoa(dp) != port:
-		return "dest"
+	}
+	if f := p.validate(r); f != "" {
+		return f
 	}
 	switch {
 	case !reNodeName.MatchString(r.NodeName):
@@ -267,6 +258,9 @@ type DeployOutcome struct {
 	ResultCode, Reason string
 	Stage              int
 	Data               map[string]any
+	// Cleanup is the typed model behind Data of a successful cleanup
+	// (results.go); nil otherwise.
+	Cleanup *CleanupResult
 }
 
 func deployFail(stage int, reason string) DeployOutcome {
@@ -320,7 +314,7 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 	}
 	// B4: a regenerated hysteria2 set (new certificate name, pin and auth)
 	// means every client must re-import the node.
-	data := map[string]any{"sni_changed": strings.Contains(d.out, "replaced by a new hysteria2")}
+	data := DeployResult{SNIChanged: strings.Contains(d.out, "replaced by a new hysteria2")}.Data()
 	if b.short(ctx, needPull) {
 		return DeployOutcome{ResultCode: DeployFailed, Reason: ReasonBudget, Stage: 5, Data: data}
 	}

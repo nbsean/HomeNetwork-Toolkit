@@ -82,7 +82,7 @@ func validateBackupSubs(items []KV) ([]renderBackup, []string) {
 		} else if strings.ToLower(bname) == "primary" {
 			errs = append(errs, fmt.Sprintf("subscriptions.backups[%d].name 禁止与 primary 冲突", bidx))
 		} else if seen[strings.ToLower(bname)] {
-			errs = append(errs, fmt.Sprintf("subscriptions.backups[%d].name 检测到重复备用机场名: %s", bidx, bname))
+			errs = append(errs, fmt.Sprintf("subscriptions.backups[%d].name 检测到重复备用订阅名: %s", bidx, bname))
 		} else {
 			seen[strings.ToLower(bname)] = true
 		}

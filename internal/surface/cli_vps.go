@@ -114,6 +114,13 @@ func cliVPSDeploy(c *cli, req nezha.DeployRequest) int {
 	if pat == nil {
 		return cliNezhaEmit(c, "vps_deploy", map[string]any{"ok": false, "code": codeValidation, "errors": []map[string]string{{"path": "deploy_pat", "code": "pattern"}}})
 	}
+	// B1: same per-action lock as the vps_deploy task runner.
+	lk, err := lockAction("vps_deploy")
+	if err != nil {
+		clear(pat)
+		return cliNezhaEmit(c, "vps_deploy", map[string]any{"ok": false, "code": codeBusy})
+	}
+	defer lk.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
 	out := runVPSDeploy(ctx, req, pat, func(s string) { c.log("vps deploy: " + s) })

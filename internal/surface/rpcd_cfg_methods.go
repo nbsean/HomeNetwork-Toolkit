@@ -21,8 +21,7 @@ func runIntentGet(_ map[string]any) map[string]any {
 	out := intentBody(v.Loaded)
 	out["enums"] = intent.Enums()
 	out["secrets_meta"] = v.Secrets
-	out["capabilities"] = intent.Capabilities()
-	out["contract"] = contractVersion
+	addContract(out, intentCapabilities()) // rpcd_ro_contract.go: contract 2, contract_max, capabilities
 	return out
 }
 

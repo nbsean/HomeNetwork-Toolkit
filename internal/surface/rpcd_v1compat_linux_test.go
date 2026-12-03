@@ -20,8 +20,11 @@ import (
 // on the v1 tree with HOMENET_V1COMPAT_RECORD=1; it is never regenerated
 // on a v2 tree. Timestamps and the temporary root are normalised.
 
-// v2Additive are the only top-level keys v2 may add to a v1 reply.
-var v2Additive = map[string]bool{"contract": true, "result": true, "warn_codes": true, "attribution": true}
+// v2Additive are the only top-level keys v2 may add to a v1 reply, plus
+// the v1.3 B1 Contract v3 keys (contract_max, status.capabilities; the
+// intent_get capabilities sub-keys are v3CapsAdditive).
+var v2Additive = map[string]bool{"contract": true, "result": true, "warn_codes": true, "attribution": true,
+	"contract_max": true, "capabilities": true}
 
 var (
 	reStamp = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`)
@@ -98,11 +101,7 @@ func TestV1CompatAgainstV1Golden(t *testing.T) {
 			continue
 		}
 		gb := g.(map[string]any)["body"].(map[string]any)
-		for a := range v2Additive {
-			if _, inV1 := w.(map[string]any)["body"].(map[string]any)[a]; !inV1 {
-				delete(gb, a)
-			}
-		}
+		stripAdditive(gb, w.(map[string]any)["body"].(map[string]any), v2Additive)
 		gj, _ := json.Marshal(g)
 		wj, _ := json.Marshal(w)
 		if string(gj) != string(wj) {

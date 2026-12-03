@@ -118,7 +118,7 @@ func randSuffix() string {
 // secretPrompts are the three `read -rsp` prompts of interactive_fill_secrets.
 var secretPrompts = [3]string{
 	"  controller_secret（控制面板密钥）: ",
-	"  subscriptions.primary（主机场订阅 URL）: ",
+	"  subscriptions.primary（主上游订阅 URL）: ",
 	"  gist.token（GitHub Fine-grained PAT）: ",
 }
 

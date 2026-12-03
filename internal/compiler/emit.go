@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"sort"
@@ -33,12 +34,16 @@ func q(s string) string {
 	return string(b)
 }
 
+// emitter writes into one bytes.Buffer whose bytes become the config text
+// without a further copy (B1 sync memory).
 type emitter struct {
-	b strings.Builder
+	b bytes.Buffer
 }
 
+const spaces = "                " // >= the deepest indent
+
 func (e *emitter) line(indent int, s string) {
-	e.b.WriteString(strings.Repeat(" ", indent))
+	e.b.WriteString(spaces[:indent])
 	e.b.WriteString(s)
 	e.b.WriteByte('\n')
 }
