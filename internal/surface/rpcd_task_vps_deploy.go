@@ -37,6 +37,7 @@ import (
 const (
 	vpsDeployMethod  = "task_start_vps_deploy"
 	vpsCleanupMethod = "task_start_vps_cleanup"
+	vpsRenewMethod   = "task_start_acme_renew"
 	codeConfirm      = "E_CONFIRM"
 )
 
@@ -71,17 +72,28 @@ var vpsCleanupParams = map[string]paramSpec{
 	"confirm": {kindString, false}, "deploy_pat": {kindString, true},
 }
 
+// vpsRenewParams (v1.3 B3b, task_start_acme_renew, admin): vps_id
+// (whitelisted, else E_NOT_FOUND), host (optional: the issued host by
+// default; hy2_name rule and a vless-ws-tls host of that VPS's cached
+// export, else E_VALIDATION host), force (renew --force, operator-only:
+// CA rate limit), deploy_pat. No confirm: a renewal is non-destructive
+// (the VPS keeps the old pair unless the new one is complete).
+var vpsRenewParams = map[string]paramSpec{
+	"vps_id": {kindInt, true}, "host": {kindString, false}, "force": {kindBool, false}, "deploy_pat": {kindString, true},
+}
+
 func vpsDeploySignatures() map[string]any {
 	return map[string]any{vpsDeployMethod: map[string]any{
 		"vps_id": 0, "protocol": "string", "port": 0, "sni": "string", "dest": "string",
 		"host": "string", "path": "string", "transport": "string", // B2: vless-ws-tls
 		"node_name": "string", "region": "string", "auto_import": true, "deploy_pat": "string"},
-		vpsCleanupMethod: map[string]any{"vps_id": 0, "mode": "string", "protocol": "string", "confirm": "string", "deploy_pat": "string"}}
+		vpsCleanupMethod: map[string]any{"vps_id": 0, "mode": "string", "protocol": "string", "confirm": "string", "deploy_pat": "string"},
+		vpsRenewMethod:   map[string]any{"vps_id": 0, "host": "string", "force": true, "deploy_pat": "string"}} // B3b
 }
 
 func callVPSDeploy() int { return callVPSTask(vpsDeployMethod) }
 
-// callVPSTask is the shared rpcd entry of both methods.
+// callVPSTask is the shared rpcd entry of the VPS task methods.
 func callVPSTask(method string) int {
 	raw, _ := io.ReadAll(io.LimitReader(os.Stdin, maxCfgInput+1))
 	defer clear(raw)
@@ -104,6 +116,9 @@ func callVPSTask(method string) int {
 	} else if field != "" {
 		return emitVPSFieldError(method, field, vault.CodeEnum)
 	}
+	if req.Mode == nezha.RenewMode && req.Host != "" && len(renewNodes(req.VPSID, req.Host)) == 0 {
+		return emitVPSFieldError(method, "host", vault.CodeEnum)
+	}
 	if vpsDeployPendingTx() {
 		return emitBusiness(method, codePendingTx, "an unfinished transaction exists; only task_start_rollback is allowed")
 	}
@@ -111,10 +126,7 @@ func callVPSTask(method string) int {
 	if err != nil {
 		return emitBusiness(method, codeInternal, "cannot resolve own executable")
 	}
-	action := "vps_deploy"
-	if req.Mode != "" {
-		action = "vps_cleanup"
-	}
+	action := vpsActionOf(req.Mode)
 	rec, err := task.Start(task.StartSpec{Dir: platform.TaskRunDir(), Action: action, Params: req.Params(),
 		Exe: exe, Env: os.Environ(), Secret: pat})
 	switch {
@@ -166,7 +178,10 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 	}
 	vals["deploy_pat"] = ""
 	spec := vpsCleanupParams
-	if method != vpsCleanupMethod {
+	switch method {
+	case vpsRenewMethod:
+		spec = vpsRenewParams
+	case vpsDeployMethod:
 		spec = vpsDeploySpec(vals["protocol"])
 	}
 	for k, v := range vals {
@@ -197,6 +212,9 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 		if req.Mode == "" {
 			return req, nil, "mode", true
 		}
+	} else if method == vpsRenewMethod {
+		force, _ := vals["force"].(bool)
+		req = nezha.DeployRequest{VPSID: num("vps_id"), Mode: nezha.RenewMode, Host: str("host"), Force: force}
 	}
 	if f := req.Validate(); f != "" {
 		return req, nil, f, true
@@ -206,7 +224,7 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 		clear(pat)
 		return req, nil, "deploy_pat", true
 	}
-	if req.Mode != "" && str("confirm") != strconv.Itoa(req.VPSID) {
+	if method == vpsCleanupMethod && str("confirm") != strconv.Itoa(req.VPSID) {
 		clear(pat)
 		return req, nil, codeConfirm, true
 	}
@@ -214,6 +232,35 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 }
 
 const codePendingTx = "E_PENDING_TX"
+
+// vpsActionOf is the task action (and action lock) of a request mode.
+func vpsActionOf(mode string) string {
+	switch mode {
+	case "":
+		return "vps_deploy"
+	case nezha.RenewMode:
+		return "vps_renew"
+	}
+	return "vps_cleanup"
+}
+
+// renewNodes returns the router node ids (intent self_nodes ids) of the
+// vless-ws-tls nodes of vps id's cached export served by host ("" = every
+// one); an empty, non-nil slice when the export has such a node but the
+// router imported none. nil = no such export node.
+func renewNodes(id int, host string) []string {
+	exp, reject, err := nezha.ReadExport(cfgDir(), id)
+	if err != nil || reject != "" {
+		return nil
+	}
+	var ids []string
+	for _, n := range exp.Nodes {
+		if n.Fields["protocol"] == nezha.DeployWSTLS && (host == "" || n.Fields["host"] == host) {
+			ids = append(ids, nezha.NodeID(id, n.Name))
+		}
+	}
+	return ids
+}
 
 // vpsDeployPendingTx is the unfinished-transaction gate shared by the rpcd
 // and CLI deploy entries (same files as the task_start_* gate).

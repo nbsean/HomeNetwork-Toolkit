@@ -31,7 +31,10 @@ func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
 		return nil, false
 	}
 	verb, action, failed := "deploy", "vps_deploy", nezha.DeployFailed
-	if req.Mode != "" {
+	switch vpsActionOf(req.Mode) {
+	case "vps_renew": // B3b: its own lock only (a deploy or CLI deploy may run beside it)
+		verb, action, failed = "renew", "vps_renew", "VPS_RENEW_FAILED"
+	case "vps_cleanup":
 		verb, action, failed = "cleanup", "vps_cleanup", "VPS_CLEANUP_FAILED"
 	}
 	return func(ctx context.Context, log io.Writer) task.Result {
@@ -65,6 +68,13 @@ func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
 				out.Cleanup.Hint = "delete_router_nodes_in_luci"
 			}
 			out.Data = out.Cleanup.Data()
+		} else if out.Renew != nil {
+			host := out.Renew.Host
+			if host == "" {
+				host = req.Host
+			}
+			out.Renew.MatchPins(renewPins(req.VPSID, host))
+			out.Data = out.Renew.Data()
 		}
 		return task.Result{ExitCode: code, ResultCode: out.ResultCode, Reason: out.Reason, Data: out.Data}
 	}, true
@@ -99,6 +109,28 @@ func countRouterNodes(doc map[string]any, id int, export []nezha.NodeMeta, proto
 	return n
 }
 
+// renewPins returns the ca_sha256 pins of the router's imported
+// vless-ws-tls nodes of vps id served by host (B3b fingerprint_match).
+func renewPins(id int, host string) []string {
+	ids := renewNodes(id, host)
+	l := readCfgView().Loaded
+	st, code := loadVault(cfgDir())
+	if len(ids) == 0 || !l.Valid || code != "" {
+		return nil
+	}
+	var pins []string
+	nodes, _ := l.Doc["self_nodes"].([]any)
+	for _, x := range nodes {
+		m, _ := x.(map[string]any)
+		ref, _ := m["node_ref"].(string)
+		nid, _ := m["id"].(string)
+		if c, ok := st.Cred(ref); ok && c.Fields["ca_sha256"] != "" && has(ids, nid) {
+			pins = append(pins, c.Fields["ca_sha256"])
+		}
+	}
+	return pins
+}
+
 // runVPSDeploy resolves the persisted read-only configuration and the
 // packaged script, then runs the state machine (shared with the CLI).
 func runVPSDeploy(ctx context.Context, req nezha.DeployRequest, pat []byte, logf func(string)) nezha.DeployOutcome {
@@ -108,7 +140,7 @@ func runVPSDeploy(ctx context.Context, req nezha.DeployRequest, pat []byte, logf
 		clear(pat)
 		return nezha.DeployOutcome{ResultCode: nezha.DeployFailed, Reason: "not_configured"}
 	}
-	script, err := platform.ReadRegularFile(filepath.Join(platform.ShareDir(), filepath.FromSlash(nezha.ScriptRel)), nezha.MaxScriptBytes)
+	script, err := platform.ReadRegularFile(filepath.Join(platform.ShareDir(), filepath.FromSlash(req.ScriptPath())), nezha.MaxScriptBytes)
 	if err != nil {
 		clear(pat)
 		return nezha.DeployOutcome{ResultCode: nezha.DeployFailed, Reason: "script_missing"}
