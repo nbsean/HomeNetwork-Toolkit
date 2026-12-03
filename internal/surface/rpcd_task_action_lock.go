@@ -25,8 +25,10 @@ import (
 // action_busy; the CLI answers E_BUSY. The locks are flock()s on 0600
 // files; os.OpenFile sets O_CLOEXEC, so no child (curl) inherits them.
 
-// actionLockNames maps a task action to its lock file. vps_renew is the B3
-// model only: no method or runner uses it yet.
+// actionLockNames maps a task action to its lock file. vps_renew (B3b,
+// task_start_acme_renew) holds only its own lock: a renewal never changes
+// the deployed configuration, so it may run beside a deploy or cleanup
+// action (the VPS-side script serialises renew and cleanup itself).
 var actionLockNames = map[string]string{
 	"vps_deploy":  "vps-deploy.lock",
 	"vps_cleanup": "vps-cleanup.lock",
