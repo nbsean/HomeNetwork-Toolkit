@@ -71,6 +71,7 @@ func CompileEnv(md Mode, skeleton []byte, env Env) (Validated, error) {
 	if hasFail(bf) {
 		return Validated{}, &CompileError{bf}
 	}
+	m.pruneRegionGroups() // B1: after rules + sub-rules, before every check
 	exp := p.expectOf()
 	fs := append(checkModel(m, exp, ""), checkRuleOrder(rules)...)
 	if hasFail(fs) {

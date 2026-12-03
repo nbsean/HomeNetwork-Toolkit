@@ -232,13 +232,41 @@ func (e *emitter) groups(m *model, p *plan) {
 		}
 		if g.typ != "select" {
 			e.kv(4, "url", q(probeURL))
-			e.kv(4, "interval", strconv.Itoa(p.health))
+			e.kv(4, "interval", strconv.Itoa(staggered(p.health, g.name)))
 			e.kv(4, "lazy", "true")
+			// B1 anti-avalanche: a probe is abandoned after groupTimeoutMS and
+			// a member is marked down only after groupMaxFailed failures.
+			// Group-level only: max-failed-times is a group option, and no G2
+			// fixture proves a health-check timeout key on v1.19.2, so the
+			// provider health-check block is left unchanged.
+			e.kv(4, "timeout", groupTimeoutMS)
+			e.kv(4, "max-failed-times", groupMaxFailed)
 		}
 		if g.typ == "url-test" {
 			e.kv(4, "tolerance", "50")
 		}
 	}
+}
+
+// staggered is the probe interval of one non-select group (B1). All groups
+// used to share health_interval_s and probed in lockstep; each now gets a
+// deterministic offset derived from its name, so it does not depend on the
+// group order or on which other groups exist:
+//
+//	span   = max(health, 0) / 10                 (integer division, ±10 %)
+//	h      = FNV-1a-32(UTF-8 bytes of the name)
+//	offset = int(h mod (2*span+1)) - span        (in [-span, +span])
+//	result = clamp(health + offset, 60, 3600)
+//
+// e.g. health 300 gives an interval in [270, 330].
+func staggered(health int, name string) int {
+	span := max(health, 0) / 10
+	h := uint32(2166136261)
+	for i := 0; i < len(name); i++ {
+		h = (h ^ uint32(name[i])) * 16777619
+	}
+	v := health + int(h%uint32(2*span+1)) - span
+	return min(max(v, 60), 3600)
 }
 
 // groupFilter is the region node filter of a per-subscription region group.

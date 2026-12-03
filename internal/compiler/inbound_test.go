@@ -81,8 +81,15 @@ func TestCompileWithoutListenersIsByteIdentical(t *testing.T) {
 	// Re-recorded for E2 (homenet 1.0.0-20, T-C): rule 0 quicReject is the
 	// only change; with that one rules line removed the text still hashes to
 	// the 1.0.0-19 digests in prev.
-	want := []string{"63b33b837b5cc7f222537301d3df60320c022aa4378ebfd97f9efa89af92abed", "747f54d9f9137bf6612b80d11f1ff7c7dc69cff46f02d39c459453e85f8d6a84"}
-	prev := []string{"17090a077e6dab4b793c68ecaa544ea5c77462bb23e187cd40547a1512a0e973", "b87edeaa2f32c5bf225473dfdc944362da4170e2880ea2cca95966f557a405c2"}
+	// Re-recorded for B1 (homenet 1.0.0-21, T-C): the B1 change classes are
+	// undone by b1Normalize (antiavalanche_test.go) and the result is pinned
+	// in norm. norm was recorded when B1 had only added timeout and
+	// max-failed-times; with those two lines removed that text hashed to the
+	// 1.0.0-20 digests 63b33b83... / 747f54d9... (whose quicReject chain is
+	// above), so the staggered intervals and the region-group pruning are
+	// the only other changes.
+	want := []string{"a09ded20c786273d4498263a7431a33f44091b6892ca9d4e73d35c35be9d92eb", "dcf28d1765386ccf3e7041df05d3f4c30758fb655ecf76ddc543f5fa225e665c"}
+	norm := []string{"2f6f6460653569df132630b923204aabc58e4a6101d59ffb8e7987012eea9da5", "30a556320089d77b0b77582ab168c46f1d57951fcd0d11c560febbd410faa72e"}
 	for i, mod := range []func(map[string]any){
 		func(map[string]any) {},
 		func(d map[string]any) { d["general"] = map[string]any{"rule_profile": "minimal", "ipv6": false} },
@@ -95,9 +102,8 @@ func TestCompileWithoutListenersIsByteIdentical(t *testing.T) {
 			if err != nil || sha256Hex(v.text) != want[i] {
 				t.Fatalf("case %d: v4 output changed without listeners (%v)", i, err)
 			}
-			old := strings.Replace(string(v.text), "rules:\n  - \""+quicReject+"\"\n", "rules:\n", 1)
-			if sha256Hex([]byte(old)) != prev[i] {
-				t.Fatalf("case %d: more than the quicReject line changed", i)
+			if sha256Hex([]byte(b1Normalize(t, string(v.text), 300))) != norm[i] {
+				t.Fatalf("case %d: more than the B1 change classes changed", i)
 			}
 		}
 	}

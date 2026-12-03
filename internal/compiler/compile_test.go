@@ -11,7 +11,7 @@ func TestCompileTwoSubscriptionsGroupsAndProviders(t *testing.T) {
 	v := mustCompile(t, mustV4(t, fixtureDoc()))
 	text := string(v.text)
 	for _, want := range []string{
-		`"✈️ S-a"`, `"✈️ S-b"`, `"🇭🇰 HK-a"`, `"🇺🇸 US-b"`, `"🇭🇰 HK-主备"`, `"🌐 全局FALLBACK"`,
+		`"✈️ S-a"`, `"✈️ S-b"`, `"🌐 全局FALLBACK"`,
 		`"🚀 标准前置"`, `"💰 低成本前置"`, `"🛡️ 自建-main"`, `"🛡️ 自建直连"`, `"🛡️ 自建中转"`,
 		`"🤖 AI专用"`, `"💎 高质量IP专用"`, `"Proxies"`, `"成本优化"`, `"直连优先"`, `"Netflix"`, `"YouTube"`,
 		`"海外流媒体"`, `"中国"`, `"NO-MATCH"`, "  sub_a:\n", `exclude-filter: "(?i)Self-(Direct|Relay)-"`,
@@ -25,6 +25,12 @@ func TestCompileTwoSubscriptionsGroupsAndProviders(t *testing.T) {
 	ua := "    header:\n      User-Agent:\n        - \"clash-verge/v1.7.7\"\n"
 	if n := strings.Count(text, ua); n != 2 || n != strings.Count(text, "type: http\n    url:") {
 		t.Fatalf("provider User-Agent header count %d", n)
+	}
+	// B1: no region group is referenced in this fixture, so all are pruned.
+	for _, gone := range []string{"HK-a", "HK-b", "US-a", "US-b", "HK-主备", "US-主备"} {
+		if strings.Contains(text, gone) {
+			t.Errorf("unreferenced region group %s must be pruned", gone)
+		}
 	}
 	if strings.Count(text, "lazy: false") != 0 || strings.Contains(text, "include-all") {
 		t.Fatal("every provider and group must be lazy, no include-all")

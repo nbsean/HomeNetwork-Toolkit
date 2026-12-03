@@ -35,6 +35,10 @@ const (
 	// providerUA is the subscription User-Agent, identical to the v3
 	// template (OpenClash-v3.1.2-Final.example.yaml provider header).
 	providerUA = "clash-verge/v1.7.7"
+	// groupTimeoutMS / groupMaxFailed are emitted on every non-select group
+	// (B1 anti-avalanche): probe timeout in ms, failures before marking down.
+	groupTimeoutMS = "5000"
+	groupMaxFailed = "5"
 )
 
 // regionTable: flag and subscription node filter per region, in the order
