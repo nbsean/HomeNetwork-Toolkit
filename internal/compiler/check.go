@@ -424,6 +424,8 @@ func (c *checker) relaySPOF() {
 			count[hinge(b)]++
 		}
 	}
+	// Map order does not matter: a strict majority (2k > n) has at most one
+	// winner, and add() dedups an airport already hit through (a).
 	for a, k := range count {
 		if 2*k > n {
 			hit = append(hit, a)

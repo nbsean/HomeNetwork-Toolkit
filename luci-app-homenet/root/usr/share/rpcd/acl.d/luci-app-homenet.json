@@ -42,7 +42,8 @@
 					"inbound_rotate",
 					"inbound_export",
 					"nezha_import",
-					"task_start_vps_deploy"
+					"task_start_vps_deploy",
+					"task_start_vps_cleanup"
 				]
 			}
 		}

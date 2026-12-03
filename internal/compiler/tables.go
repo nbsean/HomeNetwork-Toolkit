@@ -41,6 +41,12 @@ const (
 	// defaults, made explicit so they stay stable across cores.
 	groupTimeoutMS = "5000"
 	groupMaxFailed = "5"
+	// B4 general.network_preset "weak": group interval floor (seconds, also
+	// the provider health-check floor through p.health) and url-test
+	// tolerance; "standard" (or absent) keeps 50 and the intent interval.
+	urlTestTolerance = "50"
+	weakHealthFloor  = 600
+	weakTolerance    = "100"
 )
 
 // regionTable: flag and subscription node filter per region, in the order

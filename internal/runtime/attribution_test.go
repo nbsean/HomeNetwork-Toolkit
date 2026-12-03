@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -27,8 +28,15 @@ func TestProbeV4FailureAttribution(t *testing.T) {
 		}
 		return healthyCurl(args, stdin)
 	}
+	var gotChain []string
+	var gotProv []any
+	f.env.Attrib = func(c []string, p []any) { gotChain, gotProv = c, p } // B4 structured form
 	if _, ok := f.env.ProbeOnce(context.Background(), ""); ok {
 		t.Fatal("a failed egress must fail the pass")
+	}
+	if fmt.Sprint(gotChain) != "[Proxies ✈️ S-a HK 01]" ||
+		fmt.Sprint(gotProv) != "[map[name:sub_a nodes:0 status:empty] map[name:sub_b nodes:2 status:ok]]" {
+		t.Fatalf("attribution data %v %v", gotChain, gotProv)
 	}
 	want := []string{
 		"[homenet][WARN] 失败归因 默认出口: Proxies → ✈️ S-a → HK 01",
@@ -117,13 +125,14 @@ func TestProbeAttributionLastAttemptOnly(t *testing.T) {
 	if _, ok := f.env.ProbeConnectivity(context.Background(), ""); ok {
 		t.Fatal("must fail")
 	}
-	n := 0
-	for _, l := range f.sink.lines {
+	n, at := 0, -1
+	for i, l := range f.sink.lines {
 		if strings.Contains(l, "失败归因 订阅 sub_a") {
-			n++
+			n, at = n+1, i
 		}
 	}
-	if n != 1 || !f.sink.has("[homenet] [probe 3/3] 执行真实数据面双路探活...") {
+	// B3 review P2-3: the one attribution comes after the [probe 3/3] line.
+	if p3 := indexOf(f.sink.lines, "[homenet] [probe 3/3] 执行真实数据面双路探活..."); n != 1 || p3 < 0 || at < p3 {
 		t.Fatalf("want one attribution on the last attempt, got %d:\n%s", n, strings.Join(f.sink.lines, "\n"))
 	}
 }

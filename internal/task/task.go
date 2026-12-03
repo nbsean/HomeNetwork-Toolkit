@@ -36,10 +36,14 @@ const (
 	TimedOut       State = "timed_out"
 )
 
-// Result is the frozen §2.5 action result.
+// Result is the frozen §2.5 action result. Data (B4, Contract v2) is the
+// optional structured result shown as task_status "result": closed tokens,
+// counts and names only, built from []any / map[string]any so every string
+// is re-redacted on write and read.
 type Result struct {
 	ExitCode                         int
 	ResultCode, Reason, GenerationID string
+	Data                             map[string]any
 }
 
 // Action is the frozen §2.5 injected work closure.
@@ -72,6 +76,8 @@ var deadlines = map[string]time.Duration{
 	"nezha_pull": 90 * time.Second,
 	// T-C V2-5: one-click VPS deploy (MCP fs.write/server.exec + pull).
 	"vps_deploy": 300 * time.Second,
+	// B4: VPS cleanup (same MCP stages as the deploy, no pull).
+	"vps_cleanup": 300 * time.Second,
 }
 
 // Deadline returns the ceiling for an action label.
@@ -111,6 +117,7 @@ type Record struct {
 	Reason          string            `json:"reason,omitempty"`
 	GenerationID    string            `json:"generation_id,omitempty"`
 	LogTail         []string          `json:"log_tail"`
+	Result          map[string]any    `json:"result,omitempty"`
 }
 
 func lockPath(dir string) string    { return filepath.Join(dir, "task.lock") }
@@ -127,6 +134,24 @@ func (r *Record) sanitize() {
 		r.Params[k] = field(v)
 	}
 	r.LogTail = clampTail(r.LogTail)
+	cleanAny(r.Result)
+}
+
+// cleanAny applies the field rule to every string inside v, in place.
+func cleanAny(v any) any {
+	switch x := v.(type) {
+	case string:
+		return field(x)
+	case []any:
+		for i := range x {
+			x[i] = cleanAny(x[i])
+		}
+	case map[string]any:
+		for k := range x {
+			x[k] = cleanAny(x[k])
+		}
+	}
+	return v
 }
 
 func clampTail(lines []string) []string {

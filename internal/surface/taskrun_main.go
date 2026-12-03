@@ -34,9 +34,13 @@ func taskRunMain(args []string) int {
 	}
 	defer clear(secret)
 	resolve := func(action string, params map[string]string) (task.Action, bool) {
-		if action == "vps_deploy" { // taskrun_nezha_deploy.go (no txn)
+		if action == "vps_deploy" || action == "vps_cleanup" { // no txn
 			s := secret
 			secret = nil
+			if (params["mode"] != "") != (action == "vps_cleanup") {
+				clear(s)
+				return nil, false
+			}
 			return vpsDeployAction(params, s)
 		}
 		if secret != nil {
@@ -51,7 +55,8 @@ func taskRunMain(args []string) int {
 func resolveTaskAction(action string, params map[string]string) (task.Action, bool) {
 	switch action {
 	case "probe":
-		return probeAction, true
+		groups := probeGroups(params)
+		return func(ctx context.Context, log io.Writer) task.Result { return probeAction(ctx, log, groups) }, true
 	case "nezha_pull": // T-C V2-4: taskrun_nezha_pull.go (no txn)
 		return nezhaPullAction, true
 	case "sync":
@@ -102,14 +107,23 @@ func engineAction(run func(context.Context, *txn.Engine) int) task.Action {
 		if e.Stale {
 			res.ResultCode, res.Reason = "E_STALE", "stale_generation"
 		}
+		// B4 (Contract v2): warn codes of the sync/apply generation, and the
+		// structured attribution of a recovered apply.
+		if e.WarnCodes != nil {
+			res.Data = map[string]any{"warn_codes": e.WarnCodes}
+			if code == txn.ExitRestored && e.Attribution != nil {
+				res.Data["attribution"] = e.Attribution
+			}
+		}
 		return res
 	}
 }
 
 // probeAction is `homenet probe` (no lock, read-only towards live files).
-func probeAction(ctx context.Context, log io.Writer) task.Result {
+func probeAction(ctx context.Context, log io.Writer, groups []string) task.Result {
 	e := newTaskEngine(log)
 	p := e.ProbeEnv(false)
+	p.Groups = groups // B4: nil = v1 direct/relay checks
 	if _, ok := p.ProbeConnectivity(ctx, e.Env.TargetCfg); !ok {
 		return task.Result{ExitCode: 1, ResultCode: "PROBE_FAILED"}
 	}

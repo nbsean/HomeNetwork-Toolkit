@@ -22,6 +22,7 @@ func runIntentGet(_ map[string]any) map[string]any {
 	out["enums"] = intent.Enums()
 	out["secrets_meta"] = v.Secrets
 	out["capabilities"] = intent.Capabilities()
+	out["contract"] = contractVersion
 	return out
 }
 

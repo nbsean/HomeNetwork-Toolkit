@@ -1,0 +1,914 @@
+{
+ "audit#b": {
+  "body": {
+   "collected_at": "\u003cts\u003e",
+   "findings": [
+    {
+     "detail": "pool type differs or unavailable",
+     "id": "self_host_pools",
+     "status": "warn"
+    },
+    {
+     "detail": "not determinable",
+     "id": "sensitive_paypal",
+     "status": "unknown"
+    },
+    {
+     "detail": "not determinable",
+     "id": "sensitive_risk",
+     "status": "unknown"
+    },
+    {
+     "detail": "not determinable",
+     "id": "sensitive_ai",
+     "status": "unknown"
+    },
+    {
+     "detail": "rule providers not determinable",
+     "id": "rule_sets",
+     "status": "unknown"
+    },
+    {
+     "detail": "core not running",
+     "id": "runtime",
+     "status": "warn"
+    }
+   ],
+   "method": "audit",
+   "ok": true,
+   "pools": {
+    "direct": {
+     "filter": "unknown",
+     "name": "🛡️ 自建直连",
+     "state": "未知",
+     "type": null
+    },
+    "relay": {
+     "filter": "unknown",
+     "name": "🛡️ 自建中转",
+     "state": "未知",
+     "type": null
+    }
+   },
+   "ports": {
+    "listening": "未知",
+    "mixed_port": null,
+    "note": "P1 被动只读，不做主动探测"
+   },
+   "rule_sets": {
+    "in_config": null,
+    "on_disk": 0,
+    "state": "未知"
+   },
+   "schema_version": 1,
+   "sensitive_groups": {
+    "ai": {
+     "isolated": null,
+     "name": "🤖 AI 服务"
+    },
+    "paypal": {
+     "isolated": null,
+     "name": "💳 跨区支付（PayPal）"
+    },
+    "risk": {
+     "isolated": null,
+     "name": "🔒 高风险定制"
+    }
+   },
+   "source": "ubus:homenet",
+   "summary": {
+    "fail": 0,
+    "pass": 0,
+    "unknown": 4,
+    "warn": 2
+   }
+  },
+  "rc": 0
+ },
+ "audit_v4#f": {
+  "body": {
+   "findings": [
+    {
+     "code": "skeleton_missing",
+     "path": "skeleton",
+     "severity": "fail"
+    },
+    {
+     "code": "not_applied",
+     "path": "generation",
+     "severity": "info"
+    }
+   ],
+   "generation_id": null,
+   "intent_drift": false,
+   "method": "audit_v4",
+   "mode": "v4",
+   "ok": true,
+   "pass": false,
+   "summary": {
+    "fail": 1,
+    "info": 1,
+    "warn": 0
+   }
+  },
+  "rc": 0
+ },
+ "inbound_export#u": {
+  "body": {
+   "code": "E_NOT_FOUND",
+   "error": "E_NOT_FOUND",
+   "method": "inbound_export",
+   "ok": false
+  },
+  "rc": 0
+ },
+ "inbound_rotate#t": {
+  "body": {
+   "code": "E_INVALID_PARAM",
+   "error": "E_INVALID_PARAM",
+   "method": "inbound_rotate",
+   "ok": false
+  },
+  "rc": 0
+ },
+ "intent_get#d": {
+  "body": {
+   "capabilities": {
+    "features": {
+     "inbound_export": true,
+     "intent_store": true,
+     "nezha_pull": true,
+     "secret_store": true,
+     "v4_compiler": true,
+     "vps_deploy": true
+    },
+    "limits": {
+     "airports": 8,
+     "custom_rules": 256,
+     "domain_list_entries": 64,
+     "intent_bytes": 49152,
+     "lan_allow": 16,
+     "listeners": 4,
+     "pool_members": 16,
+     "secrets_bytes": 262144,
+     "self_nodes": 32,
+     "self_pools": 16,
+     "tunnel_cidrs": 16,
+     "tunnels": 16,
+     "url_length": 2048,
+     "vps_whitelist": 16
+    },
+    "min_core": "v1.19.2",
+    "protocols": [
+     {
+      "cert_required": false,
+      "inbound": true,
+      "inbound_min_core": "v1.19.2",
+      "min_core": "v1.19.2",
+      "name": "ss2022",
+      "outbound": false,
+      "public": true
+     },
+     {
+      "cert_required": true,
+      "inbound": true,
+      "inbound_min_core": "v1.19.34",
+      "min_core": "v1.19.34",
+      "name": "anytls",
+      "outbound": true,
+      "public": true
+     },
+     {
+      "cert_required": true,
+      "inbound": true,
+      "inbound_min_core": "v1.19.3",
+      "min_core": "v1.19.2",
+      "name": "trojan",
+      "outbound": false,
+      "public": true
+     },
+     {
+      "cert_required": false,
+      "inbound": true,
+      "inbound_min_core": "v1.19.2",
+      "min_core": "v1.19.2",
+      "name": "vless-reality",
+      "outbound": true,
+      "public": true
+     },
+     {
+      "cert_required": false,
+      "inbound": true,
+      "inbound_min_core": "v1.19.2",
+      "min_core": "v1.19.2",
+      "name": "socks",
+      "outbound": false,
+      "public": false
+     },
+     {
+      "cert_required": false,
+      "inbound": true,
+      "inbound_min_core": "v1.19.2",
+      "min_core": "v1.19.2",
+      "name": "mixed",
+      "outbound": false,
+      "public": false
+     }
+    ],
+    "schema_version": 1
+   },
+   "enums": {
+    "error_codes": [
+     "required",
+     "unknown_key",
+     "type",
+     "range",
+     "count",
+     "pattern",
+     "enum",
+     "duplicate",
+     "ref_missing",
+     "ref_type",
+     "sensitive",
+     "conflict"
+    ],
+    "find_process_mode": [
+     "off",
+     "strict",
+     "always"
+    ],
+    "geodata_loader": [
+     "memconservative",
+     "standard"
+    ],
+    "listener_modes": [
+     "local",
+     "public"
+    ],
+    "listener_protocols": [
+     "ss2022",
+     "anytls",
+     "trojan",
+     "vless-reality",
+     "socks",
+     "mixed"
+    ],
+    "nezha_tools": [
+     "meta.whoami",
+     "server.list",
+     "server.get",
+     "fs.read"
+    ],
+    "node_modes": [
+     "direct",
+     "relay"
+    ],
+    "node_protocols": [
+     "vless-reality",
+     "anytls",
+     "hysteria2"
+    ],
+    "pool_strategies": [
+     "fallback",
+     "url-test",
+     "load-balance"
+    ],
+    "regions": [
+     "HK",
+     "TW",
+     "JP",
+     "SG",
+     "US",
+     "KR",
+     "GB",
+     "DE"
+    ],
+    "roles": [
+     "standard",
+     "low_cost",
+     "fallback"
+    ],
+    "route_modes": [
+     "split_isolated",
+     "home_direct"
+    ],
+    "rule_profile": [
+     "standard",
+     "no_adblock",
+     "minimal"
+    ],
+    "rule_targets": [
+     "DIRECT",
+     "REJECT",
+     "PROXY",
+     "LOW_COST",
+     "pool:\u003cid\u003e"
+    ],
+    "rule_types": [
+     "DOMAIN",
+     "DOMAIN-SUFFIX",
+     "DOMAIN-KEYWORD",
+     "IP-CIDR",
+     "IP-CIDR6",
+     "GEOSITE",
+     "GEOIP",
+     "DST-PORT",
+     "PROCESS-NAME"
+    ],
+    "secret_types": [
+     "url",
+     "token",
+     "node",
+     "domain_list",
+     "pem_pair",
+     "endpoint",
+     "inbound_cred"
+    ],
+    "sensitive_fallback": [
+     "REJECT",
+     "PROXY"
+    ]
+   },
+   "errors": [],
+   "intent": {
+    "airports": [
+     {
+      "id": "s1",
+      "priority": 1,
+      "role": "standard",
+      "subscription_ref": "sub_a"
+     }
+    ],
+    "custom_rules": [],
+    "general": {
+     "default_landing_pool": null,
+     "find_process_mode": "off",
+     "geodata_loader": "memconservative",
+     "health_interval_s": 300,
+     "ipv6": true,
+     "low_cost_pool": null,
+     "rule_profile": "standard"
+    },
+    "inbound": {
+     "enabled": false,
+     "lan_allow": [],
+     "listeners": []
+    },
+    "nezha": {
+     "enabled": true,
+     "panel_ref": "panel",
+     "pat_ref": "pat",
+     "tools": [],
+     "vps_whitelist": [
+      7
+     ]
+    },
+    "personal_ref": null,
+    "revision": 1,
+    "schema_version": 1,
+    "self_nodes": [
+     {
+      "id": "n1",
+      "mode": "direct",
+      "node_ref": "node_a",
+      "region": "HK",
+      "via": null
+     }
+    ],
+    "self_pools": [],
+    "sensitive": {
+     "ai": {
+      "fail_closed": true,
+      "pools": []
+     },
+     "hq_ip": {
+      "fail_closed": true,
+      "pools": []
+     }
+    },
+    "tunnels": []
+   },
+   "method": "intent_get",
+   "ok": true,
+   "present": true,
+   "revision": 1,
+   "secrets_meta": [
+    {
+     "configured": true,
+     "fingerprint": "\u003cfp\u003e",
+     "host_masked": "ip",
+     "in_use_by": [
+      "self_nodes[0].node_ref"
+     ],
+     "ref": "node_a",
+     "type": "node",
+     "updated_at": "\u003cts\u003e"
+    },
+    {
+     "configured": true,
+     "fingerprint": "\u003cfp\u003e",
+     "host_masked": "*.example.invalid",
+     "in_use_by": [
+      "nezha.panel_ref"
+     ],
+     "ref": "panel",
+     "type": "url",
+     "updated_at": "\u003cts\u003e"
+    },
+    {
+     "configured": true,
+     "fingerprint": "\u003cfp\u003e",
+     "host_masked": null,
+     "in_use_by": [
+      "nezha.pat_ref"
+     ],
+     "ref": "pat",
+     "type": "token",
+     "updated_at": "\u003cts\u003e"
+    },
+    {
+     "configured": true,
+     "fingerprint": "\u003cfp\u003e",
+     "host_masked": "*.example.invalid",
+     "in_use_by": [
+      "airports[0].subscription_ref"
+     ],
+     "ref": "sub_a",
+     "type": "url",
+     "updated_at": "\u003cts\u003e"
+    }
+   ],
+   "sha256_prefix": "f8684df61c0e",
+   "valid": true
+  },
+  "rc": 0
+ },
+ "intent_set#p": {
+  "body": {
+   "code": "E_INVALID_PARAM",
+   "error": "E_INVALID_PARAM",
+   "method": "intent_set",
+   "ok": false
+  },
+  "rc": 0
+ },
+ "intent_set#q": {
+  "body": {
+   "code": "E_CONFLICT",
+   "error": "E_CONFLICT",
+   "method": "intent_set",
+   "ok": false
+  },
+  "rc": 0
+ },
+ "list": {
+  "audit": {},
+  "audit_v4": {},
+  "inbound_export": {
+   "endpoint_override": {},
+   "listener_id": "string"
+  },
+  "inbound_rotate": {
+   "protocol": "string",
+   "ref": "string",
+   "ss_cipher": "string"
+  },
+  "intent_get": {},
+  "intent_set": {
+   "base_revision": 0,
+   "intent": {}
+  },
+  "nezha_import": {
+   "nodes": [],
+   "vps_id": 0
+  },
+  "nezha_status": {},
+  "render_report": {
+   "task_id": "string"
+  },
+  "secret_delete": {
+   "ref": "string"
+  },
+  "secret_list": {},
+  "secret_set": {
+   "fields": {},
+   "ref": "string",
+   "type": "string",
+   "value": "string"
+  },
+  "snapshots": {},
+  "status": {},
+  "task_start_apply": {
+   "generation_id": "string"
+  },
+  "task_start_nezha_pull": {},
+  "task_start_probe": {},
+  "task_start_rollback": {
+   "snapshot": "string"
+  },
+  "task_start_sync": {},
+  "task_start_vps_deploy": {
+   "auto_import": true,
+   "deploy_pat": "string",
+   "dest": "string",
+   "node_name": "string",
+   "port": 0,
+   "protocol": "string",
+   "region": "string",
+   "sni": "string",
+   "vps_id": 0
+  },
+  "task_status": {
+   "task_id": "string"
+  }
+ },
+ "nezha_import#v": {
+  "body": {
+   "code": "E_VALIDATION",
+   "error": "E_VALIDATION",
+   "errors": [
+    {
+     "code": "enum",
+     "path": "vps_id"
+    }
+   ],
+   "method": "nezha_import",
+   "ok": false
+  },
+  "rc": 0
+ },
+ "nezha_import#w": {
+  "body": {
+   "code": "E_NOT_FOUND",
+   "error": "E_NOT_FOUND",
+   "method": "nezha_import",
+   "ok": false
+  },
+  "rc": 0
+ },
+ "nezha_status#g": {
+  "body": {
+   "cache_readable": true,
+   "configured": true,
+   "enabled": true,
+   "export_path": "/etc/homenet-export/nodes.v1.json",
+   "method": "nezha_status",
+   "ok": true,
+   "pulled_at": null,
+   "reason": null,
+   "result_code": null,
+   "vps": [
+    {
+     "export": null,
+     "export_available": false,
+     "export_reject": null,
+     "last_ok_at": null,
+     "last_pull_at": null,
+     "reason": "never_pulled",
+     "status": "unknown",
+     "vps_id": 7
+    }
+   ],
+   "warnings": []
+  },
+  "rc": 0
+ },
+ "no_such_method#}": {
+  "body": {
+   "detail": "unsupported method",
+   "error": "E_USAGE",
+   "method": "no_such_method",
+   "ok": false,
+   "schema_version": 1
+  },
+  "rc": 1
+ },
+ "render_report#h": {
+  "body": {
+   "code": "E_NOT_FOUND",
+   "error": "E_NOT_FOUND",
+   "method": "render_report",
+   "ok": false
+  },
+  "rc": 0
+ },
+ "secret_delete#s": {
+  "body": {
+   "code": "E_NOT_FOUND",
+   "error": "E_NOT_FOUND",
+   "method": "secret_delete",
+   "ok": false
+  },
+  "rc": 0
+ },
+ "secret_list#e": {
+  "body": {
+   "method": "secret_list",
+   "ok": true,
+   "secrets": [
+    {
+     "configured": true,
+     "fingerprint": "\u003cfp\u003e",
+     "host_masked": "ip",
+     "in_use_by": [
+      "self_nodes[0].node_ref"
+     ],
+     "ref": "node_a",
+     "type": "node",
+     "updated_at": "\u003cts\u003e"
+    },
+    {
+     "configured": true,
+     "fingerprint": "\u003cfp\u003e",
+     "host_masked": "*.example.invalid",
+     "in_use_by": [
+      "nezha.panel_ref"
+     ],
+     "ref": "panel",
+     "type": "url",
+     "updated_at": "\u003cts\u003e"
+    },
+    {
+     "configured": true,
+     "fingerprint": "\u003cfp\u003e",
+     "host_masked": null,
+     "in_use_by": [
+      "nezha.pat_ref"
+     ],
+     "ref": "pat",
+     "type": "token",
+     "updated_at": "\u003cts\u003e"
+    },
+    {
+     "configured": true,
+     "fingerprint": "\u003cfp\u003e",
+     "host_masked": "*.example.invalid",
+     "in_use_by": [
+      "airports[0].subscription_ref"
+     ],
+     "ref": "sub_a",
+     "type": "url",
+     "updated_at": "\u003cts\u003e"
+    }
+   ]
+  },
+  "rc": 0
+ },
+ "secret_set#r": {
+  "body": {
+   "code": "E_VALIDATION",
+   "error": "E_VALIDATION",
+   "errors": [
+    {
+     "code": "enum",
+     "path": "type"
+    }
+   ],
+   "method": "secret_set",
+   "ok": false
+  },
+  "rc": 0
+ },
+ "snapshots#c": {
+  "body": {
+   "collected_at": "\u003cts\u003e",
+   "dir": "\u003croot\u003e/backups",
+   "latest_epoch": 0,
+   "latest_mtime": null,
+   "method": "snapshots",
+   "ok": true,
+   "schema_version": 1,
+   "snapshots": [],
+   "source": "ubus:homenet",
+   "total": 0,
+   "truncated": false
+  },
+  "rc": 0
+ },
+ "status#a": {
+  "body": {
+   "collected_at": "\u003cts\u003e",
+   "config": {
+    "config_path": null,
+    "loaded_config": "\u003croot\u003e/oc/OpenClash-v3.1.2-Final.yaml",
+    "loaded_state": "未知",
+    "openclash_dir": "\u003croot\u003e/oc",
+    "present": false,
+    "secrets_mode": null,
+    "secrets_present": false,
+    "source": "uci+filesystem+proc",
+    "state": "未知"
+   },
+   "env": {
+    "cache_state": "missing",
+    "capabilities": {
+     "anytls_in": "unknown",
+     "anytls_out": "unknown",
+     "direct_nameserver": "unknown",
+     "hysteria2": "unknown",
+     "smart": "unknown",
+     "trojan_in": "unknown"
+    },
+    "checked_at": null,
+    "checks": [],
+    "core": {
+     "flavor": "unknown",
+     "version": null
+    },
+    "counts": {
+     "fatal": 0,
+     "info": 0,
+     "warn": 0
+    },
+    "firewall": "unknown",
+    "mem_available_kib": null,
+    "probe_state": "not_run",
+    "schema_version": 1,
+    "source": null,
+    "stale": false,
+    "state": "not_checked"
+   },
+   "memory": {
+    "available_kb": "\u003clive\u003e",
+    "source": "/proc/meminfo",
+    "state": "已加载",
+    "total_kb": "\u003clive\u003e"
+   },
+   "method": "status",
+   "ok": true,
+   "oom": {
+    "count": null,
+    "source": "dmesg",
+    "state": "未知"
+   },
+   "runtime": {
+    "pid": null,
+    "source": "proc",
+    "state": "未知",
+    "uptime_seconds": null
+   },
+   "schema_version": 1,
+   "source": "ubus:homenet",
+   "tx": {
+    "generation_id": null,
+    "history_proven": false,
+    "pending_present": false,
+    "phase": null,
+    "source": "\u003croot\u003e/backups/tx-state.json",
+    "state": "未知",
+    "state_present": false,
+    "updated_at_utc": null
+   },
+   "uci": {
+    "core_type": null,
+    "enable": null,
+    "mixed_port": null,
+    "operation_mode": null,
+    "smart_enable": null
+   },
+   "warnings": [
+    "uci_unavailable",
+    "dmesg_unavailable"
+   ]
+  },
+  "rc": 0
+ },
+ "task_start_apply#n": {
+  "body": {
+   "detail": "invalid generation_id",
+   "error": "E_INVALID_PARAM",
+   "method": "task_start_apply",
+   "ok": false,
+   "schema_version": 1
+  },
+  "rc": 0
+ },
+ "task_start_nezha_pull#m": {
+  "body": {
+   "detail": "parameters must be empty, {} or null",
+   "error": "E_INVALID_PARAM",
+   "method": "task_start_nezha_pull",
+   "ok": false,
+   "schema_version": 1
+  },
+  "rc": 0
+ },
+ "task_start_probe#k": {
+  "body": {
+   "detail": "parameters must be empty, {} or null",
+   "error": "E_INVALID_PARAM",
+   "method": "task_start_probe",
+   "ok": false,
+   "schema_version": 1
+  },
+  "rc": 0
+ },
+ "task_start_rollback#o": {
+  "body": {
+   "detail": "invalid snapshot name",
+   "error": "E_INVALID_PARAM",
+   "method": "task_start_rollback",
+   "ok": false,
+   "schema_version": 1
+  },
+  "rc": 0
+ },
+ "task_start_sync#l": {
+  "body": {
+   "detail": "parameters must be empty, {} or null",
+   "error": "E_INVALID_PARAM",
+   "method": "task_start_sync",
+   "ok": false,
+   "schema_version": 1
+  },
+  "rc": 0
+ },
+ "task_start_vps_deploy#x": {
+  "body": {
+   "code": "E_VALIDATION",
+   "error": "E_VALIDATION",
+   "errors": [
+    {
+     "code": "enum",
+     "path": "vps_id"
+    }
+   ],
+   "method": "task_start_vps_deploy",
+   "ok": false,
+   "schema_version": 1
+  },
+  "rc": 0
+ },
+ "task_start_vps_deploy#y": {
+  "body": {
+   "code": "E_VALIDATION",
+   "error": "E_VALIDATION",
+   "errors": [
+    {
+     "code": "pattern",
+     "path": "dest"
+    }
+   ],
+   "method": "task_start_vps_deploy",
+   "ok": false,
+   "schema_version": 1
+  },
+  "rc": 0
+ },
+ "task_start_vps_deploy#z": {
+  "body": {
+   "code": "E_VALIDATION",
+   "error": "E_VALIDATION",
+   "errors": [
+    {
+     "code": "pattern",
+     "path": "port"
+    }
+   ],
+   "method": "task_start_vps_deploy",
+   "ok": false,
+   "schema_version": 1
+  },
+  "rc": 0
+ },
+ "task_start_vps_deploy#{": {
+  "body": {
+   "detail": "invalid parameters",
+   "error": "E_INVALID_PARAM",
+   "method": "task_start_vps_deploy",
+   "ok": false,
+   "schema_version": 1
+  },
+  "rc": 0
+ },
+ "task_start_vps_deploy#|": {
+  "body": {
+   "detail": "invalid parameters",
+   "error": "E_INVALID_PARAM",
+   "method": "task_start_vps_deploy",
+   "ok": false,
+   "schema_version": 1
+  },
+  "rc": 0
+ },
+ "task_status#i": {
+  "body": {
+   "detail": "task not found",
+   "error": "E_NOT_FOUND",
+   "method": "task_status",
+   "ok": false,
+   "schema_version": 1
+  },
+  "rc": 0
+ },
+ "task_status#j": {
+  "body": {
+   "detail": "task_id is required and must match the task id format",
+   "error": "E_INVALID_PARAM",
+   "method": "task_status",
+   "ok": false,
+   "schema_version": 1
+  },
+  "rc": 0
+ }
+}

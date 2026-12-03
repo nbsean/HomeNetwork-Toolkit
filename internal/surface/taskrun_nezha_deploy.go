@@ -30,16 +30,52 @@ func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
 		clear(pat)
 		return nil, false
 	}
+	verb := "deploy"
+	if req.Mode != "" {
+		verb = "cleanup"
+	}
 	return func(ctx context.Context, log io.Writer) task.Result {
 		defer clear(pat)
-		out := runVPSDeploy(ctx, req, pat, func(s string) { fmt.Fprintln(log, "[homenet] vps deploy: "+s) })
+		out := runVPSDeploy(ctx, req, pat, func(s string) { fmt.Fprintln(log, "[homenet] vps "+verb+": "+s) })
 		code := 0
 		if out.ResultCode == nezha.DeployFailed {
 			code = 1
-			fmt.Fprintf(log, "[homenet][ERR] vps deploy: stage %d failed (%s)\n", out.Stage, out.Reason)
+			fmt.Fprintf(log, "[homenet][ERR] vps %s: stage %d failed (%s)\n", verb, out.Stage, out.Reason)
+			if req.Mode != "" {
+				out.ResultCode = "VPS_CLEANUP_FAILED"
+			}
+		} else if req.Mode != "" {
+			// B4: router-side imported nodes are never deleted; count them.
+			n := routerNodesLeft(req.VPSID)
+			out.Data["router_nodes_left"] = n
+			if n > 0 {
+				out.Data["hint"] = "delete_router_nodes_in_luci"
+			}
 		}
-		return task.Result{ExitCode: code, ResultCode: out.ResultCode, Reason: out.Reason}
+		return task.Result{ExitCode: code, ResultCode: out.ResultCode, Reason: out.Reason, Data: out.Data}
 	}, true
+}
+
+// routerNodesLeft counts the intent self_nodes imported from this VPS (ids
+// derived from the cached export's node names).
+func routerNodesLeft(id int) int {
+	st, _ := nezha.LoadState(platform.EtcDir())
+	v, _ := st.Find(id)
+	l := readCfgView().Loaded
+	n := 0
+	if v.Export == nil || !l.Valid {
+		return n
+	}
+	nodes, _ := l.Doc["self_nodes"].([]any)
+	for _, x := range nodes {
+		m, _ := x.(map[string]any)
+		for _, e := range v.Export.Nodes {
+			if m["id"] == nezha.NodeID(id, e.Name) {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // runVPSDeploy resolves the persisted read-only configuration and the

@@ -250,7 +250,7 @@ func (e *emitter) groups(m *model, p *plan) {
 			e.kv(4, "max-failed-times", groupMaxFailed)
 		}
 		if g.typ == "url-test" {
-			e.kv(4, "tolerance", "50")
+			e.kv(4, "tolerance", orDefault(p.tolerance, urlTestTolerance))
 		}
 	}
 }
