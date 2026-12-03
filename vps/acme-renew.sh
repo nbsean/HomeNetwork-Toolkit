@@ -139,6 +139,12 @@ on_exit() {
 	release_lock
 }
 trap on_exit EXIT
+# systemd stops a run past TimeoutStartSec with SIGTERM (then SIGKILL):
+# exit through on_exit so the lock is released; after a SIGKILL the lock
+# keeps a dead pid and the next run steals it (acquire_lock above).
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
 
 # ---- the operator's ACME client ----
 detect_client() {
@@ -341,6 +347,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=30min
 Environment=HOME=/root
 EnvironmentFile=-/etc/homenet-xray/acme.env
 ExecStart=/bin/sh /var/lib/homenet-deploy/acme-renew.sh renew

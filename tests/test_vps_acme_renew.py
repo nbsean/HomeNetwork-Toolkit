@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -465,6 +466,43 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("already running", res.stderr)
         self.assertEqual(self._log("acme"), "")
+
+    def test_stale_lock_after_kill_is_recovered(self) -> None:
+        """Review P2-1: a renewal killed by systemd (TimeoutStartSec, SIGKILL)
+        leaves cleanup.lock with a dead pid; the next run steals it."""
+        self.assertEqual(self._issue("a", 10).returncode, 0)
+        self.assertIn("TimeoutStartSec=30min", self._read(SVC_REL).decode())
+        dead = subprocess.Popen(["sh", "-c", "exit 0"])
+        dead.wait()
+        lock = os.path.join(self.root, "var/lib/homenet-deploy/cleanup.lock")
+        os.makedirs(lock)
+        with open(os.path.join(lock, "pid"), "w", encoding="utf-8") as fh:
+            fh.write("%d\n" % dead.pid)
+        self._pair("b", 80)
+        self._next("b")
+        res = self._acme("renew")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self._state()["last_result"], "renewed")
+        self.assertFalse(os.path.exists(lock))
+        self.assertEqual([f for f in os.listdir(os.path.dirname(lock)) if "lock" in f], [])
+
+    def test_sigterm_releases_lock(self) -> None:
+        """Review P2-1: SIGTERM (systemd stop / timeout) exits through the
+        EXIT trap, so the lock does not outlive the run."""
+        self.assertEqual(self._issue("a", 10).returncode, 0)
+        self._exe(os.path.join(self.home, ".acme.sh", "acme.sh"), "#!/bin/sh\necho \"$*\" >> \"$FAKE_LOG/acme\"\nexec sleep 30\n")
+        self._clear("acme")
+        proc = subprocess.Popen(["sh", ACME, "renew"], env=self._env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+        lock = os.path.join(self.root, "var/lib/homenet-deploy/cleanup.lock")
+        for _ in range(100):
+            if self._log("acme"):
+                break
+            subprocess.run(["sleep", "0.1"])
+        self.assertTrue(os.path.exists(lock))
+        os.killpg(proc.pid, signal.SIGTERM)  # systemd KillMode=control-group
+        self.assertEqual(proc.wait(timeout=60), 143)
+        self.assertFalse(os.path.exists(lock))
 
     # ---- timer ----
     def test_install_timer_idempotent(self) -> None:
