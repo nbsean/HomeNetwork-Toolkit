@@ -1,8 +1,11 @@
 package runtime
 
 import (
+	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 )
 
 // v4 probe branch (T-C V2-2): providers are sub_<id>; there is no
@@ -37,6 +40,10 @@ func (r *probeRun) subProviders() (string, string, bool) {
 		r.allOK = false
 		return code, body, false
 	}
+	if r.p.NoSubs {
+		r.p.Log("NOT_RUN subscription-providers: 意图未定义订阅（纯自建）")
+		return code, body, false
+	}
 	ok, n, total := subSummary(body)
 	line := "subscription-providers (providers=" + strconv.Itoa(n) + ", total=" + strconv.Itoa(total) + ")"
 	if ok {
@@ -46,4 +53,36 @@ func (r *probeRun) subProviders() (string, string, bool) {
 		r.allOK = false
 	}
 	return code, body, false
+}
+
+// attribute (B2) runs after a failed v4 probe pass: the live Proxies
+// selection chain ("now", at most 3 hops) from the loopback controller and
+// the node count of every sub_* provider from the /providers/proxies body
+// already read (0 = the fetch failed or was refused, e.g. HTTP 403). Names
+// and counts only, each line redacted.
+func (r *probeRun) attribute(provBody string) {
+	chain, name := "Proxies", "Proxies"
+	for i := 0; i < 3; i++ {
+		_, body := r.ctrlGet("http://" + r.ctrlBind + "/proxies/" + policy.URLQuote(name))
+		root, _ := decodeJSONObject(body)
+		now, _ := root["now"].(string)
+		if now == "" || now == name {
+			break
+		}
+		chain, name = chain+" → "+now, now
+	}
+	r.p.Warn(redacted("失败归因 默认出口: " + chain))
+	root, _ := decodeJSONObject(provBody)
+	provs, _ := root["providers"].(map[string]any)
+	var names []string
+	for k := range provs {
+		if strings.HasPrefix(k, "sub_") {
+			names = append(names, k)
+		}
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		n, _ := proxiesLen(provs[k])
+		r.p.Warn(redacted("失败归因 订阅 " + k + ": 节点数=" + strconv.Itoa(n)))
+	}
 }

@@ -157,6 +157,7 @@ func (e *Engine) phaseProbe(ctx context.Context) bool {
 	default:
 		e.Warn("探活或运行态策略校验异常退出 (" + strconv.Itoa(rc) + ")，触发自动快照回滚！")
 	}
+	e.attributeFailure() // B2
 	return false
 }
 

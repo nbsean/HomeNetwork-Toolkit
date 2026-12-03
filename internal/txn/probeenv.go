@@ -29,11 +29,22 @@ func (e *Engine) ProbeEnv(inApply bool) runtime.ProbeEnv {
 		DatapathVerify:  e.Env.ProbeDatapathVerify,
 		InApply:         inApply,
 		V4:              e.v4 != nil,
+		NoSubs:          e.v4 != nil && len(e.v4Airports()) == 0,
 		Log:             e.Log,
 		Warn:            e.Warn,
 		Sleep:           func(s int) { e.sleep(context.Background(), s) },
 		Look:            e.Look,
 	}
+}
+
+// v4Airports is the airports list of the bound v4 intent (nil outside v4;
+// empty in the B2 pure self-hosted mode).
+func (e *Engine) v4Airports() []any {
+	if e.v4 == nil {
+		return nil
+	}
+	a, _ := e.v4.mode.Intent.Doc["airports"].([]any)
+	return a
 }
 
 // probePhase ports the PROBING subshell (homenet:2670-2681): wait for

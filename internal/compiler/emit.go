@@ -180,6 +180,10 @@ func (e *emitter) optional(k, v string) {
 }
 
 func (e *emitter) providers(p *plan, st *vault.Store, subRefs map[string]string) error {
+	if len(p.subs) == 0 {
+		e.line(0, "proxy-providers: {}") // B2 pure self-hosted
+		return nil
+	}
 	e.line(0, "proxy-providers:")
 	for _, s := range p.subs {
 		c, ok := st.Cred(subRefs[s.id])
@@ -234,8 +238,11 @@ func (e *emitter) groups(m *model, p *plan) {
 			e.kv(4, "url", q(probeURL))
 			e.kv(4, "interval", strconv.Itoa(staggered(p.health, g.name)))
 			e.kv(4, "lazy", "true")
-			// B1 anti-avalanche: a probe is abandoned after groupTimeoutMS and
-			// a member is marked down only after groupMaxFailed failures.
+			// B1 anti-avalanche: a probe is abandoned after groupTimeoutMS, and
+			// groupMaxFailed dial failures through the group trigger a forced
+			// health check (Mihomo max-failed-times; it does not mark a member
+			// down by itself). 5000 / 5 equal Mihomo's defaults: the keys make
+			// them explicit and stable across cores.
 			// Group-level only: max-failed-times is a group option, and no G2
 			// fixture proves a health-check timeout key on v1.19.2, so the
 			// provider health-check block is left unchanged.
