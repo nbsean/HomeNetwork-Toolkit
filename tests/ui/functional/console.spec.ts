@@ -123,8 +123,8 @@ test('task_start_vps_deploy is a registered admin method: PENDING is [], never s
     return { a: a.code, b: b.code, pending: HN.PENDING_METHODS, real: HN.REAL_METHODS.length, has: HN.REAL_METHODS.includes('task_start_vps_deploy'),
       modes: HN.NODE_MODES === undefined };
   });
-  expect(r).toEqual({ a: 'UI_NOT_INTEGRATED', b: 'UI_NOT_INTEGRATED', pending: [], real: 21, has: true, modes: true });
-  expect(REAL_METHODS).toHaveLength(21);
+  expect(r).toEqual({ a: 'UI_NOT_INTEGRATED', b: 'UI_NOT_INTEGRATED', pending: [], real: 22, has: true, modes: true });
+  expect(REAL_METHODS).toHaveLength(22);
   expect(REAL_METHODS).toContain('task_start_vps_deploy');
   expect(callsOf(await stub.log(), 'task_start_vps_deploy')).toEqual([]);
   // Open the dialog, fill it and close it: still nothing sent.

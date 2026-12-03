@@ -297,13 +297,14 @@ export function writesOf(l: StubLog, method?: string) {
   return l.log.filter((e) => e.object === 'homenet' && /^task_start_/.test(e.method) && (!method || e.method === method));
 }
 
-/** The 21 methods registered by the homenet rpcd plugin (rpcd ACL file). Since PR-UI-3
+/** The 22 methods of the homenet rpcd plugin (U1: + task_start_vps_cleanup, Contract v2, admin) (rpcd ACL file). Since PR-UI-3
  * task_start_vps_deploy is a registered admin method used only by the one-click deploy dialog:
  * tests assert it is sent exactly once per explicit submit and never by page visits. */
 export const REAL_METHODS = [
   'status', 'audit', 'snapshots', 'task_status', 'intent_get', 'secret_list', 'audit_v4', 'render_report', 'nezha_status',
   'task_start_probe', 'task_start_nezha_pull', 'task_start_sync', 'task_start_apply', 'task_start_rollback',
-  'intent_set', 'secret_set', 'secret_delete', 'inbound_rotate', 'inbound_export', 'nezha_import', 'task_start_vps_deploy'
+  'intent_set', 'secret_set', 'secret_delete', 'inbound_rotate', 'inbound_export', 'nezha_import', 'task_start_vps_deploy',
+  'task_start_vps_cleanup'
 ] as const;
 
 /** Methods the routing / inbound / Nezha pages call (pr-ui2-exec.yaml methods_called_by_new_pages). */
@@ -325,7 +326,7 @@ export const CANARY_PAT = 'nzp_qa-canary-deploy-7f3a0c';
 
 /** rpcd ACL groups (hn-core.js REAL): methods a diag / read account is refused. */
 export const ADMIN_ONLY = ['task_start_sync', 'task_start_apply', 'task_start_rollback', 'intent_set', 'secret_set', 'secret_delete',
-  'inbound_rotate', 'inbound_export', 'nezha_import', 'task_start_vps_deploy'];
+  'inbound_rotate', 'inbound_export', 'nezha_import', 'task_start_vps_deploy', 'task_start_vps_cleanup'];
 export const DIAG_DENY = ADMIN_ONLY;
 export const READ_DENY = [...ADMIN_ONLY, 'task_start_probe', 'task_start_nezha_pull'];
 
