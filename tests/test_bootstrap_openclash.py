@@ -60,6 +60,7 @@ class TestBootstrapOpenClash(unittest.TestCase):
             os.makedirs(d)
         self._w("etc/openwrt_release", "DISTRIB_ID='OpenWrt'\nDISTRIB_RELEASE='23.05.5'\n")
         self._w("etc/opkg.conf", "dest root /\noption check_signature\n")
+        self._w("tmp/sysinfo/board_name", "generic-x86-64\n")  # a clean x86 OpenWrt identity
         os.makedirs(os.path.join(self.root, "usr/lib/opkg/info"))
         self._exe(os.path.join(self.root, "sbin/fw4"), "#!/bin/sh\n")
         self._exe(os.path.join(self.bin, "opkg"), FAKE_OPKG)
@@ -202,6 +203,50 @@ class TestBootstrapOpenClash(unittest.TestCase):
             self.assertIn("GL-BE3600 detected", res.stderr)
         self.assertEqual(self._tree(), before)
         self.assertEqual(self._pm(), "")
+
+    def test_be3600_detected_from_every_identity_source(self) -> None:
+        """Review P2-2: GL-BE3600 is refused whatever source names it
+        (board_name, sysinfo model, device-tree model with its NUL, or the
+        board.json model id / name), --force or not; the default x86 board
+        name stays allowed."""
+        os.remove(os.path.join(self.root, "tmp/sysinfo/board_name"))
+        cases = {
+            "board_name": ("tmp/sysinfo/board_name", "glinet,gl-be3600\n"),
+            "sysinfo model": ("tmp/sysinfo/model", "GL.iNet GL-BE3600\n"),
+            "device-tree": ("proc/device-tree/model", "GL.iNet GL-BE3600\x00"),
+            "board.json id": ("etc/board.json", '{\n\t"model": {\n\t\t"id": "glinet,gl-be3600",\n\t\t"name": "Router"\n\t}\n}\n'),
+            "board.json name": ("etc/board.json", '{\n\t"model": {\n\t\t"id": "x",\n\t\t"name": "GL.iNet GL-BE3600"\n\t}\n}\n'),
+        }
+        for label, (rel, body) in cases.items():
+            with self.subTest(source=label):
+                self._w(rel, body)
+                before = self._tree()
+                for args in ((), ("--force",), ("--apply", "--force")):
+                    res = self._run(*args)
+                    self.assertEqual(res.returncode, 1, (label, args))
+                    self.assertIn("GL-BE3600 detected", res.stderr)
+                self.assertEqual(self._tree(), before)
+                os.remove(os.path.join(self.root, rel))
+        self.assertEqual(self._pm(), "")
+
+    def test_gl_inet_model_without_board_name_refused(self) -> None:
+        os.remove(os.path.join(self.root, "tmp/sysinfo/board_name"))
+        self._w("proc/device-tree/model", "GL.iNet GL-MT6000\x00")
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("GL.iNet firmware detected", res.stderr)
+        self.assertEqual(self._run("--force").returncode, 0)
+
+    def test_unknown_identity_refused_unless_force(self) -> None:
+        os.remove(os.path.join(self.root, "tmp/sysinfo/board_name"))
+        before = self._tree()
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("device model unknown", res.stderr)
+        self.assertEqual(self._tree(), before)
+        res = self._run("--force")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("check only: nothing changed", res.stdout)
 
     def test_apk_package_manager(self) -> None:
         os.makedirs(os.path.join(self.root, "lib/apk/db"))

@@ -26,8 +26,9 @@
 #     change is reported as an error;
 #   - dnsmasq is never swapped for dnsmasq-full automatically (that removes
 #     the running DNS server): it is reported as action_required;
-#   - it refuses to run on GL.iNet firmware (unless --force) and always on
-#     a GL-BE3600, whatever the options.
+#   - it refuses to run on GL.iNet firmware or an unidentifiable device
+#     (unless --force) and always on a GL-BE3600 (board_name, sysinfo /
+#     device-tree model or board.json), whatever the options.
 #
 # The dependency list mirrors the router environment check (homenet doctor
 # --env, internal/runtime/envcheck.go) plus the TPROXY module of the
@@ -66,21 +67,41 @@ if [ -n "$IPK$PIN" ]; then
 fi
 
 # ---- guard: never on GL.iNet firmware (GL-BE3600: never, even --force) ----
-BOARD=""
-[ -r "$R/tmp/sysinfo/board_name" ] && BOARD=$(tr '[:upper:]' '[:lower:]' < "$R/tmp/sysinfo/board_name")
-case "$BOARD" in
-	*be3600*) die "GL-BE3600 detected: this script never runs on it (clean environments only); nothing changed" ;;
+# Identity sources (lowercased, joined): /tmp/sysinfo/board_name and
+# /tmp/sysinfo/model, /proc/device-tree/model (NUL-terminated) and the
+# model id / name of /etc/board.json. Any source naming a BE3600 refuses
+# unconditionally; GL.iNet firmware markers refuse unless --force; when no
+# source is readable at all the device is unidentified: refused unless
+# --force (the BE3600 refusal still applies to every source that exists).
+IDENT="" SEEN=0
+for f in /tmp/sysinfo/board_name /tmp/sysinfo/model /proc/device-tree/model; do
+	if [ -r "$R$f" ] && [ -s "$R$f" ]; then
+		IDENT="$IDENT $(tr -d '\000' < "$R$f" | tr '[:upper:]' '[:lower:]')"
+		SEEN=1
+	fi
+done
+if [ -r "$R/etc/board.json" ] && [ -s "$R/etc/board.json" ]; then
+	# the "model" object's "id" and "name" (one line each in the
+	# board_detect output; the values are matched case-insensitively)
+	IDENT="$IDENT $(sed -nE 's/^[[:space:]]*"(id|name)"[[:space:]]*:[[:space:]]*"([^"]*)".*/\2/p' "$R/etc/board.json" | tr '[:upper:]' '[:lower:]' | tr '\n' ' ')"
+	SEEN=1
+fi
+case "$IDENT" in
+	*be3600*|*"be 3600"*|*be-3600*) die "GL-BE3600 detected: this script never runs on it (clean environments only); nothing changed" ;;
 esac
 GL=0
 if [ -e "$R/etc/glversion" ] || [ -d "$R/usr/share/glinet" ]; then
 	GL=1
 fi
-case "$BOARD" in glinet*|gl-*) GL=1 ;; esac
+case "$IDENT" in *glinet*|*gl.inet*|*gl-inet*|*" gl-"*) GL=1 ;; esac
 if [ -r "$R/etc/openwrt_release" ] && grep -qi 'gl[.-]*inet' "$R/etc/openwrt_release"; then
 	GL=1
 fi
 if [ "$GL" = 1 ] && [ "$FORCE" = 0 ]; then
 	die "GL.iNet firmware detected: refused (clean OpenWrt only; --force overrides, never on a GL-BE3600); nothing changed"
+fi
+if [ "$SEEN" = 0 ] && [ "$FORCE" = 0 ]; then
+	die "device model unknown (no board_name, device-tree model or board.json): refused (--force overrides); nothing changed"
 fi
 
 # ---- detection ----
