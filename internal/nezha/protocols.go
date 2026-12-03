@@ -5,6 +5,8 @@ package nezha
 import (
 	"strconv"
 	"strings"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
 // Per-protocol closed validator dispatch table of task_start_vps_deploy
@@ -21,11 +23,10 @@ import (
 // Only registered protocols are deployable or removable (cleanup); the
 // table is closed: nothing outside it is ever rendered into a command.
 //
-// B2 slot (reserved, NOT registered): "vless-ws-tls" (VLESS + WS/XHTTP +
-// TLS via a CDN) will add one row here with its own params (e.g. the
-// operator-supplied CDN host and path) and validator, plus its
-// renderCommand flags. Until then it is refused as an unknown protocol.
-const ReservedWSTLS = "vless-ws-tls"
+// v1.3 B2 fills the reserved slot: "vless-ws-tls" (VLESS + WS/XHTTP + TLS
+// behind a CDN) takes the operator-supplied host, path and transport
+// instead of sni / dest, and has its own command template (deploy.go).
+const DeployWSTLS = "vless-ws-tls"
 
 type deployProto struct {
 	name     string
@@ -36,7 +37,7 @@ type deployProto struct {
 var deployProtos = []deployProto{
 	{name: DeployHy2, params: []string{"sni", "dest"}, validate: validateHy2},
 	{name: DeployProtocol, params: []string{"sni", "dest"}, validate: validateReality},
-	// {name: ReservedWSTLS, ...} — B2, see above.
+	{name: DeployWSTLS, params: []string{"host", "path", "transport"}, validate: validateWSTLS},
 }
 
 func lookupProto(name string) (*deployProto, bool) {
@@ -58,12 +59,13 @@ func DeployProtocols() []string {
 	return out
 }
 
-// DeployProtoParams is the closed protocol-specific key set of protocol;
-// for an unregistered protocol it is the union over the table, so an
-// unknown protocol is still reported as E_VALIDATION path "protocol".
-func DeployProtoParams(protocol string) []string {
+// DeployProtoParams is the closed protocol-specific key set of protocol
+// (known=true: all required). For an unregistered protocol it is the union
+// over the table (known=false: all optional), so an unknown protocol is
+// still reported as E_VALIDATION path "protocol".
+func DeployProtoParams(protocol string) (keys []string, known bool) {
 	if p, ok := lookupProto(protocol); ok {
-		return p.params
+		return p.params, true
 	}
 	var out []string
 	for _, p := range deployProtos {
@@ -73,7 +75,7 @@ func DeployProtoParams(protocol string) []string {
 			}
 		}
 	}
-	return out
+	return out, false
 }
 
 // deployPortOK: 443, or an unprivileged port.
@@ -86,6 +88,8 @@ func validateReality(r DeployRequest) string {
 	switch {
 	case !deployPortOK(r.Port):
 		return "port"
+	case r.Host != "" || r.Path != "" || r.Transport != "":
+		return wsOnly(r)
 	case !validHost(r.SNI):
 		return "sni"
 	case !cut || !validHost(host) || err != nil || dp < 1 || dp > 65535 || strconv.Itoa(dp) != port:
@@ -104,6 +108,41 @@ func validateHy2(r DeployRequest) string {
 		return "sni"
 	case r.Dest != "":
 		return "dest"
+	case r.Host != "" || r.Path != "" || r.Transport != "":
+		return wsOnly(r)
+	}
+	return ""
+}
+
+// wsOnly names the first vless-ws-tls-only field set on another protocol.
+func wsOnly(r DeployRequest) string {
+	switch {
+	case r.Host != "":
+		return "host"
+	case r.Path != "":
+		return "path"
+	}
+	return "transport"
+}
+
+// validateWSTLS (v1.3 B2): host is the CDN / own domain, with the hy2Name
+// rule (lowercase DNS name of 2+ labels, no IP literal, neutral); path is
+// vault.ValidWSPath and neutral (deploy-node.sh ws_path); transport is ws
+// or xhttp; sni and dest are never sent.
+func validateWSTLS(r DeployRequest) string {
+	switch {
+	case !deployPortOK(r.Port):
+		return "port"
+	case r.SNI != "":
+		return "sni"
+	case r.Dest != "":
+		return "dest"
+	case !hy2Name(r.Host):
+		return "host"
+	case !vault.ValidWSPath(r.Path) || !neutralName(r.Path):
+		return "path"
+	case r.Transport != "ws" && r.Transport != "xhttp":
+		return "transport"
 	}
 	return ""
 }

@@ -143,13 +143,18 @@ for f in v4-plain-base v4-inbound-base; do
   grep -q '^    type: hysteria2$' "$V4FIX/cfg/$f.yaml" || { echo "FAIL: $f.yaml has no hysteria2 self node"; exit 1; }
   if grep -Eq 'skip-cert-verify|obfs' "$V4FIX/cfg/$f.yaml"; then echo "FAIL: $f.yaml carries skip-cert-verify/obfs"; exit 1; fi
 done
-for f in v4-plain-base v4-inbound-base v4-selfhosted-base; do
+for f in v4-plain-base v4-inbound-base v4-selfhosted-base v4-wstls-base; do
   grep -qx 'accepted' "$V4FIX/cfg/$f.v1.19.2" || { echo "FAIL: $f must be accepted for v1.19.2"; exit 1; }
 done
 # B2: the pure self-hosted config has no subscription provider or group.
 grep -qx 'proxy-providers: {}' "$V4FIX/cfg/v4-selfhosted-base.yaml" || { echo "FAIL: v4-selfhosted-base.yaml must have an empty proxy-providers map"; exit 1; }
 if grep -Eq 'sub_|✈️ S-|标准前置|全局FALLBACK' "$V4FIX/cfg/v4-selfhosted-base.yaml"; then echo "FAIL: v4-selfhosted-base.yaml carries a subscription group"; exit 1; fi
-for f in v4-plain v4-inbound-full; do
+# v1.3 B2: vless-ws-tls behind a CDN: ws on both cores, xhttp gated to
+# v1.19.34 (no xhttp-opts before mihomo v1.19.22); never skip-cert-verify.
+grep -q '^    network: ws$' "$V4FIX/cfg/v4-wstls-base.yaml" && grep -q '^    ws-opts:$' "$V4FIX/cfg/v4-wstls-base.yaml" || { echo "FAIL: v4-wstls-base.yaml has no ws vless node"; exit 1; }
+grep -q '^    xhttp-opts:$' "$V4FIX/cfg/v4-wstls-xhttp.yaml" || { echo "FAIL: v4-wstls-xhttp.yaml has no xhttp vless node"; exit 1; }
+if grep -q 'skip-cert-verify' "$V4FIX/cfg/v4-wstls-base.yaml" "$V4FIX/cfg/v4-wstls-xhttp.yaml"; then echo "FAIL: vless-ws-tls carries skip-cert-verify"; exit 1; fi
+for f in v4-plain v4-inbound-full v4-wstls-xhttp; do
   grep -q '^refused:.*core_version' "$V4FIX/cfg/$f.v1.19.2" || { echo "FAIL: $f must be refused for v1.19.2"; exit 1; }
   echo "$f on v1.19.2: $(cat "$V4FIX/cfg/$f.v1.19.2") (compiler refusal, as required)"
 done
@@ -200,10 +205,10 @@ for ver in v1.19.2 v1.19.34; do
   rm -rf "$NEG"
 done
 # portable-anytls.yaml is v1.19.34 only (no anytls outbound on v1.19.2).
-for cfg in v4-plain-base.yaml v4-selfhosted-base.yaml v4-inbound-base.yaml portable-ss2022.yaml portable-vless_reality.yaml portable-trojan.yaml; do
+for cfg in v4-plain-base.yaml v4-selfhosted-base.yaml v4-wstls-base.yaml v4-inbound-base.yaml portable-ss2022.yaml portable-vless_reality.yaml portable-trojan.yaml; do
   v4t v1.19.2 "$cfg"
 done
-for cfg in v4-plain.yaml v4-plain-base.yaml v4-selfhosted-base.yaml v4-inbound-base.yaml v4-inbound-full.yaml portable-ss2022.yaml portable-vless_reality.yaml portable-trojan.yaml portable-anytls.yaml; do
+for cfg in v4-plain.yaml v4-plain-base.yaml v4-selfhosted-base.yaml v4-wstls-base.yaml v4-wstls-xhttp.yaml v4-inbound-base.yaml v4-inbound-full.yaml portable-ss2022.yaml portable-vless_reality.yaml portable-trojan.yaml portable-anytls.yaml; do
   v4t v1.19.34 "$cfg"
 done
 

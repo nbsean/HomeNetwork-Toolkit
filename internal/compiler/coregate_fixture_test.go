@@ -18,6 +18,8 @@ import (
 //	v4-plain.yaml            v4 main output, no listener (anytls outbound: v1.19.34)
 //	v4-plain-base.yaml       v4 main output with base-core outbounds only
 //	v4-selfhosted-base.yaml  B2 pure self-hosted (airports: 0), base-core outbounds
+//	v4-wstls-base.yaml       v1.3 B2: + a vless-ws-tls node, transport ws (base core)
+//	v4-wstls-xhttp.yaml      v1.3 B2: + a vless-ws-tls node, transport xhttp (v1.19.34)
 //	v4-inbound-base.yaml     base-core outbounds + ss2022 / vless-reality listeners
 //	v4-inbound-full.yaml     + trojan / anytls listeners (v1.19.34 only)
 //	portable-<proto>.yaml    the clash_portable_yaml export of each listener
@@ -58,6 +60,13 @@ func TestWriteCoreCheckFixtures(t *testing.T) {
 	sh := mustV4(t, selfHostedDoc())
 	write("v4-selfhosted-base.yaml", mustCompile(t, sh).text)
 	verdict("v4-selfhosted-base", sh)
+	// v1.3 B2: vless-ws-tls over ws (both cores) and xhttp (v1.19.34 only).
+	ws := mustV4(t, wstlsDoc("ws"))
+	write("v4-wstls-base.yaml", mustCompile(t, ws).text)
+	verdict("v4-wstls-base", ws)
+	xh := mustV4(t, wstlsDoc("xhttp"))
+	write("v4-wstls-xhttp.yaml", mustCompile(t, xh).text)
+	verdict("v4-wstls-xhttp", xh)
 	base := inboundMode(t, "ss2022", "vless-reality")
 	baseOnly(base.Intent.Doc)
 	verdict("v4-inbound-base", base)

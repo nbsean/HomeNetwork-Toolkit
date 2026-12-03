@@ -39,7 +39,13 @@ type group struct {
 	includeAll bool
 }
 
-type proxyNode struct{ name, dialer string }
+// proxyNode: tlsBypass is set by the re-parse only (v1.3 B2 audit rule
+// tls_bypass): skip-cert-verify true, or a ws / xhttp vless proxy whose
+// tls is not true (the compiler never emits either).
+type proxyNode struct {
+	name, dialer string
+	tlsBypass    bool
+}
 
 type provider struct {
 	exclude string
@@ -238,6 +244,9 @@ func (c *checker) references() {
 	for _, p := range m.proxies {
 		if _, ok := m.gidx[p.dialer]; p.dialer != "" && !ok {
 			c.add("ref_unknown", sevFail, "proxies."+p.name)
+		}
+		if p.tlsBypass {
+			c.add("tls_bypass", sevFail, "proxies."+p.name)
 		}
 	}
 }

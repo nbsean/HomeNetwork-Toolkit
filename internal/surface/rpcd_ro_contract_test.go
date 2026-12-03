@@ -15,7 +15,7 @@ import (
 // shape is pinned here.
 func TestContractScalarAndCapabilities(t *testing.T) {
 	want := map[string]any{"acme": false, "ca_fingerprint": false, "network_preset": true, "probe_scope": true,
-		"vps_cleanup": true, "vps_protocols": []any{"hysteria2", "vless-reality"}}
+		"vps_cleanup": true, "vps_protocols": []any{"hysteria2", "vless-reality", "vless-ws-tls"}} // B2: + vless-ws-tls
 	var st map[string]any
 	if err := json.Unmarshal(statusCapabilities(), &st); err != nil || !reflect.DeepEqual(st, want) {
 		t.Fatalf("status.capabilities %s", statusCapabilities())

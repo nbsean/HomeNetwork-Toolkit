@@ -218,6 +218,47 @@ func TestValidateRejectsInvalidHysteria2Nodes(t *testing.T) {
 	wantCode(t, errs, "fields.sni", CodePattern)
 }
 
+// v1.3 B2: vless-ws-tls is a closed node field set (no TLS bypass).
+func wstlsFields() map[string]string {
+	return map[string]string{"protocol": "vless-ws-tls", "server": "edge.example.net", "port": "443",
+		"uuid": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "host": "edge.example.net", "path": "/edge-a1", "transport": "ws", "fingerprint": "chrome"}
+}
+
+func TestValidateVLESSWSTLSNode(t *testing.T) {
+	if _, errs := Validate(TypeNode, nil, wstlsFields()); len(errs) > 0 {
+		t.Fatalf("vless-ws-tls node: %v", errs)
+	}
+	f := wstlsFields()
+	f["transport"], f["path"], f["sni"] = "xhttp", "/", "tls.example.net"
+	delete(f, "fingerprint")
+	if _, errs := Validate(TypeNode, nil, f); len(errs) > 0 {
+		t.Fatalf("vless-ws-tls xhttp node: %v", errs)
+	}
+	for _, k := range []string{"skip-cert-verify", "insecure", "flow", "public_key", "password", "alpn"} {
+		f := wstlsFields()
+		f[k] = "1"
+		if _, errs := Validate(TypeNode, nil, f); len(errs) != 1 || errs[0].Code != CodeUnknownKey {
+			t.Fatalf("%s: %v", k, errs)
+		}
+	}
+	for k, bad := range map[string][]string{"transport": {"grpc", "WS", "tcp"}, "path": {"x", "/a b", "/a/../b", "//a", "/a?b", "/" + strings.Repeat("a", 64)},
+		"host": {"a b", "a..b"}, "uuid": {"x"}} {
+		for _, v := range bad {
+			f := wstlsFields()
+			f[k] = v
+			if _, errs := Validate(TypeNode, nil, f); len(errs) != 1 || errs[0].Path != "fields."+k {
+				t.Fatalf("%s=%q: %v", k, v, errs)
+			}
+		}
+	}
+	for _, k := range []string{"uuid", "host", "path", "transport", "server"} {
+		f := wstlsFields()
+		delete(f, k)
+		_, errs := Validate(TypeNode, nil, f)
+		wantCode(t, errs, "fields."+k, CodeRequired)
+	}
+}
+
 func TestValidateRejectsInvalidEndpointsAndPEM(t *testing.T) {
 	for _, h := range []string{"https" + "://a.invalid", "user@a.invalid", "a b.invalid", "a.invalid\n", "a..invalid"} {
 		_, errs := Validate(TypeEndpoint, nil, map[string]string{"host": h})

@@ -50,16 +50,18 @@ var vpsDeployCommon = map[string]paramSpec{
 }
 
 // vpsDeploySpec is the closed parameter whitelist of one deploy request:
-// the common keys plus the keys of its protocol row (an unknown or
-// non-string protocol gets the union, so it still fails as path protocol).
+// the common keys plus the required keys of its protocol row (an unknown
+// or non-string protocol gets the union as optional keys, so it still
+// fails as path protocol).
 func vpsDeploySpec(protocol any) map[string]paramSpec {
 	s, _ := protocol.(string)
-	spec := make(map[string]paramSpec, len(vpsDeployCommon)+2)
+	spec := make(map[string]paramSpec, len(vpsDeployCommon)+5)
 	for k, v := range vpsDeployCommon {
 		spec[k] = v
 	}
-	for _, k := range nezha.DeployProtoParams(s) {
-		spec[k] = paramSpec{kindString, true}
+	keys, known := nezha.DeployProtoParams(s)
+	for _, k := range keys {
+		spec[k] = paramSpec{kindString, known}
 	}
 	return spec
 }
@@ -72,6 +74,7 @@ var vpsCleanupParams = map[string]paramSpec{
 func vpsDeploySignatures() map[string]any {
 	return map[string]any{vpsDeployMethod: map[string]any{
 		"vps_id": 0, "protocol": "string", "port": 0, "sni": "string", "dest": "string",
+		"host": "string", "path": "string", "transport": "string", // B2: vless-ws-tls
 		"node_name": "string", "region": "string", "auto_import": true, "deploy_pat": "string"},
 		vpsCleanupMethod: map[string]any{"vps_id": 0, "mode": "string", "protocol": "string", "confirm": "string", "deploy_pat": "string"}}
 }
@@ -187,7 +190,8 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 	}
 	auto, _ := vals["auto_import"].(bool)
 	req := nezha.DeployRequest{VPSID: num("vps_id"), Port: num("port"), Protocol: str("protocol"), SNI: str("sni"),
-		Dest: str("dest"), NodeName: str("node_name"), Region: str("region"), AutoImport: auto}
+		Dest: str("dest"), NodeName: str("node_name"), Region: str("region"), AutoImport: auto,
+		Host: str("host"), Path: str("path"), Transport: str("transport")}
 	if method == vpsCleanupMethod {
 		req = nezha.DeployRequest{VPSID: num("vps_id"), Protocol: str("protocol"), Mode: str("mode")}
 		if req.Mode == "" {

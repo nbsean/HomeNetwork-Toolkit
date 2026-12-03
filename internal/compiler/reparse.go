@@ -110,7 +110,10 @@ func readProxies(m *model, n *policy.BoundedNode) bool {
 		if name == "" {
 			return false
 		}
-		m.addProxy(proxyNode{name: name, dialer: scalar(get(it, "dialer-proxy"))})
+		nw := scalar(get(it, "network"))
+		bypass := scalar(get(it, "skip-cert-verify")) == "true" ||
+			scalar(get(it, "type")) == "vless" && (nw == "ws" || nw == "xhttp") && scalar(get(it, "tls")) != "true"
+		m.addProxy(proxyNode{name: name, dialer: scalar(get(it, "dialer-proxy")), tlsBypass: bypass})
 	}
 	return ok
 }

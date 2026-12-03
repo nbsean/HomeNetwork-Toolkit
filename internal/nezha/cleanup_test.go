@@ -70,7 +70,8 @@ func TestCleanupCommandTemplateAndResult(t *testing.T) {
 	}
 
 	dp = goodDeployPanel()
-	dp.exec.Out = "homenet-deploy: nothing to remove for vless-reality\nhomenet-deploy: done\n"
+	// B2 (T-C): the script also reports the third protocol it did not find
+	dp.exec.Out = "homenet-deploy: nothing to remove for vless-reality\nhomenet-deploy: nothing to remove for vless-ws-tls\nhomenet-deploy: done\n"
 	out, _ = runCleanup(t, cl("uninstall", ""), dp)
 	b, _ = json.Marshal(out.Data)
 	if !strings.HasSuffix(dp.calls[3], "|exec /var/lib/homenet-deploy/deploy-node.sh --uninstall") ||
@@ -83,6 +84,13 @@ func TestCleanupCommandTemplateAndResult(t *testing.T) {
 	out, _ = runCleanup(t, cl("remove", "vless-reality"), dp)
 	if out.Data["export_deleted"] != true || out.Data["export_nodes_left"] != 0 {
 		t.Fatalf("%v", out.Data)
+	}
+	// B2: with three protocols the script reports the nodes left
+	dp = goodDeployPanel()
+	dp.exec.Out = "homenet-deploy: export nodes left: 2\nhomenet-deploy: export written\nhomenet-deploy: done\n"
+	out, _ = runCleanup(t, cl("remove", "vless-ws-tls"), dp)
+	if b, _ = json.Marshal(out.Data); string(b) != `{"export_deleted":false,"export_nodes_left":2,"mode":"remove","protocol":"vless-ws-tls","removed":["vless-ws-tls"]}` {
+		t.Fatalf("%s", b)
 	}
 	dp = goodDeployPanel()
 	dp.exec.Out = "homenet-deploy: nothing to remove for hysteria2\nhomenet-deploy: done\n"

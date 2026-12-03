@@ -55,6 +55,12 @@ func fixtureStore(t *testing.T) *vault.Store {
 	// node_hy2 is only referenced by the core-check fixtures (baseOnly).
 	put("node_hy2", vault.Cred{Type: vault.TypeNode, Fields: map[string]string{"protocol": "hysteria2", "server": "203.0.113.30", "port": "8443",
 		"password": "SynthHy2Pw-0001", "fingerprint": synthPin, "sni": "www.example.net", "up": "50", "down": "200"}})
+	// node_ws / node_xh (v1.3 B2): vless-ws-tls behind a CDN, only
+	// referenced by wstlsDoc (unreferenced credentials never reach the text).
+	for ref, tr := range map[string]string{"node_ws": "ws", "node_xh": "xhttp"} {
+		put(ref, vault.Cred{Type: vault.TypeNode, Fields: map[string]string{"protocol": "vless-ws-tls", "server": "edge.example.net", "port": "443",
+			"uuid": canaryUUID(), "host": "edge.example.net", "path": "/edge-a1", "transport": tr}})
+	}
 	put("personal", vault.Cred{Type: vault.TypeDomainList, Value: "home.example\n+.lab.example"})
 	return st
 }

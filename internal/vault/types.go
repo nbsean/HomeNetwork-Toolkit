@@ -54,8 +54,23 @@ var nodeFingerprints = map[string]bool{
 	"edge": true, "360": true, "qq": true, "random": true, "randomized": true,
 }
 
-// NodeProtocols is the closed node protocol set.
-var NodeProtocols = []string{"vless-reality", "anytls", "hysteria2"}
+// NodeProtocols is the closed node protocol set (v1.3 B2: + vless-ws-tls).
+var NodeProtocols = []string{"vless-reality", "anytls", "hysteria2", "vless-ws-tls"}
+
+// ValidWSPath is a vless-ws-tls request path, the syntax of deploy-node.sh
+// ws_path: '/' then at most 63 bytes of [A-Za-z0-9._-] segments joined by
+// single '/', no "..".
+func ValidWSPath(s string) bool {
+	if len(s) == 0 || len(s) > 64 || s[0] != '/' || strings.Contains(s, "//") || strings.Contains(s, "..") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("._/-", c) >= 0) {
+			return false
+		}
+	}
+	return true
+}
 
 // Cred is one stored credential. Exactly one of Value / Fields is used,
 // according to the type.
@@ -346,6 +361,14 @@ var fieldSpecs = map[string]map[string]fieldRule{
 	// hysteria2 is closed: no skip-cert-verify / insecure / obfs / obfs-password / ports.
 	"hysteria2": {"protocol": ruleProto, "server": ruleServer, "port": rulePort, "sni": ruleSNI, "fingerprint": rulePin,
 		"password": rulePW, "up": ruleMbps, "down": ruleMbps},
+	// vless-ws-tls (v1.3 B2): server is the address dialled (CDN / own
+	// domain), host the HTTP Host and default TLS name, sni an optional
+	// other TLS name; closed: no skip-cert-verify / insecure / flow.
+	"vless-ws-tls": {"protocol": ruleProto, "server": ruleServer, "port": rulePort, "sni": ruleSNI, "fingerprint": ruleFP,
+		"uuid":      {true, reNodeUUID.MatchString, CodePattern},
+		"host":      {true, ValidDomain, CodePattern},
+		"path":      {true, ValidWSPath, CodePattern},
+		"transport": {true, func(s string) bool { return s == "ws" || s == "xhttp" }, CodeEnum}},
 	TypeEndpoint: {"host": {true, ValidHost, CodePattern}, "external_port": {false, validPort, CodeRange}},
 	TypePEMPair:  {"cert": {true, isCert, CodePattern}, "key": {true, isKey, CodePattern}},
 }

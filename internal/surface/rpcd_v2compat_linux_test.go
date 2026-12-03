@@ -98,6 +98,19 @@ func writeV2Records(t *testing.T, run string) {
 	}
 }
 
+// b2Transitions (v1.3 B2, T-C): the one recorded call whose answer B2
+// changes on purpose. v2 refused "vless-ws-tls" as the reserved, unknown
+// protocol (E_VALIDATION path protocol); B2 registers it with its own
+// closed key set {host, path, transport}, so the recorded request (which
+// carries sni / dest, not its keys) is now E_INVALID_PARAM. Both answers
+// are rejections before any task starts; LuCI 1.0.0-18 never sends this
+// protocol. {recorded v2 answer, B2 answer}.
+var b2Transitions = map[string][2]string{
+	"152 task_start_vps_deploy": {
+		`{"body":{"code":"E_VALIDATION","error":"E_VALIDATION","errors":[{"code":"pattern","path":"protocol"}],"method":"task_start_vps_deploy","ok":false,"schema_version":1},"rc":0}`,
+		`{"body":{"detail":"invalid parameters","error":"E_INVALID_PARAM","method":"task_start_vps_deploy","ok":false,"schema_version":1},"rc":0}`},
+}
+
 // v3Additive are the only top-level keys a later contract may add to a v2
 // reply (B1: contract_max and capabilities on status / intent_get).
 var v3Additive = map[string]bool{"contract_max": true, "capabilities": true}
@@ -106,9 +119,32 @@ var v3Additive = map[string]bool{"contract_max": true, "capabilities": true}
 // capabilities object (intent_get): the Contract v3 feature map.
 var v3CapsAdditive = []string{"acme", "ca_fingerprint", "network_preset", "probe_scope", "vps_cleanup", "vps_protocols"}
 
+// enumsAdditive are the only values a later contract appends to an existing
+// enums list (v1.3 B2: node_protocols += vless-ws-tls). They are stripped
+// only when the recorded list is exactly the prefix before them, so a
+// reordered or removed value still fails.
+var enumsAdditive = map[string][]string{"node_protocols": {"vless-ws-tls"}}
+
 // stripAdditive removes from a reply body the documented additive keys the
-// recorded body does not carry, top-level and inside capabilities.
+// recorded body does not carry, top-level and inside capabilities, and the
+// documented appended enums values.
 func stripAdditive(gb, wb map[string]any, top map[string]bool) {
+	ge, _ := gb["enums"].(map[string]any)
+	we, _ := wb["enums"].(map[string]any)
+	for k, add := range enumsAdditive {
+		g, _ := ge[k].([]any)
+		w, _ := we[k].([]any)
+		if w == nil || len(g) != len(w)+len(add) {
+			continue
+		}
+		tail := true
+		for i, a := range add {
+			tail = tail && g[len(w)+i] == a
+		}
+		if tail {
+			ge[k] = g[:len(w)]
+		}
+	}
 	gc, _ := gb["capabilities"].(map[string]any)
 	wc, _ := wb["capabilities"].(map[string]any)
 	if gc != nil && wc != nil {
@@ -160,6 +196,14 @@ func TestV2CompatAgainstV2Golden(t *testing.T) {
 		stripAdditive(gb, wb, v3Additive)
 		gj, _ := json.Marshal(g)
 		wj, _ := json.Marshal(w)
+		if b2, ok := b2Transitions[k]; ok {
+			// recorded answer kept byte-identical in the golden; the B2
+			// answer is pinned here instead
+			if string(gj) != b2[1] || string(wj) != b2[0] {
+				t.Fatalf("%s (B2 transition):\n now %s\n v2  %s", k, gj, wj)
+			}
+			continue
+		}
 		if string(gj) != string(wj) {
 			t.Fatalf("%s differs from v2:\n now %s\n v2  %s", k, gj, wj)
 		}
