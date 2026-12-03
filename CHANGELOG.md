@@ -1,56 +1,65 @@
 # 更新记录
 
-## 未发布
+## 1.2.0（2026-12-03）
 
-包版本：`homenet` 1.0.0-24，`luci-app-homenet` 1.0.0-18（含 B4 向其 ACL 的 admin 组追加的一个方法）。README 安装命令仍指向已发布的 1.1.1（`homenet` 1.0.0-20，`luci-app-homenet` 1.0.0-16）。
+包版本：`homenet` 1.0.0-24，`luci-app-homenet` 1.0.0-18（rpcd ACL 的 admin 组新增 `task_start_vps_cleanup`）。许可：GPL-3.0-or-later。
+
+### 新增
+
+- ubus Contract v2（`homenet` 1.0.0-24，v1.2.0 B4）：只做增量，方法数 21 → 22；旧版 LuCI（1.0.0-16）对接新后端照常可用。新增测试以 dev@4924468 录制的 v1 金标准逐一调用 v1 方法与 v1 参数，结果除下列新增键外完全一致。
+  - 契约版本：`status` 与 `intent_get` 新增 `contract: 2`，供 LuCI 判断后端是否支持 Contract v2；原有键含义不变。
+  - 新方法 `task_start_vps_cleanup`（admin 组）：在白名单内的 VPS 上执行 `deploy-node.sh --remove <协议> --vps-id <id>` 或 `--uninstall`。参数为封闭集合 `vps_id`、`mode`（`remove` / `uninstall`）、`protocol`（`remove` 必填，`uninstall` 不允许）、`confirm`、`deploy_pat`（与一键部署相同，只经匿名管道传递，从不落盘或回显）。`confirm` 必须恰好等于 `vps_id` 的十进制字符串（例如 `"7"`，不允许空格、正负号或前导零），否则返回 `E_CONFIRM`；参数形状错误、未知键或缺少键返回 `E_INVALID_PARAM`，字段值错误返回 `E_VALIDATION`（带字段路径）；意图存在且已配置 Nezha 时，不在白名单内的 `vps_id` 返回 `E_NOT_FOUND`，意图缺失或未配置 Nezha 时返回 `E_VALIDATION`（路径为 `intent` 或 `nezha`）；有未完成事务时返回 `E_PENDING_TX`；已有任务在运行时返回 `E_BUSY`。复用部署的三个阶段（令牌范围预检、sha256 校验上传、固定命令模板），不改防火墙、不拉取、不导入、不应用，也不删除路由器上已导入的节点。任务结果为 `{mode, protocol, removed[], export_deleted, export_nodes_left, router_nodes_left}`，`router_nodes_left > 0` 时附带 `hint`，提示在 LuCI 中手动删除这些节点。
+  - `task_start_vps_deploy` 的 Hysteria2 允许自定义 `sni`：规则与 `deploy-node.sh` 的 `hy2_name` 相同（仅小写、至少两级、每级 1–63 字符、总长不超过 253、不能是 IP、不含敏感词与任何元字符）；`dest` 仍须为空。任务结果新增 `sni_changed`：为 `true` 表示证书、pin 与 auth 已整组重新生成，客户端需重新导入节点。
+  - `task_start_probe` 新增可选参数 `scope`（`active` | `all`）与 `groups`（逗号分隔，最多 4 个组）。`scope: "active"` 只探测 `Proxies`、`🤖 AI专用`、`💎 高质量IP专用` 的当前选择，不做全量测速。带 `scope` 或 `groups` 的调用在服务端限流为每 60 秒一次（状态文件 `/tmp/homenet/probe-cooldown`），超限返回 `E_RATE_LIMIT` 与 `retry_after_s`；不带这两个参数的 v1 调用行为不变、不受限流。
+  - `task_status` 新增可选的 `result` 对象（只在任务给出结构化结果时出现）。`sync` / `apply` 的结果含 `warn_codes`（已编译或绑定代际的 `warn` 检查项代码，已排序，只含代码）；v4 apply 失败并自动恢复时另含 `attribution`：`egress_chain`（最多 3 跳）、`providers`（`[{name, nodes, status}]`，`status` 为 `ok` / `empty`）与 `restored_snapshot`，只含名称与数量。两者在 `task_status` 顶层保留同名别名。
+- 网络环境预设（v1.2.0 B4）：意图新增可选 `general.network_preset`（`standard` | `weak`）。`weak` 把策略组探测间隔下限提到 600 秒（错开与订阅 `health-check` 均基于该值）、`url-test` 容差提到 100；`standard` 或不填时不改变编译结果，意图 `schema_version` 不变。
+- 纯自建模式（`homenet` 1.0.0-22，v1.2.0 B2）：意图中的 `airports` 可以为空或省略（airports: 0），意图 `schema_version` 不变，已有意图仍然有效。此时意图必须至少有一个自建节点（否则报 `airports` / `required`），并设置 `general.default_landing_pool`（否则报 `required`）；中转节点没有可用的机场前置，会被拒绝（`self_nodes[i].via` / `conflict`，只报这一项）；`via` 为 `null` 的中转节点仍报 `self_nodes[i].via` / `required`。编译结果为 `proxy-providers: {}`，不生成订阅组、`🚀 标准前置` / `💰 低成本前置` 与 `🌐 全局FALLBACK`；`Proxies` 只包含默认落地池，`成本优化` 回落到 `Proxies`。v4 探活在纯自建模式下跳过订阅节点数检查（记为 `NOT_RUN`），就绪等待也不再等待订阅。至少有一个机场的意图编译结果不变。G2 新增纯自建配置 `v4-selfhosted-base.yaml`，在 v1.19.2 与 v1.19.34 两个内核上执行 `mihomo -t`。
+- 上线失败归因（`homenet` 1.0.0-22，v1.2.0 B2）：v4 探活最后一次失败时（不在每次重试时重复），任务日志额外给出“失败归因”警告行：从本机控制面读取的 `Proxies` 当前选择链（例如 `Proxies → ✈️ S-a → HK 01`，最多 3 跳），以及每个订阅 `sub_*` 当前加载的节点数（为 0 通常表示订阅拉取失败或被拒，例如 HTTP 403）；回滚前还会记录配置中 `Proxies` 的成员。日志只包含组名、节点名和数量，不含订阅地址、令牌或服务器地址，每行都经过脱敏。
+- 中转单点告警（`homenet` 1.0.0-23，v1.2.0 B3）：`render_report` / `audit_v4` 新增 `relay_spof` 告警（`warn`，路径为 `groups.✈️ S-<机场>`）。中转节点的 `dialer-proxy` 组只能到达一个机场订阅时，称该节点依赖这个机场前置；以下任一情况成立时对该机场前置报一条告警（两项同时成立也只报一条）：
+  - 默认落地池（`Proxies` 的第一个成员）只包含依赖同一机场前置的中转节点（或该机场订阅本身），没有直连自建节点、依赖其它机场前置的节点等独立出口。`Proxies` 的订阅上游只在整个落地池都不可用时才接管，所以不算独立出口。
+  - 现有业务组中超过一半以同样方式依赖同一机场前置。
+  - 高风险业务组（`🤖 AI专用` / `💎 高质量IP专用`）不参与判断，也不出现在告警中，仍保持失败即拒绝（fail-closed）。
+  - 该告警不阻止应用（`can_apply` 仍为 `true`），与其它告警一样需要在 LuCI 预检结果中勾选“我已知晓上述告警项”后才能应用；它不改变编译出的配置，默认配置不会触发。只有一个机场、且所有自建节点都是经该机场前置的中转节点时一定会报出，这是预期行为；增加一个直连自建节点，或再加一个机场订阅作为另一条前置，告警即消失。
+- LuCI v1.2.0 界面（`luci-app-homenet` 1.0.0-17，v1.2.0 U1，无 Go 改动）：
+  - 契约检测：只有当 `intent_get` / `status` 返回 `contract: 2` 时，才显示下列 Contract v2 控件；后端较旧时全部隐藏，原有界面与流程保持不变。前端注册方法增至 22 个。
+  - 网络环境预设：「线路与分流」新增全局「标准有线 / 弱网 / 蜂窝」单选（`general.network_preset`：`standard` | `weak`），只修改草稿，经原有「检查并生效」发布。
+  - 纯自建：没有订阅时，订阅卡片显示「纯自建 · 无订阅」与默认落地池；缺少自建节点或默认落地池时给出提示，最终以后端校验为准。
+  - 中转单点：预检结果含 `relay_spof` 时，用中文说明共用的订阅前置、影响与建议的独立出口；高风险业务组显示「保持 fail-closed」，不提供旁路。
+  - 应用确认：确认弹窗新增预计中断时长参考（应用约 26–38 秒，失败自动回滚约 13–19 秒，均为实测区间）。应用结束为「已恢复（APPLY_FAILED_RESTORED）」时，v2 后端下显示归因面板：出口链、各订阅节点数与状态，以及已恢复的快照。
+  - VPS 清理（管理员）：「维护与同步」新增「VPS 清理」，可移除单个协议（`--remove vless-reality|hysteria2`）或完全卸载（`--uninstall`）；须输入 VPS 编号确认（后端复核，不匹配时提示「确认编号不匹配」）。弹窗注明：不会自动应用、路由器侧节点需在 LuCI 手动删除、不修改防火墙。一次性部署令牌与一键部署相同：提交即清空，不落盘。
+  - 自定义 Hysteria2 SNI：一键部署选择 hysteria2 时可填写 SNI（可留空），前端按部署脚本 `hy2_name` 的规则逐条提示；填写后提示会重新生成证书与 pin、所有客户端须重新导入，结果中 `sni_changed` 为真时再次提示。不提供 CA 指纹输入（推迟到 v1.3）；凭据仍只写，不可查看。
+  - 当前出口探测：「概览」新增「探测当前出口」（`task_start_probe {scope: "active"}`），只探测正在使用的路径；收到 `E_RATE_LIMIT` 时按服务端给出的 `retry_after_s` 禁用按钮并倒计时。原「连通性探测」保持不变。
+- 新增 [故障排查](docs/troubleshooting.md)：高通 ECM / SFE / PPE 硬件加速与 `flow_offloading` 和 TUN 模式冲突、插件 IPv6 开关与 YAML `ipv6:` 不一致、单条蜂窝上行下 `tcp-concurrent` 与路由器本机代理造成的流量放大。
 
 ### 变更
 
 - v4 防雪崩默认值（`homenet` 1.0.0-21，v1.2.0 B1）：
-  - 每个非 `select` 策略组新增 `timeout: 5000` 与 `max-failed-times: 5`：单次探测最长 5 秒；经该组的连接失败累计 5 次时触发一次强制健康检查（并非直接判定节点不可用）。这两个值与 Mihomo 默认值相同，显式写出是为了在不同内核版本间保持稳定。这两个键只写在策略组上；订阅 `health-check` 保持原样，因为 v1.19.2 内核在该位置接受这两个键尚无 G2 证据。`lazy: true` 原本就写在所有非 `select` 组与订阅 `health-check` 上，此次补充回归测试锁定。
-  - 各策略组的探测间隔错开：在 `health_interval_s`（默认 300）的基础上，按组名哈希（FNV-1a）加一个固定偏移，偏移不超过 ±10%，结果限制在 [60, 3600] 秒，例如 300 秒对应 270–330 秒。同一意图每次编译结果相同；显式列出成员的策略组不再同时探测。只通过 `use` 引用订阅的 `url-test` 组（`✈️ S-*`）仍由订阅 `health-check` 按原间隔探测，订阅 `health-check` 的间隔不变。
-  - 裁剪未使用的地区组：没有被任何规则、子规则、其它策略组或节点 `dialer-proxy` 引用的地区组（`<地区>-<订阅>` 与 `<地区>-主备`），以及空的地区组，会在不变量检查（I-1..I-4、F 集合、I-3 中转前置落在 F）之前反复裁剪，直到没有可裁剪的组为止。中转节点通过 `via.region` 固定的地区组保留，并且仍通过 I-3 检查。
-- 面板（Mihomo / OpenClash 仪表盘）中不再出现未使用的地区组与 `-主备` 组。这些组此前没有承载任何流量，裁剪后分流结果不变，只减少了无用的探测。已应用旧配置的路由器重新执行 `sync` / `apply` 后生效。
-- `ruleTarget` 注释缩短到每行不超过 100 列（B0 评审 P2），仅修改注释。
-- 纯自建模式（`homenet` 1.0.0-22，v1.2.0 B2）：意图中的 `airports` 可以为空或省略，意图 `schema_version` 不变，已有意图仍然有效。此时意图必须至少有一个自建节点（否则报 `airports` / `required`），并设置 `general.default_landing_pool`（否则报 `required`）；中转节点没有可用的机场前置，会被拒绝（`self_nodes[i].via` / `conflict`，只报这一项）；`via` 为 `null` 的中转节点仍报 `self_nodes[i].via` / `required`。编译结果为 `proxy-providers: {}`，不生成订阅组、`🚀 标准前置` / `💰 低成本前置` 与 `🌐 全局FALLBACK`；`Proxies` 只包含默认落地池，`成本优化` 回落到 `Proxies`。v4 探活在纯自建模式下跳过订阅节点数检查（记为 `NOT_RUN`），就绪等待也不再等待订阅。至少有一个机场的意图编译结果逐字节不变。G2 新增纯自建配置 `v4-selfhosted-base.yaml`，在 v1.19.2 与 v1.19.34 两个内核上执行 `mihomo -t`。
-- 上线失败归因（`homenet` 1.0.0-22，v1.2.0 B2）：v4 探活某一轮失败时，任务日志会额外给出“失败归因”警告行：从本机控制面读取的 `Proxies` 当前选择链（例如 `Proxies → ✈️ S-a → HK 01`，最多 3 跳），以及每个订阅 `sub_*` 当前加载的节点数（为 0 通常表示订阅拉取失败或被拒，例如 HTTP 403）；回滚前还会记录配置中 `Proxies` 的成员。日志只包含组名、节点名和数量，不含订阅地址、令牌或服务器地址，每行都经过脱敏。仅新增日志行，任务结果字段与 ubus 接口不变。
-- 中转单点告警（`homenet` 1.0.0-23，v1.2.0 B3）：`render_report` / `audit_v4` 新增 `relay_spof` 告警（`warn`，路径为 `groups.✈️ S-<机场>`）。如果中转节点的 `dialer-proxy` 组只能到达一个机场订阅，就称该节点依赖这个机场前置。规则如下：
-  - 以下任一情况成立时，对该机场前置报一条告警（两项同时成立也只报一条）。
-  - 情况一：默认落地池（`Proxies` 的第一个成员）只包含依赖同一机场前置的中转节点（或该机场订阅本身），没有直连自建节点、依赖其它机场前置的节点等独立出口。`Proxies` 的订阅上游只在整个落地池都不可用时才接管，所以不算独立出口。
-  - 情况二：现有业务组中超过一半以同样方式依赖同一机场前置。
-  - 高风险业务组（`🤖 AI专用` / `💎 高质量IP专用`）不参与判断，也不出现在告警中，仍保持失败即拒绝（fail-closed）。
-  - 该告警不阻止应用（`can_apply` 仍为 `true`）。与其它告警一样，需要在 LuCI 预检结果中勾选“我已知晓上述告警项”后才能应用。报告结构与 ubus 接口不变；默认配置不会触发该告警，已有配置的编译结果逐字节不变。
-- 失败归因只在最后一次探活失败时输出（B2 评审 P2），不再在每次重试时重复输出。
-- LuCI v1.2.0 界面（`luci-app-homenet` 1.0.0-17，v1.2.0 U1，按已签核的 U0 原型实现，无 Go 改动）：
-  - 契约检测：只有当 `intent_get` / `status` 返回 `contract: 2` 时，才显示下列 Contract v2 控件（网络环境预设、纯自建提示、自定义 Hysteria2 SNI、VPS 清理、当前出口探测、上线失败归因明细）；后端较旧时全部隐藏，原有界面与流程保持不变。
-  - 网络环境预设：「线路与分流」新增全局「标准有线 / 弱网 / 蜂窝」单选（`general.network_preset`：`standard` | `weak`），只修改草稿，经原有「检查并生效」发布。
-  - 纯自建：没有订阅时，订阅卡片显示「纯自建 · 无订阅」与默认落地池；缺少自建节点或默认落地池时给出提示，最终以后端校验为准。
-  - 中转单点：预检结果含 `relay_spof` 时，用中文说明共用的订阅前置、影响与建议的独立出口；高风险业务组显示「保持 fail-closed」，不提供旁路。该告警与其它 `warn` 一样，必须勾选「我已知晓上述告警项」后才能应用。
-  - 应用确认：确认弹窗新增预计中断时长参考（应用约 26–38 秒，失败自动回滚约 13–19 秒，均为实测区间）。应用结束为「已恢复（APPLY_FAILED_RESTORED）」时显示归因面板，v2 后端提供出口链、各订阅节点数与状态，以及已恢复的快照。
-  - VPS 清理（管理员）：「维护与同步」新增「VPS 清理」，可移除单个协议（`--remove vless-reality|hysteria2`）或完全卸载（`--uninstall`）；须输入 VPS 编号确认（请求的 `confirm` 为该编号，后端复核，不匹配时提示「确认编号不匹配」）。弹窗注明：不会自动应用、路由器侧节点需在 LuCI 手动删除、不修改防火墙。一次性部署令牌与一键部署相同：提交即清空，不落盘。
-  - 自定义 Hysteria2 SNI：v2 后端下，一键部署选择 hysteria2 时可填写 SNI（可留空）。前端按部署脚本 `hy2_name` 的规则逐条提示：全部小写、至少两段、每段 1–63、总长 ≤ 253、不能是 IP、不含元字符。填写后提示会重新生成证书与 pin、所有客户端须重新导入；结果中 `sni_changed` 为真时再次提示。不提供 CA 指纹输入（推迟到 v1.3）；凭据仍只写，不可查看。
-  - 当前出口探测：「概览」新增「探测当前出口」（`task_start_probe {scope: "active"}`），只探测正在使用的路径。服务端限流 60 秒，返回 `E_RATE_LIMIT` 与 `retry_after_s` 时按钮禁用并倒计时。原「连通性探测」保持不变。
-  - UI-F32：宽度 ≤ 560 px 时，所有弹窗改为底部弹层（全宽，最高 92vh），表单为单列（标签在上），底部按钮栏固定且等宽、高度 ≥ 40 px；修复 390 px 下部署弹窗行高过大的问题。
-  - 前端注册方法增至 22 个（新增 `task_start_vps_cleanup`，管理员）；ACL 文件由后端变更（B4）负责。
-- 中转单点告警补充说明（B3 评审 P2）：只有一个机场、且所有自建节点都是经该机场前置的中转节点时，`relay_spof` 一定会报出，这是预期行为；增加一个直连自建节点，或者再加一个机场订阅作为另一条前置，告警即消失。
-- ubus Contract v2（`homenet` 1.0.0-24，v1.2.0 B4a）：只做增量，旧版 LuCI（1.0.0-16）照常可用。方法数 21 → 22。
-  - 新方法 `task_start_vps_cleanup`（admin 组）：在白名单内的 VPS 上执行 `deploy-node.sh --remove <协议> --vps-id <id>` 或 `--uninstall`。参数为封闭集合 `vps_id`、`mode`（`remove` / `uninstall`）、`protocol`（`remove` 必填，`uninstall` 不允许）、`confirm`、`deploy_pat`（与一键部署相同，只经匿名管道传递，从不落盘或回显）。`confirm` 必须恰好等于 `vps_id` 的十进制字符串（例如 `"7"`，不允许空格、正负号或前导零），否则返回 `E_CONFIRM`；不在白名单内的 `vps_id` 返回 `E_NOT_FOUND`；参数错误返回 `E_VALIDATION`（带字段路径）；已有任务在运行时返回 `E_BUSY`。复用部署的三个阶段（令牌范围预检、sha256 校验上传、固定命令模板），不改防火墙、不拉取、不导入、不应用，也不删除路由器上已导入的节点。任务结果（`task_status.result`）为 `{mode, protocol, removed[], export_deleted, export_nodes_left, router_nodes_left}`，`router_nodes_left > 0` 时附带 `hint`，提示在 LuCI 中手动删除这些节点。
-  - `task_start_vps_deploy` 的 Hysteria2 允许自定义 `sni`：规则与 `deploy-node.sh` 的 `hy2_name` 相同（仅小写、至少两级、每级 1–63 字符、总长不超过 253、不能是 IP、不含敏感词与任何元字符）；`dest` 仍须为空。任务结果新增 `sni_changed`：为 `true` 表示证书、pin 与 auth 已整组重新生成，客户端需重新导入节点。
-  - `task_status` 新增可选的 `result` 对象（只在任务给出结构化结果时出现）。
-  - 契约版本（v1.2.0 B4b）：`status` 与 `intent_get` 新增 `contract: 2`，供 LuCI 判断后端是否支持 Contract v2；原有键含义不变。
-  - 告警码与结构化归因（v1.2.0 B4b）：`sync` / `apply` 任务结果新增 `warn_codes`（已编译或绑定代际的 `warn` 检查项代码，已排序，只含代码）；v4 apply 失败并自动恢复时，结果另含 `attribution`：`egress_chain`（最多 3 跳）、`providers`（`[{name, nodes, status}]`，`status` 为 `ok` / `empty`）与 `restored_snapshot`，数据来自 B2 失败归因，只含名称与数量。两者在 `task_status.result` 中给出，并在 `task_status` 顶层保留同名别名。
-  - 网络环境预设（v1.2.0 B4b）：意图新增可选 `general.network_preset`（`standard` | `weak`）。`weak` 把策略组探测间隔下限提到 600 秒（错开与订阅 `health-check` 均基于该值）、`url-test` 容差提到 100；`standard` 或不填时编译结果逐字节不变，意图 `schema_version` 不变。
-  - `task_start_probe` 新增可选参数（v1.2.0 B4b）：`scope`（`active` | `all`）与 `groups`（逗号分隔，最多 4 个组）。`scope: "active"` 只探测 `Proxies`、`🤖 AI专用`、`💎 高质量IP专用` 的当前选择，不做全量测速。带 `scope` 或 `groups` 的调用在服务端限流为每 60 秒一次（状态文件 `/tmp/homenet/probe-cooldown`），超限返回 `E_RATE_LIMIT` 与 `retry_after_s`；不带这两个参数的 v1 调用行为不变、不受限流。
-  - 向后兼容：新增测试以 dev@4924468 录制的 v1 金标准逐一调用 v1 方法与 v1 参数，结果除上述新增键外完全一致。
-- 新增 [故障排查](docs/troubleshooting.md)：高通 ECM / SFE / PPE 硬件加速与 `flow_offloading` 和 TUN 模式冲突、插件 IPv6 开关与 YAML `ipv6:` 不一致、单条蜂窝上行下 `tcp-concurrent` 与路由器本机代理造成的流量放大。
+  - 每个非 `select` 策略组新增 `timeout: 5000` 与 `max-failed-times: 5`：单次探测最长 5 秒；经该组的连接失败累计 5 次时触发一次强制健康检查（并非直接判定节点不可用）。两个值与 Mihomo 默认值相同，显式写出是为了在不同内核版本间保持稳定；只写在策略组上，订阅 `health-check` 保持原样（没有证据表明 v1.19.2 内核在订阅 `health-check` 中接受这两个键）。`lazy: true` 原本就写在所有非 `select` 组与订阅 `health-check` 上，此次补充回归测试锁定。
+  - 各策略组的探测间隔错开：在 `health_interval_s`（默认 300）的基础上，按组名哈希（FNV-1a）加一个不超过 ±10% 的固定偏移，结果限制在 [60, 3600] 秒，例如 300 秒对应 270–330 秒。同一意图每次编译结果相同；显式列出成员的策略组不再同时探测。只通过 `use` 引用订阅的 `url-test` 组（`✈️ S-*`）仍由订阅 `health-check` 按原间隔探测。
+  - 裁剪未使用的地区组：没有被任何规则、子规则、其它策略组或节点 `dialer-proxy` 引用的地区组（`<地区>-<订阅>` 与 `<地区>-主备`）以及空的地区组，会在不变量检查之前反复裁剪，直到没有可裁剪的组为止；中转节点通过 `via.region` 固定的地区组保留，并且仍通过 I-3 检查。面板（Mihomo / OpenClash 仪表盘）因此不再列出未使用的地区组与 `-主备` 组；这些组此前没有承载任何流量，分流结果不变，只减少无用的探测。
+  - 已应用旧配置的路由器重新执行 `sync` / `apply` 后生效。
 - LuCI 界面 QA 与视觉打磨（`luci-app-homenet` 1.0.0-18，v1.2.0 U2，无 Go 改动，ACL 不变）：
-  - 禁用按钮清晰可读：冷却中的「探测当前出口」、未勾选确认的「应用」、未输入确认编号的「执行清理」等禁用按钮，在浅色与深色宿主主题下文字对比度均 ≥ 4.5:1，并以虚线边框和禁用光标与可用按钮区分。
-  - 徽标对比度：告警框内的徽标（如归因面板「0 个节点 · HTTP 403」）改用不透明底色，深色主题下对比度 ≥ 4.5:1。
-  - 技术日志与导出的 YAML / JSON 内容自动换行，超过最大高度时在块内滚动，不再整行截断。
-  - 390 px 等窄屏：底部按钮栏下方留出间距（含系统安全区），「有未发布的修改」操作栏离视口底部留出间距，按钮与文字不再相贴；弹窗与操作栏完整位于视口内。
-  - 编辑弹窗中标签位于输入框上方并增加行距（如「低成本落地池」）；卡片中相邻按钮（编辑 / 移除）留出间距，「+ 入站」按钮不再被拉伸到整格高度。
-  - 弹窗内按钮的焦点框只在键盘操作时显示（`:focus-visible`），键盘可达性不变。
-  - PR #37 评审 P2：探测成功后不再由前端自行启动 60 秒倒计时，只按服务端给出的 `retry_after_s`（`E_RATE_LIMIT`，或成功回复中的提示）倒计时；「执行清理」按钮通过写操作保护的 `off` 状态跟随确认编号，事务状态刷新后也不会在编号不匹配时被重新启用；上线失败归因面板只在 Contract v2 后端显示，v1 后端的界面与行为保持不变。
+  - 禁用按钮（冷却中的「探测当前出口」、未勾选确认的「应用」、未输入确认编号的「执行清理」等）在浅色与深色宿主主题下文字对比度均 ≥ 4.5:1，并以虚线边框和禁用光标与可用按钮区分；告警框内的徽标改用不透明底色，深色主题下对比度 ≥ 4.5:1。
+  - 技术日志与导出的 YAML / JSON 自动换行，超过最大高度时在块内滚动；390 px 等窄屏下底部按钮栏与「有未发布的修改」操作栏离视口底部留出间距（含系统安全区），弹窗与操作栏完整位于视口内。
+  - 编辑弹窗中标签位于输入框上方并增加行距；卡片中相邻按钮留出间距，「+ 入站」按钮不再被拉伸；弹窗内按钮的焦点框只在键盘操作时显示（`:focus-visible`），键盘可达性不变。
+- 代码注释与测试（v1.2.0 B0）：`ruleTarget` 注释说明只处理 `AND` 逻辑规则并缩短到每行不超过 100 列，新增畸形逻辑规则测试；产品行为不变。
+
+### 修复
+
+- **UI-F32**（1.1.0 已知问题）：宽度 ≤ 560 px 时所有弹窗改为底部弹层（全宽，最高 92vh），表单为单列（标签在上），底部按钮栏固定且等宽、高度 ≥ 40 px；390 px 下部署弹窗行高过大的问题已修复（`luci-app-homenet` 1.0.0-17）。
+- LuCI（PR #37 评审 P2，`luci-app-homenet` 1.0.0-18）：探测成功后不再由前端自行启动 60 秒倒计时，只按服务端给出的 `retry_after_s` 倒计时；「执行清理」按钮跟随确认编号，事务状态刷新后也不会在编号不匹配时被重新启用；上线失败归因面板只在 Contract v2 后端显示，v1 后端的界面与行为保持不变。
+
+### 已知问题与限制
+
+- **实机门禁覆盖边界**：`task_start_vps_deploy` / `task_start_vps_cleanup` 经路由器 → Nezha 面板（MCP）→ VPS 的端到端路径未在实机上执行（测试设备没有 Nezha 面板与 PAT）。VPS 侧脚本已用相同参数直接验证，路由器侧门禁已在实机验证，端到端路径由单元测试覆盖。弱网预设的 `tolerance: 100` 在纯自建配置的实机渲染中无法观察（没有 `url-test` 组）。
+- **出口探测限流**：所有带 `scope` / `groups` 的调用共用同一个 60 秒冷却计时，不区分范围；冷却在任务启动前计入，因已有任务运行而返回 `E_BUSY` 的调用同样会占用冷却。`groups` 必须是逗号分隔的字符串，传 JSON 数组返回 `E_INVALID_PARAM`；组名不与现有策略组核对，不存在的组记为 `NOT_RUN`。
+- **VPS 清理计数**：`--remove` 后结果中的 `router_nodes_left` 统计路由器上从该 VPS 导入的全部节点，而不只是被移除协议的节点，因此「在 LuCI 中手动删除」的提示可能多报。
+- **弱网预设**：只对全局 `health_interval_s` 设 600 秒下限；单个机场显式设置的低于 600 秒的 `health_interval_s` 保持原值。
+- **命令行不显示告警码**：`homenet sync` / `apply` 不打印 `relay_spof` 等告警码；可在 LuCI 预检结果与 `task_status.warn_codes` 中查看。
+- **内存**：在一台空闲时可用内存约 47 MiB（MemAvailable 48,112 kB）的 QWRT 设备上，`sync` 的配置检查期间 MemAvailable 短暂降到约 11.5 MB，未发生 OOM。
+- 1.1.0 的 `.local` SNI 一项：新部署使用 `.internal` 名称；已有的 `.local` 节点按设计继续沿用（不会静默轮换），如需改名可先 `--remove hysteria2` 再重新部署，或指定自定义 SNI（VPS 上的 `--sni`，或 Contract v2 下 LuCI 一键部署中的 SNI；都会生成新证书与新 pin，客户端需重新导入）。
+- 第 0 条 QUIC 拒绝规则位于所有规则之首（与 v3 相同），自定义规则无法单独放行 UDP/443。
+- 1.1.0 的其余已知问题（HY2-F2、UDP 端口需手动放行以及沿用 1.0.0 的主题问题）仍然有效；UI-F32 已在本版本修复。
 
 ## 1.1.1（2026-12-02）
 
