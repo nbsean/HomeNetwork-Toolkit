@@ -30,6 +30,7 @@ type plan struct {
 	sensitive map[string]any
 	profile   string
 	health    int
+	tolerance string // url-test tolerance ("" = urlTestTolerance)
 }
 
 func asList(x any) []any {
@@ -72,6 +73,9 @@ func newPlan(doc map[string]any) *plan {
 	p.health = asInt(p.general["health_interval_s"])
 	if p.health == 0 {
 		p.health = 300
+	}
+	if p.general["network_preset"] == "weak" { // B4: weak-network preset
+		p.health, p.tolerance = max(p.health, weakHealthFloor), weakTolerance
 	}
 	for _, a := range asList(doc["airports"]) {
 		m := asMap(a)

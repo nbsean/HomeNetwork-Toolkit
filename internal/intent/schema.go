@@ -161,6 +161,9 @@ var generalSchema = schema{fields: []field{
 	{key: "rule_profile", k: kEnum, enum: ruleProfiles, def: "standard"},
 	{key: "default_landing_pool", k: kMember, flags: fNull | fNilDef, a: setPool},
 	{key: "low_cost_pool", k: kMember, flags: fNull | fNilDef, a: setPool},
+	// B4 (Contract v2): optional, no stored default (absent = "standard"),
+	// so existing intents and their normalised form stay byte-identical.
+	{key: "network_preset", k: kEnum, enum: []string{"standard", "weak"}},
 }, post: postGeneral}
 
 var sensitiveGroupSchema = schema{fields: []field{
