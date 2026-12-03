@@ -10,7 +10,8 @@ import (
 // configured default egress (Proxies members, or 无订阅 for the pure
 // self-hosted mode). The live selection and the per-subscription node
 // counts were already logged by the v4 probe from the loopback controller
-// ("失败归因" lines). Names only; the task log writer redacts every line.
+// ("失败归因" lines). Names only; the task / CLI log writers redact every
+// line (redact.NewWriter).
 // Log lines only: the task result is unchanged.
 func (e *Engine) attributeFailure() {
 	if e.v4 == nil {
