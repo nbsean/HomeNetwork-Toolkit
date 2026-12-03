@@ -8,7 +8,7 @@
 
 - ubus Contract v2（`homenet` 1.0.0-24，v1.2.0 B4）：只做增量，方法数 21 → 22；旧版 LuCI（1.0.0-16）对接新后端照常可用。新增测试以 dev@4924468 录制的 v1 金标准逐一调用 v1 方法与 v1 参数，结果除下列新增键外完全一致。
   - 契约版本：`status` 与 `intent_get` 新增 `contract: 2`，供 LuCI 判断后端是否支持 Contract v2；原有键含义不变。
-  - 新方法 `task_start_vps_cleanup`（admin 组）：在白名单内的 VPS 上执行 `deploy-node.sh --remove <协议> --vps-id <id>` 或 `--uninstall`。参数为封闭集合 `vps_id`、`mode`（`remove` / `uninstall`）、`protocol`（`remove` 必填，`uninstall` 不允许）、`confirm`、`deploy_pat`（与一键部署相同，只经匿名管道传递，从不落盘或回显）。`confirm` 必须恰好等于 `vps_id` 的十进制字符串（例如 `"7"`，不允许空格、正负号或前导零），否则返回 `E_CONFIRM`；不在白名单内的 `vps_id` 返回 `E_NOT_FOUND`；参数错误返回 `E_VALIDATION`（带字段路径）；已有任务在运行时返回 `E_BUSY`。复用部署的三个阶段（令牌范围预检、sha256 校验上传、固定命令模板），不改防火墙、不拉取、不导入、不应用，也不删除路由器上已导入的节点。任务结果为 `{mode, protocol, removed[], export_deleted, export_nodes_left, router_nodes_left}`，`router_nodes_left > 0` 时附带 `hint`，提示在 LuCI 中手动删除这些节点。
+  - 新方法 `task_start_vps_cleanup`（admin 组）：在白名单内的 VPS 上执行 `deploy-node.sh --remove <协议> --vps-id <id>` 或 `--uninstall`。参数为封闭集合 `vps_id`、`mode`（`remove` / `uninstall`）、`protocol`（`remove` 必填，`uninstall` 不允许）、`confirm`、`deploy_pat`（与一键部署相同，只经匿名管道传递，从不落盘或回显）。`confirm` 必须恰好等于 `vps_id` 的十进制字符串（例如 `"7"`，不允许空格、正负号或前导零），否则返回 `E_CONFIRM`；参数形状错误、未知键或缺少键返回 `E_INVALID_PARAM`，字段值错误返回 `E_VALIDATION`（带字段路径）；意图存在且已配置 Nezha 时，不在白名单内的 `vps_id` 返回 `E_NOT_FOUND`，意图缺失或未配置 Nezha 时返回 `E_VALIDATION`（路径为 `intent` 或 `nezha`）；有未完成事务时返回 `E_PENDING_TX`；已有任务在运行时返回 `E_BUSY`。复用部署的三个阶段（令牌范围预检、sha256 校验上传、固定命令模板），不改防火墙、不拉取、不导入、不应用，也不删除路由器上已导入的节点。任务结果为 `{mode, protocol, removed[], export_deleted, export_nodes_left, router_nodes_left}`，`router_nodes_left > 0` 时附带 `hint`，提示在 LuCI 中手动删除这些节点。
   - `task_start_vps_deploy` 的 Hysteria2 允许自定义 `sni`：规则与 `deploy-node.sh` 的 `hy2_name` 相同（仅小写、至少两级、每级 1–63 字符、总长不超过 253、不能是 IP、不含敏感词与任何元字符）；`dest` 仍须为空。任务结果新增 `sni_changed`：为 `true` 表示证书、pin 与 auth 已整组重新生成，客户端需重新导入节点。
   - `task_start_probe` 新增可选参数 `scope`（`active` | `all`）与 `groups`（逗号分隔，最多 4 个组）。`scope: "active"` 只探测 `Proxies`、`🤖 AI专用`、`💎 高质量IP专用` 的当前选择，不做全量测速。带 `scope` 或 `groups` 的调用在服务端限流为每 60 秒一次（状态文件 `/tmp/homenet/probe-cooldown`），超限返回 `E_RATE_LIMIT` 与 `retry_after_s`；不带这两个参数的 v1 调用行为不变、不受限流。
   - `task_status` 新增可选的 `result` 对象（只在任务给出结构化结果时出现）。`sync` / `apply` 的结果含 `warn_codes`（已编译或绑定代际的 `warn` 检查项代码，已排序，只含代码）；v4 apply 失败并自动恢复时另含 `attribution`：`egress_chain`（最多 3 跳）、`providers`（`[{name, nodes, status}]`，`status` 为 `ok` / `empty`）与 `restored_snapshot`，只含名称与数量。两者在 `task_status` 顶层保留同名别名。
@@ -34,7 +34,7 @@
 ### 变更
 
 - v4 防雪崩默认值（`homenet` 1.0.0-21，v1.2.0 B1）：
-  - 每个非 `select` 策略组新增 `timeout: 5000` 与 `max-failed-times: 5`：单次探测最长 5 秒；经该组的连接失败累计 5 次时触发一次强制健康检查（并非直接判定节点不可用）。两个值与 Mihomo 默认值相同，显式写出是为了在不同内核版本间保持稳定；只写在策略组上，订阅 `health-check` 保持原样。`lazy: true` 原本就写在所有非 `select` 组与订阅 `health-check` 上，此次补充回归测试锁定。
+  - 每个非 `select` 策略组新增 `timeout: 5000` 与 `max-failed-times: 5`：单次探测最长 5 秒；经该组的连接失败累计 5 次时触发一次强制健康检查（并非直接判定节点不可用）。两个值与 Mihomo 默认值相同，显式写出是为了在不同内核版本间保持稳定；只写在策略组上，订阅 `health-check` 保持原样（没有证据表明 v1.19.2 内核在订阅 `health-check` 中接受这两个键）。`lazy: true` 原本就写在所有非 `select` 组与订阅 `health-check` 上，此次补充回归测试锁定。
   - 各策略组的探测间隔错开：在 `health_interval_s`（默认 300）的基础上，按组名哈希（FNV-1a）加一个不超过 ±10% 的固定偏移，结果限制在 [60, 3600] 秒，例如 300 秒对应 270–330 秒。同一意图每次编译结果相同；显式列出成员的策略组不再同时探测。只通过 `use` 引用订阅的 `url-test` 组（`✈️ S-*`）仍由订阅 `health-check` 按原间隔探测。
   - 裁剪未使用的地区组：没有被任何规则、子规则、其它策略组或节点 `dialer-proxy` 引用的地区组（`<地区>-<订阅>` 与 `<地区>-主备`）以及空的地区组，会在不变量检查之前反复裁剪，直到没有可裁剪的组为止；中转节点通过 `via.region` 固定的地区组保留，并且仍通过 I-3 检查。面板（Mihomo / OpenClash 仪表盘）因此不再列出未使用的地区组与 `-主备` 组；这些组此前没有承载任何流量，分流结果不变，只减少无用的探测。
   - 已应用旧配置的路由器重新执行 `sync` / `apply` 后生效。
@@ -56,7 +56,7 @@
 - **VPS 清理计数**：`--remove` 后结果中的 `router_nodes_left` 统计路由器上从该 VPS 导入的全部节点，而不只是被移除协议的节点，因此「在 LuCI 中手动删除」的提示可能多报。
 - **弱网预设**：只对全局 `health_interval_s` 设 600 秒下限；单个机场显式设置的低于 600 秒的 `health_interval_s` 保持原值。
 - **命令行不显示告警码**：`homenet sync` / `apply` 不打印 `relay_spof` 等告警码；可在 LuCI 预检结果与 `task_status.warn_codes` 中查看。
-- **内存**：在一台可用内存约 45 MB 的 QWRT 设备上，`sync` 的配置检查期间 MemAvailable 短暂降到约 11.5 MB，未发生 OOM。
+- **内存**：在一台空闲时可用内存约 47 MiB（MemAvailable 48,112 kB）的 QWRT 设备上，`sync` 的配置检查期间 MemAvailable 短暂降到约 11.5 MB，未发生 OOM。
 - 1.1.0 的 `.local` SNI 一项：新部署使用 `.internal` 名称；已有的 `.local` 节点按设计继续沿用（不会静默轮换），如需改名可先 `--remove hysteria2` 再重新部署，或指定自定义 SNI（VPS 上的 `--sni`，或 Contract v2 下 LuCI 一键部署中的 SNI；都会生成新证书与新 pin，客户端需重新导入）。
 - 第 0 条 QUIC 拒绝规则位于所有规则之首（与 v3 相同），自定义规则无法单独放行 UDP/443。
 - 1.1.0 的其余已知问题（HY2-F2、UDP 端口需手动放行以及沿用 1.0.0 的主题问题）仍然有效；UI-F32 已在本版本修复。
