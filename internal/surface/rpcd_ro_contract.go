@@ -29,7 +29,8 @@ import (
 // Every key is static data derived from the Go tables (vps_protocols from
 // the nezha deploy validator table, ca_fingerprint_protocols from the vault
 // node field table: the only node protocols accepting ca_sha256; B3); none
-// carries configuration content.
+// carries configuration content. acme is true since B3b: the
+// router-triggered renew (task_start_acme_renew) exists.
 const (
 	contractVersion = 2
 	contractMax     = 3
@@ -38,7 +39,7 @@ const (
 // contractCapsFields is the Contract v3 feature map as a JSON object body
 // (sorted keys, no braces).
 func contractCapsFields() string {
-	return `"acme":false,"ca_fingerprint":true,` +
+	return `"acme":true,"ca_fingerprint":true,` +
 		`"ca_fingerprint_protocols":["` + strings.Join(vault.CAPinProtocols(), `","`) + `"],` +
 		`"network_preset":true,"probe_scope":true,"vps_cleanup":true,` +
 		`"vps_protocols":["` + strings.Join(nezha.DeployProtocols(), `","`) + `"]`
