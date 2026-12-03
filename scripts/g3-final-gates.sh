@@ -77,9 +77,9 @@ build_and_check() {
   pkgarch="$1"; bin="$2"
   out="$TMP/ipk-$pkgarch"
   sh "$PKG/build-ipk.sh" "$pkgarch" "$bin" "$out"
-  ipk="$out/homenet_1.0.0-20_${pkgarch}.ipk"
+  ipk="$out/homenet_1.0.0-21_${pkgarch}.ipk"
   sz=$(stat -c%s "$ipk")
-  echo "homenet_1.0.0-20_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
+  echo "homenet_1.0.0-21_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
   [ "$sz" -le 2621440 ] || { echo "FAIL: $pkgarch IPK exceeds 2.5 MiB"; exit 1; }
   x="$out/x"; mkdir -p "$x/outer" "$x/root" "$x/ctrl"
   tar -xzf "$ipk" -C "$x/outer"
