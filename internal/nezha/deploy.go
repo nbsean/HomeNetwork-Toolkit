@@ -116,6 +116,10 @@ type DeployRequest struct {
 	AutoImport                                  bool
 }
 
+// DeployProtocols is the closed deploy protocol set, sorted (Contract v3
+// capabilities.vps_protocols).
+func DeployProtocols() []string { return []string{DeployHy2, DeployProtocol} }
+
 // ValidPAT reports a syntactically valid deploy PAT.
 func ValidPAT(tok []byte) bool { return reDeployPAT.Match(tok) }
 

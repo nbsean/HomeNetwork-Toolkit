@@ -100,6 +100,29 @@ func writeV2Records(t *testing.T, run string) {
 // reply (B1: contract_max and capabilities on status / intent_get).
 var v3Additive = map[string]bool{"contract_max": true, "capabilities": true}
 
+// v3CapsAdditive are the only keys B1 adds inside an existing
+// capabilities object (intent_get): the Contract v3 feature map.
+var v3CapsAdditive = []string{"acme", "ca_fingerprint", "network_preset", "probe_scope", "vps_cleanup", "vps_protocols"}
+
+// stripAdditive removes from a reply body the documented additive keys the
+// recorded body does not carry, top-level and inside capabilities.
+func stripAdditive(gb, wb map[string]any, top map[string]bool) {
+	gc, _ := gb["capabilities"].(map[string]any)
+	wc, _ := wb["capabilities"].(map[string]any)
+	if gc != nil && wc != nil {
+		for _, a := range v3CapsAdditive {
+			if _, old := wc[a]; !old {
+				delete(gc, a)
+			}
+		}
+	}
+	for a := range top {
+		if _, old := wb[a]; !old {
+			delete(gb, a)
+		}
+	}
+}
+
 func TestV2CompatAgainstV2Golden(t *testing.T) {
 	b := nzBox(t)
 	b.env = append(b.env, "HOMENET_ENVCHECK_CACHE="+filepath.Join(b.root, "envcache", "env.json"))
@@ -132,11 +155,7 @@ func TestV2CompatAgainstV2Golden(t *testing.T) {
 		}
 		gb, _ := g.(map[string]any)["body"].(map[string]any)
 		wb, _ := w.(map[string]any)["body"].(map[string]any)
-		for a := range v3Additive {
-			if _, inV2 := wb[a]; !inV2 {
-				delete(gb, a)
-			}
-		}
+		stripAdditive(gb, wb, v3Additive)
 		gj, _ := json.Marshal(g)
 		wj, _ := json.Marshal(w)
 		if string(gj) != string(wj) {
