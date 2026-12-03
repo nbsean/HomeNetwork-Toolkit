@@ -396,6 +396,31 @@ func hy2Node(name string) map[string]any {
 		"port": "8443", "password": "SynthHy2Pw-0001", "fingerprint": testPin, "sni": "www.example.com"}
 }
 
+// v1.3 B2: the deploy-node.sh vless-ws-tls node (the exact key set it
+// writes) parses, plans and imports as a vault node; a TLS bypass, a flow
+// or a bad transport rejects the whole file.
+func TestParseExportVLESSWSTLS(t *testing.T) {
+	ws := func() map[string]any {
+		return map[string]any{"name": "jp3", "region": "JP", "protocol": "vless-ws-tls", "server": "edge.example.net", "port": "443",
+			"uuid": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "host": "edge.example.net", "path": "/edge-a1", "transport": "ws", "fingerprint": "chrome"}
+	}
+	e, r := ParseExport(exportDoc(t, 7, nodeFields("jp1"), hy2Node("jp2"), ws()), 7)
+	if r != "" || len(e.Nodes) != 3 || e.Nodes[2].Fields["path"] != "/edge-a1" {
+		t.Fatalf("vless-ws-tls export: %q", r)
+	}
+	pl, ok := Plan(e, []string{"jp3"})
+	if c := pl[0].Cred(); !ok || c.Fields["transport"] != "ws" || c.Fields["host"] != "edge.example.net" {
+		t.Fatalf("plan %+v", pl)
+	}
+	for k, v := range map[string]string{"skip-cert-verify": "true", "flow": "xtls-rprx-vision", "transport": "grpc", "path": "edge"} {
+		n := ws()
+		n[k] = v
+		if _, r := ParseExport(exportDoc(t, 7, n), 7); r != RejectSchema {
+			t.Errorf("%s=%s: got %q", k, v, r)
+		}
+	}
+}
+
 // A hysteria2 export is accepted only with its closed field set: a TLS
 // bypass, obfuscation or a non-canonical pin rejects the whole file.
 func TestParseExportRejectsInvalidHysteria2(t *testing.T) {
