@@ -47,3 +47,33 @@ func TestNetworkPresetWeakFloorAndTolerance(t *testing.T) {
 		}
 	}
 }
+
+// B1 carry-over (b): the weak preset floors a per-subscription
+// health_interval_s override at 600 too; standard keeps the override as is
+// (and stays byte-identical to the pre-B1 output, pinned above and by the
+// v4 digests).
+func TestNetworkPresetWeakFloorsPerSubscriptionInterval(t *testing.T) {
+	for _, c := range []struct {
+		preset   string
+		override int
+		want     int
+	}{{"weak", 120, 600}, {"weak", 900, 900}, {"standard", 120, 120}, {"", 120, 120}} {
+		doc := fixtureDoc()
+		if c.preset != "" {
+			doc["general"].(map[string]any)["network_preset"] = c.preset
+		}
+		for _, a := range doc["airports"].([]any) {
+			a.(map[string]any)["health_interval_s"] = c.override
+		}
+		text := string(mustCompile(t, mustV4(t, doc)).text)
+		pb := providerBlocks(t, text)
+		if len(pb) == 0 {
+			t.Fatal("no providers")
+		}
+		for _, b := range pb {
+			if !strings.Contains(b, "\n      interval: "+itoa(c.want)+"\n") {
+				t.Fatalf("%s/%d: provider interval: %s", c.preset, c.override, b)
+			}
+		}
+	}
+}

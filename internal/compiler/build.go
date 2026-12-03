@@ -74,7 +74,8 @@ func newPlan(doc map[string]any) *plan {
 	if p.health == 0 {
 		p.health = 300
 	}
-	if p.general["network_preset"] == "weak" { // B4: weak-network preset
+	weak := p.general["network_preset"] == "weak" // B4: weak-network preset
+	if weak {
 		p.health, p.tolerance = max(p.health, weakHealthFloor), weakTolerance
 	}
 	for _, a := range asList(doc["airports"]) {
@@ -82,6 +83,9 @@ func newPlan(doc map[string]any) *plan {
 		s := sub{id: asStr(m["id"]), role: asStr(m["role"]), filter: asStr(m["filter"]), priority: asInt(m["priority"]), health: asInt(m["health_interval_s"])}
 		if s.health == 0 {
 			s.health = p.health
+		}
+		if weak { // B1: the floor also covers a per-subscription override
+			s.health = max(s.health, weakHealthFloor)
 		}
 		p.subs = append(p.subs, s)
 	}
