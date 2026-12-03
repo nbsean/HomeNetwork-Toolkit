@@ -56,6 +56,9 @@ func (p ProbeEnv) ProbeOnce(ctx context.Context, explicitCfg string) (CoreIdenti
 		r.datapath()
 	}
 	r.nodes(apCode, apBody, hasLanding)
+	if p.V4 && !r.allOK {
+		r.attribute(apBody) // B2
+	}
 	cur := func() (CoreIdentity, string) { return Locate(ctx, p.Locate, p.InApply, "") }
 	if e := IdentityUnchanged(cur, r.id); e != "" {
 		p.Warn("FAIL service: 探活期间运行核心身份发生变化 (" + e + ")")

@@ -298,6 +298,13 @@ func (p *plan) businessGroups(m *model) {
 	sel(gNoMatch, gProxies, "DIRECT")
 }
 
+// DefaultEgress is the configured member list of Proxies for a valid v4
+// intent (B2 failure attribution when the controller cannot be read).
+func DefaultEgress(doc map[string]any) []string {
+	m := newPlan(doc).build()
+	return m.groups[m.gidx[gProxies]].proxies
+}
+
 // expectOf derives the I-4 expectation from the plan.
 func (p *plan) expectOf() expect {
 	e := expect{sensitive: map[string]bool{}}

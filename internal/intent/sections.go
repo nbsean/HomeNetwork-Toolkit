@@ -57,21 +57,14 @@ func postDoc(v *validator, _ string, m, out map[string]any) {
 
 // postSelfHosted is the B2 pure self-hosted mode (0 airports): Proxies is
 // the default landing pool only, so the intent needs a self node and
-// general.default_landing_pool; a relay node has no airport frontend to
-// dial through.
+// general.default_landing_pool (relay nodes are refused by postNode).
 func postSelfHosted(v *validator, out map[string]any) {
-	nodes, _ := out["self_nodes"].([]any)
-	if len(nodes) == 0 {
+	g, _ := out["general"].(map[string]any)
+	switch {
+	case len(v.sets[setNode]) == 0:
 		v.add("airports", vault.CodeRequired)
-		return
-	}
-	if g, _ := out["general"].(map[string]any); g == nil || g["default_landing_pool"] == nil {
+	case g == nil || g["default_landing_pool"] == nil:
 		v.add("general.default_landing_pool", vault.CodeRequired)
-	}
-	for i, n := range nodes {
-		if n.(map[string]any)["mode"] == "relay" {
-			v.add(idx("self_nodes", i)+".via", vault.CodeConflict)
-		}
 	}
 }
 
@@ -113,6 +106,10 @@ func postNode(v *validator, p string, m, out map[string]any) {
 			v.add(p, vault.CodeRequired)
 		}
 		return
+	case len(v.sets[setAirport]) == 0:
+		// B2: airports are validated first; with none there is no
+		// frontend for a relay node to dial through.
+		v.add(p, vault.CodeConflict)
 	}
 	vm, ok := v.object(p, x, "airport", "region", "role")
 	if !ok {
