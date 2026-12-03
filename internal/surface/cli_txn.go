@@ -2,6 +2,7 @@ package surface
 
 import (
 	"context"
+	"strings"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/runtime"
@@ -18,6 +19,7 @@ func cmdSync(c *cli, _ []string) int {
 	if !c.flags.dryRun {
 		envRefresh(c, false)
 	}
+	cliWarnCodes(c, e.WarnCodes)
 	return code
 }
 
@@ -30,7 +32,19 @@ func cmdApply(c *cli, args []string) int {
 	} else {
 		e.GenerationID = gen
 	}
-	return e.Apply(context.Background())
+	code := e.Apply(context.Background())
+	cliWarnCodes(c, e.WarnCodes)
+	return code
+}
+
+// cliWarnCodes (B1 carry-over e) prints the v4 generation's warn finding
+// codes on one line, codes only (the same list as task_status
+// warn_codes). Nothing is printed when there are none, or on the v3 path
+// (nil), so v3 output stays byte-identical.
+func cliWarnCodes(c *cli, codes []string) {
+	if len(codes) > 0 {
+		c.log("warn_codes: " + strings.Join(codes, ","))
+	}
 }
 
 // cmdRollback is `rollback [backup_file]` (homenet:3245).
