@@ -6,7 +6,7 @@
 # homenet-acme-renew.timer; the router never runs it.
 #
 #   acme-renew.sh issue --host H [--method dns|http] [--dns-provider P] [--days N]
-#   acme-renew.sh renew [--host H] [--days N]
+#   acme-renew.sh renew [--host H] [--days N] [--force]
 #   acme-renew.sh status
 #   acme-renew.sh install-timer
 #
@@ -22,8 +22,11 @@
 #   which needs tcp/80 reachable: opening it is the operator's job, this
 #   script never touches the firewall), installs the pair and the daily
 #   timer. H follows deploy-node.sh hy2_name exactly (duplicated below).
-# renew: idempotent. Asks the client only when the installed certificate
-#   expires within N days (default 30); otherwise changes nothing.
+# renew: idempotent. Asks the client only when both the installed
+#   certificate and the client's own copy expire within N days (default
+#   30); a fresher client copy is just installed. Never forces the client
+#   (CA duplicate-certificate rate limits) unless the operator passes
+#   --force; the timer never does.
 # Install: the pair lands exactly where deploy-node.sh tls_cert_hook reads
 #   it, /etc/homenet-xray/tls/<H>.crt (0644) and <H>.key (0600), staged in
 #   the same directory and renamed into place. Only when the bytes changed
@@ -173,18 +176,30 @@ client_get() {
 			[ "$rc" = 0 ] || [ "$rc" = 2 ]
 			return
 		fi
+		# renew: --force only on the operator's explicit `renew --force`; the
+		# timer never forces, so a not-due certificate is never re-issued
+		# (CA duplicate-certificate rate limits)
+		FF=""
+		if [ "$FORCE" = 1 ]; then FF="--force"; fi
 		if [ -d "$ACME_HOME/${HOST}_ecc" ]; then
-			"$CLIENT_BIN" --renew -d "$HOST" --force --ecc >&2 || rc=$?
+			# shellcheck disable=SC2086 # FF is empty or one fixed word
+			"$CLIENT_BIN" --renew -d "$HOST" $FF --ecc >&2 || rc=$?
 		else
-			"$CLIENT_BIN" --renew -d "$HOST" --force >&2 || rc=$?
+			# shellcheck disable=SC2086
+			"$CLIENT_BIN" --renew -d "$HOST" $FF >&2 || rc=$?
 		fi
-		return "$rc"
+		# acme.sh: 2 = skipped, not due by its own schedule (apply then
+		# installs its current copy if that differs)
+		[ "$rc" = 0 ] || [ "$rc" = 2 ]
+		return
 	fi
 	if [ "$METHOD" = dns ]; then CH="--dns $DNSP"; else CH="--http"; fi
-	if [ "$act" = issue ]; then
+	if [ "$act" = issue ] || [ "$FORCE" = 1 ]; then
+		# lego has no forced renew: `run` obtains a new certificate
 		# shellcheck disable=SC2086 # CH is two validated words or one
 		"$CLIENT_BIN" --path "$LEGO_DIR" --accept-tos --domains "$HOST" $CH run >&2 || rc=$?
 	else
+		# lego renews only within --days of expiry, else exits 0 unchanged
 		# shellcheck disable=SC2086
 		"$CLIENT_BIN" --path "$LEGO_DIR" --accept-tos --domains "$HOST" $CH renew --days "$DAYS" >&2 || rc=$?
 	fi
@@ -380,13 +395,19 @@ install_timer() {
 # ---- modes ----
 MODE=${1:-}
 if [ $# -gt 0 ]; then shift; fi
-ARG_HOST="" METHOD="" DNSP="" DAYS=30 HAVE_HOST=0 HAVE_METHOD=0 HAVE_DNSP=0 HAVE_DAYS=0
+ARG_HOST="" METHOD="" DNSP="" DAYS=30 HAVE_HOST=0 HAVE_METHOD=0 HAVE_DNSP=0 HAVE_DAYS=0 FORCE=0
 case "$MODE" in
 	issue|renew|status|install-timer) ;;
-	*) die "usage: acme-renew.sh issue --host H [--method dns|http] [--dns-provider P] [--days N] | renew [--host H] [--days N] | status | install-timer" ;;
+	*) die "usage: acme-renew.sh issue --host H [--method dns|http] [--dns-provider P] [--days N] | renew [--host H] [--days N] [--force] | status | install-timer" ;;
 esac
 while [ $# -gt 0 ]; do
 	case "$MODE:$1" in
+		renew:--force)
+			# operator only: renew now even when not due (the timer never
+			# passes it; CAs rate-limit duplicate certificates)
+			[ "$FORCE" = 0 ] || die "duplicate --force"
+			FORCE=1
+			shift ;;
 		issue:--host|renew:--host)
 			[ $# -ge 2 ] || die "missing value for --host"
 			[ "$HAVE_HOST" = 0 ] || die "duplicate --host"
@@ -448,9 +469,20 @@ case "$MODE" in
 		need_tools
 		acquire_lock
 		DST_CRT="$TLS_DIR/$HOST.crt"
-		if is_cert "$DST_CRT" && is_pkey "$TLS_DIR/$HOST.key" \
+		client_files
+		# the client is called only when renewal is due: neither the
+		# installed pair nor the client's own copy is valid for more than
+		# DAYS days (or the operator passed --force)
+		if [ "$FORCE" = 0 ] && is_cert "$DST_CRT" && is_pkey "$TLS_DIR/$HOST.key" \
 			&& openssl x509 -noout -checkend $((DAYS * 86400)) -in "$DST_CRT" >/dev/null 2>&1; then
 			say "certificate for $HOST is valid for more than $DAYS days: not renewed"
+			exit 0
+		fi
+		if [ "$FORCE" = 0 ] && is_cert "$SRC_CRT" && is_pkey "$SRC_KEY" \
+			&& openssl x509 -noout -checkend $((DAYS * 86400)) -in "$SRC_CRT" >/dev/null 2>&1; then
+			say "the client's certificate for $HOST is valid for more than $DAYS days: client not called"
+			apply renewed
+			say "done"
 			exit 0
 		fi
 		if ! client_get renew; then

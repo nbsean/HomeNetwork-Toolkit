@@ -66,6 +66,19 @@ cp "$FAKE_LOG/next/crt" "$d/fullchain.cer"
 cp "$FAKE_LOG/next/key" "$d/$dom.key"
 """
 
+# The operator's lego (stub on PATH): logs its arguments and, on run /
+# renew, puts FAKE_LOG/next/{crt,key} under <--path>/certificates.
+FAKE_LEGO = """#!/bin/sh
+echo "$*" >> "$FAKE_LOG/lego"
+[ -f "$FAKE_LOG/acme-fail" ] && exit 1
+dom="" dir="" prev=""
+for a in "$@"; do [ "$prev" = --domains ] && dom=$a; [ "$prev" = --path ] && dir=$a; prev=$a; done
+[ -n "$dom" ] && [ -n "$dir" ] || exit 1
+mkdir -p "$dir/certificates"
+cp "$FAKE_LOG/next/crt" "$dir/certificates/$dom.crt"
+cp "$FAKE_LOG/next/key" "$dir/certificates/$dom.key"
+"""
+
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("openssl"), "POSIX sh sandbox with openssl (Linux CI runner)")
 class TestAcmeRenew(unittest.TestCase):
@@ -250,7 +263,8 @@ class TestAcmeRenew(unittest.TestCase):
         crt = self._read(CRT_REL)
         res = self._acme("renew", "--host", WSTLS_HOST, "--days", "89")  # due, the client returns the same pair
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("--renew -d %s --force --ecc" % WSTLS_HOST, self._log("acme"))
+        self.assertIn("--renew -d %s --ecc" % WSTLS_HOST, self._log("acme"))
+        self.assertNotIn("--force", self._log("acme"))
         self.assertIn("unchanged: no restart", res.stdout)
         self.assertNotIn("restart", self._log("systemctl"))
         self.assertEqual(self._read(CRT_REL), crt)
@@ -269,6 +283,98 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertIn("restart " + WS_UNIT, sc)
         self.assertIn("show -p MainPID " + WS_UNIT, sc)
         self.assertEqual(self._state()["last_result"], "renewed")
+
+    def test_renew_due_calls_client_without_force(self) -> None:
+        """Review P2-2: a due certificate calls the client exactly once and
+        never with --force (the timer must not burn CA rate limits)."""
+        self.assertEqual(self._issue("a", 10).returncode, 0)
+        self._pair("b", 80)
+        self._next("b")
+        self._clear("acme")
+        res = self._acme("renew")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self._log("acme"), "--renew -d %s --ecc\n" % WSTLS_HOST)
+
+    def test_renew_not_due_client_copy_installed_without_client_call(self) -> None:
+        """Review P2-2: the installed pair is due but the client's own copy
+        (e.g. renewed by the client's own cron) is not: no client call, the
+        fresher copy is installed, restart + ownership check."""
+        self.assertEqual(self._issue("a", 10).returncode, 0)
+        self._pair("b", 80)
+        d = os.path.join(self.home, ".acme.sh", WSTLS_HOST + "_ecc")
+        shutil.copy(os.path.join(self.pairs, "b", "crt"), os.path.join(d, "fullchain.cer"))
+        shutil.copy(os.path.join(self.pairs, "b", "key"), os.path.join(d, WSTLS_HOST + ".key"))
+        self._clear("acme")
+        self._clear("systemctl")
+        res = self._acme("renew")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("client not called", res.stdout)
+        self.assertEqual(self._log("acme"), "", "no client invocation")
+        self.assertEqual(self._read(CRT_REL), open(os.path.join(self.pairs, "b", "crt"), "rb").read())
+        self.assertIn("restart " + WS_UNIT, self._log("systemctl"))
+        self.assertEqual(self._state()["last_result"], "renewed")
+        again = self._acme("renew")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("not renewed", again.stdout)
+        self.assertEqual(self._log("acme"), "")
+
+    def test_renew_force_is_explicit_only(self) -> None:
+        self.assertEqual(self._issue("a", 80).returncode, 0)
+        self._clear("acme")
+        res = self._acme("renew", "--force")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self._log("acme"), "--renew -d %s --force --ecc\n" % WSTLS_HOST)
+        self.assertNotIn("--force", self._read(SVC_REL).decode(), "the timer never forces")
+        for args in (["renew", "--force", "--force"], ["issue", "--host", WSTLS_HOST, "--dns-provider", "dns_example", "--force"]):
+            with self.subTest(args=args):
+                self.assertEqual(self._acme(*args).returncode, 1)
+
+    # ---- lego and client detection (review P2-5) ----
+    def _lego(self) -> None:
+        self._exe(os.path.join(self.bin, "lego"), FAKE_LEGO)
+
+    def test_lego_issue_and_renew(self) -> None:
+        self._deploy_wstls()
+        self._lego()
+        self._pair("a", 10)
+        self._next("a")
+        res = self._acme("issue", "--host", WSTLS_HOST, "--dns-provider", "cloudflare")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        lego_dir = os.path.join(self.home, ".lego")
+        self.assertEqual(self._log("lego"), "--path %s --accept-tos --domains %s --dns cloudflare run\n" % (lego_dir, WSTLS_HOST))
+        self.assertEqual(self._state()["client"], "lego")
+        self.assertEqual(self._read(CRT_REL), open(os.path.join(self.pairs, "a", "crt"), "rb").read())
+        self._pair("b", 80)
+        self._next("b")
+        self._clear("lego")
+        res = self._acme("renew")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self._log("lego"), "--path %s --accept-tos --domains %s --dns cloudflare renew --days 30\n" % (lego_dir, WSTLS_HOST))
+        self.assertEqual(self._read(CRT_REL), open(os.path.join(self.pairs, "b", "crt"), "rb").read())
+        self._clear("lego")
+        self.assertEqual(self._acme("renew").returncode, 0)
+        self.assertEqual(self._log("lego"), "", "not due: lego not called")
+
+    def test_client_detection_order(self) -> None:
+        """~/.acme.sh/acme.sh, then acme.sh on PATH, then lego on PATH."""
+        self._lego()
+        self.assertIn("client: lego", self._acme("status").stdout)
+        self._exe(os.path.join(self.bin, "acme.sh"), FAKE_CLIENT)
+        self.assertIn("client: acme.sh", self._acme("status").stdout)
+        os.remove(os.path.join(self.bin, "acme.sh"))
+        self._client()
+        self.assertIn("client: acme.sh", self._acme("status").stdout)
+        # an issued lego certificate is never renewed with another client
+        self._deploy_wstls()
+        os.remove(os.path.join(self.home, ".acme.sh", "acme.sh"))
+        self._pair("a", 10)
+        self._next("a")
+        self.assertEqual(self._acme("issue", "--host", WSTLS_HOST, "--dns-provider", "cloudflare").returncode, 0)
+        self._client()
+        res = self._acme("renew")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("issued with lego", res.stderr)
+        self.assertEqual(self._log("acme"), "")
 
     def test_restart_failure_restores_previous_pair(self) -> None:
         self.assertEqual(self._issue("a", 10).returncode, 0)
