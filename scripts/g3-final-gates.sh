@@ -77,9 +77,9 @@ build_and_check() {
   pkgarch="$1"; bin="$2"
   out="$TMP/ipk-$pkgarch"
   sh "$PKG/build-ipk.sh" "$pkgarch" "$bin" "$out"
-  ipk="$out/homenet_1.0.0-27_${pkgarch}.ipk"
+  ipk="$out/homenet_1.0.0-28_${pkgarch}.ipk"
   sz=$(stat -c%s "$ipk")
-  echo "homenet_1.0.0-27_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
+  echo "homenet_1.0.0-28_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
   [ "$sz" -le 2621440 ] || { echo "FAIL: $pkgarch IPK exceeds 2.5 MiB"; exit 1; }
   x="$out/x"; mkdir -p "$x/outer" "$x/root" "$x/ctrl"
   tar -xzf "$ipk" -C "$x/outer"
@@ -173,19 +173,21 @@ while read -r rel; do
   [ -f "$IROOT/$SHARE_PREFIX$rel" ] || { echo "FAIL: /$SHARE_PREFIX$rel not installed"; exit 1; }
   echo "lookup <share>/$rel == installed /$SHARE_PREFIX$rel OK"
 done < "$TMP/legacy-go.txt"
-# T-C V2-5: the VPS deploy script excluded above is still checked: exactly
-# one vps/ entry, the expected file, 0755, sha256 == repository original,
-# and never an exec-legacy route (it only travels to a VPS via fs.write).
+# T-C V2-5 / v1.3 B3c: the VPS scripts excluded above are still checked:
+# exactly the two vps/ entries (deploy-node.sh, acme-renew.sh), 0755,
+# sha256 == repository original, and never an exec-legacy route (they only
+# travel to a VPS: fs.write for the deploy script, the operator for acme).
 awk '$3 ~ /^vps\// {print $1, $2, $3}' "$TMP/manifest.txt" > "$TMP/vps-pkg.txt"
-[ "$(wc -l < "$TMP/vps-pkg.txt")" -eq 1 ] || { cat "$TMP/vps-pkg.txt"; echo "FAIL: expected exactly 1 vps/ MANIFEST entry"; exit 1; }
-[ "$(cat "$TMP/vps-pkg.txt")" = "0755 ${SHARE_PREFIX}vps/deploy-node.sh vps/deploy-node.sh" ] \
-  || { cat "$TMP/vps-pkg.txt"; echo "FAIL: vps/ MANIFEST entry must be 0755 ${SHARE_PREFIX}vps/deploy-node.sh"; exit 1; }
-VPS_INST="$IROOT/${SHARE_PREFIX}vps/deploy-node.sh"
-[ -f "$VPS_INST" ] || { echo "FAIL: $VPS_INST not installed"; exit 1; }
-[ "$(stat -c '%a' "$VPS_INST")" = "755" ] || { echo "FAIL: $VPS_INST mode is not 0755"; exit 1; }
-a=$(sha256sum "$VPS_INST" | awk '{print $1}'); b=$(sha256sum vps/deploy-node.sh | awk '{print $1}')
-[ "$a" = "$b" ] || { echo "FAIL: $VPS_INST sha256 differs from vps/deploy-node.sh"; exit 1; }
-echo "$a  /${SHARE_PREFIX}vps/deploy-node.sh  mode=755  SHA256_MATCH (deploy script, not an exec-legacy route)"
+printf '%s\n' "0755 ${SHARE_PREFIX}vps/deploy-node.sh vps/deploy-node.sh" "0755 ${SHARE_PREFIX}vps/acme-renew.sh vps/acme-renew.sh" > "$TMP/vps-want.txt"
+diff -u "$TMP/vps-want.txt" "$TMP/vps-pkg.txt" || { echo "FAIL: vps/ MANIFEST entries must be exactly 0755 ${SHARE_PREFIX}vps/{deploy-node.sh,acme-renew.sh}"; exit 1; }
+for vs in deploy-node.sh acme-renew.sh; do
+  VPS_INST="$IROOT/${SHARE_PREFIX}vps/$vs"
+  [ -f "$VPS_INST" ] || { echo "FAIL: $VPS_INST not installed"; exit 1; }
+  [ "$(stat -c '%a' "$VPS_INST")" = "755" ] || { echo "FAIL: $VPS_INST mode is not 0755"; exit 1; }
+  a=$(sha256sum "$VPS_INST" | awk '{print $1}'); b=$(sha256sum "vps/$vs" | awk '{print $1}')
+  [ "$a" = "$b" ] || { echo "FAIL: $VPS_INST sha256 differs from vps/$vs"; exit 1; }
+  echo "$a  /${SHARE_PREFIX}vps/$vs  mode=755  SHA256_MATCH (VPS script, not an exec-legacy route)"
+done
 if grep -q 'vps/' "$TMP/legacy-go.txt"; then echo "FAIL: the VPS deploy script must not be an exec-legacy route"; exit 1; fi
 if find "$TMP"/ipk-*/x/root -name 'secrets-engine.py' | grep -q .; then
   echo "FAIL: secrets-engine.py must not be packaged"; exit 1

@@ -17,7 +17,7 @@ set -eu
 
 PKG_NAME=homenet
 PKG_VERSION=1.0.0
-PKG_RELEASE=27
+PKG_RELEASE=28
 PKG_DEPENDS="bash"
 
 # "<mode> <destination path> <repo source | @BINARY@>"
@@ -25,7 +25,9 @@ PKG_DEPENDS="bash"
 # looks for them: filepath.Join(platform.ShareDir(), rel) with ShareDir()
 # defaulting to /usr/share/homenet (ruling C2.9); they run under /bin/bash,
 # hence Depends: bash. vps/deploy-node.sh (T-C V2-5) is only ever
-# pushed to a VPS through Nezha fs.write; the router never runs it. The two
+# pushed to a VPS through Nezha fs.write; the router never runs it.
+# vps/acme-renew.sh (v1.3 B3c) is shipped beside it for the operator to copy
+# to the VPS; the router never runs or pushes it. The two
 # usr/share/doc/homenet/ entries ship the GPL text and the notices of the Go
 # standard library and go-yaml statically linked into the binary.
 MANIFEST="
@@ -41,6 +43,7 @@ MANIFEST="
 0644 usr/share/homenet/openclash/domestic-sensitive-direct.list openclash/domestic-sensitive-direct.list
 0644 usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml openclash/HomeNet-v4.skeleton.yaml
 0755 usr/share/homenet/vps/deploy-node.sh vps/deploy-node.sh
+0755 usr/share/homenet/vps/acme-renew.sh vps/acme-renew.sh
 0644 lib/upgrade/keep.d/homenet packaging/homenet/keep.d/homenet
 0644 usr/share/doc/homenet/LICENSE LICENSE
 0644 usr/share/doc/homenet/THIRD_PARTY_NOTICES.md THIRD_PARTY_NOTICES.md
