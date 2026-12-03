@@ -237,7 +237,10 @@ test('U2 layout: form rows stack label over control; card buttons and draft bar 
   const pair = page.locator('.hn-card li').filter({ has: page.getByRole('button', { name: '移除' }) }).first();
   const e1 = (await pair.getByRole('button', { name: '编辑' }).boundingBox())!;
   const e2 = (await pair.getByRole('button', { name: '移除' }).boundingBox())!;
-  if (Math.abs(e1.y - e2.y) < 2) expect(e2.x - (e1.x + e1.width), '编辑/移除 gap').toBeGreaterThanOrEqual(4);
+  // B1 (U2 P2): assert the precondition (same row at 1440 px) instead of a
+  // conditional that would pass vacuously if the buttons wrapped.
+  expect(Math.abs(e1.y - e2.y), '编辑/移除 share one row at 1440 px').toBeLessThan(2);
+  expect(e2.x - (e1.x + e1.width), '编辑/移除 gap').toBeGreaterThanOrEqual(4);
   await weak(page);
   const bar = page.locator('.hn-draftbar:visible');
   const t = (await bar.locator('span').first().boundingBox())!;
@@ -271,5 +274,8 @@ test('U2 a11y: dialog buttons show a focus ring for keyboard focus only', async 
   await deploy.dispatchEvent('mousedown');
   await deploy.evaluate((e) => (e as HTMLElement).focus({ focusVisible: false } as FocusOptions));
   const mouse = await deploy.evaluate((e) => ({ m: e.matches(':focus-visible'), st: getComputedStyle(e).outlineStyle }));
-  if (!mouse.m) expect(mouse.st).toBe('none');
+  // B1 (U2 P2): assert the precondition (programmatic focus after a pointer
+  // event is not :focus-visible in Chromium) instead of a vacuous branch.
+  expect(mouse.m, 'pointer focus must not match :focus-visible').toBe(false);
+  expect(mouse.st).toBe('none');
 });
