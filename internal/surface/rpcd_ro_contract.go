@@ -35,7 +35,7 @@ const (
 // contractCapsFields is the Contract v3 feature map as a JSON object body
 // (sorted keys, no braces).
 func contractCapsFields() string {
-	return `"acme":false,"ca_fingerprint":false,"network_preset":true,"probe_scope":true,"vps_cleanup":true,` +
+	return `"acme":false,"ca_fingerprint":true,"network_preset":true,"probe_scope":true,"vps_cleanup":true,` +
 		`"vps_protocols":["` + strings.Join(nezha.DeployProtocols(), `","`) + `"]`
 }
 

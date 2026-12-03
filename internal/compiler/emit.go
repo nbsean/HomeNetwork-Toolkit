@@ -120,7 +120,7 @@ var errCred = errors.New("credential missing")
 // password node protocols: [0] anytls, [1] hysteria2 (fingerprint is the
 // required certificate pin there, always present after vault validation).
 var pwNodeKeys = [...][]string{
-	{"sni", "sni", "fingerprint", "client-fingerprint"},
+	{"sni", "sni", "fingerprint", "client-fingerprint", "ca_sha256", "fingerprint"},
 	{"sni", "sni", "fingerprint", "fingerprint", "up", "up", "down", "down"},
 }
 
@@ -178,6 +178,7 @@ func (e *emitter) node(n selfNode, f map[string]string) error {
 		e.kv(4, "udp", "true")
 		e.kv(4, "servername", q(orDefault(f["sni"], f["host"])))
 		e.kv(4, "client-fingerprint", q(orDefault(f["fingerprint"], "chrome")))
+		e.optional("fingerprint", f["ca_sha256"]) // B3: CA pin (CoreRequirement)
 		e.line(4, tr+"-opts:")
 		e.kv(6, "path", q(f["path"]))
 		if tr == "xhttp" {

@@ -331,6 +331,10 @@ var (
 	// rulePin: hysteria2 certificate pin, sha256 of the leaf DER as 64
 	// lowercase hex digits without colons (the only accepted spelling).
 	rulePin = fieldRule{true, isPin, CodePattern}
+	// ruleCAPin (v1.3 B3): optional ca_sha256 of a TLS node, the same
+	// spelling; the sha256 of a CA certificate the server sends in its chain
+	// (emitted as the Mihomo TLS `fingerprint`, see compiler CAPinMinCore).
+	ruleCAPin = fieldRule{false, isPin, CodePattern}
 	// ruleMbps: optional up/down bandwidth, a canonical integer Mbps in
 	// 1..65535 (the port range check is reused on purpose).
 	ruleMbps = fieldRule{false, validPort, CodeRange}
@@ -357,7 +361,8 @@ var fieldSpecs = map[string]map[string]fieldRule{
 		"public_key": {true, rePubKey.MatchString, CodePattern},
 		"short_id":   {false, reShortID.MatchString, CodePattern},
 		"flow":       {false, func(s string) bool { return s == "xtls-rprx-vision" }, CodePattern}},
-	"anytls": {"protocol": ruleProto, "server": ruleServer, "port": rulePort, "sni": ruleSNI, "fingerprint": ruleFP, "password": rulePW},
+	"anytls": {"protocol": ruleProto, "server": ruleServer, "port": rulePort, "sni": ruleSNI, "fingerprint": ruleFP, "password": rulePW,
+		"ca_sha256": ruleCAPin},
 	// hysteria2 is closed: no skip-cert-verify / insecure / obfs / obfs-password / ports.
 	"hysteria2": {"protocol": ruleProto, "server": ruleServer, "port": rulePort, "sni": ruleSNI, "fingerprint": rulePin,
 		"password": rulePW, "up": ruleMbps, "down": ruleMbps},
@@ -368,7 +373,8 @@ var fieldSpecs = map[string]map[string]fieldRule{
 		"uuid":      {true, reNodeUUID.MatchString, CodePattern},
 		"host":      {true, ValidDomain, CodePattern},
 		"path":      {true, ValidWSPath, CodePattern},
-		"transport": {true, func(s string) bool { return s == "ws" || s == "xhttp" }, CodeEnum}},
+		"transport": {true, func(s string) bool { return s == "ws" || s == "xhttp" }, CodeEnum},
+		"ca_sha256": ruleCAPin},
 	TypeEndpoint: {"host": {true, ValidHost, CodePattern}, "external_port": {false, validPort, CodeRange}},
 	TypePEMPair:  {"cert": {true, isCert, CodePattern}, "key": {true, isKey, CodePattern}},
 }

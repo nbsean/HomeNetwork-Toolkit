@@ -20,6 +20,7 @@ import (
 //	v4-selfhosted-base.yaml  B2 pure self-hosted (airports: 0), base-core outbounds
 //	v4-wstls-base.yaml       v1.3 B2: + a vless-ws-tls node, transport ws (base core)
 //	v4-wstls-xhttp.yaml      v1.3 B2: + a vless-ws-tls node, transport xhttp (v1.19.34)
+//	v4-capin.yaml            v1.3 B3: the ws node + ca_sha256 as TLS fingerprint (v1.19.34)
 //	v4-inbound-base.yaml     base-core outbounds + ss2022 / vless-reality listeners
 //	v4-inbound-full.yaml     + trojan / anytls listeners (v1.19.34 only)
 //	portable-<proto>.yaml    the clash_portable_yaml export of each listener
@@ -67,6 +68,10 @@ func TestWriteCoreCheckFixtures(t *testing.T) {
 	xh := mustV4(t, wstlsDoc("xhttp"))
 	write("v4-wstls-xhttp.yaml", mustCompile(t, xh).text)
 	verdict("v4-wstls-xhttp", xh)
+	// v1.3 B3: the ws node with ca_sha256 as the TLS fingerprint (v1.19.34).
+	ca := mustV4(t, wstlsDoc("ca"))
+	write("v4-capin.yaml", mustCompile(t, ca).text)
+	verdict("v4-capin", ca)
 	base := inboundMode(t, "ss2022", "vless-reality")
 	baseOnly(base.Intent.Doc)
 	verdict("v4-inbound-base", base)

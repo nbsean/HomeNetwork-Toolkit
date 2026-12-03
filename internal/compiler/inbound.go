@@ -37,6 +37,12 @@ type listenerModel struct {
 // in v1.19.2..v1.19.21 and has it from v1.19.22; like anytls the floor is
 // kept at the dual-core G2 gate's v1.19.34 on purpose. ws needs no gate
 // (ws-opts exists in v1.19.2).
+//
+// v1.3 B3: the same floor gates a node with ca_sha256, emitted as the TLS
+// `fingerprint`. component/ca/fingerprint.go: a hash matching a non-leaf
+// certificate of the presented chain is used as the only trusted root and
+// the leaf is verified against it and the SNI from v1.19.20; v1.19.2 would
+// accept a matching chain member without any chain or name check.
 const XHTTPMinCore = "v1.19.34"
 
 // CoreRequirement is the highest minimum core the intent needs: outbound
@@ -55,7 +61,7 @@ func CoreRequirement(md Mode) (need, finding string) {
 			if spec, ok := intent.Protocol(c.Fields["protocol"]); ok {
 				raise(spec.MinCore(), "outbound_core_version")
 			}
-			if c.Fields["transport"] == "xhttp" {
+			if c.Fields["transport"] == "xhttp" || c.Fields["ca_sha256"] != "" {
 				raise(XHTTPMinCore, "outbound_core_version")
 			}
 		}
