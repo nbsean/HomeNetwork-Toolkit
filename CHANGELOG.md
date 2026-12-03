@@ -29,7 +29,7 @@
   - `capabilities.ca_fingerprint` 改为 `true`，并新增 `capabilities.ca_fingerprint_protocols`（`["anytls","vless-ws-tls"]`，取自凭据库字段表）；界面应只为这些协议提供该字段。`contract` 仍为 `2`，v2 兼容金标准仅多出这一新增键。
   - G2 新增 `v4-capin.yaml`（两个内核 `mihomo -t` 均可解析，v1.19.2 由编译器拒绝）。计算方法见 [docs/ca-fingerprint.md](docs/ca-fingerprint.md)。
 - 自有域名证书自动续期 `vps/acme-renew.sh`（`homenet` 1.0.0-28，v1.3 B3c，仅 VPS 侧，Go 无改动）：管理员在 VPS 上运行 `acme-renew.sh issue --host <域名> [--method dns|http] [--dns-provider <插件名>]`，用**自己安装的** ACME 客户端（acme.sh 或 lego；脚本从不下载客户端，找不到时报错且不改任何文件）为 `vless-ws-tls` 签发证书，写入 `deploy-node.sh` 读取的同一路径 `/etc/homenet-xray/tls/<域名>.crt|.key`（原子替换，私钥 0600），并安装 `homenet-acme-renew.timer`（每日、随机延迟、`Persistent=true`）。
-  - `renew` 幂等：证书在 N 天（默认 30）内到期才续期；字节未变不重启。字节变化时重启 `homenet-xray-wstls.service` 并做端口归属检查（`ss -p` pid == `MainPID`），失败则恢复旧证书、再次重启并以非零退出。`status` 只输出非机密信息。
+  - `renew` 幂等：已安装证书与客户端保存的证书都在 N 天（默认 30）内到期才调用客户端，且从不强制续期（避免触发 CA 重复签发频率限制；仅管理员手动 `renew --force` 才强制）；字节未变不重启。服务单元带 `TimeoutStartSec=30min`。字节变化时重启 `homenet-xray-wstls.service` 并做端口归属检查（`ss -p` pid == `MainPID`），失败则恢复旧证书、再次重启并以非零退出。`status` 只输出非机密信息。
   - 状态文件 `/etc/homenet-xray/acme-state.json`（0600）只含 `host`、`method`、`dns_provider`、`client`、`not_after`、`last_renew`、`last_result`；ACME 账户私钥留在客户端目录，从不导出或打印。与 `deploy-node.sh` 清理模式共用 `cleanup.lock`，二者不会同时进行。脚本从不修改防火墙（HTTP-01 的 80 端口由管理员负责；CDN 后通常须用 DNS-01）。
   - `deploy-node.sh --remove vless-ws-tls` 与 `--uninstall` 现在会停止并删除续期定时器、服务、状态文件与已安装的续期脚本，**保留**证书与私钥；新参数 `--purge-tls`（只能与 `--remove vless-ws-tls` 或 `--uninstall` 同用）连证书一起删除。部署路径与 `tls_cert_hook` 行为不变。
   - 脚本随 IPK 安装到 `/usr/share/homenet/vps/acme-renew.sh`，供管理员复制到 VPS；路由器不执行也不下发它。详见 [docs/acme-renew.md](docs/acme-renew.md)。
