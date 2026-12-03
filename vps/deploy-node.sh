@@ -416,6 +416,50 @@ remove_protocol() {
 		rm -rf "$STATE_DIR"/.hy2.*
 	fi
 }
+# ---- v1.3 B3c: acme-renew.sh leftovers (vless-ws-tls remove / uninstall) ----
+# acme_hosts: the hosts whose pair --purge-tls may delete, read before the
+# config goes: the acme-state.json host and the deployed config's default
+# /etc/homenet-xray/tls/<host>.crt (each re-validated by hy2_name).
+acme_hosts() {
+	AHOSTS=""
+	for h in $(sed -n 's/.*"host":"\([^"]*\)".*/\1/p' "$CONF_DIR/acme-state.json" 2>/dev/null) \
+		$(sed -n 's|.*"certificateFile": "/etc/homenet-xray/tls/\([^"/]*\)\.crt".*|\1|p' "$CONF_DIR/vless-ws-tls.json" 2>/dev/null); do
+		hy2_name "$h" && AHOSTS="$AHOSTS $h"
+	done
+	return 0
+}
+# remove_acme: stop, disable and delete homenet-acme-renew.{timer,service},
+# the state file and the installed acme-renew.sh. The issued certificate
+# and key stay unless --purge-tls. Idempotent; never touches the firewall.
+remove_acme() {
+	ARL=0
+	for u in homenet-acme-renew.timer homenet-acme-renew.service; do
+		if [ -f "$R/etc/systemd/system/$u" ] || [ -f "$R/etc/systemd/system/$u.tmp" ]; then
+			systemctl stop "$u" || die "systemctl stop $u failed"
+			systemctl disable "$u" >/dev/null 2>&1 || die "systemctl disable $u failed"
+			rm -f "$R/etc/systemd/system/$u" "$R/etc/systemd/system/$u.tmp"
+			ARL=1
+		fi
+	done
+	if [ "$ARL" = 1 ]; then
+		systemctl daemon-reload || die "systemctl daemon-reload failed"
+		say "certificate renewal timer removed"
+	fi
+	if [ -f "$CONF_DIR/acme-state.json" ] || [ -f "$STATE_DIR/acme-renew.sh" ]; then
+		rm -f "$CONF_DIR/acme-state.json" "$CONF_DIR/acme-state.json.tmp" "$STATE_DIR/acme-renew.sh" "$STATE_DIR/acme-renew.sh.tmp"
+		say "certificate renewal state removed"
+	fi
+	if [ "$PURGE_TLS" = 1 ]; then
+		for h in $AHOSTS; do
+			T="$CONF_DIR/tls"
+			if [ -f "$T/$h.crt" ] || [ -f "$T/$h.key" ]; then
+				rm -f "$T/$h.crt" "$T/$h.key" "$T/.$h.crt.new" "$T/.$h.key.new" "$T/.$h.crt.prev" "$T/.$h.key.prev"
+				say "tls certificate and key for $h purged"
+			fi
+		done
+		rmdir "$CONF_DIR/tls" 2>/dev/null || true
+	fi
+}
 # remove_shared: every other managed file first; the script itself and the
 # lock go last, so a failure before that leaves the script for a rerun.
 remove_shared() {
@@ -442,7 +486,9 @@ remove_shared() {
 do_remove() {
 	acquire_lock
 	migrate
+	if [ "$REMOVE" = vless-ws-tls ]; then acme_hosts; fi
 	remove_protocol "$REMOVE"
+	if [ "$REMOVE" = vless-ws-tls ]; then remove_acme; fi
 	release_lock
 	rmdir "$STATE_DIR" 2>/dev/null || true
 	say "done"
@@ -450,9 +496,11 @@ do_remove() {
 do_uninstall() {
 	acquire_lock
 	migrate
+	acme_hosts
 	for p in $PROTOS; do
 		remove_protocol "$p"
 	done
+	remove_acme
 	remove_shared
 	say "done"
 }
@@ -467,9 +515,15 @@ for a in "$@"; do
 done
 
 if [ "$MODE" = cleanup ]; then
-	REMOVE="" VPS_ID="" HAVE_REMOVE=0 HAVE_UNINSTALL=0 HAVE_VPS_ID=0
+	REMOVE="" VPS_ID="" HAVE_REMOVE=0 HAVE_UNINSTALL=0 HAVE_VPS_ID=0 PURGE_TLS=0
 	while [ $# -gt 0 ]; do
 		case "$1" in
+			--purge-tls)
+				# v1.3 B3c: also delete the vless-ws-tls certificate / key
+				[ "$PURGE_TLS" = 0 ] || die "duplicate --purge-tls"
+				PURGE_TLS=1
+				shift
+				;;
 			--remove)
 				[ $# -ge 2 ] || die "missing value for --remove"
 				[ "$HAVE_REMOVE" = 0 ] || die "duplicate --remove"
@@ -506,6 +560,9 @@ if [ "$MODE" = cleanup ]; then
 			vless-reality|hysteria2|vless-ws-tls) ;;
 			*) die "invalid --remove protocol" ;;
 		esac
+		if [ "$PURGE_TLS" = 1 ] && [ "$REMOVE" != vless-ws-tls ]; then
+			die "--purge-tls is only valid with --remove vless-ws-tls or --uninstall"
+		fi
 	fi
 	if [ "$HAVE_VPS_ID" = 1 ] && ! is_num "$VPS_ID"; then
 		die "invalid --vps-id"
@@ -590,6 +647,8 @@ is_num "$VPS_ID" || die "invalid --vps-id"
 # readable, non-empty); they are checked, never created, copied or
 # deleted, and CDN mode never falls back to a self-signed certificate.
 # B3 (VPS-side ACME) issues / renews the pair at this hook point.
+# v1.3 B3c: vps/acme-renew.sh (operator-run, own ACME client) writes the
+# pair to exactly this default path; this hook only checks it, unchanged.
 tls_cert_hook() {
 	if ! { [ -r "$R$WCERT" ] && [ -s "$R$WCERT" ] && grep -q '^-----BEGIN CERTIFICATE-----' "$R$WCERT"; }; then
 		die "vless-ws-tls needs the operator's TLS certificate for --host at $WCERT (no self-signed certificate in CDN mode); nothing changed"
