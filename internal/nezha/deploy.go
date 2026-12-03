@@ -90,6 +90,11 @@ const ReasonBudget = "deploy_budget"
 // fills each %s with one shell-quoted, whitelist-validated field.
 const deployCommand = "exec " + RemoteScript + " --protocol %s --port %s --sni %s --dest %s --node-name %s --region %s --vps-id %s"
 
+// deployCommandWSTLS is the vless-ws-tls template (v1.3 B2): host, path
+// and transport replace sni and dest; the TLS pair stays at the script's
+// default location for --host (the router never sends a path for it).
+const deployCommandWSTLS = "exec " + RemoteScript + " --protocol %s --port %s --host %s --path %s --transport %s --node-name %s --region %s --vps-id %s"
+
 // Deploy result codes.
 const (
 	DeployOK       = "VPS_DEPLOY_OK"
@@ -113,6 +118,7 @@ var (
 type DeployRequest struct {
 	VPSID, Port                                 int
 	Protocol, SNI, Dest, NodeName, Region, Mode string
+	Host, Path, Transport                       string // vless-ws-tls only (B2)
 	AutoImport                                  bool
 }
 
@@ -128,9 +134,12 @@ func validHost(s string) bool { return reDeployHost.MatchString(s) && vault.Vali
 // set already excludes every metacharacter, quote, space and control.
 func hy2Name(s string) bool {
 	i := strings.LastIndexByte(s, '.')
-	if i < 0 || !vault.ValidDomain(s) || strings.ToLower(s) != s || strings.Trim(s[i+1:], "0123456789") == "" {
-		return false
-	}
+	return i >= 0 && vault.ValidDomain(s) && strings.ToLower(s) == s && strings.Trim(s[i+1:], "0123456789") != "" && neutralName(s)
+}
+
+// neutralName mirrors deploy-node.sh neutral (case-insensitive).
+func neutralName(s string) bool {
+	s = strings.ToLower(s)
 	for _, w := range []string{"acme", "cert", "priv", "key", "fullchain", "begin"} {
 		if strings.Contains(s, w) {
 			return false
@@ -171,6 +180,8 @@ func (r DeployRequest) Params() map[string]string {
 		"sni": r.SNI, "dest": r.Dest, "node_name": r.NodeName, "region": r.Region, "auto_import": strconv.FormatBool(r.AutoImport)}
 	if r.Mode != "" {
 		p["mode"] = r.Mode
+	} else if r.Protocol == DeployWSTLS {
+		p["host"], p["path"], p["transport"] = r.Host, r.Path, r.Transport
 	}
 	return p
 }
@@ -181,10 +192,13 @@ func ParseDeployParams(p map[string]string) (DeployRequest, bool) {
 	port, e2 := strconv.Atoi(p["port"])
 	auto, e3 := strconv.ParseBool(p["auto_import"])
 	r := DeployRequest{VPSID: id, Port: port, Protocol: p["protocol"], SNI: p["sni"], Dest: p["dest"],
-		NodeName: p["node_name"], Region: p["region"], AutoImport: auto, Mode: p["mode"]}
+		NodeName: p["node_name"], Region: p["region"], AutoImport: auto, Mode: p["mode"],
+		Host: p["host"], Path: p["path"], Transport: p["transport"]}
 	n := 8
 	if r.Mode != "" {
 		n++
+	} else if r.Protocol == DeployWSTLS {
+		n += 3
 	}
 	return r, e1 == nil && e2 == nil && e3 == nil && len(p) == n && r.Validate() == ""
 }
@@ -203,6 +217,10 @@ func renderCommand(r DeployRequest) (string, bool) {
 		return "exec " + RemoteScript + " --uninstall", true
 	case CleanupRemove:
 		return "exec " + RemoteScript + " --remove " + q(r.Protocol) + " --vps-id " + q(strconv.Itoa(r.VPSID)), true
+	}
+	if r.Protocol == DeployWSTLS {
+		return fmt.Sprintf(deployCommandWSTLS, q(r.Protocol), q(strconv.Itoa(r.Port)), q(r.Host), q(r.Path), q(r.Transport),
+			q(r.NodeName), q(r.Region), q(strconv.Itoa(r.VPSID))), true
 	}
 	return fmt.Sprintf(deployCommand, q(r.Protocol), q(strconv.Itoa(r.Port)), q(r.SNI), q(r.Dest), q(r.NodeName), q(r.Region), q(strconv.Itoa(r.VPSID))), true
 }

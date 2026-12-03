@@ -35,13 +35,26 @@ FAKES = {
 echo "$*" >> "$FAKE_LOG/systemctl"
 case "$1" in
   is-active) [ -f "$FAKE_LOG/active" ] ;;
-  restart|start) touch "$FAKE_LOG/active" ;;
+  restart|start)
+    touch "$FAKE_LOG/active"; [ -f "$FAKE_LOG/fail-restart" ] && exit 1
+    grep -qx "$2" "$FAKE_LOG/started" 2>/dev/null || printf '%s\\n' "$2" >> "$FAKE_LOG/started" ;;
+  show) [ "$2 $3" = "-p MainPID" ] && printf 'MainPID=%s\\n' "$(printf '%s' "$4" | cksum | awk '{print $1}')" ;;
   *) exit 0 ;;
 esac
 """,
+    # v1.3 B2: with a "p" flag each listener names its owner: one line per
+    # started unit with its MainPID (the systemctl fake derives it from the
+    # unit name), or only FAKE_LOG/holder (another process) when it exists.
     "ss": """#!/bin/sh
 echo "$*" >> "$FAKE_LOG/ss"
-[ -f "$FAKE_LOG/active" ] && echo "LISTEN 0 4096 0.0.0.0:$FAKE_PORT 0.0.0.0:*"
+[ -f "$FAKE_LOG/active" ] || exit 0
+case "$1" in
+  *p*)
+    if [ -f "$FAKE_LOG/holder" ]; then pids=$(cat "$FAKE_LOG/holder")
+    else pids=$(while IFS= read -r u; do printf '%s' "$u" | cksum | awk '{print $1}'; done < "$FAKE_LOG/started"); fi
+    for pid in $pids; do echo "LISTEN 0 4096 0.0.0.0:$FAKE_PORT 0.0.0.0:* users:((\\"xray\\",pid=$pid,fd=3))"; done ;;
+  *) echo "LISTEN 0 4096 0.0.0.0:$FAKE_PORT 0.0.0.0:*" ;;
+esac
 exit 0
 """,
     "ip": """#!/bin/sh
@@ -131,6 +144,8 @@ VLESS_NODES_GOLDEN = ('[{"fingerprint":"chrome","flow":"xtls-rprx-vision","name"
 ARGS = ["--protocol", "vless-reality", "--port", "443", "--sni", "www.example.com", "--dest", "www.example.com:443",
         "--node-name", "jp1", "--region", "JP", "--vps-id", "7"]
 EXPORT_REL = "etc/homenet-export/nodes.v1.json"
+# v1.3 B2: the operator's CDN / own domain of the vless-ws-tls tests (RFC 2606)
+WSTLS_HOST = "edge.example.net"
 
 # The released deploy-vless-reality.sh (homenet 1.0.0-9..16), executed by
 # the upgrade tests. A committed fixture, not `git show 15af1b7:` at run
@@ -740,6 +755,7 @@ esac
         return subprocess.run(["sh", SCRIPT, *args], env=env, capture_output=True, text=True, timeout=60)
 
     def _deploy_both(self) -> None:
+        self._exe(os.path.join(self.bin, "systemctl"), FAKES["systemctl"])  # a cleanup fake may be installed
         self._preinstall_xray()
         self._fw("none")
         self.assertEqual(self._run().returncode, 0)
@@ -1062,6 +1078,7 @@ esac
         self.assertEqual(body.index('rm -f "$SELF"'), last_rm, "the script is the last managed file removed")
 
     def _lock_setup(self) -> tuple:
+        self._exe(os.path.join(self.bin, "systemctl"), FAKES["systemctl"])  # a cleanup fake may be installed
         self._preinstall_xray()
         self.assertEqual(self._run().returncode, 0)
         self._cleanup_systemctl()
@@ -1526,6 +1543,270 @@ exec %s "$@"
                 self.assertEqual(res.stdout, "")
                 self.assertEqual(self._tree(), before)
         self.assertEqual(self._log("systemctl").count("stop"), 0)
+
+    # ---- v1.3 B2: vless-ws-tls (VLESS + WS / XHTTP + TLS behind a CDN) ----
+
+    def _wstls_args(self, transport="ws", host=WSTLS_HOST, path="/edge-a1") -> list:
+        return ["--protocol", "vless-ws-tls", "--port", "443", "--host", host, "--path", path, "--transport", transport,
+                "--node-name", "jp3", "--region", "JP", "--vps-id", "7"]
+
+    def _wstls_cert(self, tag="one") -> None:
+        """The operator's own certificate and key for WSTLS_HOST (synthetic)."""
+        d = os.path.join(self.root, "etc/homenet-xray/tls")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, WSTLS_HOST + ".crt"), "w", encoding="utf-8") as fh:
+            fh.write("-----BEGIN CERTIFICATE-----\nU1lOVEhPUEVS%s\n-----END CERTIFICATE-----\n" % tag)
+        with open(os.path.join(d, WSTLS_HOST + ".key"), "w", encoding="utf-8") as fh:
+            fh.write("-----BEGIN PRIVATE" " KEY-----\nU1lOVEhPUEtFWQ%s\n-----END PRIVATE" " KEY-----\n" % tag)
+
+    def test_wstls_ws_deploy_idempotent_client_only_export(self) -> None:
+        self._preinstall_xray()
+        self._wstls_cert()
+        first = self._run(self._wstls_args())
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertTrue(first.stdout.rstrip().endswith("homenet-deploy: done"))
+        self.assertIn("restart homenet-xray-wstls.service", self._log("systemctl"))
+        self.assertIn("-Hltn", self._log("ss"))
+        self.assertEqual(self._log("xray-tls"), "", "no self-signed certificate in CDN mode")
+        self.assertNotIn("firewall:", first.stdout)
+        cpath = os.path.join(self.root, "etc/homenet-xray/vless-ws-tls.json")
+        self.assertEqual(stat.S_IMODE(os.stat(cpath).st_mode), 0o600)
+        ib = json.loads(open(cpath, encoding="utf-8").read())["inbounds"][0]
+        self.assertEqual((ib["protocol"], ib["port"], ib["settings"]), ("vless", 443, {"clients": [{"id": UUID}], "decryption": "none"}))
+        ss = ib["streamSettings"]
+        self.assertEqual((ss["network"], ss["security"], ss["wsSettings"]), ("ws", "tls", {"path": "/edge-a1", "host": WSTLS_HOST}))
+        self.assertEqual(ss["tlsSettings"], {"serverName": WSTLS_HOST, "alpn": ["http/1.1"], "certificates": [
+            {"certificateFile": "/etc/homenet-xray/tls/%s.crt" % WSTLS_HOST, "keyFile": "/etc/homenet-xray/tls/%s.key" % WSTLS_HOST}]})
+        unit = open(os.path.join(self.root, "etc/systemd/system/homenet-xray-wstls.service"), encoding="utf-8").read()
+        self.assertIn("-config /etc/homenet-xray/vless-ws-tls.json", unit)
+        raw = open(os.path.join(self.root, EXPORT_REL), encoding="utf-8").read()
+        for bad in ("BEGIN", "private", "cert", "key\"", "U1lOVEhPUEtFWQ", "insecure", "skip-cert"):
+            self.assertNotIn(bad, raw)
+        doc = json.loads(raw)
+        canon = json.dumps(doc["nodes"], sort_keys=True, separators=(",", ":"))
+        self.assertEqual(hashlib.sha256(canon.encode()).hexdigest(), doc["nodes_sha256"])
+        self.assertEqual(doc["nodes"], [{"fingerprint": "chrome", "host": WSTLS_HOST, "name": "jp3", "path": "/edge-a1", "port": "443",
+                                         "protocol": "vless-ws-tls", "region": "JP", "server": WSTLS_HOST, "transport": "ws", "uuid": UUID}])
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+        for f in ("wstls.env", "wstls.ok", "wstls.tls"):
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(state, f)).st_mode), 0o600, f)
+
+        snap = self._snapshot()
+        os.truncate(os.path.join(self.log, "systemctl"), 0)
+        second = self._run(self._wstls_args())
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("service unchanged", second.stdout)
+        self.assertIn("export unchanged", second.stdout)
+        self.assertEqual(self._snapshot(), snap, "second run changed files (uuid reused, not rotated)")
+        self.assertNotIn("restart", self._log("systemctl"))
+        for out in (first.stdout + first.stderr, second.stdout + second.stderr):
+            self.assertNotIn("U1lOVEhPUEtFWQ", out)
+
+        # an operator-renewed certificate restarts the unit, nothing else changes
+        self._wstls_cert("two")
+        third = self._run(self._wstls_args())
+        self.assertEqual(third.returncode, 0, third.stderr)
+        self.assertIn("restart homenet-xray-wstls.service", self._log("systemctl"))
+        self.assertEqual(json.loads(open(os.path.join(self.root, EXPORT_REL), encoding="utf-8").read())["nodes"], doc["nodes"])
+
+    def test_wstls_xhttp_transport(self) -> None:
+        self._preinstall_xray()
+        self._wstls_cert()
+        res = self._run(self._wstls_args("xhttp", path="/"))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        ss = json.loads(open(os.path.join(self.root, "etc/homenet-xray/vless-ws-tls.json"), encoding="utf-8").read())["inbounds"][0]["streamSettings"]
+        self.assertEqual((ss["network"], ss["xhttpSettings"], ss["tlsSettings"]["alpn"]),
+                         ("xhttp", {"path": "/", "host": WSTLS_HOST, "mode": "auto"}, ["h2", "http/1.1"]))
+        self.assertNotIn("wsSettings", ss)
+        self.assertEqual(self._export()["nodes"][0]["transport"], "xhttp")
+
+    def test_wstls_without_operator_cert_fails_closed_unchanged(self) -> None:
+        """No certificate (or only one half, or not PEM): exit 1 before
+        anything is created; never a self-signed fallback."""
+        self._preinstall_xray()
+        for setup in ("none", "crt_only", "not_pem"):
+            with self.subTest(setup=setup):
+                tls = os.path.join(self.root, "etc/homenet-xray/tls")
+                shutil.rmtree(tls, ignore_errors=True)
+                if setup != "none":
+                    self._wstls_cert()
+                if setup == "crt_only":
+                    os.remove(os.path.join(tls, WSTLS_HOST + ".key"))
+                if setup == "not_pem":
+                    with open(os.path.join(tls, WSTLS_HOST + ".crt"), "w", encoding="utf-8") as fh:
+                        fh.write("garbage\n")
+                before = self._tree()
+                res = self._run(self._wstls_args())
+                self.assertEqual(res.returncode, 1, res.stdout)
+                self.assertIn("no self-signed certificate" if setup != "crt_only" else "TLS key", res.stderr)
+                self.assertEqual(self._tree(), before)
+                self.assertEqual(self._log("xray-tls"), "")
+                self.assertEqual(self._log("systemctl"), "")
+
+    def test_wstls_invalid_inputs_rejected_unchanged(self) -> None:
+        self._preinstall_xray()
+        self._wstls_cert()
+        before = self._tree()
+        bad = [self._wstls_args(host=h) for h in ("", "single", "Edge.example.com", "192.0.2.1", "a..example.com",
+                                                    "x;id.example.com", "cert.example.com", "-a.example.com")]
+        bad += [self._wstls_args(path=p) for p in ("", "edge", "/a b", "/a/../b", "//a", "/a?x=1", "/a#f", "/a%20",
+                                                    "/key", "/'x", "/" + "a" * 64, "/\u00e9")]
+        bad += [self._wstls_args(transport=t) for t in ("", "WS", "grpc", "h2", "tcp")]
+        bad += [self._wstls_args() + ["--sni", "www.example.com"], self._wstls_args() + ["--dest", "www.example.com:443"],
+                self._wstls_args() + ["--tls-cert", "relative.crt"], self._wstls_args() + ["--tls-key", "/etc/../k"],
+                ARGS + ["--host", WSTLS_HOST], HY2_ARGS + ["--path", "/x"], ARGS + ["--transport", "ws"]]
+        for args in bad:
+            with self.subTest(args=args):
+                res = self._run(args)
+                self.assertEqual(res.returncode, 1, res.stdout)
+                self.assertIn("homenet-deploy: ERROR", res.stderr)
+                self.assertEqual(self._tree(), before)
+        self.assertEqual(self._log("systemctl"), "")
+
+    def test_wstls_side_by_side_then_remove_keeps_others_and_cert(self) -> None:
+        self._preinstall_xray()
+        self._fw("none")
+        self._wstls_cert()
+        self.assertEqual(self._run().returncode, 0)
+        self.assertEqual(self._run(HY2_ARGS, port="8443").returncode, 0)
+        ws_args = self._wstls_args()
+        ws_args[ws_args.index("--port") + 1] = "2053"  # review P1: not the Reality tcp port
+        res = self._run(ws_args, port="2053")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual([n["protocol"] for n in self._export()["nodes"]], ["vless-reality", "hysteria2", "vless-ws-tls"])
+        # the cross-protocol node name rule covers the new protocol
+        dup = self._run(ws_args[:-6] + ["--node-name", "jp1", "--region", "JP", "--vps-id", "7"], port="2053")
+        self.assertEqual(dup.returncode, 1)
+        self.assertIn("node name already used", dup.stderr)
+
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+        tls = os.path.join(self.root, "etc/homenet-xray/tls")
+        certs = {f: open(os.path.join(tls, f), "rb").read() for f in os.listdir(tls)}
+        os.truncate(os.path.join(self.log, "systemctl"), 0)
+        self._cleanup_systemctl()
+        rm = self._run_cleanup(["--remove", "vless-ws-tls"])
+        self.assertEqual(rm.returncode, 0, rm.stderr)
+        self.assertIn("homenet-deploy: export nodes left: 2", rm.stdout)
+        self.assertEqual([n["protocol"] for n in self._export()["nodes"]], ["vless-reality", "hysteria2"])
+        for f in ("etc/homenet-xray/vless-ws-tls.json", "etc/systemd/system/homenet-xray-wstls.service",
+                  "var/lib/homenet-deploy/wstls.env", "var/lib/homenet-deploy/wstls.ok", "var/lib/homenet-deploy/wstls.tls",
+                  "var/lib/homenet-deploy/node.vless-ws-tls.json"):
+            self.assertFalse(os.path.exists(os.path.join(self.root, f)), f)
+        self.assertEqual({f: open(os.path.join(tls, f), "rb").read() for f in os.listdir(tls)}, certs, "operator certificate kept")
+        sc = self._log("systemctl")
+        self.assertIn("stop homenet-xray-wstls.service", sc)
+        self.assertNotIn("homenet-xray-reality.service", sc)
+        self.assertNotIn("homenet-xray-hy2.service", sc)
+        self.assertTrue(os.path.exists(os.path.join(state, "reality.env")))
+        self.assertTrue(os.path.exists(os.path.join(state, "hy2.ok")))
+        before = self._snapshot()
+        again = self._run_cleanup(["--remove", "vless-ws-tls"])
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("nothing to remove for vless-ws-tls", again.stdout)
+        self.assertEqual(self._snapshot(), before, "files and mtimes unchanged")
+
+    def test_wstls_tcp_port_conflict_with_reality_refused_unchanged(self) -> None:
+        """Review P1: Reality on 443, then vless-ws-tls on 443 -> refused
+        before anything changes (and the reverse order); hysteria2 (UDP) on
+        443 beside vless-ws-tls on 443 is allowed."""
+        self._preinstall_xray()
+        self._wstls_cert()
+        self.assertEqual(self._run().returncode, 0)  # vless-reality on 443
+        before = self._snapshot()
+        os.truncate(os.path.join(self.log, "systemctl"), 0)
+        res = self._run(self._wstls_args())
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("tcp port 443 already used by the vless-reality node", res.stderr)
+        self.assertEqual(self._snapshot(), before)
+        self.assertEqual(self._log("systemctl"), "")
+        # on another port it deploys
+        args = self._wstls_args()
+        args[args.index("--port") + 1] = "8443"
+        self.assertEqual(self._run(args, port="8443").returncode, 0)
+        # reverse: vless-reality onto the vless-ws-tls port is refused too
+        rv = list(ARGS)
+        rv[rv.index("--port") + 1] = "8443"
+        res = self._run(rv, port="8443")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("tcp port 8443 already used by the vless-ws-tls node", res.stderr)
+
+    def test_wstls_shares_port_number_with_hysteria2(self) -> None:
+        self._preinstall_xray()
+        self._fw("none")
+        self._wstls_cert()
+        hy = list(HY2_ARGS)
+        hy[hy.index("--port") + 1] = "443"
+        self.assertEqual(self._run(hy).returncode, 0)
+        res = self._run(self._wstls_args())
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual([n["port"] for n in self._export()["nodes"]], ["443", "443"])
+
+    def test_wstls_port_held_by_another_process_fails(self) -> None:
+        """Review P1: a listener that is not the new unit's MainPID (another
+        process holds the port) never counts as the node running."""
+        self._preinstall_xray()
+        self._wstls_cert()
+        with open(os.path.join(self.log, "holder"), "w", encoding="utf-8") as fh:
+            fh.write("4242\n")
+        res = self._run(self._wstls_args())
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("port 443 is held by another process, not homenet-xray-wstls.service", res.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.root, EXPORT_REL)), "no export for a node that is not running")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "var/lib/homenet-deploy/wstls.tls")))
+
+    def test_wstls_cert_recorded_only_after_restart(self) -> None:
+        """Review P2-1: a renewed certificate whose restart fails is not
+        recorded, so the next run restarts again instead of reporting
+        'service unchanged' while the old certificate is served."""
+        self._preinstall_xray()
+        self._wstls_cert()
+        self.assertEqual(self._run(self._wstls_args()).returncode, 0)
+        state = os.path.join(self.root, "var/lib/homenet-deploy/wstls.tls")
+        with open(state, encoding="utf-8") as fh:
+            old = fh.read()
+        self._wstls_cert("two")
+        open(os.path.join(self.log, "fail-restart"), "w").close()
+        res = self._run(self._wstls_args())
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("service restart failed", res.stderr)
+        with open(state, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), old, "pair recorded before a successful restart")
+        os.remove(os.path.join(self.log, "fail-restart"))
+        os.truncate(os.path.join(self.log, "systemctl"), 0)
+        res = self._run(self._wstls_args())
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("restart homenet-xray-wstls.service", self._log("systemctl"))
+        with open(state, encoding="utf-8") as fh:
+            self.assertNotEqual(fh.read(), old)
+
+    def test_wstls_uninstall_removes_managed_keeps_operator_cert(self) -> None:
+        self._preinstall_xray()
+        self._wstls_cert()
+        self.assertEqual(self._run(self._wstls_args()).returncode, 0)
+        self._cleanup_systemctl()
+        res = self._run_cleanup(["--uninstall"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "var/lib/homenet-deploy")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, EXPORT_REL)))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "etc/homenet-xray/vless-ws-tls.json")))
+        self.assertTrue(os.path.exists(os.path.join(self.root, "etc/homenet-xray/tls", WSTLS_HOST + ".key")))
+        self.assertIn("not empty: left in place", res.stdout)
+
+    def test_wstls_unsealed_uuid_set_replaced(self) -> None:
+        self._preinstall_xray()
+        self._wstls_cert()
+        self.assertEqual(self._run(self._wstls_args()).returncode, 0)
+        ok = os.path.join(self.root, "var/lib/homenet-deploy/wstls.ok")
+        with open(ok, "a", encoding="utf-8") as fh:
+            fh.write("tampered\n")
+        res = self._run(self._wstls_args())
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("vless-ws-tls state incomplete or inconsistent: replaced by a new vless-ws-tls uuid created", res.stdout)
+        os.remove(ok)
+        res = self._run(self._wstls_args())
+        self.assertIn("replaced by a new", res.stdout)
+        res = self._run(self._wstls_args())
+        self.assertNotIn("uuid created", res.stdout)
 
 
 if __name__ == "__main__":

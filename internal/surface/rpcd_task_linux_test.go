@@ -185,6 +185,7 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		"nezha_import":          {"vps_id": isInt, "nodes": isArr}, // T-C V2-4
 
 		"task_start_vps_deploy": {"vps_id": isInt, "protocol": isStr, "port": isInt, "sni": isStr, "dest": isStr, // T-C V2-5
+			"host": isStr, "path": isStr, "transport": isStr, // v1.3 B2 (T-C): vless-ws-tls, additive
 			"node_name": isStr, "region": isStr, "auto_import": func(v any) bool { return v == true }, "deploy_pat": isStr},
 
 		"task_start_vps_cleanup": {"vps_id": isInt, "mode": isStr, "protocol": isStr, "confirm": isStr, "deploy_pat": isStr}, // B4

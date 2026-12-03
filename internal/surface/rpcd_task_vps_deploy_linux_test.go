@@ -433,6 +433,64 @@ func TestVPSDeployParseHysteria2EmptySNIDestAcceptedNonEmptyRejected(t *testing.
 	}
 }
 
+// v1.3 B2: vless-ws-tls takes exactly the common keys + host, path,
+// transport (all required strings); sni / dest are not its keys.
+func TestVPSDeployParseWSTLS(t *testing.T) {
+	ws := map[string]any{"protocol": "vless-ws-tls", "port": 443, "host": "edge.example.net", "path": "/edge-a1", "transport": "xhttp",
+		"node_name": "jp3", "auto_import": false}
+	full := vdParams(ws)
+	delete(full, "sni")
+	delete(full, "dest")
+	req, pat, field, ok := parseVPSDeploy([]byte(js(t, full)))
+	if !ok || field != "" || req.Protocol != nezha.DeployWSTLS || req.Host != "edge.example.net" || req.Path != "/edge-a1" || req.Transport != "xhttp" {
+		t.Fatalf("ws-tls: ok=%v field=%q %+v", ok, field, req)
+	}
+	clear(pat)
+	if p := req.Params(); p["host"] != "edge.example.net" || p["transport"] != "xhttp" || len(p) != 11 {
+		t.Fatalf("task params %v", p)
+	}
+	for _, extra := range []map[string]any{{"sni": ""}, {"dest": ""}, {"host": nil}, {"path": 1}} {
+		m := vdParams(ws)
+		delete(m, "sni")
+		delete(m, "dest")
+		for k, v := range extra {
+			if v == nil {
+				delete(m, k)
+			} else {
+				m[k] = v
+			}
+		}
+		if _, _, _, ok := parseVPSDeploy([]byte(js(t, m))); ok {
+			t.Fatalf("ws-tls with %v accepted", extra)
+		}
+	}
+	for f, v := range map[string]string{"host": "Edge.example.net", "path": "/a b", "transport": "grpc"} {
+		m := vdParams(ws)
+		delete(m, "sni")
+		delete(m, "dest")
+		m[f] = v
+		if _, pat, field, ok := parseVPSDeploy([]byte(js(t, m))); !ok || field != f || pat != nil {
+			t.Fatalf("ws-tls bad %s: ok=%v field=%q", f, ok, field)
+		}
+	}
+	// a ws-tls key on another protocol is not part of its closed key set
+	m := vdParams(map[string]any{"protocol": "hysteria2", "port": 8443, "sni": "", "dest": "", "node_name": "jp2", "host": "edge.example.net"})
+	if _, _, _, ok := parseVPSDeploy([]byte(js(t, m))); ok {
+		t.Fatal("hysteria2 with host accepted")
+	}
+	base := []string{"--vps-id", "7", "--port", "443", "--node-name", "jp3", "--region", "JP", "--protocol", "vless-ws-tls"}
+	r, ok := vpsDeployFlags(append(base, "--host", "edge.example.net", "--path", "/edge-a1", "--transport", "ws"))
+	if !ok || r.Host != "edge.example.net" || r.Transport != "ws" {
+		t.Fatalf("CLI ws-tls %+v %v", r, ok)
+	}
+	for _, args := range [][]string{append(base, "--host", "edge.example.net", "--path", "/x"),
+		append(base, "--host", "edge.example.net", "--path", "/x", "--transport", "ws", "--sni", "www.example.com")} {
+		if _, ok := vpsDeployFlags(args); ok {
+			t.Fatalf("CLI accepted %v", args)
+		}
+	}
+}
+
 // PR-C: the CLI takes --protocol (default vless-reality); hysteria2 is
 // valid without --sni / --dest and rejected with either of them.
 func TestCLIVPSDeployFlagsHysteria2(t *testing.T) {

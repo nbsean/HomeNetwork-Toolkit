@@ -66,7 +66,7 @@ func legacyCleanup(r DeployRequest) string {
 // v1.2.0 validator over the full cross product of field cases.
 func TestDeployDispatchMatchesLegacyValidator(t *testing.T) {
 	ids := []int{0, 7, 1<<31 - 1, 1 << 31}
-	protos := []string{"vless-reality", "hysteria2", ReservedWSTLS, "anytls", "", "VLESS-REALITY"}
+	protos := []string{"vless-reality", "hysteria2", "anytls", "", "VLESS-REALITY"} // B2: vless-ws-tls has its own test
 	ports := []int{0, 80, 443, 1023, 1024, 8443, 65535, 65536}
 	snis := []string{"", "www.example.com", "edge.example.com", "Edge.example.com", "cert.example.com", "192.0.2.4", "a b", "x"}
 	dests := []string{"", "www.example.com:443", "www.example.com", "www.example.com:0", "www.example.com:0443", "bad host:443", "www.example.com:65536"}
@@ -108,27 +108,87 @@ func TestDeployDispatchMatchesLegacyValidator(t *testing.T) {
 	}
 }
 
-// The table is closed: the B2 slot is reserved, not registered.
-func TestDeployDispatchTableClosedAndB2Reserved(t *testing.T) {
-	if got := strings.Join(DeployProtocols(), ","); got != "hysteria2,vless-reality" {
+// v1.3 B2: the table is closed and now holds the vless-ws-tls row.
+func TestDeployDispatchTableWSTLS(t *testing.T) {
+	if got := strings.Join(DeployProtocols(), ","); got != "hysteria2,vless-reality,vless-ws-tls" {
 		t.Fatalf("protocols %s", got)
 	}
-	if _, ok := lookupProto(ReservedWSTLS); ok {
-		t.Fatal("vless-ws-tls must not be registered before B2")
-	}
-	for _, p := range []string{"hysteria2", "vless-reality", ReservedWSTLS, "x"} {
-		if got := strings.Join(DeployProtoParams(p), ","); got != "sni,dest" {
-			t.Fatalf("%s params %s", p, got)
+	for p, want := range map[string]string{"hysteria2": "sni,dest", "vless-reality": "sni,dest", DeployWSTLS: "host,path,transport", "x": "sni,dest,host,path,transport"} {
+		keys, known := DeployProtoParams(p)
+		if got := strings.Join(keys, ","); got != want || known != (p != "x") {
+			t.Fatalf("%s params %s %v", p, got, known)
 		}
 	}
-	r := DeployRequest{VPSID: 7, Protocol: ReservedWSTLS, Port: 443, SNI: "www.example.com", Dest: "www.example.com:443", NodeName: "jp1", Region: "JP"}
-	if r.Validate() != "protocol" {
-		t.Fatal("reserved protocol accepted")
+	ok := DeployRequest{VPSID: 7, Protocol: DeployWSTLS, Port: 443, Host: "edge.example.net", Path: "/edge-a1", Transport: "ws", NodeName: "jp3", Region: "JP"}
+	if f := ok.Validate(); f != "" {
+		t.Fatalf("valid ws-tls request: %s", f)
 	}
-	if _, ok := renderCommand(r); ok {
-		t.Fatal("reserved protocol rendered")
+	cmd, good := renderCommand(ok)
+	if want := "exec /var/lib/homenet-deploy/deploy-node.sh --protocol 'vless-ws-tls' --port '443' --host 'edge.example.net' --path '/edge-a1' --transport 'ws' --node-name 'jp3' --region 'JP' --vps-id '7'"; !good || cmd != want {
+		t.Fatalf("command %q", cmd)
 	}
-	if (DeployRequest{VPSID: 7, Protocol: ReservedWSTLS, Mode: CleanupRemove}).Validate() != "protocol" {
-		t.Fatal("reserved protocol removable")
+	x := ok
+	x.Transport, x.Path = "xhttp", "/"
+	if x.Validate() != "" {
+		t.Fatal("xhttp / root path refused")
+	}
+	if p, ok2 := ParseDeployParams(ok.Params()); !ok2 || p != ok {
+		t.Fatalf("task-file round trip %+v", p)
+	}
+	for _, c := range []struct {
+		mut  func(*DeployRequest)
+		want string
+	}{
+		{func(r *DeployRequest) { r.Port = 80 }, "port"},
+		{func(r *DeployRequest) { r.SNI = "www.example.com" }, "sni"},
+		{func(r *DeployRequest) { r.Dest = "www.example.com:443" }, "dest"},
+		{func(r *DeployRequest) { r.Host = "" }, "host"},
+		{func(r *DeployRequest) { r.Host = "Edge.example.net" }, "host"},
+		{func(r *DeployRequest) { r.Host = "192.0.2.1" }, "host"},
+		{func(r *DeployRequest) { r.Host = "single" }, "host"},
+		{func(r *DeployRequest) { r.Host = "cert.example.net" }, "host"},
+		{func(r *DeployRequest) { r.Host = "a';id;'.example.net" }, "host"},
+		{func(r *DeployRequest) { r.Path = "" }, "path"},
+		{func(r *DeployRequest) { r.Path = "edge" }, "path"},
+		{func(r *DeployRequest) { r.Path = "/a b" }, "path"},
+		{func(r *DeployRequest) { r.Path = "/a/../b" }, "path"},
+		{func(r *DeployRequest) { r.Path = "/a?x" }, "path"},
+		{func(r *DeployRequest) { r.Path = "/'x" }, "path"},
+		{func(r *DeployRequest) { r.Path = "/Key" }, "path"},
+		{func(r *DeployRequest) { r.Path = "/" + strings.Repeat("a", 64) }, "path"},
+		{func(r *DeployRequest) { r.Transport = "" }, "transport"},
+		{func(r *DeployRequest) { r.Transport = "grpc" }, "transport"},
+		{func(r *DeployRequest) { r.Transport = "WS" }, "transport"},
+		{func(r *DeployRequest) { r.NodeName = "jp 3" }, "node_name"},
+	} {
+		r := ok
+		c.mut(&r)
+		if got := r.Validate(); got != c.want {
+			t.Fatalf("%+v: %q, want %q", r, got, c.want)
+		}
+		if _, good := renderCommand(r); good {
+			t.Fatalf("%+v rendered", r)
+		}
+	}
+	// the ws-tls fields never ride on another protocol
+	for _, p := range []string{DeployProtocol, DeployHy2} {
+		r := DeployRequest{VPSID: 7, Protocol: p, Port: 8443, SNI: "www.example.com", Dest: "www.example.com:443", NodeName: "jp1", Region: "JP", Path: "/x"}
+		if p == DeployHy2 {
+			r.SNI, r.Dest = "", ""
+		}
+		if r.Validate() != "path" {
+			t.Fatalf("%s with path accepted", p)
+		}
+	}
+	rm := DeployRequest{VPSID: 7, Protocol: DeployWSTLS, Mode: CleanupRemove}
+	if rm.Validate() != "" {
+		t.Fatal("vless-ws-tls not removable")
+	}
+	if cmd, _ := renderCommand(rm); cmd != "exec /var/lib/homenet-deploy/deploy-node.sh --remove 'vless-ws-tls' --vps-id '7'" {
+		t.Fatalf("remove command %q", cmd)
+	}
+	rm.Host = "edge.example.net"
+	if rm.Validate() != "mode" {
+		t.Fatal("cleanup with a deploy field accepted")
 	}
 }

@@ -1,26 +1,32 @@
 #!/bin/sh
-# HomeNetwork Toolkit one-click VPS deploy: idempotent VLESS-Reality or
-# Hysteria2 node, plus two operator-only cleanup modes.
+# HomeNetwork Toolkit one-click VPS deploy: idempotent VLESS-Reality,
+# Hysteria2 or VLESS-WS/XHTTP-TLS node, plus two operator-only cleanup modes.
 #
 # Pushed to the VPS by the router (`task_start_vps_deploy`, Nezha MCP
 # fs.write) as /var/lib/homenet-deploy/deploy-node.sh and run by
 # server.exec with a fixed command template:
 #   deploy-node.sh --protocol vless-reality|hysteria2 --port P --sni S \
 #     --dest H:P --node-name N --region R --vps-id ID
-# (hysteria2: --sni '' --dest '', the certificate name is generated here).
+# (hysteria2: --sni '' --dest '', the certificate name is generated here)
+#   deploy-node.sh --protocol vless-ws-tls --port P --host H --path /P \
+#     --transport ws|xhttp --node-name N --region R --vps-id ID
+# (v1.3 B2: VLESS over WebSocket or XHTTP with TLS, meant to sit behind a
+# CDN; H is the CDN / own domain, the TLS certificate is the operator's own
+# certificate for H, see step 2w; never a self-signed one).
 # It never runs on the router. An operator running it by hand on the VPS
 # may pass a hysteria2 certificate name instead: --sni <hostname> (see
 # step 2; the router itself always sends --sni '' for hysteria2).
 #
 # Cleanup (run manually by an operator on the VPS only; the router never
 # sends these flags and LuCI exposure is out of scope for now):
-#   deploy-node.sh --remove vless-reality|hysteria2 [--vps-id ID]
+#   deploy-node.sh --remove vless-reality|hysteria2|vless-ws-tls [--vps-id ID]
 #   deploy-node.sh --uninstall
 # --remove stops and disables exactly one protocol's unit, rebuilds the
-# client-only export from the remaining node (or deletes it on the last
+# client-only export from the remaining nodes (or deletes it on the last
 # node), then deletes that protocol's config, credentials and fragment; the
-# shared xray binary, xray.installed and the script stay while the other
-# protocol is deployed. --uninstall removes both protocols and then every
+# shared xray binary, xray.installed and the script stay while another
+# protocol is deployed (an operator-supplied vless-ws-tls certificate is
+# never deleted). --uninstall removes every protocol and then every
 # other homenet-managed file, and rmdirs each managed directory only when
 # empty. Both modes are idempotent, hold an exclusive lock in the state dir
 # and never touch the firewall. Never run a cleanup while the router is
@@ -45,6 +51,13 @@
 #      (operator only: lowercase DNS name of 2+ labels, no IP literal)
 #      keeps a sealed set named X and otherwise replaces the whole set
 #      with one named X (new pin and auth: clients must re-import);
+#  2w. vless-ws-tls: the UUID set (wstls.env, sealed by wstls.ok) is made
+#      once and kept; the TLS certificate and key are the operator's own
+#      for --host, at /etc/homenet-xray/tls/<host>.crt / .key (operator
+#      override: --tls-cert / --tls-key, absolute paths; the router never
+#      sends them). A missing or unreadable pair fails closed: no
+#      self-signed certificate is ever made for CDN mode. tls_cert_hook is
+#      the single point where B3's VPS-side ACME will issue / renew it;
 #   3. writes the protocol's own config (/etc/homenet-xray/<proto>.json)
 #      and unit (homenet-xray-reality / homenet-xray-hy2), keeping a .bak of
 #      a changed file, restarts only when one of them changed and checks the
@@ -112,6 +125,36 @@ hy2_name() {
 	done
 	neutral "$1"
 }
+# ws_path <s>: a vless-ws-tls request path (mirrored by the router's
+# nezha.wsPath): '/' then 0-63 bytes of [A-Za-z0-9._-] segments separated
+# by single '/', no '..' and neutral. Metacharacters, quotes, spaces,
+# '?', '#', '%' and non-ASCII bytes are rejected before any use.
+ws_path() {
+	case "$1" in
+		/*) ;;
+		*) return 1 ;;
+	esac
+	case "$1" in
+		*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-]*|*//*|*..*) return 1 ;;
+	esac
+	[ ${#1} -le 64 ] && neutral "$1"
+}
+# abs_file <s>: an operator certificate / key path override: absolute,
+# [A-Za-z0-9._/-] only, no '..', at most 200 bytes.
+abs_file() {
+	case "$1" in
+		/*) ;;
+		*) return 1 ;;
+	esac
+	case "$1" in
+		*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-]*|*..*|*/) return 1 ;;
+	esac
+	[ ${#1} -le 200 ]
+}
+is_uuid() { printf '%s' "$1" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'; }
+# The fixed protocol order of every export (vless-ws-tls appended last, so
+# the earlier exports stay byte-identical).
+PROTOS="vless-reality hysteria2 vless-ws-tls"
 
 # ---- tool pre-checks: first, before anything is created or installed ----
 # (Deploy checks ss, ip and cmp too; cleanup never uses them, so a cleanup
@@ -146,14 +189,15 @@ has_frag() {
 seed_nodes() {
 	SEEN=" "
 	while IFS= read -r n; do
-		printf '%s\n' "$n" | grep -Eq '^\{"[a-z_]+":"[A-Za-z0-9._:-]*"(,"[a-z_]+":"[A-Za-z0-9._:-]*")*\}$' \
+		printf '%s\n' "$n" | grep -Eq '^\{"[a-z_]+":"[A-Za-z0-9._:/-]*"(,"[a-z_]+":"[A-Za-z0-9._:/-]*")*\}$' \
 			|| die "existing export has an unreadable node; not migrated, nothing changed"
 		p=$(printf '%s\n' "$n" | sed -n 's/.*,"protocol":"\([a-z0-9-]*\)",.*/\1/p')
-		k=$(printf '%s\n' "$n" | sed 's/"\([a-z_]*\)":"[A-Za-z0-9._:-]*"/\1/g')
+		k=$(printf '%s\n' "$n" | sed 's#"\([a-z_]*\)":"[A-Za-z0-9._:/-]*"#\1#g')
 		m=$(printf '%s\n' "$n" | sed -n 's/.*,"name":"\([a-z0-9_]\{1,24\}\)",.*/\1/p')
 		case "$p:$k" in
 			"vless-reality:{fingerprint,flow,name,port,protocol,public_key,region,server,short_id,sni,uuid}") ;;
 			"hysteria2:{fingerprint,name,password,port,protocol,region,server,sni}") ;;
+			"vless-ws-tls:{fingerprint,host,name,path,port,protocol,region,server,transport,uuid}") ;;
 			*) die "existing export has an unknown node; not migrated, nothing changed" ;;
 		esac
 		[ -n "$m" ] || die "existing export has an unreadable node; not migrated, nothing changed"
@@ -275,6 +319,7 @@ rebuild_export() {
 		return 0
 	fi
 	SUM=$(printf '%s' "$NEW_NODES" | sha256sum | awk '{print $1}')
+	say "export nodes left: $NODES_LEFT"
 	if [ -f "$EXPORT" ] && grep -q "\"nodes_sha256\":\"$SUM\"" "$EXPORT" && grep -q "\"vps_id\":$EVID," "$EXPORT"; then
 		say "export unchanged"
 	else
@@ -294,6 +339,7 @@ remove_protocol() {
 	case "$PROTO_" in
 		vless-reality) CONF_NAME="vless-reality.json"; UNIT_NAME="homenet-xray-reality.service" ;;
 		hysteria2) CONF_NAME="hysteria2.json"; UNIT_NAME="homenet-xray-hy2.service" ;;
+		vless-ws-tls) CONF_NAME="vless-ws-tls.json"; UNIT_NAME="homenet-xray-wstls.service" ;;
 	esac
 	CONF="$CONF_DIR/$CONF_NAME"
 	UNIT="$R/etc/systemd/system/$UNIT_NAME"
@@ -307,6 +353,10 @@ remove_protocol() {
 	fi
 	if [ "$PROTO_" = vless-reality ]; then
 		if [ -f "$STATE_DIR/reality.env" ] || [ -f "$STATE_DIR/reality.env.tmp" ]; then
+			PRESENT=1
+		fi
+	elif [ "$PROTO_" = vless-ws-tls ]; then
+		if [ -f "$STATE_DIR/wstls.env" ] || [ -f "$STATE_DIR/wstls.env.tmp" ] || [ -f "$STATE_DIR/wstls.ok" ] || [ -f "$STATE_DIR/wstls.tls" ]; then
 			PRESENT=1
 		fi
 	else
@@ -323,12 +373,13 @@ remove_protocol() {
 	fi
 
 	# remaining fragments (fixed order), excluding the target
-	NEW_NODES="" HAVE_NODES=0
-	for p in vless-reality hysteria2; do
+	NEW_NODES="" HAVE_NODES=0 NODES_LEFT=0
+	for p in $PROTOS; do
 		[ "$p" = "$PROTO_" ] && continue
 		if [ -f "$STATE_DIR/node.$p.json" ]; then
 			NEW_NODES="$NEW_NODES${NEW_NODES:+,}$(cat "$STATE_DIR/node.$p.json")"
 			HAVE_NODES=1
+			NODES_LEFT=$((NODES_LEFT + 1))
 		fi
 	done
 	NEW_NODES="[$NEW_NODES]"
@@ -357,6 +408,9 @@ remove_protocol() {
 	rm -f "$FRAG" "$FRAG.tmp"
 	if [ "$PROTO_" = vless-reality ]; then
 		rm -f "$STATE_DIR/reality.env" "$STATE_DIR/reality.env.tmp"
+	elif [ "$PROTO_" = vless-ws-tls ]; then
+		# the UUID set only: the operator's certificate and key are theirs
+		rm -f "$STATE_DIR/wstls.env" "$STATE_DIR/wstls.env.tmp" "$STATE_DIR/wstls.ok" "$STATE_DIR/wstls.tls"
 	else
 		rm -f "$STATE_DIR/hysteria2.env" "$STATE_DIR/hy2.crt" "$STATE_DIR/hy2.key" "$STATE_DIR/hy2.ok"
 		rm -rf "$STATE_DIR"/.hy2.*
@@ -396,8 +450,9 @@ do_remove() {
 do_uninstall() {
 	acquire_lock
 	migrate
-	remove_protocol vless-reality
-	remove_protocol hysteria2
+	for p in $PROTOS; do
+		remove_protocol "$p"
+	done
 	remove_shared
 	say "done"
 }
@@ -433,7 +488,7 @@ if [ "$MODE" = cleanup ]; then
 				HAVE_VPS_ID=1
 				shift 2
 				;;
-			--protocol|--port|--sni|--dest|--node-name|--region)
+			--protocol|--port|--sni|--dest|--node-name|--region|--host|--path|--transport|--tls-cert|--tls-key)
 				die "cleanup flags cannot be mixed with deploy flags"
 				;;
 			*)
@@ -448,7 +503,7 @@ if [ "$MODE" = cleanup ]; then
 	fi
 	if [ "$HAVE_REMOVE" = 1 ]; then
 		case "$REMOVE" in
-			vless-reality|hysteria2) ;;
+			vless-reality|hysteria2|vless-ws-tls) ;;
 			*) die "invalid --remove protocol" ;;
 		esac
 	fi
@@ -470,6 +525,7 @@ precheck_deploy
 
 # ---- arguments (re-validated here; the router already checked them) ----
 PROTO="" PORT="" SNI="" DEST="" NAME="" REGION="" VPS_ID=""
+WHOST="" WPATH="" WTRANS="" WCERT="" WKEY=""
 while [ $# -gt 0 ]; do
 	[ $# -ge 2 ] || die "missing value for $1"
 	case "$1" in
@@ -480,6 +536,11 @@ while [ $# -gt 0 ]; do
 		--node-name) NAME=$2 ;;
 		--region) REGION=$2 ;;
 		--vps-id) VPS_ID=$2 ;;
+		--host) WHOST=$2 ;;
+		--path) WPATH=$2 ;;
+		--transport) WTRANS=$2 ;;
+		--tls-cert) WCERT=$2 ;;
+		--tls-key) WKEY=$2 ;;
 		*) die "unknown argument" ;;
 	esac
 	shift 2
@@ -488,12 +549,27 @@ done
 case "$PROTO" in
 	vless-reality) CONF_NAME="vless-reality.json"; UNIT_NAME="homenet-xray-reality.service"; DESC="VLESS-Reality"; SSF="-Hltn" ;;
 	hysteria2) CONF_NAME="hysteria2.json"; UNIT_NAME="homenet-xray-hy2.service"; DESC="Hysteria2"; SSF="-Hlun" ;;
+	vless-ws-tls) CONF_NAME="vless-ws-tls.json"; UNIT_NAME="homenet-xray-wstls.service"; DESC="VLESS-WS-TLS"; SSF="-Hltn" ;;
 	*) die "invalid --protocol" ;;
 esac
 CONF="$CONF_DIR/$CONF_NAME"
 UNIT="$R/etc/systemd/system/$UNIT_NAME"
 is_num "$PORT" && { [ "$PORT" -eq 443 ] || { [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ]; }; } || die "invalid --port"
-if [ "$PROTO" = hysteria2 ]; then
+if [ "$PROTO" != vless-ws-tls ] && [ -n "$WHOST$WPATH$WTRANS$WCERT$WKEY" ]; then
+	die "--host, --path, --transport, --tls-cert and --tls-key are vless-ws-tls only"
+fi
+if [ "$PROTO" = vless-ws-tls ]; then
+	# the router sends no --sni / --dest; the TLS name is --host
+	[ -z "$SNI" ] || die "invalid --sni"
+	[ -z "$DEST" ] || die "invalid --dest"
+	hy2_name "$WHOST" || die "invalid --host"
+	ws_path "$WPATH" || die "invalid --path"
+	case "$WTRANS" in ws|xhttp) ;; *) die "invalid --transport" ;; esac
+	[ -n "$WCERT" ] || WCERT="/etc/homenet-xray/tls/$WHOST.crt"
+	[ -n "$WKEY" ] || WKEY="/etc/homenet-xray/tls/$WHOST.key"
+	abs_file "$WCERT" || die "invalid --tls-cert"
+	abs_file "$WKEY" || die "invalid --tls-key"
+elif [ "$PROTO" = hysteria2 ]; then
 	# '' (the router): keep or generate; a name: operator-only, see step 2
 	[ -z "$SNI" ] || hy2_name "$SNI" || die "invalid --sni"
 	[ -z "$DEST" ] || die "invalid --dest"
@@ -507,6 +583,24 @@ case "$NAME" in ''|*[!a-z0-9_]*) die "invalid --node-name" ;; esac
 [ ${#NAME} -le 24 ] || die "invalid --node-name"
 case "$REGION" in HK|TW|JP|SG|US|KR|GB|DE) ;; *) die "invalid --region" ;; esac
 is_num "$VPS_ID" || die "invalid --vps-id"
+
+# ---- 2w (check). vless-ws-tls certificate: before anything changes ----
+# tls_cert_hook is the single source of the vless-ws-tls TLS pair. B2: the
+# operator's own certificate and key for --host must already exist (PEM,
+# readable, non-empty); they are checked, never created, copied or
+# deleted, and CDN mode never falls back to a self-signed certificate.
+# B3 (VPS-side ACME) issues / renews the pair at this hook point.
+tls_cert_hook() {
+	if ! { [ -r "$R$WCERT" ] && [ -s "$R$WCERT" ] && grep -q '^-----BEGIN CERTIFICATE-----' "$R$WCERT"; }; then
+		die "vless-ws-tls needs the operator's TLS certificate for --host at $WCERT (no self-signed certificate in CDN mode); nothing changed"
+	fi
+	if ! { [ -r "$R$WKEY" ] && [ -s "$R$WKEY" ] && grep -q '^-----BEGIN [A-Z ]*PRIVATE KEY-----' "$R$WKEY"; }; then
+		die "vless-ws-tls needs the operator's TLS key for --host at $WKEY; nothing changed"
+	fi
+}
+if [ "$PROTO" = vless-ws-tls ]; then
+	tls_cert_hook
+fi
 
 # ---- 0. upgrade: seed node.<proto>.json from an existing export ----
 migrate
@@ -522,6 +616,17 @@ for f in "$STATE_DIR"/node.*.json; do
 		die "node name already used by another protocol"
 	fi
 done
+# TCP ports are unique across the TCP protocols (vless-reality and
+# vless-ws-tls; v1.3 B2): a second unit could not bind a port the other
+# one holds. hysteria2 is UDP and may reuse a TCP port number.
+if [ "$PROTO" != hysteria2 ]; then
+	for p in vless-reality vless-ws-tls; do
+		f="$STATE_DIR/node.$p.json"
+		if [ "$p" != "$PROTO" ] && [ -f "$f" ] && grep -q "\"port\":\"$PORT\"," "$f"; then
+			die "tcp port $PORT already used by the $p node; pick another --port or --remove $p first; nothing changed"
+		fi
+	done
+fi
 
 mkdir -p "$STATE_DIR" "$XRAY_DIR" "$CONF_DIR" "$EXPORT_DIR" "$(dirname "$UNIT")"
 chmod 700 "$STATE_DIR" "$CONF_DIR" "$EXPORT_DIR"
@@ -626,6 +731,74 @@ if [ "$PROTO" = vless-reality ]; then
       "network": "tcp",
       "security": "reality",
       "realitySettings": {"dest": "$DEST", "serverNames": ["$SNI"], "privateKey": "$PRIV", "shortIds": ["$SID"]}
+    }
+  }],
+  "outbounds": [{"protocol": "freedom", "tag": "direct"}]
+}
+EOF
+elif [ "$PROTO" = vless-ws-tls ]; then
+	# ---- 2w. UUID set (created once, kept; sealed by wstls.ok) ----
+	# wstls.env holds the UUID; wstls.ok is its seal (the UUID and the
+	# sha256 of wstls.env). An unsealed or mismatched set is never reused:
+	# it is replaced (clients must re-import) and that is reported.
+	WENV="$STATE_DIR/wstls.env"
+	WOK="$STATE_DIR/wstls.ok"
+	wstls_seal() { printf 'UUID=%s\nENV=%s' "$UUID" "$(sha256sum < "$WENV" | awk '{print $1}')"; }
+	UUID=""
+	WHAT="new"
+	if [ -f "$WENV" ]; then
+		UUID=$(sed -n 's/^UUID=//p' "$WENV")
+		if is_uuid "$UUID" && [ -f "$WOK" ] && [ "$(cat "$WOK")" = "$(wstls_seal)" ]; then
+			WHAT=""
+		else
+			WHAT="vless-ws-tls state incomplete or inconsistent: replaced by a new"
+		fi
+	elif [ -f "$WOK" ]; then
+		WHAT="vless-ws-tls state incomplete or inconsistent: replaced by a new"
+	fi
+	if [ -n "$WHAT" ]; then
+		UUID=$("$XRAY_BIN" uuid | tr 'A-F' 'a-f')
+		is_uuid "$UUID" || die "uuid generation failed"
+		rm -f "$WOK"
+		printf 'UUID=%s\n' "$UUID" > "$WENV.tmp"
+		chmod 600 "$WENV.tmp"
+		mv -f "$WENV.tmp" "$WENV"
+		printf '%s\n' "$(wstls_seal)" > "$WOK"
+		chmod 600 "$WOK"
+		say "$WHAT vless-ws-tls uuid created"
+	fi
+	# a changed certificate / key pair (operator renewal, B3 ACME) restarts
+	# the unit even when the config text is unchanged. wstls.tls records
+	# the pair only after the unit was (re)started and owns the port (step
+	# 3), so a run that fails in between restarts again on the next run.
+	TLSSUM=$(cat "$R$WCERT" "$R$WKEY" | sha256sum | awk '{print $1}')
+	TLS_CHANGED=0
+	if [ ! -f "$STATE_DIR/wstls.tls" ] || [ "$(cat "$STATE_DIR/wstls.tls")" != "$TLSSUM" ]; then
+		TLS_CHANGED=1
+	fi
+	if [ "$WTRANS" = ws ]; then
+		ALPN='"http/1.1"'
+		TSET="\"wsSettings\": {\"path\": \"$WPATH\", \"host\": \"$WHOST\"}"
+	else
+		ALPN='"h2", "http/1.1"'
+		TSET="\"xhttpSettings\": {\"path\": \"$WPATH\", \"host\": \"$WHOST\", \"mode\": \"auto\"}"
+	fi
+
+	# ---- 3. config ----
+	cat > "$CONF.tmp" <<EOF
+{
+  "log": {"loglevel": "warning"},
+  "inbounds": [{
+    "tag": "homenet-wstls",
+    "listen": "0.0.0.0",
+    "port": $PORT,
+    "protocol": "vless",
+    "settings": {"clients": [{"id": "$UUID"}], "decryption": "none"},
+    "streamSettings": {
+      "network": "$WTRANS",
+      "security": "tls",
+      "tlsSettings": {"serverName": "$WHOST", "alpn": [$ALPN], "certificates": [{"certificateFile": "$WCERT", "keyFile": "$WKEY"}]},
+      $TSET
     }
   }],
   "outbounds": [{"protocol": "freedom", "tag": "direct"}]
@@ -765,7 +938,7 @@ if [ "$UNIT_CHANGED" = 1 ]; then
 	systemctl daemon-reload
 fi
 systemctl enable "$UNIT_NAME" >/dev/null 2>&1 || die "systemctl enable failed"
-if [ "$CONF_CHANGED" = 1 ] || [ "$UNIT_CHANGED" = 1 ] || [ "$XRAY_CHANGED" = 1 ]; then
+if [ "$CONF_CHANGED" = 1 ] || [ "$UNIT_CHANGED" = 1 ] || [ "$XRAY_CHANGED" = 1 ] || [ "${TLS_CHANGED:-0}" = 1 ]; then
 	systemctl restart "$UNIT_NAME" || die "service restart failed"
 	say "service restarted"
 elif ! systemctl is-active --quiet "$UNIT_NAME"; then
@@ -775,14 +948,30 @@ else
 	say "service unchanged"
 fi
 
+# listening: something listens on the port; owned (v1.3 B2): the listener
+# belongs to this unit's main process (ss -p users pid == MainPID), so a
+# port held by another process (e.g. another protocol's unit) is never
+# reported as this node running.
 listening() { ss "$SSF" 2>/dev/null | awk -v p=":$PORT" '$4 ~ p"$" {f=1} END {exit !f}'; }
+owned() {
+	MP=$(systemctl show -p MainPID "$UNIT_NAME" 2>/dev/null | sed -n 's/^MainPID=//p')
+	case "$MP" in ''|0|*[!0-9]*) return 1 ;; esac
+	ss "${SSF}p" 2>/dev/null | awk -v p=":$PORT" -v id="pid=$MP," '$4 ~ p"$" && index($0, id) {f=1} END {exit !f}'
+}
 n=0
-until listening; do
+until listening && owned; do
 	n=$((n + 1))
-	[ "$n" -le 10 ] || die "port $PORT not listening"
+	if [ "$n" -gt 10 ]; then
+		listening && die "port $PORT is held by another process, not $UNIT_NAME"
+		die "port $PORT not listening"
+	fi
 	sleep 1
 done
 say "port $PORT listening"
+if [ "$PROTO" = vless-ws-tls ] && [ "$TLS_CHANGED" = 1 ]; then
+	printf '%s\n' "$TLSSUM" > "$STATE_DIR/wstls.tls"
+	chmod 600 "$STATE_DIR/wstls.tls"
+fi
 
 # ---- hysteria2: read-only host firewall report (never changes rules) ----
 # ok: no active filter, or an accept rule for udp/<port>; action_required:
@@ -812,12 +1001,18 @@ if [ "$PROTO" = hysteria2 ]; then
 fi
 
 # ---- 4. client-only export ----
-SERVER=$(ip -4 route get 192.0.2.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}')
-case "$SERVER" in ''|*[!0-9.]*) die "cannot determine the server address" ;; esac
+if [ "$PROTO" != vless-ws-tls ]; then
+	SERVER=$(ip -4 route get 192.0.2.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}')
+	case "$SERVER" in ''|*[!0-9.]*) die "cannot determine the server address" ;; esac
+fi
 # canonical node JSON: keys in byte order, compact (docs/nezha-export.md section 3)
 if [ "$PROTO" = vless-reality ]; then
 	NODE=$(printf '{"fingerprint":"chrome","flow":"xtls-rprx-vision","name":"%s","port":"%s","protocol":"vless-reality","public_key":"%s","region":"%s","server":"%s","short_id":"%s","sni":"%s","uuid":"%s"}' \
 		"$NAME" "$PORT" "$PUB" "$REGION" "$SERVER" "$SID" "$SNI" "$UUID")
+elif [ "$PROTO" = vless-ws-tls ]; then
+	# server is the CDN / own host the client dials (not this VPS address)
+	NODE=$(printf '{"fingerprint":"chrome","host":"%s","name":"%s","path":"%s","port":"%s","protocol":"vless-ws-tls","region":"%s","server":"%s","transport":"%s","uuid":"%s"}' \
+		"$WHOST" "$NAME" "$WPATH" "$PORT" "$REGION" "$WHOST" "$WTRANS" "$UUID")
 else
 	NODE=$(printf '{"fingerprint":"%s","name":"%s","password":"%s","port":"%s","protocol":"hysteria2","region":"%s","server":"%s","sni":"%s"}' \
 		"$FP" "$NAME" "$AUTH" "$PORT" "$REGION" "$SERVER" "$HOST")
@@ -830,7 +1025,7 @@ if [ ! -f "$FRAG" ] || [ "$(cat "$FRAG")" != "$NODE" ]; then
 fi
 # every deployed protocol's node, in a fixed order
 NODES=""
-for p in vless-reality hysteria2; do
+for p in $PROTOS; do
 	if [ -f "$STATE_DIR/node.$p.json" ]; then
 		NODES="$NODES${NODES:+,}$(cat "$STATE_DIR/node.$p.json")"
 	fi

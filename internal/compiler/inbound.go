@@ -32,6 +32,13 @@ type listenerModel struct {
 	hasProxy   bool
 }
 
+// XHTTPMinCore gates a vless-ws-tls node with transport xhttp (v1.3 B2).
+// Upstream (MetaCubeX/mihomo adapter/outbound/vless.go) has no xhttp-opts
+// in v1.19.2..v1.19.21 and has it from v1.19.22; like anytls the floor is
+// kept at the dual-core G2 gate's v1.19.34 on purpose. ws needs no gate
+// (ws-opts exists in v1.19.2).
+const XHTTPMinCore = "v1.19.34"
+
 // CoreRequirement is the highest minimum core the intent needs: outbound
 // MinCore of every self node protocol and InboundMinCore of every enabled
 // listener protocol (intent.BaseCore when nothing needs more).
@@ -47,6 +54,9 @@ func CoreRequirement(md Mode) (need, finding string) {
 			c, _ := md.Vault.Cred(asStr(asMap(n)["node_ref"]))
 			if spec, ok := intent.Protocol(c.Fields["protocol"]); ok {
 				raise(spec.MinCore(), "outbound_core_version")
+			}
+			if c.Fields["transport"] == "xhttp" {
+				raise(XHTTPMinCore, "outbound_core_version")
 			}
 		}
 	}

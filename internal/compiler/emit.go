@@ -40,9 +40,20 @@ type emitter struct {
 	b bytes.Buffer
 }
 
-const spaces = "                " // >= the deepest indent
+// spaces pads every emitted line; maxIndent is the deepest indent any
+// caller uses (8: vless-ws-tls ws-opts.headers.Host). B1 review P2 4: an
+// indent outside 0..maxIndent is a programming error and panics in line()
+// instead of slicing past the table or writing a wrong indent;
+// TestEmitIndentBound pins it.
+const (
+	spaces    = "        "
+	maxIndent = len(spaces)
+)
 
 func (e *emitter) line(indent int, s string) {
+	if indent < 0 || indent > maxIndent {
+		panic("compiler: emit indent out of range")
+	}
 	e.b.WriteString(spaces[:indent])
 	e.b.WriteString(s)
 	e.b.WriteByte('\n')
@@ -153,6 +164,28 @@ func (e *emitter) node(n selfNode, f map[string]string) error {
 		e.line(4, "reality-opts:")
 		e.kv(6, "public-key", q(f["public_key"]))
 		e.kv(6, "short-id", q(f["short_id"]))
+	case "vless-ws-tls":
+		// v1.3 B2 (behind a CDN): VLESS over ws (v1.19.2+) or xhttp
+		// (v1.19.22+, coreGate); TLS verified against servername (sni, else
+		// host), never skip-cert-verify; no flow (vision is tcp only).
+		tr := f["transport"]
+		e.kv(4, "type", "vless")
+		e.kv(4, "server", q(f["server"]))
+		e.kv(4, "port", strconv.Itoa(port))
+		e.kv(4, "uuid", q(f["uuid"]))
+		e.kv(4, "network", tr)
+		e.kv(4, "tls", "true")
+		e.kv(4, "udp", "true")
+		e.kv(4, "servername", q(orDefault(f["sni"], f["host"])))
+		e.kv(4, "client-fingerprint", q(orDefault(f["fingerprint"], "chrome")))
+		e.line(4, tr+"-opts:")
+		e.kv(6, "path", q(f["path"]))
+		if tr == "xhttp" {
+			e.kv(6, "host", q(f["host"]))
+		} else {
+			e.line(6, "headers:")
+			e.kv(8, "Host", q(f["host"]))
+		}
 	case "anytls", "hysteria2":
 		// Password nodes share one table-driven body; hysteria2 never gets
 		// skip-cert-verify or obfs (its certificate is pinned by fingerprint).

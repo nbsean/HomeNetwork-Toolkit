@@ -43,6 +43,14 @@ func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
 			return task.Result{ExitCode: 1, ResultCode: failed, Reason: reasonActionBusy}
 		}
 		defer lk.Close()
+		if action == "vps_cleanup" { // B2: never beside a foreground CLI deploy
+			dl, err := lockAction("vps_deploy")
+			if err != nil {
+				fmt.Fprintln(log, "[homenet][ERR] vps cleanup: a deploy is running")
+				return task.Result{ExitCode: 1, ResultCode: failed, Reason: reasonActionBusy}
+			}
+			defer dl.Close()
+		}
 		out := runVPSDeploy(ctx, req, pat, func(s string) { fmt.Fprintln(log, "[homenet] vps "+verb+": "+s) })
 		code := 0
 		if out.ResultCode == nezha.DeployFailed {
