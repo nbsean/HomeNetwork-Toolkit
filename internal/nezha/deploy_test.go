@@ -31,6 +31,7 @@ type deployPanel struct {
 	calls    []string
 	tokens   []string
 	writeBad bool
+	wrote    string // fs.write path (B3b)
 	longs    []bool
 	delay    map[string]time.Duration // per tool, honours ctx
 }
@@ -71,7 +72,8 @@ func (p *deployPanel) call(ctx context.Context, url string, tok, body []byte, lo
 		return rpcOK(req.ID, p.whoami), nil
 	case "fs.write":
 		c, _ := req.Params.Args["content"].(string)
-		if long || req.Params.Args["path"] != RemoteScript || req.Params.Args["mode"] != "0700" {
+		p.wrote, _ = req.Params.Args["path"].(string)
+		if long || (p.wrote != RemoteScript && p.wrote != RemoteAcme) || req.Params.Args["mode"] != "0700" {
 			return toolErr(req.ID), nil
 		}
 		sum := ScriptSHA256([]byte(c))

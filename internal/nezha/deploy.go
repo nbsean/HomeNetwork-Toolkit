@@ -118,8 +118,9 @@ var (
 type DeployRequest struct {
 	VPSID, Port                                 int
 	Protocol, SNI, Dest, NodeName, Region, Mode string
-	Host, Path, Transport                       string // vless-ws-tls only (B2)
+	Host, Path, Transport                       string // vless-ws-tls only (B2); Host also renew (B3b)
 	AutoImport                                  bool
+	Force                                       bool // renew --force (B3b, operator-only)
 }
 
 // ValidPAT reports a syntactically valid deploy PAT.
@@ -155,6 +156,10 @@ func (r DeployRequest) Validate() string {
 	switch {
 	case r.VPSID < 1 || r.VPSID > 1<<31-1:
 		return "vps_id"
+	case r.Mode == RenewMode:
+		return r.validateRenew()
+	case r.Force:
+		return "force"
 	case r.Mode != "":
 		return r.validateCleanup()
 	}
@@ -178,6 +183,9 @@ func (r DeployRequest) Validate() string {
 func (r DeployRequest) Params() map[string]string {
 	p := map[string]string{"vps_id": strconv.Itoa(r.VPSID), "protocol": r.Protocol, "port": strconv.Itoa(r.Port),
 		"sni": r.SNI, "dest": r.Dest, "node_name": r.NodeName, "region": r.Region, "auto_import": strconv.FormatBool(r.AutoImport)}
+	if r.Mode == RenewMode {
+		p["host"], p["force"] = r.Host, strconv.FormatBool(r.Force)
+	}
 	if r.Mode != "" {
 		p["mode"] = r.Mode
 	} else if r.Protocol == DeployWSTLS {
@@ -195,6 +203,13 @@ func ParseDeployParams(p map[string]string) (DeployRequest, bool) {
 		NodeName: p["node_name"], Region: p["region"], AutoImport: auto, Mode: p["mode"],
 		Host: p["host"], Path: p["path"], Transport: p["transport"]}
 	n := 8
+	if r.Mode == RenewMode {
+		f, err := strconv.ParseBool(p["force"])
+		r.Force, n = f, 10
+		if err != nil {
+			e3 = err
+		}
+	}
 	if r.Mode != "" {
 		n++
 	} else if r.Protocol == DeployWSTLS {
@@ -213,6 +228,8 @@ func renderCommand(r DeployRequest) (string, bool) {
 	}
 	q := shellQuote
 	switch r.Mode {
+	case RenewMode:
+		return renewCommand(r), true
 	case CleanupUninstall:
 		return "exec " + RemoteScript + " --uninstall", true
 	case CleanupRemove:
@@ -279,6 +296,7 @@ type DeployOutcome struct {
 	// Cleanup is the typed model behind Data of a successful cleanup
 	// (results.go); nil otherwise.
 	Cleanup *CleanupResult
+	Renew   *RenewResult // a successful renew (B3b); nil otherwise
 }
 
 func deployFail(stage int, reason string) DeployOutcome {
@@ -306,7 +324,7 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 	b, total := s.budget()
 	ctx, cancel := context.WithTimeout(ctx, total)
 	defer cancel()
-	d := &deployer{call: s.Call, url: url, tok: s.PAT, log: s.logf}
+	d := &deployer{call: s.Call, url: url, tok: s.PAT, log: s.logf, path: s.Req.remote(), done: s.Req.done()}
 	steps := []struct {
 		need time.Duration
 		run  func() string
@@ -327,6 +345,9 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 		s.logf(st.done)
 	}
 	clear(s.PAT)
+	if s.Req.Mode == RenewMode {
+		return renewDone(d.out)
+	}
 	if s.Req.Mode != "" {
 		return s.cleanupDone(d.out)
 	}
@@ -411,6 +432,8 @@ type deployer struct {
 	next int
 	log  func(string)
 	out  string // stdout of the stage 3 command
+	// path / done: the remote script and its success marker (B3b)
+	path, done string
 }
 
 // rpc posts one JSON-RPC request and returns the checked raw result.
@@ -513,7 +536,7 @@ func (d *deployer) upload(ctx context.Context, id int, script []byte) string {
 		Size   int    `json:"size"`
 		SHA256 string `json:"sha256"`
 	}
-	args := map[string]any{"server_id": id, "path": RemoteScript, "content": string(script), "encoding": "utf8", "mode": "0700", "create_dirs": true}
+	args := map[string]any{"server_id": id, "path": d.path, "content": string(script), "encoding": "utf8", "mode": "0700", "create_dirs": true}
 	// Read-side argv (--max-time 15): only server.exec takes the long one.
 	if err := d.tool(ctx, "fs.write", args, &r, false); err != nil {
 		return "fs_write_" + FailClass(err)
@@ -550,7 +573,7 @@ func (d *deployer) exec(ctx context.Context, id int, cmd string) string {
 		return "remote_timeout"
 	case r.ExitCode != 0:
 		return "remote_exit_" + strconv.Itoa(r.ExitCode)
-	case !strings.Contains(r.Out, doneMarker):
+	case !strings.Contains(r.Out, d.done):
 		return "remote_incomplete"
 	}
 	return ""
