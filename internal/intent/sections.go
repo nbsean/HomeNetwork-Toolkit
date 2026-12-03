@@ -108,8 +108,10 @@ func postNode(v *validator, p string, m, out map[string]any) {
 		return
 	case len(v.sets[setAirport]) == 0:
 		// B2: airports are validated first; with none there is no
-		// frontend for a relay node to dial through.
+		// frontend for a relay node to dial through. One finding only:
+		// via.airport is not checked against the empty airport set too.
 		v.add(p, vault.CodeConflict)
+		return
 	}
 	vm, ok := v.object(p, x, "airport", "region", "role")
 	if !ok {

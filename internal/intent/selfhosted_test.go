@@ -55,7 +55,11 @@ func TestSelfHostedDegenerateCasesRejected(t *testing.T) {
 		{"relay via airport", func(m map[string]any) {
 			n := item(m, "self_nodes", 0)
 			n["mode"], n["via"] = "relay", map[string]any{"airport": "s1"}
-		}, "self_nodes[0].via.airport", vault.CodeRefMissing},
+		}, "self_nodes[0].via", vault.CodeConflict},
+		{"relay via null", func(m map[string]any) {
+			n := item(m, "self_nodes", 0)
+			n["mode"], n["via"] = "relay", nil
+		}, "self_nodes[0].via", vault.CodeRequired},
 		{"airports malformed", func(m map[string]any) { m["airports"] = "x" }, "airports", vault.CodeType},
 	}
 	for _, c := range cases {
@@ -66,11 +70,14 @@ func TestSelfHostedDegenerateCasesRejected(t *testing.T) {
 			t.Errorf("%s: want %s/%s, got %v", c.name, c.path, c.code, r.Errors)
 		}
 	}
-	// relay via airport is also the B2 conflict on via itself.
+	// relay via airport is exactly one B2 conflict on via itself (B3: no
+	// second via.airport ref_missing on top of it).
 	m := decode(t, selfHostedDoc).(map[string]any)
 	n := item(m, "self_nodes", 0)
 	n["mode"], n["via"] = "relay", map[string]any{"airport": "s1"}
-	wantErr(t, Validate(m, refs), "self_nodes[0].via", vault.CodeConflict)
+	if r := Validate(m, refs); len(r.Errors) != 1 || !hasErr(r, "self_nodes[0].via", vault.CodeConflict) {
+		t.Fatalf("relay via airport: %v", r.Errors)
+	}
 	// malformed airports adds no B2 finding on top of the type error.
 	m = decode(t, selfHostedDoc).(map[string]any)
 	m["airports"] = "x"
