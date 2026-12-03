@@ -177,3 +177,26 @@
 .hn-tech{margin:.3em 0 0;font-size:var(--hn-fs-sm);color:var(--hn-muted)}
 .hn-tech summary{cursor:pointer}
 .hn-tech pre{background:var(--hn-fill);border-radius:6px;padding:.4em .6em}
+/* U1 (v1.2.0): preset radio cards, relay_spof table, downtime tiles, restored panel, probe cooldown. */
+.hn-radios{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:.5em}
+.hn-radio{display:block;border:1px solid var(--hn-border);border-radius:var(--hn-radius);padding:.45em .7em;cursor:pointer}
+.hn-radio .hn-hint{display:block;font-size:var(--hn-fs-sm)}
+.hn-radio.hn-on,.hn-radio:has(input:checked){border-color:var(--hn-accent);box-shadow:inset 0 0 0 1px var(--hn-accent)}
+.hn-spof table,.hn-restored table{font-size:var(--hn-fs-sm)}
+.hn-downtime{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--hn-gap);margin:.5em 0}
+.hn-restored .hn-badge{margin:0 .3em .2em 0}
+.hn-cool{font-variant-numeric:tabular-nums}
+.hn-sni-msg .hn-err-code{font-size:var(--hn-fs-sm)}
+.hn-clean-notes ul{margin:.2em 0;padding-left:1.2em}
+/* UI-F32: at <= 560 px every dialog becomes a bottom sheet (full width, 92vh), */
+/* fields stack label-over-input and the sticky footer buttons share the width at >= 40 px. */
+@media (max-width:560px){
+.hn-overlay{align-items:flex-end}
+.hn-modal{width:100%;max-height:92vh;border-radius:14px 14px 0 0;padding:.6em .8em 0}
+.hn-modal-foot{margin:.6em -.8em 0;padding:.5em .8em .7em}
+.hn-modal-foot .btn{flex:1 1 0;min-height:40px;justify-content:center}
+.hn-deploy .hn-deploy-form .cbi-value{display:block;margin:0 0 .45em}
+.hn-deploy .hn-deploy-form .cbi-value-title{display:block;margin:0 0 .15em}
+.hn-deploy .hn-deploy-form .cbi-value-field input,.hn-deploy .hn-deploy-form .cbi-value-field select{width:100%;max-width:100%;box-sizing:border-box}
+.hn-downtime{grid-template-columns:1fr}
+}
