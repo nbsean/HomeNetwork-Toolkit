@@ -99,6 +99,35 @@ func TestProbeAttributionQuietAndBounded(t *testing.T) {
 	}
 }
 
+// B3 (B2 review P2-3): with several attempts only the last failed one logs
+// the attribution.
+func TestProbeAttributionLastAttemptOnly(t *testing.T) {
+	f := newProbeFixture(t, loopbackCfg)
+	f.env.V4, f.env.Attempts = true, 3
+	f.run.h["curl"] = func(args []string, stdin string) (string, int) {
+		u := lastURL(args)
+		switch {
+		case strings.HasSuffix(u, "/providers/proxies"):
+			return `{"providers":{"sub_a":{"proxies":[]}}}` + "\n200", 0
+		case strings.HasPrefix(u, "https://"):
+			return "\n000", 0
+		}
+		return healthyCurl(args, stdin)
+	}
+	if _, ok := f.env.ProbeConnectivity(context.Background(), ""); ok {
+		t.Fatal("must fail")
+	}
+	n := 0
+	for _, l := range f.sink.lines {
+		if strings.Contains(l, "失败归因 订阅 sub_a") {
+			n++
+		}
+	}
+	if n != 1 || !f.sink.has("[homenet] [probe 3/3] 执行真实数据面双路探活...") {
+		t.Fatalf("want one attribution on the last attempt, got %d:\n%s", n, strings.Join(f.sink.lines, "\n"))
+	}
+}
+
 func indexOf(lines []string, s string) int {
 	for i, l := range lines {
 		if l == s {

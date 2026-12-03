@@ -32,6 +32,7 @@ type ProbeEnv struct {
 	Log, Warn       func(string)
 	Sleep           func(seconds int)
 	Look            func(name string) string // PATH lookup; nil = platform.LookPath
+	quietAttrib     bool                     // B3: not the last attempt, no B2 attribution
 }
 
 func (p ProbeEnv) look(name string) string {
