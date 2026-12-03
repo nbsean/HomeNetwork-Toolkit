@@ -88,7 +88,7 @@ func TestCompileWithoutListenersIsByteIdentical(t *testing.T) {
 	// 1.0.0-20 digests 63b33b83... / 747f54d9... (whose quicReject chain is
 	// above), so the staggered intervals and the region-group pruning are
 	// the only other changes.
-	want := []string{"666431f0b9e5f5fbcc42cc6f3159e0e15110a6cf1e3a02a9f5aba948241b7583", "3a9ed914230c5957fc57271924c3e83e99db049fa1fc37d7cacbbbbe6c31bcd7"}
+	want := []string{"80a835d5eb210e76d90243f26a9d1d19680c60fd5d5c8116d5fe2b46f57377ac", "5d2372a5fff64a4596984596db0447a656bd818035601f708a552f1be1813418"}
 	norm := []string{"2f6f6460653569df132630b923204aabc58e4a6101d59ffb8e7987012eea9da5", "30a556320089d77b0b77582ab168c46f1d57951fcd0d11c560febbd410faa72e"}
 	for i, mod := range []func(map[string]any){
 		func(map[string]any) {},

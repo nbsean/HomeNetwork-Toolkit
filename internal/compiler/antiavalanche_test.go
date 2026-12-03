@@ -138,3 +138,72 @@ func TestTimeoutAndMaxFailedOnEveryNonSelectGroup(t *testing.T) {
 		}
 	}
 }
+
+func TestStaggeredIntervalDeterministicAndBounded(t *testing.T) {
+	names := []string{gStd, gLow, gGlobal, gProxies, gCost, gSelfDirect, gSelfRelay, gAI, gHQ,
+		subGroupPrefix + "a", subGroupPrefix + "b", poolGroupPrefix + "main", "🇭🇰 HK-a", "🇭🇰 HK-主备", ""}
+	for _, health := range []int{60, 61, 99, 100, 300, 600, 1800, 3500, 3600} {
+		span := health / 10
+		seen := map[int]bool{}
+		for _, n := range names {
+			v := staggered(health, n)
+			if v != staggered(health, n) {
+				t.Fatalf("%d %q: not deterministic", health, n)
+			}
+			if v < health-span || v > health+span || v < 60 || v > 3600 {
+				t.Fatalf("%d %q: %d outside ±10%% / [60,3600]", health, n, v)
+			}
+			seen[v] = true
+		}
+		if health >= 300 && len(seen) < 4 {
+			t.Fatalf("%d: only %d distinct intervals over %d groups", health, len(seen), len(names))
+		}
+	}
+	// Pinned values: the formula itself is part of the contract.
+	for _, c := range []struct {
+		health int
+		name   string
+		want   int
+	}{{300, "", 300 + int(uint32(2166136261)%61) - 30}, {300, gStd, 298}, {300, gGlobal, 273}, {300, gSelfRelay, 313},
+		{300, subGroupPrefix + "a", 277}, {60, gGlobal, 66}, {3600, gStd, 3446}, {3600, gGlobal, 3600}} {
+		if got := staggered(c.health, c.name); got != c.want {
+			t.Fatalf("%d %q: %d want %d", c.health, c.name, got, c.want)
+		}
+	}
+	if staggered(60, gStd) < 60 || staggered(3600, gStd) > 3600 {
+		t.Fatal("clamp")
+	}
+}
+
+func TestRenderedGroupIntervalsStaggered(t *testing.T) {
+	for _, health := range []int{60, 300, 3600} {
+		doc := fixtureDoc()
+		doc["general"].(map[string]any)["health_interval_s"] = health
+		text := string(mustCompile(t, mustV4(t, doc)).text)
+		again := string(mustCompile(t, mustV4(t, doc)).text)
+		if text != again {
+			t.Fatalf("%d: compile not deterministic", health)
+		}
+		distinct := map[string]bool{}
+		for _, b := range groupBlocks(t, text) {
+			if strings.Contains(b, "\n    type: select\n") {
+				continue
+			}
+			name, _, _ := strings.Cut(b, "\n")
+			want := "\n    interval: " + itoa(staggered(health, strings.Trim(name, `"`))) + "\n"
+			if !strings.Contains(b, want) {
+				t.Fatalf("%d: group %s: want%s", health, name, want)
+			}
+			distinct[want] = true
+		}
+		if health == 300 && len(distinct) < 3 {
+			t.Fatalf("%d: intervals not staggered: %v", health, distinct)
+		}
+		// Provider health-check keeps the plain interval.
+		for _, b := range providerBlocks(t, text) {
+			if !strings.Contains(b, "\n      interval: "+itoa(health)+"\n") {
+				t.Fatalf("%d: provider health-check interval changed: %s", health, b)
+			}
+		}
+	}
+}
