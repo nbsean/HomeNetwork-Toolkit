@@ -9,7 +9,7 @@ v1.3 B3c 起，`vless-ws-tls` 节点使用的自有域名证书可以在 VPS 上
 
 1. 先用 `deploy-node.sh --protocol vless-ws-tls ...` 部署节点（见 [vless-ws-tls.md](vless-ws-tls.md)），或者先签发证书再部署，两种顺序都可以。
 2. **自行安装** ACME 客户端：[acme.sh](https://github.com/acmesh-official/acme.sh)（`~/.acme.sh/acme.sh` 或在 `PATH` 中）或 [lego](https://go-acme.github.io/lego/)（在 `PATH` 中）。脚本只检测、从不下载或更新客户端；找不到时退出码非零，并给出安装提示，不改任何文件。
-3. 把脚本复制到 VPS。路由器上的副本在 `/usr/share/homenet/vps/acme-renew.sh`（随 `homenet` 1.0.0-28 IPK 安装），也可以直接从仓库 `vps/acme-renew.sh` 取。
+3. 把脚本复制到 VPS。路由器上的副本在 `/usr/share/homenet/vps/acme-renew.sh`（随 `homenet` 1.0.0-28 起的 IPK 安装），也可以直接从仓库 `vps/acme-renew.sh` 取。
 
 ## 用法
 

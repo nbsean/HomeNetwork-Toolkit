@@ -2,7 +2,7 @@
 
 ## 未发布
 
-包版本：`homenet` 1.0.0-28（v1.3 B1 为 1.0.0-25，B2 为 1.0.0-26，B3a 为 1.0.0-27，B3c 为 1.0.0-28），`luci-app-homenet` 保持 1.0.0-18（无 LuCI 改动，rpcd ACL 不变）。
+包版本：`homenet` 1.0.0-29（v1.3 B1 为 1.0.0-25，B2 为 1.0.0-26，B3a 为 1.0.0-27，B3c 为 1.0.0-28，B3b 为 1.0.0-29），`luci-app-homenet` 1.0.0-19（B3b：rpcd ACL 的 admin 组新增 `task_start_acme_renew`；前端页面无改动）。
 
 ### 新增
 
@@ -34,12 +34,15 @@
   - `deploy-node.sh --remove vless-ws-tls` 与 `--uninstall` 现在会停止并删除续期定时器、服务、状态文件与已安装的续期脚本，**保留**证书与私钥；新参数 `--purge-tls`（只能与 `--remove vless-ws-tls` 或 `--uninstall` 同用）连证书一起删除。部署路径与 `tls_cert_hook` 行为不变。
   - 脚本随 IPK 安装到 `/usr/share/homenet/vps/acme-renew.sh`，供管理员复制到 VPS；路由器不执行也不下发它。详见 [docs/acme-renew.md](docs/acme-renew.md)。
 - 干净环境初始化脚本 `scripts/bootstrap-openclash.sh`（v1.3 B2）：在刚刷好的 OpenWrt 21.02（fw3）及以上（fw4）上检查并安装 OpenClash 依赖。默认只检查（`--check`），`--apply` 只通过开启签名校验的软件源安装缺失的包，不传 `--force-*`、不删除包、不自行下载；OpenClash IPK 只接受 sha256 与 `--openclash-sha256` 一致的本地文件；安装前后对防火墙、网络、dhcp 与 OpenClash 配置做快照，原有文件有任何变化即报错。检测到 GL.iNet 固件或无法识别设备型号时拒绝（`--force` 可越过），**GL-BE3600 上无论如何都拒绝**（型号取自 `board_name`、`/proc/device-tree/model` 与 `/etc/board.json` 等多个来源）。不随 IPK 安装。详见 [docs/bootstrap-openclash.md](docs/bootstrap-openclash.md)。
+- 路由器触发的证书续期 `task_start_acme_renew`（v1.3 B3b，admin 组，`homenet` 1.0.0-29 / `luci-app-homenet` 1.0.0-19）：参数闭集 `vps_id`（白名单外 `E_NOT_FOUND`）、`host`（可选；须是该 VPS 缓存导出中 `vless-ws-tls` 节点的域名，否则 `E_VALIDATION` 路径 `host`）、`force`（布尔，即 `renew --force`，仅供手动使用）、`deploy_pat`。**没有 `confirm`**：续期不破坏现有配置。任务动作 `vps_renew`（期限 300 秒）上传随 IPK 安装的 `acme-renew.sh`（sha256 校验）并执行固定命令 `acme-renew.sh renew [--host '<域名>'] [--force]`，不拉取、不导入、不应用。结果 `VPS_RENEW_OK` / `VPS_RENEW_FAILED`，`result` 为 `{renewed, not_after, fingerprint_match, fingerprint, last_result}`（`fingerprint` 为证书链第一张 sha256 的前 16 位；`fingerprint_match` 为路由器上该域名节点的 `ca_sha256` 是否都在新证书链中，无此类节点时为 `null`）。`capabilities.acme` 改为 `true`（`contract` 仍为 2，`contract_max` 仍为 3）。`ubus list` 方法数 22 → 23。
+  - `acme-renew.sh renew` 结束时多输出一行机器读取的 `renew_result:`（不含机密）；中断的安装（证书与私钥两次替换之间被终止）在下次运行时从 `.prev` 恢复配对的旧证书对。
+  - 已知限制：对未到期证书执行 `renew --force` 后若回滚，之后的定时续期判为未到期而不会自愈，见 [docs/acme-renew.md](docs/acme-renew.md)。
 - `homenet sync` / `apply`（v4）在有告警时多打印一行 `[homenet] warn_codes: <代码,...>`，只含代码，与 `task_status.warn_codes` 相同；v3 输出不变。
 
 ### 变更
 
 - `task_start_vps_deploy` 的参数校验改为按协议分派的封闭表（每个协议有自己的参数集合与校验函数），已有协议的行为与 1.2.0 逐字节一致。B1 时 `vless-ws-tls` 只预留未注册（返回 `E_VALIDATION`，路径 `protocol`）；B2 注册后它有自己的参数闭集，所以带 `sni` / `dest` 的 `vless-ws-tls` 请求改为 `E_INVALID_PARAM`（两者都在启动任务之前拒绝）。
-- VPS 动作各自使用独立的锁与结果模型（部署 `vps-deploy.lock`、清理 `vps-cleanup.lock`，以及仅有模型、尚未启用的续期 `vps-renew.lock`）。`task_start_*` 的 `E_BUSY` 仍只由任务槽锁决定，与 1.2.0 相同；同一动作已在运行时（例如命令行 `homenet vps deploy` 正在执行），新任务以 `VPS_DEPLOY_FAILED` / `VPS_CLEANUP_FAILED`（原因 `action_busy`）结束且不会访问面板，命令行部署返回 `E_BUSY`。B2 起清理任务还会同时持有部署锁：命令行部署不占任务槽锁，B1 时它与清理任务可以同时作用于同一台 VPS；现在清理任务遇到正在进行的命令行部署会以 `action_busy` 结束。
+- VPS 动作各自使用独立的锁与结果模型（部署 `vps-deploy.lock`、清理 `vps-cleanup.lock`，以及续期 `vps-renew.lock`，B3b 起由 `task_start_acme_renew` 使用；续期任务只持这把锁，不与部署 / 清理互斥，仍与所有任务共用任务槽锁）。`task_start_*` 的 `E_BUSY` 仍只由任务槽锁决定，与 1.2.0 相同；同一动作已在运行时（例如命令行 `homenet vps deploy` 正在执行），新任务以 `VPS_DEPLOY_FAILED` / `VPS_CLEANUP_FAILED`（原因 `action_busy`）结束且不会访问面板，命令行部署返回 `E_BUSY`。B2 起清理任务还会同时持有部署锁：命令行部署不占任务槽锁，B1 时它与清理任务可以同时作用于同一台 VPS；现在清理任务遇到正在进行的命令行部署会以 `action_busy` 结束。
 - v4 编译器直接在一个预分配的缓冲区中生成配置并原样交给暂存，不再整份复制；生成结果逐字节不变。
 - 日志与说明文字改用中性用语（如「上游订阅」「OpenWrt 21.02（LuCI 1 / fw3）」）；配置中的组名、意图键名、ubus 参数与 v3 模板保持原样。
 
