@@ -110,7 +110,8 @@ func callTaskStart(method string) int {
 	if action != "rollback" && (exists(cfg.TXState) || exists(cfg.Pending)) {
 		return emitBusiness(method, "E_PENDING_TX", "an unfinished transaction exists; only task_start_rollback is allowed")
 	}
-	if left := probeCooldown(params, cfg.EnvCheckCache, time.Now()); left > 0 {
+	probe := action == "probe"
+	if left := probeCooldown(params, cfg.EnvCheckCache, time.Now()); probe && left > 0 {
 		return writeJSON(map[string]any{"ok": false, "schema_version": policy.SchemaVersion, "method": method,
 			"error": "E_RATE_LIMIT", "code": "E_RATE_LIMIT", "retry_after_s": left})
 	}
@@ -124,6 +125,9 @@ func callTaskStart(method string) int {
 		return emitBusiness(method, "E_BUSY", "another task is active")
 	case err != nil:
 		return emitBusiness(method, "E_INTERNAL", "task start failed")
+	}
+	if probe { // B1: only an accepted task starts the scope's cooldown
+		probeCooldownStamp(params, cfg.EnvCheckCache, time.Now())
 	}
 	return writeJSON(map[string]any{
 		"ok": true, "schema_version": policy.SchemaVersion, "method": method,

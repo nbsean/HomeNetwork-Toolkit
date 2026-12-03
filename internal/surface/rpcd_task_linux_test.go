@@ -288,4 +288,14 @@ func TestBusyWhileTaskActive(t *testing.T) {
 	if ents, _ := os.ReadDir(filepath.Join(b.run, "tasks")); len(ents) != 0 {
 		t.Fatal("BUSY must not write task files")
 	}
+	// B1 carry-over (c): a scoped probe refused with E_BUSY does not start
+	// the scope's cooldown, so it is E_BUSY again (never E_RATE_LIMIT).
+	cache := filepath.Join(b.root, "envcache", "env.json")
+	b.env = append(b.env, "HOMENET_ENVCHECK_CACHE="+cache)
+	for i := 0; i < 2; i++ {
+		b.wantErr("task_start_probe", `{"scope":"active"}`, "E_BUSY")
+	}
+	if ents, _ := os.ReadDir(filepath.Dir(cache)); len(ents) != 0 {
+		t.Fatal("E_BUSY consumed the probe cooldown")
+	}
 }

@@ -31,30 +31,57 @@ func TestProbeScopeAndCooldown(t *testing.T) {
 	cache := filepath.Join(t.TempDir(), "homenet", "envcheck.json")
 	t0 := time.Unix(1_800_000_000, 0)
 	v2 := map[string]string{"scope": "active"}
+	// accepted models callTaskStart: check, and stamp only once accepted.
+	accepted := func(p map[string]string, at time.Time) int {
+		left := probeCooldown(p, cache, at)
+		if left == 0 {
+			probeCooldownStamp(p, cache, at)
+		}
+		return left
+	}
 	for i := 0; i < 3; i++ {
-		if probeCooldown(map[string]string{}, cache, t0) != 0 {
+		if accepted(map[string]string{}, t0) != 0 {
 			t.Fatal("v1 call rate-limited")
 		}
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(cache), "probe-cooldown")); !os.IsNotExist(err) {
-		t.Fatal("v1 call wrote the cooldown stamp")
+	if ents, _ := os.ReadDir(filepath.Dir(cache)); len(ents) != 0 {
+		t.Fatal("v1 call wrote a cooldown stamp")
 	}
-	if probeCooldown(v2, cache, t0) != 0 {
+	// B1 (c): the check alone (e.g. followed by E_BUSY) never stamps.
+	for i := 0; i < 3; i++ {
+		if probeCooldown(v2, cache, t0) != 0 {
+			t.Fatal("an unaccepted call consumed the cooldown")
+		}
+	}
+	if accepted(v2, t0) != 0 {
 		t.Fatal("first v2 call refused")
 	}
-	if left := probeCooldown(v2, cache, t0.Add(15*time.Second)); left != 45 {
+	if left := accepted(v2, t0.Add(15*time.Second)); left != 45 {
 		t.Fatalf("retry_after_s %d", left)
 	}
-	if left := probeCooldown(map[string]string{"groups": "Proxies"}, cache, t0.Add(59*time.Second)); left != 1 {
-		t.Fatalf("retry_after_s %d", left)
+	// B1 (c): one timer per scope; groups and all are independent of active.
+	if accepted(map[string]string{"groups": "Proxies"}, t0.Add(20*time.Second)) != 0 ||
+		accepted(map[string]string{"scope": "all"}, t0.Add(30*time.Second)) != 0 {
+		t.Fatal("another scope's timer blocked the call")
 	}
-	if probeCooldown(v2, cache, t0.Add(60*time.Second)) != 0 || probeCooldown(v2, cache, t0.Add(61*time.Second)) != 1*59 {
+	if left := accepted(map[string]string{"scope": "active", "groups": "Proxies"}, t0.Add(59*time.Second)); left != 21 {
+		t.Fatalf("groups timer retry_after_s %d", left)
+	}
+	if left := accepted(map[string]string{"scope": "all"}, t0.Add(59*time.Second)); left != 31 {
+		t.Fatalf("all timer retry_after_s %d", left)
+	}
+	if left := accepted(v2, t0.Add(59*time.Second)); left != 1 {
+		t.Fatalf("active timer retry_after_s %d", left)
+	}
+	if accepted(v2, t0.Add(60*time.Second)) != 0 || accepted(v2, t0.Add(61*time.Second)) != 59 {
 		t.Fatal("window")
 	}
-	if fi, err := os.Stat(filepath.Join(filepath.Dir(cache), "probe-cooldown")); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("stamp %v", err)
+	for _, k := range []string{"active", "all", "groups"} {
+		if fi, err := os.Stat(filepath.Join(filepath.Dir(cache), "probe-cooldown-"+k)); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("stamp %s %v", k, err)
+		}
 	}
-	if probeCooldown(v2, cache, t0) != 0 { // clock moved back: stamp in the future is replaced
+	if accepted(v2, t0) != 0 { // clock moved back: a stamp in the future is replaced
 		t.Fatal("future stamp")
 	}
 }
