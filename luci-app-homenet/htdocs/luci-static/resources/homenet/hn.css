@@ -197,6 +197,6 @@
 .hn-modal-foot .btn{flex:1 1 0;min-height:40px;justify-content:center}
 .hn-deploy .hn-deploy-form .cbi-value{display:block;margin:0 0 .45em}
 .hn-deploy .hn-deploy-form .cbi-value-title{display:block;margin:0 0 .15em}
-.hn-deploy .hn-deploy-form .cbi-value-field input,.hn-deploy .hn-deploy-form .cbi-value-field select{width:100%;max-width:100%;box-sizing:border-box}
+.hn-deploy .hn-deploy-form .cbi-value-field input:not([type=checkbox]):not([type=radio]),.hn-deploy .hn-deploy-form .cbi-value-field select{width:100%;max-width:100%;box-sizing:border-box}
 .hn-downtime{grid-template-columns:1fr}
 }
