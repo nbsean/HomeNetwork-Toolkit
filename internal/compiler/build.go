@@ -187,6 +187,9 @@ func (p *plan) subscriptionGroups(m *model) {
 // when N>=2; the single subscription when N=1); 💰 低成本前置 = low_cost
 // subscriptions, then 🚀 标准前置.
 func (p *plan) frontendGroups(m *model) {
+	if len(p.subs) == 0 {
+		return // B2 pure self-hosted: no frontend set F at all
+	}
 	std := group{name: gStd, typ: "fallback"}
 	low := group{name: gLow, typ: "fallback"}
 	for _, s := range p.subs {
@@ -261,16 +264,22 @@ func (p *plan) sensitiveGroups(m *model) {
 	}
 }
 
+// businessGroups: Proxies = [default landing pool] + the subscription
+// upstream (🌐 全局FALLBACK, or the single ✈️ S-<id>); with 0 airports (B2
+// pure self-hosted, intent requires default_landing_pool) it is the pool
+// only.
 func (p *plan) businessGroups(m *model) {
-	upstream := gGlobal
-	if len(p.subs) == 1 {
-		upstream = subGroupPrefix + p.subs[0].id
-	}
 	proxies := group{name: gProxies, typ: "fallback"}
 	if id := asStr(p.general["default_landing_pool"]); id != "" {
 		proxies.proxies = append(proxies.proxies, poolGroupPrefix+id)
 	}
-	proxies.proxies = append(proxies.proxies, upstream)
+	switch len(p.subs) {
+	case 0:
+	case 1:
+		proxies.proxies = append(proxies.proxies, subGroupPrefix+p.subs[0].id)
+	default:
+		proxies.proxies = append(proxies.proxies, gGlobal)
+	}
 	cost := group{name: gCost, typ: "fallback"}
 	if id := asStr(p.general["low_cost_pool"]); id != "" {
 		cost.proxies = append(cost.proxies, poolGroupPrefix+id)

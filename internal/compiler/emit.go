@@ -180,6 +180,10 @@ func (e *emitter) optional(k, v string) {
 }
 
 func (e *emitter) providers(p *plan, st *vault.Store, subRefs map[string]string) error {
+	if len(p.subs) == 0 {
+		e.line(0, "proxy-providers: {}") // B2 pure self-hosted
+		return nil
+	}
 	e.line(0, "proxy-providers:")
 	for _, s := range p.subs {
 		c, ok := st.Cred(subRefs[s.id])

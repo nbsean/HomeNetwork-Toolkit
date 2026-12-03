@@ -86,7 +86,7 @@ func (r *probeRun) readyOnce(explicitCfg string) bool {
 	}
 	if r.p.V4 { // v4 providers are sub_<id> (FW2 F3)
 		ok, _, _ := subSummary(body)
-		return ok
+		return ok || r.p.NoSubs
 	}
 	_, _, total, _ := providerSummary(body)
 	return total > 0

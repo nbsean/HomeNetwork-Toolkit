@@ -160,8 +160,9 @@ func TestValidateRejectsTypeRangeAndCountViolations(t *testing.T) {
 		{func(m map[string]any) { sec(m, "general")["health_interval_s"] = json.Number("59") }, "general.health_interval_s", vault.CodeRange},
 		{func(m map[string]any) { sec(m, "general")["health_interval_s"] = json.Number("60.5") }, "general.health_interval_s", vault.CodeType},
 		{func(m map[string]any) { sec(m, "general")["rule_profile"] = "max" }, "general.rule_profile", vault.CodeEnum},
-		{func(m map[string]any) { m["airports"] = []any{} }, "airports", vault.CodeCount},
-		{func(m map[string]any) { delete(m, "airports") }, "airports", vault.CodeRequired},
+		// B2: 0 airports is allowed; fullDoc's relay n2 then has no airport.
+		{func(m map[string]any) { m["airports"] = []any{} }, "self_nodes[1].via", vault.CodeConflict},
+		{func(m map[string]any) { delete(m, "airports") }, "self_nodes[1].via", vault.CodeConflict},
 		{func(m map[string]any) { item(m, "airports", 0)["priority"] = json.Number("9") }, "airports[0].priority", vault.CodeRange},
 		{func(m map[string]any) { item(m, "airports", 1)["priority"] = json.Number("1") }, "airports[1].priority", vault.CodeDuplicate},
 		{func(m map[string]any) { item(m, "airports", 0)["role"] = "low_cost" }, "airports", vault.CodeRequired},

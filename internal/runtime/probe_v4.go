@@ -37,6 +37,10 @@ func (r *probeRun) subProviders() (string, string, bool) {
 		r.allOK = false
 		return code, body, false
 	}
+	if r.p.NoSubs {
+		r.p.Log("NOT_RUN subscription-providers: 意图未定义订阅（纯自建）")
+		return code, body, false
+	}
 	ok, n, total := subSummary(body)
 	line := "subscription-providers (providers=" + strconv.Itoa(n) + ", total=" + strconv.Itoa(total) + ")"
 	if ok {

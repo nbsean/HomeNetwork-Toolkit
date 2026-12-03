@@ -154,7 +154,7 @@ func (e *Engine) seedV4Caches() {
 	if e.v4 == nil || e.v4.mode.Vault == nil {
 		return
 	}
-	airports, _ := e.v4.mode.Intent.Doc["airports"].([]any)
+	airports := e.v4Airports()
 	if len(airports) == 0 {
 		return
 	}

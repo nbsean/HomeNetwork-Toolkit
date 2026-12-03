@@ -17,6 +17,7 @@ import (
 //
 //	v4-plain.yaml            v4 main output, no listener (anytls outbound: v1.19.34)
 //	v4-plain-base.yaml       v4 main output with base-core outbounds only
+//	v4-selfhosted-base.yaml  B2 pure self-hosted (airports: 0), base-core outbounds
 //	v4-inbound-base.yaml     base-core outbounds + ss2022 / vless-reality listeners
 //	v4-inbound-full.yaml     + trojan / anytls listeners (v1.19.34 only)
 //	portable-<proto>.yaml    the clash_portable_yaml export of each listener
@@ -53,6 +54,10 @@ func TestWriteCoreCheckFixtures(t *testing.T) {
 	pb := mustV4(t, baseDoc)
 	write("v4-plain-base.yaml", mustCompile(t, pb).text)
 	verdict("v4-plain-base", pb)
+	// B2: pure self-hosted (airports: 0), base-core outbounds only.
+	sh := mustV4(t, selfHostedDoc())
+	write("v4-selfhosted-base.yaml", mustCompile(t, sh).text)
+	verdict("v4-selfhosted-base", sh)
 	base := inboundMode(t, "ss2022", "vless-reality")
 	baseOnly(base.Intent.Doc)
 	verdict("v4-inbound-base", base)

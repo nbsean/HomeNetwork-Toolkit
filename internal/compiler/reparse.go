@@ -116,6 +116,9 @@ func readProxies(m *model, n *policy.BoundedNode) bool {
 }
 
 func readProviders(m *model, n *policy.BoundedNode) bool {
+	if n != nil && n.Kind == policy.YScalar && n.Tag == "!!null" {
+		return true // B2: a rewritten empty map (pure self-hosted)
+	}
 	if n == nil || n.Kind != policy.YMap {
 		return false
 	}
