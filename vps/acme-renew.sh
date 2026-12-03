@@ -162,7 +162,7 @@ need_client() {
 	[ -n "$CLIENT" ] || die "no ACME client found. Install one yourself, then rerun: acme.sh (https://github.com/acmesh-official/acme.sh, ~/.acme.sh/acme.sh or on PATH) or lego (https://go-acme.github.io/lego/, on PATH). This script never downloads a client; nothing changed"
 }
 need_tools() {
-	for t in openssl cmp sed date systemctl; do
+	for t in openssl cmp sed date systemctl ss awk grep; do
 		command -v "$t" >/dev/null 2>&1 || die "required tool missing: $t; nothing changed"
 	done
 }
