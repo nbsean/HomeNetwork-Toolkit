@@ -35,8 +35,9 @@ exec /var/lib/homenet-deploy/deploy-node.sh --protocol 'vless-ws-tls' --port '<P
 
 ## VPS 侧行为
 
+- TCP 端口在 TCP 协议之间唯一：`vless-reality` 已占用的端口不能再给 `vless-ws-tls`（反之亦然），部署在改动任何文件之前报错退出；`hysteria2` 走 UDP，可以与它们使用相同的端口号。部署后的监听检查要求该端口的监听进程就是 `homenet-xray-wstls.service` 的主进程（`ss -p` 与 `MainPID`），端口被其他进程占用时部署失败，不会把未运行的节点报告为成功。
 - UUID 只在 VPS 上生成一次（`/var/lib/homenet-deploy/wstls.env`，0600），由 `wstls.ok` 封印；封印缺失或不一致时整组重新生成并输出 `replaced by a new`，客户端需重新导入。
-- 配置 `/etc/homenet-xray/vless-ws-tls.json`（VLESS 入站，`network` 为 `ws` 或 `xhttp`，`security: tls`，`serverName` 为 `host`；`ws` 的 ALPN 为 `http/1.1`，`xhttp` 为 `h2, http/1.1`，`xhttpSettings.mode` 为 `auto`），独立单元 `homenet-xray-wstls.service`。重复部署不改任何文件、不重启；证书或私钥内容变化（续期）时只重启该单元。
+- 配置 `/etc/homenet-xray/vless-ws-tls.json`（VLESS 入站，`network` 为 `ws` 或 `xhttp`，`security: tls`，`serverName` 为 `host`；`ws` 的 ALPN 为 `http/1.1`，`xhttp` 为 `h2, http/1.1`，`xhttpSettings.mode` 为 `auto`），独立单元 `homenet-xray-wstls.service`。重复部署不改任何文件、不重启；证书或私钥内容变化（续期）时只重启该单元；新证书的摘要只在单元成功重启并确认监听之后才记录，重启失败时下次部署会再次重启。
 - 导出节点：
 
   ```json
