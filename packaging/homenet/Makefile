@@ -15,6 +15,8 @@
 #     (`homenet backup|audit|diag` exec /bin/bash on them), hence +bash.
 #   /usr/share/homenet/vps/deploy-node.sh (0755): the one-click VPS
 #     deploy script, sent to the VPS via Nezha fs.write, never run here.
+#   /usr/share/homenet/vps/acme-renew.sh (0755): the operator-run own-domain
+#     certificate renewal script (v1.3 B3c), copied to the VPS by hand.
 #   /lib/upgrade/keep.d/homenet (0644): keeps /etc/homenet/ across sysupgrade.
 #   /usr/share/doc/homenet/{LICENSE,THIRD_PARTY_NOTICES.md} (0644): GPL text and
 #     the licences of the statically linked Go standard library and go-yaml.
@@ -25,7 +27,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=homenet
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=27
+PKG_RELEASE:=28
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=HomeNetwork Toolkit
 
@@ -82,6 +84,7 @@ define Package/homenet/install
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/openclash/HomeNet-v4.skeleton.yaml $(1)/usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml
 	$(INSTALL_DIR) $(1)/usr/share/homenet/vps
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/share/vps/deploy-node.sh $(1)/usr/share/homenet/vps/deploy-node.sh
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/share/vps/acme-renew.sh $(1)/usr/share/homenet/vps/acme-renew.sh
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/packaging/homenet/keep.d/homenet $(1)/lib/upgrade/keep.d/homenet
 	$(INSTALL_DIR) $(1)/usr/share/doc/homenet
