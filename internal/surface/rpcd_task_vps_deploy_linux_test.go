@@ -409,7 +409,15 @@ func TestVPSDeployParseHysteria2EmptySNIDestAcceptedNonEmptyRejected(t *testing.
 		t.Fatalf("hysteria2 with empty sni/dest: ok=%v field=%q %+v", ok, field, req)
 	}
 	clear(pat)
-	for f, v := range map[string]string{"sni": "www.example.com", "dest": "www.example.com:443"} {
+	// B4 (Contract v2): a custom hysteria2 sni passing hy2_name is accepted;
+	// an uppercase / IP-literal / secret-looking one is still refused.
+	good := vdParams(map[string]any{"protocol": "hysteria2", "port": 8443, "sni": "edge.example.com", "dest": "", "node_name": "jp2", "auto_import": false})
+	if req, pat, field, ok := parseVPSDeploy([]byte(js(t, good))); !ok || field != "" || req.SNI != "edge.example.com" {
+		t.Fatalf("hysteria2 custom sni: ok=%v field=%q", ok, field)
+	} else {
+		clear(pat)
+	}
+	for f, v := range map[string]string{"sni": "Edge.example.com", "dest": "www.example.com:443"} {
 		bad := vdParams(map[string]any{"protocol": "hysteria2", "port": 8443, "sni": "", "dest": "", "node_name": "jp2", "auto_import": false, f: v})
 		_, pat, field, ok := parseVPSDeploy([]byte(js(t, bad)))
 		if !ok || field != f || pat != nil {
@@ -432,7 +440,11 @@ func TestCLIVPSDeployFlagsHysteria2(t *testing.T) {
 	if !ok || r.Protocol != nezha.DeployHy2 || r.SNI != "" || r.Dest != "" {
 		t.Fatalf("%+v %v", r, ok)
 	}
-	for _, extra := range [][]string{{"--sni", "www.example.com"}, {"--dest", "www.example.com:443"}, {"--protocol", "tuic"}} {
+	// B4: a custom --sni passing hy2_name is accepted (same Validate).
+	if r, ok := vpsDeployFlags(append(append([]string{"--protocol", "hysteria2"}, base...), "--sni", "www.example.com")); !ok || r.SNI != "www.example.com" {
+		t.Fatalf("hysteria2 custom --sni refused: %+v", r)
+	}
+	for _, extra := range [][]string{{"--sni", "WWW.example.com"}, {"--sni", "10.0.0.1"}, {"--dest", "www.example.com:443"}, {"--protocol", "tuic"}} {
 		args := append(append([]string{"--protocol", "hysteria2"}, base...), extra...)
 		if _, ok := vpsDeployFlags(args); ok {
 			t.Fatalf("accepted %v", extra)

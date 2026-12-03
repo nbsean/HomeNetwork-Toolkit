@@ -341,7 +341,7 @@ func TestDeployRejectsHysteria2DestSNIAndUnknownProtocol(t *testing.T) {
 		want string
 	}{
 		{func(r *DeployRequest) { r.Dest = "www.example.com:443" }, "dest"},
-		{func(r *DeployRequest) { r.SNI = "www.example.com" }, "sni"},
+		{func(r *DeployRequest) { r.SNI = "WWW.example.com" }, "sni"}, // B4: a custom sni must pass hy2Name
 		{func(r *DeployRequest) { r.SNI = "a;b" }, "sni"},
 		{func(r *DeployRequest) { r.Port = 80 }, "port"},
 		{func(r *DeployRequest) { r.NodeName = "Bad" }, "node_name"},

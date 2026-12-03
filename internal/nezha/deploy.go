@@ -121,6 +121,24 @@ func ValidPAT(tok []byte) bool { return reDeployPAT.Match(tok) }
 
 func validHost(s string) bool { return reDeployHost.MatchString(s) && vault.ValidDomain(s) }
 
+// hy2Name mirrors deploy-node.sh hy2_name (B4): vault.ValidDomain (labels
+// 1-63, total <= 253, no empty label, no '-' at a label edge) plus
+// lowercase only, 2+ labels, a non-numeric last label (no IP literal) and
+// neutral (no acme/cert/priv/key/fullchain/begin). ValidDomain's character
+// set already excludes every metacharacter, quote, space and control.
+func hy2Name(s string) bool {
+	i := strings.LastIndexByte(s, '.')
+	if i < 0 || !vault.ValidDomain(s) || strings.ToLower(s) != s || strings.Trim(s[i+1:], "0123456789") == "" {
+		return false
+	}
+	for _, w := range []string{"acme", "cert", "priv", "key", "fullchain", "begin"} {
+		if strings.Contains(s, w) {
+			return false
+		}
+	}
+	return true
+}
+
 // Validate returns the first offending field ("" when valid). The value is
 // never echoed.
 func (r DeployRequest) Validate() string {
@@ -136,7 +154,7 @@ func (r DeployRequest) Validate() string {
 	case r.Port != 443 && (r.Port < 1024 || r.Port > 65535):
 		return "port"
 	case r.Protocol == DeployHy2:
-		if r.SNI != "" {
+		if r.SNI != "" && !hy2Name(r.SNI) {
 			return "sni"
 		}
 		if r.Dest != "" {
