@@ -331,9 +331,12 @@ var (
 	// rulePin: hysteria2 certificate pin, sha256 of the leaf DER as 64
 	// lowercase hex digits without colons (the only accepted spelling).
 	rulePin = fieldRule{true, isPin, CodePattern}
-	// ruleCAPin (v1.3 B3): optional ca_sha256 of a TLS node, the same
-	// spelling; the sha256 of a CA certificate the server sends in its chain
-	// (emitted as the Mihomo TLS `fingerprint`, see compiler CAPinMinCore).
+	// ruleCAPin (v1.3 B3): optional ca_sha256 of a vless-ws-tls / anytls
+	// node, the same spelling: sha256 of the DER of a certificate the server
+	// presents in its TLS chain, normally an intermediate CA (emitted as the
+	// Mihomo TLS `fingerprint`; semantics and core gate in compiler
+	// XHTTPMinCore). Not accepted on hysteria2 (its `fingerprint` already is
+	// the required pin) or vless-reality (no certificate chain): unknown_key.
 	ruleCAPin = fieldRule{false, isPin, CodePattern}
 	// ruleMbps: optional up/down bandwidth, a canonical integer Mbps in
 	// 1..65535 (the port range check is reused on purpose).
@@ -416,6 +419,20 @@ func checkFields(typ string, f map[string]string) ValidationErrors {
 		}
 	}
 	return errs
+}
+
+// CAPinProtocols lists, sorted, the node protocols that accept the optional
+// ca_sha256 (v1.3 B3): status / intent_get capabilities
+// ca_fingerprint_protocols derive from this table.
+func CAPinProtocols() []string {
+	var ps []string
+	for p, spec := range fieldSpecs {
+		if _, ok := spec["ca_sha256"]; ok {
+			ps = append(ps, p)
+		}
+	}
+	sort.Strings(ps)
+	return ps
 }
 
 func sortedKeys(f map[string]string) []string {

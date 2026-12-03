@@ -39,10 +39,14 @@ type listenerModel struct {
 // (ws-opts exists in v1.19.2).
 //
 // v1.3 B3: the same floor gates a node with ca_sha256, emitted as the TLS
-// `fingerprint`. component/ca/fingerprint.go: a hash matching a non-leaf
-// certificate of the presented chain is used as the only trusted root and
-// the leaf is verified against it and the SNI from v1.19.20; v1.19.2 would
-// accept a matching chain member without any chain or name check.
+// `fingerprint` (MetaCubeX/mihomo component/ca, checked at v1.19.2 /
+// v1.19.19 / v1.19.20 / v1.19.34). The value is compared with sha256 of the
+// DER of each certificate the server presents; a match on the leaf passes
+// as a plain pin; a match on a later (CA) certificate makes it the only
+// trust root and the leaf is verified up to it (validity, issuance, and the
+// SNI only from v1.19.20). v1.19.2 accepts any matching chain member with no
+// chain or name check. A CA the server does not send (usually the root)
+// never matches.
 const XHTTPMinCore = "v1.19.34"
 
 // CoreRequirement is the highest minimum core the intent needs: outbound

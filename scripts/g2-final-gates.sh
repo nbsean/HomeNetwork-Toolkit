@@ -154,8 +154,9 @@ if grep -Eq 'sub_|✈️ S-|标准前置|全局FALLBACK' "$V4FIX/cfg/v4-selfhost
 grep -q '^    network: ws$' "$V4FIX/cfg/v4-wstls-base.yaml" && grep -q '^    ws-opts:$' "$V4FIX/cfg/v4-wstls-base.yaml" || { echo "FAIL: v4-wstls-base.yaml has no ws vless node"; exit 1; }
 grep -q '^    xhttp-opts:$' "$V4FIX/cfg/v4-wstls-xhttp.yaml" || { echo "FAIL: v4-wstls-xhttp.yaml has no xhttp vless node"; exit 1; }
 if grep -q 'skip-cert-verify' "$V4FIX/cfg/v4-wstls-base.yaml" "$V4FIX/cfg/v4-wstls-xhttp.yaml"; then echo "FAIL: vless-ws-tls carries skip-cert-verify"; exit 1; fi
-# v1.3 B3: ca_sha256 is the TLS `fingerprint` (CA pin with chain + SNI check
-# from mihomo v1.19.20): the key parses on both cores, the compiler gates it.
+# v1.3 B3: ca_sha256 is the TLS `fingerprint` (pin of a presented chain
+# certificate; chain + SNI checked on a CA match only from mihomo v1.19.20):
+# the key parses on both cores, the compiler gates it to v1.19.34.
 grep -Eq '^    fingerprint: "[0-9a-f]{64}"$' "$V4FIX/cfg/v4-capin.yaml" || { echo "FAIL: v4-capin.yaml has no CA fingerprint"; exit 1; }
 if grep -q 'skip-cert-verify' "$V4FIX/cfg/v4-capin.yaml"; then echo "FAIL: v4-capin.yaml carries skip-cert-verify"; exit 1; fi
 for f in v4-plain v4-inbound-full v4-wstls-xhttp v4-capin; do

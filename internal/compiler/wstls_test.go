@@ -77,11 +77,11 @@ func TestEmitVLESSWSTLS(t *testing.T) {
 	}
 }
 
-// v1.3 B3: ca_sha256 is emitted as the TLS `fingerprint` (verified against
-// MetaCubeX/mihomo adapter/outbound/vless.go and anytls.go option
-// `fingerprint` at v1.19.2 / v1.19.34, component/ca/fingerprint.go): a hash
-// of a non-leaf chain member becomes the only trusted root, verified with the
-// SNI from v1.19.20, so the node is gated to v1.19.34. No skip-cert-verify.
+// v1.3 B3: ca_sha256 is emitted as the TLS `fingerprint` (MetaCubeX/mihomo
+// adapter/outbound/vless.go and anytls.go option `fingerprint`, handled by
+// component/ca; semantics at XHTTPMinCore): a pin of a certificate in the
+// presented chain, with chain + SNI checks for a CA match only from
+// v1.19.20, so the node is gated to v1.19.34. No skip-cert-verify.
 func TestEmitCAFingerprint(t *testing.T) {
 	md := mustV4(t, wstlsDoc("ca"))
 	text := string(mustCompile(t, md).text)

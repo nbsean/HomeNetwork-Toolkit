@@ -278,8 +278,16 @@ func TestValidateCASHA256(t *testing.T) {
 		}
 	}
 	hy := map[string]string{"protocol": "hysteria2", "server": "edge.example.net", "port": "443", "password": "synthetic-pw", "fingerprint": pin, "ca_sha256": pin}
-	if _, errs := Validate(TypeNode, nil, hy); len(errs) != 1 || errs[0].Code != CodeUnknownKey {
+	if _, errs := Validate(TypeNode, nil, hy); len(errs) != 1 || errs[0].Path != "fields.ca_sha256" || errs[0].Code != CodeUnknownKey {
 		t.Fatalf("hysteria2 ca_sha256: %v", errs)
+	}
+	re := nodeFields()
+	re["ca_sha256"] = pin
+	if _, errs := Validate(TypeNode, nil, re); len(errs) != 1 || errs[0].Path != "fields.ca_sha256" || errs[0].Code != CodeUnknownKey {
+		t.Fatalf("vless-reality ca_sha256: %v", errs)
+	}
+	if got := CAPinProtocols(); strings.Join(got, ",") != "anytls,vless-ws-tls" {
+		t.Fatalf("CAPinProtocols %v", got)
 	}
 }
 

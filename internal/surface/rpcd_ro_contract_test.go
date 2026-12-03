@@ -16,6 +16,7 @@ import (
 func TestContractScalarAndCapabilities(t *testing.T) {
 	want := map[string]any{"acme": false, "ca_fingerprint": true, "network_preset": true, "probe_scope": true, // B3: ca_fingerprint wired
 		"vps_cleanup": true, "vps_protocols": []any{"hysteria2", "vless-reality", "vless-ws-tls"}} // B2: + vless-ws-tls
+	want["ca_fingerprint_protocols"] = []any{"anytls", "vless-ws-tls"} // B3: never hysteria2 / vless-reality
 	var st map[string]any
 	if err := json.Unmarshal(statusCapabilities(), &st); err != nil || !reflect.DeepEqual(st, want) {
 		t.Fatalf("status.capabilities %s", statusCapabilities())
