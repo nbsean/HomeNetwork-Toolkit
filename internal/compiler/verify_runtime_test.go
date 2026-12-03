@@ -71,7 +71,6 @@ func TestVerifyRuntimeSmartRewriteMatrix(t *testing.T) {
 		smartOK, drift        bool
 	}{
 		{"url-test->smart on", "✈️ S-a", "url-test", "smart", true, false},
-		{"region url-test->smart on", "🇭🇰 HK-b", "url-test", "smart", true, false},
 		{"load-balance->smart on", "🛡️ 自建-ai", "load-balance", "smart", true, false},
 		{"url-test->smart off", "✈️ S-a", "url-test", "smart", false, true},
 		{"load-balance->smart off", "🛡️ 自建-ai", "load-balance", "smart", false, true},
@@ -89,6 +88,13 @@ func TestVerifyRuntimeSmartRewriteMatrix(t *testing.T) {
 		run := retype(t, text, c.group, c.from, c.to)
 		wantGroupDrift(t, verifyPair(t, md, text, run, c.smartOK), c.drift, c.name)
 	}
+	// B1 prunes unpinned region groups; a region group kept by a relay
+	// via.region dialer is still tolerated as a smart rewrite.
+	pmd := mustV4(t, pinnedRegionDoc())
+	ptext := string(mustCompile(t, pmd).text)
+	run := retype(t, ptext, "🇭🇰 HK-b", "url-test", "smart")
+	wantGroupDrift(t, verifyPair(t, pmd, ptext, run, true), false, "region url-test->smart on")
+	wantGroupDrift(t, verifyPair(t, pmd, ptext, run, false), true, "region url-test->smart off")
 	// reverse: rendered smart is never produced; runtime url-test against a
 	// rendered smart group is a drift either way.
 	ren := retype(t, text, "✈️ S-a", "url-test", "smart")
