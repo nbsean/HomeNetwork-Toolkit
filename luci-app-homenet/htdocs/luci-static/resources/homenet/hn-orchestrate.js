@@ -494,7 +494,8 @@
 					}
 					var s = t.end.res && t.end.res.ok ? t.end.res.data : null;
 					step(t.end.phase === 'final' && s ? '应用结束：' + (HN.STATE_TEXT[s.state] || s.state) : '应用状态未知，请到概览页确认。', s && s.result_code);
-					if (t.end.phase === 'final' && s && s.state === 'recovered' && !m.closed()) out.appendChild(restoredPanel(c, s));
+					// Contract v2 only: a v1 backend keeps the plain step line.
+					if (c.v2 && t.end.phase === 'final' && s && s.state === 'recovered' && !m.closed()) out.appendChild(restoredPanel(c, s));
 					if (c.refreshStatus) c.refreshStatus();
 					return null;
 				});

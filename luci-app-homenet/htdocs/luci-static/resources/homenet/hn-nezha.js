@@ -510,7 +510,9 @@
 		vps.value = wl.length ? String(wl[0]) : '';
 		m.body.appendChild(form);
 		m.body.appendChild(msg);
-		var guard = c.guard.register(go, { denied: !wl.length });
+		// Held off until the typed confirmation matches, so a later write-guard
+		// update (pending transaction cleared) never re-enables it on its own.
+		var guard = c.guard.register(go, { denied: !wl.length, off: true });
 		if (!wl.length) msg.appendChild(c.notice('服务器白名单为空，无法清理。', 'warning'));
 		m.foot.appendChild(go);
 		function sync() {
@@ -520,8 +522,7 @@
 			confirmLabel.textContent = id ? '输入 VPS 编号 ' + id + ' 以确认' : CLEAN_LABEL.confirm;
 			var ok = !!id && confirmIn.value.trim() === id;
 			// Typed confirmation on top of the write guard (pending transaction).
-			go.disabled = !ok || !wl.length || c.guard.blocked();
-			if (go.disabled) go.setAttribute('aria-disabled', 'true'); else go.removeAttribute('aria-disabled');
+			guard.off(!ok);
 		}
 		sync();
 
