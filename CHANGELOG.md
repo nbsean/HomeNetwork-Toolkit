@@ -13,13 +13,13 @@
   - `task_start_probe` 新增可选参数 `scope`（`active` | `all`）与 `groups`（逗号分隔，最多 4 个组）。`scope: "active"` 只探测 `Proxies`、`🤖 AI专用`、`💎 高质量IP专用` 的当前选择，不做全量测速。带 `scope` 或 `groups` 的调用在服务端限流为每 60 秒一次（状态文件 `/tmp/homenet/probe-cooldown`），超限返回 `E_RATE_LIMIT` 与 `retry_after_s`；不带这两个参数的 v1 调用行为不变、不受限流。
   - `task_status` 新增可选的 `result` 对象（只在任务给出结构化结果时出现）。`sync` / `apply` 的结果含 `warn_codes`（已编译或绑定代际的 `warn` 检查项代码，已排序，只含代码）；v4 apply 失败并自动恢复时另含 `attribution`：`egress_chain`（最多 3 跳）、`providers`（`[{name, nodes, status}]`，`status` 为 `ok` / `empty`）与 `restored_snapshot`，只含名称与数量。两者在 `task_status` 顶层保留同名别名。
 - 网络环境预设（v1.2.0 B4）：意图新增可选 `general.network_preset`（`standard` | `weak`）。`weak` 把策略组探测间隔下限提到 600 秒（错开与订阅 `health-check` 均基于该值）、`url-test` 容差提到 100；`standard` 或不填时不改变编译结果，意图 `schema_version` 不变。
-- 纯自建模式（`homenet` 1.0.0-22，v1.2.0 B2）：意图中的 `airports` 可以为空或省略（airports: 0），意图 `schema_version` 不变，已有意图仍然有效。此时意图必须至少有一个自建节点（否则报 `airports` / `required`），并设置 `general.default_landing_pool`（否则报 `required`）；中转节点没有可用的机场前置，会被拒绝（`self_nodes[i].via` / `conflict`，只报这一项）；`via` 为 `null` 的中转节点仍报 `self_nodes[i].via` / `required`。编译结果为 `proxy-providers: {}`，不生成订阅组、`🚀 标准前置` / `💰 低成本前置` 与 `🌐 全局FALLBACK`；`Proxies` 只包含默认落地池，`成本优化` 回落到 `Proxies`。v4 探活在纯自建模式下跳过订阅节点数检查（记为 `NOT_RUN`），就绪等待也不再等待订阅。至少有一个机场的意图编译结果不变。G2 新增纯自建配置 `v4-selfhosted-base.yaml`，在 v1.19.2 与 v1.19.34 两个内核上执行 `mihomo -t`。
+- 纯自建模式（`homenet` 1.0.0-22，v1.2.0 B2）：意图中的 `airports` 可以为空或省略（airports: 0），意图 `schema_version` 不变，已有意图仍然有效。此时意图必须至少有一个自建节点（否则报 `airports` / `required`），并设置 `general.default_landing_pool`（否则报 `required`）；中转节点没有可用的订阅前置，会被拒绝（`self_nodes[i].via` / `conflict`，只报这一项）；`via` 为 `null` 的中转节点仍报 `self_nodes[i].via` / `required`。编译结果为 `proxy-providers: {}`，不生成订阅组、`🚀 标准前置` / `💰 低成本前置` 与 `🌐 全局FALLBACK`；`Proxies` 只包含默认落地池，`成本优化` 回落到 `Proxies`。v4 探活在纯自建模式下跳过订阅节点数检查（记为 `NOT_RUN`），就绪等待也不再等待订阅。至少有一个上游订阅的意图编译结果不变。G2 新增纯自建配置 `v4-selfhosted-base.yaml`，在 v1.19.2 与 v1.19.34 两个内核上执行 `mihomo -t`。
 - 上线失败归因（`homenet` 1.0.0-22，v1.2.0 B2）：v4 探活最后一次失败时（不在每次重试时重复），任务日志额外给出“失败归因”警告行：从本机控制面读取的 `Proxies` 当前选择链（例如 `Proxies → ✈️ S-a → HK 01`，最多 3 跳），以及每个订阅 `sub_*` 当前加载的节点数（为 0 通常表示订阅拉取失败或被拒，例如 HTTP 403）；回滚前还会记录配置中 `Proxies` 的成员。日志只包含组名、节点名和数量，不含订阅地址、令牌或服务器地址，每行都经过脱敏。
-- 中转单点告警（`homenet` 1.0.0-23，v1.2.0 B3）：`render_report` / `audit_v4` 新增 `relay_spof` 告警（`warn`，路径为 `groups.✈️ S-<机场>`）。中转节点的 `dialer-proxy` 组只能到达一个机场订阅时，称该节点依赖这个机场前置；以下任一情况成立时对该机场前置报一条告警（两项同时成立也只报一条）：
-  - 默认落地池（`Proxies` 的第一个成员）只包含依赖同一机场前置的中转节点（或该机场订阅本身），没有直连自建节点、依赖其它机场前置的节点等独立出口。`Proxies` 的订阅上游只在整个落地池都不可用时才接管，所以不算独立出口。
-  - 现有业务组中超过一半以同样方式依赖同一机场前置。
+- 中转单点告警（`homenet` 1.0.0-23，v1.2.0 B3）：`render_report` / `audit_v4` 新增 `relay_spof` 告警（`warn`，路径为 `groups.✈️ S-<订阅源>`）。中转节点的 `dialer-proxy` 组只能到达一个上游订阅时，称该节点依赖这个订阅前置；以下任一情况成立时对该订阅前置报一条告警（两项同时成立也只报一条）：
+  - 默认落地池（`Proxies` 的第一个成员）只包含依赖同一订阅前置的中转节点（或该上游订阅本身），没有直连自建节点、依赖其它订阅前置的节点等独立出口。`Proxies` 的订阅上游只在整个落地池都不可用时才接管，所以不算独立出口。
+  - 现有业务组中超过一半以同样方式依赖同一订阅前置。
   - 高风险业务组（`🤖 AI专用` / `💎 高质量IP专用`）不参与判断，也不出现在告警中，仍保持失败即拒绝（fail-closed）。
-  - 该告警不阻止应用（`can_apply` 仍为 `true`），与其它告警一样需要在 LuCI 预检结果中勾选“我已知晓上述告警项”后才能应用；它不改变编译出的配置，默认配置不会触发。只有一个机场、且所有自建节点都是经该机场前置的中转节点时一定会报出，这是预期行为；增加一个直连自建节点，或再加一个机场订阅作为另一条前置，告警即消失。
+  - 该告警不阻止应用（`can_apply` 仍为 `true`），与其它告警一样需要在 LuCI 预检结果中勾选“我已知晓上述告警项”后才能应用；它不改变编译出的配置，默认配置不会触发。只有一个上游订阅、且所有自建节点都是经该订阅前置的中转节点时一定会报出，这是预期行为；增加一个直连自建节点，或再加一个上游订阅作为另一条前置，告警即消失。
 - LuCI v1.2.0 界面（`luci-app-homenet` 1.0.0-17，v1.2.0 U1，无 Go 改动）：
   - 契约检测：只有当 `intent_get` / `status` 返回 `contract: 2` 时，才显示下列 Contract v2 控件；后端较旧时全部隐藏，原有界面与流程保持不变。前端注册方法增至 22 个。
   - 网络环境预设：「线路与分流」新增全局「标准有线 / 弱网 / 蜂窝」单选（`general.network_preset`：`standard` | `weak`），只修改草稿，经原有「检查并生效」发布。
@@ -54,9 +54,9 @@
 - **实机门禁覆盖边界**：`task_start_vps_deploy` / `task_start_vps_cleanup` 经路由器 → Nezha 面板（MCP）→ VPS 的端到端路径未在实机上执行（测试设备没有 Nezha 面板与 PAT）。VPS 侧脚本已用相同参数直接验证，路由器侧门禁已在实机验证，端到端路径由单元测试覆盖。弱网预设的 `tolerance: 100` 在纯自建配置的实机渲染中无法观察（没有 `url-test` 组）。
 - **出口探测限流**：所有带 `scope` / `groups` 的调用共用同一个 60 秒冷却计时，不区分范围；冷却在任务启动前计入，因已有任务运行而返回 `E_BUSY` 的调用同样会占用冷却。`groups` 必须是逗号分隔的字符串，传 JSON 数组返回 `E_INVALID_PARAM`；组名不与现有策略组核对，不存在的组记为 `NOT_RUN`。
 - **VPS 清理计数**：`--remove` 后结果中的 `router_nodes_left` 统计路由器上从该 VPS 导入的全部节点，而不只是被移除协议的节点，因此「在 LuCI 中手动删除」的提示可能多报。
-- **弱网预设**：只对全局 `health_interval_s` 设 600 秒下限；单个机场显式设置的低于 600 秒的 `health_interval_s` 保持原值。
+- **弱网预设**：只对全局 `health_interval_s` 设 600 秒下限；单个上游订阅显式设置的低于 600 秒的 `health_interval_s` 保持原值。
 - **命令行不显示告警码**：`homenet sync` / `apply` 不打印 `relay_spof` 等告警码；可在 LuCI 预检结果与 `task_status.warn_codes` 中查看。
-- **内存**：在一台空闲时可用内存约 47 MiB（MemAvailable 48,112 kB）的 QWRT 设备上，`sync` 的配置检查期间 MemAvailable 短暂降到约 11.5 MB，未发生 OOM。
+- **内存**：在一台空闲时可用内存约 47 MiB（MemAvailable 48,112 kB）的 OpenWrt 21.02 兼容衍生版设备上，`sync` 的配置检查期间 MemAvailable 短暂降到约 11.3 MiB（11,536 kB），未发生 OOM。
 - 1.1.0 的 `.local` SNI 一项：新部署使用 `.internal` 名称；已有的 `.local` 节点按设计继续沿用（不会静默轮换），如需改名可先 `--remove hysteria2` 再重新部署，或指定自定义 SNI（VPS 上的 `--sni`，或 Contract v2 下 LuCI 一键部署中的 SNI；都会生成新证书与新 pin，客户端需重新导入）。
 - 第 0 条 QUIC 拒绝规则位于所有规则之首（与 v3 相同），自定义规则无法单独放行 UDP/443。
 - 1.1.0 的其余已知问题（HY2-F2、UDP 端口需手动放行以及沿用 1.0.0 的主题问题）仍然有效；UI-F32 已在本版本修复。

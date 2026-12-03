@@ -22,7 +22,7 @@ const PORT = Number(process.env.QA_PORT || 18790);
 const HOST = '127.0.0.1';
 const REPO = path.resolve(__dirname, '..', '..', '..');
 const RES_DIR = path.join(REPO, 'luci-app-homenet', 'htdocs', 'luci-static', 'resources');
-const QWRT_SHELL = path.join(REPO, 'luci-app-homenet', 'root', 'usr', 'lib', 'lua', 'luci', 'view', 'homenet', 'console.htm');
+const LUCI1_SHELL = path.join(REPO, 'luci-app-homenet', 'root', 'usr', 'lib', 'lua', 'luci', 'view', 'homenet', 'console.htm');
 const STUB_DIR = __dirname;
 
 const USER = 'root';
@@ -558,11 +558,11 @@ function header(t, title) {
 
 const FOOTER = '\n</main></body></html>\n';
 
-// QWRT / LuCI 1 host: the real console.htm with its two LuCI includes
+// OpenWrt 21.02 (LuCI 1 / fw3) host: the real console.htm with its two LuCI includes
 // replaced by a minimal page frame. Nothing else is added.
 function qwrtPage(url) {
-	const shell = fs.readFileSync(QWRT_SHELL, 'utf8');
-	return shell.replace('<%+header%>', header(theme(url), 'QA host (QWRT)')).replace('<%+footer%>', FOOTER);
+	const shell = fs.readFileSync(LUCI1_SHELL, 'utf8');
+	return shell.replace('<%+header%>', header(theme(url), 'QA host (OpenWrt 21.02 / LuCI 1)')).replace('<%+footer%>', FOOTER);
 }
 
 function luci2Page(url) {

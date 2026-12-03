@@ -26,7 +26,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP_DIR = os.path.join(REPO_ROOT, "luci-app-homenet")
 CORE_DIR = os.path.join(APP_DIR, "htdocs", "luci-static", "resources", "homenet")
 LUCI2_SHELL = os.path.join(APP_DIR, "htdocs", "luci-static", "resources", "view", "homenet", "console.js")
-QWRT_SHELL = os.path.join(APP_DIR, "root", "usr", "lib", "lua", "luci", "view", "homenet", "console.htm")
+LUCI1_SHELL = os.path.join(APP_DIR, "root", "usr", "lib", "lua", "luci", "view", "homenet", "console.htm")
 QR_JS = os.path.join(CORE_DIR, "hn-qr.js")
 CORE_JS = os.path.join(CORE_DIR, "hn-core.js")
 MOCK_DIR = os.path.join(APP_DIR, "dev", "mock")
@@ -134,7 +134,7 @@ def _read(path: str) -> str:
 
 def _shipped() -> list[str]:
     files = [os.path.join(CORE_DIR, f) for f in sorted(os.listdir(CORE_DIR))]
-    return files + [LUCI2_SHELL, QWRT_SHELL]
+    return files + [LUCI2_SHELL, LUCI1_SHELL]
 
 
 def _find_node() -> str | None:
@@ -237,13 +237,13 @@ class TestUiStaticGuard(unittest.TestCase):
                 self.assertIsNone(rules[label].search(text))
 
     def test_thin_shells_are_at_most_20_lines(self) -> None:
-        for path in (LUCI2_SHELL, QWRT_SHELL):
+        for path in (LUCI2_SHELL, LUCI1_SHELL):
             with self.subTest(file=os.path.basename(path)):
                 lines = _read(path).count("\n")
                 self.assertLessEqual(lines, 20, f"{path} has {lines} lines")
         luci2 = _read(LUCI2_SHELL)
         self.assertIn("view.extend(", luci2)
-        qwrt = _read(QWRT_SHELL)
+        qwrt = _read(LUCI1_SHELL)
         # Static shell: only the header/footer includes, no server-side code.
         self.assertEqual(re.findall(r"<%.*?%>", qwrt, re.S), ["<%+header%>", "<%+footer%>"])
         self.assertIn("kind: 'qwrt'", qwrt)

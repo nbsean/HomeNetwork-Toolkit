@@ -159,10 +159,10 @@ func (r *probeRun) airportProviders() (string, string, bool) {
 	if ok {
 		r.p.Log("PASS airport-providers (airport_primary=" + ps + ", total=" + ts + ")")
 		if primary == 0 {
-			r.p.Warn("airport_primary 节点数为 0，当前已降级使用备用机场（total=" + ts + "）")
+			r.p.Warn("airport_primary 节点数为 0，当前已降级使用备用订阅源（total=" + ts + "）")
 		}
 	} else {
-		r.p.Warn("FAIL airport-providers: 机场订阅加载节点数为 0（airport_primary=" + ps + ", total=" + ts + "，杜绝 COMPATIBLE 假阳性）")
+		r.p.Warn("FAIL airport-providers: 上游订阅加载节点数为 0（airport_primary=" + ps + ", total=" + ts + "，杜绝 COMPATIBLE 假阳性）")
 		r.allOK = false
 	}
 	return code, body, hasLand

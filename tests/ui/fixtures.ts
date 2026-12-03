@@ -112,7 +112,7 @@ export async function applyTheme(page: Page, theme: Theme) {
   await page.emulateMedia({ colorScheme: theme });
 }
 
-/** Open the QWRT host page (release mode) and wait for the login prompt. */
+/** Open the OpenWrt 21.02 (LuCI 1 / fw3) host page (release mode) and wait for the login prompt. */
 export async function openQwrt(page: Page, theme: Theme = 'light') {
   await applyTheme(page, theme);
   await page.goto(`/qwrt.html?theme=${theme}`);
@@ -127,7 +127,7 @@ export async function submitLogin(page: Page, pass = PASS) {
   await box.getByRole('button', { name: '登录' }).click();
 }
 
-/** Open the QWRT host, log in and wait for the overview page. */
+/** Open the OpenWrt 21.02 (LuCI 1 / fw3) host, log in and wait for the overview page. */
 export async function loginQwrt(page: Page, theme: Theme = 'light') {
   await openQwrt(page, theme);
   await submitLogin(page);

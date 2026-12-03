@@ -22,12 +22,12 @@ func (p ProbeEnv) WaitReady(ctx context.Context, explicitCfg, settleRaw, timeout
 			return
 		}
 		if r.readyOnce(explicitCfg) {
-			p.Log("控制面板与机场 Provider 已就绪（额外等待 " + strconv.Itoa(elapsed) + "s）")
+			p.Log("控制面板与订阅源 Provider 已就绪（额外等待 " + strconv.Itoa(elapsed) + "s）")
 			return
 		}
 		p.sleep(2)
 	}
-	p.Warn("等待控制面板与机场 Provider 就绪超时（" + strconv.Itoa(timeout) + "s），继续执行正式双路探活判定")
+	p.Warn("等待控制面板与订阅源 Provider 就绪超时（" + strconv.Itoa(timeout) + "s），继续执行正式双路探活判定")
 }
 
 // atoiDefault mirrors `${VAR:-def}` + `^[0-9]+$` (non-numeric → -1, which
