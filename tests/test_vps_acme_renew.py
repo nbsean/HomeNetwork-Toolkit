@@ -9,6 +9,7 @@ network is ever contacted; the pairs are throwaway self-made certificates.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -284,6 +285,16 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertIn("restart " + WS_UNIT, sc)
         self.assertIn("show -p MainPID " + WS_UNIT, sc)
         self.assertEqual(self._state()["last_result"], "renewed")
+        # review P2-4: wstls.tls records the served pair, so a later deploy
+        # with the same bytes does not restart again
+        want = hashlib.sha256(self._read(CRT_REL) + self._read(KEY_REL)).hexdigest()
+        self.assertEqual(self._read("var/lib/homenet-deploy/wstls.tls").decode().strip(), want)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.root, "var/lib/homenet-deploy/wstls.tls")).st_mode), 0o600)
+        self._clear("systemctl")
+        dep = self._deploy("--protocol", "vless-ws-tls", "--port", "443", "--host", WSTLS_HOST, "--path", "/edge-a1",
+                           "--transport", "ws", "--node-name", "jp3", "--region", "JP", "--vps-id", "7")
+        self.assertEqual(dep.returncode, 0, dep.stderr)
+        self.assertNotIn("restart", self._log("systemctl"))
 
     def test_renew_due_calls_client_without_force(self) -> None:
         """Review P2-2: a due certificate calls the client exactly once and

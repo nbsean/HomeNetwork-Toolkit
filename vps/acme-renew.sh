@@ -162,7 +162,7 @@ need_client() {
 	[ -n "$CLIENT" ] || die "no ACME client found. Install one yourself, then rerun: acme.sh (https://github.com/acmesh-official/acme.sh, ~/.acme.sh/acme.sh or on PATH) or lego (https://go-acme.github.io/lego/, on PATH). This script never downloads a client; nothing changed"
 }
 need_tools() {
-	for t in openssl cmp sed date systemctl ss awk grep; do
+	for t in openssl cmp sed date systemctl ss awk grep sha256sum; do
 		command -v "$t" >/dev/null 2>&1 || die "required tool missing: $t; nothing changed"
 	done
 }
@@ -329,6 +329,14 @@ apply() {
 			die "$WS_UNIT failed to restart or does not own port $PORT with the new certificate; previous pair restored"
 		fi
 		say "$WS_UNIT restarted, port $PORT owned"
+		# the running unit now serves this pair: record it the way
+		# deploy-node.sh does (wstls.tls), so the next deploy does not
+		# restart again for the same bytes
+		if [ -f "$STATE_DIR/wstls.tls" ]; then
+			cat "$DST_CRT" "$DST_KEY" | sha256sum | awk '{print $1}' > "$STATE_DIR/wstls.tls.tmp"
+			chmod 600 "$STATE_DIR/wstls.tls.tmp"
+			mv -f "$STATE_DIR/wstls.tls.tmp" "$STATE_DIR/wstls.tls"
+		fi
 	else
 		say "no deployed vless-ws-tls node uses this certificate: no restart"
 	fi
