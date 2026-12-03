@@ -126,7 +126,12 @@ func (c *checker) inboundChecks() {
 	}
 }
 
+// ruleTarget is the policy of a main or sub-rule. The ((...)) payload of an
+// AND rule (quicReject) holds commas and is dropped first.
 func ruleTarget(r string) string {
+	if i := strings.LastIndex(r, "))"); i > 0 && strings.HasPrefix(r, "AND,((") {
+		r = "AND,_" + r[i+2:]
+	}
 	f := strings.Split(r, ",")
 	if f[0] == "MATCH" && len(f) == 2 {
 		return f[1]

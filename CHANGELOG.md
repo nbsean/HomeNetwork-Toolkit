@@ -2,7 +2,7 @@
 
 ## 未发布
 
-包版本：`homenet` 1.0.0-19，`luci-app-homenet` 1.0.0-16。许可：GPL-3.0-or-later。
+包版本：`homenet` 1.0.0-20，`luci-app-homenet` 1.0.0-16。许可：GPL-3.0-or-later。
 
 ### 新增
 
@@ -17,10 +17,12 @@
 - 运行环境检测与 `inspect_ports` 等重复路径中的正则改为包级预编译，输出逐字节不变。
 - Alpha 内核的 `core.version` 继续为 `null`：Alpha 的 `-v` 输出只有提交哈希而非版本号，schema v1 冻结为 `null` 或 `vX.Y.Z`，以 `core_version_alpha` 提示（仅补充代码注释与测试）。
 - 文档：`docs/nezha-export.md` 第 8 节补充并发清理的竞态说明与遗留空 `cleanup.lock` 的手动处理方法（PR #29 评审跟进）。
-- 21 个 ubus 方法及其参数形状、rpcd ACL 均无变化；PR #28、#29 路由器侧 Go 代码零改动，`./cmd/homenet` 产品二进制与 1.0.0-17 逐字节一致（CI 双架构比对）。
+- 21 个 ubus 方法及其参数形状、rpcd ACL 均无变化。PR #28、#29 未改动路由器侧 Go 代码，当时 `./cmd/homenet` 产品二进制与 1.0.0-17 逐字节一致（CI 双架构比对）；此后 1.0.0-19（PR #30）与 1.0.0-20 修改了 Go 代码，产品二进制随之变化。
 
 ### 修复
 
+- v4 编译输出恢复与 v3 模板一致的第 0 条规则 `AND,((NETWORK,UDP),(DST-PORT,443)),REJECT`（`homenet` 1.0.0-20，E2）：此前 v4 配置缺少该规则，优先尝试 QUIC / HTTP3 的原生客户端（如 ChatGPT 桌面端 / 移动端）在 fake-ip 下 UDP/443 流量可能被黑洞，浏览器则会回落 TCP。该规则位于所有规则之首（先于自定义、隧道与私网 / 本地直连规则，与 v3 顺序相同）、先于任何策略组规则与 `MATCH`，计入 C1 段，C1–C10 顺序检查不变；Hysteria2 等出站 UDP 传输由内核自身拨号，不经规则匹配，不受影响。已应用旧配置的路由器重新执行 `sync` / `apply` 后生效。
+- 测试：`TestCLISignalCleansPrecheckTemp` 的内核桩进程由 `sleep 30` 改为 `sleep 53`，避免被并行运行的 `internal/txn` 测试中的 `pkill -f "sleep 30"` 误杀（与 T-FLAKE-1 同类的潜在偶发失败，PR #30 评审跟进，仅改测试）。
 - 测试：修复偶发失败的 `TestRunInheritCtxCancelKills`（T-FLAKE-1）：其子进程 `sleep 30` 会被并行运行的 `internal/txn` 测试中的 `pkill -f "sleep 30"` 提前杀掉；改用不会被匹配的子进程，并断言错误为超时、耗时不早于截止时间、子进程已被回收（仅改测试）。
 
 ## 1.1.0（2026-12-02）

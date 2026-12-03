@@ -89,6 +89,14 @@ type staticRule struct {
 	text  string
 }
 
+// quicReject is rule 0 of every v4 config, as in the v3 template (rule 0 of
+// OpenClash-v3.1.2-Final.example.yaml): UDP/443 (QUIC/HTTP3) is refused so
+// clients fall back to TCP and follow the proxy rules instead of
+// blackholing on fake-ip. It precedes C1 custom, C2 tunnel and C3 LAN like
+// v3 and is counted in C1. Outbound transports (hysteria2 UDP) are dialled
+// by the core itself and never matched by rules.
+const quicReject = "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"
+
 // staticRules are the fixed segments (C3, C5-C10) in order. C1, C2 and C4
 // are generated from intent.json and the vault.
 var staticRules = []staticRule{

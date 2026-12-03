@@ -375,19 +375,10 @@ func (c *checker) providers() {
 func (c *checker) ruleTargets() {
 	rules := c.m.rules
 	for i, r := range rules {
-		f := strings.Split(r, ",")
-		isMatch := f[0] == "MATCH"
-		if isMatch != (i == len(rules)-1) {
+		if f, _, _ := strings.Cut(r, ","); (f == "MATCH") != (i == len(rules)-1) {
 			c.add("rule_final", sevFail, "rules")
 		}
-		t := ""
-		switch {
-		case isMatch && len(f) == 2:
-			t = f[1]
-		case len(f) >= 3:
-			t = f[2]
-		}
-		if !c.known(t) {
+		if !c.known(ruleTarget(r)) {
 			c.add("rule_target", sevFail, "rules")
 		}
 	}

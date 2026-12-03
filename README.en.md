@@ -112,7 +112,7 @@ Copy the two downloaded IPKs (or, if you built them yourself, the two files from
 
 ```sh
 opkg update            # needed to resolve the bash dependency from the feed
-opkg install ./homenet_1.0.0-19_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-16_all.ipk
+opkg install ./homenet_1.0.0-20_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-16_all.ipk
 ```
 
 After installation, `luci-app-homenet` clears the LuCI caches and reloads rpcd.
