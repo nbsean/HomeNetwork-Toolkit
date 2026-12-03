@@ -1,0 +1,163 @@
+//go:build linux
+
+package surface
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// v1.3 B1 (Contract v3 foundation) v2 compatibility: every v1 and v2
+// method, called with its v1 / v2 parameters through the real `__rpcd call`
+// path, must answer exactly as v1.2.0 (dev@cb2385a, homenet 1.0.0-24) did,
+// apart from the documented additive keys in v3Additive. This keeps
+// luci-app-homenet 1.0.0-18 and 1.0.0-16 working unchanged.
+// testdata/v2-compat.golden.json was recorded by running this same test on
+// the cb2385a tree with HOMENET_V2COMPAT_RECORD=1; it is never regenerated
+// on a later tree. Timestamps and the temporary root are normalised.
+//
+// The task_status cases freeze the v2 structured result sub-objects in the
+// shape the v1.2.0 runners write them: sync warn_codes, a recovered apply's
+// attribution (egress_chain, providers[name,nodes,status],
+// restored_snapshot), the vps_cleanup result (mode, protocol, removed,
+// export_deleted, export_nodes_left, router_nodes_left, hint), the
+// vps_deploy sni_changed flag and the top-level warn_codes / attribution
+// aliases.
+
+const v2TaskID = "t-20261128T010203Z-"
+
+// v2Records are task files in the exact v1.2.0 runner shape (final states
+// only: never stale, so no /proc lookup).
+var v2Records = map[string]string{
+	"bbbbbbb1": `{"schema_version":1,"task_id":"%ID%","action":"sync","state":"succeeded","accepted_at":"2026-11-28T01:02:03Z","started_at":"2026-11-28T01:02:03Z","finished_at":"2026-11-28T01:02:09Z","deadline_seconds":180,"exit_code":0,"result_code":"OK","generation_id":"g4-20261128T010209Z-0123abcd","log_tail":["[homenet] sync done"],"result":{"warn_codes":["relay_spof","sensitive_relaxed"]}}`,
+	"bbbbbbb2": `{"schema_version":1,"task_id":"%ID%","action":"apply","state":"recovered","accepted_at":"2026-11-28T01:02:03Z","started_at":"2026-11-28T01:02:03Z","finished_at":"2026-11-28T01:03:09Z","deadline_seconds":300,"exit_code":2,"result_code":"APPLY_FAILED_RESTORED","generation_id":"g4-20261128T010209Z-0123abcd","log_tail":[],"result":{"warn_codes":[],"attribution":{"egress_chain":["Proxies","✈️ S-a","HK 01"],"providers":[{"name":"sub_a","nodes":0,"status":"empty"},{"name":"sub_b","nodes":2,"status":"ok"}],"restored_snapshot":"openclash-20261128T010203Z.tar.gz"}}}`,
+	"bbbbbbb3": `{"schema_version":1,"task_id":"%ID%","action":"vps_cleanup","state":"succeeded","accepted_at":"2026-11-28T01:02:03Z","started_at":"2026-11-28T01:02:03Z","finished_at":"2026-11-28T01:02:30Z","deadline_seconds":300,"params":{"vps_id":"7","mode":"remove","protocol":"hysteria2"},"exit_code":0,"result_code":"VPS_CLEANUP_OK","log_tail":[],"result":{"export_deleted":false,"export_nodes_left":1,"mode":"remove","protocol":"hysteria2","removed":["hysteria2"],"router_nodes_left":1,"hint":"delete_router_nodes_in_luci"}}`,
+	"bbbbbbb4": `{"schema_version":1,"task_id":"%ID%","action":"vps_cleanup","state":"succeeded","accepted_at":"2026-11-28T01:02:03Z","finished_at":"2026-11-28T01:02:30Z","deadline_seconds":300,"exit_code":0,"result_code":"VPS_CLEANUP_OK","log_tail":[],"result":{"export_deleted":true,"export_nodes_left":0,"mode":"uninstall","protocol":null,"removed":["hysteria2","shared"],"router_nodes_left":0}}`,
+	"bbbbbbb5": `{"schema_version":1,"task_id":"%ID%","action":"vps_deploy","state":"failed","accepted_at":"2026-11-28T01:02:03Z","finished_at":"2026-11-28T01:04:30Z","deadline_seconds":300,"exit_code":1,"result_code":"VPS_DEPLOY_FAILED","reason":"deploy_budget","log_tail":[],"result":{"sni_changed":true}}`,
+	"bbbbbbb6": `{"schema_version":1,"task_id":"%ID%","action":"probe","state":"succeeded","accepted_at":"2026-11-28T01:02:03Z","finished_at":"2026-11-28T01:02:13Z","deadline_seconds":60,"params":{"scope":"active"},"exit_code":0,"result_code":"PROBE_OK","log_tail":[]}`,
+}
+
+// v2Calls are the v1 calls plus every v2 method and v2 parameter shape
+// that is answered without starting a task.
+func v2Calls() [][2]string {
+	pat := `"deploy_pat":"nzp_` + `V2COMPAT0000abcdefgh"`
+	vr := `"protocol":"vless-reality","port":443,"sni":"www.example.com","dest":"www.example.com:443",`
+	out := v1Calls()
+	out = append(out, [][2]string{
+		{"task_start_probe", `{"scope":"bogus"}`}, {"task_start_probe", `{"scope":"all","groups":"Proxies"}`},
+		{"task_start_probe", `{"groups":"a,b,c,d,e"}`}, {"task_start_probe", `{"groups":""}`},
+		{"task_start_probe", `{"groups":"a/b"}`}, {"task_start_probe", `{"scope":"active","x":"1"}`},
+		{"task_start_apply", `{"generation_id":"g4-20261128T010203Z-aaaaaaaa"}`},
+		{"task_start_vps_cleanup", `{"vps_id":7,"mode":"remove","protocol":"hysteria2","confirm":"07",` + pat + `}`},
+		{"task_start_vps_cleanup", `{"vps_id":7,"mode":"purge","confirm":"7",` + pat + `}`},
+		{"task_start_vps_cleanup", `{"vps_id":7,"mode":"uninstall","protocol":"hysteria2","confirm":"7",` + pat + `}`},
+		{"task_start_vps_cleanup", `{"vps_id":7,"mode":"remove","confirm":"7",` + pat + `}`},
+		{"task_start_vps_cleanup", `{"vps_id":7,"mode":"remove","protocol":"anytls","confirm":"7",` + pat + `}`},
+		{"task_start_vps_cleanup", `{"vps_id":8,"mode":"uninstall","confirm":"8",` + pat + `}`},
+		{"task_start_vps_cleanup", `{"vps_id":7,"mode":"uninstall","confirm":"7","sni":"",` + pat + `}`},
+		{"task_start_vps_cleanup", `{"vps_id":7,"mode":"uninstall","confirm":"7","deploy_pat":"nzp_short"}`},
+		{"task_start_vps_cleanup", `{}`},
+		{"task_start_vps_deploy", `{"vps_id":7,"protocol":"hysteria2","port":8443,"sni":"Bad.Example.com","dest":"","node_name":"jp2","region":"JP",` + pat + `}`},
+		{"task_start_vps_deploy", `{"vps_id":7,"protocol":"hysteria2","port":8443,"sni":"cdn.example.com","dest":"x.com:443","node_name":"jp2","region":"JP",` + pat + `}`},
+		{"task_start_vps_deploy", `{"vps_id":7,"protocol":"hysteria2","port":8443,"sni":"cert.example.com","dest":"","node_name":"jp2","region":"JP",` + pat + `}`},
+		{"task_start_vps_deploy", `{"vps_id":7,"protocol":"hysteria2","port":80,"sni":"","dest":"","node_name":"jp2","region":"JP",` + pat + `}`},
+		{"task_start_vps_deploy", `{"vps_id":7,` + vr + `"node_name":"jp 1","region":"JP",` + pat + `}`},
+		{"task_start_vps_deploy", `{"vps_id":7,` + vr + `"node_name":"jp1","region":"XX",` + pat + `}`},
+		{"task_start_vps_deploy", `{"vps_id":7,"protocol":"vless-reality","port":443,"sni":"www.example.com","dest":"www.example.com","node_name":"jp1","region":"JP",` + pat + `}`},
+		{"task_start_vps_deploy", `{"vps_id":7,"protocol":"vless-ws-tls","port":443,"sni":"www.example.com","dest":"www.example.com:443","node_name":"jp1","region":"JP",` + pat + `}`},
+		{"task_start_vps_deploy", `{"vps_id":7,` + vr + `"node_name":"jp1","region":"JP","auto_import":"yes",` + pat + `}`},
+		{"task_start_vps_deploy", `{"vps_id":7,` + vr + `"node_name":"jp1","region":"JP","mode":"remove",` + pat + `}`},
+		{"task_start_vps_deploy", `{"vps_id":0,` + vr + `"node_name":"jp1","region":"JP",` + pat + `}`},
+		{"task_start_vps_deploy", `{"vps_id":7,` + vr + `"node_name":"jp1","region":"JP","deploy_pat":"nzp_short"}`},
+	}...)
+	for _, id := range []string{"bbbbbbb1", "bbbbbbb2", "bbbbbbb3", "bbbbbbb4", "bbbbbbb5", "bbbbbbb6"} {
+		out = append(out, [2]string{"task_status", `{"task_id":"` + v2TaskID + id + `"}`})
+	}
+	return out
+}
+
+func writeV2Records(t *testing.T, run string) {
+	t.Helper()
+	dir := filepath.Join(run, "tasks")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(run, 0o700)
+	for id, rec := range v2Records {
+		full := v2TaskID + id
+		body := strings.Replace(rec, "%ID%", full, 1) + "\n"
+		if err := os.WriteFile(filepath.Join(dir, full+".json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// v3Additive are the only top-level keys a later contract may add to a v2
+// reply (B1: contract_max and capabilities on status / intent_get).
+var v3Additive = map[string]bool{"contract_max": true, "capabilities": true}
+
+func TestV2CompatAgainstV2Golden(t *testing.T) {
+	b := nzBox(t)
+	b.env = append(b.env, "HOMENET_ENVCHECK_CACHE="+filepath.Join(b.root, "envcache", "env.json"))
+	writeV2Records(t, b.run)
+	golden := filepath.Join("testdata", "v2-compat.golden.json")
+	got := map[string]any{}
+	for i, c := range v2Calls() {
+		_, raw, rc := b.call(c[0], c[1])
+		got[strconv.Itoa(100+i)+" "+c[0]] = map[string]any{"rc": rc, "body": v1Normalise(raw, b.root)}
+	}
+	out, _ := exec0list(t, b)
+	got["list"] = v1Normalise(out, b.root)
+	if os.Getenv("HOMENET_V2COMPAT_RECORD") == "1" {
+		j, _ := json.MarshalIndent(got, "", " ")
+		if err := os.WriteFile(golden, append(j, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	raw, err := os.ReadFile(golden)
+	var want map[string]any
+	if err != nil || json.Unmarshal(raw, &want) != nil || len(want) != len(got) {
+		t.Fatalf("golden unreadable or call set changed (%d vs %d)", len(want), len(got))
+	}
+	for k, w := range want {
+		g := got[k]
+		if k == "list" {
+			listCompatible(t, g, w)
+			continue
+		}
+		gb, _ := g.(map[string]any)["body"].(map[string]any)
+		wb, _ := w.(map[string]any)["body"].(map[string]any)
+		for a := range v3Additive {
+			if _, inV2 := wb[a]; !inV2 {
+				delete(gb, a)
+			}
+		}
+		gj, _ := json.Marshal(g)
+		wj, _ := json.Marshal(w)
+		if string(gj) != string(wj) {
+			t.Fatalf("%s differs from v2:\n now %s\n v2  %s", k, gj, wj)
+		}
+	}
+}
+
+// listCompatible: every recorded method and parameter keeps its type; a
+// later tree may only add methods or optional parameters.
+func listCompatible(t *testing.T, g, w any) {
+	t.Helper()
+	gm, wm := g.(map[string]any), w.(map[string]any)
+	for m, sig := range wm {
+		gs, _ := gm[m].(map[string]any)
+		for p, typ := range sig.(map[string]any) {
+			gj, _ := json.Marshal(gs[p])
+			wj, _ := json.Marshal(typ)
+			if gs == nil || string(gj) != string(wj) {
+				t.Fatalf("list: method %s param %s changed", m, p)
+			}
+		}
+	}
+}
