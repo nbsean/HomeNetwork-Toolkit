@@ -591,10 +591,12 @@ is_num "$VPS_ID" || die "invalid --vps-id"
 # deleted, and CDN mode never falls back to a self-signed certificate.
 # B3 (VPS-side ACME) issues / renews the pair at this hook point.
 tls_cert_hook() {
-	[ -r "$R$WCERT" ] && [ -s "$R$WCERT" ] && grep -q '^-----BEGIN CERTIFICATE-----' "$R$WCERT" \
-		|| die "vless-ws-tls needs the operator's TLS certificate for --host at $WCERT (no self-signed certificate in CDN mode); nothing changed"
-	[ -r "$R$WKEY" ] && [ -s "$R$WKEY" ] && grep -q '^-----BEGIN [A-Z ]*PRIVATE KEY-----' "$R$WKEY" \
-		|| die "vless-ws-tls needs the operator's TLS key for --host at $WKEY; nothing changed"
+	if ! { [ -r "$R$WCERT" ] && [ -s "$R$WCERT" ] && grep -q '^-----BEGIN CERTIFICATE-----' "$R$WCERT"; }; then
+		die "vless-ws-tls needs the operator's TLS certificate for --host at $WCERT (no self-signed certificate in CDN mode); nothing changed"
+	fi
+	if ! { [ -r "$R$WKEY" ] && [ -s "$R$WKEY" ] && grep -q '^-----BEGIN [A-Z ]*PRIVATE KEY-----' "$R$WKEY"; }; then
+		die "vless-ws-tls needs the operator's TLS key for --host at $WKEY; nothing changed"
+	fi
 }
 if [ "$PROTO" = vless-ws-tls ]; then
 	tls_cert_hook
