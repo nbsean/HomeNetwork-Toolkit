@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package nezha
 
 // Per-action result models (v1.3 B1). Each VPS action has its own result

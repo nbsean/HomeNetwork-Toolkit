@@ -139,7 +139,7 @@ func callMethod(method string) int {
 		out[k] = v
 	}
 	if method == "status" {
-		addContract(out, statusCapabilities()) // B4 contract + B1 contract_max / capabilities (contract.go)
+		addContract(out, statusCapabilities()) // B4 contract + B1 contract_max / capabilities (rpcd_ro_contract.go)
 	}
 	return writeJSON(out)
 }

@@ -36,7 +36,7 @@ func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
 	}
 	return func(ctx context.Context, log io.Writer) task.Result {
 		defer clear(pat)
-		// B1: the action's own lock (action_lock.go), besides task.lock.
+		// B1: the action's own lock (rpcd_task_action_lock.go), besides task.lock.
 		lk, err := lockAction(action)
 		if err != nil {
 			fmt.Fprintf(log, "[homenet][ERR] vps %s: another %s is running\n", verb, verb)
