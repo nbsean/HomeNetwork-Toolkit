@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -27,8 +28,15 @@ func TestProbeV4FailureAttribution(t *testing.T) {
 		}
 		return healthyCurl(args, stdin)
 	}
+	var gotChain []string
+	var gotProv []any
+	f.env.Attrib = func(c []string, p []any) { gotChain, gotProv = c, p } // B4 structured form
 	if _, ok := f.env.ProbeOnce(context.Background(), ""); ok {
 		t.Fatal("a failed egress must fail the pass")
+	}
+	if fmt.Sprint(gotChain) != "[Proxies ✈️ S-a HK 01]" ||
+		fmt.Sprint(gotProv) != "[map[name:sub_a nodes:0 status:empty] map[name:sub_b nodes:2 status:ok]]" {
+		t.Fatalf("attribution data %v %v", gotChain, gotProv)
 	}
 	want := []string{
 		"[homenet][WARN] 失败归因 默认出口: Proxies → ✈️ S-a → HK 01",

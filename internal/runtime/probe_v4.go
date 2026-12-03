@@ -61,17 +61,17 @@ func (r *probeRun) subProviders() (string, string, bool) {
 // already read (0 = the fetch failed or was refused, e.g. HTTP 403). Names
 // and counts only, each line redacted.
 func (r *probeRun) attribute(provBody string) {
-	chain, name := "Proxies", "Proxies"
-	for i := 0; i < 3; i++ {
+	hops, name := []string{"Proxies"}, "Proxies"
+	for len(hops) <= 3 { // Proxies + at most 3 hops (B2 log contract)
 		_, body := r.ctrlGet("http://" + r.ctrlBind + "/proxies/" + policy.URLQuote(name))
 		root, _ := decodeJSONObject(body)
 		now, _ := root["now"].(string)
 		if now == "" || now == name {
 			break
 		}
-		chain, name = chain+" → "+now, now
+		hops, name = append(hops, redacted(now)), now
 	}
-	r.p.Warn(redacted("失败归因 默认出口: " + chain))
+	r.p.Warn(redacted("失败归因 默认出口: " + strings.Join(hops, " → ")))
 	root, _ := decodeJSONObject(provBody)
 	provs, _ := root["providers"].(map[string]any)
 	var names []string
@@ -81,8 +81,17 @@ func (r *probeRun) attribute(provBody string) {
 		}
 	}
 	sort.Strings(names)
+	ps := []any{}
 	for _, k := range names {
 		n, _ := proxiesLen(provs[k])
 		r.p.Warn(redacted("失败归因 订阅 " + k + ": 节点数=" + strconv.Itoa(n)))
+		st := "ok"
+		if n == 0 {
+			st = "empty"
+		}
+		ps = append(ps, map[string]any{"name": redacted(k), "nodes": n, "status": st})
+	}
+	if r.p.Attrib != nil {
+		r.p.Attrib(hops[:min(len(hops), 3)], ps) // B4 spec: <= 3 entries
 	}
 }

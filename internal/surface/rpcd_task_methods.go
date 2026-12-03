@@ -181,6 +181,11 @@ func statusBody(st task.Status) map[string]any {
 	}
 	if st.Result != nil { // B4 (Contract v2): additive structured result
 		out["result"] = st.Result
+		for _, k := range []string{"warn_codes", "attribution"} { // spec §6 top-level aliases
+			if v, ok := st.Result[k]; ok {
+				out[k] = v
+			}
+		}
 	}
 	return out
 }

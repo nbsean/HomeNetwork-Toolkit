@@ -32,7 +32,11 @@ type ProbeEnv struct {
 	Log, Warn       func(string)
 	Sleep           func(seconds int)
 	Look            func(name string) string // PATH lookup; nil = platform.LookPath
-	quietAttrib     bool                     // B3: not the last attempt, no B2 attribution
+	// Attrib (B4) receives the B2 attribution as structured data: the
+	// egress chain (<= 3 hops) and per sub_* provider {name, nodes,
+	// status}. Names and counts only; nil = log lines only.
+	Attrib      func(chain []string, providers []any)
+	quietAttrib bool // B3: not the last attempt, no B2 attribution
 }
 
 func (p ProbeEnv) look(name string) string {

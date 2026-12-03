@@ -62,6 +62,12 @@ type Engine struct {
 	GenerationID  string
 	GenerationOut string
 	Stale         bool
+	// WarnCodes (B4, Contract v2) are the warn finding codes of the
+	// compiled (sync) or bound (apply) v4 generation, e.g. relay_spof.
+	WarnCodes []string
+	// Attribution (B4) is the structured B2 attribution of a failed v4
+	// apply: egress_chain, providers, restored_snapshot (names only).
+	Attribution map[string]any
 
 	v4      *v4State
 	release func()

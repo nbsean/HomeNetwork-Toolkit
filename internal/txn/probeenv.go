@@ -34,6 +34,9 @@ func (e *Engine) ProbeEnv(inApply bool) runtime.ProbeEnv {
 		Warn:            e.Warn,
 		Sleep:           func(s int) { e.sleep(context.Background(), s) },
 		Look:            e.Look,
+		Attrib: func(chain []string, ps []any) {
+			e.Attribution = map[string]any{"egress_chain": chain, "providers": ps, "restored_snapshot": e.tx.snapBase}
+		},
 	}
 }
 

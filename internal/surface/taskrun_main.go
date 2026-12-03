@@ -106,6 +106,14 @@ func engineAction(run func(context.Context, *txn.Engine) int) task.Action {
 		if e.Stale {
 			res.ResultCode, res.Reason = "E_STALE", "stale_generation"
 		}
+		// B4 (Contract v2): warn codes of the sync/apply generation, and the
+		// structured attribution of a recovered apply.
+		if e.WarnCodes != nil {
+			res.Data = map[string]any{"warn_codes": e.WarnCodes}
+			if code == txn.ExitRestored && e.Attribution != nil {
+				res.Data["attribution"] = e.Attribution
+			}
+		}
 		return res
 	}
 }

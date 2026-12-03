@@ -138,8 +138,15 @@ func callMethod(method string) int {
 	for k, v := range body {
 		out[k] = v
 	}
+	if method == "status" {
+		out["contract"] = contractVersion // B4: LuCI feature detection
+	}
 	return writeJSON(out)
 }
+
+// contractVersion is the ubus contract generation (B4, Contract v2): added
+// to status and intent_get only; every v1 key keeps its meaning.
+const contractVersion = 2
 
 func emitError(method, code, detail string) int {
 	writeJSON(map[string]any{

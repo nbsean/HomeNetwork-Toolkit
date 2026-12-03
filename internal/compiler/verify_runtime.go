@@ -130,6 +130,20 @@ func FailCodes(fs []Finding) string {
 	return strings.Join(out, ",")
 }
 
+// WarnCodes is the sorted, unique set of warn finding codes (B4 task
+// result warn_codes; codes only, never a path or value).
+func WarnCodes(fs []Finding) []string {
+	seen, out := map[string]bool{}, []string{}
+	for _, f := range fs {
+		if f.Severity == sevWarn && !seen[f.Code] {
+			seen[f.Code] = true
+			out = append(out, f.Code)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // ErrFindings returns the findings carried by a compile error.
 func ErrFindings(err error) []Finding { return compileFindings(err) }
 

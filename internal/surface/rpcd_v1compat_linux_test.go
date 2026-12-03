@@ -21,7 +21,7 @@ import (
 // on a v2 tree. Timestamps and the temporary root are normalised.
 
 // v2Additive are the only top-level keys v2 may add to a v1 reply.
-var v2Additive = map[string]bool{"contract": true, "result": true}
+var v2Additive = map[string]bool{"contract": true, "result": true, "warn_codes": true, "attribution": true}
 
 var (
 	reStamp = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`)
