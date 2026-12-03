@@ -36,7 +36,9 @@ const (
 	// template (OpenClash-v3.1.2-Final.example.yaml provider header).
 	providerUA = "clash-verge/v1.7.7"
 	// groupTimeoutMS / groupMaxFailed are emitted on every non-select group
-	// (B1 anti-avalanche): probe timeout in ms, failures before marking down.
+	// (B1 anti-avalanche): probe timeout in ms, and the number of dial
+	// failures that triggers a forced health check. Both equal Mihomo's
+	// defaults, made explicit so they stay stable across cores.
 	groupTimeoutMS = "5000"
 	groupMaxFailed = "5"
 )
