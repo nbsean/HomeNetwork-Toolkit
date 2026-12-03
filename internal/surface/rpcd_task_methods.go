@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
@@ -33,7 +34,8 @@ var taskStartActions = map[string]string{
 func rpcdSignatures() map[string]any {
 	return map[string]any{
 		"status": map[string]any{}, "audit": map[string]any{}, "snapshots": map[string]any{},
-		"task_start_probe": map[string]any{}, "task_start_sync": map[string]any{}, "task_start_apply": map[string]any{"generation_id": "string"}, // T-C V2-2
+		"task_start_probe": map[string]any{"scope": "string", "groups": "string"}, // B4: optional scope/groups
+		"task_start_sync": map[string]any{}, "task_start_apply": map[string]any{"generation_id": "string"}, // T-C V2-2
 		"task_start_rollback":   map[string]any{"snapshot": "string"},
 		"task_status":           map[string]any{"task_id": "string"},
 		"task_start_nezha_pull": map[string]any{}, // T-C V2-4
@@ -108,6 +110,10 @@ func callTaskStart(method string) int {
 	if action != "rollback" && (exists(cfg.TXState) || exists(cfg.Pending)) {
 		return emitBusiness(method, "E_PENDING_TX", "an unfinished transaction exists; only task_start_rollback is allowed")
 	}
+	if left := probeCooldown(params, cfg.EnvCheckCache, time.Now()); left > 0 {
+		return writeJSON(map[string]any{"ok": false, "schema_version": policy.SchemaVersion, "method": method,
+			"error": "E_RATE_LIMIT", "code": "E_RATE_LIMIT", "retry_after_s": left})
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return emitBusiness(method, "E_INTERNAL", "cannot resolve own executable")
@@ -129,6 +135,12 @@ func callTaskStart(method string) int {
 // accepts {snapshot?}, validated by the same gate as the CLI entry.
 func checkStartParams(action string, p map[string]string) string {
 	for k, v := range p {
+		if action == "probe" && (k == "scope" || k == "groups") { // B4
+			if !probeScopeOK(p) {
+				return "invalid scope or groups"
+			}
+			continue
+		}
 		if action == "apply" && k == "generation_id" {
 			if !compiler.ValidGenerationID(v) {
 				return "invalid generation_id"

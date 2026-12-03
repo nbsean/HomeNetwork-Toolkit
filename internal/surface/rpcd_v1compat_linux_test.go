@@ -85,11 +85,14 @@ func TestV1CompatAgainstV1Golden(t *testing.T) {
 	}
 	for k, w := range want {
 		g := got[k]
-		if k == "list" { // v1 methods keep their exact signatures; v2 only adds
+		if k == "list" { // every v1 method and v1 param keeps its type; v2 only adds optional params
 			gm, wm := g.(map[string]any), w.(map[string]any)
 			for m, sig := range wm {
-				if !reflect.DeepEqual(gm[m], sig) {
-					t.Fatalf("list: v1 method %s signature changed", m)
+				gs, _ := gm[m].(map[string]any)
+				for p, typ := range sig.(map[string]any) {
+					if !reflect.DeepEqual(gs[p], typ) {
+						t.Fatalf("list: v1 method %s param %s changed", m, p)
+					}
 				}
 			}
 			continue

@@ -153,7 +153,10 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 	if m["task_start_rollback"]["snapshot"] != "string" || m["task_status"]["task_id"] != "string" || len(m["task_start_rollback"]) != 1 || len(m["task_status"]) != 1 {
 		t.Fatalf("signatures: %s", out)
 	}
-	for _, k := range []string{"status", "audit", "snapshots", "task_start_probe", "task_start_sync"} { // T-C V2-2: task_start_apply now has an optional generation_id (asserted below)
+	if len(m["task_start_probe"]) != 2 || m["task_start_probe"]["scope"] != "string" || m["task_start_probe"]["groups"] != "string" { // B4
+		t.Fatalf("probe signature: %s", out)
+	}
+	for _, k := range []string{"status", "audit", "snapshots", "task_start_sync"} { // T-C V2-2: task_start_apply now has an optional generation_id (asserted below)
 		if v, ok := m[k]; !ok || len(v) != 0 {
 			t.Fatalf("%s signature: %s", k, out)
 		}

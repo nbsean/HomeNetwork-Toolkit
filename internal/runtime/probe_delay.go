@@ -78,6 +78,22 @@ func (r *probeRun) nodes(apCode, apBody string, hasLanding bool) {
 	}
 }
 
+// activeGroups (B4 scope=active) probes the current selection of each
+// group once: never a "test all" burst. A group that is absent or has no
+// selection is NOT_RUN, not a failure.
+func (r *probeRun) activeGroups() {
+	for _, g := range r.p.Groups {
+		code, body := r.ctrlGet("http://" + r.ctrlBind + "/proxies/" + policy.URLQuote(g))
+		root, _ := decodeJSONObject(body)
+		now, _ := root["now"].(string)
+		if code != "200" || now == "" {
+			r.p.Log("NOT_RUN active (" + g + "): 无当前选择")
+			continue
+		}
+		r.nodeDelay("active "+g, now, policy.URLQuote(r.p.ProbeURL), false, 1)
+	}
+}
+
 func (r *probeRun) nodeDelay(role, node, encURL string, useProv bool, retries int) {
 	enc := policy.URLQuote(node)
 	q := "?url=" + encURL + "&timeout=5000&expected=204"

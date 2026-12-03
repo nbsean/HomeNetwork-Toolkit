@@ -55,7 +55,11 @@ func (p ProbeEnv) ProbeOnce(ctx context.Context, explicitCfg string) (CoreIdenti
 	if p.DatapathVerify {
 		r.datapath()
 	}
-	r.nodes(apCode, apBody, hasLanding)
+	if p.Groups != nil {
+		r.activeGroups()
+	} else {
+		r.nodes(apCode, apBody, hasLanding)
+	}
 	if p.V4 && !r.allOK && !p.quietAttrib {
 		r.attribute(apBody) // B2
 	}
