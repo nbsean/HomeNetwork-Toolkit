@@ -85,3 +85,42 @@ func TestProbeScopeAndCooldown(t *testing.T) {
 		t.Fatal("future stamp")
 	}
 }
+
+// B1 carry-over (d): groups may also be a JSON array (joined to the comma
+// form, still <= 4 names, same character rules), and with a v4 generation
+// manifest every name must be a known proxy group (E_VALIDATION path
+// groups); without one the v2 format-only check stays.
+func TestProbeGroupsArrayAndKnownNames(t *testing.T) {
+	for _, c := range []struct {
+		in   any
+		want string
+		ok   bool
+	}{
+		{[]any{"Proxies"}, "Proxies", true}, {[]any{"a", "b c"}, "a,b c", true},
+		{[]any{}, "", false}, {[]any{"a,b"}, "", false}, {[]any{"a", 1.0}, "", false}, {"x", "", false},
+	} {
+		if s, ok := probeGroupsArray(c.in); s != c.want || ok != c.ok {
+			t.Fatalf("%v: %q %v", c.in, s, ok)
+		}
+	}
+	five, _ := probeGroupsArray([]any{"a", "b", "c", "d", "e"})
+	if probeScopeOK(map[string]string{"groups": five}) {
+		t.Fatal("array of 5 accepted")
+	}
+	names := map[string]bool{"Proxies": true, "🤖 AI专用": true}
+	for _, c := range []struct {
+		g       string
+		known   bool
+		unknown bool
+	}{
+		{"Proxies", true, false}, {"Proxies,🤖 AI专用", true, false}, {"Proxies,Nope", true, true},
+		{"Nope", false, false},
+	} {
+		if got := probeGroupsUnknown(map[string]string{"groups": c.g}, names, c.known); got != c.unknown {
+			t.Fatalf("%q known=%v: %v", c.g, c.known, got)
+		}
+	}
+	if probeGroupsUnknown(map[string]string{"scope": "active"}, names, true) {
+		t.Fatal("scope without groups")
+	}
+}

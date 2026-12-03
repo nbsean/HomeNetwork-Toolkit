@@ -299,3 +299,41 @@ func TestBusyWhileTaskActive(t *testing.T) {
 		t.Fatal("E_BUSY consumed the probe cooldown")
 	}
 }
+
+// B1 carry-over (d) through `__rpcd call`: with a v4 applied manifest an
+// unknown group name is E_VALIDATION path groups (no task, no stamp); the
+// JSON array form is accepted and queued with the comma form; a non-array
+// non-string groups stays E_INVALID_PARAM.
+func TestProbeGroupsValidatedAgainstGenerationRPC(t *testing.T) {
+	b := newRPCBox(t)
+	cache := filepath.Join(b.root, "envcache", "env.json")
+	b.env = append(b.env, "HOMENET_ENVCHECK_CACHE="+cache)
+	st := filepath.Join(b.root, "oc", "sec_providers", ".staging", "v4")
+	os.MkdirAll(st, 0o700)
+	man := `{"schema_version":1,"generation_id":"g4-20261128T010203Z-0123abcd","compiler_version":"x","created_at":"x",` +
+		`"intent_sha256":"","secrets_sha256":"","config_sha256":"","stats":{"groups":{"Proxies":"a","🤖 AI专用":"b"},"proxies":0,"rules":{}},"findings":[]}`
+	os.WriteFile(filepath.Join(st, "applied.json"), []byte(man+"\n"), 0o600)
+	m, raw, _ := b.call("task_start_probe", `{"groups":["Proxies","Nope"]}`)
+	errs, _ := m["errors"].([]any)
+	if m["error"] != "E_VALIDATION" || len(errs) != 1 || errs[0].(map[string]any)["path"] != "groups" || strings.Contains(raw, "Nope") {
+		t.Fatalf("unknown group: %v %v", m["error"], errs)
+	}
+	if m, _, _ := b.call("task_start_probe", `{"groups":"Proxies,Nope"}`); m["error"] != "E_VALIDATION" {
+		t.Fatalf("unknown group (comma form): %v", m["error"])
+	}
+	if m, _, _ := b.call("task_start_probe", `{"groups":{"a":1}}`); m["error"] != "E_INVALID_PARAM" {
+		t.Fatalf("object groups: %v", m["error"])
+	}
+	if _, err := os.Stat(filepath.Join(b.run, "tasks")); !os.IsNotExist(err) {
+		t.Fatal("refused probe wrote a task")
+	}
+	if ents, _ := os.ReadDir(filepath.Dir(cache)); len(ents) != 0 {
+		t.Fatal("refused probe consumed the cooldown")
+	}
+	ok, _ := b.startOK("task_start_probe", `{"groups":["Proxies","🤖 AI专用"]}`)
+	rec, _ := os.ReadFile(filepath.Join(b.run, "tasks", ok["task_id"].(string)+".json"))
+	if !strings.Contains(string(rec), `"groups":"Proxies,🤖 AI专用"`) {
+		t.Fatalf("array not stored in the comma form: %s", rec)
+	}
+	b.waitFinal(ok["task_id"].(string))
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/redact"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/task"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
 // rpcd entry for the P2 task methods (blueprint §2.2). This file runs in the
@@ -34,7 +35,7 @@ var taskStartActions = map[string]string{
 func rpcdSignatures() map[string]any {
 	return map[string]any{
 		"status": map[string]any{}, "audit": map[string]any{}, "snapshots": map[string]any{},
-		"task_start_probe": map[string]any{"scope": "string", "groups": "string"}, // B4: optional scope/groups
+		"task_start_probe": map[string]any{"scope": "string", "groups": "string"}, // B4: optional scope/groups (B1: groups may also be a string array)
 		"task_start_sync": map[string]any{}, "task_start_apply": map[string]any{"generation_id": "string"}, // T-C V2-2
 		"task_start_rollback":   map[string]any{"snapshot": "string"},
 		"task_status":           map[string]any{"task_id": "string"},
@@ -64,6 +65,9 @@ func readParams() (map[string]string, bool) {
 	out := map[string]string{}
 	for k, v := range m {
 		s, ok := v.(string)
+		if !ok && k == "groups" { // B1: task_start_probe groups may be a JSON array
+			s, ok = probeGroupsArray(v)
+		}
 		if !ok {
 			return nil, false
 		}
@@ -105,6 +109,12 @@ func callTaskStart(method string) int {
 	}
 	if code, msg := checkGenerationEntry(action, params); code != "" {
 		return emitBusiness(method, code, msg)
+	}
+	if _, has := params["groups"]; has && action == "probe" { // B1: names must exist
+		names, known := compiler.GroupNames(compiler.StagingDir(platform.LoadCLIEnv().StagingDir))
+		if probeGroupsUnknown(params, names, known) {
+			return emitVPSFieldError(method, "groups", vault.CodeEnum)
+		}
 	}
 	cfg := platform.LoadPaths()
 	if action != "rollback" && (exists(cfg.TXState) || exists(cfg.Pending)) {

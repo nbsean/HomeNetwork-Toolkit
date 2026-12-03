@@ -48,6 +48,42 @@ func probeScopeOK(p map[string]string) bool {
 	return true
 }
 
+// probeGroupsArray accepts the B1 JSON-array form of groups: strings only,
+// none containing ',' (the joined form is the frozen comma string, which
+// probeScopeOK then checks like any other: count, length, characters).
+func probeGroupsArray(v any) (string, bool) {
+	l, ok := v.([]any)
+	if !ok || len(l) == 0 {
+		return "", false
+	}
+	parts := make([]string, 0, len(l))
+	for _, x := range l {
+		s, ok := x.(string)
+		if !ok || strings.Contains(s, ",") {
+			return "", false
+		}
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, ","), true
+}
+
+// probeGroupsUnknown (B1) reports whether groups names a proxy group that
+// neither the applied (live) nor the active (staged) v4 generation has.
+// names is compiler.GroupNames of the v4 staging dir; known=false (no v4
+// generation manifest, e.g. a v3 install) keeps the format-only v2 check.
+func probeGroupsUnknown(p map[string]string, names map[string]bool, known bool) bool {
+	g, has := p["groups"]
+	if !has || !known {
+		return false
+	}
+	for _, x := range strings.Split(g, ",") {
+		if !names[x] {
+			return true
+		}
+	}
+	return false
+}
+
 // probeGroups is the runner's group list (nil = v1 / scope all).
 func probeGroups(p map[string]string) []string {
 	if g, ok := p["groups"]; ok {

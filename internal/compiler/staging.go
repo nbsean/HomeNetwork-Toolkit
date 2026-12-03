@@ -139,6 +139,23 @@ func Active(dir string) (Manifest, error) { return readManifest(filepath.Join(di
 // Applied is the read-only query of the last applied generation.
 func Applied(dir string) (Manifest, error) { return readManifest(filepath.Join(dir, appliedName)) }
 
+// GroupNames is the read-only set of proxy-group names of the applied
+// (live) generation and the active (staged) one, from their manifests'
+// structural stats (B1: task_start_probe groups validation). ok=false
+// when neither manifest is readable.
+func GroupNames(dir string) (map[string]bool, bool) {
+	out, ok := map[string]bool{}, false
+	for _, f := range []func(string) (Manifest, error){Applied, Active} {
+		if m, err := f(dir); err == nil {
+			ok = true
+			for g := range m.Stats.Groups {
+				out[g] = true
+			}
+		}
+	}
+	return out, ok
+}
+
 // CheckGeneration is the apply entry check (read-only): the active
 // generation must exist and carry want.
 func CheckGeneration(dir, want string) error {
