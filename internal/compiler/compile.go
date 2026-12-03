@@ -120,7 +120,11 @@ func renderBlock(p *plan, m *model, rules []taggedRule, st *vault.Store, doc map
 		return nil, err
 	}
 	e := &emitter{}
-	e.b.WriteString(strings.TrimRight(base, "\n") + "\n\n")
+	// B1 (sync memory): one up-front buffer sized for the skeleton plus a
+	// typical body, and no concatenated copy of the skeleton text.
+	e.b.Grow(len(base) + 32<<10)
+	e.b.WriteString(strings.TrimRight(base, "\n"))
+	e.b.WriteString("\n\n")
 	if err := e.proxies(p, st); err != nil {
 		return nil, err
 	}
@@ -137,7 +141,7 @@ func renderBlock(p *plan, m *model, rules []taggedRule, st *vault.Store, doc map
 	if e.b.Len() > policy.MaxRuntimePolicyBytes {
 		return nil, errors.New("config too large")
 	}
-	return []byte(e.b.String()), nil
+	return e.b.Bytes(), nil // B1: the buffer itself, no full-text copy
 }
 
 func statsOf(m *model, rules []taggedRule) Stats {
