@@ -30,8 +30,10 @@ func (r DeployRequest) validateCleanup() string {
 		}
 	case r.Mode != CleanupRemove:
 		return "mode"
-	case r.Protocol != DeployProtocol && r.Protocol != DeployHy2:
-		return "protocol"
+	default:
+		if _, ok := lookupProto(r.Protocol); !ok {
+			return "protocol"
+		}
 	}
 	if r.Port != 0 || r.SNI != "" || r.Dest != "" || r.NodeName != "" || r.Region != "" || r.AutoImport {
 		return "mode"
