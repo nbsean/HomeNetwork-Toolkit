@@ -1,8 +1,8 @@
 # 更新记录
 
-## 未发布
+## 1.1.1（2026-12-02）
 
-包版本：`homenet` 1.0.0-20，`luci-app-homenet` 1.0.0-16。许可：GPL-3.0-or-later。
+包版本：`homenet` 1.0.0-20，`luci-app-homenet` 1.0.0-16（`luci-app-homenet` 与 1.1.0 相同）。许可：GPL-3.0-or-later。
 
 ### 新增
 
@@ -24,6 +24,12 @@
 - v4 编译输出恢复与 v3 模板一致的第 0 条规则 `AND,((NETWORK,UDP),(DST-PORT,443)),REJECT`（`homenet` 1.0.0-20，E2）：此前 v4 配置缺少该规则，优先尝试 QUIC / HTTP3 的原生客户端（如 ChatGPT 桌面端 / 移动端）在 fake-ip 下 UDP/443 流量可能被黑洞，浏览器则会回落 TCP。该规则位于所有规则之首（先于自定义、隧道与私网 / 本地直连规则，与 v3 顺序相同）、先于任何策略组规则与 `MATCH`，计入 C1 段，C1–C10 顺序检查不变；Hysteria2 等出站 UDP 传输由内核自身拨号，不经规则匹配，不受影响。已应用旧配置的路由器重新执行 `sync` / `apply` 后生效。
 - 测试：`TestCLISignalCleansPrecheckTemp` 的内核桩进程由 `sleep 30` 改为 `sleep 53`，避免被并行运行的 `internal/txn` 测试中的 `pkill -f "sleep 30"` 误杀（与 T-FLAKE-1 同类的潜在偶发失败，PR #30 评审跟进，仅改测试）。
 - 测试：修复偶发失败的 `TestRunInheritCtxCancelKills`（T-FLAKE-1）：其子进程 `sleep 30` 会被并行运行的 `internal/txn` 测试中的 `pkill -f "sleep 30"` 提前杀掉；改用不会被匹配的子进程，并断言错误为超时、耗时不早于截止时间、子进程已被回收（仅改测试）。
+
+### 已知问题
+
+- 1.1.0 的 `.local` SNI 一项：新部署已改用 `.internal` 名称；已有的 `.local` 节点按设计继续沿用（不会静默轮换），如需改名可先 `--remove hysteria2` 再重新部署，或用 `--sni` 指定新名称（两者都会生成新证书与新 pin，客户端需重新导入）。
+- 第 0 条 QUIC 拒绝规则位于所有规则之首（与 v3 相同），自定义规则无法单独放行 UDP/443。
+- 1.1.0 的其余已知问题（HY2-F2、UDP 端口需手动放行、UI-F32 以及沿用 1.0.0 的主题问题）仍然有效。
 
 ## 1.1.0（2026-12-02）
 

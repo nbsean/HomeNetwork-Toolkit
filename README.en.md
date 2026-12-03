@@ -205,7 +205,7 @@ Boundary: the READMEs and `docs/` are never packaged into any IPK. Only the file
 - `main` is the reviewed mainline and `dev` is the development branch. Send every change as a PR to `dev`; do not push directly to `main` or `dev`.
 - Make sure CI is green before merging (Go tests, Python/JS tests, the OpenWrt rootfs install test and the secret scans).
 - Text files are UTF-8 without BOM, with LF line endings.
-- See [CHANGELOG.md](CHANGELOG.md) for the history and the known issues of the current release (v1.1.0), and [docs/ROADMAP.md](docs/ROADMAP.md) for the roadmap.
+- See [CHANGELOG.md](CHANGELOG.md) for the history and the known issues of the current release (v1.1.1), and [docs/ROADMAP.md](docs/ROADMAP.md) for the roadmap.
 
 ## License
 
