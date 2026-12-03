@@ -25,6 +25,8 @@
 		E_IN_USE: '仍被配置引用',
 		E_SCHEMA_UNSUPPORTED: '配置版本高于本程序支持的版本',
 		E_TIMEOUT: '任务超时，状态未知',
+		E_RATE_LIMIT: '操作过于频繁，请等待冷却结束',
+		E_CONFIRM: '确认编号不匹配',
 		UI_DENIED: '当前账号无权执行此操作',
 		UI_AUTH_REQUIRED: '需要登录',
 		UI_NOT_INTEGRATED: '尚未接入',
@@ -115,6 +117,7 @@
 		var body = h('div', { 'class': 'hn-body' });
 		var tabs = h('ul', { 'class': 'cbi-tabmenu hn-tabs', role: 'tablist' });
 		var state = { page: null, status: null, snapshots: null, perms: {}, btns: {} };
+		var T = opts.timers || { set: function (f, ms) { return setTimeout(f, ms); }, clear: function (t) { clearTimeout(t); } };
 		var buttons = {};
 
 		var PAGES = [
@@ -164,6 +167,7 @@
 			return Promise.all([ refreshStatus(), api.audit(), api.call('audit_v4') ]).then(function (r) {
 				var s = r[0], a = r[1], v4 = r[2];
 				box.appendChild(metrics(s, v4));
+				probeCard(box, s);
 				if (!s.ok) {
 					box.appendChild(section('运行状态', [ notice('无法读取状态：' + errText(s)) ]));
 				} else {
@@ -204,6 +208,32 @@
 				}
 				box.appendChild(renderAuditV4(v4));
 			});
+		}
+
+		// U1 S7, Contract v2 only (status.contract === 2): probe of the paths in
+		// use. The server enforces a 60 s cooldown (E_RATE_LIMIT +
+		// retry_after_s); the countdown only mirrors that value.
+		function probeCard(box, s) {
+			if (!(s.ok && s.data.contract === 2)) return;
+			var cd = h('span', { 'class': 'hn-hint hn-cool', 'aria-live': 'polite' });
+			var card = h('div', { 'class': 'hn-taskcard hn-probe' });
+			box.appendChild(section('当前出口探测', [ h('p', { 'class': 'hn-hint', text: '只探测正在使用的出口（Proxies 当前选择与高风险业务组的当前成员），服务端限制 60 秒一次。不提供“全部测速”：同时探测所有节点容易触发订阅限速，并消耗蜂窝流量；后台健康检查已覆盖其余节点。' }), card ]));
+			writeButton(card, 'probe_active', '探测当前出口', 'task_start_probe', {}, function () {
+				return startTask('probe', function () { return api.startProbe({ scope: 'active' }); }).then(function (res) {
+					if (res && res.ok) cool(60);
+					else if (res && res.code === 'E_RATE_LIMIT') cool(num(res.retry_after_s) === null ? 60 : Math.min(res.retry_after_s, 3600));
+				});
+			});
+			card.appendChild(cd);
+			function cool(n) {
+				var b = buttons.probe_active;
+				if (!b || !cd.parentNode) return;
+				T.clear(state.cool);
+				state.cool = null;
+				b.off(n > 0);
+				cd.textContent = n > 0 ? '冷却中：' + n + ' 秒后可再次探测' : '';
+				if (n > 0) state.cool = T.set(function () { cool(n - 1); }, 1000);
+			}
 		}
 
 		// Overview metric strip: 4 tiles from replies already fetched (status,
@@ -408,6 +438,8 @@
 		function show(id) {
 			HN.closeModals();
 			taskbar.stop();
+			T.clear(state.cool);
+			state.cool = null;
 			Object.keys(buttons).forEach(function (k) { delete buttons[k]; });
 			state.btns = {};
 			state.cfgFold = state.taskKey = null;
@@ -454,7 +486,7 @@
 		// boundary, whatever this check returns.
 		var permNames = [ 'task_start_probe', 'task_start_sync', 'task_start_apply', 'task_start_rollback',
 			'intent_set', 'secret_set', 'inbound_rotate', 'inbound_export', 'task_start_nezha_pull', 'nezha_import',
-			'task_start_vps_deploy' ];
+			'task_start_vps_deploy', 'task_start_vps_cleanup' ];
 		var rootNode = h('div', { 'class': 'hn-root' });
 		var ready = Promise.all(permNames.map(function (m) { return api.can(m); })).then(function (r) {
 			permNames.forEach(function (m, i) { state.perms[m] = r[i]; });

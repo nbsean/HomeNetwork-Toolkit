@@ -77,7 +77,12 @@ function defaults() {
 		reportNoGen: false,    // render_report.generation_id = ''
 		// status.env: 'ok' | 'warn' | 'bad' | 'not_checked' | 'corrupt' (PR-ENV-CHECK E6),
 		// or a whole env object sent verbatim (QA cases: probe_state, codes, unknown code)
-		env: 'warn'
+		env: 'warn',
+		// U1: Contract v2 backend (intent_get / status carry contract: 2; probe scope +
+		// cooldown, hy2 sni, task_start_vps_cleanup, apply attribution). 1 = v1 backend.
+		contract: 1,
+		probeCooldown: 0,     // > 0: a v2 scoped probe answers E_RATE_LIMIT retry_after_s=<n>
+		applyRestored: false  // apply ends recovered / APPLY_FAILED_RESTORED (with attribution on v2)
 	};
 }
 
@@ -191,7 +196,7 @@ function deployField(p) {
 	if (p.port !== 443 && (p.port < 1024 || p.port > 65535)) return 'port';
 	// V6 (PR-C contract): hysteria2 requires sni and dest to be "" (the script picks the SNI).
 	if (p.protocol === 'hysteria2') {
-		if (p.sni !== '') return 'sni';
+		if (p.sni !== '' && !(scn.contract === 2 && /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(p.sni))) return 'sni';
 		if (p.dest !== '') return 'dest';
 	} else {
 		if (!validHost(p.sni)) return 'sni';
@@ -296,7 +301,7 @@ function metas() {
 }
 
 function reportBody() {
-	const fs = { clean: [], warn: [ { code: 'rule_order_shadow', severity: 'warn', path: 'custom_rules' } ],
+	const fs = { clean: [], warn: [ { code: 'rule_order_shadow', severity: 'warn', path: 'custom_rules' } ], spof: [ { code: 'relay_spof', severity: 'warn', path: 'groups.QA S-qa1' } ],
 		fail: [ { code: 'i1_cycle', severity: 'fail', path: 'self_nodes[0].via' }, { code: 'rule_order_shadow', severity: 'warn', path: 'custom_rules' } ] }[scn.report] || [];
 	return env('render_report', {
 		mode: 'v4', generation_id: scn.reportNoGen ? '' : GEN, intent_sha256: '0'.repeat(64), secrets_sha256: '1'.repeat(64), compiler_version: 'qa',
@@ -340,7 +345,7 @@ function exportBundle(id) {
 function v2(method, p) {
 	switch (method) {
 	case 'intent_get':
-		return env('intent_get', { present: true, valid: true, revision: rev, sha256_prefix: 'abcd1234', intent: JSON.parse(JSON.stringify(intentDoc)),
+		return env('intent_get', { contract: scn.contract === 2 ? 2 : undefined, present: true, valid: true, revision: rev, sha256_prefix: 'abcd1234', intent: JSON.parse(JSON.stringify(intentDoc)),
 			errors: [], enums: enums(), secrets_meta: metas(),
 			capabilities: { features: { inbound_export: true, nezha_pull: true, v4_compiler: true, vps_deploy: true }, limits: { listeners: 4 } } });
 	case 'secret_list':
@@ -401,6 +406,7 @@ function homenet(method, p) {
 			tx: { state_present: scn.pending, pending_present: scn.pending, state: scn.pending ? '已加载' : '未知',
 				phase: scn.pending ? 'staged' : null, generation_id: null, updated_at_utc: null, history_proven: false, source: '/etc/homenet/tx-state.json' },
 			warnings: [],
+			contract: scn.contract === 2 ? 2 : undefined,
 			env: envFixture(scn.env)
 		});
 	case 'audit':
@@ -422,6 +428,12 @@ function homenet(method, p) {
 		if (!t) return bizErr(method, 'E_NOT_FOUND', 'task not found');
 		t.polls++;
 		if (t.action === 'vps_deploy') return deployStatus(p.task_id, t);
+		if (t.action === 'vps_cleanup') return env('task_status', { task_id: p.task_id, action: 'vps_cleanup', state: t.polls >= scn.taskPolls ? 'succeeded' : 'running', stale: false,
+			result_code: t.polls >= scn.taskPolls ? 'OK' : null, mode: t.mode, protocol: t.protocol || null, export_nodes_left: 0, router_nodes_left: 1, log_tail: [] });
+		if (scn.applyRestored && t.action === 'apply' && t.polls >= scn.taskPolls)
+			return env('task_status', { task_id: p.task_id, action: 'apply', state: 'recovered', stale: false, accepted_at: NOW, started_at: NOW, finished_at: FINISHED,
+				exit_code: 2, result_code: 'APPLY_FAILED_RESTORED', generation_id: GEN, log_tail: [ '[homenet] qa restored' ],
+				attribution: scn.contract === 2 ? { egress_chain: [ 'Proxies', 'QA-G-MAIN', 'qa-node-1' ], providers: [ { name: 'sub_qa1', nodes: 0, status: 'HTTP 403' } ], restored_snapshot: SNAPS[0].name } : undefined });
 		const done = !scn.stale && t.polls >= scn.taskPolls;
 		const nz = t.action === 'nezha_pull' ? (scn.nezhaConfigured === false ? 'not_configured' : scn.nezhaPull) : '';
 		const timeout = done && (nz === 'timeout' || scn.timeoutActions.indexOf(t.action) >= 0);
@@ -444,11 +456,13 @@ function homenet(method, p) {
 	case 'task_start_rollback':
 	case 'task_start_nezha_pull': {
 		const action = method.slice('task_start_'.length);
-		const allowed = action === 'rollback' ? [ 'snapshot' ] : action === 'apply' ? [ 'generation_id' ] : [];
+		const allowed = action === 'rollback' ? [ 'snapshot' ] : action === 'apply' ? [ 'generation_id' ] : action === 'probe' && scn.contract === 2 ? [ 'scope', 'groups' ] : [];
 		const extra = Object.keys(p).filter((k) => k !== 'ubus_rpc_session' && allowed.indexOf(k) < 0);
 		if (extra.length) return bizErr(method, 'E_INVALID_PARAM', 'unknown parameter');
 		if (action === 'rollback' && p.snapshot !== undefined && !/^openclash-backup-[^/]+\.tar\.gz$/.test(String(p.snapshot)))
 			return bizErr(method, 'E_INVALID_PARAM', 'invalid snapshot name');
+		if (action === 'probe' && p.scope === 'active' && scn.probeCooldown > 0)
+			return Object.assign(bizErr(method, 'E_RATE_LIMIT', 'cooldown'), { retry_after_s: scn.probeCooldown });
 		if (scn.pending && action !== 'rollback')
 			return bizErr(method, 'E_PENDING_TX', 'an unfinished transaction exists; only task_start_rollback is allowed');
 		if (action === 'apply' && p.generation_id !== undefined && scn.applyStale)
@@ -459,6 +473,15 @@ function homenet(method, p) {
 	}
 	case 'task_start_vps_deploy':
 		return startDeploy(method, p);
+	case 'task_start_vps_cleanup': {
+		const k = Object.keys(p).filter((x) => x !== 'ubus_rpc_session').sort().join(',');
+		const want = p.mode === 'remove' ? 'confirm,deploy_pat,mode,protocol,vps_id' : 'confirm,deploy_pat,mode,vps_id';
+		if (k !== want || !RE_PAT.test(p.deploy_pat)) return bizErr(method, 'E_INVALID_PARAM', 'invalid parameters');
+		if (p.confirm !== String(p.vps_id)) return bizErr(method, 'E_CONFIRM');
+		const id = 't-20260101T000000Z-' + ('0000000' + (++seq).toString(16)).slice(-8);
+		tasks[id] = { action: 'vps_cleanup', polls: 0, mode: p.mode, protocol: p.protocol };
+		return { ok: true, schema_version: 1, method: method, task_id: id, action: 'vps_cleanup', state: 'queued', accepted_at: NOW };
+	}
 	default:
 		return { ok: false, schema_version: 1, method: 'unknown', error: 'E_USAGE', detail: 'unsupported method' };
 	}
@@ -488,7 +511,8 @@ function rpcCall(sid, object, method, params) {
 		return { result: [ 4 ] };
 	if (scn.aclDeny.indexOf(method) >= 0)
 		return { error: DENIED };
-	if (scn.missing.indexOf(method) >= 0)
+	// U1: a v1 backend has no task_start_vps_cleanup (ubus method not found).
+	if (scn.missing.indexOf(method) >= 0 || (method === 'task_start_vps_cleanup' && scn.contract !== 2))
 		return { result: [ 3 ] };
 	return { result: [ 0, homenet(method, params || {}) ] };
 }

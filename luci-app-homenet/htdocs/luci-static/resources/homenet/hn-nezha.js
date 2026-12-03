@@ -164,11 +164,15 @@
 				pull.setAttribute('title', '哪吒尚未配置，拉取已跳过');
 			}
 			sec.appendChild(result);
+			// Contract v2 feature detect (intent_get.contract === 2): hy2 SNI and
+			// VPS cleanup; an older backend keeps the v1 controls only.
+			c.v2 = !!(ig.ok && ig.data.contract === 2);
 			var s = settings(c, ig);
 			// Admin only (same check as the settings editor): accounts without
 			// write access get no deploy entry at all. rpcd's ACL on the call
 			// stays the security boundary. Both conditions must hold.
 			if (s.canWrite && c.perms.task_start_vps_deploy !== false) sec.appendChild(deployEntry(c, s.data));
+			if (c.v2 && s.canWrite && c.perms.task_start_vps_cleanup !== false) sec.appendChild(cleanupEntry(c, s.data, st.ok ? st.data : null));
 			sec.appendChild(s.fold);
 			if (c.cfgFold) c.cfgFold(s.fold);
 		});
@@ -216,6 +220,24 @@
 		return s.split('.').every(function (l) {
 			return l.length >= 1 && l.length <= 63 && /^[A-Za-z0-9-]+$/.test(l) && l.charAt(0) !== '-' && l.charAt(l.length - 1) !== '-';
 		});
+	}
+
+	// U1 S6: hysteria2 certificate name, mirroring vps/deploy-node.sh
+	// hy2_name(): lowercase [a-z0-9.-] only, 2+ labels, labels 1-63 without
+	// a leading or trailing '-', total <= 253, a non-numeric last label (no
+	// IP literal), neutral (no acme/cert/priv/key/fullchain/begin). Returns
+	// the failed rules as Chinese text, [] when the name is accepted.
+	function hy2Errors(s) {
+		var e = [], labs = s.split('.');
+		if (/[A-Z]/.test(s)) e.push('必须全部小写');
+		if (/[^A-Za-z0-9.-]/.test(s)) e.push('只允许字母、数字、“-”和“.”（不允许空格、引号、*、/、:、; 等字符）');
+		if (labs.length < 2) e.push('至少两段（例如 edge-a.internal）');
+		if (labs.some(function (l) { return !l.length || l.length > 63 || l.charAt(0) === '-' || l.charAt(l.length - 1) === '-'; }))
+			e.push('每段长度 1–63，不能为空，首尾不能是“-”');
+		if (s.length > 253) e.push('总长度不能超过 253');
+		if (/^[0-9]+$/.test(labs[labs.length - 1])) e.push('不能是 IP 地址（最后一段不能全为数字）');
+		if (/acme|cert|priv|key|fullchain|begin/i.test(s)) e.push('不能含 acme、cert、priv、key、fullchain、begin');
+		return e;
 	}
 
 	// host:port, cut at the last ':' (the host pattern has no ':').
@@ -289,11 +311,34 @@
 		var proto = h('select', { 'class': 'cbi-input-select', 'aria-label': DEPLOY_LABEL.protocol, onchange: onProto },
 			DEPLOY_PROTOCOLS.map(function (p) { return h('option', { value: p, text: p }); }));
 		var fw = h('p', { 'class': 'hn-hint hn-deploy-fw', text: DEPLOY_FW });
-		var sniRow = field(DEPLOY_LABEL.sni, sni, '域名，3–128 位字母数字点横线'), destRow = field(DEPLOY_LABEL.dest, dest, '主机:端口');
+		var sniRow = field(DEPLOY_LABEL.sni, sni, null), destRow = field(DEPLOY_LABEL.dest, dest, '主机:端口');
+		// U1 S6 (Contract v2): optional hysteria2 SNI, same rule as the script
+		// (hy2Errors); a set SNI warns that the certificate and pin change.
+		var v2 = c.v2 === true, sniMsg = h('div', { 'class': 'hn-sni-msg', 'aria-live': 'polite' });
+		var sniHint = h('span', { 'class': 'hn-hint', text: ' 域名，3–128 位字母数字点横线' });
+		var sniHy = h('div', { 'class': 'hn-hint hn-sni-hy', hidden: true, text: '可选：留空则沿用已有名称或自动生成 *.internal；须为小写域名，至少两段。' });
+		var sniWarn = h('p', { 'class': 'alert-message warning hn-sni-warn', hidden: true, text: '修改 SNI 会重新生成证书与 pin：所有客户端（含路由器侧已导入的节点）都必须重新导入，旧 pin 立即失效。' });
+		[ sniHint, sniHy, sniWarn, sniMsg ].forEach(function (n) { sni.parentNode.appendChild(n); });
+		function sniErrs() {
+			var hy = proto.value === DEPLOY_PROTOCOLS[1], v = sni.value.trim();
+			return hy && v2 && v ? hy2Errors(v) : [];
+		}
+		function sniCheck() {
+			var hy = proto.value === DEPLOY_PROTOCOLS[1], errs = sniErrs();
+			HN.clear(sniMsg);
+			sniWarn.hidden = !(hy && v2 && sni.value.trim() && !errs.length);
+			errs.forEach(function (t) { sniMsg.appendChild(h('div', { 'class': 'hn-err-code', text: '× ' + t })); });
+		}
+		sni.addEventListener('input', sniCheck);
 		function onProto() {
-			var hy = sniRow.hidden = destRow.hidden = proto.value === DEPLOY_PROTOCOLS[1];
+			var hy = destRow.hidden = proto.value === DEPLOY_PROTOCOLS[1];
+			sniRow.hidden = hy && !v2;
+			sniHint.hidden = hy;
+			sniHy.hidden = !(hy && v2);
 			fw.hidden = !hy;
-			if (hy) sni.value = dest.value = '';
+			if (hy) dest.value = '';
+			if (hy && !v2) sni.value = '';
+			sniCheck();
 		}
 		[ field(DEPLOY_LABEL.vps_id, vps, '只能从服务器白名单中选择'), field(DEPLOY_LABEL.protocol, proto, null), fw,
 			field(DEPLOY_LABEL.port, port, '443 或 1024–65535'), sniRow, destRow, field(DEPLOY_LABEL.node_name, name, '小写字母、数字、下划线，至多 24 位'),
@@ -328,8 +373,8 @@
 			if (!(wl.indexOf(id) >= 0)) bad.push('vps_id');
 			var p = /^[0-9]{1,5}$/.test(port.value.trim()) ? parseInt(port.value.trim(), 10) : -1;
 			if (!(p === 443 || (p >= 1024 && p <= 65535))) bad.push('port');
-			var hy = sniRow.hidden, dv = dest.value.trim();
-			if (!hy && !validHost(sni.value.trim())) bad.push('sni');
+			var hy = proto.value === DEPLOY_PROTOCOLS[1], dv = dest.value.trim();
+			if (hy ? sniErrs().length > 0 : !validHost(sni.value.trim())) bad.push('sni');
 			if (!hy && !validDest(dv)) bad.push('dest');
 			if (!DEPLOY_RE.node_name.test(name.value.trim())) bad.push('node_name');
 			if (regions.indexOf(region.value) < 0) bad.push('region');
@@ -337,7 +382,7 @@
 			if (bad.length) { showErrs(bad); return null; }
 			// Submit instant: token into the local params only, then the input
 			// is emptied and removed from the DOM before anything is sent.
-			var params = { vps_id: id, protocol: DEPLOY_PROTOCOLS[+hy], port: p, sni: hy ? '' : sni.value.trim(), dest: hy ? '' : dv,
+			var params = { vps_id: id, protocol: DEPLOY_PROTOCOLS[+hy], port: p, sni: hy && !v2 ? '' : sni.value.trim(), dest: hy ? '' : dv,
 				node_name: name.value.trim(), region: region.value, auto_import: auto.checked === true, deploy_pat: pat.value };
 			pat.value = '';
 			if (pat.parentNode) pat.parentNode.removeChild(pat);
@@ -395,6 +440,7 @@
 					out.appendChild(h('p', { 'class': 'alert-message success', text: DEPLOY_DONE[d.result_code] }));
 					var fwm = /firewall: action_required udp\/(\d{1,5})\b/.exec(arr(d.log_tail).join('\n'));
 					if (hy || fwm) out.appendChild(c.notice(DEPLOY_FW + (fwm && fwm[1] <= 65535 ? '：udp/' + fwm[1] : ''), 'warning'));
+					if (v2 && (d.sni_changed === true || (d.result && d.result.sni_changed === true))) out.appendChild(c.notice('SNI 已变更：证书与 pin 已重新生成，所有客户端（含路由器侧已导入的节点）须重新导入。', 'warning'));
 					out.appendChild(h('button', { type: 'button', 'class': 'btn cbi-button cbi-button-action', text: '前往「线路与分流」', 'data-action': 'goto-routing', onclick: function () {
 						m.close();
 						return c.go ? c.go('routing') : null;
@@ -409,6 +455,127 @@
 				return null;
 			});
 		}
+		return m;
+	}
+
+	// ---- U1 S6: VPS cleanup (Contract v2 task_start_vps_cleanup, admin) ----
+	// deploy-node.sh --remove <protocol> | --uninstall on one whitelisted VPS.
+	// Typed confirmation = the VPS id (the backend re-checks confirm, E_CONFIRM).
+	// The one-time deploy token is handled exactly like the deploy dialog.
+	var CLEAN_LABEL = { vps_id: '目标服务器', mode: '操作', protocol: '协议', confirm: '确认编号', deploy_pat: '一次性部署令牌' };
+	var CLEAN_NOTES = [ '不会自动应用：路由器当前运行的配置不变。', '路由器侧已导入的节点需在 LuCI 手动删除：清理只作用于 VPS。', '不修改防火墙：VPS 上已放行的端口需自行关闭。' ];
+
+	function cleanupEntry(c, data, st) {
+		var box = c.h('div', { 'class': 'hn-cleanup-entry' });
+		box.appendChild(c.h('h4', { text: 'VPS 清理（管理员）' }));
+		box.appendChild(c.h('p', { 'class': 'hn-hint', text: '移除 VPS 上的单个协议或完全卸载部署；不会自动应用，也不修改防火墙。' }));
+		c.writeButton(box, 'vps_cleanup', 'VPS 清理…', 'task_start_vps_cleanup', { cls: 'cbi-button-remove' }, function () { return cleanupDialog(c, data, st); });
+		return box;
+	}
+
+	function cleanupDialog(c, data, st) {
+		var h = c.h, wl = whitelistOf(data), bar = null;
+		var m = HN.openModal(c.doc, c.host, { id: 'vps-cleanup', className: 'hn-deploy', title: 'VPS 清理', closeText: '关闭', onClose: function () {
+			if (bar) bar.stop();
+			bar = null;
+		} });
+		var form = h('div', { 'class': 'hn-form hn-deploy-form' }), msg = h('div', { 'class': 'hn-deploy-msg', 'aria-live': 'polite' });
+		function field(label, input, hint) {
+			return h('div', { 'class': 'cbi-value' }, [ h('label', { 'class': 'cbi-value-title', text: label }),
+				h('div', { 'class': 'cbi-value-field' }, [ input, hint ]) ]);
+		}
+		function nodesOf(id) {
+			var v = arr(st && st.vps).filter(function (x) { return x && x.vps_id === id; })[0];
+			return arr(v && v.export && v.export.nodes).map(function (n) { return n.name + '（' + c.val(n.protocol) + '）'; });
+		}
+		var vps = h('select', { 'class': 'cbi-input-select', 'aria-label': CLEAN_LABEL.vps_id, onchange: sync }, wl.map(function (id) { return h('option', { value: String(id), text: '服务器 ' + id }); }));
+		var nodes = h('span', { 'class': 'hn-hint' });
+		var modes = [ [ 'remove', '移除单个协议（--remove）' ], [ 'uninstall', '完全卸载（--uninstall）' ] ].map(function (x, i) {
+			var r = h('input', { type: 'radio', name: 'hn-clean-mode', value: x[0], onchange: sync });
+			r.checked = i === 0;
+			return h('label', { 'class': 'hn-radio' }, [ r, ' ' + x[1] ]);
+		});
+		var proto = h('select', { 'class': 'cbi-input-select', 'aria-label': CLEAN_LABEL.protocol }, DEPLOY_PROTOCOLS.map(function (p) { return h('option', { value: p, text: p }); }));
+		var protoRow = field(CLEAN_LABEL.protocol, proto, h('span', { 'class': 'hn-hint', text: ' --remove 仅支持 vless-reality 或 hysteria2' }));
+		var confirmIn = h('input', { type: 'text', 'class': 'cbi-input-text', autocomplete: 'off', spellcheck: 'false', 'aria-label': CLEAN_LABEL.confirm, oninput: sync });
+		var confirmLabel = h('label', { 'class': 'cbi-value-title' });
+		var pat = h('input', { type: 'password', 'class': 'cbi-input-password', autocomplete: 'new-password', spellcheck: 'false', 'aria-label': CLEAN_LABEL.deploy_pat });
+		var patRow = field(CLEAN_LABEL.deploy_pat, pat, h('span', { 'class': 'hn-hint', text: ' 一次性部署令牌，用完即焚，零落盘' }));
+		var go = h('button', { type: 'button', 'class': 'btn cbi-button cbi-button-remove', text: '执行清理', 'data-action': 'cleanup' });
+		var mode = function () { return modes[1].firstChild.checked ? 'uninstall' : 'remove'; };
+		[ field(CLEAN_LABEL.vps_id, vps, nodes), h('div', { 'class': 'cbi-value' }, [ h('label', { 'class': 'cbi-value-title', text: CLEAN_LABEL.mode }),
+			h('div', { 'class': 'cbi-value-field hn-radios' }, modes) ]), protoRow,
+		h('div', { 'class': 'alert-message warning hn-clean-notes' }, [ h('ul', {}, CLEAN_NOTES.map(function (t) { return h('li', { text: t }); })) ]),
+		h('div', { 'class': 'cbi-value' }, [ confirmLabel, h('div', { 'class': 'cbi-value-field' }, [ confirmIn ]) ]), patRow ].forEach(function (r) { form.appendChild(r); });
+		vps.value = wl.length ? String(wl[0]) : '';
+		m.body.appendChild(form);
+		m.body.appendChild(msg);
+		var guard = c.guard.register(go, { denied: !wl.length });
+		if (!wl.length) msg.appendChild(c.notice('服务器白名单为空，无法清理。', 'warning'));
+		m.foot.appendChild(go);
+		function sync() {
+			var id = vps.value, ns = nodesOf(parseInt(id, 10));
+			protoRow.hidden = mode() !== 'remove';
+			nodes.textContent = ns.length ? ' 已知节点：' + ns.join('，') : '';
+			confirmLabel.textContent = id ? '输入 VPS 编号 ' + id + ' 以确认' : CLEAN_LABEL.confirm;
+			var ok = !!id && confirmIn.value.trim() === id;
+			// Typed confirmation on top of the write guard (pending transaction).
+			go.disabled = !ok || !wl.length || c.guard.blocked();
+			if (go.disabled) go.setAttribute('aria-disabled', 'true'); else go.removeAttribute('aria-disabled');
+		}
+		sync();
+
+		go.addEventListener('click', function () {
+			var id = parseInt(vps.value, 10);
+			if (go.disabled || !pat || wl.indexOf(id) < 0 || confirmIn.value.trim() !== String(id)) return null;
+			if (!DEPLOY_RE.deploy_pat.test(pat.value)) {
+				HN.clear(msg);
+				msg.appendChild(c.notice('校验未通过（E_VALIDATION）：' + CLEAN_LABEL.deploy_pat + ' pattern', 'warning'));
+				return null;
+			}
+			var params = { vps_id: id, mode: mode(), confirm: String(id), deploy_pat: pat.value };
+			if (params.mode === 'remove') params.protocol = proto.value;
+			pat.value = '';
+			if (patRow.parentNode) patRow.parentNode.removeChild(patRow);
+			HN.clear(patRow);
+			pat = patRow = null;
+			HN.clear(msg);
+			[ vps, proto, confirmIn ].concat(modes.map(function (l) { return l.firstChild; })).forEach(function (x) { x.disabled = true; });
+			guard.busy(true);
+			if (go.parentNode) go.parentNode.removeChild(go);
+			msg.appendChild(h('p', { 'class': 'hn-step', text: '正在提交清理请求…' }));
+			return c.api.startVpsCleanup(params).then(function (r) {
+				params.deploy_pat = null;
+				delete params.deploy_pat;
+				params = null;
+				if (m.closed()) return null;
+				HN.clear(msg);
+				if (!r.ok || typeof r.data.task_id !== 'string') {
+					var code = r.ok ? 'UI_BAD_RESPONSE' : r.code;
+					msg.appendChild(c.notice('无法启动清理：' + HN.errText({ code: code }) + (r.ok ? '' : HN.validationText(r, CLEAN_LABEL)), 'danger'));
+					return null;
+				}
+				bar = HN.createTaskBar(c.doc, c.api, c.timers);
+				msg.appendChild(bar.node);
+				return bar.track(r.data.task_id).then(function (end) {
+					if (m.closed()) return null;
+					var d = end.res && end.res.ok ? end.res.data : null, res = d && d.result && typeof d.result === 'object' ? d.result : d || {};
+					var out = h('div', { 'class': 'hn-deploy-result', 'data-result': end.phase === 'final' && d ? d.state : 'unknown' });
+					msg.appendChild(out);
+					if (end.phase !== 'final' || !d) {
+						out.appendChild(HN.say(c.notice('', 'notice'), '清理状态未知：无法继续观察，请稍后拉取哪吒状态确认。', d && d.result_code));
+					} else if (d.state === 'succeeded') {
+						out.appendChild(h('p', { 'class': 'alert-message success', text: '清理完成：' + (res.mode === 'uninstall' ? '已完全卸载' : '已移除 ' + c.val(res.protocol)) +
+							(typeof res.export_nodes_left === 'number' ? '；VPS 导出剩余 ' + res.export_nodes_left + ' 个节点' : '') + '。' }));
+						var left = typeof res.router_nodes_left === 'number' ? res.router_nodes_left : null;
+						out.appendChild(c.notice('路由器侧' + (left === null ? '' : '仍有 ' + left + ' 个') + '已导入的节点未被删除：请在「线路与分流」手动删除后检查并应用。防火墙未修改。', 'warning'));
+					} else {
+						out.appendChild(HN.say(c.notice('', 'danger'), '清理未成功：' + (HN.STATE_TEXT[d.state] || c.val(d.state)) + (d.reason ? '（' + deployReason(d.reason) + '）' : ''), d.result_code));
+					}
+					return null;
+				});
+			});
+		});
 		return m;
 	}
 
@@ -477,4 +644,5 @@
 	HN.nezhaDeployStage = deployStage;
 	HN.nezhaValidHost = validHost;
 	HN.nezhaValidDest = validDest;
+	HN.nezhaHy2Errors = hy2Errors;
 }));

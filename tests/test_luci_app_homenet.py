@@ -1026,7 +1026,7 @@ class TestLuciAppHomenet(unittest.TestCase):
                 timeout=120,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            ipk = os.path.join(out_dir, "luci-app-homenet_1.0.0-16_all.ipk")
+            ipk = os.path.join(out_dir, "luci-app-homenet_1.0.0-17_all.ipk")
             self.assertTrue(os.path.isfile(ipk), proc.stdout)
 
             with tarfile.open(ipk, "r:gz") as outer:
@@ -1046,7 +1046,7 @@ class TestLuciAppHomenet(unittest.TestCase):
                 self.assertIsNotNone(postinst)
                 postinst_text = postinst.read()
             self.assertIn("Package: luci-app-homenet", control_text)
-            self.assertIn("Version: 1.0.0-16", control_text)
+            self.assertIn("Version: 1.0.0-17", control_text)
             self.assertIn("Architecture: all", control_text)
             self.assertIn("Depends: luci-base, rpcd, homenet", control_text)
             self.assertIn(b"rpcd reload", postinst_text)

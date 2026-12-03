@@ -15,7 +15,9 @@
 	var NULL_SID = '00000000000000000000000000000000';
 	var RPC_ACCESS_DENIED = -32002;
 
-	// The 21 registered backend methods and their rpcd ACL group.
+	// The 22 backend methods and their rpcd ACL group. task_start_vps_cleanup
+	// is Contract v2: the UI offers it only when intent_get.contract === 2;
+	// an older backend answers ubus "not found" (UI_NOT_INTEGRATED).
 	var REAL = {
 		status: 'read', audit: 'read', snapshots: 'read', task_status: 'read',
 		intent_get: 'read', secret_list: 'read', audit_v4: 'read', render_report: 'read', nezha_status: 'read',
@@ -23,7 +25,7 @@
 		task_start_sync: 'admin', task_start_apply: 'admin', task_start_rollback: 'admin',
 		intent_set: 'admin', secret_set: 'admin', secret_delete: 'admin',
 		inbound_rotate: 'admin', inbound_export: 'admin', nezha_import: 'admin',
-		task_start_vps_deploy: 'admin'
+		task_start_vps_deploy: 'admin', task_start_vps_cleanup: 'admin'
 	};
 
 	// Planned methods without a backend yet. They are never sent to rpcd; the
@@ -77,6 +79,9 @@
 				f.in_use_by = reply.in_use_by.filter(function (x) { return typeof x === 'string'; });
 			if (typeof reply.reason === 'string')
 				f.reason = reply.reason;
+			// Contract v2 E_RATE_LIMIT: seconds until the server allows the next call.
+			if (typeof reply.retry_after_s === 'number' && reply.retry_after_s >= 0 && reply.retry_after_s <= 3600)
+				f.retry_after_s = Math.ceil(reply.retry_after_s);
 			return f;
 		}
 		return fail('UI_BAD_RESPONSE');
@@ -304,7 +309,8 @@
 					return Promise.resolve(fail('UI_INVALID_TASK_ID'));
 				return invoke('task_status', { task_id: id });
 			},
-			startProbe: function () { return invoke('task_start_probe', {}); },
+			// No params: v1 behaviour. Contract v2 callers pass {scope: 'active'}.
+			startProbe: function (params) { return invoke('task_start_probe', params && typeof params === 'object' ? params : {}); },
 			startSync: function () { return invoke('task_start_sync', {}); },
 			// With a generation_id the backend checks it (E_STALE when it is no
 			// longer the active one); the UI never retries without it.
@@ -315,6 +321,8 @@
 			// One-click VPS deploy (admin). The caller builds params at submit
 			// time and drops it (with the one-time deploy_pat) right after.
 			startVpsDeploy: function (params) { return invoke('task_start_vps_deploy', params || {}); },
+			// Contract v2 VPS cleanup (admin); same one-time deploy_pat handling.
+			startVpsCleanup: function (params) { return invoke('task_start_vps_cleanup', params || {}); },
 			renderReport: function (id) {
 				if (typeof id !== 'string' || !TASK_ID.test(id))
 					return Promise.resolve(fail('UI_INVALID_TASK_ID'));

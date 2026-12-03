@@ -232,9 +232,10 @@ test('single switch point: real by default, development transport only when load
 	// PR-UI-3: task_start_vps_deploy moved from PENDING to REAL (admin); the
 	// PENDING mechanism stays (empty list, still answers UI_NOT_INTEGRATED).
 	assert.deepEqual(HN.PENDING_METHODS, []);
-	assert.equal(HN.REAL_METHODS.length, 21);
+	assert.equal(HN.REAL_METHODS.length, 22); // T-C U1: + task_start_vps_cleanup (Contract v2, admin)
 	assert.ok(HN.REAL_METHODS.includes('task_start_vps_deploy'));
-	assert.equal(new Set(HN.REAL_METHODS).size, 21);
+	assert.ok(HN.REAL_METHODS.includes('task_start_vps_cleanup'));
+	assert.equal(new Set(HN.REAL_METHODS).size, 22);
 	assert.equal(HN.NODE_MODES, undefined, 'no hard-coded node mode list (R4=A)');
 });
 
