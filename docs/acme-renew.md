@@ -9,7 +9,7 @@ v1.3 B3c 起，`vless-ws-tls` 节点使用的自有域名证书可以在 VPS 上
 
 1. 先用 `deploy-node.sh --protocol vless-ws-tls ...` 部署节点（见 [vless-ws-tls.md](vless-ws-tls.md)），或者先签发证书再部署，两种顺序都可以。
 2. **自行安装** ACME 客户端：[acme.sh](https://github.com/acmesh-official/acme.sh)（`~/.acme.sh/acme.sh` 或在 `PATH` 中）或 [lego](https://go-acme.github.io/lego/)（在 `PATH` 中）。脚本只检测、从不下载或更新客户端；找不到时退出码非零，并给出安装提示，不改任何文件。
-3. 把脚本复制到 VPS。路由器上的副本在 `/usr/share/homenet/vps/acme-renew.sh`（随 `homenet` 1.0.0-28 IPK 安装），也可以直接从仓库 `vps/acme-renew.sh` 取。
+3. 把脚本复制到 VPS。路由器上的副本在 `/usr/share/homenet/vps/acme-renew.sh`（随 `homenet` 1.0.0-28 起的 IPK 安装），也可以直接从仓库 `vps/acme-renew.sh` 取。
 
 ## 用法
 
@@ -40,6 +40,17 @@ sh acme-renew.sh install-timer
 - 续期成功并重启后，脚本把新证书对的 sha256 写入部署脚本的 `wstls.tls`（与 `deploy-node.sh` 相同的格式），之后同一证书对的部署不会再次重启服务。
 - **与部署同时运行**：续期锁只与清理模式互斥，路由器触发的 `vless-ws-tls` 部署不持这把锁。若部署恰好在续期的“重启 → 端口归属检查”窗口内也重启了同一单元，检查可能短暂失败，续期会误判并回滚到旧证书（`rolled_back`，退出码非零）。服务仍在运行、只是暂时用旧证书；下一次定时器运行（或手动 `renew`）会重新安装新证书，可以自愈。避免方法：不要在续期时段内手动部署，或部署后手动执行一次 `renew`。
 - 客户端失败：已安装的证书不变，状态记为 `client_failed`。
+- **`renew --force` 后回滚不会自愈**：对**未到期**的证书执行 `renew --force` 时若发生上面的回滚（`rolled_back`），旧证书仍在有效期内超过 `--days`，此后定时器的 `renew` 判为未到期（`not_due`）而不再安装新证书。新签发的证书留在客户端目录中未被使用。需要时再次手动执行 `renew --force`（注意 CA 频率限制）。
+- 中断的安装（证书与私钥两次 `mv` 之间被终止）：下次运行先检查已安装的证书与私钥是否配对，不配对时从 `.prev` 恢复上一对；仍不配对则视为到期并续期。
+
+## 路由器触发的续期
+
+路由器管理员可在 LuCI 或通过 rpcd 调用 `task_start_acme_renew`（admin 组）触发一次续期：
+
+- 参数（闭集）：`vps_id`（必须在 Nezha 白名单中，否则 `E_NOT_FOUND`）、`host`（可选；省略时用已签发的域名；必须符合域名规则，且是该 VPS 缓存导出中 `vless-ws-tls` 节点的 `host`，否则 `E_VALIDATION`，路径 `host`）、`force`（布尔，即 `renew --force`，仅供手动使用）、`deploy_pat`（一次性部署令牌，经管道传给任务进程，从不写入任务文件）。**没有 `confirm`**：续期不破坏现有配置（新证书对不完整时保留旧证书对）。
+- 过程与一键部署相同的前三步：令牌权限预检、上传本脚本（sha256 校验）到 `/var/lib/homenet-deploy/acme-renew.sh`、执行固定命令 `acme-renew.sh renew [--host '<域名>'] [--force]`。不拉取、不导入、不同步、不应用。
+- 结果 `VPS_RENEW_OK`，`result` 为 `{renewed, not_after, fingerprint_match, fingerprint, last_result}`：`fingerprint` 是已安装证书链第一张（服务器证书）sha256 的前 16 位十六进制；`fingerprint_match` 表示路由器上该域名的 `vless-ws-tls` 节点所设的 `ca_sha256` 是否都在新证书链中（`null` = 没有节点设置 `ca_sha256`；`false` = 该节点在重新设置指纹前握手会失败）。失败为 `VPS_RENEW_FAILED`。
+- 锁：任务进程持有自己的 `vps-renew.lock`，与部署 / 清理的锁互不相同；所有任务仍共用 `task.lock`（同一时间只运行一个任务）。VPS 上续期与清理仍共用 `cleanup.lock`。
 
 ## 定时器
 

@@ -34,10 +34,10 @@ func taskRunMain(args []string) int {
 	}
 	defer clear(secret)
 	resolve := func(action string, params map[string]string) (task.Action, bool) {
-		if action == "vps_deploy" || action == "vps_cleanup" { // no txn
+		if action == "vps_deploy" || action == "vps_cleanup" || action == "vps_renew" { // no txn
 			s := secret
 			secret = nil
-			if (params["mode"] != "") != (action == "vps_cleanup") {
+			if vpsActionOf(params["mode"]) != action {
 				clear(s)
 				return nil, false
 			}

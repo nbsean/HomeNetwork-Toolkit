@@ -42,6 +42,9 @@ func (r DeployRequest) validateCleanup() string {
 }
 
 func (r DeployRequest) stage3() string {
+	if r.Mode == RenewMode {
+		return "stage 3: remote renew finished"
+	}
 	if r.Mode != "" {
 		return "stage 3: remote cleanup finished"
 	}

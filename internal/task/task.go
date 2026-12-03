@@ -78,6 +78,8 @@ var deadlines = map[string]time.Duration{
 	"vps_deploy": 300 * time.Second,
 	// B4: VPS cleanup (same MCP stages as the deploy, no pull).
 	"vps_cleanup": 300 * time.Second,
+	// B3b: router-triggered ACME renew (same MCP stages, no pull).
+	"vps_renew": 300 * time.Second,
 }
 
 // Deadline returns the ceiling for an action label.

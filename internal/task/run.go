@@ -45,6 +45,8 @@ var windDown = map[string]time.Duration{
 	"vps_deploy": 0,
 	// B4: the cleanup writes nothing on the router at all.
 	"vps_cleanup": 0,
+	// B3b: the renew writes nothing on the router either.
+	"vps_renew": 0,
 }
 
 // progressEvery is how often a running task file is refreshed with log_tail.

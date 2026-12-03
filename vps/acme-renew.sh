@@ -224,6 +224,45 @@ client_files() {
 
 is_cert() { [ -s "$1" ] && grep -q '^-----BEGIN CERTIFICATE-----' "$1" && openssl x509 -noout -in "$1" >/dev/null 2>&1; }
 is_pkey() { [ -s "$1" ] && grep -q '^-----BEGIN [A-Z ]*PRIVATE KEY-----' "$1"; }
+# pair_ok CRT KEY: the certificate's public key is the key's (never printed)
+pair_ok() {
+	a=$(openssl x509 -noout -pubkey -in "$1" 2>/dev/null) || return 1
+	b=$(openssl pkey -pubout -in "$2" 2>/dev/null) || return 1
+	[ -n "$a" ] && [ "$a" = "$b" ]
+}
+# heal_pair (B3c review P2): a SIGTERM between apply's two renames leaves
+# the new key beside the old certificate; the previous pair is still in
+# .prev, so put it back (the running unit still serves it). Returns 1 when
+# the installed pair stays mismatched: renew then treats it as due.
+heal_pair() {
+	K="$TLS_DIR/$HOST.key" PC="$TLS_DIR/.$HOST.crt.prev" PK="$TLS_DIR/.$HOST.key.prev"
+	{ [ -f "$DST_CRT" ] && [ -f "$K" ]; } || return 0
+	pair_ok "$DST_CRT" "$K" && return 0
+	{ [ -f "$PC" ] && [ -f "$PK" ] && pair_ok "$PC" "$PK"; } || return 1
+	mv -f "$PK" "$K"
+	mv -f "$PC" "$DST_CRT"
+	say "installed certificate and key did not match (interrupted install): previous pair restored"
+}
+# chain_sha: sha256 of the DER of each installed certificate, leaf first
+chain_sha() {
+	d=$(mktemp -d 2>/dev/null) || return 0
+	awk -v d="$d" '/^-----BEGIN CERTIFICATE-----/{n++} n{print > (d "/" n ".pem")}' "$DST_CRT" 2>/dev/null || true
+	out="" i=1
+	while [ -f "$d/$i.pem" ]; do
+		if openssl x509 -in "$d/$i.pem" -outform DER -out "$d/$i.der" 2>/dev/null; then
+			out="${out:+$out,}$(sha256sum < "$d/$i.der" | awk '{print $1}')"
+		fi
+		i=$((i + 1))
+	done
+	rm -rf "$d"
+	printf '%s' "$out"
+}
+# renew_result: the one machine-read line of renew (router-triggered renew,
+# v1.3 B3b, parsed by internal/nezha/renew.go); no secret material.
+renew_result() {
+	say "renew_result: $1 host=$HOST not_after=$(not_after) chain_sha256=$(chain_sha)"
+	say "done"
+}
 not_after() {
 	raw=$(openssl x509 -noout -enddate -in "$DST_CRT" 2>/dev/null | sed -n 's/^notAfter=//p')
 	iso=$(date -u -d "$raw" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)
@@ -499,16 +538,17 @@ case "$MODE" in
 		# the client is called only when renewal is due: neither the
 		# installed pair nor the client's own copy is valid for more than
 		# DAYS days (or the operator passed --force)
-		if [ "$FORCE" = 0 ] && is_cert "$DST_CRT" && is_pkey "$TLS_DIR/$HOST.key" \
+		if [ "$FORCE" = 0 ] && heal_pair && is_cert "$DST_CRT" && is_pkey "$TLS_DIR/$HOST.key" \
 			&& openssl x509 -noout -checkend $((DAYS * 86400)) -in "$DST_CRT" >/dev/null 2>&1; then
 			say "certificate for $HOST is valid for more than $DAYS days: not renewed"
+			renew_result not_due
 			exit 0
 		fi
 		if [ "$FORCE" = 0 ] && is_cert "$SRC_CRT" && is_pkey "$SRC_KEY" \
 			&& openssl x509 -noout -checkend $((DAYS * 86400)) -in "$SRC_CRT" >/dev/null 2>&1; then
 			say "the client's certificate for $HOST is valid for more than $DAYS days: client not called"
 			apply renewed
-			say "done"
+			renew_result "$result"
 			exit 0
 		fi
 		if ! client_get renew; then
@@ -516,7 +556,7 @@ case "$MODE" in
 			die "the ACME client failed to renew $HOST; installed pair unchanged"
 		fi
 		apply renewed
-		say "done"
+		renew_result "$result"
 		;;
 	status)
 		detect_client

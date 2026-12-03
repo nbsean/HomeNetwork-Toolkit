@@ -89,6 +89,7 @@ func TestV1CompatAgainstV1Golden(t *testing.T) {
 	for k, w := range want {
 		g := got[k]
 		if k == "list" { // every v1 method and v1 param keeps its type; v2 only adds optional params
+			// (added methods, e.g. v1.3 B3b task_start_acme_renew, are pinned by listAdditive in the v2 test)
 			gm, wm := g.(map[string]any), w.(map[string]any)
 			for m, sig := range wm {
 				gs, _ := gm[m].(map[string]any)

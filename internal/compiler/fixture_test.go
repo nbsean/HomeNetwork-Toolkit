@@ -64,6 +64,10 @@ func fixtureStore(t *testing.T) *vault.Store {
 	// node_ca (v1.3 B3): the ws node plus the optional CA pin ca_sha256.
 	put("node_ca", vault.Cred{Type: vault.TypeNode, Fields: map[string]string{"protocol": "vless-ws-tls", "server": "edge.example.net", "port": "443",
 		"uuid": canaryUUID(), "host": "edge.example.net", "path": "/edge-a1", "transport": "ws", "ca_sha256": synthPin}})
+	// node_any_ca (v1.3 B3b carry): an anytls node with ca_sha256 and no
+	// sni (the checked name is server), only referenced by TestEmitAnyTLSCAFingerprint.
+	put("node_any_ca", vault.Cred{Type: vault.TypeNode, Fields: map[string]string{"protocol": "anytls", "server": "edge.example.net", "port": "443",
+		"password": canaryPass, "fingerprint": "chrome", "ca_sha256": synthPin}})
 	put("personal", vault.Cred{Type: vault.TypeDomainList, Value: "home.example\n+.lab.example"})
 	return st
 }
