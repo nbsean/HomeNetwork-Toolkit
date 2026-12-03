@@ -1,5 +1,35 @@
 # 更新记录
 
+## 未发布
+
+包版本：`homenet` 1.0.0-25（v1.3 B1），`luci-app-homenet` 保持 1.0.0-18（无 LuCI 改动，rpcd ACL 不变）。
+
+### 新增
+
+- Contract v3 基础（v1.3 B1，只做增量）：`status` 与 `intent_get` 新增 `contract_max: 3` 与结构化的 `capabilities` 功能表：`vps_protocols`（当前为 `["hysteria2","vless-reality"]`）、`vps_cleanup`、`probe_scope`、`network_preset`（均为 `true`）、`acme`、`ca_fingerprint`（均为 `false`）。`status.capabilities` 只含这几个键；`intent_get.capabilities` 原有的协议表、`features` 与 `limits` 保持不变，只增加这几个键。
+  - **兼容性决定**：`contract` 仍为 `2`。LuCI 1.0.0-16 / 1.0.0-18 以 `contract === 2` 判断是否显示 v2 控件，改为 3 会让它们在新后端上隐藏。新客户端必须通过 `capabilities`（和 `contract_max`）做功能检测，不应再依赖 `contract` 的取值。
+  - 新增以 cb2385a（v1.2.0）录制的 v2 兼容金标准：逐一调用 v1 / v2 方法与参数，结果除上述新增键外完全一致；同时固定 `task_status` 的 `result`、`warn_codes`、`attribution` 与清理结果的结构。
+- `task_start_probe` 的 `groups` 也可传 JSON 字符串数组（与逗号分隔字符串等价，仍最多 4 个）；存在 v4 代际（已应用或已暂存）时，组名须为其中实际存在的策略组，否则返回 `E_VALIDATION`（路径 `groups`，不回显组名）。没有 v4 代际时仍只做格式检查。
+- `homenet sync` / `apply`（v4）在有告警时多打印一行 `[homenet] warn_codes: <代码,...>`，只含代码，与 `task_status.warn_codes` 相同；v3 输出不变。
+
+### 变更
+
+- `task_start_vps_deploy` 的参数校验改为按协议分派的封闭表（每个协议有自己的参数集合与校验函数），行为与 1.2.0 逐字节一致；为 v1.3 B2 的 `vless-ws-tls` 预留了位置，但尚未注册，传入仍返回 `E_VALIDATION`（路径 `protocol`）。
+- VPS 动作各自使用独立的锁与结果模型（部署 `vps-deploy.lock`、清理 `vps-cleanup.lock`，以及仅有模型、尚未启用的续期 `vps-renew.lock`）。`task_start_*` 的 `E_BUSY` 仍只由任务槽锁决定，与 1.2.0 相同；同一动作已在运行时（例如命令行 `homenet vps deploy` 正在执行），新任务以 `VPS_DEPLOY_FAILED` / `VPS_CLEANUP_FAILED`（原因 `action_busy`）结束且不会访问面板，命令行部署返回 `E_BUSY`。
+- v4 编译器直接在一个预分配的缓冲区中生成配置并原样交给暂存，不再整份复制；生成结果逐字节不变。
+- 日志与说明文字改用中性用语（如「上游订阅」「OpenWrt 21.02（LuCI 1 / fw3）」）；配置中的组名、意图键名、ubus 参数与 v3 模板保持原样。
+
+### 修复
+
+- 1.2.0 已知问题「出口探测限流」：冷却改为按范围（`active` / `all` / `groups`）分别计时，且只在任务被接受后才开始计时；因已有任务运行而返回 `E_BUSY` 的调用不再占用冷却。
+- 1.2.0 已知问题「VPS 清理计数」：`--remove <协议>` 后的 `router_nodes_left` 只统计该协议的节点；`--uninstall` 仍统计该 VPS 的全部节点。
+- 1.2.0 已知问题「弱网预设」：`weak` 预设对单个上游订阅显式设置的 `health_interval_s` 同样设 600 秒下限；`standard` 的编译结果不变。
+- 1.2.0 已知问题「命令行不显示告警码」：见上文 `warn_codes` 一行。
+
+### 内存
+
+- 离线测量（Docker，linux/amd64 静态二进制，假根目录，内核二进制不存在因此不执行 `mihomo -t`；以 `wait4` 取得子进程 `ru_maxrss`，即该进程的 VmHWM）：`homenet sync` 峰值约 11.7 MiB（代表性意图，2 个上游订阅、2 个自建节点）到 12.0 MiB（较大意图，8 个上游订阅、24 个自建节点、200 条自定义规则），而 `homenet help` 本身约 10.9 MiB，因此 `sync` 本身只多出约 1 MiB，远低于 20 MiB 目标。1.2.0 实机上 MemAvailable 从约 47 MiB 降到约 11.3 MiB，降幅约 36 MiB，远大于 `homenet` 自身约 12 MiB 的峰值，且发生在内核静态预检（`mihomo -t`）期间，因此主要来自内核进程而不是 `homenet`（推断，尚待后续实机门禁确认）。
+
 ## 1.2.0（2026-12-03）
 
 包版本：`homenet` 1.0.0-24，`luci-app-homenet` 1.0.0-18（rpcd ACL 的 admin 组新增 `task_start_vps_cleanup`）。许可：GPL-3.0-or-later。
