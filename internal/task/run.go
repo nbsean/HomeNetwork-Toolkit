@@ -43,6 +43,8 @@ var windDown = map[string]time.Duration{
 	// and under auto_import the .cfg.lock-held secrets/intent writes, each
 	// atomic); settled at the deadline like the pull.
 	"vps_deploy": 0,
+	// B4: the cleanup writes nothing on the router at all.
+	"vps_cleanup": 0,
 }
 
 // progressEvery is how often a running task file is refreshed with log_tail.
@@ -254,7 +256,7 @@ func (r *runner) finish(st State, res Result) {
 	r.done = true
 	code := res.ExitCode
 	r.rec.State, r.rec.FinishedAt, r.rec.ExitCode = st, stamp(r.now()), &code
-	r.rec.ResultCode, r.rec.Reason, r.rec.GenerationID = res.ResultCode, res.Reason, res.GenerationID
+	r.rec.ResultCode, r.rec.Reason, r.rec.GenerationID, r.rec.Result = res.ResultCode, res.Reason, res.GenerationID, res.Data
 	r.rec.LogTail = append([]string(nil), r.tail...)
 	_ = writeRecord(r.dir, &r.rec)
 }

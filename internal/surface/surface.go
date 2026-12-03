@@ -80,6 +80,8 @@ func rpcdMain(args []string) int {
 			return callTaskStatus()
 		case method == vpsDeployMethod: // T-C V2-5: typed parameters + secret pipe
 			return callVPSDeploy()
+		case method == vpsCleanupMethod: // B4: same typed parameters + secret pipe
+			return callVPSTask(method)
 		case isTaskMethod(method):
 			return callTaskStart(method)
 		case isCfgMethod(method):

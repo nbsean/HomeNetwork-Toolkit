@@ -34,9 +34,13 @@ func taskRunMain(args []string) int {
 	}
 	defer clear(secret)
 	resolve := func(action string, params map[string]string) (task.Action, bool) {
-		if action == "vps_deploy" { // taskrun_nezha_deploy.go (no txn)
+		if action == "vps_deploy" || action == "vps_cleanup" { // no txn
 			s := secret
 			secret = nil
+			if (params["mode"] != "") != (action == "vps_cleanup") {
+				clear(s)
+				return nil, false
+			}
 			return vpsDeployAction(params, s)
 		}
 		if secret != nil {

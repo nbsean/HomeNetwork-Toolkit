@@ -108,11 +108,12 @@ var (
 	reDeployPAT  = regexp.MustCompile(`^nzp_[A-Za-z0-9_-]{16,256}$`)
 )
 
-// DeployRequest is the validated whitelist of task_start_vps_deploy.
+// DeployRequest is the validated whitelist of task_start_vps_deploy, and
+// with Mode set (B4) of task_start_vps_cleanup (cleanup.go).
 type DeployRequest struct {
-	VPSID, Port                           int
-	Protocol, SNI, Dest, NodeName, Region string
-	AutoImport                            bool
+	VPSID, Port                                 int
+	Protocol, SNI, Dest, NodeName, Region, Mode string
+	AutoImport                                  bool
 }
 
 // ValidPAT reports a syntactically valid deploy PAT.
@@ -128,6 +129,8 @@ func (r DeployRequest) Validate() string {
 	switch {
 	case r.VPSID < 1 || r.VPSID > 1<<31-1:
 		return "vps_id"
+	case r.Mode != "":
+		return r.validateCleanup()
 	case r.Protocol != DeployProtocol && r.Protocol != DeployHy2:
 		return "protocol"
 	case r.Port != 443 && (r.Port < 1024 || r.Port > 65535):
@@ -155,8 +158,12 @@ func (r DeployRequest) Validate() string {
 
 // Params is the task-file form (no credential).
 func (r DeployRequest) Params() map[string]string {
-	return map[string]string{"vps_id": strconv.Itoa(r.VPSID), "protocol": r.Protocol, "port": strconv.Itoa(r.Port),
+	p := map[string]string{"vps_id": strconv.Itoa(r.VPSID), "protocol": r.Protocol, "port": strconv.Itoa(r.Port),
 		"sni": r.SNI, "dest": r.Dest, "node_name": r.NodeName, "region": r.Region, "auto_import": strconv.FormatBool(r.AutoImport)}
+	if r.Mode != "" {
+		p["mode"] = r.Mode
+	}
+	return p
 }
 
 // ParseDeployParams reads the task-file form back and re-validates it.
@@ -165,8 +172,12 @@ func ParseDeployParams(p map[string]string) (DeployRequest, bool) {
 	port, e2 := strconv.Atoi(p["port"])
 	auto, e3 := strconv.ParseBool(p["auto_import"])
 	r := DeployRequest{VPSID: id, Port: port, Protocol: p["protocol"], SNI: p["sni"], Dest: p["dest"],
-		NodeName: p["node_name"], Region: p["region"], AutoImport: auto}
-	return r, e1 == nil && e2 == nil && e3 == nil && len(p) == 8 && r.Validate() == ""
+		NodeName: p["node_name"], Region: p["region"], AutoImport: auto, Mode: p["mode"]}
+	n := 8
+	if r.Mode != "" {
+		n++
+	}
+	return r, e1 == nil && e2 == nil && e3 == nil && len(p) == n && r.Validate() == ""
 }
 
 // shellQuote single-quotes s for /bin/sh.
@@ -178,6 +189,12 @@ func renderCommand(r DeployRequest) (string, bool) {
 		return "", false
 	}
 	q := shellQuote
+	switch r.Mode {
+	case CleanupUninstall:
+		return "exec " + RemoteScript + " --uninstall", true
+	case CleanupRemove:
+		return "exec " + RemoteScript + " --remove " + q(r.Protocol) + " --vps-id " + q(strconv.Itoa(r.VPSID)), true
+	}
 	return fmt.Sprintf(deployCommand, q(r.Protocol), q(strconv.Itoa(r.Port)), q(r.SNI), q(r.Dest), q(r.NodeName), q(r.Region), q(strconv.Itoa(r.VPSID))), true
 }
 
@@ -226,10 +243,12 @@ func pullBudget(left time.Duration) time.Duration {
 	return min(left, PullBudget)
 }
 
-// DeployOutcome is the task result of one deploy.
+// DeployOutcome is the task result of one deploy or cleanup. Data is the
+// structured task result (B4): closed tokens and counts only.
 type DeployOutcome struct {
 	ResultCode, Reason string
 	Stage              int
+	Data               map[string]any
 }
 
 func deployFail(stage int, reason string) DeployOutcome {
@@ -240,10 +259,11 @@ func deployFail(stage int, reason string) DeployOutcome {
 func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 	defer clear(s.PAT)
 	cmd, ok := renderCommand(s.Req)
+	if !ok {
+		return deployFail(0, "request")
+	}
 	url, okURL := Endpoint(s.Pull.URL)
 	switch {
-	case !ok:
-		return deployFail(0, "request")
 	case !okURL:
 		return deployFail(0, "panel_url")
 	case !ValidPAT(s.PAT):
@@ -265,7 +285,7 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 		{needPreflight, func() string { return d.preflight(ctx, s.Req.VPSID) },
 			"stage 1: deploy token limited to vps " + strconv.Itoa(s.Req.VPSID) + " with exec+write scope"},
 		{needUpload, func() string { return d.upload(ctx, s.Req.VPSID, s.Script) }, "stage 2: script written to the vps (sha256 verified)"},
-		{needExec, func() string { return d.exec(ctx, s.Req.VPSID, cmd) }, "stage 3/4: remote deploy finished, export written"},
+		{needExec, func() string { return d.exec(ctx, s.Req.VPSID, cmd) }, s.Req.stage3()},
 	}
 	for i, st := range steps {
 		if b.short(ctx, st.need) {
@@ -277,10 +297,18 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 		s.logf(st.done)
 	}
 	clear(s.PAT)
-	if b.short(ctx, needPull) {
-		return deployFail(5, ReasonBudget)
+	if s.Req.Mode != "" {
+		return s.cleanupDone(d.out)
 	}
-	return finishDeploy(ctx, s, pullBudget(b.left()))
+	// B4: a regenerated hysteria2 set (new certificate name, pin and auth)
+	// means every client must re-import the node.
+	data := map[string]any{"sni_changed": strings.Contains(d.out, "replaced by a new hysteria2")}
+	if b.short(ctx, needPull) {
+		return DeployOutcome{ResultCode: DeployFailed, Reason: ReasonBudget, Stage: 5, Data: data}
+	}
+	out := finishDeploy(ctx, s, pullBudget(b.left()))
+	out.Data = data
+	return out
 }
 
 func (s DeploySpec) budget() (budget, time.Duration) {
@@ -352,6 +380,7 @@ type deployer struct {
 	tok  []byte
 	next int
 	log  func(string)
+	out  string // stdout of the stage 3 command
 }
 
 // rpc posts one JSON-RPC request and returns the checked raw result.
@@ -483,6 +512,7 @@ func (d *deployer) exec(ctx context.Context, id int, cmd string) string {
 	if err := d.tool(ctx, "server.exec", args, &r, true); err != nil {
 		return "server_exec_" + FailClass(err)
 	}
+	d.out = r.Out
 	d.remoteLog(r.Out)
 	d.remoteLog(r.ErrOut)
 	switch {
