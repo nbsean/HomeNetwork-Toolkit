@@ -30,35 +30,43 @@ func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
 		clear(pat)
 		return nil, false
 	}
-	verb := "deploy"
+	verb, action, failed := "deploy", "vps_deploy", nezha.DeployFailed
 	if req.Mode != "" {
-		verb = "cleanup"
+		verb, action, failed = "cleanup", "vps_cleanup", "VPS_CLEANUP_FAILED"
 	}
 	return func(ctx context.Context, log io.Writer) task.Result {
 		defer clear(pat)
+		// B1: the action's own lock (action_lock.go), besides task.lock.
+		lk, err := lockAction(action)
+		if err != nil {
+			fmt.Fprintf(log, "[homenet][ERR] vps %s: another %s is running\n", verb, verb)
+			return task.Result{ExitCode: 1, ResultCode: failed, Reason: reasonActionBusy}
+		}
+		defer lk.Close()
 		out := runVPSDeploy(ctx, req, pat, func(s string) { fmt.Fprintln(log, "[homenet] vps "+verb+": "+s) })
 		code := 0
 		if out.ResultCode == nezha.DeployFailed {
 			code = 1
 			fmt.Fprintf(log, "[homenet][ERR] vps %s: stage %d failed (%s)\n", verb, out.Stage, out.Reason)
-			if req.Mode != "" {
-				out.ResultCode = "VPS_CLEANUP_FAILED"
-			}
-		} else if req.Mode != "" {
+			out.ResultCode = failed
+		} else if out.Cleanup != nil {
 			// B4: router-side imported nodes are never deleted; count them.
-			n := routerNodesLeft(req.VPSID)
-			out.Data["router_nodes_left"] = n
+			n := routerNodesLeft(req.VPSID, "")
+			out.Cleanup.RouterNodesLeft = &n
 			if n > 0 {
-				out.Data["hint"] = "delete_router_nodes_in_luci"
+				out.Cleanup.Hint = "delete_router_nodes_in_luci"
 			}
+			out.Data = out.Cleanup.Data()
 		}
 		return task.Result{ExitCode: code, ResultCode: out.ResultCode, Reason: out.Reason, Data: out.Data}
 	}, true
 }
 
 // routerNodesLeft counts the intent self_nodes imported from this VPS (ids
-// derived from the cached export's node names).
-func routerNodesLeft(id int) int {
+// derived from the cached export's node names). With protocol set (B1
+// carry-over: `--remove <protocol>`) only the cached export nodes of that
+// protocol count; "" (uninstall) counts every node of the VPS.
+func routerNodesLeft(id int, protocol string) int {
 	st, _ := nezha.LoadState(platform.EtcDir())
 	v, _ := st.Find(id)
 	l := readCfgView().Loaded
@@ -70,7 +78,7 @@ func routerNodesLeft(id int) int {
 	for _, x := range nodes {
 		m, _ := x.(map[string]any)
 		for _, e := range v.Export.Nodes {
-			if m["id"] == nezha.NodeID(id, e.Name) {
+			if (protocol == "" || e.Protocol == protocol) && m["id"] == nezha.NodeID(id, e.Name) {
 				n++
 			}
 		}

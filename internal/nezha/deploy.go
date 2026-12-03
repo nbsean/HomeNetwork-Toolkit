@@ -258,6 +258,9 @@ type DeployOutcome struct {
 	ResultCode, Reason string
 	Stage              int
 	Data               map[string]any
+	// Cleanup is the typed model behind Data of a successful cleanup
+	// (results.go); nil otherwise.
+	Cleanup *CleanupResult
 }
 
 func deployFail(stage int, reason string) DeployOutcome {
@@ -311,7 +314,7 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 	}
 	// B4: a regenerated hysteria2 set (new certificate name, pin and auth)
 	// means every client must re-import the node.
-	data := map[string]any{"sni_changed": strings.Contains(d.out, "replaced by a new hysteria2")}
+	data := DeployResult{SNIChanged: strings.Contains(d.out, "replaced by a new hysteria2")}.Data()
 	if b.short(ctx, needPull) {
 		return DeployOutcome{ResultCode: DeployFailed, Reason: ReasonBudget, Stage: 5, Data: data}
 	}
