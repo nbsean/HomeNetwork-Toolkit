@@ -62,6 +62,10 @@ var roleWeight = map[string]int{"standard": 0, "low_cost": 1, "fallback": 2}
 // sensitiveTable binds intent.sensitive keys to the high-risk groups.
 var sensitiveTable = [...]struct{ key, group string }{{"ai", gAI}, {"hq_ip", gHQ}}
 
+// businessTable is the closed set of non-sensitive business groups that
+// relay_spof rule (b) counts (the ones present in a model are "active").
+var businessTable = [...]string{gProxies, gCost, gDirect1st, gNetflix, gYouTube, gStream, gChina, gNoMatch}
+
 // customTargets maps custom_rules[].target keywords to groups (pool:<id>
 // is handled by the caller).
 var customTargets = map[string]string{"DIRECT": "DIRECT", "REJECT": "REJECT", "PROXY": gProxies, "LOW_COST": gCost}
