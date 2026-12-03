@@ -2,7 +2,7 @@
 
 ## 未发布
 
-包版本：`homenet` 1.0.0-25（v1.3 B1），`luci-app-homenet` 保持 1.0.0-18（无 LuCI 改动，rpcd ACL 不变）。
+包版本：`homenet` 1.0.0-26（v1.3 B1 为 1.0.0-25，B2 为 1.0.0-26），`luci-app-homenet` 保持 1.0.0-18（无 LuCI 改动，rpcd ACL 不变）。
 
 ### 新增
 
@@ -10,12 +10,25 @@
   - **兼容性决定**：`contract` 仍为 `2`。LuCI 1.0.0-16 / 1.0.0-18 以 `contract === 2` 判断是否显示 v2 控件，改为 3 会让它们在新后端上隐藏。新客户端必须通过 `capabilities`（和 `contract_max`）做功能检测，不应再依赖 `contract` 的取值。
   - 新增以 cb2385a（v1.2.0）录制的 v2 兼容金标准：逐一调用 v1 / v2 方法与参数，结果除上述新增键外完全一致；同时固定 `task_status` 的 `result`、`warn_codes`、`attribution` 与清理结果的结构。
 - `task_start_probe` 的 `groups` 也可传 JSON 字符串数组（与逗号分隔字符串等价，仍最多 4 个）；存在 v4 代际（已应用或已暂存）时，组名须为其中实际存在的策略组，否则返回 `E_VALIDATION`（路径 `groups`，不回显组名）。没有 v4 代际时仍只做格式检查。
+  - 注意：组名按**已暂存或已应用的 v4 代际**校验，而不是路由器当前正在运行的配置。路由器仍在运行 v3 配置、但已经暂存了 v4 代际时，v3 的组名（例如 v3 模板里有而 v4 里没有的组）会被拒绝。
+  - ubus 签名中 `groups` 仍声明为 `"string"`（v2 签名类型冻结）。该声明只用于 `ubus -v list` 的展示：rpcd 的 exec 插件把收到的参数原样转成 JSON 交给 `homenet`，libubus 不按签名校验参数类型，因此数组形式经 ubus / rpcd 与命令行都能到达（据 openwrt/rpcd 与 openwrt/ubus 源码，Stage 1 未在实机上验证）。
+- 第三种 VPS 节点类型 `vless-ws-tls`（`homenet` 1.0.0-26，v1.3 B2）：VLESS + WebSocket 或 XHTTP + TLS，用于套 CDN 或使用自有域名。
+  - VPS 脚本：`deploy-node.sh --protocol vless-ws-tls --port <端口> --host <域名> --path </路径> --transport ws|xhttp`。`--host` 与 Hysteria2 自定义 `sni` 规则相同（仅小写、至少两级、不能是 IP、不含敏感词）；`--path` 以 `/` 开头，最长 64 字节，只允许 `[A-Za-z0-9._-]` 与单个 `/`，不允许 `..`。不接受 `--sni` / `--dest`。
+  - TLS 证书使用管理员自己的证书与私钥，默认位置 `/etc/homenet-xray/tls/<host>.crt` / `.key`（仅限在 VPS 上手动执行时可用 `--tls-cert` / `--tls-key` 指定其他绝对路径）；缺失、不可读或不是 PEM 时，在改动任何文件之前报错退出。CDN 模式**从不**生成自签证书。脚本中的 `tls_cert_hook` 是 v1.3 B3（VPS 侧 ACME）签发与续期证书的唯一接入点。证书或私钥内容变化时重启单元，节点导出不变。
+  - UUID 只在 VPS 上生成一次并保留（`wstls.env`，由 `wstls.ok` 封印）；封印缺失或不一致时整组重新生成并在输出中说明。独立配置 `/etc/homenet-xray/vless-ws-tls.json` 与独立单元 `homenet-xray-wstls.service`，可与另外两种协议并存，互不重启。脚本从不修改防火墙。
+  - 导出节点 `{protocol, server, port, uuid, host, path, transport, fingerprint, name, region}`，`server` 为 `--host`（客户端连接的 CDN / 自有域名）。导出 schema 仍为 `homenet.node-export` v1，节点字段按协议增量增加；1.0.0-25 及更早版本的路由器会把含该协议节点的导出整份拒绝（`protocol`），不会误导入。
+  - `deploy-node.sh --remove vless-ws-tls` 与 `--uninstall` 会移除该协议的配置、单元、UUID 与导出节点，**不删除**管理员自己的证书和私钥。清理输出新增一行 `export nodes left: <n>`，任务结果的 `export_nodes_left` 据此给出剩余节点数。
+  - 路由器：`task_start_vps_deploy` 注册 `vless-ws-tls`，参数闭集为 `vps_id`、`protocol`、`port`、`host`、`path`、`transport`、`node_name`、`region`、`auto_import`、`deploy_pat`（ubus 签名只增加可选的 `host` / `path` / `transport`）；`task_start_vps_cleanup` 接受 `protocol: "vless-ws-tls"`；`capabilities.vps_protocols` 变为 `["hysteria2","vless-reality","vless-ws-tls"]`；`intent_get.enums.node_protocols` 末尾增加 `vless-ws-tls`；凭据库新增该协议的节点字段（封闭集合，不允许 `skip-cert-verify` / `insecure` / `flow`）。`contract` 仍为 `2`，rpcd ACL 不变。命令行 `homenet vps deploy --protocol vless-ws-tls --host … --path … --transport ws|xhttp`。
+  - 编译器：生成 Mihomo `type: vless`、`network: ws|xhttp`、`tls: true`、`udp: true`、`servername`（节点 `sni`，未设置时为 `host`）、`client-fingerprint`，以及 `ws-opts: {path, headers: {Host}}` 或 `xhttp-opts: {path, host}`；从不输出 `skip-cert-verify`。键名已对照 MetaCubeX/mihomo v1.19.2 与 v1.19.34 的源码核实。**XHTTP 需要内核 ≥ v1.19.34**：mihomo v1.19.2 至 v1.19.21 没有 `xhttp-opts`（v1.19.22 起才有），与 AnyTLS 一样按 G2 双内核门禁保守取 v1.19.34；内核版本不足时编译拒绝（`outbound_core_version`）。WS 在 v1.19.2 上即可使用。G2 新增 `v4-wstls-base.yaml`（WS，两个内核 `mihomo -t`）与 `v4-wstls-xhttp.yaml`（XHTTP，v1.19.34 `mihomo -t`，v1.19.2 由编译器拒绝）。
+  - 审计：`audit_v4` / 生成后复检新增 `tls_bypass`（`fail`，路径 `proxies.<名称>`）：代理带 `skip-cert-verify: true`，或 `ws` / `xhttp` 的 VLESS 代理没有 `tls: true`。
+  - 详见 [docs/vless-ws-tls.md](docs/vless-ws-tls.md)。
+- 干净环境初始化脚本 `scripts/bootstrap-openclash.sh`（v1.3 B2）：在刚刷好的 OpenWrt 21.02（fw3）及以上（fw4）上检查并安装 OpenClash 依赖。默认只检查（`--check`），`--apply` 只通过开启签名校验的软件源安装缺失的包，不传 `--force-*`、不删除包、不自行下载；OpenClash IPK 只接受 sha256 与 `--openclash-sha256` 一致的本地文件；安装前后对防火墙、网络、dhcp 与 OpenClash 配置做快照，原有文件有任何变化即报错。检测到 GL.iNet 固件时拒绝（`--force` 可越过），**GL-BE3600 上无论如何都拒绝**。不随 IPK 安装。详见 [docs/bootstrap-openclash.md](docs/bootstrap-openclash.md)。
 - `homenet sync` / `apply`（v4）在有告警时多打印一行 `[homenet] warn_codes: <代码,...>`，只含代码，与 `task_status.warn_codes` 相同；v3 输出不变。
 
 ### 变更
 
-- `task_start_vps_deploy` 的参数校验改为按协议分派的封闭表（每个协议有自己的参数集合与校验函数），行为与 1.2.0 逐字节一致；为 v1.3 B2 的 `vless-ws-tls` 预留了位置，但尚未注册，传入仍返回 `E_VALIDATION`（路径 `protocol`）。
-- VPS 动作各自使用独立的锁与结果模型（部署 `vps-deploy.lock`、清理 `vps-cleanup.lock`，以及仅有模型、尚未启用的续期 `vps-renew.lock`）。`task_start_*` 的 `E_BUSY` 仍只由任务槽锁决定，与 1.2.0 相同；同一动作已在运行时（例如命令行 `homenet vps deploy` 正在执行），新任务以 `VPS_DEPLOY_FAILED` / `VPS_CLEANUP_FAILED`（原因 `action_busy`）结束且不会访问面板，命令行部署返回 `E_BUSY`。
+- `task_start_vps_deploy` 的参数校验改为按协议分派的封闭表（每个协议有自己的参数集合与校验函数），已有协议的行为与 1.2.0 逐字节一致。B1 时 `vless-ws-tls` 只预留未注册（返回 `E_VALIDATION`，路径 `protocol`）；B2 注册后它有自己的参数闭集，所以带 `sni` / `dest` 的 `vless-ws-tls` 请求改为 `E_INVALID_PARAM`（两者都在启动任务之前拒绝）。
+- VPS 动作各自使用独立的锁与结果模型（部署 `vps-deploy.lock`、清理 `vps-cleanup.lock`，以及仅有模型、尚未启用的续期 `vps-renew.lock`）。`task_start_*` 的 `E_BUSY` 仍只由任务槽锁决定，与 1.2.0 相同；同一动作已在运行时（例如命令行 `homenet vps deploy` 正在执行），新任务以 `VPS_DEPLOY_FAILED` / `VPS_CLEANUP_FAILED`（原因 `action_busy`）结束且不会访问面板，命令行部署返回 `E_BUSY`。B2 起清理任务还会同时持有部署锁：命令行部署不占任务槽锁，B1 时它与清理任务可以同时作用于同一台 VPS；现在清理任务遇到正在进行的命令行部署会以 `action_busy` 结束。
 - v4 编译器直接在一个预分配的缓冲区中生成配置并原样交给暂存，不再整份复制；生成结果逐字节不变。
 - 日志与说明文字改用中性用语（如「上游订阅」「OpenWrt 21.02（LuCI 1 / fw3）」）；配置中的组名、意图键名、ubus 参数与 v3 模板保持原样。
 

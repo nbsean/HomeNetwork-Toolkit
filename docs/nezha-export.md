@@ -57,8 +57,8 @@
 |---|---|
 | `name` | `^[a-z0-9_]{1,24}$` |
 | `region` | `HK` `TW` `JP` `SG` `US` `KR` `GB` `DE` 之一 |
-| `protocol` | 只允许 `vless-reality`、`anytls` 或 `hysteria2` |
-| 其余字段 | 与路由器 vault 的 `node` 凭据字段完全一致：`vless-reality` 需要 `server` `port` `uuid` `public_key`，可选 `short_id` `sni` `fingerprint` `flow`；`anytls` 需要 `server` `port` `password`，可选 `sni` `fingerprint`；`hysteria2` 需要 `server` `port` `password` `fingerprint`（证书 DER 的 SHA-256，64 位小写十六进制），可选 `sni` `up` `down`。`server` 不接受带 zone 的 IPv6（如 `fe80::1%eth0`）。出现未知字段即拒绝 |
+| `protocol` | 只允许 `vless-reality`、`anytls`、`hysteria2` 或 `vless-ws-tls`（v1.3 B2） |
+| 其余字段 | 与路由器 vault 的 `node` 凭据字段完全一致：`vless-reality` 需要 `server` `port` `uuid` `public_key`，可选 `short_id` `sni` `fingerprint` `flow`；`anytls` 需要 `server` `port` `password`，可选 `sni` `fingerprint`；`hysteria2` 需要 `server` `port` `password` `fingerprint`（证书 DER 的 SHA-256，64 位小写十六进制），可选 `sni` `up` `down`；`vless-ws-tls` 需要 `server` `port` `uuid` `host` `path`（以 `/` 开头的请求路径）`transport`（`ws` 或 `xhttp`），可选 `sni` `fingerprint`（见 [vless-ws-tls.md](vless-ws-tls.md)）。`server` 不接受带 zone 的 IPv6（如 `fe80::1%eth0`）。出现未知字段即拒绝 |
 
 ## 3. `nodes_sha256` 算法
 
@@ -80,7 +80,7 @@ doc["nodes_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 - 文件超过 64 KiB，或 `fs.read` 报告被截断；
 - 出现私钥、ACME 或证书材料：任意位置（不区分大小写）出现 `-----begin`、`private`、`privkey`、`acme`、`certificate`、`fullchain`，或出现以 `cert` 开头的键、`key` 键；
-- 节点协议不是 `vless-reality` / `anytls` / `hysteria2`；
+- 节点协议不是 `vless-reality` / `anytls` / `hysteria2` / `vless-ws-tls`（1.0.0-25 及更早版本不认识 `vless-ws-tls`，会整份拒绝）；
 - `nodes_sha256` 与第 3 节算法的结果不符；
 - 结构不符合第 2 节（未知键、类型错误、字段格式不合法、`vps_id` 与服务器不符）；
 - `fs.read` 返回的 `sha256` 与内容不符。
@@ -122,9 +122,9 @@ doc["nodes_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 ## 7. 一键部署（`task_start_vps_deploy`）
 
-管理员组（`luci-app-homenet-admin`）独有方法，CLI 为 `homenet vps deploy [--protocol vless-reality|hysteria2] --vps-id <id> --port <端口> [--sni <域名> --dest <主机:端口>] --node-name <名> --region <区域> [--auto-import]`（一次性部署 PAT 只从标准输入读取一行；不给 `--protocol` 时为 `vless-reality`）。
+管理员组（`luci-app-homenet-admin`）独有方法，CLI 为 `homenet vps deploy [--protocol vless-reality|hysteria2|vless-ws-tls] --vps-id <id> --port <端口> [--sni <域名> --dest <主机:端口> | --host <域名> --path </路径> --transport ws|xhttp] --node-name <名> --region <区域> [--auto-import]`（一次性部署 PAT 只从标准输入读取一行；不给 `--protocol` 时为 `vless-reality`）。
 
-- 参数闭集：`vps_id`（须在 `intent.nezha.vps_whitelist` 中）、`protocol`（`vless-reality` 或 `hysteria2`）、`port`（443 或 1024–65535）、`sni` 与 `dest` 的主机部分（`vless-reality`：`^[a-zA-Z0-9.-]{3,128}$` 且为合法域名；`hysteria2`：两者都必须为空字符串，证书主机名由 VPS 生成）、`node_name`（`^[a-z0-9_]{1,24}$`）、`region`、`auto_import`（布尔）、`deploy_pat`（`^nzp_[A-Za-z0-9_-]{16,256}$`）；未知键或类型不符返回 `E_INVALID_PARAM`，值不合法返回 `E_VALIDATION`（只给字段路径，不回显值）。
+- 参数闭集：`vps_id`（须在 `intent.nezha.vps_whitelist` 中）、`protocol`（`vless-reality`、`hysteria2` 或 `vless-ws-tls`）、`port`（443 或 1024–65535）、`sni` 与 `dest` 的主机部分（`vless-reality`：`^[a-zA-Z0-9.-]{3,128}$` 且为合法域名；`hysteria2`：两者都必须为空字符串，证书主机名由 VPS 生成）、`node_name`（`^[a-z0-9_]{1,24}$`）、`region`、`auto_import`（布尔）、`deploy_pat`（`^nzp_[A-Za-z0-9_-]{16,256}$`）；未知键或类型不符返回 `E_INVALID_PARAM`，值不合法返回 `E_VALIDATION`（只给字段路径，不回显值）。
 - **一次性部署 PAT** 不落盘：经匿名管道交给后台任务（任务进程的 fd 4，fd 3 仍是 `task.lock`），读出后立即关闭，只出现在 curl 的标准输入配置中，用后以 `clear()` 覆写；不进入 `secrets.yaml`、任务文件、命令行、环境变量或日志。
 - 部署 PAT 必须**只限定到目标这一台服务器**（`server_ids` 恰为 `[vps_id]`；为空即「不限服务器」、多台或不含目标一律拒绝），并同时具备 `nezha:server:exec` 与 `nezha:server:write`；`tools/list` 中须有 `fs.write` 与 `server.exec`。不满足时在触碰 VPS 之前失败。建议设置很短的过期时间，部署后在面板吊销。
 - 下发：`fs.write` 写 `/var/lib/homenet-deploy/deploy-node.sh`（0700，路由器上的原件为 `/usr/share/homenet/vps/deploy-node.sh`，校验回执 sha256）；执行：`server.exec` 只发送一个编译期固定的命令模板，参数全部来自上述校验过的字段并逐项单引号转义。
@@ -142,6 +142,7 @@ doc["nodes_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
 - 回拉：清除部署 PAT 后，用持久化的只读 PAT 按第 5 节拉回并校验；`auto_import=true` 时按 `nezha_import` 的写序导入该节点。**无论如何都不会自动 `sync` / `apply`。**
 - 传输超时：`meta.whoami`、`tools/list`、`fs.write` 与回拉全部沿用第 5 节读侧 argv（`--max-time 15`）。相对原件 :116 的唯一超时例外：`server.exec` 为 170 s（远端执行超时 150 s + 余量），其余参数与读侧逐项一致。
 - 时间预算：整体部署预算 270 秒（低于 300 秒任务上限并留余量）；每个阶段开始前检查剩余预算，部署后的只读回拉只拿到剩余时间（不超过它自己的 78 秒）；预算不足或耗尽时提前结束，结果为 `VPS_DEPLOY_FAILED`、reason `deploy_budget`，而不是任务超时。
+- VLESS-WS-TLS（`--protocol vless-ws-tls`，v1.3 B2）：参数为 `host` `path` `transport`，没有 `sni` / `dest`；TLS 使用管理员自己的证书（不生成自签证书），清理时不删除该证书。详见 [vless-ws-tls.md](vless-ws-tls.md)。
 - VPS 侧脚本在任何创建或安装动作之前先检查所需工具（含 `ss`、`ip`、`cmp`），缺失即报错退出（非零退出码，不改任何文件）。
 - 结果码：`VPS_DEPLOY_OK`（已部署并缓存，未导入）、`VPS_DEPLOY_IMPORTED`、`VPS_DEPLOY_FAILED`；总超时 300 秒。实机部署尚未验证（NOT_TESTED）。
 
@@ -149,8 +150,8 @@ doc["nodes_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 部署脚本还提供两个**仅限操作员在 VPS 上手动执行**的清理模式（路由器从不发送这些参数，LuCI 暂不暴露；脚本经 `fs.write` 固定在 `/var/lib/homenet-deploy/deploy-node.sh`）：
 
-- `deploy-node.sh --remove vless-reality|hysteria2 [--vps-id ID]`：按协议移除单个节点。先在需要时执行第 7 节的旧导出迁移（当 `node.migrating` 存在或没有任何 `node.<协议>.json` 时，把导出中的节点原样写成各协议状态，避免丢失另一协议节点），再 `systemctl stop` / `disable` 并删除**恰好**该协议的单元（只碰 `homenet-xray-reality.service` / `homenet-xray-hy2.service` 这一个单元名，从不使用通配符或其它单元），用剩余协议状态原子重建 `nodes.v1.json`（临时文件 + `chmod 600` + `mv`，`nodes_sha256` 与部署路径一致；`vps_id` 取自已校验的现有导出或 `--vps-id`；**最后一个节点时删除导出文件**而不是写入空数组，因为 schema 要求 1–16 个节点），最后删除该协议的配置、凭据与状态文件（含脚本自身产生的 `.bak` / `.tmp`）。只要另一协议仍在部署，共享的 Xray 二进制、`xray.installed`、脚本与目录都保留。幂等：协议已不存在时输出「nothing to remove」并返回 0，不改任何文件（含 mtime）。重复给出 `--vps-id` 报错 `duplicate --vps-id`（退出码 1，不改任何文件）。
-- `deploy-node.sh --uninstall`：对两个协议各执行一次 `--remove`（同样的安全顺序），再删除其余托管文件（`/usr/local/lib/homenet-xray/{xray,xray.new}`、`/etc/homenet-export/nodes.v1.json(.tmp)`、状态目录里的 `deploy-node.sh`、旧版 `deploy-vless-reality.sh`、`xray.installed`、`node.migrating`、`.dl.*`、清理锁及中断回收遗留的 `cleanup.lock.stale.*`），最后对 `/var/lib/homenet-deploy`、`/etc/homenet-xray`、`/etc/homenet-export`、`/usr/local/lib/homenet-xray` 逐个 `rmdir`，**仅在目录为空时删除**；有未托管文件残留时保留目录并报告（绝不 `rm -rf` 顶层目录）。重复执行返回 0、无操作。
+- `deploy-node.sh --remove vless-reality|hysteria2|vless-ws-tls [--vps-id ID]`：按协议移除单个节点。先在需要时执行第 7 节的旧导出迁移（当 `node.migrating` 存在或没有任何 `node.<协议>.json` 时，把导出中的节点原样写成各协议状态，避免丢失另一协议节点），再 `systemctl stop` / `disable` 并删除**恰好**该协议的单元（只碰 `homenet-xray-reality.service` / `homenet-xray-hy2.service` 这一个单元名，从不使用通配符或其它单元），用剩余协议状态原子重建 `nodes.v1.json`（临时文件 + `chmod 600` + `mv`，`nodes_sha256` 与部署路径一致；`vps_id` 取自已校验的现有导出或 `--vps-id`；**最后一个节点时删除导出文件**而不是写入空数组，因为 schema 要求 1–16 个节点），最后删除该协议的配置、凭据与状态文件（含脚本自身产生的 `.bak` / `.tmp`）。只要另一协议仍在部署，共享的 Xray 二进制、`xray.installed`、脚本与目录都保留。幂等：协议已不存在时输出「nothing to remove」并返回 0，不改任何文件（含 mtime）。重复给出 `--vps-id` 报错 `duplicate --vps-id`（退出码 1，不改任何文件）。
+- `deploy-node.sh --uninstall`：对每个协议各执行一次 `--remove`（同样的安全顺序），再删除其余托管文件（`/usr/local/lib/homenet-xray/{xray,xray.new}`、`/etc/homenet-export/nodes.v1.json(.tmp)`、状态目录里的 `deploy-node.sh`、旧版 `deploy-vless-reality.sh`、`xray.installed`、`node.migrating`、`.dl.*`、清理锁及中断回收遗留的 `cleanup.lock.stale.*`），最后对 `/var/lib/homenet-deploy`、`/etc/homenet-xray`、`/etc/homenet-export`、`/usr/local/lib/homenet-xray` 逐个 `rmdir`，**仅在目录为空时删除**；有未托管文件残留时保留目录并报告（绝不 `rm -rf` 顶层目录）。重复执行返回 0、无操作。
 - 两个模式都持有一把**排它锁**（状态目录内用 `mkdir` 原子创建的锁目录，内含 pid；pid 已死的陈旧锁通过 `mv` 原子改名后回收——只有一个清理能改名成功，且改名后的锁仍须带着先前观察到的同一个死 pid，否则报错退出：放回时先用 `mkdir` 新建锁目录再移回 pid 文件，从不把目录 `mv` 到已存在的锁目录里（那样会嵌套），`mkdir` 失败说明已有更新的锁，被改名的旧锁直接删除；活的锁直接报错退出且不改任何文件；pid 文件缺失、为空或不是数字的锁视为被占用，同样报错退出，确认没有清理在运行后由操作员手动删除该锁目录；释放时只删除仍写着自身 pid 的锁）。**不得在路由器触发的部署进行期间运行清理，也不得同时运行两个清理**（锁只串行化清理，部署路径不取锁）。
   - 已知竞态（本来就禁止的用法）：三个及以上清理同时回收同一把陈旧锁时，极少数情况下两个清理可能都认为自己持有锁。因此**任何时候都不要并发运行清理**。
   - 若这种竞态留下一个没有 pid 文件的空 `cleanup.lock` 目录，之后的清理都会以「no valid pid」拒绝执行；确认没有清理在运行后，由操作员手动删除该目录即可（如 `rmdir /var/lib/homenet-deploy/cleanup.lock`）。

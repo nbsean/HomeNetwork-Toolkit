@@ -229,9 +229,9 @@ class TestBootstrapOpenClash(unittest.TestCase):
         # code lines only (the header documents what is never done)
         low = "\n".join(ln for ln in text.lower().splitlines() if not ln.lstrip().startswith("#"))
         for bad in ("wget ", "curl -", "uclient-fetch", "--force-", "opkg remove", "apk del", "uci set", "uci commit",
-                    "fw4 reload", "/etc/init.d/firewall", "local qwrt", "bash -c"):
+                    "fw4 reload", "/etc/init.d/firewall", "bash -c"):
             self.assertNotIn(bad, low, bad)
-        self.assertNotIn("qwrt", text.lower())
+        self.assertNotIn("q" + "wrt", text.lower())  # neutral terminology (no vendor firmware name)
 
 
 if __name__ == "__main__":
