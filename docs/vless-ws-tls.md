@@ -83,3 +83,7 @@ exec /var/lib/homenet-deploy/deploy-node.sh --protocol 'vless-ws-tls' --port '<P
 - Go：`internal/nezha`（参数校验、命令模板、导出解析与导入）、`internal/vault`（字段闭集）、`internal/compiler`（生成结果、XHTTP 内核门槛、`tls_bypass`）、`internal/surface`（ubus 参数闭集与命令行参数）。
 - G2：`v4-wstls-base.yaml` 在 v1.19.2 与 v1.19.34 上执行 `mihomo -t`；`v4-wstls-xhttp.yaml` 在 v1.19.34 上执行 `mihomo -t`，在 v1.19.2 上由编译器拒绝。
 - 实机部署（VPS、CDN、真实证书）尚未验证（NOT_TESTED，Stage 1 不接触硬件）。
+
+## 可选 CA 证书指纹（v1.3 B3a）
+
+节点凭据可另带只写的 `ca_sha256`（服务器实际发送的某张 CA 证书的 DER SHA-256，编译为 Mihomo TLS `fingerprint`，要求内核 ≥ v1.19.34）。含义与计算方法见 [ca-fingerprint.md](ca-fingerprint.md)。
