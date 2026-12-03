@@ -68,7 +68,7 @@ func TestDeployDispatchMatchesLegacyValidator(t *testing.T) {
 	ids := []int{0, 7, 1<<31 - 1, 1 << 31}
 	protos := []string{"vless-reality", "hysteria2", ReservedWSTLS, "anytls", "", "VLESS-REALITY"}
 	ports := []int{0, 80, 443, 1023, 1024, 8443, 65535, 65536}
-	snis := []string{"", "www.example.com", "edge.example.com", "Edge.example.com", "cert.example.com", "1.2.3.4", "a b", "x"}
+	snis := []string{"", "www.example.com", "edge.example.com", "Edge.example.com", "cert.example.com", "192.0.2.4", "a b", "x"}
 	dests := []string{"", "www.example.com:443", "www.example.com", "www.example.com:0", "www.example.com:0443", "bad host:443", "www.example.com:65536"}
 	names := []string{"jp1", "jp 1", ""}
 	regions := []string{"JP", "XX"}
