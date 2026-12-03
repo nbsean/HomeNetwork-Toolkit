@@ -114,6 +114,29 @@ func TestEmitCAFingerprint(t *testing.T) {
 	}
 }
 
+// v1.3 B3b carry: anytls emits ca_sha256 through the shared password-node
+// table (pwNodeKeys[0]) as client-fingerprint then fingerprint: "<pin>",
+// never skip-cert-verify, and is gated to v1.19.34.
+func TestEmitAnyTLSCAFingerprint(t *testing.T) {
+	doc := fixtureDoc()
+	baseOnly(doc)
+	doc["self_nodes"] = append(doc["self_nodes"].([]any), map[string]any{"id": "any1", "region": "JP", "node_ref": "node_any_ca", "mode": "direct", "via": nil})
+	doc["self_pools"].([]any)[0].(map[string]any)["members"] = []any{"hk1", "hy1", "any1"}
+	md := mustV4(t, doc)
+	text := string(mustCompile(t, md).text)
+	got := proxyBlock(t, text, "JP-Self-Direct-any1")
+	if !strings.Contains(got, "    type: anytls\n") || !strings.HasSuffix(got, "    client-fingerprint: \"chrome\"\n    fingerprint: \""+synthPin+"\"\n") ||
+		strings.Contains(got, "    sni:") {
+		t.Fatalf("anytls ca pin proxy:\n%s", got)
+	}
+	if strings.Contains(text, "skip-cert-verify") {
+		t.Fatal("anytls ca pin output carries skip-cert-verify")
+	}
+	if need, code := CoreRequirement(md); need != XHTTPMinCore || code != "outbound_core_version" {
+		t.Fatalf("anytls ca pin requirement %s %s", need, code)
+	}
+}
+
 // Audit rule tls_bypass (v1.3 B2): a re-parsed proxy with skip-cert-verify
 // true, or a ws / xhttp vless proxy without tls: true, fails I-5 / audit.
 func TestAuditTLSBypass(t *testing.T) {
