@@ -212,7 +212,9 @@
 
 		// U1 S7, Contract v2 only (status.contract === 2): probe of the paths in
 		// use. The server enforces a 60 s cooldown (E_RATE_LIMIT +
-		// retry_after_s); the countdown only mirrors that value.
+		// retry_after_s); the countdown only mirrors a server value (the
+		// E_RATE_LIMIT reply, or a retry_after_s hint on a success reply)
+		// and is never invented by the client.
 		function probeCard(box, s) {
 			if (!(s.ok && s.data.contract === 2)) return;
 			var cd = h('span', { 'class': 'hn-hint hn-cool', 'aria-live': 'polite' });
@@ -220,8 +222,8 @@
 			box.appendChild(section('当前出口探测', [ h('p', { 'class': 'hn-hint', text: '只探测正在使用的出口（Proxies 当前选择与高风险业务组的当前成员），服务端限制 60 秒一次。不提供“全部测速”：同时探测所有节点容易触发订阅限速，并消耗蜂窝流量；后台健康检查已覆盖其余节点。' }), card ]));
 			writeButton(card, 'probe_active', '探测当前出口', 'task_start_probe', {}, function () {
 				return startTask('probe', function () { return api.startProbe({ scope: 'active' }); }).then(function (res) {
-					if (res && res.ok) cool(60);
-					else if (res && res.code === 'E_RATE_LIMIT') cool(num(res.retry_after_s) === null ? 60 : Math.min(res.retry_after_s, 3600));
+					var ra = res ? (res.ok ? res.data.retry_after_s : res.retry_after_s) : null;
+					if (res && (res.ok || res.code === 'E_RATE_LIMIT') && typeof ra === 'number' && ra > 0 && ra <= 3600) cool(Math.ceil(ra));
 				});
 			});
 			card.appendChild(cd);
