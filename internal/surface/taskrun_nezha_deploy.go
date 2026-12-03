@@ -51,7 +51,7 @@ func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
 			out.ResultCode = failed
 		} else if out.Cleanup != nil {
 			// B4: router-side imported nodes are never deleted; count them.
-			n := routerNodesLeft(req.VPSID, "")
+			n := routerNodesLeft(req.VPSID, req.Protocol) // "" for uninstall: every node
 			out.Cleanup.RouterNodesLeft = &n
 			if n > 0 {
 				out.Cleanup.Hint = "delete_router_nodes_in_luci"
@@ -70,14 +70,19 @@ func routerNodesLeft(id int, protocol string) int {
 	st, _ := nezha.LoadState(platform.EtcDir())
 	v, _ := st.Find(id)
 	l := readCfgView().Loaded
-	n := 0
 	if v.Export == nil || !l.Valid {
-		return n
+		return 0
 	}
-	nodes, _ := l.Doc["self_nodes"].([]any)
+	return countRouterNodes(l.Doc, id, v.Export.Nodes, protocol)
+}
+
+// countRouterNodes is the pure count of routerNodesLeft.
+func countRouterNodes(doc map[string]any, id int, export []nezha.NodeMeta, protocol string) int {
+	n := 0
+	nodes, _ := doc["self_nodes"].([]any)
 	for _, x := range nodes {
 		m, _ := x.(map[string]any)
-		for _, e := range v.Export.Nodes {
+		for _, e := range export {
 			if (protocol == "" || e.Protocol == protocol) && m["id"] == nezha.NodeID(id, e.Name) {
 				n++
 			}
