@@ -43,6 +43,61 @@
 		return !!d && typeof d.generation_id === 'string' && d.generation_id !== '';
 	}
 
+	// U1 S2: Contract v2 global network preset (general.network_preset).
+	var PRESETS = [
+		[ 'standard', '标准有线', '按探活间隔健康检查（默认 300 秒），保持当前默认值。' ],
+		[ 'weak', '弱网 / 蜂窝', '探活间隔至少 600 秒、url-test 容差放宽到 100 ms，减少误切换与流量、电量消耗。' ]
+	];
+	var SENS_TEXT = [ [ 'ai', 'AI 与高敏' ], [ 'hq_ip', '高质量 IP' ] ];
+
+	function str(x) {
+		return typeof x === 'string' && x !== '';
+	}
+
+	// U1 S4: relay_spof (B3 warn, path groups.<prefix>S-<id>) explained in
+	// Chinese: the shared relay front, the escape path, and the high-risk
+	// groups, which stay fail-closed (never offered a bypass).
+	function spofBox(c, list) {
+		var h = c.h, sens = c.draft().sensitive || {};
+		var rows = list.map(function (f) {
+			var m = /S-(\S+)$/.exec(String(f.path || ''));
+			return [ '订阅前置 ' + (m ? m[1] : '—'), '默认落地池或多数业务组的中转节点都只经过该前置', '在默认落地池加入直连自建节点或依赖其它订阅前置的节点，作为独立出口' ];
+		}).concat(SENS_TEXT.map(function (s) {
+			var v = sens[s[0]] || {};
+			return [ s[1] + '（高风险）', '不参与判断', v.fail_closed === false ? '已放宽（fail_closed 关闭）' : '保持 fail-closed：不追加旁路，前置失效时宁可断开也不换出口' ];
+		}));
+		return h('div', { 'class': 'alert-message warning hn-spof', 'data-code': 'relay_spof' }, [
+			h('strong', { text: '中转单点（relay_spof）' }),
+			h('p', { text: '以下中转节点都依赖同一个订阅前置；该前置故障时，默认落地池或多数业务组会同时失效。本告警不阻止应用，但需勾选下方确认。' }),
+			h('div', { 'class': 'hn-table-scroll' }, [ h('table', { 'class': 'table' }, [ h('tr', { 'class': 'tr table-titles' }, [ '共用前置 / 组', '影响', '建议' ].map(function (t) {
+				return h('th', { 'class': 'th left', text: t });
+			})) ].concat(rows.map(function (r) {
+				return h('tr', { 'class': 'tr' }, r.map(function (t) { return h('td', { 'class': 'td left', text: t }); }));
+			}))) ])
+		]);
+	}
+
+	// U1 S5: APPLY_FAILED_RESTORED panel; Contract v2 task_status adds
+	// attribution {egress_chain[], providers[{name, nodes, status}],
+	// restored_snapshot} (names and counts only).
+	function restoredPanel(c, s) {
+		var h = c.h, at = c.v2 && s.attribution && typeof s.attribution === 'object' ? s.attribution : null;
+		var rows = [ [ '当前状态', '新配置未通过上线验证，已自动恢复到应用前的配置' ] ];
+		if (at) {
+			var chain = arr(at.egress_chain).filter(str).slice(0, 3);
+			rows.push([ '出口链', chain.length ? chain.join(' → ') : '—' ]);
+			rows.push([ '订阅状态', h('span', {}, arr(at.providers).filter(function (p) { return p && str(p.name); }).map(function (p) {
+				var n = typeof p.nodes === 'number' ? p.nodes : null;
+				return HN.badge(c.doc, n === 0 ? 'bad' : n === null ? 'muted' : 'ok', p.name + '：' + (n === null ? '—' : n + ' 个节点') + (str(p.status) ? ' · ' + p.status : ''));
+			})) ]);
+			rows.push([ '已恢复快照', c.val(at.restored_snapshot) ]);
+		}
+		return h('div', { 'class': 'alert-message danger hn-restored', role: 'alert' }, [
+			h('strong', { text: '上线失败，已自动恢复（APPLY_FAILED_RESTORED）' }), c.table(rows),
+			h('p', { 'class': 'hn-hint', text: '订阅节点数为 0 通常表示订阅拉取失败或被拒（例如 HTTP 403）。请检查订阅，或把默认落地池改为自建池后重新检查并应用。' })
+		]);
+	}
+
 	function metaOf(data, ref) {
 		return arr(data.secrets_meta).filter(function (m) { return m && m.ref === ref; })[0] || null;
 	}
@@ -390,6 +445,8 @@
 			} else if (blocked) {
 				out.appendChild(c.notice('存在 ' + fails.length + ' 项失败（fail），已禁止应用。请修改配置后重新检查。', 'danger'));
 			} else if (warns.length) {
+				var spof = warns.filter(function (f) { return f.code === 'relay_spof'; });
+				if (spof.length) out.appendChild(spofBox(c, spof));
 				ack = h('input', { type: 'checkbox', 'aria-label': '我已知晓上述告警项', onchange: sync, onclick: sync });
 				out.appendChild(h('label', { 'class': 'hn-ack' }, [ ack, ' 我已知晓上述告警项（' + warns.length + ' 项 warn）' ]));
 			}
@@ -412,6 +469,12 @@
 				[ '代理变化', c.val(d.diff && d.diff.proxies && d.diff.proxies.delta) ]
 			]));
 			cm.body.appendChild(c.notice('应用会修改正在运行的网络配置。', 'warning'));
+			// U1 S5: downtime guidance (measured ranges, not a promise).
+			cm.body.appendChild(h('div', { 'class': 'hn-downtime' }, [
+				HN.metric(c.doc, '预计中断（应用）', '约 26–38 秒', 'warn'),
+				HN.metric(c.doc, '若失败自动回滚', '约 13–19 秒', 'muted')
+			]));
+			cm.body.appendChild(h('p', { 'class': 'hn-hint', text: '应用会重启代理内核，期间所有代理连接中断；上线验证失败时自动恢复到应用前的配置。以上时长为实测参考区间。' }));
 			cm.foot.appendChild(h('button', { type: 'button', 'class': 'btn cbi-button cbi-button-apply', text: '确认应用', onclick: function () {
 				var gen = d.generation_id;
 				cm.close();
@@ -431,6 +494,7 @@
 					}
 					var s = t.end.res && t.end.res.ok ? t.end.res.data : null;
 					step(t.end.phase === 'final' && s ? '应用结束：' + (HN.STATE_TEXT[s.state] || s.state) : '应用状态未知，请到概览页确认。', s && s.result_code);
+					if (t.end.phase === 'final' && s && s.state === 'recovered' && !m.closed()) out.appendChild(restoredPanel(c, s));
 					if (c.refreshStatus) c.refreshStatus();
 					return null;
 				});
@@ -470,6 +534,9 @@
 			var data = res.data;
 			var c = Object.create(c0);
 			c.enums = data.enums || {};
+			// Contract v2 feature detect: only intent_get.contract === 2 shows the
+			// v1.2.0 controls; an older backend keeps the v1 page unchanged.
+			c.v2 = data.contract === 2;
 			var dr = createDraft(c, data);
 			c.draft = dr.draft;
 			c.errors = dr.errors;
@@ -525,13 +592,43 @@
 				} });
 			}
 
+			// U1 S2: global preset cards; a choice edits the draft only (the
+			// shared check-and-apply bar publishes it).
+			function presetCard(d) {
+				var g = d.general || {}, cur = g.network_preset === 'weak' ? 'weak' : 'standard';
+				return h('div', { 'class': 'hn-card cbi-section hn-preset' }, [ h('h4', { text: '网络环境预设（全局）' }),
+					h('div', { 'class': 'hn-radios', role: 'radiogroup', 'aria-label': '网络环境预设' }, PRESETS.map(function (p) {
+						var r = h('input', { type: 'radio', name: 'hn-preset', value: p[0], disabled: !dr.canWrite, onchange: function () {
+							var x = clone(dr.draft());
+							x.general = x.general || {};
+							x.general.network_preset = p[0];
+							dr.setDraft(x);
+						} });
+						r.checked = cur === p[0];
+						return h('label', { 'class': 'hn-radio' + (r.checked ? ' hn-on' : '') }, [ r, ' ', h('strong', { text: p[1] }), h('span', { 'class': 'hn-hint', text: p[2] }) ]);
+					})),
+					h('p', { 'class': 'hn-hint', text: '探活间隔当前为 ' + c.val(g.health_interval_s) + ' 秒（缺省 300）；弱网预设在编译时取其与 600 的较大值，仍可在“基础落地与全局”中手动调整。' })
+				]);
+			}
+
+			// U1 S3: pure self-hosted (no subscription). Display only; the
+			// backend validator decides (self node + default landing pool).
+			function pureNote(d) {
+				var n = arr(d.self_nodes).length, land = (d.general || {}).default_landing_pool;
+				var ok = n > 0 && str(land);
+				return h('li', { 'class': 'hn-pure' }, [ HN.badge(c.doc, ok ? 'ok' : 'warn', '纯自建 · 无订阅'), ' ',
+					h('span', { 'class': 'hn-hint', text: ok ? '共 ' + n + ' 个自建节点；Proxies 只包含默认落地池 ' + land + '，不生成订阅组。' :
+						'纯自建需要至少 1 个自建节点，并在“基础落地与全局”中设置默认落地池。' }) ]);
+			}
+
 			function draw() {
 				var K = kinds(c), d = dr.draft();
 				HN.clear(cards);
 				var subs = arr(d[HN.SUB_KEY]);
+				if (c.v2) cards.appendChild(presetCard(d));
 				cards.appendChild(card('订阅', listRows(K.sub, HN.SUB_KEY, function (s) {
 					return { name: s.label || s.id || '（未命名）', role: (ROLE_TEXT[s.role] || c.val(s.role)) + ' · 优先级 ' + c.val(s.priority), ok: refOk(s.subscription_ref) };
-				}).concat(subs.length ? [ h('li', { 'class': 'hn-hint', text: subs.length === 1 ? '单订阅：精简模式' : '多订阅：主备模式（共 ' + subs.length + ' 个）' }) ] : []), [ add(K.sub, HN.SUB_KEY, '订阅') ]));
+				}).concat(subs.length ? [ h('li', { 'class': 'hn-hint', text: subs.length === 1 ? '单订阅：精简模式' : '多订阅：主备模式（共 ' + subs.length + ' 个）' }) ] : c.v2 ? [ pureNote(d) ] : []), [ add(K.sub, HN.SUB_KEY, '订阅') ]));
 				var g = d.general || {};
 				cards.appendChild(card('自建节点与池', listRows(K.node, 'self_nodes', function (n) {
 					return { name: n.label || n.id || '（未命名）', role: c.val(n.region) + ' · ' + modeText(n.mode) + ' · ' + viaText(n.via), ok: refOk(n.node_ref) };
