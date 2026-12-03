@@ -56,7 +56,7 @@ func (p ProbeEnv) ProbeOnce(ctx context.Context, explicitCfg string) (CoreIdenti
 		r.datapath()
 	}
 	r.nodes(apCode, apBody, hasLanding)
-	if p.V4 && !r.allOK {
+	if p.V4 && !r.allOK && !p.quietAttrib {
 		r.attribute(apBody) // B2
 	}
 	cur := func() (CoreIdentity, string) { return Locate(ctx, p.Locate, p.InApply, "") }
@@ -76,7 +76,9 @@ func (p ProbeEnv) ProbeConnectivity(ctx context.Context, cfg string) (CoreIdenti
 	tries := p.Attempts
 	for i := 1; i <= tries; i++ {
 		p.Log("[probe " + strconv.Itoa(i) + "/" + strconv.Itoa(tries) + "] 执行真实数据面双路探活...")
-		if id, ok := p.ProbeOnce(ctx, cfg); ok {
+		q := p
+		q.quietAttrib = i < tries // B3: attribute the last failed attempt only
+		if id, ok := q.ProbeOnce(ctx, cfg); ok {
 			return id, true
 		}
 		if i < tries {

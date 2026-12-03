@@ -186,6 +186,7 @@ func checkModel(m *model, exp expect, pfx string) []Finding {
 	c.ruleTargets()
 	c.inboundChecks()
 	c.dnsChecks()
+	c.relaySPOF()
 	return c.out
 }
 
@@ -347,6 +348,90 @@ func (c *checker) sensitive() {
 			if x != "REJECT" && !c.m.isSelf(x) {
 				c.add("i4_sensitive_reach", sevFail, "groups."+name)
 			}
+		}
+	}
+}
+
+// relaySPOF is the B3 relay_spof warning (never a fail; apply stays
+// possible after the LuCI warn acknowledgement).
+//
+// A relay node is pinned to airport A when every provider its dialer-proxy
+// group reaches is the one provider sub_A (✈️ S-A, a region group of A, or
+// 🚀 标准前置 with a single airport); a dialer reaching two or more airports
+// is redundant and pins nothing. A group G hinges on A when the egress
+// leaves reachable from G include a relay pinned to A and every leaf is
+// bound to A: a relay pinned to A, or provider sub_A itself. Any other
+// leaf is an independent escape (DIRECT, a direct self node, an unpinned
+// relay or a relay pinned elsewhere, another airport's provider).
+//
+// One finding "groups.✈️ S-A" is raised when (a) the default landing pool
+// (Proxies' first member) hinges on A, or (b) more than half of the
+// businessTable groups present in the model hinge on A. In (a) the Proxies
+// upstream is not an escape: it only takes over once the whole pool is
+// down, i.e. the self-hosted landing has already failed with the front.
+// Sensitive groups are never counted, named or relaxed: they stay
+// fail-closed whatever this finding says.
+func (c *checker) relaySPOF() {
+	m := c.m
+	pin := map[string]string{}
+	for _, p := range m.proxies {
+		one, n := "", 0
+		for x := range m.reach(p.dialer) {
+			if strings.HasPrefix(x, "provider:") {
+				one, n = x, n+1
+			}
+		}
+		if n == 1 {
+			pin[p.name] = one
+		}
+	}
+	if len(pin) == 0 {
+		return
+	}
+	hinge := func(g string) string {
+		a, relay := "", false
+		for x := range m.reach(g) {
+			_, node := m.pidx[x]
+			k := pin[x]
+			switch {
+			case k != "":
+				relay = true
+			case node || x == "DIRECT":
+				return ""
+			case strings.HasPrefix(x, "provider:"):
+				k = x
+			default:
+				continue // groups, REJECT
+			}
+			if a != "" && a != k {
+				return ""
+			}
+			a = k
+		}
+		if !relay {
+			return ""
+		}
+		return a
+	}
+	var hit []string
+	if i, ok := m.gidx[gProxies]; ok && len(m.groups[i].proxies) > 0 && strings.HasPrefix(m.groups[i].proxies[0], poolGroupPrefix) {
+		hit = append(hit, hinge(m.groups[i].proxies[0]))
+	}
+	count, n := map[string]int{}, 0
+	for _, b := range businessTable {
+		if _, ok := m.gidx[b]; ok {
+			n++
+			count[hinge(b)]++
+		}
+	}
+	for a, k := range count {
+		if 2*k > n {
+			hit = append(hit, a)
+		}
+	}
+	for _, a := range hit {
+		if a != "" {
+			c.add("relay_spof", sevWarn, "groups."+subGroupPrefix+strings.TrimPrefix(a, "provider:"+providerPrefix))
 		}
 	}
 }
