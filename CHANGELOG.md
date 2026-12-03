@@ -2,7 +2,7 @@
 
 ## 未发布
 
-包版本：`homenet` 1.0.0-27（v1.3 B1 为 1.0.0-25，B2 为 1.0.0-26，B3a 为 1.0.0-27），`luci-app-homenet` 保持 1.0.0-18（无 LuCI 改动，rpcd ACL 不变）。
+包版本：`homenet` 1.0.0-28（v1.3 B1 为 1.0.0-25，B2 为 1.0.0-26，B3a 为 1.0.0-27，B3c 为 1.0.0-28），`luci-app-homenet` 保持 1.0.0-18（无 LuCI 改动，rpcd ACL 不变）。
 
 ### 新增
 
@@ -28,6 +28,11 @@
   - 仅适用于 `vless-ws-tls` 与 `anytls`：`hysteria2` 的 `fingerprint` 已是必填的服务器证书指纹，`vless-reality` 没有证书链；在这两种节点上写入 `ca_sha256` 返回 `E_VALIDATION`（路径 `fields.ca_sha256`，代码 `unknown_key`）。
   - `capabilities.ca_fingerprint` 改为 `true`，并新增 `capabilities.ca_fingerprint_protocols`（`["anytls","vless-ws-tls"]`，取自凭据库字段表）；界面应只为这些协议提供该字段。`contract` 仍为 `2`，v2 兼容金标准仅多出这一新增键。
   - G2 新增 `v4-capin.yaml`（两个内核 `mihomo -t` 均可解析，v1.19.2 由编译器拒绝）。计算方法见 [docs/ca-fingerprint.md](docs/ca-fingerprint.md)。
+- 自有域名证书自动续期 `vps/acme-renew.sh`（`homenet` 1.0.0-28，v1.3 B3c，仅 VPS 侧，Go 无改动）：管理员在 VPS 上运行 `acme-renew.sh issue --host <域名> [--method dns|http] [--dns-provider <插件名>]`，用**自己安装的** ACME 客户端（acme.sh 或 lego；脚本从不下载客户端，找不到时报错且不改任何文件）为 `vless-ws-tls` 签发证书，写入 `deploy-node.sh` 读取的同一路径 `/etc/homenet-xray/tls/<域名>.crt|.key`（原子替换，私钥 0600），并安装 `homenet-acme-renew.timer`（每日、随机延迟、`Persistent=true`）。
+  - `renew` 幂等：证书在 N 天（默认 30）内到期才续期；字节未变不重启。字节变化时重启 `homenet-xray-wstls.service` 并做端口归属检查（`ss -p` pid == `MainPID`），失败则恢复旧证书、再次重启并以非零退出。`status` 只输出非机密信息。
+  - 状态文件 `/etc/homenet-xray/acme-state.json`（0600）只含 `host`、`method`、`dns_provider`、`client`、`not_after`、`last_renew`、`last_result`；ACME 账户私钥留在客户端目录，从不导出或打印。与 `deploy-node.sh` 清理模式共用 `cleanup.lock`，二者不会同时进行。脚本从不修改防火墙（HTTP-01 的 80 端口由管理员负责；CDN 后通常须用 DNS-01）。
+  - `deploy-node.sh --remove vless-ws-tls` 与 `--uninstall` 现在会停止并删除续期定时器、服务、状态文件与已安装的续期脚本，**保留**证书与私钥；新参数 `--purge-tls`（只能与 `--remove vless-ws-tls` 或 `--uninstall` 同用）连证书一起删除。部署路径与 `tls_cert_hook` 行为不变。
+  - 脚本随 IPK 安装到 `/usr/share/homenet/vps/acme-renew.sh`，供管理员复制到 VPS；路由器不执行也不下发它。详见 [docs/acme-renew.md](docs/acme-renew.md)。
 - 干净环境初始化脚本 `scripts/bootstrap-openclash.sh`（v1.3 B2）：在刚刷好的 OpenWrt 21.02（fw3）及以上（fw4）上检查并安装 OpenClash 依赖。默认只检查（`--check`），`--apply` 只通过开启签名校验的软件源安装缺失的包，不传 `--force-*`、不删除包、不自行下载；OpenClash IPK 只接受 sha256 与 `--openclash-sha256` 一致的本地文件；安装前后对防火墙、网络、dhcp 与 OpenClash 配置做快照，原有文件有任何变化即报错。检测到 GL.iNet 固件或无法识别设备型号时拒绝（`--force` 可越过），**GL-BE3600 上无论如何都拒绝**（型号取自 `board_name`、`/proc/device-tree/model` 与 `/etc/board.json` 等多个来源）。不随 IPK 安装。详见 [docs/bootstrap-openclash.md](docs/bootstrap-openclash.md)。
 - `homenet sync` / `apply`（v4）在有告警时多打印一行 `[homenet] warn_codes: <代码,...>`，只含代码，与 `task_status.warn_codes` 相同；v3 输出不变。
 
