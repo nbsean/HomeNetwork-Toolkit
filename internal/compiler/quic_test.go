@@ -81,6 +81,44 @@ func TestRuleTargetLogicalRule(t *testing.T) {
 	}
 }
 
+// ruleTarget parses only AND logical rules (the one v4 emits is quicReject;
+// intent rejects type: AND). A malformed AND rule without the closing "))",
+// or an OR / NOT rule (deliberately unsupported), takes the plain-rule path:
+// its 3rd comma field is a payload fragment, never a policy, so the checker
+// refuses it with rule_target. Well-formed AND rules with a known target pass.
+func TestRuleTargetMalformedLogicalRuleFails(t *testing.T) {
+	m, e := baseModel(t)
+	for _, tc := range []struct {
+		rule string
+		ok   bool
+	}{
+		{"AND,((NETWORK,UDP),(DST-PORT,443),REJECT", false}, // missing ")"
+		{"AND,(NETWORK,UDP),(DST-PORT,443)),REJECT", false}, // missing "("
+		{"AND,((NETWORK,UDP),(DST-PORT,443)),NoSuchGroup", false},
+		{"AND,((NETWORK,UDP),(DST-PORT,443)),", false},
+		{"OR,((NETWORK,UDP),(DST-PORT,443)),REJECT", false},
+		{"NOT,((DST-PORT,443)),REJECT", false},
+		{"AND,((NETWORK,UDP),(DST-PORT,443)),REJECT", true},
+		{"AND,((NETWORK,TCP),(DST-PORT,8443)),DIRECT", true},
+	} {
+		m.rules = []string{tc.rule, "MATCH,NO-MATCH"}
+		fs := checkModel(m, e, "")
+		if got := codesOf(fs)["rule_target"]; got == tc.ok {
+			t.Fatalf("%s: rule_target = %v, want %v (%v)", tc.rule, got, !tc.ok, fs)
+		}
+		if tc.ok {
+			for _, f := range fs {
+				if strings.HasPrefix(f.Code, "rule_") {
+					t.Fatalf("%s refused: %v", tc.rule, f)
+				}
+			}
+		}
+	}
+	if got := ruleTarget("AND,((NETWORK,UDP),(DST-PORT,443),REJECT"); got != "UDP)" {
+		t.Fatalf("malformed AND target = %q, want the plain-rule 3rd field", got)
+	}
+}
+
 func indexOf(l []string, s string) int {
 	for i, x := range l {
 		if x == s {
