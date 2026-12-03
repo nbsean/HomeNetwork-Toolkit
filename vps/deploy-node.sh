@@ -616,6 +616,17 @@ for f in "$STATE_DIR"/node.*.json; do
 		die "node name already used by another protocol"
 	fi
 done
+# TCP ports are unique across the TCP protocols (vless-reality and
+# vless-ws-tls; v1.3 B2): a second unit could not bind a port the other
+# one holds. hysteria2 is UDP and may reuse a TCP port number.
+if [ "$PROTO" != hysteria2 ]; then
+	for p in vless-reality vless-ws-tls; do
+		f="$STATE_DIR/node.$p.json"
+		if [ "$p" != "$PROTO" ] && [ -f "$f" ] && grep -q "\"port\":\"$PORT\"," "$f"; then
+			die "tcp port $PORT already used by the $p node; pick another --port or --remove $p first; nothing changed"
+		fi
+	done
+fi
 
 mkdir -p "$STATE_DIR" "$XRAY_DIR" "$CONF_DIR" "$EXPORT_DIR" "$(dirname "$UNIT")"
 chmod 700 "$STATE_DIR" "$CONF_DIR" "$EXPORT_DIR"
@@ -757,12 +768,12 @@ elif [ "$PROTO" = vless-ws-tls ]; then
 		say "$WHAT vless-ws-tls uuid created"
 	fi
 	# a changed certificate / key pair (operator renewal, B3 ACME) restarts
-	# the unit even when the config text is unchanged
+	# the unit even when the config text is unchanged. wstls.tls records
+	# the pair only after the unit was (re)started and owns the port (step
+	# 3), so a run that fails in between restarts again on the next run.
 	TLSSUM=$(cat "$R$WCERT" "$R$WKEY" | sha256sum | awk '{print $1}')
 	TLS_CHANGED=0
 	if [ ! -f "$STATE_DIR/wstls.tls" ] || [ "$(cat "$STATE_DIR/wstls.tls")" != "$TLSSUM" ]; then
-		printf '%s\n' "$TLSSUM" > "$STATE_DIR/wstls.tls"
-		chmod 600 "$STATE_DIR/wstls.tls"
 		TLS_CHANGED=1
 	fi
 	if [ "$WTRANS" = ws ]; then
@@ -937,14 +948,30 @@ else
 	say "service unchanged"
 fi
 
+# listening: something listens on the port; owned (v1.3 B2): the listener
+# belongs to this unit's main process (ss -p users pid == MainPID), so a
+# port held by another process (e.g. another protocol's unit) is never
+# reported as this node running.
 listening() { ss "$SSF" 2>/dev/null | awk -v p=":$PORT" '$4 ~ p"$" {f=1} END {exit !f}'; }
+owned() {
+	MP=$(systemctl show -p MainPID "$UNIT_NAME" 2>/dev/null | sed -n 's/^MainPID=//p')
+	case "$MP" in ''|0|*[!0-9]*) return 1 ;; esac
+	ss "${SSF}p" 2>/dev/null | awk -v p=":$PORT" -v id="pid=$MP," '$4 ~ p"$" && index($0, id) {f=1} END {exit !f}'
+}
 n=0
-until listening; do
+until listening && owned; do
 	n=$((n + 1))
-	[ "$n" -le 10 ] || die "port $PORT not listening"
+	if [ "$n" -gt 10 ]; then
+		listening && die "port $PORT is held by another process, not $UNIT_NAME"
+		die "port $PORT not listening"
+	fi
 	sleep 1
 done
 say "port $PORT listening"
+if [ "$PROTO" = vless-ws-tls ] && [ "$TLS_CHANGED" = 1 ]; then
+	printf '%s\n' "$TLSSUM" > "$STATE_DIR/wstls.tls"
+	chmod 600 "$STATE_DIR/wstls.tls"
+fi
 
 # ---- hysteria2: read-only host firewall report (never changes rules) ----
 # ok: no active filter, or an accept rule for udp/<port>; action_required:
