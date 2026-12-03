@@ -504,6 +504,24 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertEqual(proc.wait(timeout=60), 143)
         self.assertFalse(os.path.exists(lock))
 
+    def test_issue_from_stdin_refused_unchanged(self) -> None:
+        """Review P2-5: run from a pipe / stdin, $0 is not this file: refuse
+        before anything changes (the timer needs a copy of the script)."""
+        self._deploy_wstls()
+        self._client()
+        self._pair("a", 80)
+        self._next("a")
+        before = self._snapshot()
+        self._clear("systemctl")
+        with open(ACME, "rb") as fh:
+            res = subprocess.run(["sh", "-s", "issue", "--host", WSTLS_HOST, "--dns-provider", "dns_example"], stdin=fh,
+                                 env=self._env(), capture_output=True, timeout=120)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn(b"run this script from a file path", res.stderr)
+        self.assertEqual(self._snapshot(), before)
+        self.assertEqual(self._log("acme"), "")
+        self.assertEqual(self._log("systemctl"), "")
+
     # ---- timer ----
     def test_install_timer_idempotent(self) -> None:
         self.assertEqual(self._issue().returncode, 0)

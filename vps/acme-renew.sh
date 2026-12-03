@@ -368,7 +368,17 @@ EOF
 	fi
 }
 # install_timer: idempotent; files are rewritten only when they differ.
+# need_self: the timer runs a copy of this file, so it must be run from a
+# readable regular file (not `curl ... | sh` or `sh -s`); checked before
+# anything changes.
+need_self() {
+	if [ -f "$0" ] && [ -r "$0" ] && [ -s "$0" ] && head -n 1 "$0" | grep -q '^#!/bin/sh'; then
+		return 0
+	fi
+	die "run this script from a file path (e.g. sh /root/acme-renew.sh $MODE ...), not from a pipe or stdin: the timer needs a copy of it; nothing changed"
+}
 install_timer() {
+	need_self
 	CHANGED=0
 	if ! cmp -s "$0" "$SELF_INST"; then
 		cp "$0" "$SELF_INST.tmp"
@@ -460,6 +470,7 @@ case "$MODE" in
 		detect_client
 		need_client
 		need_tools
+		need_self
 		acquire_lock
 		client_get issue || die "the ACME client failed for $HOST; nothing installed"
 		apply issued
@@ -519,6 +530,7 @@ case "$MODE" in
 		read_state || die "no certificate issued by this script yet (run: acme-renew.sh issue --host <domain>); nothing changed"
 		command -v systemctl >/dev/null 2>&1 || die "required tool missing: systemctl; nothing changed"
 		command -v cmp >/dev/null 2>&1 || die "required tool missing: cmp; nothing changed"
+		need_self
 		acquire_lock
 		install_timer
 		;;
