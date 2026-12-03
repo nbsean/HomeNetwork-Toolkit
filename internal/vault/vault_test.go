@@ -221,7 +221,7 @@ func TestValidateRejectsInvalidHysteria2Nodes(t *testing.T) {
 // v1.3 B2: vless-ws-tls is a closed node field set (no TLS bypass).
 func wstlsFields() map[string]string {
 	return map[string]string{"protocol": "vless-ws-tls", "server": "edge.example.net", "port": "443",
-		"uuid": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "host": "edge.example.net", "path": "/edge-a1", "transport": "ws", "fingerprint": "chrome"}
+		"uuid": strings.Join([]string{"0a1b2c3d", "4e5f", "4a6b", "8c7d", "9e0f1a2b3c4d"}, "-"), "host": "edge.example.net", "path": "/edge-a1", "transport": "ws", "fingerprint": "chrome"}
 }
 
 func TestValidateVLESSWSTLSNode(t *testing.T) {

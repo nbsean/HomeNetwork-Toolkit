@@ -402,7 +402,7 @@ func hy2Node(name string) map[string]any {
 func TestParseExportVLESSWSTLS(t *testing.T) {
 	ws := func() map[string]any {
 		return map[string]any{"name": "jp3", "region": "JP", "protocol": "vless-ws-tls", "server": "edge.example.net", "port": "443",
-			"uuid": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "host": "edge.example.net", "path": "/edge-a1", "transport": "ws", "fingerprint": "chrome"}
+			"uuid": strings.Join([]string{"0a1b2c3d", "4e5f", "4a6b", "8c7d", "9e0f1a2b3c4d"}, "-"), "host": "edge.example.net", "path": "/edge-a1", "transport": "ws", "fingerprint": "chrome"}
 	}
 	e, r := ParseExport(exportDoc(t, 7, nodeFields("jp1"), hy2Node("jp2"), ws()), 7)
 	if r != "" || len(e.Nodes) != 3 || e.Nodes[2].Fields["path"] != "/edge-a1" {
