@@ -45,7 +45,7 @@ func rpcdSignatures() map[string]any {
 		// (openwrt/rpcd + openwrt/ubus master, read in v1.3 B2; not run on
 		// hardware in Stage 1).
 		"task_start_probe": map[string]any{"scope": "string", "groups": "string"},
-		"task_start_sync": map[string]any{}, "task_start_apply": map[string]any{"generation_id": "string"}, // T-C V2-2
+		"task_start_sync":  map[string]any{}, "task_start_apply": map[string]any{"generation_id": "string"}, // T-C V2-2
 		"task_start_rollback":   map[string]any{"snapshot": "string"},
 		"task_status":           map[string]any{"task_id": "string"},
 		"task_start_nezha_pull": map[string]any{}, // T-C V2-4

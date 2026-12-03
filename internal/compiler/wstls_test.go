@@ -82,9 +82,15 @@ func TestEmitVLESSWSTLS(t *testing.T) {
 func TestAuditTLSBypass(t *testing.T) {
 	text := string(mustCompile(t, mustV4(t, wstlsDoc("ws"))).text)
 	for name, mut := range map[string]func(string) string{
-		"no tls":   func(s string) string { return strings.Replace(s, "    network: ws\n    tls: true\n", "    network: ws\n    tls: false\n", 1) },
-		"skip":     func(s string) string { return strings.Replace(s, "    network: ws\n", "    network: ws\n    skip-cert-verify: true\n", 1) },
-		"tls gone": func(s string) string { return strings.Replace(s, "    network: ws\n    tls: true\n", "    network: ws\n", 1) },
+		"no tls": func(s string) string {
+			return strings.Replace(s, "    network: ws\n    tls: true\n", "    network: ws\n    tls: false\n", 1)
+		},
+		"skip": func(s string) string {
+			return strings.Replace(s, "    network: ws\n", "    network: ws\n    skip-cert-verify: true\n", 1)
+		},
+		"tls gone": func(s string) string {
+			return strings.Replace(s, "    network: ws\n    tls: true\n", "    network: ws\n", 1)
+		},
 	} {
 		root, err := policy.ParseBoundedYAML([]byte(mut(text)), policy.MaxRuntimePolicyBytes, 0)
 		if err != nil {
