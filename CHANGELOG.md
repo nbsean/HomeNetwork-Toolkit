@@ -2,7 +2,7 @@
 
 ## 未发布
 
-包版本：`homenet` 1.0.0-23，`luci-app-homenet` 1.0.0-17。README 安装命令仍指向已发布的 1.1.1（`homenet` 1.0.0-20，`luci-app-homenet` 1.0.0-16）。
+包版本：`homenet` 1.0.0-24，`luci-app-homenet` 1.0.0-17（B4 向其 ACL 的 admin 组追加的一个方法随 1.0.0-17 发布）。README 安装命令仍指向已发布的 1.1.1（`homenet` 1.0.0-20，`luci-app-homenet` 1.0.0-16）。
 
 ### 变更
 
@@ -32,6 +32,12 @@
   - 当前出口探测：「概览」新增「探测当前出口」（`task_start_probe {scope: "active"}`），只探测正在使用的路径。服务端限流 60 秒，返回 `E_RATE_LIMIT` 与 `retry_after_s` 时按钮禁用并倒计时。原「连通性探测」保持不变。
   - UI-F32：宽度 ≤ 560 px 时，所有弹窗改为底部弹层（全宽，最高 92vh），表单为单列（标签在上），底部按钮栏固定且等宽、高度 ≥ 40 px；修复 390 px 下部署弹窗行高过大的问题。
   - 前端注册方法增至 22 个（新增 `task_start_vps_cleanup`，管理员）；ACL 文件由后端变更（B4）负责。
+- 中转单点告警补充说明（B3 评审 P2）：只有一个机场、且所有自建节点都是经该机场前置的中转节点时，`relay_spof` 一定会报出，这是预期行为；增加一个直连自建节点，或者再加一个机场订阅作为另一条前置，告警即消失。
+- ubus Contract v2（`homenet` 1.0.0-24，v1.2.0 B4a）：只做增量，旧版 LuCI（1.0.0-16）照常可用。方法数 21 → 22。
+  - 新方法 `task_start_vps_cleanup`（admin 组）：在白名单内的 VPS 上执行 `deploy-node.sh --remove <协议> --vps-id <id>` 或 `--uninstall`。参数为封闭集合 `vps_id`、`mode`（`remove` / `uninstall`）、`protocol`（`remove` 必填，`uninstall` 不允许）、`confirm`、`deploy_pat`（与一键部署相同，只经匿名管道传递，从不落盘或回显）。`confirm` 必须恰好等于 `vps_id` 的十进制字符串（例如 `"7"`，不允许空格、正负号或前导零），否则返回 `E_CONFIRM`；不在白名单内的 `vps_id` 返回 `E_NOT_FOUND`；参数错误返回 `E_VALIDATION`（带字段路径）；已有任务在运行时返回 `E_BUSY`。复用部署的三个阶段（令牌范围预检、sha256 校验上传、固定命令模板），不改防火墙、不拉取、不导入、不应用，也不删除路由器上已导入的节点。任务结果（`task_status.result`）为 `{mode, protocol, removed[], export_deleted, export_nodes_left, router_nodes_left}`，`router_nodes_left > 0` 时附带 `hint`，提示在 LuCI 中手动删除这些节点。
+  - `task_start_vps_deploy` 的 Hysteria2 允许自定义 `sni`：规则与 `deploy-node.sh` 的 `hy2_name` 相同（仅小写、至少两级、每级 1–63 字符、总长不超过 253、不能是 IP、不含敏感词与任何元字符）；`dest` 仍须为空。任务结果新增 `sni_changed`：为 `true` 表示证书、pin 与 auth 已整组重新生成，客户端需重新导入节点。
+  - `task_status` 新增可选的 `result` 对象（只在任务给出结构化结果时出现）。
+- 新增 [故障排查](docs/troubleshooting.md)：高通 ECM / SFE / PPE 硬件加速与 `flow_offloading` 和 TUN 模式冲突、插件 IPv6 开关与 YAML `ipv6:` 不一致、单条蜂窝上行下 `tcp-concurrent` 与路由器本机代理造成的流量放大。
 
 ## 1.1.1（2026-12-02）
 

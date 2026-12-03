@@ -117,13 +117,14 @@ func TestProbeAttributionLastAttemptOnly(t *testing.T) {
 	if _, ok := f.env.ProbeConnectivity(context.Background(), ""); ok {
 		t.Fatal("must fail")
 	}
-	n := 0
-	for _, l := range f.sink.lines {
+	n, at := 0, -1
+	for i, l := range f.sink.lines {
 		if strings.Contains(l, "失败归因 订阅 sub_a") {
-			n++
+			n, at = n+1, i
 		}
 	}
-	if n != 1 || !f.sink.has("[homenet] [probe 3/3] 执行真实数据面双路探活...") {
+	// B3 review P2-3: the one attribution comes after the [probe 3/3] line.
+	if p3 := indexOf(f.sink.lines, "[homenet] [probe 3/3] 执行真实数据面双路探活..."); n != 1 || p3 < 0 || at < p3 {
 		t.Fatalf("want one attribution on the last attempt, got %d:\n%s", n, strings.Join(f.sink.lines, "\n"))
 	}
 }
