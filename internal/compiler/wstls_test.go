@@ -110,3 +110,24 @@ func TestAuditTLSBypass(t *testing.T) {
 		}
 	}
 }
+
+// The emitter's indent table bounds every line() call (B1 review P2 4):
+// the deepest indent used (8, ws-opts.headers.Host) is written in full and
+// anything beyond it (or negative) panics instead of a short or bad line.
+func TestEmitIndentBound(t *testing.T) {
+	var e emitter
+	e.line(maxIndent, "x")
+	if maxIndent != 8 || e.b.String() != strings.Repeat(" ", maxIndent)+"x\n" {
+		t.Fatalf("deepest indent %d", maxIndent)
+	}
+	for _, bad := range []int{maxIndent + 1, -1} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("indent %d did not panic", bad)
+				}
+			}()
+			e.line(bad, "x")
+		}()
+	}
+}

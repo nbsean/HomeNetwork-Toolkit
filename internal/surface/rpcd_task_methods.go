@@ -35,7 +35,16 @@ var taskStartActions = map[string]string{
 func rpcdSignatures() map[string]any {
 	return map[string]any{
 		"status": map[string]any{}, "audit": map[string]any{}, "snapshots": map[string]any{},
-		"task_start_probe": map[string]any{"scope": "string", "groups": "string"}, // B4: optional scope/groups (B1: groups may also be a string array)
+		// B4: optional scope/groups (B1: groups may also be a string array).
+		// The declared ubus type stays "string" (frozen v2 list type). It is
+		// advisory: rpcd's exec plugin (plugin.c rpc_plugin_parse_signature)
+		// only builds the policy that ubusd stores for `ubus -v list`;
+		// libubus ubus_process_invoke never parses the call against it and
+		// rpc_plugin_call forwards blobmsg_format_json(msg) as is, so an
+		// array reaches this process over ubus / rpcd and the CLI alike
+		// (openwrt/rpcd + openwrt/ubus master, read in v1.3 B2; not run on
+		// hardware in Stage 1).
+		"task_start_probe": map[string]any{"scope": "string", "groups": "string"},
 		"task_start_sync": map[string]any{}, "task_start_apply": map[string]any{"generation_id": "string"}, // T-C V2-2
 		"task_start_rollback":   map[string]any{"snapshot": "string"},
 		"task_status":           map[string]any{"task_id": "string"},

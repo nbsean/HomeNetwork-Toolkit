@@ -40,9 +40,20 @@ type emitter struct {
 	b bytes.Buffer
 }
 
-const spaces = "                " // >= the deepest indent
+// spaces pads every emitted line; maxIndent is the deepest indent any
+// caller uses (8: vless-ws-tls ws-opts.headers.Host). B1 review P2 4: an
+// indent outside 0..maxIndent is a programming error and panics in line()
+// instead of slicing past the table or writing a wrong indent;
+// TestEmitIndentBound pins it.
+const (
+	spaces    = "        "
+	maxIndent = len(spaces)
+)
 
 func (e *emitter) line(indent int, s string) {
+	if indent < 0 || indent > maxIndent {
+		panic("compiler: emit indent out of range")
+	}
 	e.b.WriteString(spaces[:indent])
 	e.b.WriteString(s)
 	e.b.WriteByte('\n')

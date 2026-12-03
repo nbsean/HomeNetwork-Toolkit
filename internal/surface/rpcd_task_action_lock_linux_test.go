@@ -61,6 +61,9 @@ func TestVPSTaskActionLockHeldSettlesActionBusy(t *testing.T) {
 	for _, c := range []struct{ method, lock, params, code string }{
 		{"task_start_vps_deploy", "vps-deploy.lock", js(t, vdParams(nil)), "VPS_DEPLOY_FAILED"},
 		{"task_start_vps_cleanup", "vps-cleanup.lock", js(t, vcParams(nil)), "VPS_CLEANUP_FAILED"},
+		// B2 (B1 review P2 1): a cleanup task also needs the deploy lock, so
+		// it never runs beside a foreground CLI deploy of the same VPS
+		{"task_start_vps_cleanup", "vps-deploy.lock", js(t, vcParams(nil)), "VPS_CLEANUP_FAILED"},
 	} {
 		holder, err := platform.TryLockFile(filepath.Join(b.run, c.lock))
 		if err != nil {
