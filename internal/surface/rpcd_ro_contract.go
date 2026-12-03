@@ -8,6 +8,7 @@ import (
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/nezha"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
 // ubus contract negotiation (v1.3 B1, Contract v3 foundation).
@@ -26,7 +27,9 @@ import (
 //     table, features, limits), which gains the same keys.
 //
 // Every key is static data derived from the Go tables (vps_protocols from
-// the nezha deploy validator table); none carries configuration content.
+// the nezha deploy validator table, ca_fingerprint_protocols from the vault
+// node field table: the only node protocols accepting ca_sha256; B3); none
+// carries configuration content.
 const (
 	contractVersion = 2
 	contractMax     = 3
@@ -35,7 +38,9 @@ const (
 // contractCapsFields is the Contract v3 feature map as a JSON object body
 // (sorted keys, no braces).
 func contractCapsFields() string {
-	return `"acme":false,"ca_fingerprint":false,"network_preset":true,"probe_scope":true,"vps_cleanup":true,` +
+	return `"acme":false,"ca_fingerprint":true,` +
+		`"ca_fingerprint_protocols":["` + strings.Join(vault.CAPinProtocols(), `","`) + `"],` +
+		`"network_preset":true,"probe_scope":true,"vps_cleanup":true,` +
 		`"vps_protocols":["` + strings.Join(nezha.DeployProtocols(), `","`) + `"]`
 }
 

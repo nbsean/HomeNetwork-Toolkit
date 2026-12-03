@@ -10,11 +10,11 @@ import (
 )
 
 // wstlsDoc is the base-core fixture plus one vless-ws-tls self node (v1.3
-// B2) over transport tr ("ws" or "xhttp").
+// B2) over transport tr ("ws" or "xhttp"; "ca": ws with ca_sha256, B3).
 func wstlsDoc(tr string) map[string]any {
 	doc := fixtureDoc()
 	baseOnly(doc)
-	ref := map[string]string{"ws": "node_ws", "xhttp": "node_xh"}[tr]
+	ref := map[string]string{"ws": "node_ws", "xhttp": "node_xh", "ca": "node_ca"}[tr]
 	doc["self_nodes"] = append(doc["self_nodes"].([]any), map[string]any{"id": "cdn1", "region": "JP", "node_ref": ref, "mode": "direct", "via": nil})
 	pools := doc["self_pools"].([]any)
 	pools[0].(map[string]any)["members"] = []any{"hk1", "hy1", "cdn1"}
@@ -74,6 +74,43 @@ func TestEmitVLESSWSTLS(t *testing.T) {
 	}
 	if need, code := CoreRequirement(mustV4(t, wstlsDoc("xhttp"))); need != XHTTPMinCore || code != "outbound_core_version" {
 		t.Fatalf("xhttp requirement %s %s", need, code)
+	}
+}
+
+// v1.3 B3: ca_sha256 is emitted as the TLS `fingerprint` (MetaCubeX/mihomo
+// adapter/outbound/vless.go and anytls.go option `fingerprint`, handled by
+// component/ca; semantics at XHTTPMinCore): a pin of a certificate in the
+// presented chain, with chain + SNI checks for a CA match only from
+// v1.19.20, so the node is gated to v1.19.34. No skip-cert-verify.
+func TestEmitCAFingerprint(t *testing.T) {
+	md := mustV4(t, wstlsDoc("ca"))
+	text := string(mustCompile(t, md).text)
+	got := proxyBlock(t, text, "JP-Self-Direct-cdn1")
+	if !strings.Contains(got, "    client-fingerprint: \"chrome\"\n    fingerprint: \""+synthPin+"\"\n    ws-opts:\n") {
+		t.Fatalf("ca pin proxy:\n%s", got)
+	}
+	if strings.Contains(text, "skip-cert-verify") {
+		t.Fatal("ca pin output carries skip-cert-verify")
+	}
+	if need, code := CoreRequirement(md); need != XHTTPMinCore || code != "outbound_core_version" {
+		t.Fatalf("ca pin requirement %s %s", need, code)
+	}
+	for core, ok := range map[string]bool{"v1.19.2": false, "v1.19.21": false, "v1.19.34": true} {
+		_, err := CompileEnv(mustV4(t, wstlsDoc("ca")), skeleton(t), Env{CoreChecked: true, Core: core})
+		if (err == nil) != ok {
+			t.Fatalf("ca pin on %s: %v", core, err)
+		}
+	}
+	root, _ := policy.ParseBoundedYAML([]byte(text), policy.MaxRuntimePolicyBytes, 0)
+	m, _ := modelFromYAML(root)
+	for _, f := range checkModel(m, expect{}, "") {
+		if f.Code == "tls_bypass" {
+			t.Fatalf("ca pin output flagged: %v", f)
+		}
+	}
+	// without ca_sha256 the ws node keeps no pin (B2 output unchanged)
+	if strings.Contains(proxyBlock(t, string(mustCompile(t, mustV4(t, wstlsDoc("ws"))).text), "JP-Self-Direct-cdn1"), "    fingerprint:") {
+		t.Fatal("ws node without ca_sha256 carries a pin")
 	}
 }
 

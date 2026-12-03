@@ -259,6 +259,38 @@ func TestValidateVLESSWSTLSNode(t *testing.T) {
 	}
 }
 
+// v1.3 B3: optional ca_sha256 (64 lowercase hex) on the TLS-verified node
+// protocols only (vless-ws-tls, anytls); hysteria2 already pins its leaf in
+// fingerprint and vless-reality has no certificate chain.
+func TestValidateCASHA256(t *testing.T) {
+	pin := strings.Repeat("ab", 32)
+	any := map[string]string{"protocol": "anytls", "server": "edge.example.net", "port": "443", "password": "synthetic-pw", "ca_sha256": pin}
+	for _, f := range []map[string]string{wstlsFields(), any} {
+		f["ca_sha256"] = pin
+		if _, errs := Validate(TypeNode, nil, f); len(errs) > 0 {
+			t.Fatalf("%s ca_sha256: %v", f["protocol"], errs)
+		}
+		for _, bad := range []string{strings.ToUpper(pin), pin[:62], "ab:" + pin[3:], pin + "0", "chrome"} {
+			f["ca_sha256"] = bad
+			if _, errs := Validate(TypeNode, nil, f); len(errs) != 1 || errs[0].Path != "fields.ca_sha256" || errs[0].Code != CodePattern {
+				t.Fatalf("%s ca_sha256=%q: %v", f["protocol"], bad, errs)
+			}
+		}
+	}
+	hy := map[string]string{"protocol": "hysteria2", "server": "edge.example.net", "port": "443", "password": "synthetic-pw", "fingerprint": pin, "ca_sha256": pin}
+	if _, errs := Validate(TypeNode, nil, hy); len(errs) != 1 || errs[0].Path != "fields.ca_sha256" || errs[0].Code != CodeUnknownKey {
+		t.Fatalf("hysteria2 ca_sha256: %v", errs)
+	}
+	re := nodeFields()
+	re["ca_sha256"] = pin
+	if _, errs := Validate(TypeNode, nil, re); len(errs) != 1 || errs[0].Path != "fields.ca_sha256" || errs[0].Code != CodeUnknownKey {
+		t.Fatalf("vless-reality ca_sha256: %v", errs)
+	}
+	if got := CAPinProtocols(); strings.Join(got, ",") != "anytls,vless-ws-tls" {
+		t.Fatalf("CAPinProtocols %v", got)
+	}
+}
+
 func TestValidateRejectsInvalidEndpointsAndPEM(t *testing.T) {
 	for _, h := range []string{"https" + "://a.invalid", "user@a.invalid", "a b.invalid", "a.invalid\n", "a..invalid"} {
 		_, errs := Validate(TypeEndpoint, nil, map[string]string{"host": h})

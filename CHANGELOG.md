@@ -2,7 +2,7 @@
 
 ## 未发布
 
-包版本：`homenet` 1.0.0-26（v1.3 B1 为 1.0.0-25，B2 为 1.0.0-26），`luci-app-homenet` 保持 1.0.0-18（无 LuCI 改动，rpcd ACL 不变）。
+包版本：`homenet` 1.0.0-27（v1.3 B1 为 1.0.0-25，B2 为 1.0.0-26，B3a 为 1.0.0-27），`luci-app-homenet` 保持 1.0.0-18（无 LuCI 改动，rpcd ACL 不变）。
 
 ### 新增
 
@@ -22,6 +22,12 @@
   - 编译器：生成 Mihomo `type: vless`、`network: ws|xhttp`、`tls: true`、`udp: true`、`servername`（节点 `sni`，未设置时为 `host`）、`client-fingerprint`，以及 `ws-opts: {path, headers: {Host}}` 或 `xhttp-opts: {path, host}`；从不输出 `skip-cert-verify`。键名已对照 MetaCubeX/mihomo v1.19.2 与 v1.19.34 的源码核实。**XHTTP 需要内核 ≥ v1.19.34**：mihomo v1.19.2 至 v1.19.21 没有 `xhttp-opts`（v1.19.22 起才有），与 AnyTLS 一样按 G2 双内核门禁保守取 v1.19.34；内核版本不足时编译拒绝（`outbound_core_version`）。WS 在 v1.19.2 上即可使用。G2 新增 `v4-wstls-base.yaml`（WS，两个内核 `mihomo -t`）与 `v4-wstls-xhttp.yaml`（XHTTP，v1.19.34 `mihomo -t`，v1.19.2 由编译器拒绝）。
   - 审计：`audit_v4` / 生成后复检新增 `tls_bypass`（`fail`，路径 `proxies.<名称>`）：代理带 `skip-cert-verify: true`，或 `ws` / `xhttp` 的 VLESS 代理没有 `tls: true`。
   - 详见 [docs/vless-ws-tls.md](docs/vless-ws-tls.md)。
+- 可选的 CA 证书指纹 `ca_sha256`（`homenet` 1.0.0-27，v1.3 B3a）：`vless-ws-tls` 与 `anytls` 节点凭据可写入 64 位小写十六进制（不含冒号）的 `ca_sha256`，与其他凭据一样只写不读。
+  - 含义：服务器在 TLS 握手中**实际发送**的某张证书的 DER 编码的 SHA-256，通常取签发服务器证书的中间 CA。编译为 Mihomo 代理的 TLS `fingerprint`（`client-fingerprint` 不变，从不输出 `skip-cert-verify`）。
+  - 行为（据 MetaCubeX/mihomo `component/ca` 源码，v1.19.2 / v1.19.19 / v1.19.20 / v1.19.34 核对，未在实机上验证）：指纹与握手证书链中的每张证书逐一比对；命中服务器证书本身时只做指纹比对；命中链中的 CA 证书时，以该证书作为唯一信任根校验服务器证书（有效期、签发关系，v1.19.20 起还校验 SNI 主机名）。服务器不发送的证书（通常是根 CA）不会命中。v1.19.2 只比对指纹、不校验链与主机名，因此**设置了 `ca_sha256` 的节点需要内核 ≥ v1.19.34**，内核版本不足时编译拒绝（`outbound_core_version`）。
+  - 仅适用于 `vless-ws-tls` 与 `anytls`：`hysteria2` 的 `fingerprint` 已是必填的服务器证书指纹，`vless-reality` 没有证书链；在这两种节点上写入 `ca_sha256` 返回 `E_VALIDATION`（路径 `fields.ca_sha256`，代码 `unknown_key`）。
+  - `capabilities.ca_fingerprint` 改为 `true`，并新增 `capabilities.ca_fingerprint_protocols`（`["anytls","vless-ws-tls"]`，取自凭据库字段表）；界面应只为这些协议提供该字段。`contract` 仍为 `2`，v2 兼容金标准仅多出这一新增键。
+  - G2 新增 `v4-capin.yaml`（两个内核 `mihomo -t` 均可解析，v1.19.2 由编译器拒绝）。计算方法见 [docs/ca-fingerprint.md](docs/ca-fingerprint.md)。
 - 干净环境初始化脚本 `scripts/bootstrap-openclash.sh`（v1.3 B2）：在刚刷好的 OpenWrt 21.02（fw3）及以上（fw4）上检查并安装 OpenClash 依赖。默认只检查（`--check`），`--apply` 只通过开启签名校验的软件源安装缺失的包，不传 `--force-*`、不删除包、不自行下载；OpenClash IPK 只接受 sha256 与 `--openclash-sha256` 一致的本地文件；安装前后对防火墙、网络、dhcp 与 OpenClash 配置做快照，原有文件有任何变化即报错。检测到 GL.iNet 固件或无法识别设备型号时拒绝（`--force` 可越过），**GL-BE3600 上无论如何都拒绝**（型号取自 `board_name`、`/proc/device-tree/model` 与 `/etc/board.json` 等多个来源）。不随 IPK 安装。详见 [docs/bootstrap-openclash.md](docs/bootstrap-openclash.md)。
 - `homenet sync` / `apply`（v4）在有告警时多打印一行 `[homenet] warn_codes: <代码,...>`，只含代码，与 `task_status.warn_codes` 相同；v3 输出不变。
 
