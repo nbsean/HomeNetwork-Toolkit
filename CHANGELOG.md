@@ -2,7 +2,7 @@
 
 ## 未发布
 
-包版本：`homenet` 1.0.0-29（v1.3 B1 为 1.0.0-25，B2 为 1.0.0-26，B3a 为 1.0.0-27，B3c 为 1.0.0-28，B3b 为 1.0.0-29），`luci-app-homenet` 1.0.0-19（B3b：rpcd ACL 的 admin 组新增 `task_start_acme_renew`；前端页面无改动），新增 `homenet-web` 1.0.0-1（S2-B）。
+包版本：`homenet` 1.0.0-30（v1.3 B1 为 1.0.0-25，B2 为 1.0.0-26，B3a 为 1.0.0-27，B3c 为 1.0.0-28，B3b 为 1.0.0-29，S2-A 为 1.0.0-30），`luci-app-homenet` 1.0.0-19（B3b：rpcd ACL 的 admin 组新增 `task_start_acme_renew`；前端页面无改动），新增 `homenet-web` 1.0.0-1（S2-B）。
 
 ### 新增
 
@@ -53,6 +53,7 @@
 - 1.2.0 已知问题「VPS 清理计数」：`--remove <协议>` 后的 `router_nodes_left` 只统计该协议的节点；`--uninstall` 仍统计该 VPS 的全部节点。
 - 1.2.0 已知问题「弱网预设」：`weak` 预设对单个上游订阅显式设置的 `health_interval_s` 同样设 600 秒下限；`standard` 的编译结果不变。
 - 1.2.0 已知问题「命令行不显示告警码」：见上文 `warn_codes` 一行。
+- VPS 脚本上传改为“先暂存、再原子改名”（v1.3 S2-A）：部署、清理与证书续期都先用 `fs.write` 写到同目录的 `<路径>.new` 并核对 sha256，再由固定命令模板 `mv -f '<路径>.new' '<路径>' && exec <路径> …` 改名后执行，续期定时器或前台运行不会读到改写了一半的脚本。sha256 不符时不改名，只删除暂存文件。
 
 ### 内存
 

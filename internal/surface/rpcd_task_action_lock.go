@@ -26,9 +26,12 @@ import (
 // files; os.OpenFile sets O_CLOEXEC, so no child (curl) inherits them.
 
 // actionLockNames maps a task action to its lock file. vps_renew (B3b,
-// task_start_acme_renew) holds only its own lock: a renewal never changes
-// the deployed configuration, so it may run beside a deploy or cleanup
-// action (the VPS-side script serialises renew and cleanup itself).
+// task_start_acme_renew) holds only its own lock: router tasks are already
+// serialised by task.lock, so the only possible overlap is a foreground CLI
+// `homenet vps deploy`, which takes no task.lock. A renewal never changes
+// the deployed configuration, and since S2-A every script upload is staged
+// and renamed atomically, so that overlap is harmless (the VPS-side script
+// serialises renew and cleanup itself).
 var actionLockNames = map[string]string{
 	"vps_deploy":  "vps-deploy.lock",
 	"vps_cleanup": "vps-cleanup.lock",
