@@ -8,7 +8,7 @@ v1.3 起，HomeNet 的完整控制台由独立软件包 `homenet-web` 提供：�
 ## 安装
 
 ```sh
-opkg install homenet_1.0.0-29_*.ipk          # 后端（已安装可跳过）
+opkg install homenet_*.ipk                    # 后端（已安装可跳过）
 opkg install homenet-web_1.0.0-1_all.ipk
 ```
 
