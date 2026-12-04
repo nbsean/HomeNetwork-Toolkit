@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# homenet-web: standalone HomeNet console (LAN only).
+#   enabled  1 = start the dedicated uhttpd instance, 0 = do not start
+#   port     TCP port on the LAN address; 1024-65535, never 80/443/9090
+config homenet_web 'main'
+	option enabled '1'
+	option port '8090'
