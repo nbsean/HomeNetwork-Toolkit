@@ -649,12 +649,44 @@ is_num "$VPS_ID" || die "invalid --vps-id"
 # B3 (VPS-side ACME) issues / renews the pair at this hook point.
 # v1.3 B3c: vps/acme-renew.sh (operator-run, own ACME client) writes the
 # pair to exactly this default path; this hook only checks it, unchanged.
+# v1.3 A3h: the certificate's public key must be the key's (pair_ok), and
+# after the unit (re)starts a bounded TLS handshake must present this
+# certificate (tls_ok, step 3); both need openssl and timeout, used only
+# for vless-ws-tls and only to check (never to create a certificate).
+# pair_ok CRT KEY: the certificate's public key is the key's (never printed).
+# Duplicated byte for byte in deploy-node.sh and acme-renew.sh (neither
+# script sources the other): keep both copies in sync.
+pair_ok() {
+	a=$(openssl x509 -noout -pubkey -in "$1" 2>/dev/null) || return 1
+	b=$(openssl pkey -pubout -in "$2" 2>/dev/null) || return 1
+	[ -n "$a" ] && [ "$a" = "$b" ]
+}
+# tls_ok PORT HOST CRT: a real TLS handshake with 127.0.0.1:PORT (SNI
+# HOST), bounded by timeout 5, completes and presents the installed leaf:
+# sha256 of the DER of the peer certificate == that of CRT's first
+# certificate. CA trust is not checked (the CA may be self-signed or the
+# operator's own). Duplicated byte for byte in deploy-node.sh and
+# acme-renew.sh (neither script sources the other): keep both in sync.
+tls_ok() {
+	tl_want=$(openssl x509 -in "$3" 2>/dev/null) || return 1
+	tl_out=$(timeout 5 openssl s_client -connect "127.0.0.1:$1" -servername "$2" </dev/null 2>/dev/null) || return 1
+	tl_got=$(printf '%s\n' "$tl_out" | openssl x509 2>/dev/null) || return 1
+	{ [ -n "$tl_want" ] && [ -n "$tl_got" ]; } || return 1
+	[ "$(printf '%s\n' "$tl_want" | openssl x509 -outform DER 2>/dev/null | sha256sum | awk '{print $1}')" \
+		= "$(printf '%s\n' "$tl_got" | openssl x509 -outform DER 2>/dev/null | sha256sum | awk '{print $1}')" ]
+}
 tls_cert_hook() {
 	if ! { [ -r "$R$WCERT" ] && [ -s "$R$WCERT" ] && grep -q '^-----BEGIN CERTIFICATE-----' "$R$WCERT"; }; then
 		die "vless-ws-tls needs the operator's TLS certificate for --host at $WCERT (no self-signed certificate in CDN mode); nothing changed"
 	fi
 	if ! { [ -r "$R$WKEY" ] && [ -s "$R$WKEY" ] && grep -q '^-----BEGIN [A-Z ]*PRIVATE KEY-----' "$R$WKEY"; }; then
 		die "vless-ws-tls needs the operator's TLS key for --host at $WKEY; nothing changed"
+	fi
+	for t in openssl timeout; do
+		command -v "$t" >/dev/null 2>&1 || die "vless-ws-tls needs openssl and timeout to check the TLS pair and handshake (missing tool: $t); nothing changed"
+	done
+	if ! pair_ok "$R$WCERT" "$R$WKEY"; then
+		die "vless-ws-tls certificate at $WCERT does not match the key at $WKEY; nothing changed"
 	fi
 }
 if [ "$PROTO" = vless-ws-tls ]; then
@@ -1027,6 +1059,14 @@ until listening && owned; do
 	sleep 1
 done
 say "port $PORT listening"
+# v1.3 A3h: a unit that keeps its socket but cannot serve the pair passes
+# the ownership check; a bounded TLS handshake must present the installed
+# certificate. On failure wstls.tls is not recorded (the next run restarts
+# again); the operator's pair is never changed here.
+if [ "$PROTO" = vless-ws-tls ]; then
+	tls_ok "$PORT" "$WHOST" "$R$WCERT" || die "TLS handshake on 127.0.0.1:$PORT did not complete with the certificate at $WCERT"
+	say "TLS handshake ok"
+fi
 if [ "$PROTO" = vless-ws-tls ] && [ "$TLS_CHANGED" = 1 ]; then
 	printf '%s\n' "$TLSSUM" > "$STATE_DIR/wstls.tls"
 	chmod 600 "$STATE_DIR/wstls.tls"

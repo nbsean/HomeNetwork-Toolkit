@@ -29,12 +29,16 @@
 #   --force; the timer never does.
 # Install: the pair lands exactly where deploy-node.sh tls_cert_hook reads
 #   it, /etc/homenet-xray/tls/<H>.crt (0644) and <H>.key (0600), staged in
-#   the same directory and renamed into place. Only when the bytes changed
+#   the same directory and renamed into place. A certificate whose public
+#   key is not the key's (pair_ok) is refused first: nothing written, no
+#   restart, state unchanged, exit non-zero. Only when the bytes changed
 #   and the deployed vless-ws-tls config uses that pair is
 #   homenet-xray-wstls.service restarted, then the listener-ownership check
-#   of deploy-node.sh runs (the port's ss -p pid == the unit's MainPID). A
-#   failed restart or check restores the previous pair, restarts again and
-#   exits non-zero.
+#   of deploy-node.sh runs (the port's ss -p pid == the unit's MainPID),
+#   then a TLS handshake with 127.0.0.1:<port> (SNI H, timeout 5) must
+#   present the installed leaf (tls_ok). A failed restart or check restores
+#   the previous pair byte for byte, restarts and checks again and exits
+#   non-zero.
 # State: /etc/homenet-xray/acme-state.json, no secrets: host, method,
 #   dns_provider, client, not_after, last_renew, last_result.
 # Lock: the cleanup lock of deploy-node.sh ($STATE_DIR/cleanup.lock, same
@@ -162,8 +166,10 @@ need_client() {
 	[ -n "$CLIENT" ] || die "no ACME client found. Install one yourself, then rerun: acme.sh (https://github.com/acmesh-official/acme.sh, ~/.acme.sh/acme.sh or on PATH) or lego (https://go-acme.github.io/lego/, on PATH). This script never downloads a client; nothing changed"
 }
 need_tools() {
-	for t in openssl cmp sed date systemctl ss awk grep sha256sum; do
-		command -v "$t" >/dev/null 2>&1 || die "required tool missing: $t; nothing changed"
+	# openssl: the certificate / key pair check and the TLS handshake check;
+	# timeout: bounds that handshake. Neither is ever skipped.
+	for t in openssl timeout cmp sed date systemctl ss awk grep sha256sum; do
+		command -v "$t" >/dev/null 2>&1 || die "required tool missing: $t (need openssl and timeout for the pair and TLS handshake checks); nothing changed"
 	done
 }
 # client_get issue|renew: the client's own command; its output goes to
@@ -224,7 +230,9 @@ client_files() {
 
 is_cert() { [ -s "$1" ] && grep -q '^-----BEGIN CERTIFICATE-----' "$1" && openssl x509 -noout -in "$1" >/dev/null 2>&1; }
 is_pkey() { [ -s "$1" ] && grep -q '^-----BEGIN [A-Z ]*PRIVATE KEY-----' "$1"; }
-# pair_ok CRT KEY: the certificate's public key is the key's (never printed)
+# pair_ok CRT KEY: the certificate's public key is the key's (never printed).
+# Duplicated byte for byte in deploy-node.sh and acme-renew.sh (neither
+# script sources the other): keep both copies in sync.
 pair_ok() {
 	a=$(openssl x509 -noout -pubkey -in "$1" 2>/dev/null) || return 1
 	b=$(openssl pkey -pubout -in "$2" 2>/dev/null) || return 1
@@ -306,6 +314,23 @@ owned() {
 	case "$MP" in ''|0|*[!0-9]*) return 1 ;; esac
 	ss "${SSF}p" 2>/dev/null | awk -v p=":$PORT" -v id="pid=$MP," '$4 ~ p"$" && index($0, id) {f=1} END {exit !f}'
 }
+# tls_ok PORT HOST CRT: a real TLS handshake with 127.0.0.1:PORT (SNI
+# HOST), bounded by timeout 5, completes and presents the installed leaf:
+# sha256 of the DER of the peer certificate == that of CRT's first
+# certificate. CA trust is not checked (the CA may be self-signed or the
+# operator's own). Duplicated byte for byte in deploy-node.sh and
+# acme-renew.sh (neither script sources the other): keep both in sync.
+tls_ok() {
+	tl_want=$(openssl x509 -in "$3" 2>/dev/null) || return 1
+	tl_out=$(timeout 5 openssl s_client -connect "127.0.0.1:$1" -servername "$2" </dev/null 2>/dev/null) || return 1
+	tl_got=$(printf '%s\n' "$tl_out" | openssl x509 2>/dev/null) || return 1
+	{ [ -n "$tl_want" ] && [ -n "$tl_got" ]; } || return 1
+	[ "$(printf '%s\n' "$tl_want" | openssl x509 -outform DER 2>/dev/null | sha256sum | awk '{print $1}')" \
+		= "$(printf '%s\n' "$tl_got" | openssl x509 -outform DER 2>/dev/null | sha256sum | awk '{print $1}')" ]
+}
+# restart_verify: restart, the listener-ownership check, then (v1.3 A3h)
+# the TLS handshake check: a unit that keeps its socket but cannot serve
+# the installed pair no longer passes.
 restart_verify() {
 	systemctl restart "$WS_UNIT" || return 1
 	n=0
@@ -314,6 +339,10 @@ restart_verify() {
 		[ "$n" -gt 10 ] && return 1
 		sleep 1
 	done
+	if ! tls_ok "$PORT" "$HOST" "$DST_CRT"; then
+		say "TLS handshake on 127.0.0.1:$PORT did not complete with the installed certificate"
+		return 1
+	fi
 	return 0
 }
 
@@ -325,6 +354,12 @@ apply() {
 	if ! { is_cert "$SRC_CRT" && is_pkey "$SRC_KEY"; }; then
 		[ "$result" = issued ] || write_state client_failed
 		die "the ACME client left no usable certificate / key pair for $HOST; nothing installed"
+	fi
+	# v1.3 A3h: a certificate whose public key is not the key's would be
+	# installed and served as a broken TLS listener: refuse it before any
+	# file, restart or state change
+	if ! pair_ok "$SRC_CRT" "$SRC_KEY"; then
+		die "the ACME client's certificate for $HOST does not match its private key; nothing installed, nothing changed"
 	fi
 	mkdir -p "$TLS_DIR"
 	PREV_CRT="$TLS_DIR/.$HOST.crt.prev" PREV_KEY="$TLS_DIR/.$HOST.key.prev"
@@ -362,10 +397,10 @@ apply() {
 			if restart_verify; then
 				say "previous certificate restored, $WS_UNIT running"
 			else
-				say "previous certificate restored, but $WS_UNIT still does not own port $PORT"
+				say "previous certificate restored, but $WS_UNIT still does not own port $PORT or fails the TLS handshake check"
 			fi
 			write_state rolled_back
-			die "$WS_UNIT failed to restart or does not own port $PORT with the new certificate; previous pair restored"
+			die "$WS_UNIT failed to restart, does not own port $PORT or failed the TLS handshake check with the new certificate; previous pair restored"
 		fi
 		say "$WS_UNIT restarted, port $PORT owned"
 		# the running unit now serves this pair: record it the way
