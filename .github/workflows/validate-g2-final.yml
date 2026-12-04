@@ -7,13 +7,16 @@ name: Validate G2 final gates
 # stays pending and blocks the merge. tests/** is narrowed to the files
 # scripts/g2-final-gates.sh runs (gate 2: tests/engine_parity.py; gate 3:
 # the FILES list) and tests/helpers/**; backup/, .gitattributes and
-# .gitignore are read by those tests. validate.yml still runs every
-# tests/test_*.py on every push and pull request.
+# .gitignore are read by those tests. Those tests also read
+# .github/workflows/validate.yml and every **/*.py; those are not filtered here,
+# and validate.yml (no path filter) runs every tests/test_*.py on every push and
+# pull request.
 on:
   pull_request:
     paths:
       - '.github/workflows/validate-g2-final.yml'
       - 'go.mod'
+      - 'go.sum'
       - 'cmd/**'
       - 'internal/**'
       - 'openclash/**'
@@ -42,6 +45,7 @@ on:
     paths:
       - '.github/workflows/validate-g2-final.yml'
       - 'go.mod'
+      - 'go.sum'
       - 'cmd/**'
       - 'internal/**'
       - 'openclash/**'
