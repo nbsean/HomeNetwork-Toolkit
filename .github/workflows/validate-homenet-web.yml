@@ -2,22 +2,19 @@ name: Validate homenet-web
 # homenet-web (Route A standalone console): reproducible IPK build, package /
 # ACL / SPA static tests, the init-script harness (dash + busybox ash), the
 # apiClient node unit test and Playwright against a local /ubus stub serving
-# the shipped www/ bytes. No repository secrets are used.
+# the shipped www/ bytes. Every test lives in homenet-web/tests and reads only
+# the package and contracts/. No repository secrets are used.
 on:
   push:
     branches: [dev, main]
     paths:
       - 'homenet-web/**'
-      - 'tests/homenet-web/**'
-      - 'tests/test_homenet_web_pkg.py'
-      - 'luci-app-homenet/root/usr/share/rpcd/acl.d/**'
+      - 'contracts/**'
       - '.github/workflows/validate-homenet-web.yml'
   pull_request:
     paths:
       - 'homenet-web/**'
-      - 'tests/homenet-web/**'
-      - 'tests/test_homenet_web_pkg.py'
-      - 'luci-app-homenet/root/usr/share/rpcd/acl.d/**'
+      - 'contracts/**'
       - '.github/workflows/validate-homenet-web.yml'
   workflow_dispatch:
 
@@ -57,23 +54,23 @@ jobs:
       - name: Init-script harness (dash, bash, busybox ash)
         run: |
           sudo apt-get install -y --no-install-recommends busybox >/dev/null
-          sh tests/homenet-web/init_test.sh
-          bash tests/homenet-web/init_test.sh | tail -1
-          busybox sh tests/homenet-web/init_test.sh | tail -1
+          sh homenet-web/tests/init_test.sh
+          bash homenet-web/tests/init_test.sh | tail -1
+          busybox sh homenet-web/tests/init_test.sh | tail -1
 
-      - name: Package / ACL / SPA static tests + apiClient unit test
+      - name: Package / ACL / SPA static tests + apiClient and contract unit tests
         env:
           REQUIRE_NODE: '1'
-        run: python3 -m unittest tests.test_homenet_web_pkg -v
+        run: python3 -m unittest discover -s homenet-web/tests -p 'test_*.py' -v
 
       - name: Install Playwright (pinned lockfile)
-        working-directory: tests/homenet-web/ui
+        working-directory: homenet-web/tests/ui
         run: |
           npm ci --no-audit --no-fund
           npx playwright install --with-deps chromium
 
       - name: Playwright
-        working-directory: tests/homenet-web/ui
+        working-directory: homenet-web/tests/ui
         env:
           CI: '1'
         run: npx playwright test
@@ -83,5 +80,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: homenet-web-playwright
-          path: tests/homenet-web/ui/test-results
+          path: homenet-web/tests/ui/test-results
           retention-days: 7

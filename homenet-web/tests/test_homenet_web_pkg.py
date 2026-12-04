@@ -22,9 +22,24 @@ import tarfile
 import tempfile
 import unittest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.dirname(HERE)
-PKG = os.path.join(REPO, "homenet-web")
+HERE = os.path.dirname(os.path.abspath(__file__))  # homenet-web/tests
+PKG = os.path.dirname(HERE)  # the homenet-web package root
+
+
+def _contracts_dir() -> str:
+    """The repository's contracts/ directory: the only path outside the
+    package these tests read (found by walking up, no ../ chains)."""
+    d = PKG
+    while True:
+        if os.path.isfile(os.path.join(d, "contracts", "README.md")):
+            return os.path.join(d, "contracts")
+        up = os.path.dirname(d)
+        if up == d:
+            raise RuntimeError("contracts/ not found above " + PKG)
+        d = up
+
+
+CONTRACTS = _contracts_dir()
 WWW = os.path.join(PKG, "www")
 ROOT = os.path.join(PKG, "root")
 BUILD = os.path.join(PKG, "build-ipk.sh")
@@ -33,8 +48,8 @@ INIT = os.path.join(ROOT, "etc", "init.d", "homenet-web")
 HOTPLUG = os.path.join(ROOT, "etc", "hotplug.d", "iface", "90-homenet-web")
 UCI = os.path.join(ROOT, "etc", "config", "homenet_web")
 ACL = os.path.join(ROOT, "usr", "share", "rpcd", "acl.d", "homenet-web.json")
-LUCI_ACL = os.path.join(REPO, "luci-app-homenet", "root", "usr", "share", "rpcd", "acl.d", "luci-app-homenet.json")
-TEST_DIR = os.path.join(HERE, "homenet-web")
+TEST_DIR = HERE
+LUCI_ACL = os.path.join(os.path.dirname(CONTRACTS), "luci-app-homenet", "root", "usr", "share", "rpcd", "acl.d", "luci-app-homenet.json")
 
 SPA_FILES = ["index.html", "app.css", "app.js", "api.js", "qr.js"]
 EXPECTED_PAYLOAD = {

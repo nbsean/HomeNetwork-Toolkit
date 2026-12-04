@@ -3,7 +3,7 @@
 """Static guard for the luci-app-homenet LuCI 2 views.
 
 T-C v1.3 S2-C: the full HomeNet console moved to the homenet-web package
-(its own guard lives in tests/test_homenet_web_pkg.py). luci-app-homenet now
+(its own guard lives in homenet-web/tests/test_homenet_web_pkg.py). luci-app-homenet now
 ships only the read-only status card (view/homenet/overview.js, with the
 homenet-web launcher) and the audit view (view/homenet/audit.js). This guard
 scans those shipped sources and fails on persistent browser storage, console

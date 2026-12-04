@@ -15,7 +15,7 @@ const crypto = require('crypto');
 
 const PORT = Number(process.env.QA_PORT || 18791);
 const HOST = '127.0.0.1';
-const WWW = path.resolve(__dirname, '..', '..', '..', '..', 'homenet-web', 'www');
+const WWW = require(path.join(__dirname, '..', '..', 'paths.js')).WWW; // homenet-web/www
 const USER = 'root';
 const PASS = 'qa-fixture-pw';
 const NOW = '2026-01-01T00:00:00Z';
