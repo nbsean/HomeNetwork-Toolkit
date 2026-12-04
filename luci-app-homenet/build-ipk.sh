@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build a standalone OpenWrt .ipk for luci-app-homenet without the SDK.
 #
 # The staged payload below is the single source of truth and is asserted
@@ -12,7 +13,7 @@ set -eu
 
 PKG_NAME=luci-app-homenet
 PKG_VERSION=1.0.0
-PKG_RELEASE=19
+PKG_RELEASE=20
 PKG_ARCH=all
 
 # "<mode> <destination path> [<symlink target>]"; www/ paths come from htdocs/,
@@ -25,19 +26,9 @@ symlink usr/libexec/rpcd/homenet /usr/bin/homenet
 0644 usr/share/luci/menu.d/luci-app-homenet.json
 0644 www/luci-static/resources/view/homenet/overview.js
 0644 www/luci-static/resources/view/homenet/audit.js
-0644 www/luci-static/resources/view/homenet/console.js
-0644 www/luci-static/resources/homenet/hn-core.js
-0644 www/luci-static/resources/homenet/hn-qr.js
-0644 www/luci-static/resources/homenet/hn-common.js
-0644 www/luci-static/resources/homenet/hn-app.js
-0644 www/luci-static/resources/homenet/hn.css
-0644 www/luci-static/resources/homenet/hn-orchestrate.js
-0644 www/luci-static/resources/homenet/hn-inbound.js
-0644 www/luci-static/resources/homenet/hn-nezha.js
 0644 usr/lib/lua/luci/controller/homenet.lua
 0644 usr/lib/lua/luci/view/homenet/overview.htm
 0644 usr/lib/lua/luci/view/homenet/audit.htm
-0644 usr/lib/lua/luci/view/homenet/console.htm
 "
 
 die() {
@@ -123,17 +114,6 @@ done
 staged=$(cd "$data_dir" && find . \( -type f -o -type l \) | sed 's#^\./##' | LC_ALL=C sort)
 expected=$(printf '%s\n' "$MANIFEST" | awk 'NF { print $2 }' | LC_ALL=C sort)
 [ "$staged" = "$expected" ] || die "staged payload differs from manifest"
-# The nezha-dash attribution must survive the strip in the first two lines.
-css_head=$(head -n 2 "$data_dir/www/luci-static/resources/homenet/hn.css")
-case "$css_head" in
-	*nezha-dash*) ;;
-	*) die "hn.css lost the nezha-dash attribution in lines 1-2" ;;
-esac
-case "$css_head" in
-	*@hamster1963*) ;;
-	*) die "hn.css lost the @hamster1963 attribution in lines 1-2" ;;
-esac
-
 installed_size=$(du -sk "$data_dir" | awk '{ print $1 }')
 
 cat > "$ctrl_dir/control" <<EOF
@@ -147,7 +127,7 @@ Priority: optional
 Maintainer: HomeNetwork Toolkit
 Architecture: $PKG_ARCH
 Installed-Size: $installed_size
-Description: LuCI views and console for HomeNetwork Toolkit
+Description: LuCI status card and homenet-web launcher for HomeNetwork Toolkit
 EOF
 
 # postinst/postrm: keep identical to the Makefile defines (see the comment
