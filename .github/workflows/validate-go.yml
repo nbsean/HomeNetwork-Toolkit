@@ -65,8 +65,43 @@ jobs:
       - name: go vet
         run: go vet ./...
 
-      - name: go test (arch + redact)
-        run: go test ./...
+      - name: go test -json (single plain pass, all packages)
+        # One uncached pass replaces the former `go test ./...`, the -v pass
+        # over platform/runtime/txn/task/redact/surface/cmd and the -v pass
+        # over internal/policy; the next step checks the JSON events.
+        run: |
+          set -o pipefail
+          go test -json -count=1 ./... | tee /tmp/go-test.json > /dev/null
+
+      - name: go test -json evidence (no FAIL; cross-process lock and tsv-mapped policy tests never SKIP)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          j=/tmp/go-test.json
+          # a missing, empty or non-JSON file must not pass
+          jq -e -s 'length > 0' "$j" > /dev/null
+          n() { jq -s "[.[] | select(.Test != null and .Action == \"$1\")] | length" "$j"; }
+          echo "--- summary: $(n pass) PASS, $(n skip) SKIP, $(n fail) FAIL (tests incl. subtests)"
+          echo "--- per-test results (platform/runtime/txn/task/redact/surface/policy, cmd/homenet)"
+          jq -r 'select(.Test != null and (.Action == "pass" or .Action == "fail" or .Action == "skip")
+                   and (.Package | test("/(internal/(platform|runtime|txn|task|redact|surface|policy)|cmd/homenet)(/|$)")))
+                 | "--- \(.Action | ascii_upcase): \(.Test) (\(.Package))"' "$j"
+          echo "--- SKIP summary (all packages)"
+          jq -r 'select(.Test != null and .Action == "skip") | "--- SKIP: \(.Test) (\(.Package))"' "$j" | grep . || echo "no SKIP"
+          fails=$(jq -r 'select(.Action == "fail" or .Action == "build-fail") | "\(.Package // .ImportPath) \(.Test // "(package)")"' "$j")
+          if [ -n "$fails" ]; then
+            echo "FAIL events:"; echo "$fails"
+            echo "--- output of failed tests/packages (last 400 lines)"
+            jq -r -s '[.[] | select(.Action == "fail") | "\(.Package)|\(.Test // "")"] as $f
+                      | .[] | select(.Action == "output" and ("\(.Package)|\(.Test // "")" as $k | any($f[]; . == $k)))
+                      | .Output' "$j" | tail -n 400
+            exit 1
+          fi
+          xp=$(jq -r 'select(.Action == "skip" and .Test != null and (.Test | test("^(TestInteropWithFlockBinary|TestAdoptChild)"))) | "\(.Package) \(.Test)"' "$j")
+          if [ -n "$xp" ]; then echo "$xp"; echo "cross-process lock test was skipped"; exit 1; fi
+          tsv=$(jq -r 'select(.Action == "skip" and .Test != null and (.Package | test("/internal/policy(/|$)")) and (.Test | test("^Test(TC|TB)_"))) | "\(.Package) \(.Test)"' "$j")
+          if [ -n "$tsv" ]; then echo "$tsv"; echo "a tsv-mapped policy test was skipped"; exit 1; fi
+          echo "evidence OK"
 
       - name: staging-promote strict checks on tmpfs (C4-b, no false positive; SKIP is a failure)
         run: |
@@ -78,24 +113,6 @@ jobs:
       - name: go test -race (fault seams; cgo only for the race detector, release builds stay CGO_ENABLED=0)
         # -timeout 20m: internal/surface alone ran ~600 s under -race (default 10m cap).
         run: CGO_ENABLED=1 go test -race -count=1 -timeout 20m ./...
-
-      - name: go test -v (platform/runtime/txn/task/redact cross-process cases, PASS/SKIP visible)
-        run: |
-          go test -count=1 -v ./internal/platform/... ./internal/runtime/... ./internal/txn/... ./internal/task/... ./internal/redact/... ./internal/surface/... ./cmd/homenet/... 2>&1 | tee /tmp/go-test-v.log
-          test "${PIPESTATUS[0]}" -eq 0
-          echo "--- SKIP summary (must not include cross-process lock cases) ---"
-          grep -- '--- SKIP' /tmp/go-test-v.log || echo "no SKIP"
-          if grep -E -- '--- SKIP: (TestInteropWithFlockBinary|TestAdoptChild)' /tmp/go-test-v.log; then
-            echo "cross-process lock test was skipped"; exit 1
-          fi
-
-      - name: go test -v internal/policy (per-test PASS evidence for the tsv mapping, PR-G4 C5)
-        run: |
-          set -o pipefail
-          go test -count=1 -v ./internal/policy/... 2>&1 | grep -E '^(--- (PASS|FAIL|SKIP)|ok|FAIL|PASS$)' | tee /tmp/go-policy-v.log
-          if grep -E -- '--- SKIP: Test(TC|TB)_' /tmp/go-policy-v.log; then
-            echo "a tsv-mapped policy test was skipped"; exit 1
-          fi
 
       - name: external dependency whitelist (<=2 modules, yaml only)
         run: |
