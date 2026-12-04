@@ -132,16 +132,29 @@
     return { cls: 'green', text: '全部合规通过', fail: 0, warn: 0 };
   }
   /* A2: two separate facts. draft vs saved (local) and saved vs running
-     (audit_v4 mode / not_applied / intent_drift + status pending tx). */
+     (audit_v4 mode / not_applied / intent_drift / live findings + status
+     pending tx). Live findings (report.go liveFindings): config_missing /
+     config_drift / config_unparsable compare the running config with the
+     applied generation; live.* re-checks it against the saved intent, so
+     those count only when the saved intent is the applied one. */
+  const LIVE_CODES = ['config_missing', 'config_drift', 'config_unparsable'];
+  function liveFail(a, scope) {
+    return (a.findings || []).find(f => f.status === 'fail' &&
+      (scope === 'config' ? LIVE_CODES.indexOf(f.id) >= 0 : /^live\./.test(f.detail || '')));
+  }
   function driftLines() {
     const n = dirtyCount(), a = S.audit, st = S.status || {};
     const out = [n ? { cls: 'amber', id: 'driftDraft', text: n + ' 项未保存改动' } : { cls: 'green', id: 'driftDraft', text: '草稿与已保存一致' }];
-    let run;
+    const mismatch = (f) => ({ cls: 'red', text: '运行配置与已生效版本不一致（' + f.id + '）' });
+    let run, lf;
     if (!a || a.error) run = { cls: 'red', text: '运行状态未知：审计不可用' };
     else if (a.mode === 'v3') run = { cls: 'amber', text: '运行中为 v3 配置（未启用 v4）' };
     else if (a.mode === 'invalid') run = { cls: 'red', text: '已保存的策略无效，未生效' };
     else if (a.not_applied || !a.generation_id) run = { cls: 'amber', text: '已保存，尚未生效' };
+    else if ((lf = liveFail(a, 'config'))) run = mismatch(lf);
     else if (a.intent_drift) run = { cls: 'amber', text: '已保存/已同步，尚未生效（与运行中不一致）' };
+    else if ((lf = liveFail(a, 'live'))) run = mismatch(lf);
+    else if (st.pending_tx) run = { cls: 'amber', text: '运行状态待确认（有未完成事务）' };
     else run = { cls: 'green', text: '已生效（与运行中一致）' };
     run.id = 'driftRun';
     out.push(run);
@@ -571,7 +584,7 @@
             : '<div class="row-list">' + d.subs.map((ap, i) => {
                 const sec = secretOf(ap.subscription_ref);
                 return '<div class="item-row"><div class="item-main"><div class="item-title"><span>' + esc(ap.label) + '</span>' +
-                  '<span class="pill">' + esc(ROLE_ZH[ap.role] || ap.role) + ' · 优先级 ' + ap.priority + '</span>' +
+                  '<span class="pill">' + esc(ROLE_ZH[ap.role] || ap.role) + ' · 优先级 ' + esc(ap.priority) + '</span>' +
                   (d.sub_primary === ap.id ? '<span class="pill accent">主订阅</span>' : '') + '</div>' +
                   '<div class="item-meta">' + (sec.configured ? '已配置' + (sec.host_masked ? ' · ' + esc(sec.host_masked) : '') + (sec.fp ? ' · #' + esc(sec.fp) : '') : '<span style="color:var(--red);">未配置订阅链接</span>') +
                   (ap.regions.length ? ' · 地区：' + esc(ap.regions.map(r => REGION_ZH[r] || r).join('/')) : '') + '</div></div>' +
@@ -738,9 +751,9 @@
         '<div class="notice green" style="margin-bottom:14px;">预检通过 · 候选代际 <strong class="mono">' + esc(cand) + '</strong></div>' +
         '<div class="table-wrap" style="margin-bottom:14px;"><table class="clean-table"><thead><tr><th style="width:130px;">变更维度</th><th>预检摘要（render_report）</th></tr></thead><tbody>' +
           (hasCap('network_preset') ? '<tr><td>网络预设</td><td>' + esc((PRESETS[d.general.network_preset || 'standard'] || {}).zh || '—') + '</td></tr>' : '') +
-          '<tr><td>上游订阅</td><td>' + (report.subs ? report.subs + ' 个订阅源' : '0 · 纯自建模式（无订阅兜底组）') + '</td></tr>' +
-          '<tr><td>自建落地</td><td>' + report.self_nodes + ' 个节点 · ' + report.self_pools + ' 个落地池</td></tr>' +
-          '<tr><td>外部回连</td><td>' + report.listeners + ' 个入口</td></tr>' +
+          '<tr><td>上游订阅</td><td>' + (report.subs ? esc(report.subs) + ' 个订阅源' : '0 · 纯自建模式（无订阅兜底组）') + '</td></tr>' +
+          '<tr><td>自建落地</td><td>' + esc(report.self_nodes) + ' 个节点 · ' + esc(report.self_pools) + ' 个落地池</td></tr>' +
+          '<tr><td>外部回连</td><td>' + esc(report.listeners) + ' 个入口</td></tr>' +
           (report.findings.length ? '<tr><td>预检提醒</td><td>' + report.findings.map(f => '<span class="pill ' + (f.severity === 'fail' ? 'red' : 'amber') + '" style="margin:0 4px 4px 0;">' + esc(f.code) + '</span>').join('') + '</td></tr>' : '') +
         '</tbody></table></div>' +
         (report.can_apply ? '' : '<div class="notice red" style="margin-bottom:10px;"><span>预检发现阻断项，无法应用；请先修正草稿。</span></div>') +
@@ -792,7 +805,7 @@
         '<span>现象</span><span>' + esc(a.detail) + '</span>' +
         '<span>可能原因</span><span>' + esc(a.likely_cause) + '</span>' +
         (a.changed_keys.length ? '<span>相关改动</span><span>' : '<span></span><span>') + a.changed_keys.map(k => '<span class="pill" style="margin:0 4px 4px 0;">' + esc(k) + '</span>').join('') + '</span>' +
-        (a.downtime_s != null ? '<span>断网时长</span><span>共 ' + a.downtime_s + ' 秒（含恢复 ' + a.restore_s + ' 秒）</span>' : '') +
+        (a.downtime_s != null ? '<span>断网时长</span><span>共 ' + esc(a.downtime_s) + ' 秒（含恢复 ' + esc(a.restore_s) + ' 秒）</span>' : '') +
       '</div>',
       '<button type="button" class="btn" id="atClose">关闭</button><button type="button" class="btn primary" id="atEdit">返回修改草稿</button>',
       () => {
@@ -820,7 +833,7 @@
               '<div class="card-title-row" style="justify-content:space-between;margin-bottom:10px;"><div class="card-title-row"><h3 class="card-title">' + esc(ln.label) + '</h3>' +
                 '<span class="pill ' + (ln.mode === 'public' ? 'amber' : 'accent') + '">' + (ln.mode === 'public' ? '公网直连' : '本地 / VPN') + '</span></div>' + wan + '</div>' +
               '<div class="listener-meta-grid">' +
-                '<div><span class="listener-meta-label">监听地址与端口</span><span class="mono">' + esc(ln.bind) + ':' + ln.port + '</span></div>' +
+                '<div><span class="listener-meta-label">监听地址与端口</span><span class="mono">' + esc(ln.bind) + ':' + esc(ln.port) + '</span></div>' +
                 '<div><span class="listener-meta-label">传输协议</span>' + esc(PROTO_ZH[ln.protocol] || ln.protocol) + '</div>' +
                 '<div><span class="listener-meta-label">分流模式</span>' + (ln.routing === 'split_isolated' ? '完整分流并隔离管理口' : '仅回家直连') + '</div>' +
                 '<div><span class="listener-meta-label">外部访问入口</span><span class="mono">' + esc(ln.endpoint_masked || '导出时临时填写') + '</span></div>' +
@@ -948,7 +961,7 @@
       $('modalBody').innerHTML =
         '<div class="grid-2">' +
           '<div class="field"><label class="field-label" for="dVps">目标 VPS</label><select class="select" id="dVps">' +
-            vpsList.map(v => '<option value="' + v.id + '"' + (v.id === f.vps_id ? ' selected' : '') + '>#' + v.id + (v.name ? ' ' + esc(v.name) : '') + '</option>').join('') + '</select></div>' +
+            vpsList.map(v => '<option value="' + esc(v.id) + '"' + (v.id === f.vps_id ? ' selected' : '') + '>#' + esc(v.id) + (v.name ? ' ' + esc(v.name) : '') + '</option>').join('') + '</select></div>' +
           '<div class="field"><label class="field-label" for="dProto">协议</label><select class="select" id="dProto">' +
             protos.filter(p => !/-cdn$/.test(p)).map(p => '<option value="' + p + '"' + (p === f.protocol ? ' selected' : '') + '>' + esc(PROTO_ZH[p] || p) + '</option>').join('') +
             (cdnProtos.length ? '<option value="' + (isCdn() ? f.protocol : cdnProtos[0]) + '"' + (isCdn() ? ' selected' : '') + '>VLESS + TLS 经 CDN</option>' : '') +
@@ -1038,7 +1051,7 @@
     let mode = 'remove', proto = managed[0] || 'hysteria2', pat = '';
     function draw() {
       $('modalBody').innerHTML =
-        '<div class="field"><span class="field-label">清理目标</span><div class="mono" style="font-size:13px;">#' + v.id +
+        '<div class="field"><span class="field-label">清理目标</span><div class="mono" style="font-size:13px;">#' + esc(v.id) +
           ' · 受管服务：' + esc(managed.length ? managed.map(p => PROTO_ZH[p] || p).join('、') : '无') + '</div></div>' +
         '<div class="field"><span class="field-label">清理方式</span>' +
           '<label class="check-pill block' + (mode === 'remove' ? ' sel' : '') + '" style="margin-bottom:8px;"><input type="radio" name="cm" value="remove"' + (mode === 'remove' ? ' checked' : '') + '>' +
@@ -1054,8 +1067,8 @@
           '<li>路由器上引用该 VPS 的节点<strong>不会被删除</strong>，请在「线路与分流」手动移除后再「检查并生效」；</li>' +
           '<li>不会修改 VPS 或路由器的<strong>防火墙</strong>规则，已放行的端口需自行关闭。</li></ul></span></div>' +
         patField('cmPat', pat) +
-        '<div class="field" style="margin-top:14px;"><label class="field-label" for="cmId">输入 VPS ID <span class="mono">' + v.id + '</span> 以确认</label>' +
-          '<input class="input" id="cmId" inputmode="numeric" autocomplete="off" placeholder="' + v.id + '"></div>';
+        '<div class="field" style="margin-top:14px;"><label class="field-label" for="cmId">输入 VPS ID <span class="mono">' + esc(v.id) + '</span> 以确认</label>' +
+          '<input class="input" id="cmId" inputmode="numeric" autocomplete="off" placeholder="' + esc(v.id) + '"></div>';
       document.querySelectorAll('input[name="cm"]').forEach(r => r.addEventListener('change', () => { mode = r.value; const t = $('cmId').value; draw(); $('cmId').value = t; sync(); }));
       const ps = $('cmProto'); if (ps) ps.addEventListener('change', () => { proto = ps.value; });
       $('cmPat').addEventListener('input', (e) => { pat = e.target.value; sync(); });
@@ -1195,10 +1208,10 @@
           (nz.vps.length ? '' : '<div class="card-sub">' + (nz.configured ? '白名单内暂无服务器。' : '尚未配置节点面板，或尚未拉取。') + '</div>') +
           '<div class="row-list">' + nz.vps.map(v =>
             '<div class="item-row"><div class="item-main"><div class="item-title"><span class="dot ' + (v.status === 'online' ? 'green' : 'red') + '"></span>' +
-              '<span>#' + v.id + (v.name ? ' ' + esc(v.name) : '') + '</span><span class="pill ' + (v.status === 'online' ? 'green' : 'amber') + '">' + (v.status === 'online' ? '在线' : '离线') + '</span></div>' +
+              '<span>#' + esc(v.id) + (v.name ? ' ' + esc(v.name) : '') + '</span><span class="pill ' + (v.status === 'online' ? 'green' : 'amber') + '">' + (v.status === 'online' ? '在线' : '离线') + '</span></div>' +
               '<div class="item-meta">' + esc(v.load) + ' · 受管服务：' + esc(v.managed.length ? v.managed.map(p => PROTO_ZH[p] || p).join('、') : '无') + '</div></div>' +
-              '<div class="item-actions"><button type="button" class="btn sm btn-dep" data-id="' + v.id + '">部署</button>' +
-                (cleanupOn ? '<button type="button" class="btn ghost danger-text sm btn-cln" data-id="' + v.id + '">清理</button>' : '') +
+              '<div class="item-actions"><button type="button" class="btn sm btn-dep" data-id="' + esc(v.id) + '">部署</button>' +
+                (cleanupOn ? '<button type="button" class="btn ghost danger-text sm btn-cln" data-id="' + esc(v.id) + '">清理</button>' : '') +
               '</div></div>').join('') + '</div>' +
         '</section>' +
 
@@ -1210,7 +1223,7 @@
               (ac.hosts.length
                 ? '<div class="row-list">' + ac.hosts.map((h, i) =>
                     '<div class="item-row"><div class="item-main"><div class="item-title"><span class="mono">' + esc(h.host) + '</span></div>' +
-                      '<div class="item-meta">VPS #' + h.vps_id + (ac.last && ac.last.at ? ' · 本次会话内最近一次续期结果：' + esc(ac.last.result_code || ac.last.state) + '（' + esc(ac.last.at) + '）' : '') + '</div></div>' +
+                      '<div class="item-meta">VPS #' + esc(h.vps_id) + (ac.last && ac.last.at ? ' · 本次会话内最近一次续期结果：' + esc(ac.last.result_code || ac.last.state) + '（' + esc(ac.last.at) + '）' : '') + '</div></div>' +
                       '<div class="item-actions"><button type="button" class="btn sm btn-renew" data-idx="' + i + '">立即续期</button></div></div>').join('') + '</div>'
                 : '<div class="card-sub">尚无使用自有域名的 CDN 节点；部署「VLESS + TLS 经 CDN」后会出现在这里。</div>') +
             '</section>'

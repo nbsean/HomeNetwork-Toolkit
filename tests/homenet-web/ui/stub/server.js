@@ -55,7 +55,7 @@ function fixtureIntent() {
 }
 
 function reset(over) {
-  // audit: live (saved vs applied revision) | pass | fail | failwarn | error | malformed | v3
+  // audit: live (saved vs applied revision) | pass | fail | failwarn | compile | livefail | error | malformed | v3
   scn = Object.assign({ contract_max: 3, caps: true, taskPolls: 2, renewReason: 'action_busy', audit: 'live', applied: true, pendingTx: false, pins: false }, over || {});
   sessions = new Set();
   tasks = {};
@@ -131,8 +131,10 @@ function audit() {
     case 'malformed': return env('audit_v4', { mode: 'v4' });
     case 'v3': return env('audit_v4', { mode: 'v3', pass: true, intent_drift: false, generation_id: null, findings: [], summary: { fail: 0, warn: 0, info: 0 } });
     case 'pass': return body([f('core_version', 'info', 'core')]);
-    case 'fail': return body([f('live_config_mismatch', 'fail', 'config')]);
-    case 'failwarn': return body([f('live_config_mismatch', 'fail', 'config'), f('relay_spof', 'warn', 'self_pools'), f('core_version', 'info', 'core')]);
+    case 'fail': return body([f('config_drift', 'fail', 'config')]);
+    case 'compile': return body([f('compile', 'fail', 'config')]);
+    case 'livefail': return body([f('i3_relay_dialer', 'fail', 'live.i3_relay_dialer')]);
+    case 'failwarn': return body([f('config_drift', 'fail', 'config'), f('relay_spof', 'warn', 'self_pools'), f('core_version', 'info', 'core')]);
     default:
       if (!appliedRev) return body([f('not_applied', 'info', 'generation')], { generation_id: null });
       return body([], { intent_drift: appliedRev !== rev });

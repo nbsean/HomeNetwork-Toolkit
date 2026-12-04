@@ -345,8 +345,38 @@ test('A2 drift: never applied, v3 mode, in sync and pending transaction', async 
   await page.click('#btnLogout');
   await reset(page, { pendingTx: true });
   await login(page);
-  await expect(page.locator('#driftRun')).toHaveText('已生效（与运行中一致）');
+  await expect(page.locator('#driftRun')).toHaveText('运行状态待确认（有未完成事务）');
+  await expect(page.locator('#driftRun .dot')).toHaveClass(/amber/);
+  await expect(page.locator('#driftRun')).not.toContainText('已生效（');
   await expect(page.locator('#driftTx')).toHaveText('有未完成事务');
+});
+
+test('A2 drift: a config / live.* fail finding is a red running-config mismatch, never "一致"', async ({ page }) => {
+  for (const [audit, code] of [['fail', 'config_drift'], ['livefail', 'i3_relay_dialer']]) {
+    await reset(page, { audit });
+    await login(page);
+    const run = page.locator('#driftRun');
+    await expect(run).toHaveText(`运行配置与已生效版本不一致（${code}）`);
+    await expect(run).not.toContainText('已生效（');
+    await expect(run).not.toContainText('与运行中一致');
+    await expect(run.locator('.dot')).toHaveClass(/red/);
+    await page.click('#btnLogout');
+  }
+});
+
+test('A2 drift: the same fail finding with a pending transaction stays red', async ({ page }) => {
+  await reset(page, { audit: 'fail', pendingTx: true });
+  await login(page);
+  await expect(page.locator('#driftRun .dot')).toHaveClass(/red/);
+  await expect(page.locator('#driftRun')).toContainText('config_drift');
+  await expect(page.locator('#driftTx')).toBeVisible();
+});
+
+test('A2 drift: a non-live fail (compile) keeps the running line separate from the red audit pill', async ({ page }) => {
+  await reset(page, { audit: 'compile' });
+  await login(page);
+  await expect(page.locator('#driftRun')).toHaveText('已生效（与运行中一致）');
+  await expect(page.locator('#btnToggleAudit')).toContainText('1 项失败');
 });
 
 test('A3 via: an upstream change keeps both pinned relay regions; the region warning blocks until acknowledged', async ({ page }) => {
