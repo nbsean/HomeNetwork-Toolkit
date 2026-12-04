@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Known issue: apply recovery signal race (fixed)
 
 > Note (PR-G4): since G4 there is no python engine and no bash `homenet`; the native Go transaction layer (`internal/txn`) carries the fix (blueprint part 2 B.9). The text below is kept as the historical record.
@@ -51,3 +52,7 @@ terminate the process between recovery completion and the final exit code,
 and must never re-enter recovery. In Go, keep `signal.Notify` installed (or
 switch to `signal.Ignore`) until after the final exit code is decided. Never
 call `signal.Reset`/`signal.Stop` before the process exits.
+
+---
+
+This document is licensed under GPL-3.0-or-later.

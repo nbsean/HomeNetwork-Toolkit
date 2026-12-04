@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # 路线图（HomeNetwork-Toolkit）
 
 ## 已完成（`dev` 分支 · v0.3.1）
@@ -37,3 +38,7 @@
 - **AnyTLS**（Out of Scope）
 - **TUIC v5**（Out of Scope）
 - **Shadowsocks 2022**（Out of Scope）
+
+---
+
+本文档以 GPL-3.0-or-later 授权发布。
