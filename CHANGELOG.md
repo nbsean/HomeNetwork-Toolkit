@@ -6,7 +6,7 @@
 
 ### 新增
 
-- Contract v3 基础（v1.3 B1，只做增量）：`status` 与 `intent_get` 新增 `contract_max: 3` 与结构化的 `capabilities` 功能表：`vps_protocols`（当前为 `["hysteria2","vless-reality"]`）、`vps_cleanup`、`probe_scope`、`network_preset`（均为 `true`）、`acme`、`ca_fingerprint`（均为 `false`）。`status.capabilities` 只含这几个键；`intent_get.capabilities` 原有的协议表、`features` 与 `limits` 保持不变，只增加这几个键。
+- Contract v3 基础（v1.3 B1，只做增量）：`status` 与 `intent_get` 新增 `contract_max: 3` 与结构化的 `capabilities` 功能表：`vps_protocols`（B1 时为 `["hysteria2","vless-reality"]`）、`vps_cleanup`、`probe_scope`、`network_preset`（均为 `true`）、`acme`、`ca_fingerprint`（B1 时均为 `false`；1.3.0 中已分别扩展为含 `vless-ws-tls` / `true`，见下文）。`status.capabilities` 只含这几个键；`intent_get.capabilities` 原有的协议表、`features` 与 `limits` 保持不变，只增加这几个键。
   - **兼容性决定**：`contract` 仍为 `2`。LuCI 1.0.0-16 / 1.0.0-18 以 `contract === 2` 判断是否显示 v2 控件，改为 3 会让它们在新后端上隐藏。新客户端必须通过 `capabilities`（和 `contract_max`）做功能检测，不应再依赖 `contract` 的取值。
   - 新增以 cb2385a（v1.2.0）录制的 v2 兼容金标准：逐一调用 v1 / v2 方法与参数，结果除上述新增键外完全一致；同时固定 `task_status` 的 `result`、`warn_codes`、`attribution` 与清理结果的结构。
 - `task_start_probe` 的 `groups` 也可传 JSON 字符串数组（与逗号分隔字符串等价，仍最多 4 个）；存在 v4 代际（已应用或已暂存）时，组名须为其中实际存在的策略组，否则返回 `E_VALIDATION`（路径 `groups`，不回显组名）。没有 v4 代际时仍只做格式检查。
@@ -68,10 +68,11 @@
   - CA 证书指纹 `ca_sha256`：已按 [docs/ca-fingerprint.md](docs/ca-fingerprint.md) 的方法在测试证书链上算出并核对，但没有路由器上的客户端实际用它连接。
   - `task_start_probe` 的 `groups` 以 JSON 数组形式经 ubus / rpcd 到达（见上文，依据源码，尚未在实机上验证）。
 - **证书配对检查与加密私钥**：私钥带口令加密时，配对检查调用的 `openssl` 可能提示输入口令，而不是直接判为不匹配；请使用不加密的私钥（v1.3.1 改为不提示、直接拒绝）。`deploy-node.sh` 握手检查失败时以非零退出，此时服务仍以管理员提供的证书对运行，但提示中没有说明这一点（v1.3.1 补充）。
-- **内存**：在上述测试路由器上（`homenet` 1.0.0-31，每 0.25 秒采样），`homenet` 进程峰值 VmHWM 在 `sync` 时约 7.3 MiB（7,500 kB），`apply` 时约 11.0 MiB（11,304 kB），失败回滚时约 9.3 MiB（9,544 kB），均低于 20 MiB 目标，全程无 OOM。`sync` 期间 MemAvailable 最低约 16.6 MiB（17,044 kB），出现在内核静态预检（`mihomo -t`，当时有两个内核进程）期间；该窗口之外最低约 32.6 MiB（33,348 kB），因此这次低谷来自内核进程，而不是 `homenet`，与对 1.2.0 中约 11.3 MiB 低谷的推断一致。`homenet-web` 的第二个 uhttpd 实例 VmRSS 约 0.8 MiB（804–844 kB），VmHWM 920 kB。离线测量（Docker，linux/amd64 静态二进制）中 `homenet sync` 峰值约 11.7–12.0 MiB，其中 `homenet help` 本身约 10.9 MiB。
+- **内存**：在上述测试路由器上（`homenet` 1.0.0-31，每 0.25 秒采样），`homenet` 进程峰值 VmHWM 在 `sync` 时约 7.3 MiB（7,500 kB），`apply` 时约 11.0 MiB（11,304 kB），显式回滚（`task_start_rollback`）时约 9.3 MiB（9,544 kB），均低于 20 MiB 目标，全程无 OOM。`sync` 期间 MemAvailable 最低约 16.6 MiB（17,044 kB），出现在内核静态预检（`mihomo -t`，当时有两个内核进程）期间；该窗口之外最低约 32.6 MiB（33,348 kB），因此这次低谷来自内核进程，而不是 `homenet`，与对 1.2.0 中约 11.3 MiB 低谷的推断一致。`homenet-web` 的第二个 uhttpd 实例 VmRSS 约 0.8 MiB（804–844 kB），VmHWM 920 kB。离线测量（Docker，linux/amd64 静态二进制）中 `homenet sync` 峰值约 11.7–12.0 MiB，其中 `homenet help` 本身约 10.9 MiB。
 - `acme-renew.sh`：对未到期证书执行 `renew --force` 后若回滚，之后的定时续期判为未到期而不会自愈，见 [docs/acme-renew.md](docs/acme-renew.md)。
 - 1.2.0 的出口探测限流、VPS 清理计数、弱网预设与命令行告警码四项已在本版本修复（见上文）；`.local` SNI 沿用、第 0 条 QUIC 拒绝规则，以及 1.1.0 的 HY2-F2、UDP 端口需手动放行与沿用 1.0.0 的主题问题仍然有效。
 - **v1.3.1 计划**：证书配对检查不再提示输入口令（加密私钥直接拒绝）并补充部署失败提示；`--uninstall` 清理残留的 `*.new` 暂存文件，命令模板中的脚本路径加引号；控制台端到端测试补充 `intent_set` / `task_start_apply` 载荷断言；运行环境检测的归因说明与部署 / 续期并发的文档说明；LuCI 状态卡片无权读取 `homenet_web` 配置时给出安装提示；日志、代码注释中残余的非中性用语，以及 `homenet-web` 内 `qr.js` 文件头注释的来源说明（该文件为本项目原创）。
+
 ## 1.2.0（2026-12-03）
 
 包版本：`homenet` 1.0.0-24，`luci-app-homenet` 1.0.0-18（rpcd ACL 的 admin 组新增 `task_start_vps_cleanup`）。许可：GPL-3.0-or-later。
