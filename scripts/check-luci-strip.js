@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Zero-dependency proof that the luci-app-homenet build-time strip
 // (luci-app-homenet/strip.awk, run by build-ipk.sh) changed no code.
 //
@@ -11,9 +12,8 @@
 //        this token" flag of every token (automatic semicolon insertion only
 //        depends on whether a line terminator separates two tokens).
 //   css: comments removed and whitespace runs collapsed, both sides identical.
-// It also asserts that each shipped file is no larger than its source and, for
-// any hn.css (none ships since v1.3 S2-C), that the nezha-dash / @hamster1963
-// attribution stays in its first two lines. Exit 1 on any difference. Syntax is checked separately (node --check).
+// It also asserts that each shipped file is no larger than its source. Exit 1 on
+// any difference. Syntax is checked separately (node --check).
 'use strict';
 
 const fs = require('fs');
@@ -148,13 +148,6 @@ function main() {
       } else {
         if (normCss(a) !== normCss(b)) throw new Error('css differs after comment/whitespace normalisation');
         verdict = 'CSS_EQUAL';
-        if (rel.endsWith('/hn.css')) {
-          const head = b.split('\n').slice(0, 2).join('\n');
-          if (!head.includes('nezha-dash') || !head.includes('@hamster1963')) {
-            throw new Error('hn.css lines 1-2 lost the nezha-dash / @hamster1963 attribution');
-          }
-          verdict += ' ATTRIBUTION_KEPT';
-        }
       }
       if (Buffer.byteLength(b) > Buffer.byteLength(a)) throw new Error('shipped file larger than its source');
     } catch (e) {
