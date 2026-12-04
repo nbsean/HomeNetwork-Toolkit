@@ -20,7 +20,8 @@
 
 ### luci-app-homenet
 
-- 状态卡片：当前账号无权读取 `homenet_web` 配置时，显示“当前账号无权读取 homenet_web 配置（需要 luci-app-homenet 读权限），无法显示控制台入口。”，不再误显示安装提示；运行状态与审计行照常显示。LuCI 2 与 LuCI 1 页面行为一致。
+- 状态卡片：当前账号无权读取 `homenet_web` 配置时，显示“当前账号无权读取 homenet_web 配置（需要 luci-app-homenet 读权限），无法显示控制台入口。”，不再误显示安装提示；运行状态与审计行照常显示。LuCI 2 页面按 `uci get` 的返回区分：无权限（ubus 状态 6，或 JSON-RPC -32002）显示上述提示，配置不存在（ubus 状态 4）仍显示安装提示；LuCI 1 页面先以当前登录会话检查 `homenet_web` 的读权限，无权限时显示同一提示。
+
 ## 1.3.0（2026-12-04）
 
 包版本：`homenet` 1.0.0-31，`luci-app-homenet` 1.0.0-21（rpcd ACL 的 admin 组新增 `task_start_acme_renew`；精简为状态卡片与控制台入口），新增 `homenet-web` 1.0.0-2。许可：GPL-3.0-or-later。

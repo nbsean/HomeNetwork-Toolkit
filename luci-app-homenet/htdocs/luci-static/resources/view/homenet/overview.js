@@ -34,17 +34,20 @@ var callAuditV4 = rpc.declare({
 	expect: { }
 });
 
-// rpcd answers NOT_FOUND for an absent /etc/config/homenet_web, which LuCI rpc
-// (default reject: false) resolves to the expect default {}: "homenet-web not
-// installed". A read the session's ACL denies rejects with JSON-RPC -32002
-// (Access denied): the card then says the account may not read the config
-// instead of the install hint (v1.4). The read needs the uci grant for
-// homenet_web in the luci-app-homenet ACL.
+// The read needs the uci grant for homenet_web in the luci-app-homenet ACL.
+// reject: true (this call only) makes LuCI rpc reject a non-zero ubus status
+// ("RPC call to uci/get failed with ubus code N: ...") instead of resolving
+// it to the expect default, so the card can tell the cases apart: rpcd uci
+// answers NOT_FOUND (4) for an absent /etc/config/homenet_web or section
+// (homenet-web not installed) and PERMISSION_DENIED (6) when the session may
+// not read it; a JSON-RPC -32002 (Access denied) is a denial too. Since v1.4
+// a denial shows a no-permission hint instead of the install hint.
 var callWebConfig = rpc.declare({
 	object: 'uci',
 	method: 'get',
 	params: [ 'config', 'section' ],
-	expect: { values: { } }
+	expect: { values: { } },
+	reject: true
 });
 
 function settle(p) {
@@ -55,13 +58,20 @@ function settle(p) {
 	});
 }
 
-// A JSON-RPC access denial (-32002 / Access denied) or a ubus permission
-// error (Permission denied), as LuCI rpc words its rejection.
-function isDenied(e) {
+// rpcCode: the ubus status (or JSON-RPC error code) in a LuCI rpc rejection
+// message, or null.
+function rpcCode(e) {
 	var m = (e && typeof e.message === 'string') ? e.message : '';
-	return /-32002|Access denied|Permission denied/i.test(m);
+	var r = /failed with ubus code (\d+)/.exec(m) || /failed with error (-?\d+)/.exec(m);
+	return r ? Number(r[1]) : null;
 }
 
+// Denied: ubus PERMISSION_DENIED (6) or JSON-RPC -32002. NOT_FOUND (4) and
+// any other failure keep the existing handling (install hint).
+function isDenied(e) {
+	var c = rpcCode(e);
+	return c === 6 || c === -32002;
+}
 function isObj(v) {
 	return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
