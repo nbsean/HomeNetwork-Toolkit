@@ -21,8 +21,17 @@ const PASS = 'qa-fixture-pw';
 const NOW = '2026-01-01T00:00:00Z';
 const GEN = 'g4-20260101T000000Z-0000000a';
 const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
-const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
+const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], envelope_v3: true, network_preset: true,
   probe_scope: true, vps_cleanup: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
+// S20 envelope helpers (contracts/envelope.schema.json). Only sent while
+// capabilities.envelope_v3 is on; the legacy keys are always sent unchanged.
+const okEnv = (code, data) => { const e = { ok: true, code: code }; if (data) e.data = data; return e; };
+const errEnv = (code, detailCode, path) => {
+  const e = { ok: false, code: code };
+  if (detailCode) e.detail_code = detailCode;
+  if (path) e.path = path;
+  return e;
+};
 
 let scn, sessions, tasks, seq, counts, rev, intentDoc, appliedRev, expireAgain = '';
 
@@ -70,7 +79,9 @@ function reset(over) {
 reset();
 
 const env = (method, extra) => Object.assign({ ok: true, schema_version: 1, method: method, source: 'qa', collected_at: NOW }, extra);
-const biz = (method, code, extra) => Object.assign({ ok: false, schema_version: 1, method: method, error: code, detail: 'qa' }, extra || {});
+// biz: the failure shape; with caps on it also carries the S20 envelope
+const biz = (method, code, extra, detailCode, path) => Object.assign({ ok: false, schema_version: 1, method: method, error: code, detail: 'qa' },
+  scn.caps ? { envelope: errEnv(code, detailCode, path) } : {}, extra || {});
 
 function statusBody() {
   const s = env('status', {
@@ -80,7 +91,11 @@ function statusBody() {
     tx: { state_present: !!scn.pendingTx, pending_present: !!scn.pendingTx, state: '未知', phase: null, generation_id: GEN }, warnings: [], contract: 2
   });
   if (scn.contract_max) s.contract_max = scn.contract_max;
-  if (scn.caps) s.capabilities = JSON.parse(JSON.stringify(CAPS));
+  if (scn.caps) {
+    s.capabilities = JSON.parse(JSON.stringify(CAPS));
+    s.envelope = okEnv('status_ok', { states: { runtime: 'running', config: 'configured', config_loaded: 'loaded',
+      memory: 'loaded', oom: 'loaded', tx: 'unknown' } });
+  }
   return s;
 }
 
@@ -104,7 +119,8 @@ function nezhaStatus() {
 function newTask(action, extra) {
   const id = 't-20260101T000000Z-' + ('0000000' + (++seq).toString(16)).slice(-8);
   tasks[id] = Object.assign({ action: action, polls: 0 }, extra || {});
-  return { ok: true, schema_version: 1, task_id: id, action: action, state: 'queued', accepted_at: NOW };
+  return Object.assign({ ok: true, schema_version: 1, task_id: id, action: action, state: 'queued', accepted_at: NOW },
+    scn.caps ? { envelope: okEnv('task_accepted', { task_id: id, action: action, state_code: 'queued' }) } : {});
 }
 
 function taskStatus(p) {
@@ -113,12 +129,15 @@ function taskStatus(p) {
   t.polls++;
   const done = t.polls >= scn.taskPolls;
   const base = { task_id: p.task_id, action: t.action, stale: false, accepted_at: NOW, deadline_seconds: 120, log_tail: ['[homenet] qa step ' + t.polls] };
-  if (!done) return env('task_status', Object.assign(base, { state: 'running', result_code: null, reason: null }));
+  const taskEnv = (state, resultCode, reason) => (scn.caps ? { envelope: okEnv('task_status_ok', { task_id: p.task_id, action: t.action,
+    state_code: state, result_code: resultCode || null, reason_code: reason || null, generation_id: null }) } : {});
+  if (!done) return env('task_status', Object.assign(base, { state: 'running', result_code: null, reason: null }, taskEnv('running', null, null)));
   if (t.action === 'vps_renew' && scn.renewReason)
-    return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'VPS_RENEW_FAILED', reason: scn.renewReason }));
+    return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'VPS_RENEW_FAILED', reason: scn.renewReason },
+      taskEnv('failed', 'VPS_RENEW_FAILED', scn.renewReason)));
   if (t.action === 'apply') appliedRev = t.rev;
   return env('task_status', Object.assign(base, { state: 'succeeded', exit_code: 0, result_code: 'OK', reason: null,
-    generation_id: t.action === 'sync' || t.action === 'apply' ? GEN : null }));
+    generation_id: t.action === 'sync' || t.action === 'apply' ? GEN : null }, taskEnv('succeeded', 'OK', null)));
 }
 
 function audit() {
@@ -126,7 +145,9 @@ function audit() {
   const body = (findings, extra) => {
     const sum = { fail: 0, warn: 0, info: 0 };
     findings.forEach((x) => { sum[x.severity]++; });
-    return env('audit_v4', Object.assign({ mode: 'v4', pass: !sum.fail, intent_drift: false, generation_id: GEN, findings: findings, summary: sum }, extra || {}));
+    const body = env('audit_v4', Object.assign({ mode: 'v4', pass: !sum.fail, intent_drift: false, generation_id: GEN, findings: findings, summary: sum }, extra || {}));
+    if (scn.caps) body.envelope = okEnv('audit_ok', { mode: body.mode, pass: body.pass });
+    return body;
   };
   switch (scn.audit) {
     case 'error': return biz('audit_v4', 'E_INTERNAL');
@@ -154,6 +175,7 @@ function homenet(method, p) {
       // the Contract v3 feature keys only with caps
       r.capabilities = Object.assign({ features: { intent_store: true, secret_store: true, v4_compiler: true }, limits: { airports: 8 },
         protocols: [{ name: 'ss2022', inbound: true, outbound: false }], schema_version: 1 }, scn.caps ? JSON.parse(JSON.stringify(CAPS)) : {});
+      if (scn.caps) r.envelope = okEnv('intent_get_ok', { revision: rev });
       return r;
     }
     case 'secret_list': return env('secret_list', { secrets: secrets() });
@@ -164,8 +186,11 @@ function homenet(method, p) {
       if (p.base_revision !== rev) return biz(method, 'E_CONFLICT');
       intentDoc = p.intent; rev++;
       return env(method, { revision: rev });
-    case 'render_report':
-      return env(method, { mode: 'v4', generation_id: GEN, findings: [], can_apply: true, diff: {} });
+    case 'render_report': {
+      const r = env(method, { mode: 'v4', generation_id: GEN, findings: [], can_apply: true, diff: {} });
+      if (scn.caps) r.envelope = okEnv('report_ok', { generation_id: GEN, can_apply: true });
+      return r;
+    }
     case 'task_status': return taskStatus(p);
     case 'task_start_probe': return newTask('probe');
     case 'task_start_sync': return newTask('sync');

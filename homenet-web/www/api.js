@@ -148,9 +148,16 @@
   function viewStatus(r) {
     const rt = r.runtime || {}, mem = r.memory || {}, oom = r.oom || {}, tx = r.tx || {}, uci = r.uci || {};
     const tot = num(mem.total_kb), av = num(mem.available_kb);
+    /* S20 envelope: the machine state codes, read only when the backend
+       announced capabilities.envelope_v3. The legacy Chinese strings stay
+       the fallback, so a backend without the envelope works unchanged. */
+    const env = r.envelope && r.envelope.ok === true && r.envelope.data ? r.envelope.data : null;
+    const states = env && env.states ? env.states : null;
     return {
       contract: r.contract, contract_max: r.contract_max,
       capabilities: viewCaps(r.capabilities), wire_capabilities: clone(r.capabilities) || null,
+      envelope_v3: !!(r.capabilities && r.capabilities.envelope_v3 === true && states),
+      runtime_code: states && typeof states.runtime === 'string' ? states.runtime : null,
       running: rt.state === '运行中', runtime_state: rt.state || '未知',
       uptime_s: num(rt.uptime_seconds) || 0,
       mem_total_mib: tot == null ? null : Math.round(tot / 1024),
@@ -268,8 +275,13 @@
     const logs = Array.isArray(t.log_tail) ? t.log_tail : [];
     const deadline = t.deadline_seconds || 0;
     const elapsed = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
+    /* S20 envelope: the machine reason/state codes, when present. `reason`
+       and `wire_state` keep the exact legacy values. */
+    const tenv = t.envelope && t.envelope.ok === true && t.envelope.data ? t.envelope.data : null;
     const s = {
       task_id: t.task_id, action: t.action, wire_state: t.state,
+      state_code: tenv && typeof tenv.state_code === 'string' ? tenv.state_code : null,
+      reason_code: tenv && typeof tenv.reason_code === 'string' ? tenv.reason_code : null,
       state: TASK_STATE[t.state] || 'failed',
       phase: running ? (logs.length ? String(logs[logs.length - 1]).replace(/^\[[^\]]*\]\s*/, '') : STATE_ZH[t.state]) : STATE_ZH[t.state] || t.state,
       percent: running ? Math.min(95, deadline ? Math.round(elapsed / deadline * 100) + 5 : 30) : 100,

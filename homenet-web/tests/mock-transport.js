@@ -14,7 +14,8 @@ module.exports = function (ApiError) {
       acme: true,
       probe_scope: ['all', 'self', 'airports'],
       network_preset: ['standard', 'weak'],
-      ca_fingerprint: true
+      ca_fingerprint: true,
+      envelope_v3: true
     };
     let sid = null;
     let fault = null;           // one-shot simulated fault

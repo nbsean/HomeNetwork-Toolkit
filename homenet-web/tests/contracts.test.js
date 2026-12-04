@@ -165,14 +165,16 @@ test('mock transport: wire-shaped audit_v4, error codes and capability names', a
 // getIntent, viewAudit, READ.render_report, viewTask, rpc error mapping).
 const READS = {
   'status.schema.json': ['contract', 'contract_max', 'capabilities', 'runtime.state', 'runtime.uptime_seconds', 'memory.total_kb',
-    'memory.available_kb', 'oom.count', 'tx.pending_present', 'tx.generation_id', 'uci.core_type'],
+    'memory.available_kb', 'oom.count', 'tx.pending_present', 'tx.generation_id', 'uci.core_type',
+    'envelope.ok', 'envelope.data.states.runtime'],
   'intent_get.schema.json': ['intent', 'revision', 'enums', 'contract_max'],
   'audit_v4.schema.json': ['mode', 'generation_id', 'pass', 'intent_drift', 'summary', 'findings[].code', 'findings[].severity', 'findings[].path'],
   'render_report.schema.json': ['generation_id', 'can_apply', 'diff', 'findings[].code', 'findings[].severity'],
   'task_status.schema.json': ['task_id', 'action', 'state', 'log_tail', 'deadline_seconds', 'result_code', 'reason', 'generation_id', 'result',
-    'attribution.egress_chain', 'attribution.providers[].name', 'attribution.providers[].status', 'attribution.restored_snapshot'],
+    'attribution.egress_chain', 'attribution.providers[].name', 'attribution.providers[].status', 'attribution.restored_snapshot',
+    'envelope.ok', 'envelope.data.state_code', 'envelope.data.reason_code'],
   'error.schema.json': ['ok', 'error', 'code', 'errors[].path', 'detail', 'retry_after_s', 'reason', 'in_use_by'],
-  'capabilities.schema.json': ['probe_scope', 'network_preset', 'vps_protocols']
+  'capabilities.schema.json': ['probe_scope', 'network_preset', 'vps_protocols', 'envelope_v3']
 };
 
 test('api.js: every wire field the adapter reads is declared in the contract', () => {
@@ -367,6 +369,55 @@ test('api.js: the task-state view covers the contract state set', () => {
   assert.ok(m, 'STATE_ZH table not found');
   const known = Array.from(m[1].matchAll(/(\w+):/g), (x) => x[1]);
   assert.deepStrictEqual(known.slice().sort(), states.slice().sort());
+});
+
+test('app.js: the S20 copy tables are complete and escaped', () => {
+  const APP = fs.readFileSync(path.join(P.WWW, 'app.js'), 'utf8');
+  const rt = APP.match(/const RUNTIME_ZH = \{([^}]*)\}/);
+  assert.ok(rt, 'RUNTIME_ZH table missing');
+  const rtKeys = Array.from(rt[1].matchAll(/(\w+):/g), (x) => x[1]);
+  const states = C.set['envelope.schema.json'].$defs.state.enum;
+  for (const k of rtKeys) assert.ok(states.includes(k), 'RUNTIME_ZH key outside the contract: ' + k);
+  for (const k of ['running', 'not_running', 'failed', 'unknown']) assert.ok(rtKeys.includes(k), k);
+  const rn = APP.match(/const REASON_ZH = \{([^}]*)\}/);
+  assert.ok(rn, 'REASON_ZH table missing');
+  const rnKeys = Array.from(rn[1].matchAll(/(\w+):/g), (x) => x[1]);
+  for (const k of rnKeys) assert.match(k, /^[a-z][a-z0-9_]*$/, 'REASON_ZH key not a machine code: ' + k);
+  for (const k of ['action_busy', 'not_configured', 'stale_generation', 'deploy_budget', 'deadline_exceeded']) {
+    assert.ok(rnKeys.includes(k), k);
+  }
+  // the rendered value is escaped, and the legacy Chinese string stays the fallback
+  assert.match(APP, /esc\(runtimeText\(st\)\)/);
+  assert.match(APP, /return st\.runtime_state \|\| '未运行';/);
+  assert.match(APP, /return REASON_ZH\[key\] \|\| r \|\| key;/);
+});
+
+test('api.js: the S20 envelope is preferred and the legacy path is the fallback', () => {
+  const A = loadApi()._adapter;
+  const legacy = { ok: true, contract: 2, contract_max: 2,
+    runtime: { state: '失败' }, memory: { total_kb: '1', available_kb: '1' }, oom: { count: '0' }, tx: {}, uci: {} };
+  const old = A.viewStatus(legacy);
+  assert.strictEqual(old.envelope_v3, false);
+  assert.strictEqual(old.runtime_code, null);
+  assert.strictEqual(old.runtime_state, '失败'); // exact legacy string, never translated
+  const current = Object.assign({}, legacy, {
+    contract_max: 3, capabilities: { envelope_v3: true },
+    envelope: { ok: true, code: 'status_ok', data: { states: { runtime: 'not_running' } } }
+  });
+  const now = A.viewStatus(current);
+  assert.strictEqual(now.envelope_v3, true);
+  assert.strictEqual(now.runtime_code, 'not_running');
+  assert.strictEqual(now.runtime_state, '失败'); // legacy field unchanged
+  // a malformed / unknown envelope is ignored, never thrown on
+  const bad = A.viewStatus(Object.assign({}, current, { envelope: { ok: false, code: 'E_INTERNAL' } }));
+  assert.strictEqual(bad.envelope_v3, false);
+  assert.strictEqual(bad.runtime_code, null);
+  const t = A.viewTask(Object.assign({ ok: true, task_id: 't', action: 'vps_deploy', state: 'failed', log_tail: [],
+    deadline_seconds: 1, reason: 'deploy_budget' }, { envelope: { ok: true, code: 'task_status_ok',
+    data: { state_code: 'failed', reason_code: 'deploy_budget', result_code: 'VPS_DEPLOY_FAILED' } } }), Date.now());
+  assert.strictEqual(t.reason_code, 'deploy_budget');
+  assert.strictEqual(t.state_code, 'failed');
+  assert.strictEqual(t.reason, 'deploy_budget'); // legacy
 });
 
 test('api.js: schema-valid stub replies map to the expected view', async () => {

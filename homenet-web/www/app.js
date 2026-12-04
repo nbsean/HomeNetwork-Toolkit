@@ -191,9 +191,28 @@
   const REASON_ZH = {
     action_busy: '该 VPS 有其他操作正在进行，请稍后再试',
     not_configured: '尚未完成节点面板配置',
-    stale_generation: '预检结果已过期，请重新检查'
+    stale_generation: '预检结果已过期，请重新检查',
+    deploy_budget: 'VPS 部署超出时间预算，已中止',
+    deadline_exceeded: '任务超出时限，已中止',
+    action_panic: '任务异常终止',
+    script_missing: 'VPS 上缺少所需脚本，请先重新部署',
+    unknown_action: '未知任务动作'
   };
-  function reasonText(r) { return r ? (REASON_ZH[r] || r) : ''; }
+  /* S20: runtime state machine codes (envelope.data.states.runtime) -> copy.
+     The legacy Chinese runtime.state string stays the fallback. */
+  const RUNTIME_ZH = { running: '运行中', not_running: '未运行', failed: '失败', unknown: '未知' };
+  function runtimeText(st) {
+    if (st.running) return '运行中';
+    if (st.runtime_code && RUNTIME_ZH[st.runtime_code]) return RUNTIME_ZH[st.runtime_code];
+    return st.runtime_state || '未运行';
+  }
+  /* reasonText: prefer the S20 machine code when the backend sent one, then
+     the legacy reason token, then the raw legacy string. */
+  function reasonText(r, code) {
+    const key = code || r;
+    if (!key) return '';
+    return REASON_ZH[key] || r || key;
+  }
   function errText(e) {
     if (!e) return '未知错误';
     let t = (ERR_ZH[e.code] || e.code || '错误');
@@ -356,9 +375,9 @@
         if (snap.state !== 'running') {
           t.result = snap.result;
           t.reason = snap.reason; t.result_code = snap.result_code;
-          if (snap.state === 'failed' && snap.reason) t.phase = snap.phase + ' · ' + reasonText(snap.reason);
+          if (snap.state === 'failed' && snap.reason) t.phase = snap.phase + ' · ' + reasonText(snap.reason, snap.reason_code);
           S.taskUnsub = null;
-          if (snap.action === 'vps_renew') S.lastRenew = { state: snap.state, result_code: snap.result_code, reason: snap.reason, at: new Date().toISOString().slice(0, 16).replace('T', ' ') };
+          if (snap.action === 'vps_renew') S.lastRenew = { state: snap.state, result_code: snap.result_code, reason: snap.reason, reason_code: snap.reason_code, at: new Date().toISOString().slice(0, 16).replace('T', ' ') };
           if (opts.onDone) opts.onDone(snap);
           refreshAfterTask();
         }
@@ -478,7 +497,7 @@
         attributionCard() +
         '<section class="metrics-grid">' +
           '<div class="metric-card"><span class="metric-label">运行状态</span>' +
-            '<div class="metric-val"><span class="dot ' + (st.running ? 'green' : 'red') + '"></span>' + esc(st.running ? '运行中' : (st.runtime_state || '未运行')) + '</div>' +
+            '<div class="metric-val"><span class="dot ' + (st.running ? 'green' : 'red') + '"></span>' + esc(runtimeText(st)) + '</div>' +
             '<span class="metric-meta">' + esc(st.device ? st.device + ' · ' : '') + (st.running ? '已运行 ' + Math.floor(st.uptime_s / 86400) + ' 天 ' + Math.floor(st.uptime_s % 86400 / 3600) + ' 小时' : '代理内核未运行') + '</span>' + '</div>' +
           '<div class="metric-card"><span class="metric-label">路由器内存</span>' +
             '<div class="metric-val">' + (memKnown ? st.mem_free_mib + ' / ' + st.mem_total_mib + ' MiB 可用' : '未知') + '</div>' +
@@ -730,7 +749,7 @@
               else if (i === idx - 1) el.className = 'step-row active';
             });
             if (snap.state !== 'running') {
-              if (snap.state !== 'ok') { showErrIn({ code: snap.result_code || 'SYNC_FAILED', message: reasonText(snap.reason) }); return; }
+              if (snap.state !== 'ok') { showErrIn({ code: snap.result_code || 'SYNC_FAILED', message: reasonText(snap.reason, snap.reason_code) }); return; }
               cand = snap.generation_id || (snap.result && snap.result.candidate) || '';
               api.query('render_report', { task_id: r.task_id }).then((rep) => { report = rep; cand = rep.generation_id || cand; renderConfirm(); }).catch(showErrIn);
             }
@@ -779,7 +798,7 @@
             } else {
               S.lastFailure = null;
               S.draft = null;            // re-cloned from fresh intent in refreshAfterTask
-              if (snap.state === 'ok') toast('已应用 ' + cand); else toast('应用未成功：' + (snap.result_code || snap.state) + (snap.reason ? ' · ' + reasonText(snap.reason) : ''));
+              if (snap.state === 'ok') toast('已应用 ' + cand); else toast('应用未成功：' + (snap.result_code || snap.state) + (snap.reason ? ' · ' + reasonText(snap.reason, snap.reason_code) : ''));
             }
           }
         }).catch(showError);
@@ -1183,7 +1202,7 @@
     let state = '未检查', cls = '';
     if (r) {
       if (r.state === 'ok') { state = '上次续期成功'; cls = 'green'; }
-      else { state = '上次续期失败' + (r.reason ? ' · ' + reasonText(r.reason) : ''); cls = 'amber'; }
+      else { state = '上次续期失败' + (r.reason ? ' · ' + reasonText(r.reason, r.reason_code) : ''); cls = 'amber'; }
     }
     return { hosts: hosts, state: state, cls: cls, last: r };
   }
