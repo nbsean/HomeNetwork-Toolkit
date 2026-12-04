@@ -2,12 +2,21 @@
 
 ## 未发布
 
-包版本：`homenet` 1.0.0-32，`homenet-web` 1.0.0-3，`luci-app-homenet` 1.0.0-22。
+包版本：`homenet` 1.0.0-33，`homenet-web` 1.0.0-4，`luci-app-homenet` 1.0.0-22。
 
 - 自 v1.4.0 起，本文件的每个版本条目按软件包分节（`homenet` / `homenet-web` / `luci-app-homenet`，另有 `contracts/`）；客户端契约的单一来源为 [contracts/](contracts/README.md)。
 
+### contracts/
+
+- 新增 `contracts/envelope.schema.json`（`x-contract-version` 仍为 3）：§20 统一结果信封。成功为 `{ok: true, code, data?}`，拒绝为 `{ok: false, code: "E_*", detail_code?, path?}`；`code` 为封闭集合（8 个结果码 + 现有 15 个错误码），`detail_code` 为 17 个固定原因码，状态码为 8 个 ASCII 值。`capabilities.schema.json` 新增必需键 `envelope_v3`。
+- `status` / `intent_get` / `audit_v4` / `render_report` / `task_status` / `task_accepted` 与错误信封的 schema 增加可选的顶层 `envelope`；既有键、类型与含义全部不变，旧客户端照常工作。
+- 守卫：`tests/test_contracts.py` 新增 E_* 码一致性检查（`internal/` 与 `cmd/` 中的字符串字面量集合必须与 `error.schema.json` 的 `enum` 完全相等，带合成负例）；`homenet-web/tests/contracts.test.js` 的 `READS` 列表改为按 `api.js` 实际读取派生校验（新增读取会失败）。
+
 ### homenet
 
+- §20 统一结果信封（增量、按能力开关）：`capabilities.envelope_v3` 为 `true`（`status` 与 `intent_get` 宣布）。`status`、`audit`、`audit_v4`、`render_report`、`task_status`、`task_start_*` 以及全部拒绝回复增加顶层 `envelope`；成功带 `code` 与 `data`，拒绝带 `code`（`E_*`）、`detail_code`（17 个固定原因）与可选 `path`。`contract` 仍为 `2`，所有既有键与既有中文显示字符串逐字节不变。
+- §20 机器码：`status` 的 6 个状态（`config`、`config_loaded`、`runtime`、`memory`、`oom`、`tx`）、`audit` 的 3 个状态与只读说明、`task_status` 的失败原因都以 ASCII `snake_case` 代码出现在信封里；原有的 `runtime.state`、`rule_sets.state`、`reason` 等字符串保持原值（不翻译、不重构）。`deadline_exceeded;…` 这类复合原因取稳定类别（`deadline_exceeded`），参数仍只出现在原来的 `reason` 字段。
+- 未删除任何中文显示串：它们分别被 LuCI 1 视图、LuCI 2 状态卡片与审计页、`homenet-web` 读取，并被 v1 / v2 兼容金标准钉住；删除会改变金标准里已有的值。
 - `vps/deploy-node.sh`、`vps/acme-renew.sh`：带口令保护的私钥（PKCS#8 `ENCRYPTED PRIVATE KEY` 或传统 PEM `Proc-Type: 4,ENCRYPTED`）在任何改动之前即被拒绝，并给出明确提示；配对检查调用 `openssl pkey` 时使用空口令（`-passin pass:`）并从 `/dev/null` 读入，不会等待口令输入。xray 无法加载这类私钥，请改用未加密的私钥。
 - `vps/deploy-node.sh`：`vless-ws-tls` 重启后的 TLS 握手检查失败时，提示中写明该单元仍在运行、使用的是操作者提供的证书与私钥（未改动、未记录），修正后重新部署即可。
 - `vps/deploy-node.sh --uninstall` 也会删除路由器上传留下的暂存文件 `deploy-node.sh.new` / `acme-renew.sh.new`（`--remove vless-ws-tls` 会删除 `acme-renew.sh.new`），状态目录因此能被完整删除。
@@ -18,6 +27,8 @@
 
 ### homenet-web
 
+- 1.0.0-4：控制台按 §20 机器码渲染运行状态与任务失败原因（`envelope.data.states.runtime`、`envelope.data.reason_code`），仅在 `capabilities.envelope_v3` 为真且信封有效时采用；信封缺失、损坏或旧后端时回退到原有中文字符串，页面行为不变。新增原因码文案：`deploy_budget`、`deadline_exceeded`、`action_panic`、`script_missing`、`unknown_action`。渲染仍经 HTML 转义，无外部请求、无存储。
+- `root/etc/init.d/homenet-web` 的保证说明指向 `homenet-web/tests/init_test.sh`（测试目录已迁入包内）。
 - `www/qr.js` 文件头注释改为说明其为本项目编写的离线二维码 SVG 编码器（ISO/IEC 18004 字节模式、ECC-L、V1–V14），保留 SPDX 许可标识。功能不变。
 
 ### luci-app-homenet
