@@ -10,10 +10,10 @@ import (
 // Router-triggered certificate renewal (v1.3 B3b, task_start_acme_renew):
 // a DeployRequest with Mode RenewMode runs the deploy's stages 1-3
 // unchanged (scope preflight with the one-time deploy PAT, sha256-verified
-// upload of the packaged acme-renew.sh to RemoteAcme, one server.exec of a
-// fixed template):
+// upload of the packaged acme-renew.sh to RemoteAcme + StageSuffix, one
+// server.exec of a fixed template that renames it onto RemoteAcme first):
 //
-//	exec <RemoteAcme> renew [--host '<host>'] [--force]
+//	mv -f '<RemoteAcme>.new' '<RemoteAcme>' && exec <RemoteAcme> renew [--host '<host>'] [--force]
 //
 // The script decides whether renewal is due (it never calls the ACME
 // client for a pair valid for more than 30 days unless --force, which is

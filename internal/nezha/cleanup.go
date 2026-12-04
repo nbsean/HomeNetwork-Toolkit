@@ -5,7 +5,8 @@ import "strings"
 // VPS cleanup (B4, Contract v2 task_start_vps_cleanup): a DeployRequest
 // with Mode set runs the deploy's stages 1-3 unchanged (scope preflight
 // with the one-time deploy PAT, sha256-verified upload of the packaged
-// script, one server.exec of a fixed template, see renderCommand):
+// script to its staging name, one server.exec of a fixed template, see
+// renderCommand, behind installPrefix's mv -f onto RemoteScript):
 //
 //	exec <RemoteScript> --remove '<protocol>' --vps-id '<id>'
 //	exec <RemoteScript> --uninstall
