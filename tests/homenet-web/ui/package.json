@@ -1,0 +1,12 @@
+{
+  "name": "homenet-web-ui-qa",
+  "private": true,
+  "description": "Playwright QA for the homenet-web console. Test-only; never packaged.",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}

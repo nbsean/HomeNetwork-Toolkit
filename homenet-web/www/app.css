@@ -944,3 +944,10 @@ a.nav-tab { text-decoration: none; display: inline-flex; align-items: center; }
   .dirty-bar-inner { padding: 10px 14px; }
   .task-banner-wrap { padding: 0 14px; }
 }
+/* contrast: text and controls keep >= 4.5:1 on every surface */
+body[data-theme="argon-light"] { --accent: #3451c7; --accent-hover: #2a43a8; --text-3: #546173; --green: #166534; --amber: #92400e; --red: #991b1b; }
+body[data-theme="argon-dark"] { --accent: #8fa6ff; --accent-hover: #a9bbff; --text-3: #9aaac2; }
+body[data-theme="argon-dark"] .btn.primary:not(:disabled) { color: #0b1020; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
