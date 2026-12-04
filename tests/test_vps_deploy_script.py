@@ -2063,9 +2063,12 @@ exec %s "$@"
                     self.assertEqual(self._log("s_client"), "")
 
     def test_pair_ok_encrypted_key_never_prompts(self) -> None:
-        """(v1.4 P1) pair_ok alone, with the enc_key marker check bypassed:
-        openssl pkey gets -passin pass: and stdin /dev/null, so even a key the
-        marker check misses fails closed at once instead of prompting."""
+        """(v1.4 P1) pair_ok alone, with the enc_key marker check bypassed,
+        run without a TTY (stdin /dev/null, new session): even a key the
+        marker check misses fails closed at once. openssl only prompts on a
+        TTY, so this run alone cannot prove "never prompts"; the real guard is
+        the literal assert that pair_ok calls openssl pkey with -passin pass:
+        (and stdin /dev/null), which supplies the passphrase non-interactively."""
         crt, key = self._wstls_pair("one")
         enc = self._encrypt_key(key, "pkcs8")
         text = open(SCRIPT, encoding="utf-8").read()
