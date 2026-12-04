@@ -1,8 +1,8 @@
 # 更新记录
 
-## 未发布
+## 1.3.0（2026-12-04）
 
-包版本：`homenet` 1.0.0-31（v1.3 B1 为 1.0.0-25，B2 为 1.0.0-26，B3a 为 1.0.0-27，B3c 为 1.0.0-28，B3b 为 1.0.0-29，S2-A 为 1.0.0-30，A3h 为 1.0.0-31），`luci-app-homenet` 1.0.0-20（B3b 为 1.0.0-19：rpcd ACL 的 admin 组新增 `task_start_acme_renew`；S2-C 为 1.0.0-20：精简为状态卡片与控制台入口；S2-D 为 1.0.0-21），新增 `homenet-web` 1.0.0-2（S2-B 为 1.0.0-1，S2-D 为 1.0.0-2）。
+包版本：`homenet` 1.0.0-31，`luci-app-homenet` 1.0.0-21（rpcd ACL 的 admin 组新增 `task_start_acme_renew`；精简为状态卡片与控制台入口），新增 `homenet-web` 1.0.0-2。许可：GPL-3.0-or-later。
 
 ### 新增
 
@@ -11,7 +11,7 @@
   - 新增以 cb2385a（v1.2.0）录制的 v2 兼容金标准：逐一调用 v1 / v2 方法与参数，结果除上述新增键外完全一致；同时固定 `task_status` 的 `result`、`warn_codes`、`attribution` 与清理结果的结构。
 - `task_start_probe` 的 `groups` 也可传 JSON 字符串数组（与逗号分隔字符串等价，仍最多 4 个）；存在 v4 代际（已应用或已暂存）时，组名须为其中实际存在的策略组，否则返回 `E_VALIDATION`（路径 `groups`，不回显组名）。没有 v4 代际时仍只做格式检查。
   - 注意：组名按**已暂存或已应用的 v4 代际**校验，而不是路由器当前正在运行的配置。路由器仍在运行 v3 配置、但已经暂存了 v4 代际时，v3 的组名（例如 v3 模板里有而 v4 里没有的组）会被拒绝。
-  - ubus 签名中 `groups` 仍声明为 `"string"`（v2 签名类型冻结）。该声明只用于 `ubus -v list` 的展示：rpcd 的 exec 插件把收到的参数原样转成 JSON 交给 `homenet`，libubus 不按签名校验参数类型，因此数组形式经 ubus / rpcd 与命令行都能到达（据 openwrt/rpcd 与 openwrt/ubus 源码，Stage 1 未在实机上验证）。
+  - ubus 签名中 `groups` 仍声明为 `"string"`（v2 签名类型冻结）。该声明只用于 `ubus -v list` 的展示：rpcd 的 exec 插件把收到的参数原样转成 JSON 交给 `homenet`，libubus 不按签名校验参数类型，因此数组形式经 ubus / rpcd 与命令行都能到达（据 openwrt/rpcd 与 openwrt/ubus 源码，尚未在实机上验证）。
 - 第三种 VPS 节点类型 `vless-ws-tls`（`homenet` 1.0.0-26，v1.3 B2）：VLESS + WebSocket 或 XHTTP + TLS，用于套 CDN 或使用自有域名。
   - VPS 脚本：`deploy-node.sh --protocol vless-ws-tls --port <端口> --host <域名> --path </路径> --transport ws|xhttp`。`--host` 与 Hysteria2 自定义 `sni` 规则相同（仅小写、至少两级、不能是 IP、不含敏感词）；`--path` 以 `/` 开头，最长 64 字节，只允许 `[A-Za-z0-9._-]` 与单个 `/`，不允许 `..`。不接受 `--sni` / `--dest`。
   - TLS 证书使用管理员自己的证书与私钥，默认位置 `/etc/homenet-xray/tls/<host>.crt` / `.key`（仅限在 VPS 上手动执行时可用 `--tls-cert` / `--tls-key` 指定其他绝对路径）；缺失、不可读或不是 PEM 时，在改动任何文件之前报错退出。CDN 模式**从不**生成自签证书。脚本中的 `tls_cert_hook` 是 v1.3 B3（VPS 侧 ACME）签发与续期证书的唯一接入点。证书或私钥内容变化时重启单元，节点导出不变。
@@ -37,7 +37,7 @@
 - 路由器触发的证书续期 `task_start_acme_renew`（v1.3 B3b，admin 组，`homenet` 1.0.0-29 / `luci-app-homenet` 1.0.0-19）：参数闭集 `vps_id`（白名单外 `E_NOT_FOUND`）、`host`（可选；须是该 VPS 缓存导出中 `vless-ws-tls` 节点的域名，否则 `E_VALIDATION` 路径 `host`）、`force`（布尔，即 `renew --force`，仅供手动使用）、`deploy_pat`。**没有 `confirm`**：续期不破坏现有配置。任务动作 `vps_renew`（期限 300 秒）上传随 IPK 安装的 `acme-renew.sh`（sha256 校验）并执行固定命令 `acme-renew.sh renew [--host '<域名>'] [--force]`，不拉取、不导入、不应用。结果 `VPS_RENEW_OK` / `VPS_RENEW_FAILED`，`result` 为 `{renewed, not_after, fingerprint_match, fingerprint, last_result}`（`fingerprint` 为证书链第一张 sha256 的前 16 位；`fingerprint_match` 为路由器上该域名节点的 `ca_sha256` 是否都在新证书链中，无此类节点时为 `null`）。`capabilities.acme` 改为 `true`（`contract` 仍为 2，`contract_max` 仍为 3）。`ubus list` 方法数 22 → 23。
   - `acme-renew.sh renew` 结束时多输出一行机器读取的 `renew_result:`（不含机密）；中断的安装（证书与私钥两次替换之间被终止）在下次运行时从 `.prev` 恢复配对的旧证书对。
   - 已知限制：对未到期证书执行 `renew --force` 后若回滚，之后的定时续期判为未到期而不会自愈，见 [docs/acme-renew.md](docs/acme-renew.md)。
-- 独立控制台软件包 `homenet-web` 1.0.0-1（v1.3 S2-B，Route A，0 B Go）：专用 uhttpd 实例只监听 LAN IPv4（另可加一个 ULA / 全局 IPv6，链路本地忽略），默认端口 8090，可在 `/etc/config/homenet_web` 修改（1024–65535，且不能是 80 / 443 / 9090）；没有 LAN IPv4 时不启动；从不监听 `0.0.0.0` / `[::]`，不使用 `-a` / `-X`，不修改 `/etc/config/uhttpd` 与防火墙。LAN 接口 `ifup` 时由 hotplug 重启。rpcd ACL 组 `homenet-web` / `homenet-web-diag` / `homenet-web-admin` 的方法划分与 `luci-app-homenet` 相同，另加 `session.access` / `session.destroy`。单页应用来自已签核的 Step 0 原型并按 Gate 1 修正：弱网预设文案改为「探测间隔下限 600 秒 + url-test 容差 100」，v4 默认值单独列出；顶栏只显示运行状态，协议信息移入「技术详情」；v1.3 功能只按 `contract_max >= 3` 与 `capabilities` 显示；登录用户名默认 `root` 且可修改；证书状态由能力、节点导出与最近一次续期任务结果推导；`action_busy` 译为「该 VPS 有其他操作正在进行，请稍后再试」；会话令牌只在内存中，`-32002` 重新登录后只重试一次。模拟传输只在 `tests/homenet-web/` 中，不进入 IPK。`www/` 未压缩约 141 KiB。详见 [docs/homenet-web.md](docs/homenet-web.md)。
+- 独立控制台软件包 `homenet-web` 1.0.0-1（v1.3 S2-B，Route A，0 B Go）：专用 uhttpd 实例只监听 LAN IPv4（另可加一个 ULA / 全局 IPv6，链路本地忽略），默认端口 8090，可在 `/etc/config/homenet_web` 修改（1024–65535，且不能是 80 / 443 / 9090）；没有 LAN IPv4 时不启动；从不监听 `0.0.0.0` / `[::]`，不使用 `-a` / `-X`，不修改 `/etc/config/uhttpd` 与防火墙。LAN 接口 `ifup` 时由 hotplug 重启。rpcd ACL 组 `homenet-web` / `homenet-web-diag` / `homenet-web-admin` 的方法划分与 `luci-app-homenet` 相同，另加 `session.access` / `session.destroy`。单页应用按评审意见修正：弱网预设文案改为「探测间隔下限 600 秒 + url-test 容差 100」，v4 默认值单独列出；顶栏只显示运行状态，协议信息移入「技术详情」；v1.3 功能只按 `contract_max >= 3` 与 `capabilities` 显示；登录用户名默认 `root` 且可修改；证书状态由能力、节点导出与最近一次续期任务结果推导；`action_busy` 译为「该 VPS 有其他操作正在进行，请稍后再试」；会话令牌只在内存中，`-32002` 重新登录后只重试一次。模拟传输只在 `tests/homenet-web/` 中，不进入 IPK。`www/` 未压缩约 141 KiB。详见 [docs/homenet-web.md](docs/homenet-web.md)。
 - `homenet sync` / `apply`（v4）在有告警时多打印一行 `[homenet] warn_codes: <代码,...>`，只含代码，与 `task_status.warn_codes` 相同；v3 输出不变。
 
 ### 变更
@@ -55,14 +55,23 @@
 - 1.2.0 已知问题「弱网预设」：`weak` 预设对单个上游订阅显式设置的 `health_interval_s` 同样设 600 秒下限；`standard` 的编译结果不变。
 - 1.2.0 已知问题「命令行不显示告警码」：见上文 `warn_codes` 一行。
 - VPS 脚本上传改为“先暂存、再原子改名”（v1.3 S2-A）：部署、清理与证书续期都先用 `fs.write` 写到同目录的 `<路径>.new` 并核对 sha256，再由固定命令模板 `mv -f '<路径>.new' '<路径>' && exec <路径> …` 改名后执行，续期定时器或前台运行不会读到改写了一半的脚本。sha256 不符时不改名，只删除暂存文件。
-- vless-ws-tls 证书与私钥不匹配时不再静默安装（v1.3 A3h，0 B Go）：`vps/acme-renew.sh` 的 `issue` / `renew` 与 `vps/deploy-node.sh` 的 `tls_cert_hook` 在安装或使用新证书前核对证书公钥与私钥公钥一致，不一致时以非零退出，不写文件、不重启、不改状态，提示中不含密钥内容。重启 `homenet-xray-wstls.service` 后，除端口归属检查外，还用 `timeout 5 openssl s_client` 对 `127.0.0.1:<端口>`（SNI 为配置的域名）做一次 TLS 握手，对端证书须与已安装证书一致（比对 DER 的 sha256，不依赖 CA 信任）；`acme-renew.sh` 握手失败时按原字节恢复上一对证书、重启并再次核对后以非零退出，`deploy-node.sh` 握手失败时以非零退出且不记录新证书。两个脚本都要求 `openssl` 与 `timeout`，缺少时直接报错退出，不跳过检查。
-
+- vless-ws-tls 证书与私钥不匹配时不再静默安装（`homenet` 1.0.0-31，PR #52，0 B Go）。实机验证中发现：ACME 客户端交出的证书与私钥不匹配时，`acme-renew.sh` 仍以 0 退出并安装这对证书；Xray 忽略无效的密钥对但照常监听端口，端口归属检查因此通过，TLS 实际不可用，也没有回滚。修复后：`vps/acme-renew.sh` 的 `issue` / `renew` 与 `vps/deploy-node.sh` 的 `tls_cert_hook` 在安装或使用新证书前核对证书公钥与私钥公钥一致，不一致时以非零退出，不写文件、不重启、不改状态，提示中不含密钥内容。重启 `homenet-xray-wstls.service` 后，除端口归属检查外，还用 `timeout 5 openssl s_client` 对 `127.0.0.1:<端口>`（SNI 为配置的域名）做一次 TLS 握手，对端证书须与已安装证书一致（比对 DER 的 sha256，不依赖 CA 信任）；`acme-renew.sh` 握手失败时按原字节恢复上一对证书、重启并再次核对后以非零退出，`deploy-node.sh` 握手失败时以非零退出且不记录新证书。两个脚本都要求 `openssl` 与 `timeout`，缺少时直接报错退出，不跳过检查。修复已在测试 VPS 上复验：不匹配的证书对被拒绝且不改动任何文件，握手失败时恢复上一对证书。
 - `luci-app-homenet` 1.0.0-21（v1.3 S2-D，0 B Go）：LuCI 1 状态卡片只在 `audit_v4` 明确返回 `ok: true` 时才显示审计计数（与 LuCI 2 一致），否则显示「审计不可用」；读取 `status` 失败时仍显示「安全审计」一行。
 - `homenet-web` 1.0.0-2（v1.3 S2-D，0 B Go）：所有按钮、链接、输入框与下拉框在键盘聚焦时显示 2px 聚焦框（此前输入框与下拉框聚焦时只改变边框颜色）；「经典」主题的次要说明文字对比度由 4.10–4.33:1 提高到 4.5:1 以上。
-### 内存
 
-- 离线测量（Docker，linux/amd64 静态二进制，假根目录，内核二进制不存在因此不执行 `mihomo -t`；以 `wait4` 取得子进程 `ru_maxrss`，即该进程的 VmHWM）：`homenet sync` 峰值约 11.7 MiB（代表性意图，2 个上游订阅、2 个自建节点）到 12.0 MiB（较大意图，8 个上游订阅、24 个自建节点、200 条自定义规则），而 `homenet help` 本身约 10.9 MiB，因此 `sync` 本身只多出约 1 MiB，远低于 20 MiB 目标。1.2.0 实机上 MemAvailable 从约 47 MiB 降到约 11.3 MiB，降幅约 36 MiB，远大于 `homenet` 自身约 12 MiB 的峰值，且发生在内核静态预检（`mihomo -t`）期间，因此主要来自内核进程而不是 `homenet`（推断，尚待后续实机门禁确认）。
+### 已知问题与限制
 
+- **实机验证覆盖边界**：v1.3.0 在一台测试路由器（OpenWrt 21.02 兼容衍生版，LuCI 1 / fw3）与一台测试 VPS 上做了联合实机验证：`homenet-web` 只监听 LAN（LAN IPv4 与 ULA 的 8090 端口）、保留端口拒绝、没有 LAN IPv4 时不启动、hotplug 重启；LuCI 1 状态卡片与控制台入口；经测试 VPS 上 Hysteria2 节点的 v4 应用；`vless-ws-tls` 部署（TLS 握手与 WebSocket 升级）、证书配对与握手检查、脚本暂存上传与原子改名、VPS 清理；以及回退到 1.2.0 后配置逐字节恢复。以下路径**未在实机上执行**：
+  - 密码登录（`session.login`）：只由 CI 与 Playwright 测试覆盖；实机上的控制台端到端测试使用直接创建的 rpcd 会话。
+  - 路由器 → Nezha 面板 → VPS 的端到端路径（`task_start_vps_deploy` / `task_start_vps_cleanup` / `task_start_acme_renew`）：VPS 侧脚本已用相同参数直接验证，路由器侧由单元测试覆盖。
+  - ACME：只用不联网的模拟客户端验证，没有向真实 CA 申请证书；续期定时器只验证了安装与幂等，未实际触发。
+  - CA 证书指纹 `ca_sha256`：已按 [docs/ca-fingerprint.md](docs/ca-fingerprint.md) 的方法在测试证书链上算出并核对，但没有路由器上的客户端实际用它连接。
+  - `task_start_probe` 的 `groups` 以 JSON 数组形式经 ubus / rpcd 到达（见上文，依据源码，尚未在实机上验证）。
+- **证书配对检查与加密私钥**：私钥带口令加密时，配对检查调用的 `openssl` 可能提示输入口令，而不是直接判为不匹配；请使用不加密的私钥（v1.3.1 改为不提示、直接拒绝）。`deploy-node.sh` 握手检查失败时以非零退出，此时服务仍以管理员提供的证书对运行，但提示中没有说明这一点（v1.3.1 补充）。
+- **内存**：在上述测试路由器上（`homenet` 1.0.0-31，每 0.25 秒采样），`homenet` 进程峰值 VmHWM 在 `sync` 时约 7.3 MiB（7,500 kB），`apply` 时约 11.0 MiB（11,304 kB），失败回滚时约 9.3 MiB（9,544 kB），均低于 20 MiB 目标，全程无 OOM。`sync` 期间 MemAvailable 最低约 16.6 MiB（17,044 kB），出现在内核静态预检（`mihomo -t`，当时有两个内核进程）期间；该窗口之外最低约 32.6 MiB（33,348 kB），因此这次低谷来自内核进程，而不是 `homenet`，与对 1.2.0 中约 11.3 MiB 低谷的推断一致。`homenet-web` 的第二个 uhttpd 实例 VmRSS 约 0.8 MiB（804–844 kB），VmHWM 920 kB。离线测量（Docker，linux/amd64 静态二进制）中 `homenet sync` 峰值约 11.7–12.0 MiB，其中 `homenet help` 本身约 10.9 MiB。
+- `acme-renew.sh`：对未到期证书执行 `renew --force` 后若回滚，之后的定时续期判为未到期而不会自愈，见 [docs/acme-renew.md](docs/acme-renew.md)。
+- 1.2.0 的出口探测限流、VPS 清理计数、弱网预设与命令行告警码四项已在本版本修复（见上文）；`.local` SNI 沿用、第 0 条 QUIC 拒绝规则，以及 1.1.0 的 HY2-F2、UDP 端口需手动放行与沿用 1.0.0 的主题问题仍然有效。
+- **v1.3.1 计划**：证书配对检查不再提示输入口令（加密私钥直接拒绝）并补充部署失败提示；`--uninstall` 清理残留的 `*.new` 暂存文件，命令模板中的脚本路径加引号；控制台端到端测试补充 `intent_set` / `task_start_apply` 载荷断言；运行环境检测的归因说明与部署 / 续期并发的文档说明；LuCI 状态卡片无权读取 `homenet_web` 配置时给出安装提示；日志、代码注释中残余的非中性用语，以及 `homenet-web` 内 `qr.js` 文件头注释的来源说明（该文件为本项目原创）。
 ## 1.2.0（2026-12-03）
 
 包版本：`homenet` 1.0.0-24，`luci-app-homenet` 1.0.0-18（rpcd ACL 的 admin 组新增 `task_start_vps_cleanup`）。许可：GPL-3.0-or-later。
