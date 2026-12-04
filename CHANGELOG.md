@@ -1,5 +1,9 @@
 # 更新记录
 
+## 未发布
+
+- 自 v1.4.0 起，本文件的每个版本条目按软件包分节（`homenet` / `homenet-web` / `luci-app-homenet`，另有 `contracts/`）；客户端契约的单一来源为 [contracts/](contracts/README.md)。
+
 ## 1.3.0（2026-12-04）
 
 包版本：`homenet` 1.0.0-31，`luci-app-homenet` 1.0.0-21（rpcd ACL 的 admin 组新增 `task_start_acme_renew`；精简为状态卡片与控制台入口），新增 `homenet-web` 1.0.0-2。许可：GPL-3.0-or-later。

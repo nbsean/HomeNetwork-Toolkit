@@ -84,7 +84,7 @@ config login
 - 会话过期（rpcd `-32002` 且会话已失效）时弹出重新登录框，登录后**只重试一次**原来的请求。
 - 退出登录调用 `session.destroy`。
 - 页面没有任何外部请求；`www/` 只含真实的 `/ubus` 传输。测试用的模拟传输位于 `homenet-web/tests/`，不会进入 IPK（`build-ipk.sh` 发现即拒绝打包）。
-- v1.3 功能（CDN 部署、VPS 清理、证书续期、CA 指纹、网络预设、探测范围）只在后端同时声明 `contract_max >= 3` 与 `capabilities` 中对应的键时显示，从不比较 `contract` 的取值。
+- v1.3 功能（CDN 部署、VPS 清理、证书续期、CA 指纹、网络预设、探测范围）只在后端同时声明 `contract_max >= 3` 与 `capabilities` 中对应的键时显示，从不比较 `contract` 的取值。响应结构、ACL 分组与 `homenet_web` UCI 规则以仓库的 [contracts/](../contracts/README.md) 为准（其中说明了按 `capabilities` / `contract_max >=` 判定功能的方法）。
 - 证书状态没有单独的后端方法：由 `capabilities.acme`、节点导出中的自有域名，以及最近一次 `task_start_acme_renew` 经 `task_status` 读到的结果推导。
 
 ## Route A 与 Route B
