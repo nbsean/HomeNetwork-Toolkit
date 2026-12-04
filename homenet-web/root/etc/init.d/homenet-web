@@ -36,16 +36,17 @@ hnw_uci() {
 hnw_port_ok() {
 	case "$1" in
 		''|*[!0-9]*) echo "port '$1' is not a decimal number"; return 1 ;;
+		0*) echo "port '$1' has a leading zero"; return 1 ;;
 	esac
 	[ "${#1}" -le 5 ] || { echo "port '$1' is out of range 1024-65535"; return 1; }
 	_p=$(( $1 + 0 ))
+	case "$_p" in
+		80|443|9090) echo "port $_p is reserved (80/443/9090)"; return 1 ;;
+	esac
 	if [ "$_p" -lt 1024 ] || [ "$_p" -gt 65535 ]; then
 		echo "port $_p is out of range 1024-65535"
 		return 1
 	fi
-	case "$_p" in
-		80|443|9090) echo "port $_p is reserved"; return 1 ;;
-	esac
 	return 0
 }
 
