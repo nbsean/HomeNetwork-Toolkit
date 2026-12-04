@@ -108,7 +108,8 @@ func envelopeOK(code string, data map[string]any) map[string]any {
 	return env
 }
 
-// envelopeErr builds a refusal envelope; empty detailCode / path are omitted.
+// envelopeErr builds a refusal envelope; an empty detail (no known cause)
+// or path is omitted.
 func envelopeErr(code, detail, path string) map[string]any {
 	env := map[string]any{"ok": false, "code": code}
 	if d := detailCode(detail); d != "" {
@@ -133,7 +134,4 @@ func envelopeStates(codes map[string]string) map[string]any {
 }
 
 // addEnvelope attaches env as the reply's top-level envelope.
-func addEnvelope(out map[string]any, env map[string]any) map[string]any {
-	out["envelope"] = env
-	return out
-}
+func addEnvelope(out, env map[string]any) { out["envelope"] = env }
