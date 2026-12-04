@@ -237,7 +237,7 @@ is_pkey() { [ -s "$1" ] && grep -q '^-----BEGIN [A-Z ]*PRIVATE KEY-----' "$1"; }
 # cannot load it, and openssl would ask for the passphrase: pair_ok refuses
 # it first, and its pkey call reads an empty passphrase (-passin pass:)
 # with stdin from /dev/null, so it never prompts.
-enc_key() { grep -Eq '^-----BEGIN ENCRYPTED PRIVATE KEY-----|^Proc-Type: 4,ENCRYPTED' "$1" 2>/dev/null; }
+enc_key() { grep -Eq '^-+BEGIN ENCRYPTED PRIVATE KEY|^Proc-Type: 4,ENCRYPTED' "$1" 2>/dev/null; }
 pair_ok() {
 	enc_key "$2" && return 1
 	a=$(openssl x509 -noout -pubkey -in "$1" 2>/dev/null) || return 1
