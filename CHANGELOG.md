@@ -2,7 +2,7 @@
 
 ## 未发布
 
-包版本：`homenet` 1.0.0-29（v1.3 B1 为 1.0.0-25，B2 为 1.0.0-26，B3a 为 1.0.0-27，B3c 为 1.0.0-28，B3b 为 1.0.0-29），`luci-app-homenet` 1.0.0-19（B3b：rpcd ACL 的 admin 组新增 `task_start_acme_renew`；前端页面无改动）。
+包版本：`homenet` 1.0.0-29（v1.3 B1 为 1.0.0-25，B2 为 1.0.0-26，B3a 为 1.0.0-27，B3c 为 1.0.0-28，B3b 为 1.0.0-29），`luci-app-homenet` 1.0.0-19（B3b：rpcd ACL 的 admin 组新增 `task_start_acme_renew`；前端页面无改动），新增 `homenet-web` 1.0.0-1（S2-B）。
 
 ### 新增
 
@@ -37,6 +37,7 @@
 - 路由器触发的证书续期 `task_start_acme_renew`（v1.3 B3b，admin 组，`homenet` 1.0.0-29 / `luci-app-homenet` 1.0.0-19）：参数闭集 `vps_id`（白名单外 `E_NOT_FOUND`）、`host`（可选；须是该 VPS 缓存导出中 `vless-ws-tls` 节点的域名，否则 `E_VALIDATION` 路径 `host`）、`force`（布尔，即 `renew --force`，仅供手动使用）、`deploy_pat`。**没有 `confirm`**：续期不破坏现有配置。任务动作 `vps_renew`（期限 300 秒）上传随 IPK 安装的 `acme-renew.sh`（sha256 校验）并执行固定命令 `acme-renew.sh renew [--host '<域名>'] [--force]`，不拉取、不导入、不应用。结果 `VPS_RENEW_OK` / `VPS_RENEW_FAILED`，`result` 为 `{renewed, not_after, fingerprint_match, fingerprint, last_result}`（`fingerprint` 为证书链第一张 sha256 的前 16 位；`fingerprint_match` 为路由器上该域名节点的 `ca_sha256` 是否都在新证书链中，无此类节点时为 `null`）。`capabilities.acme` 改为 `true`（`contract` 仍为 2，`contract_max` 仍为 3）。`ubus list` 方法数 22 → 23。
   - `acme-renew.sh renew` 结束时多输出一行机器读取的 `renew_result:`（不含机密）；中断的安装（证书与私钥两次替换之间被终止）在下次运行时从 `.prev` 恢复配对的旧证书对。
   - 已知限制：对未到期证书执行 `renew --force` 后若回滚，之后的定时续期判为未到期而不会自愈，见 [docs/acme-renew.md](docs/acme-renew.md)。
+- 独立控制台软件包 `homenet-web` 1.0.0-1（v1.3 S2-B，Route A，0 B Go）：专用 uhttpd 实例只监听 LAN IPv4（另可加一个 ULA / 全局 IPv6，链路本地忽略），默认端口 8090，可在 `/etc/config/homenet_web` 修改（1024–65535，且不能是 80 / 443 / 9090）；没有 LAN IPv4 时不启动；从不监听 `0.0.0.0` / `[::]`，不使用 `-a` / `-X`，不修改 `/etc/config/uhttpd` 与防火墙。LAN 接口 `ifup` 时由 hotplug 重启。rpcd ACL 组 `homenet-web` / `homenet-web-diag` / `homenet-web-admin` 的方法划分与 `luci-app-homenet` 相同，另加 `session.access` / `session.destroy`。单页应用来自已签核的 Step 0 原型并按 Gate 1 修正：弱网预设文案改为「探测间隔下限 600 秒 + url-test 容差 100」，v4 默认值单独列出；顶栏只显示运行状态，协议信息移入「技术详情」；v1.3 功能只按 `contract_max >= 3` 与 `capabilities` 显示；登录用户名默认 `root` 且可修改；证书状态由能力、节点导出与最近一次续期任务结果推导；`action_busy` 译为「该 VPS 有其他操作正在进行，请稍后再试」；会话令牌只在内存中，`-32002` 重新登录后只重试一次。模拟传输只在 `tests/homenet-web/` 中，不进入 IPK。`www/` 未压缩约 141 KiB。详见 [docs/homenet-web.md](docs/homenet-web.md)。
 - `homenet sync` / `apply`（v4）在有告警时多打印一行 `[homenet] warn_codes: <代码,...>`，只含代码，与 `task_status.warn_codes` 相同；v3 输出不变。
 
 ### 变更
