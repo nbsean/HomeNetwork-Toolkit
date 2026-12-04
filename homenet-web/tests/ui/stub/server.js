@@ -150,6 +150,10 @@ function homenet(method, p) {
     case 'intent_get': {
       const r = env('intent_get', { present: true, valid: true, revision: rev, intent: JSON.parse(JSON.stringify(intentDoc)), errors: [], enums: {}, secrets_meta: [], contract: 2 });
       if (scn.contract_max) r.contract_max = scn.contract_max;
+      // the static capabilities tables are always present (contracts/intent_get.schema.json);
+      // the Contract v3 feature keys only with caps
+      r.capabilities = Object.assign({ features: { intent_store: true, secret_store: true, v4_compiler: true }, limits: { airports: 8 },
+        protocols: [{ name: 'ss2022', inbound: true, outbound: false }], schema_version: 1 }, scn.caps ? JSON.parse(JSON.stringify(CAPS)) : {});
       return r;
     }
     case 'secret_list': return env('secret_list', { secrets: secrets() });
