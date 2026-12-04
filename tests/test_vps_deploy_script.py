@@ -19,6 +19,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -95,6 +96,57 @@ case "$1" in
   *) exit 2 ;;
 esac
 """ % {"priv": PRIV, "pub": PUB, "uuid": UUID}
+
+# v1.3 A3h: openssl on PATH. Every subcommand but s_client runs the real
+# openssl (pair check, DER hashes); s_client models the vless-ws-tls unit:
+# with the unit active it serves the installed pair for -servername (and
+# fails like xray when that pair does not match). FAKE_LOG/tls-mode
+# overrides it: fail (handshake error), other (serves FAKE_LOG/other.crt),
+# hang (never answers; the script's timeout must end it); a "-once" suffix
+# applies the mode to one handshake only.
+FAKE_OPENSSL = """#!/bin/sh
+REAL='%s'
+[ "$1" = s_client ] || exec "$REAL" "$@"
+echo "$*" >> "$FAKE_LOG/s_client"
+sn="" prev=""
+for a in "$@"; do [ "$prev" = -servername ] && sn=$a; prev=$a; done
+mode=$(cat "$FAKE_LOG/tls-mode" 2>/dev/null) || mode=serve
+case "$mode" in *-once) rm -f "$FAKE_LOG/tls-mode"; mode=${mode%%-once} ;; esac
+case "$mode" in
+  hang) exec sleep 60 ;;
+  fail) echo "handshake failure" >&2; exit 1 ;;
+  other) echo "CONNECTED(00000003)"; "$REAL" x509 -in "$FAKE_LOG/other.crt"; exit 0 ;;
+esac
+[ -f "$FAKE_LOG/active" ] || exit 1
+d="$HOMENET_DEPLOY_ROOT/etc/homenet-xray/tls"
+a=$("$REAL" x509 -noout -pubkey -in "$d/$sn.crt" 2>/dev/null) || exit 1
+b=$("$REAL" pkey -pubout -in "$d/$sn.key" 2>/dev/null) || exit 1
+[ -n "$a" ] && [ "$a" = "$b" ] || exit 1
+echo "CONNECTED(00000003)"
+"$REAL" x509 -in "$d/$sn.crt"
+"""
+
+
+def install_fake_openssl(bin_dir: str) -> None:
+    """Put FAKE_OPENSSL on bin_dir when a real openssl exists."""
+    real = shutil.which("openssl")
+    if not real:
+        return
+    path = os.path.join(bin_dir, "openssl")
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(FAKE_OPENSSL % os.path.realpath(real))
+    os.chmod(path, 0o755)
+
+
+def make_pair(d: str, cn: str, days: int = 60) -> tuple:
+    """A throwaway self-made EC pair (crt path, key path) generated in-test."""
+    os.makedirs(d, exist_ok=True)
+    crt, key = os.path.join(d, "crt"), os.path.join(d, "key")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                    "-days", str(days), "-subj", "/CN=" + cn, "-keyout", key, "-out", crt],
+                   check=True, capture_output=True, timeout=60)
+    return crt, key
+
 
 HY2_ARGS = ["--protocol", "hysteria2", "--port", "8443", "--sni", "", "--dest", "",
             "--node-name", "jp2", "--region", "JP", "--vps-id", "7"]
@@ -477,7 +529,13 @@ class TestDeployScriptIdempotent(unittest.TestCase):
     def test_script_safety_asserts(self) -> None:
         text = open(SCRIPT, encoding="utf-8").read()
         low = text.lower()
-        self.assertNotIn("openssl", low)
+        # v1.3 A3h: openssl only checks the vless-ws-tls pair and handshake
+        # (pair_ok / tls_ok / tls_cert_hook); it never makes a certificate
+        lo = low.index("# v1.3 a3h: the certificate's public key must be the key's")
+        hi = low.index("\n}\n", low.index("tls_cert_hook() {")) + 3
+        self.assertNotIn("openssl", low[:lo] + low[hi:])
+        for verb in ("openssl req", "openssl genpkey", "openssl ecparam", "openssl genrsa", "-newkey"):
+            self.assertNotIn(verb, low, "openssl never creates a certificate or key")
         self.assertNotIn("--open-firewall", low)
         self.assertNotIn("finalrules", low)
         self.assertNotIn('"action": "allow"', low)
@@ -1550,14 +1608,25 @@ exec %s "$@"
         return ["--protocol", "vless-ws-tls", "--port", "443", "--host", host, "--path", path, "--transport", transport,
                 "--node-name", "jp3", "--region", "JP", "--vps-id", "7"]
 
-    def _wstls_cert(self, tag="one") -> None:
-        """The operator's own certificate and key for WSTLS_HOST (synthetic)."""
+    def _wstls_pair(self, tag: str) -> tuple:
+        """A throwaway pair for WSTLS_HOST made in-test (one per tag)."""
+        if not shutil.which("openssl"):
+            self.skipTest("vless-ws-tls checks the pair with openssl")
+        d = os.path.join(self.tmp.name, "pairs", tag)
+        if not os.path.exists(os.path.join(d, "crt")):
+            make_pair(d, WSTLS_HOST)
+        return os.path.join(d, "crt"), os.path.join(d, "key")
+
+    def _wstls_cert(self, tag="one", key_tag=None) -> None:
+        """The operator's own certificate and key for WSTLS_HOST (made
+        in-test); key_tag puts another pair's key beside it (mismatch)."""
+        install_fake_openssl(self.bin)
+        crt, _ = self._wstls_pair(tag)
+        _, key = self._wstls_pair(key_tag or tag)
         d = os.path.join(self.root, "etc/homenet-xray/tls")
         os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, WSTLS_HOST + ".crt"), "w", encoding="utf-8") as fh:
-            fh.write("-----BEGIN CERTIFICATE-----\nU1lOVEhPUEVS%s\n-----END CERTIFICATE-----\n" % tag)
-        with open(os.path.join(d, WSTLS_HOST + ".key"), "w", encoding="utf-8") as fh:
-            fh.write("-----BEGIN PRIVATE" " KEY-----\nU1lOVEhPUEtFWQ%s\n-----END PRIVATE" " KEY-----\n" % tag)
+        shutil.copy(crt, os.path.join(d, WSTLS_HOST + ".crt"))
+        shutil.copy(key, os.path.join(d, WSTLS_HOST + ".key"))
 
     def test_wstls_ws_deploy_idempotent_client_only_export(self) -> None:
         self._preinstall_xray()
@@ -1807,6 +1876,98 @@ exec %s "$@"
         self.assertIn("replaced by a new", res.stdout)
         res = self._run(self._wstls_args())
         self.assertNotIn("uuid created", res.stdout)
+
+    # ---- v1.3 A3h: pair check before use, TLS handshake after restart ----
+
+    def test_wstls_mismatched_pair_refused_unchanged(self) -> None:
+        """A certificate beside an unrelated key: tls_cert_hook refuses it
+        before anything changes (fresh deploy and a running node)."""
+        self._preinstall_xray()
+        for stage in ("fresh", "deployed"):
+            with self.subTest(stage=stage):
+                if stage == "deployed":
+                    self._wstls_cert()
+                    self.assertEqual(self._run(self._wstls_args()).returncode, 0)
+                    os.truncate(os.path.join(self.log, "systemctl"), 0)
+                    os.truncate(os.path.join(self.log, "s_client"), 0)
+                self._wstls_cert("one", key_tag="two")
+                before = self._tree()
+                res = self._run(self._wstls_args())
+                self.assertEqual(res.returncode, 1, res.stdout)
+                self.assertIn("does not match the key", res.stderr)
+                self.assertNotIn("BEGIN", res.stdout + res.stderr)
+                self.assertEqual(self._tree(), before)
+                self.assertEqual(self._log("systemctl"), "")
+                self.assertEqual(self._log("s_client"), "")
+
+    def test_wstls_handshake_checked_after_restart(self) -> None:
+        """Happy path: the handshake presents the installed leaf; it is
+        checked on every vless-ws-tls run, with the configured port / host."""
+        self._preinstall_xray()
+        self._wstls_cert()
+        res = self._run(self._wstls_args())
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("homenet-deploy: TLS handshake ok", res.stdout)
+        self.assertIn("s_client -connect 127.0.0.1:443 -servername %s" % WSTLS_HOST, self._log("s_client"))
+        self.assertTrue(os.path.exists(os.path.join(self.root, "var/lib/homenet-deploy/wstls.tls")))
+
+    def test_wstls_handshake_failure_fails_not_recorded(self) -> None:
+        """A failed handshake, another certificate presented or a hanging
+        handshake (bounded by timeout 5): rc 1, the new pair is not recorded,
+        so the next run restarts again; the operator's pair is untouched."""
+        self._preinstall_xray()
+        self._wstls_cert()
+        self.assertEqual(self._run(self._wstls_args()).returncode, 0)
+        state = os.path.join(self.root, "var/lib/homenet-deploy/wstls.tls")
+        old = open(state, encoding="utf-8").read()
+        other, _ = self._wstls_pair("other")
+        shutil.copy(other, os.path.join(self.log, "other.crt"))
+        for mode in ("fail", "other", "hang"):
+            with self.subTest(mode=mode):
+                self._wstls_cert("two" if mode != "other" else "three")
+                pair = (open(os.path.join(self.root, "etc/homenet-xray/tls", WSTLS_HOST + ".crt"), "rb").read(),
+                        open(os.path.join(self.root, "etc/homenet-xray/tls", WSTLS_HOST + ".key"), "rb").read())
+                with open(os.path.join(self.log, "tls-mode"), "w", encoding="utf-8") as fh:
+                    fh.write(mode)
+                os.truncate(os.path.join(self.log, "systemctl"), 0)
+                t0 = time.monotonic()
+                res = self._run(self._wstls_args())
+                self.assertLess(time.monotonic() - t0, 30, "the handshake is bounded")
+                self.assertEqual(res.returncode, 1, res.stdout)
+                self.assertIn("TLS handshake on 127.0.0.1:443 did not complete", res.stderr)
+                self.assertIn("restart homenet-xray-wstls.service", self._log("systemctl"))
+                self.assertEqual(open(state, encoding="utf-8").read(), old, "pair recorded although TLS is broken")
+                self.assertEqual((open(os.path.join(self.root, "etc/homenet-xray/tls", WSTLS_HOST + ".crt"), "rb").read(),
+                                  open(os.path.join(self.root, "etc/homenet-xray/tls", WSTLS_HOST + ".key"), "rb").read()), pair)
+                self.assertNotIn("BEGIN", res.stdout + res.stderr)
+        os.remove(os.path.join(self.log, "tls-mode"))
+        res = self._run(self._wstls_args())
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotEqual(open(state, encoding="utf-8").read(), old)
+
+    def test_wstls_needs_openssl_and_timeout(self) -> None:
+        """No openssl (or no timeout) on the VPS: vless-ws-tls fails closed
+        before anything changes, never skipping the checks."""
+        self._preinstall_xray()
+        self._wstls_cert()
+        tools = ["sha256sum", "awk", "sed", "od", "head", "mktemp", "cmp", "mkdir", "chmod", "cat", "grep",
+                 "tr", "date", "dirname", "rm", "cp", "mv", "uname", "openssl", "timeout"]
+        sh = shutil.which("sh")
+        for missing in ("openssl", "timeout"):
+            with self.subTest(missing=missing):
+                shutil.rmtree(os.path.join(self.tmp.name, "sys-restricted"), ignore_errors=True)
+                shutil.rmtree(os.path.join(self.tmp.name, "fake-restricted"), ignore_errors=True)
+                path = self._restricted_path([t for t in tools if t != "openssl"], (missing,))
+                if missing != "openssl":
+                    shutil.copy(os.path.join(self.bin, "openssl"), os.path.join(self.tmp.name, "fake-restricted", "openssl"))
+                before = self._tree()
+                env = {"PATH": path, "HOMENET_DEPLOY_ROOT": self.root, "FAKE_LOG": self.log, "FAKE_PORT": "443", "LC_ALL": "C"}
+                res = subprocess.run([sh, SCRIPT, *self._wstls_args()], env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(res.returncode, 1, res.stdout)
+                self.assertIn("needs openssl and timeout", res.stderr)
+                self.assertIn("missing tool: " + missing, res.stderr)
+                self.assertEqual(self._tree(), before)
+                self.assertEqual(self._log("systemctl"), "")
 
 
 if __name__ == "__main__":

@@ -19,9 +19,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
-from test_vps_deploy_script import FAKE_XRAY, FAKES, SCRIPT, WSTLS_HOST
+from test_vps_deploy_script import FAKE_XRAY, FAKES, SCRIPT, WSTLS_HOST, install_fake_openssl
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ACME = os.path.join(REPO_ROOT, "vps", "acme-renew.sh")
@@ -97,6 +98,7 @@ class TestAcmeRenew(unittest.TestCase):
         for name, body in FAKES.items():
             self._exe(os.path.join(self.bin, name), body)
         self._exe(os.path.join(self.bin, "systemctl"), SYSTEMCTL)
+        install_fake_openssl(self.bin)  # v1.3 A3h: s_client models the unit
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -417,6 +419,119 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertIn("does not own port 443", res.stderr)
         self.assertEqual((self._read(CRT_REL), self._read(KEY_REL)), old)
         self.assertEqual(self._state()["last_result"], "rolled_back")
+
+    # ---- v1.3 A3h: pair check before install, TLS handshake after restart ----
+    def _next_mismatch(self, crt_tag: str, key_tag: str) -> None:
+        """The client hands over crt_tag's certificate with key_tag's key."""
+        nd = os.path.join(self.log, "next")
+        os.makedirs(nd, exist_ok=True)
+        shutil.copy(os.path.join(self.pairs, crt_tag, "crt"), os.path.join(nd, "crt"))
+        shutil.copy(os.path.join(self.pairs, key_tag, "key"), os.path.join(nd, "key"))
+
+    def _tls_mode(self, mode: str) -> None:
+        with open(os.path.join(self.log, "tls-mode"), "w", encoding="utf-8") as fh:
+            fh.write(mode)
+
+    def test_issue_mismatched_pair_refused_nothing_changed(self) -> None:
+        self._deploy_wstls()
+        self._client()
+        self._pair("a", 80)
+        self._pair("b", 80)
+        self._next_mismatch("a", "b")
+        self._clear("systemctl")
+        before = self._snapshot()
+        res = self._acme("issue", "--host", WSTLS_HOST, "--dns-provider", "dns_example")
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("does not match its private key; nothing installed, nothing changed", res.stderr)
+        self._no_secret(res)
+        self.assertEqual(self._snapshot(), before)
+        self.assertFalse(self._exists(STATE_REL))
+        self.assertNotIn("restart", self._log("systemctl"))
+
+    def test_renew_mismatched_pair_refused_nothing_changed(self) -> None:
+        self.assertEqual(self._issue("a", 10).returncode, 0)
+        self._pair("b", 80)
+        self._pair("c", 80)
+        for via in ("client", "fresh_copy"):
+            with self.subTest(via=via):
+                self._next_mismatch("b", "c")
+                if via == "fresh_copy":
+                    # the client's own fresher copy is installed without calling it
+                    d = os.path.join(self.home, ".acme.sh", WSTLS_HOST + "_ecc")
+                    shutil.copy(os.path.join(self.log, "next", "crt"), os.path.join(d, "fullchain.cer"))
+                    shutil.copy(os.path.join(self.log, "next", "key"), os.path.join(d, WSTLS_HOST + ".key"))
+                self._clear("systemctl")
+                self._clear("s_client")
+                before = self._snapshot()
+                res = self._acme("renew")
+                self.assertEqual(res.returncode, 1, res.stdout)
+                self.assertIn("does not match its private key", res.stderr)
+                self._no_secret(res)
+                self.assertEqual(self._snapshot(), before, "files or state changed")
+                self.assertNotIn("restart", self._log("systemctl"))
+                self.assertEqual(self._log("s_client"), "")
+
+    def test_issue_handshake_verified_happy_path(self) -> None:
+        res = self._issue()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("s_client -connect 127.0.0.1:443 -servername %s" % WSTLS_HOST, self._log("s_client"))
+        self.assertEqual(self._state()["last_result"], "issued")
+
+    def test_handshake_failure_restores_previous_pair(self) -> None:
+        """After the restart the unit keeps its port but the handshake fails,
+        presents another certificate or hangs (timeout 5): the previous pair
+        is restored byte for byte, restarted, re-verified, rc != 0."""
+        self.assertEqual(self._issue("a", 10).returncode, 0)
+        old = (self._read(CRT_REL), self._read(KEY_REL))
+        tls = os.path.join(self.root, "etc/homenet-xray/tls")
+        old_modes = tuple(stat.S_IMODE(os.stat(os.path.join(tls, WSTLS_HOST + e)).st_mode) for e in (".crt", ".key"))
+        self._pair("other", 80)
+        shutil.copy(os.path.join(self.pairs, "other", "crt"), os.path.join(self.log, "other.crt"))
+        for n, mode in enumerate(("fail-once", "other-once", "hang-once")):
+            with self.subTest(mode=mode):
+                tag = "b%d" % n
+                self._pair(tag, 80)
+                self._next(tag)
+                self._tls_mode(mode)
+                self._clear("systemctl")
+                self._clear("s_client")
+                t0 = time.monotonic()
+                res = self._acme("renew", "--force")
+                self.assertLess(time.monotonic() - t0, 60, "the handshake is bounded")
+                self.assertEqual(res.returncode, 1, res.stdout)
+                self.assertIn("failed the TLS handshake check", res.stderr)
+                self.assertIn("TLS handshake on 127.0.0.1:443 did not complete", res.stdout)
+                self.assertIn("previous certificate restored, %s running" % WS_UNIT, res.stdout)
+                self._no_secret(res)
+                self.assertEqual((self._read(CRT_REL), self._read(KEY_REL)), old)
+                self.assertEqual(tuple(stat.S_IMODE(os.stat(os.path.join(tls, WSTLS_HOST + e)).st_mode)
+                                       for e in (".crt", ".key")), old_modes)
+                self.assertEqual(self._log("systemctl").count("restart " + WS_UNIT), 2)
+                self.assertEqual(self._log("s_client").count("-connect 127.0.0.1:443"), 2, "re-verified after restore")
+                self.assertEqual(self._state()["last_result"], "rolled_back")
+                self.assertEqual(sorted(os.listdir(tls)), [WSTLS_HOST + ".crt", WSTLS_HOST + ".key"])
+
+    def test_handshake_still_failing_after_restore_reported(self) -> None:
+        self.assertEqual(self._issue("a", 10).returncode, 0)
+        old = (self._read(CRT_REL), self._read(KEY_REL))
+        self._pair("b", 80)
+        self._next("b")
+        self._tls_mode("fail")
+        res = self._acme("renew")
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("still does not own port 443 or fails the TLS handshake check", res.stdout)
+        self.assertEqual((self._read(CRT_REL), self._read(KEY_REL)), old)
+        self.assertEqual(self._state()["last_result"], "rolled_back")
+
+    def test_need_tools_requires_openssl_and_timeout(self) -> None:
+        text = open(ACME, encoding="utf-8").read()
+        self.assertIn("for t in openssl timeout cmp sed date systemctl ss awk grep sha256sum; do", text)
+        self.assertIn("timeout 5 openssl s_client -connect \"127.0.0.1:$1\" -servername \"$2\" </dev/null", text)
+        dep = open(SCRIPT, encoding="utf-8").read()
+        for fn in ("pair_ok() {", "tls_ok() {"):
+            a = text[text.index(fn):text.index("\n}\n", text.index(fn))]
+            b = dep[dep.index(fn):dep.index("\n}\n", dep.index(fn))]
+            self.assertEqual(a, b, "%s differs between acme-renew.sh and deploy-node.sh" % fn)
 
     def test_client_failure_keeps_pair(self) -> None:
         self.assertEqual(self._issue("a", 10).returncode, 0)
