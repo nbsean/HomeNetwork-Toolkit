@@ -613,7 +613,7 @@ test('inbound export: offline QR + YAML tab, readable, closing clears the bundle
     await login(page, { theme, hash: '#/inbound' });
     await page.locator('.btn-exp').first().click();
     await expect(page.locator('.qr-white-frame svg')).toBeVisible();
-    await expect(page.locator('.uri-box')).toContainText('ss://qa-fixture-not-a-real-key@192.0.2.1:24443');
+    await expect(page.locator('.uri-box')).toContainText('hnqa://export/qa-fixture-not-a-real-key@192.0.2.1:24443');
     const qr = await page.locator('.qr-white-frame svg').boundingBox();
     expect(qr && qr.width >= 160 && qr.x >= 0 && qr.x + qr.width <= width).toBeTruthy();
     expect(await contrastFailures(page), `${theme} ${width} qr`).toEqual([]);
