@@ -57,6 +57,8 @@ DENIED_TEXT = "当前账号无权查看"
 UNAVAILABLE_TEXT = "不可用"
 READ_METHODS = {"status", "audit", "snapshots", "audit_v4"}  # T-C v1.3 S2-C: + audit_v4 (status card)
 NO_WEB_TEXT = "安装 homenet-web 以使用完整控制台"
+# v1.4 P1: shown instead of the install hint when the homenet_web read is denied
+WEB_DENIED_TEXT = "当前账号无权读取 homenet_web 配置（需要 luci-app-homenet 读权限），无法显示控制台入口。"
 # T-C v1.3 S2-C: the status card also reads UCI homenet_web.main (launcher
 # port) under its own session access check (scope uci, object homenet_web,
 # function read).
@@ -451,7 +453,9 @@ class TestLuci1ViewsLua(unittest.TestCase):
             "web_disabled": ("已安装但未启用", False),
             "web_invalid": ("端口配置无效", False),
             "web_hostile": ("端口配置无效", False),
-            "web_denied": (NO_WEB_TEXT, False),
+            # T-C v1.4 P1: a denied homenet_web read shows the no-permission
+            # hint, never the install hint (asserted below)
+            "web_denied": (WEB_DENIED_TEXT, False),
             "authorized": (NO_WEB_TEXT, False),
         }
         for case, (text, launcher) in cases.items():
@@ -463,6 +467,13 @@ class TestLuci1ViewsLua(unittest.TestCase):
                 self.assertNotIn("<script>x", page)
                 gets = [c for c in res["calls"] if c[:2] == ("uci", "get")]
                 self.assertEqual(len(gets), 0 if case == "web_denied" else 1)
+                if case == "web_denied":
+                    self.assertNotIn(NO_WEB_TEXT, page)
+                    self.assertNotIn("opkg install", page)
+                    self.assertEqual(page.count(WEB_DENIED_TEXT), 1)
+                    self.assertIn("RUNTIME_MARK", page)  # basic status still shows
+                else:
+                    self.assertNotIn(WEB_DENIED_TEXT, page)
                 if launcher:
                     self.assertIn("window.location.hostname", page)
                     self.assertNotIn(NO_WEB_TEXT, page)

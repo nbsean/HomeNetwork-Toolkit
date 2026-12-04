@@ -20,7 +20,7 @@ import (
 )
 
 // Exit codes visible to the caller (blueprint §2.1.2). The probe sub-phase
-// codes 11/12 stay internal and always map to 2/3 (Governor ruling C.1).
+// codes 11/12 stay internal and always map to 2/3 (design decision C.1).
 const (
 	ExitOK       = 0
 	ExitErr      = 1

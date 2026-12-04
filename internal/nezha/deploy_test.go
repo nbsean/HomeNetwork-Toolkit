@@ -294,11 +294,11 @@ func mustCmd(t *testing.T, r DeployRequest) string {
 // R8: the command is the compile-time template, every field quoted.
 func TestDeployCommandTemplateConstantQuotesEveryField(t *testing.T) {
 	got := mustCmd(t, goodReq())
-	want := "exec /var/lib/homenet-deploy/deploy-node.sh --protocol 'vless-reality' --port '443' --sni 'www.example.com' --dest 'www.example.com:443' --node-name 'jp1' --region 'JP' --vps-id '7'"
+	want := "exec '/var/lib/homenet-deploy/deploy-node.sh' --protocol 'vless-reality' --port '443' --sni 'www.example.com' --dest 'www.example.com:443' --node-name 'jp1' --region 'JP' --vps-id '7'"
 	if got != want {
 		t.Fatalf("command %q", got)
 	}
-	if strings.Count(deployCommand, "%s") != 7 || !strings.HasPrefix(deployCommand, "exec "+RemoteScript+" ") {
+	if strings.Count(deployCommand, "%s") != 7 || !strings.HasPrefix(deployCommand, "exec '"+RemoteScript+"' ") {
 		t.Fatal("template shape")
 	}
 	if p := installPrefix(RemoteScript); p != "mv -f '/var/lib/homenet-deploy/deploy-node.sh.new' '/var/lib/homenet-deploy/deploy-node.sh' && " {
@@ -322,7 +322,7 @@ func hy2Req() DeployRequest {
 // template gains --protocol (golden), the 8 task params keep their keys.
 func TestDeployHysteria2CommandGoldenAndParams(t *testing.T) {
 	got := mustCmd(t, hy2Req())
-	want := "exec /var/lib/homenet-deploy/deploy-node.sh --protocol 'hysteria2' --port '8443' --sni '' --dest '' --node-name 'jp2' --region 'JP' --vps-id '7'"
+	want := "exec '/var/lib/homenet-deploy/deploy-node.sh' --protocol 'hysteria2' --port '8443' --sni '' --dest '' --node-name 'jp2' --region 'JP' --vps-id '7'"
 	if got != want {
 		t.Fatalf("command %q", got)
 	}
@@ -520,7 +520,7 @@ func TestDeployScriptPathsMatchExportPathConstant(t *testing.T) {
 	}
 }
 
-// User ruling Q1: fs.write uses the read-side argv (long=false, 15 s),
+// Design decision Q1: fs.write uses the read-side argv (long=false, 15 s),
 // only server.exec the long one (170 s); the read-only pull never does.
 func TestDeployOnlyServerExecUsesLongArgv(t *testing.T) {
 	r := runDeploy(t, t.TempDir(), goodReq(), goodDeployPanel(), goodPanel(t))
@@ -534,7 +534,7 @@ func TestDeployOnlyServerExecUsesLongArgv(t *testing.T) {
 	}
 }
 
-// User ruling Q2: a slow stage exhausts the 270 s deploy budget before the
+// Design decision Q2: a slow stage exhausts the 270 s deploy budget before the
 // next stage; the deploy settles VPS_DEPLOY_FAILED / deploy_budget (never
 // a timeout) without starting that stage. A fake clock advances per call.
 func TestDeployBudgetStopsBeforeSlowStage(t *testing.T) {

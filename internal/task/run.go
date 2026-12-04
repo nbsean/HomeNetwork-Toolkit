@@ -28,7 +28,7 @@ const (
 // snapshot must not be cut in half). Not adjustable via the environment.
 const windDownCap = 90 * time.Second
 
-// windDown is the per-action wind-down allowance (Governor ruling): probe
+// windDown is the per-action wind-down allowance (design decision): probe
 // writes nothing live, so it is settled immediately; sync/apply/rollback get
 // windDownCap. A package variable only so in-package tests can shrink it.
 var windDown = map[string]time.Duration{

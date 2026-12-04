@@ -273,7 +273,7 @@ func (p *plan) sensitiveGroups(m *model) {
 }
 
 // businessGroups: Proxies = [default landing pool] + the subscription
-// upstream (🌐 全局FALLBACK, or the single ✈️ S-<id>); with 0 airports (B2
+// upstream (🌐 全局FALLBACK, or the single ✈️ S-<id>); with 0 upstream subscriptions (B2
 // pure self-hosted, intent requires default_landing_pool) it is the pool
 // only.
 func (p *plan) businessGroups(m *model) {

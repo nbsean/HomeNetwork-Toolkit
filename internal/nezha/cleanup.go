@@ -8,8 +8,8 @@ import "strings"
 // script to its staging name, one server.exec of a fixed template, see
 // renderCommand, behind installPrefix's mv -f onto RemoteScript):
 //
-//	exec <RemoteScript> --remove '<protocol>' --vps-id '<id>'
-//	exec <RemoteScript> --uninstall
+//	exec '<RemoteScript>' --remove '<protocol>' --vps-id '<id>'
+//	exec '<RemoteScript>' --uninstall
 //
 // The script's cleanup mode never touches the firewall. Nothing is pulled,
 // imported, synced or applied, and router-side imported nodes are kept.

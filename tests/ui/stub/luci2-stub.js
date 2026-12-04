@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Minimal LuCI 2 runtime stub for QA only (never shipped). It provides just
 // what the real view/homenet/overview.js uses: E(), view.extend() and
-// rpc.declare() over /ubus with LuCI's params / expect semantics (a non-zero
-// ubus status resolves to the expect default, a JSON-RPC error rejects). The
+// rpc.declare() over /ubus with LuCI's params / expect / reject semantics (a
+// non-zero ubus status resolves to the expect default, or rejects with LuCI's
+// 'failed with ubus code N' message when reject: true; a JSON-RPC error
+// rejects). The
 // view source is fetched unmodified and evaluated the way LuCI's class loader
 // does (function body with the required classes as arguments). The LuCI 2
 // session normally comes from the LuCI login; this stub logs in once with the
@@ -30,6 +32,9 @@
 		return n;
 	}
 
+	// LuCI rpc getStatusText (the subset the card can meet)
+	var STATUS = { 4: 'Resource not found', 6: 'Permission denied', 7: 'Request timeout' };
+
 	function sameType(a, b) {
 		return Object.prototype.toString.call(a) === Object.prototype.toString.call(b);
 	}
@@ -44,6 +49,8 @@
 						throw new Error('RPC call to ' + d.object + '/' + d.method + ' failed with error ' + msg.error.code + ': ' + msg.error.message);
 					var res = msg.result;
 					if (!Array.isArray(res)) throw new Error('bad reply');
+					if (d.reject && res[0] !== 0)
+						throw new Error('RPC call to ' + d.object + '/' + d.method + ' failed with ubus code ' + res[0] + ': ' + (STATUS[res[0]] || 'Unknown error code'));
 					var ret = res.length > 1 ? res[1] : res[0];
 					for (var key in (d.expect || {})) {
 						if (ret != null && key !== '') ret = ret[key];

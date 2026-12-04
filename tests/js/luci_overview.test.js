@@ -16,7 +16,14 @@ const STATUS = { ok: true, runtime: { state: '运行中' }, tx: { generation_id:
 const AUDIT = { ok: true, mode: 'v4', generation_id: 'gen-20260101-000000', summary: { fail: 1, warn: 2, info: 0 }, findings: [] };
 const WEB = { enabled: '1', port: '8091' };
 
-// replies: method -> value | Error (rejects). Returns { view, calls }.
+// LuCI rpc getStatusText subset; status(n) models a ubus reply [n] (non-zero).
+const STATUS_TEXT = { 4: 'Resource not found', 6: 'Permission denied', 7: 'Request timeout' };
+function status(n) { return { ubusStatus: n }; }
+
+// replies: method -> value | Error (JSON-RPC error, rejects) | status(n).
+// Like LuCI rpc: a status reply rejects with 'failed with ubus code N' when the
+// declaration has reject: true, else resolves to the expect default. Returns
+// { view, calls }.
 function load(replies, hostname) {
 	const doc = createDocument();
 	const calls = [];
@@ -36,9 +43,15 @@ function load(replies, hostname) {
 		declare(d) {
 			return function () {
 				const args = Array.from(arguments);
-				calls.push({ object: d.object, method: d.method, args, params: d.params || [] });
+				calls.push({ object: d.object, method: d.method, args, params: d.params || [], reject: d.reject === true });
 				const r = replies[d.object + '.' + d.method];
 				if (r instanceof Error) return Promise.reject(r);
+				if (r && typeof r.ubusStatus === 'number') {
+					if (d.reject)
+						return Promise.reject(new Error('RPC call to ' + d.object + '/' + d.method + ' failed with ubus code ' + r.ubusStatus + ': ' + (STATUS_TEXT[r.ubusStatus] || 'Unknown error code')));
+					const k = Object.keys(d.expect || {})[0];
+					return Promise.resolve(k === undefined ? r.ubusStatus : d.expect[k]);
+				}
 				return Promise.resolve(r === undefined ? {} : r);
 			};
 		}
@@ -122,11 +135,15 @@ test('launcher defaults to port 8090 and brackets IPv6 hosts', async () => {
 });
 
 test('hint with the opkg command when homenet-web is absent', async () => {
-	for (const w of [{}, new Error('Access denied'), null]) {
+	// T-C v1.4 P1: ubus NOT_FOUND [4] (no /etc/config/homenet_web or no main
+	// section), an empty section and any failure that is not a denial mean
+	// "not installed"; a denial (ubus 6 / -32002) has its own hint (below).
+	const absent = [status(4), {}, null, status(7), new Error('RPC call to uci/get failed with HTTP error 500: x')];
+	for (const w of absent) {
 		const r = await render(base({ 'uci.get': w }));
 		assert.equal(r.byId('hn-launch'), null);
 		const hint = r.byId('hn-web-hint');
-		assert.ok(hint);
+		assert.ok(hint, JSON.stringify(w));
 		assert.match(hint.textContent, /安装 homenet-web 以使用完整控制台/);
 		assert.match(hint.textContent, /opkg install \.\/homenet-web_\*_all\.ipk/);
 		// basic status still shows
@@ -134,6 +151,34 @@ test('hint with the opkg command when homenet-web is absent', async () => {
 	}
 });
 
+test('a denied homenet_web read shows the no-permission hint, not the install hint', async () => {
+	// rpcd uci answers PERMISSION_DENIED [6] when the session may not read
+	// homenet_web; a JSON-RPC -32002 (Access denied) is a denial too.
+	const denials = [status(6), new Error('RPC call to uci/get failed with error -32002: Access denied')];
+	for (const w of denials) {
+		const r = await render(base({ 'uci.get': w }));
+		assert.equal(r.byId('hn-launch'), null, JSON.stringify(w));
+		const hint = r.byId('hn-web-hint');
+		assert.ok(hint, JSON.stringify(w));
+		assert.equal(hint.textContent, '当前账号无权读取 homenet_web 配置（需要 luci-app-homenet 读权限），无法显示控制台入口。');
+		assert.doesNotMatch(hint.textContent, /安装 homenet-web|opkg/);
+		// basic status still shows
+		assert.equal(r.byId('hn-runtime').textContent, '运行中');
+		assert.equal(r.byId('hn-audit-fail').textContent, '1');
+	}
+});
+
+test('only the homenet_web read rejects on a non-zero ubus status', async () => {
+	const r = await render(base());
+	for (const c of r.calls)
+		assert.equal(c.reject, c.object === 'uci', c.object + '.' + c.method);
+	// without reject: true a [6] would resolve to {} and read as "not installed"
+	assert.match(SRC, /expect: \{ values: \{ \} \},\n\treject: true\n\}\);/);
+	assert.equal((SRC.match(/^\s*reject: true\s*$/gm) || []).length, 1);
+	// status / audit_v4 keep LuCI's default: a non-zero status is the expect default
+	const s = await render(base({ 'homenet.status': status(7) }));
+	assert.equal(s.byId('hn-runtime').textContent, '状态不可用');
+});
 test('disabled or invalid homenet-web shows no launcher', async () => {
 	const cases = [
 		[{ enabled: '0', port: '8090' }, /未启用/],

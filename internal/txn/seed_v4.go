@@ -14,7 +14,7 @@ import (
 // v3 -> v4 provider cache seed (FW2 F1). The first v4 apply has no
 // sub_<id>.yaml cache, so the core must download every subscription cold
 // inside its start window; a slow or refused fetch leaves 0 nodes and the
-// probe rolls back. When a v4 airport points at exactly the URL of a v3
+// probe rolls back. When a v4 upstream subscription points at exactly the URL of a v3
 // subscription, the v3 cache of that subscription is a valid seed.
 //
 // Timing: seedV4Caches runs after `openclash stop` succeeded and before
@@ -148,7 +148,7 @@ func readSeed(path string) ([]byte, os.FileInfo, int, string) {
 	return b, fi, n, why
 }
 
-// seedV4Caches seeds proxy_provider/sub_<id>.yaml for every v4 airport
+// seedV4Caches seeds proxy_provider/sub_<id>.yaml for every v4 upstream subscription
 // whose subscription URL equals a v3 subscription URL. Best effort.
 func (e *Engine) seedV4Caches() {
 	if e.v4 == nil || e.v4.mode.Vault == nil {

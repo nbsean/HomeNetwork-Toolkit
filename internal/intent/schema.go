@@ -226,7 +226,7 @@ var nezhaSchema = schema{fields: []field{
 var docSchema = schema{fields: []field{
 	{key: "schema_version", k: kSkip},
 	{key: "revision", k: kSkip},
-	// B2: 0 airports is the pure self-hosted mode (rules in postDoc).
+	// B2: 0 upstream subscriptions (`airports`) is the pure self-hosted mode (rules in postDoc).
 	list("airports", 0, 0, MaxAirports, field{k: kObj, sub: &airportSchema}),
 	list("self_nodes", 0, 0, MaxSelfNodes, field{k: kObj, sub: &nodeSchema}),
 	list("self_pools", 0, 0, MaxSelfPools, field{k: kObj, sub: &poolSchema}),

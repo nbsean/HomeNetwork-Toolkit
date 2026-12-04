@@ -1584,6 +1584,55 @@ exec %s "$@"
         self.assertIn('rm -rf "$STATE_DIR"/cleanup.lock.stale.*', body)
         self.assertLess(body.index('rm -rf "$STATE_DIR"/cleanup.lock.stale.*'), body.index('rm -f "$SELF"'))
 
+    def test_cleanup_uninstall_removes_stray_staging_copies(self) -> None:
+        """(v1.4 P1) stray router-upload staging copies deploy-node.sh.new and
+        acme-renew.sh.new (left when the best-effort rm after a failed sha
+        check also failed) are removed by --uninstall, so the state directory
+        goes; an unrelated *.new file elsewhere stays."""
+        self._deploy_both()
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+        for n in ("deploy-node.sh.new", "acme-renew.sh.new"):
+            with open(os.path.join(state, n), "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\n# partial upload\n")
+        other = os.path.join(self.root, "etc/unrelated.new")
+        os.makedirs(os.path.dirname(other), exist_ok=True)
+        with open(other, "w", encoding="utf-8") as fh:
+            fh.write("keep\n")
+        self._cleanup_systemctl()
+        res = self._run_cleanup(["--uninstall"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(res.stdout.rstrip().endswith("homenet-deploy: done"))
+        self.assertFalse(os.path.exists(state), res.stdout)
+        self.assertEqual(open(other, encoding="utf-8").read(), "keep\n")
+        snap = self._snapshot()
+        again = self._run_cleanup(["--uninstall"])
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(self._snapshot(), snap)
+        text = open(SCRIPT, encoding="utf-8").read()
+        body = text[text.index("remove_shared() {"):text.index("do_remove() {")]
+        line = 'rm -f "$STATE_DIR/deploy-node.sh.new" "$STATE_DIR/acme-renew.sh.new"'
+        self.assertIn(line, body)
+        self.assertLess(body.index(line), body.index('rm -f "$SELF"'))
+        acme = text[text.index("remove_acme() {"):text.index("remove_shared() {")]
+        self.assertIn('"$STATE_DIR/acme-renew.sh.new"', acme)
+
+    def test_cleanup_remove_wstls_removes_stray_acme_staging_copy(self) -> None:
+        """(v1.4 P1) --remove vless-ws-tls drops acme-renew.sh.new with the
+        renewal state (remove_acme); deploy-node.sh.new is the next upload's
+        and stays for the router's own mv."""
+        self._preinstall_xray()
+        self._wstls_cert()
+        self.assertEqual(self._run(self._wstls_args()).returncode, 0)
+        state = os.path.join(self.root, "var/lib/homenet-deploy")
+        for n in ("acme-renew.sh", "acme-renew.sh.new"):
+            with open(os.path.join(state, n), "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\n")
+        self._cleanup_systemctl()
+        res = self._run_cleanup(["--remove", "vless-ws-tls", "--vps-id", "7"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(os.path.exists(os.path.join(state, "acme-renew.sh.new")))
+        self.assertFalse(os.path.exists(os.path.join(state, "acme-renew.sh")))
+
     def test_cleanup_duplicate_vps_id_rejected(self) -> None:
         """A repeated --vps-id is refused like a repeated --remove: rc 1,
         nothing changed."""
@@ -1611,6 +1660,10 @@ exec %s "$@"
     def _wstls_pair(self, tag: str) -> tuple:
         """A throwaway pair for WSTLS_HOST made in-test (one per tag)."""
         if not shutil.which("openssl"):
+            # CI images ship openssl: a missing one there is a broken runner,
+            # not a reason to skip the vless-ws-tls coverage (v1.4 P1)
+            if os.environ.get("CI"):
+                self.fail("openssl is required for the vless-ws-tls tests when CI is set")
             self.skipTest("vless-ws-tls checks the pair with openssl")
         d = os.path.join(self.tmp.name, "pairs", tag)
         if not os.path.exists(os.path.join(d, "crt")):
@@ -1944,6 +1997,92 @@ exec %s "$@"
         res = self._run(self._wstls_args())
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertNotEqual(open(state, encoding="utf-8").read(), old)
+
+    def test_wstls_handshake_failure_says_unit_left_running(self) -> None:
+        """(v1.4 P1) the handshake-failure message tells the operator the
+        unit keeps running with their own pair; it is never stopped."""
+        self._preinstall_xray()
+        self._wstls_cert()
+        with open(os.path.join(self.log, "tls-mode"), "w", encoding="utf-8") as fh:
+            fh.write("fail")
+        res = self._run(self._wstls_args())
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("TLS handshake on 127.0.0.1:443 did not complete with the certificate at "
+                      "/etc/homenet-xray/tls/%s.crt; homenet-xray-wstls.service is left running with the operator's "
+                      "certificate and key (unchanged, not recorded): fix the pair and rerun" % WSTLS_HOST, res.stderr)
+        calls = self._log("systemctl").splitlines()
+        self.assertIn("restart homenet-xray-wstls.service", calls)
+        self.assertFalse([c for c in calls if c.startswith(("stop", "disable"))], calls)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "var/lib/homenet-deploy/wstls.tls")))
+        self.assertNotIn("BEGIN", res.stdout + res.stderr)
+
+    def _encrypt_key(self, key: str, form: str) -> str:
+        """A passphrase-protected copy of key: PKCS#8 or traditional PEM."""
+        out = key + "." + form
+        args = ["openssl", "pkey", "-in", key, "-out", out, "-aes256", "-passout", "pass:p1-test-only"]
+        if form == "traditional":
+            args.insert(2, "-traditional")
+        subprocess.run(args, check=True, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+        head = open(out, encoding="utf-8").read()
+        self.assertIn("ENCRYPTED", head)
+        return out
+
+    def test_wstls_encrypted_key_refused_without_prompt(self) -> None:
+        """(v1.4 P1) a passphrase-protected key (PKCS#8 or traditional) is
+        refused at once with no TTY: pair_ok never prompts, rc 1, nothing
+        changed, no unit touched (fresh deploy and a running node)."""
+        self._preinstall_xray()
+        crt, key = self._wstls_pair("one")
+        tls = os.path.join(self.root, "etc/homenet-xray/tls")
+        env = {"PATH": self.bin + ":" + os.environ.get("PATH", "/usr/bin:/bin"), "HOMENET_DEPLOY_ROOT": self.root,
+               "FAKE_LOG": self.log, "FAKE_PORT": "443", "LC_ALL": "C"}
+        for stage in ("fresh", "deployed"):
+            for form in ("pkcs8", "traditional"):
+                with self.subTest(stage=stage, form=form):
+                    if stage == "deployed" and not os.path.exists(os.path.join(self.root, "var/lib/homenet-deploy/wstls.tls")):
+                        self._wstls_cert()
+                        self.assertEqual(self._run(self._wstls_args()).returncode, 0)
+                    os.makedirs(tls, exist_ok=True)
+                    shutil.copy(crt, os.path.join(tls, WSTLS_HOST + ".crt"))
+                    shutil.copy(self._encrypt_key(key, form), os.path.join(tls, WSTLS_HOST + ".key"))
+                    install_fake_openssl(self.bin)
+                    for f in ("systemctl", "s_client"):
+                        if os.path.exists(os.path.join(self.log, f)):
+                            os.truncate(os.path.join(self.log, f), 0)
+                    before = self._tree()
+                    t0 = time.monotonic()
+                    res = subprocess.run(["sh", SCRIPT, *self._wstls_args()], env=env, capture_output=True, text=True,
+                                         timeout=60, stdin=subprocess.DEVNULL, start_new_session=True)
+                    self.assertLess(time.monotonic() - t0, 20, "refused at once, never waits for a passphrase")
+                    self.assertEqual(res.returncode, 1, res.stdout)
+                    self.assertIn("is passphrase-protected (xray needs an unencrypted key); nothing changed", res.stderr)
+                    self.assertNotIn("pass phrase", (res.stdout + res.stderr).lower())
+                    self.assertNotIn("BEGIN", res.stdout + res.stderr)
+                    self.assertEqual(self._tree(), before)
+                    self.assertEqual(self._log("systemctl"), "")
+                    self.assertEqual(self._log("s_client"), "")
+
+    def test_pair_ok_encrypted_key_never_prompts(self) -> None:
+        """(v1.4 P1) pair_ok alone, with the enc_key marker check bypassed,
+        run without a TTY (stdin /dev/null, new session): even a key the
+        marker check misses fails closed at once. openssl only prompts on a
+        TTY, so this run alone cannot prove "never prompts"; the real guard is
+        the literal assert that pair_ok calls openssl pkey with -passin pass:
+        (and stdin /dev/null), which supplies the passphrase non-interactively."""
+        crt, key = self._wstls_pair("one")
+        enc = self._encrypt_key(key, "pkcs8")
+        text = open(SCRIPT, encoding="utf-8").read()
+        lo = text.index("pair_ok() {")
+        fn = text[lo:text.index("\n}\n", lo) + 3]
+        self.assertIn('openssl pkey -pubout -passin pass: -in "$2" </dev/null 2>/dev/null', fn)
+        probe = "enc_key() { return 1; }\n" + fn + 'pair_ok "$1" "$2" && echo match || echo refused\n'
+        for k, want in ((key, "match"), (enc, "refused")):
+            t0 = time.monotonic()
+            res = subprocess.run(["sh", "-c", probe, "sh", crt, k], capture_output=True, text=True, timeout=30,
+                                 stdin=subprocess.DEVNULL, start_new_session=True)
+            self.assertLess(time.monotonic() - t0, 10)
+            self.assertEqual(res.stdout.strip(), want, res.stderr)
+            self.assertNotIn("pass phrase", res.stderr.lower())
 
     def test_wstls_needs_openssl_and_timeout(self) -> None:
         """No openssl (or no timeout) on the VPS: vless-ws-tls fails closed

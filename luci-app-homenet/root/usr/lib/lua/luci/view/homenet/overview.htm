@@ -76,10 +76,14 @@ if not generation and s and type(s.tx) == "table" and type(s.tx.generation_id) =
 	generation = s.tx.generation_id
 end
 
--- homenet-web: absent (no config / no read access), disabled, invalid, ready.
+-- homenet-web: absent (no config), denied (the session may not read the
+-- homenet_web config: no-permission hint, not the install hint), disabled,
+-- invalid, ready.
 local web, port = "absent", nil
-local w = acl_call("uci", "homenet_web", "read", "uci", "get", { config = "homenet_web", section = "main" })
-if type(w) == "table" and type(w.values) == "table" then
+local w, w_err = acl_call("uci", "homenet_web", "read", "uci", "get", { config = "homenet_web", section = "main" })
+if w_err == "denied" then
+	web = "denied"
+elseif type(w) == "table" and type(w.values) == "table" then
 	local vals = w.values
 	local raw = vals.port
 	if raw == nil or raw == "" then raw = "8090" end
@@ -142,6 +146,8 @@ end
 	a.hidden = false;
 }());
 </script>
+<% elseif web == "denied" then %>
+<p id="hn-web-hint"><%:当前账号无权读取 homenet_web 配置（需要 luci-app-homenet 读权限），无法显示控制台入口。%></p>
 <% elseif web == "disabled" then %>
 <p><%:homenet-web 已安装但未启用（/etc/config/homenet_web 中 enabled 为 0）。%></p>
 <% elseif web == "invalid" then %>

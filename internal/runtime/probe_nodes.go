@@ -13,10 +13,10 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 )
 
-// dnsTimeout bounds the nslookup child (Governor ruling, PR-G3 C3b).
+// dnsTimeout bounds the nslookup child (design decision, PR-G3 C3b).
 const dnsTimeout = 5 * time.Second
 
-// dns ports the probe_once DNS step. Deliberate difference (Governor ruling):
+// dns ports the probe_once DNS step. Deliberate difference (design decision):
 // bash resolves through libc (python socket.getaddrinfo); Go has no `net`
 // import, so a non-literal host is resolved by exec'ing busybox `nslookup
 // <host>` without a shell (5 s timeout, rc==0 → PASS). A missing nslookup is
@@ -97,7 +97,7 @@ func decodeJSONObject(body string) (map[string]any, bool) {
 	return m, ok
 }
 
-// providerSummary is the airport-providers python one-liner: (ok, primary,
+// providerSummary is the subscription-providers python one-liner: (ok, primary,
 // total, hasLanding).
 func providerSummary(body string) (bool, int, int, bool) {
 	root, ok := decodeJSONObject(body)
