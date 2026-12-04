@@ -2,7 +2,7 @@
 
 ## 未发布
 
-包版本：`homenet` 1.0.0-30（v1.3 B1 为 1.0.0-25，B2 为 1.0.0-26，B3a 为 1.0.0-27，B3c 为 1.0.0-28，B3b 为 1.0.0-29，S2-A 为 1.0.0-30），`luci-app-homenet` 1.0.0-19（B3b：rpcd ACL 的 admin 组新增 `task_start_acme_renew`；前端页面无改动），新增 `homenet-web` 1.0.0-1（S2-B）。
+包版本：`homenet` 1.0.0-30（v1.3 B1 为 1.0.0-25，B2 为 1.0.0-26，B3a 为 1.0.0-27，B3c 为 1.0.0-28，B3b 为 1.0.0-29，S2-A 为 1.0.0-30），`luci-app-homenet` 1.0.0-20（B3b 为 1.0.0-19：rpcd ACL 的 admin 组新增 `task_start_acme_renew`；S2-C 为 1.0.0-20：精简为状态卡片与控制台入口），新增 `homenet-web` 1.0.0-1（S2-B）。
 
 ### 新增
 
@@ -46,6 +46,7 @@
 - VPS 动作各自使用独立的锁与结果模型（部署 `vps-deploy.lock`、清理 `vps-cleanup.lock`，以及续期 `vps-renew.lock`，B3b 起由 `task_start_acme_renew` 使用；续期任务只持这把锁，不与部署 / 清理互斥，仍与所有任务共用任务槽锁）。`task_start_*` 的 `E_BUSY` 仍只由任务槽锁决定，与 1.2.0 相同；同一动作已在运行时（例如命令行 `homenet vps deploy` 正在执行），新任务以 `VPS_DEPLOY_FAILED` / `VPS_CLEANUP_FAILED`（原因 `action_busy`）结束且不会访问面板，命令行部署返回 `E_BUSY`。B2 起清理任务还会同时持有部署锁：命令行部署不占任务槽锁，B1 时它与清理任务可以同时作用于同一台 VPS；现在清理任务遇到正在进行的命令行部署会以 `action_busy` 结束。
 - v4 编译器直接在一个预分配的缓冲区中生成配置并原样交给暂存，不再整份复制；生成结果逐字节不变。
 - 日志与说明文字改用中性用语（如「上游订阅」「OpenWrt 21.02（LuCI 1 / fw3）」）；配置中的组名、意图键名、ubus 参数与 v3 模板保持原样。
+- `luci-app-homenet` 精简为状态卡片与控制台入口（1.0.0-20，v1.3 S2-C，0 B Go）：完整控制台（LuCI 菜单「HomeNet 控制台」及 `resources/homenet/` 下的全部脚本与样式）移除，由 `homenet-web` 提供。「运行总览」改为只读状态卡片：运行状态、当前代际、配置模式（v3 / v4）、审计失败 / 告警计数（读取 `status` 与 `audit_v4`；审计不可用时不显示为通过），以及「打开 HomeNet 控制台」按钮，链接为 `http://<浏览器当前访问的路由器地址>:<端口>/`，端口取自 UCI `homenet_web.main.port`（缺省 8090）。未安装 `homenet-web`（或已停用、端口无效）时不显示按钮，改为提示及 opkg 命令，基本状态照常显示。「安全审计与快照」页保留。LuCI 1（Lua）与 LuCI 2（JS）同步修改。rpcd ACL：三组方法不变；read 组新增 `homenet_web` 的 UCI 只读（`uci.get`），只用于读取端口。IPK 约 53.2 KiB → 9.3 KiB。
 
 ### 修复
 
