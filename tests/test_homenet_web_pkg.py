@@ -1,0 +1,327 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""homenet-web package contract (v1.3 S2-B).
+
+Pins the IPK layout (paths, modes, deps, conffiles, reproducibility), the
+Makefile <-> build-ipk.sh parity, the init-script guarantees (no -a / -X,
+no wildcard bind, procd respawn, reload trigger), the ACL split (mirrors
+luci-app-homenet exactly, plus session access), the shipped SPA hygiene
+(SPDX, no storage / cookie / eval / external URL / mock transport / banned
+wording, contract never compared to 3, size cap) and runs the sh init
+harness plus the node apiClient unit test.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+PKG = os.path.join(REPO, "homenet-web")
+WWW = os.path.join(PKG, "www")
+ROOT = os.path.join(PKG, "root")
+BUILD = os.path.join(PKG, "build-ipk.sh")
+MAKEFILE = os.path.join(PKG, "Makefile")
+INIT = os.path.join(ROOT, "etc", "init.d", "homenet-web")
+HOTPLUG = os.path.join(ROOT, "etc", "hotplug.d", "iface", "90-homenet-web")
+UCI = os.path.join(ROOT, "etc", "config", "homenet_web")
+ACL = os.path.join(ROOT, "usr", "share", "rpcd", "acl.d", "homenet-web.json")
+LUCI_ACL = os.path.join(REPO, "luci-app-homenet", "root", "usr", "share", "rpcd", "acl.d", "luci-app-homenet.json")
+TEST_DIR = os.path.join(HERE, "homenet-web")
+
+SPA_FILES = ["index.html", "app.css", "app.js", "api.js", "qr.js"]
+EXPECTED_PAYLOAD = {
+    "etc/config/homenet_web": "0600",
+    "etc/init.d/homenet-web": "0755",
+    "etc/hotplug.d/iface/90-homenet-web": "0644",
+    "usr/share/rpcd/acl.d/homenet-web.json": "0644",
+    **{"usr/share/homenet/www/" + f: "0644" for f in SPA_FILES},
+}
+SIZE_TARGET = 256 * 1024
+SIZE_CAP = 384 * 1024
+
+REQUIRE_NODE = os.environ.get("REQUIRE_NODE") == "1"
+SVG_NS = "http://www.w3.org/2000/svg"
+
+FORBIDDEN = [
+    ("localStorage", re.compile(r"localStorage")),
+    ("sessionStorage", re.compile(r"sessionStorage")),
+    ("indexedDB", re.compile(r"indexedDB", re.I)),
+    ("cookie", re.compile(r"cookie", re.I)),
+    ("eval", re.compile(r"\beval\s*\(")),
+    ("new Function", re.compile(r"\bnew\s+Function\b")),
+    ("string timer", re.compile(r"set(?:Timeout|Interval)\s*\(\s*['\"`]")),
+    ("console.", re.compile(r"\bconsole\s*\.")),
+    ("import()", re.compile(r"\bimport\s*\(")),
+    ("external URL", re.compile(r"(?:https?:)?//[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?/?")),
+    ("mock transport", re.compile(r"createMockTransport|mock=1|hn-mock|__HN_TRANSPORT__", re.I)),
+    ("prototype chrome", re.compile(r"proto-bar|pbTheme|pbCaps|pbFault|setFault|setBackend")),
+    ("contract compared to 3", re.compile(r"contract(?:_max)?\s*[!=]==?\s*3|3\s*[!=]==?\s*\w*contract")),
+    ("banned wording", re.compile("\u673a\u573a|\u8ba2\u9605\u5546|qwrt|wqrt|openclash", re.I)),
+]
+# The only two allowed occurrences of the frozen intent wire key (api.js).
+WIRE_KEY_LINES = (
+    "  var SUB_KEY = 'airports'; // intent.json data-layer key (v2.1 schema), never rendered",
+    "  var VIA_SUB_KEY = 'airport'; // intent.json data-layer key (v2.1 schema), never rendered",
+)
+SPDX = "SPDX-License-Identifier: GPL-3.0-or-later"
+
+
+def _read(path: str) -> str:
+    with open(path, "r", encoding="utf-8", newline="") as fh:
+        return fh.read()
+
+
+def _sh() -> str | None:
+    for cand in ("sh", "dash", "bash"):
+        p = shutil.which(cand)
+        if p and os.name != "nt":
+            return p
+    return None
+
+
+def _gnu_tar() -> bool:
+    tar = shutil.which("tar")
+    if not tar:
+        return False
+    try:
+        out = subprocess.run([tar, "--version"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "GNU" in out
+
+
+def _manifest() -> dict[str, tuple[str, str]]:
+    text = _read(BUILD)
+    m = re.search(r'^MANIFEST="\n(.*?)^"', text, re.S | re.M)
+    assert m, "MANIFEST block missing"
+    out = {}
+    for line in m.group(1).splitlines():
+        if line.strip():
+            mode, dst, src = line.split()
+            out[dst] = (mode, src)
+    return out
+
+
+class TestHomenetWebPackage(unittest.TestCase):
+    # ---------------------------------------------------------------- layout
+    def test_manifest_matches_expected_payload(self) -> None:
+        man = _manifest()
+        self.assertEqual({k: v[0] for k, v in man.items()}, EXPECTED_PAYLOAD)
+        for dst, (_mode, src) in man.items():
+            self.assertTrue(os.path.isfile(os.path.join(PKG, src)), src)
+
+    def test_makefile_contract(self) -> None:
+        mk = _read(MAKEFILE)
+        self.assertIn("PKG_NAME:=homenet-web", mk)
+        self.assertIn("PKG_VERSION:=1.0.0", mk)
+        self.assertIn("PKG_RELEASE:=1", mk)
+        self.assertIn("PKG_LICENSE:=GPL-3.0-or-later", mk)
+        self.assertIn("DEPENDS:=+uhttpd +uhttpd-mod-ubus +rpcd +homenet", mk)
+        self.assertIn("PKGARCH:=all", mk)
+        self.assertRegex(mk, r"define Package/homenet-web/conffiles\n/etc/config/homenet_web\nendef")
+        installed = set(re.findall(r"\$\(INSTALL_(?:BIN|DATA|CONF)\) \S+ \$\(1\)/(\S+)\n", mk))
+        self.assertEqual(installed, set(EXPECTED_PAYLOAD), "Makefile install list differs from build-ipk.sh")
+        self.assertIn("$(INSTALL_BIN) ./root/etc/init.d/homenet-web", mk)
+        self.assertIn("$(INSTALL_CONF) ./root/etc/config/homenet_web", mk)
+        for f in SPA_FILES:
+            self.assertIn("./www/" + f + " $(1)/usr/share/homenet/www/" + f, mk)
+
+    def test_maintainer_scripts_identical(self) -> None:
+        mk, sh = _read(MAKEFILE), _read(BUILD)
+        for name in ("postinst", "prerm"):
+            m = re.search(r"define Package/homenet-web/%s\n(.*?)\nendef" % name, mk, re.S)
+            s = re.search(r'cat > "\$ctrl_dir/%s" <<\'EOF\'\n(.*?)\nEOF' % name, sh, re.S)
+            self.assertTrue(m and s, name)
+            self.assertEqual(m.group(1).replace("$$", "$"), s.group(1), name)
+        self.assertIn("/etc/init.d/rpcd reload", sh)
+
+    # ---------------------------------------------------------------- init / hotplug / uci
+    def test_init_script_guarantees(self) -> None:
+        text = _read(INIT)
+        code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        self.assertTrue(text.startswith("#!/bin/sh /etc/rc.common\n"))
+        self.assertIn(SPDX, text)
+        self.assertIn("START=99", code)
+        self.assertIn("USE_PROCD=1", code)
+        self.assertIn("procd_set_param respawn", code)
+        self.assertIn('procd_add_reload_trigger "homenet_web"', code)
+        self.assertIn("ubus call network.interface.lan status", code)
+        self.assertIn("jsonfilter", code)
+        self.assertIn("uhttpd -f -h \"$HNW_DOCROOT\" -u /ubus -D -S -R -n 3", code)
+        self.assertNotRegex(code, r"(^|\s)-(a|X)(\s|$)")
+        self.assertNotIn("0.0.0.0", code)
+        self.assertNotIn("[::]", code)
+        self.assertNotIn("/etc/config/uhttpd", code)
+        self.assertNotRegex(code, r"firewall|iptables|nft\s|fw3|fw4")
+        self.assertIn("HNW_DOCROOT=/usr/share/homenet/www", code)
+        self.assertIn("HNW_DEFAULT_PORT=8090", code)
+
+    def test_hotplug_and_uci(self) -> None:
+        hp = _read(HOTPLUG)
+        self.assertIn(SPDX, hp)
+        self.assertIn('[ "$ACTION" = "ifup" ] || exit 0', hp)
+        self.assertIn('[ "$INTERFACE" = "lan" ] || exit 0', hp)
+        self.assertIn("/etc/init.d/homenet-web enabled || exit 0", hp)
+        uci = _read(UCI)
+        self.assertIn(SPDX, uci)
+        self.assertIn("config homenet_web 'main'", uci)
+        self.assertIn("option enabled '1'", uci)
+        self.assertIn("option port '8090'", uci)
+
+    def test_init_harness(self) -> None:
+        sh = _sh()
+        if not sh:
+            self.skipTest("POSIX sh is not available on this platform")
+        proc = subprocess.run([sh, os.path.join(TEST_DIR, "init_test.sh")], capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertRegex(proc.stdout, r"\n\d+ passed, 0 failed\n")
+
+    # ---------------------------------------------------------------- ACL
+    def test_acl_mirrors_luci_split(self) -> None:
+        acl = json.loads(_read(ACL))
+        luci = json.loads(_read(LUCI_ACL))
+        self.assertEqual(set(acl), {"homenet-web", "homenet-web-diag", "homenet-web-admin"})
+        pairs = {"homenet-web": "luci-app-homenet", "homenet-web-diag": "luci-app-homenet-diag", "homenet-web-admin": "luci-app-homenet-admin"}
+        for mine, theirs in pairs.items():
+            for kind in ("read", "write"):
+                a = acl[mine].get(kind, {}).get("ubus", {}).get("homenet")
+                b = luci[theirs].get(kind, {}).get("ubus", {}).get("homenet")
+                self.assertEqual(a, b, f"{mine}.{kind}")
+        self.assertEqual(acl["homenet-web"]["read"]["ubus"]["session"], ["access", "destroy"])
+        for g in ("homenet-web-diag", "homenet-web-admin"):
+            self.assertNotIn("session", acl[g]["write"]["ubus"])
+        methods = sum((v for g in acl.values() for k in ("read", "write") for v in [g.get(k, {}).get("ubus", {}).get("homenet", [])]), [])
+        self.assertEqual(len(methods), 23)
+        self.assertEqual(len(set(methods)), 23)
+
+    # ---------------------------------------------------------------- SPA hygiene
+    def _spa(self) -> dict[str, str]:
+        return {f: _read(os.path.join(WWW, f)) for f in SPA_FILES}
+
+    def test_spa_tree_is_exactly_the_shipped_files(self) -> None:
+        self.assertEqual(sorted(os.listdir(WWW)), sorted(SPA_FILES))
+
+    def test_spa_spdx_utf8_lf(self) -> None:
+        for name in SPA_FILES:
+            raw = open(os.path.join(WWW, name), "rb").read()
+            self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), name)
+            self.assertNotIn(b"\r", raw, name)
+            self.assertIn(SPDX.encode(), raw[:200], name)
+        for path in (INIT, HOTPLUG, UCI, BUILD, MAKEFILE, os.path.join(TEST_DIR, "init_test.sh")):
+            self.assertIn(SPDX, _read(path)[:400], path)
+
+    def test_spa_forbidden_constructs(self) -> None:
+        for name, text in self._spa().items():
+            clean = text.replace(SVG_NS, "")
+            for line in WIRE_KEY_LINES:
+                clean = clean.replace(line, "")
+            for label, rx in FORBIDDEN:
+                self.assertIsNone(rx.search(clean), f"{name}: {label}: {rx.search(clean)}")
+            self.assertNotRegex(clean, re.compile(r"airport", re.I), name)
+
+    def test_wire_key_exemption_is_closed(self) -> None:
+        api = _read(os.path.join(WWW, "api.js"))
+        for line in WIRE_KEY_LINES:
+            self.assertEqual(api.split("\n").count(line), 1, line)
+
+    def test_guard_catches_known_bad_snippets(self) -> None:
+        rules = dict(FORBIDDEN)
+        bad = {
+            "localStorage": "localStorage.setItem('x', 1)", "cookie": "document.cookie = 'a'",
+            "eval": "eval('1')", "external URL": "fetch('https://cdn.example.net/x.js')",
+            "mock transport": "Api.createMockTransport()", "contract compared to 3": "if (st.contract === 3)",
+            "banned wording": "\u673a\u573a",
+        }
+        for label, snippet in bad.items():
+            self.assertIsNotNone(rules[label].search(snippet), label)
+
+    def test_spa_gating_and_copy(self) -> None:
+        app = _read(os.path.join(WWW, "app.js"))
+        self.assertIn("S.status.contract_max >= 3", app)
+        self.assertIn("探测间隔下限 600 秒", app)
+        self.assertIn("url-test 容差 100", app)
+        for s in ("lazy: true", "timeout 5000 ms", "max-failed-times 5"):
+            self.assertIn(s, app)
+        for gone in ("超时 8 s", "失败 3 次", "TCP 并发"):
+            self.assertNotIn(gone, app)
+        self.assertIn("技术详情", app)
+        self.assertNotRegex(app, r"'contract ' \+")
+        self.assertIn("该 VPS 有其他操作正在进行，请稍后再试", app)
+        self.assertIn('id="inpUser" value="root"', app)
+        self.assertIsNone(re.search(r"(?:S\.status|\bst|\bstatus\(\))\.acme\b|[\x27\"]acme_status", app), "status.acme must not be read")
+        css = _read(os.path.join(WWW, "app.css"))
+        self.assertNotRegex(css, r"\.btn\s*\+\s*\.btn")
+        self.assertRegex(css, r"\.btn-row, \.modal-foot, \.item-actions, \.dirty-actions, \.task-actions \{[^}]*gap: 8px")
+
+    def test_spa_size(self) -> None:
+        total = sum(os.path.getsize(os.path.join(WWW, f)) for f in SPA_FILES)
+        self.assertLessEqual(total, SIZE_CAP)
+        self.assertLessEqual(total, SIZE_TARGET, f"www/ is {total} B (target {SIZE_TARGET})")
+
+    # ---------------------------------------------------------------- node unit test
+    def test_api_client_unit(self) -> None:
+        node = os.environ.get("HOMENET_NODE") or shutil.which("node")
+        if not node:
+            if REQUIRE_NODE:
+                self.fail("REQUIRE_NODE=1 but no node binary was found")
+            self.skipTest("node is not installed")
+        proc = subprocess.run([node, "--test", os.path.join(TEST_DIR, "api.test.js")], capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stdout[-3000:] + proc.stderr[-2000:])
+
+    # ---------------------------------------------------------------- IPK build
+    def test_ipk_build(self) -> None:
+        sh = _sh()
+        if not sh or not _gnu_tar() or not shutil.which("gzip"):
+            self.skipTest("POSIX sh, GNU tar and gzip are required for the IPK build check")
+        env = dict(os.environ, SOURCE_DATE_EPOCH="1767225600")
+        with tempfile.TemporaryDirectory() as base:
+            digests = []
+            for sub in ("a", "b"):
+                out = os.path.join(base, sub)
+                proc = subprocess.run([sh, BUILD, out], capture_output=True, text=True, timeout=120, env=env)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                ipk = os.path.join(out, "homenet-web_1.0.0-1_all.ipk")
+                digests.append(open(ipk, "rb").read())
+            self.assertEqual(digests[0], digests[1], "IPK build is not reproducible")
+            with tarfile.open(fileobj=io.BytesIO(digests[0]), mode="r:gz") as outer:
+                names = sorted(n[2:] if n.startswith("./") else n for n in outer.getnames())
+                self.assertEqual(names, ["control.tar.gz", "data.tar.gz", "debian-binary"])
+                control_bytes = outer.extractfile("./control.tar.gz").read()
+                data_bytes = outer.extractfile("./data.tar.gz").read()
+            with tarfile.open(fileobj=io.BytesIO(control_bytes), mode="r:gz") as control:
+                ctl = control.extractfile("./control").read().decode()
+                conff = control.extractfile("./conffiles").read().decode()
+                self.assertEqual(control.getmember("./postinst").mode & 0o777, 0o755)
+                self.assertEqual(control.getmember("./prerm").mode & 0o777, 0o755)
+            self.assertIn("Package: homenet-web\n", ctl)
+            self.assertIn("Version: 1.0.0-1\n", ctl)
+            self.assertIn("Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet\n", ctl)
+            self.assertIn("Architecture: all\n", ctl)
+            self.assertIn("License: GPL-3.0-or-later\n", ctl)
+            self.assertEqual(conff, "/etc/config/homenet_web\n")
+            payload = {}
+            with tarfile.open(fileobj=io.BytesIO(data_bytes), mode="r:gz") as data:
+                for m in data.getmembers():
+                    rel = m.name[2:] if m.name.startswith("./") else m.name
+                    self.assertEqual((m.uid, m.gid), (0, 0), rel)
+                    if m.isfile():
+                        payload[rel] = format(m.mode & 0o777, "04o")
+                        body = data.extractfile(m).read()
+                        if rel.startswith("usr/share/homenet/www/"):
+                            self.assertEqual(body, open(os.path.join(WWW, os.path.basename(rel)), "rb").read(), rel)
+                            self.assertNotRegex(body.decode(), r"createMockTransport|mock=1")
+                    else:
+                        self.assertTrue(m.isdir(), rel)
+            self.assertEqual(payload, EXPECTED_PAYLOAD)
+
+
+if __name__ == "__main__":
+    unittest.main()
