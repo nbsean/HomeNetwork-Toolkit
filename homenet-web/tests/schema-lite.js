@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Minimal validator for the JSON Schema subset used in contracts/ (test-only,
-// no npm dependency; the Go twin is internal/surface/contracts_linux_test.go).
+// no npm dependency; the backend repository runs a Go twin, see
+// contracts/README.md).
 // Keywords: type / const / enum / required / properties /
 // additionalProperties / items / $ref (local or sibling file), plus the
 // annotations listed in KEYS. Any other keyword is an error, so a schema can
