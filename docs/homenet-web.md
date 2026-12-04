@@ -9,7 +9,7 @@ v1.3 起，HomeNet 的完整控制台由独立软件包 `homenet-web` 提供：�
 
 ```sh
 opkg install homenet_*.ipk                    # 后端（已安装可跳过）
-opkg install homenet-web_1.0.0-1_all.ipk
+opkg install homenet-web_1.0.0-2_all.ipk
 ```
 
 依赖：`uhttpd`、`uhttpd-mod-ubus`、`rpcd`、`homenet`。安装脚本会重载 rpcd（加载新的 ACL）、启用并启动服务。浏览器打开 `http://<路由器 LAN 地址>:8090/`，用路由器账户登录（默认用户名 `root`，可修改）。

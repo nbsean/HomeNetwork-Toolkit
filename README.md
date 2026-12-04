@@ -126,8 +126,8 @@ opkg install ./homenet_1.0.0-24_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-
 ```sh
 opkg update
 opkg install ./homenet_1.0.0-30_aarch64_cortex-a53.ipk \
-  ./homenet-web_1.0.0-1_all.ipk \
-  ./luci-app-homenet_1.0.0-20_all.ipk
+  ./homenet-web_1.0.0-2_all.ipk \
+  ./luci-app-homenet_1.0.0-21_all.ipk
 ```
 
 - `homenet`：后端（必需）。
