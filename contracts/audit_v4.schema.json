@@ -1,0 +1,42 @@
+{
+  "$comment": "SPDX-License-Identifier: GPL-3.0-or-later",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "audit_v4.schema.json",
+  "title": "homenet audit_v4 (ok:true reply)",
+  "description": "Read-only audit of the saved intent against the applied generation. A finding is {code, severity, path}; clients must treat an unknown severity as a failure (fail closed). mode v3 means no intent.json (the v3 paths run unchanged).",
+  "x-contract-version": 3,
+  "type": "object",
+  "required": ["ok", "method", "mode", "pass", "intent_drift", "generation_id", "findings", "summary"],
+  "properties": {
+    "ok": { "const": true },
+    "method": { "const": "audit_v4" },
+    "mode": { "enum": ["v3", "v4", "invalid"] },
+    "pass": { "type": "boolean" },
+    "intent_drift": { "type": "boolean" },
+    "generation_id": { "type": ["string", "null"] },
+    "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+    "summary": {
+      "type": "object",
+      "required": ["fail", "warn", "info"],
+      "properties": {
+        "fail": { "type": "integer" },
+        "warn": { "type": "integer" },
+        "info": { "type": "integer" }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "required": ["code", "severity", "path"],
+      "properties": {
+        "code": { "type": "string" },
+        "severity": { "enum": ["fail", "warn", "info"] },
+        "path": { "type": "string" }
+      },
+      "additionalProperties": true
+    }
+  }
+}

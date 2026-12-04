@@ -1,0 +1,82 @@
+{
+  "$comment": "SPDX-License-Identifier: GPL-3.0-or-later",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "status.schema.json",
+  "title": "homenet status (ok:true reply)",
+  "description": "Read-only runtime summary. contract stays 2 (frozen for luci-app-homenet <= 1.0.0-18); contract_max and capabilities are the additive Contract v3 keys and are absent on older backends. Runtime values are strings or null exactly as read from /proc.",
+  "x-contract-version": 3,
+  "type": "object",
+  "required": ["ok", "method", "schema_version", "config", "runtime", "memory", "oom", "tx", "uci", "warnings"],
+  "properties": {
+    "ok": { "const": true },
+    "method": { "const": "status" },
+    "schema_version": { "const": 1 },
+    "source": { "type": "string" },
+    "collected_at": { "type": "string" },
+    "contract": { "const": 2 },
+    "contract_max": { "type": "integer" },
+    "capabilities": { "$ref": "capabilities.schema.json" },
+    "config": {
+      "type": "object",
+      "required": ["present", "state"],
+      "properties": {
+        "present": { "type": "boolean" },
+        "state": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "runtime": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": { "type": "string" },
+        "pid": { "type": ["string", "null"] },
+        "uptime_seconds": { "type": ["string", "null"] },
+        "source": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "memory": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": { "type": "string" },
+        "total_kb": { "type": ["string", "null"] },
+        "available_kb": { "type": ["string", "null"] },
+        "source": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "oom": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": { "type": "string" },
+        "count": { "type": ["string", "null"] },
+        "source": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "tx": {
+      "type": "object",
+      "properties": {
+        "state": { "type": "string" },
+        "state_present": { "type": "boolean" },
+        "pending_present": { "type": "boolean" },
+        "phase": { "type": ["string", "null"] },
+        "generation_id": { "type": ["string", "null"] }
+      },
+      "additionalProperties": true
+    },
+    "uci": {
+      "type": "object",
+      "properties": {
+        "core_type": { "type": ["string", "null"] }
+      },
+      "additionalProperties": true
+    },
+    "env": { "type": "object" },
+    "warnings": { "type": "array", "items": { "type": "string" } }
+  },
+  "additionalProperties": true
+}

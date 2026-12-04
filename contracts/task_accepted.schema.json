@@ -1,0 +1,20 @@
+{
+  "$comment": "SPDX-License-Identifier: GPL-3.0-or-later",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "task_accepted.schema.json",
+  "title": "homenet task_start_* (ok:true reply): task accepted",
+  "description": "A task_start_* call that is accepted answers immediately with the new task id in state queued; the client then polls task_status (task_status.schema.json).",
+  "x-contract-version": 3,
+  "type": "object",
+  "required": ["ok", "task_id", "action", "state", "accepted_at"],
+  "properties": {
+    "ok": { "const": true },
+    "method": { "type": "string" },
+    "schema_version": { "const": 1 },
+    "task_id": { "type": "string" },
+    "action": { "type": "string" },
+    "state": { "const": "queued" },
+    "accepted_at": { "type": "string" }
+  },
+  "additionalProperties": true
+}
