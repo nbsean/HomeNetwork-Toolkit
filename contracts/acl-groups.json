@@ -1,0 +1,37 @@
+{
+  "$comment": "SPDX-License-Identifier: GPL-3.0-or-later. Single source of truth for the rpcd ACL split of the homenet ubus object. Every registered method is in exactly one group. read grants ubus read access, diag and admin grant ubus write access. luci-app-homenet maps the groups to luci-app-homenet / -diag / -admin, homenet-web to homenet-web / -diag / -admin; package_extras lists the per-package additions on top of the method split.",
+  "x-contract-version": 3,
+  "object": "homenet",
+  "groups": {
+    "read": {
+      "acl_mode": "read",
+      "methods": ["status", "audit", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status"]
+    },
+    "diag": {
+      "acl_mode": "write",
+      "methods": ["task_start_probe", "task_start_nezha_pull"]
+    },
+    "admin": {
+      "acl_mode": "write",
+      "methods": ["task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete", "inbound_rotate", "inbound_export", "nezha_import", "task_start_vps_deploy", "task_start_vps_cleanup", "task_start_acme_renew"]
+    }
+  },
+  "packages": {
+    "luci-app-homenet": {
+      "acl_file": "luci-app-homenet/root/usr/share/rpcd/acl.d/luci-app-homenet.json",
+      "group_names": { "read": "luci-app-homenet", "diag": "luci-app-homenet-diag", "admin": "luci-app-homenet-admin" }
+    },
+    "homenet-web": {
+      "acl_file": "homenet-web/root/usr/share/rpcd/acl.d/homenet-web.json",
+      "group_names": { "read": "homenet-web", "diag": "homenet-web-diag", "admin": "homenet-web-admin" }
+    }
+  },
+  "package_extras": {
+    "luci-app-homenet": {
+      "read": { "ubus": { "uci": ["get"] }, "uci": ["homenet_web"] }
+    },
+    "homenet-web": {
+      "read": { "ubus": { "session": ["access", "destroy"] } }
+    }
+  }
+}

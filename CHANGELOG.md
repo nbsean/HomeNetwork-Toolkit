@@ -4,6 +4,8 @@
 
 包版本：`homenet` 1.0.0-32，`homenet-web` 1.0.0-3，`luci-app-homenet` 1.0.0-22。
 
+- 自 v1.4.0 起，本文件的每个版本条目按软件包分节（`homenet` / `homenet-web` / `luci-app-homenet`，另有 `contracts/`）；客户端契约的单一来源为 [contracts/](contracts/README.md)。
+
 ### homenet
 
 - `vps/deploy-node.sh`、`vps/acme-renew.sh`：带口令保护的私钥（PKCS#8 `ENCRYPTED PRIVATE KEY` 或传统 PEM `Proc-Type: 4,ENCRYPTED`）在任何改动之前即被拒绝，并给出明确提示；配对检查调用 `openssl pkey` 时使用空口令（`-passin pass:`）并从 `/dev/null` 读入，不会等待口令输入。xray 无法加载这类私钥，请改用未加密的私钥。

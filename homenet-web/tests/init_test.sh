@@ -6,13 +6,14 @@
 # address resolution, fail-closed behaviour and port validation run on any
 # POSIX sh (dash, busybox ash, bash) without OpenWrt.
 #
-# Usage: sh tests/homenet-web/init_test.sh   (exit 0 = all cases pass)
+# Usage: sh homenet-web/tests/init_test.sh   (exit 0 = all cases pass)
 
 set -u
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-INIT="$here/../../homenet-web/root/etc/init.d/homenet-web"
-HOTPLUG="$here/../../homenet-web/root/etc/hotplug.d/iface/90-homenet-web"
+pkg=$(dirname -- "$here")   # the homenet-web package root
+INIT="$pkg/root/etc/init.d/homenet-web"
+HOTPLUG="$pkg/root/etc/hotplug.d/iface/90-homenet-web"
 [ -f "$INIT" ] || { echo "missing $INIT"; exit 1; }
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/hnw-init.XXXXXX") || exit 1

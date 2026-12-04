@@ -1,0 +1,52 @@
+{
+  "$comment": "SPDX-License-Identifier: GPL-3.0-or-later",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "task_status.schema.json",
+  "title": "homenet task_status (ok:true reply): the task result envelope",
+  "description": "state is the frozen task state set; queued and running are the only non-final states. result is the optional structured result (closed tokens, counts and names only); warn_codes and attribution are its top-level aliases. result_code / reason are machine tokens.",
+  "x-contract-version": 3,
+  "type": "object",
+  "required": ["ok", "method", "task_id", "action", "state", "log_tail"],
+  "properties": {
+    "ok": { "const": true },
+    "method": { "const": "task_status" },
+    "schema_version": { "const": 1 },
+    "task_id": { "type": "string" },
+    "action": { "type": "string" },
+    "state": { "enum": ["queued", "running", "succeeded", "failed", "recovered", "recovery_failed", "timed_out"] },
+    "stale": { "type": "boolean" },
+    "accepted_at": { "type": "string" },
+    "started_at": { "type": ["string", "null"] },
+    "finished_at": { "type": ["string", "null"] },
+    "deadline_seconds": { "type": "integer" },
+    "exit_code": { "type": ["integer", "null"] },
+    "result_code": { "type": ["string", "null"] },
+    "reason": { "type": ["string", "null"] },
+    "generation_id": { "type": ["string", "null"] },
+    "log_tail": { "type": "array", "items": { "type": "string" } },
+    "result": { "type": "object" },
+    "warn_codes": { "type": "array", "items": { "type": "string" } },
+    "attribution": {
+      "type": "object",
+      "properties": {
+        "egress_chain": { "type": "array", "items": { "type": "string" } },
+        "providers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "status"],
+            "properties": {
+              "name": { "type": "string" },
+              "nodes": { "type": "integer" },
+              "status": { "type": "string" }
+            },
+            "additionalProperties": true
+          }
+        },
+        "restored_snapshot": { "type": ["string", "null"] }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

@@ -13,7 +13,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const API = path.join(__dirname, '..', '..', 'homenet-web', 'www', 'api.js');
+const P = require('./paths.js');
+const API = path.join(P.WWW, 'api.js');
 const SRC = fs.readFileSync(API, 'utf8');
 
 function load() {

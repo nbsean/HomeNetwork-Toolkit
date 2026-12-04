@@ -3,8 +3,9 @@
 
 Pins the IPK layout (paths, modes, deps, conffiles, reproducibility), the
 Makefile <-> build-ipk.sh parity, the init-script guarantees (no -a / -X,
-no wildcard bind, procd respawn, reload trigger), the ACL split (mirrors
-luci-app-homenet exactly, plus session access), the shipped SPA hygiene
+no wildcard bind, procd respawn, reload trigger), the ACL split and the UCI /
+port rules against contracts/ (the only path read outside the package), the
+shipped SPA hygiene
 (SPDX, no storage / cookie / eval / external URL / mock transport / banned
 wording, contract never compared to 3, size cap) and runs the sh init
 harness plus the node apiClient unit test.
@@ -22,9 +23,24 @@ import tarfile
 import tempfile
 import unittest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.dirname(HERE)
-PKG = os.path.join(REPO, "homenet-web")
+HERE = os.path.dirname(os.path.abspath(__file__))  # homenet-web/tests
+PKG = os.path.dirname(HERE)  # the homenet-web package root
+
+
+def _contracts_dir() -> str:
+    """The repository's contracts/ directory: the only path outside the
+    package these tests read (found by walking up, no ../ chains)."""
+    d = PKG
+    while True:
+        if os.path.isfile(os.path.join(d, "contracts", "README.md")):
+            return os.path.join(d, "contracts")
+        up = os.path.dirname(d)
+        if up == d:
+            raise RuntimeError("contracts/ not found above " + PKG)
+        d = up
+
+
+CONTRACTS = _contracts_dir()
 WWW = os.path.join(PKG, "www")
 ROOT = os.path.join(PKG, "root")
 BUILD = os.path.join(PKG, "build-ipk.sh")
@@ -33,8 +49,7 @@ INIT = os.path.join(ROOT, "etc", "init.d", "homenet-web")
 HOTPLUG = os.path.join(ROOT, "etc", "hotplug.d", "iface", "90-homenet-web")
 UCI = os.path.join(ROOT, "etc", "config", "homenet_web")
 ACL = os.path.join(ROOT, "usr", "share", "rpcd", "acl.d", "homenet-web.json")
-LUCI_ACL = os.path.join(REPO, "luci-app-homenet", "root", "usr", "share", "rpcd", "acl.d", "luci-app-homenet.json")
-TEST_DIR = os.path.join(HERE, "homenet-web")
+TEST_DIR = HERE
 
 SPA_FILES = ["index.html", "app.css", "app.js", "api.js", "qr.js"]
 EXPECTED_PAYLOAD = {
@@ -184,24 +199,57 @@ class TestHomenetWebPackage(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertRegex(proc.stdout, r"\n\d+ passed, 0 failed\n")
 
-    # ---------------------------------------------------------------- ACL
-    def test_acl_mirrors_luci_split(self) -> None:
+    # ---------------------------------------------------------------- ACL (contracts/acl-groups.json)
+    def test_acl_matches_contract_groups(self) -> None:
         acl = json.loads(_read(ACL))
-        luci = json.loads(_read(LUCI_ACL))
-        self.assertEqual(set(acl), {"homenet-web", "homenet-web-diag", "homenet-web-admin"})
-        pairs = {"homenet-web": "luci-app-homenet", "homenet-web-diag": "luci-app-homenet-diag", "homenet-web-admin": "luci-app-homenet-admin"}
-        for mine, theirs in pairs.items():
-            for kind in ("read", "write"):
-                a = acl[mine].get(kind, {}).get("ubus", {}).get("homenet")
-                b = luci[theirs].get(kind, {}).get("ubus", {}).get("homenet")
-                self.assertEqual(a, b, f"{mine}.{kind}")
+        spec = json.loads(_read(os.path.join(CONTRACTS, "acl-groups.json")))
+        names = spec["packages"]["homenet-web"]["group_names"]
+        extras = spec["package_extras"]["homenet-web"]
+        self.assertEqual(spec["packages"]["homenet-web"]["acl_file"], "homenet-web/root/usr/share/rpcd/acl.d/homenet-web.json")
+        self.assertEqual(set(acl), set(names.values()))
+        for group, rule in spec["groups"].items():
+            entry = acl[names[group]]
+            mode = rule["acl_mode"]
+            self.assertEqual(set(entry), {"description", mode}, group)
+            self.assertEqual(entry[mode]["ubus"][spec["object"]], rule["methods"], group)
+            want_ubus = {spec["object"]} | set(extras.get(group, {}).get("ubus", {}))
+            self.assertEqual(set(entry[mode]["ubus"]), want_ubus, group)
+            for obj, methods in extras.get(group, {}).get("ubus", {}).items():
+                self.assertEqual(entry[mode]["ubus"][obj], methods, f"{group}.{obj}")
+            self.assertEqual(set(entry[mode]) - {"ubus"}, set(extras.get(group, {})) - {"ubus"}, group)
         self.assertEqual(acl["homenet-web"]["read"]["ubus"]["session"], ["access", "destroy"])
-        for g in ("homenet-web-diag", "homenet-web-admin"):
-            self.assertNotIn("session", acl[g]["write"]["ubus"])
-        methods = sum((v for g in acl.values() for k in ("read", "write") for v in [g.get(k, {}).get("ubus", {}).get("homenet", [])]), [])
+        methods = [m for rule in spec["groups"].values() for m in rule["methods"]]
         self.assertEqual(len(methods), 23)
         self.assertEqual(len(set(methods)), 23)
 
+    # ---------------------------------------------------------------- UCI / init vs contracts/uci-homenet_web.json
+    def test_uci_and_init_match_config_contract(self) -> None:
+        cfg = json.loads(_read(os.path.join(CONTRACTS, "uci-homenet_web.json")))["homenet_web"]["main"]
+        port, enabled = cfg["port"], cfg["enabled"]
+        uci = _read(UCI)
+        self.assertIn("config %s 'main'" % cfg["section_type"], uci)
+        self.assertIn("option port '%d'" % port["default"], uci)
+        self.assertIn("option enabled '%d'" % enabled["default"], uci)
+        reserved = "/".join(str(p) for p in port["reserved"])
+        self.assertIn("%d-%d, never %s" % (port["min"], port["max"], reserved), uci)
+        code = "\n".join(l for l in _read(INIT).splitlines() if not l.lstrip().startswith("#"))
+        self.assertIn("HNW_DEFAULT_PORT=%d" % port["default"], code)
+        self.assertIn("\t\t%s) echo" % "|".join(str(p) for p in port["reserved"]), code)
+        self.assertIn('[ "$_p" -lt %d ] || [ "$_p" -gt %d ]' % (port["min"], port["max"]), code)
+        self.assertIn("_enabled=$(hnw_uci enabled %d)" % enabled["default"], code)
+        # the harness exercises exactly the contract's reserved and boundary ports
+        harness = _read(os.path.join(TEST_DIR, "init_test.sh"))
+        self.assertIn("for p in %s; do" % " ".join(str(p) for p in port["reserved"]), harness)
+        self.assertIn("for p in %d %d " % (port["min"] - 1, port["max"] + 1), harness)
+
+    def test_contract_node_suite(self) -> None:
+        node = os.environ.get("HOMENET_NODE") or shutil.which("node")
+        if not node:
+            if REQUIRE_NODE:
+                self.fail("REQUIRE_NODE=1 but no node binary was found")
+            self.skipTest("node is not installed")
+        proc = subprocess.run([node, "--test", os.path.join(TEST_DIR, "contracts.test.js")], capture_output=True, text=True, timeout=180)
+        self.assertEqual(proc.returncode, 0, proc.stdout[-3000:] + proc.stderr[-2000:])
     # ---------------------------------------------------------------- SPA hygiene
     def _spa(self) -> dict[str, str]:
         return {f: _read(os.path.join(WWW, f)) for f in SPA_FILES}

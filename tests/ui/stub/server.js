@@ -3,7 +3,7 @@
 // Isolated QA stub for the luci-app-homenet status card (LuCI 2 view
 // view/homenet/overview.js). Test-only: it lives under tests/ui/ and is never
 // part of any package. The full HomeNet console is the homenet-web package
-// (tests/homenet-web/ui); this stub covers only the slim LuCI view.
+// (homenet-web/tests/ui); this stub covers only the slim LuCI view.
 //
 // - Serves the repository's real luci-app-homenet/htdocs/luci-static/resources
 //   files unmodified (read straight from disk, no copy, no rewrite).

@@ -1,0 +1,24 @@
+{
+  "$comment": "SPDX-License-Identifier: GPL-3.0-or-later",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "render_report.schema.json",
+  "title": "homenet render_report (ok:true reply): summary fields",
+  "description": "Pre-apply report of the active (or task-bound) staged generation. Clients pass generation_id unchanged to task_start_apply; can_apply false means a fail finding is present. diff is a structural summary (counts and group names only) and is only typed here. A refusal (no generation, stale task, v3 / invalid mode) is an error envelope (error.schema.json).",
+  "x-contract-version": 3,
+  "type": "object",
+  "required": ["ok", "method", "mode", "generation_id", "can_apply", "findings", "diff"],
+  "properties": {
+    "ok": { "const": true },
+    "method": { "const": "render_report" },
+    "mode": { "const": "v4" },
+    "generation_id": { "type": "string" },
+    "can_apply": { "type": "boolean" },
+    "findings": { "type": "array", "items": { "$ref": "audit_v4.schema.json#/$defs/finding" } },
+    "diff": { "type": "object" },
+    "intent_sha256": { "type": "string" },
+    "secrets_sha256": { "type": "string" },
+    "report_sha256": { "type": "string" },
+    "compiler_version": { "type": "string" }
+  },
+  "additionalProperties": true
+}

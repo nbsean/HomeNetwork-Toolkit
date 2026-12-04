@@ -1,0 +1,76 @@
+{
+  "$comment": "SPDX-License-Identifier: GPL-3.0-or-later",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "intent_get.schema.json",
+  "title": "homenet intent_get (ok:true reply): envelope and capabilities",
+  "description": "The intent document itself is validated by the backend (internal/intent) and is not restated here: `intent` is only typed. capabilities always carries the static protocol / feature / limit tables; on a contract_max >= 3 backend it also carries the Contract v3 feature keys (capabilities.schema.json), so those keys are typed but not required here.",
+  "x-contract-version": 3,
+  "type": "object",
+  "required": ["ok", "method", "present", "valid", "revision", "intent", "errors", "enums", "secrets_meta", "capabilities"],
+  "properties": {
+    "ok": { "const": true },
+    "method": { "const": "intent_get" },
+    "present": { "type": "boolean" },
+    "valid": { "type": "boolean" },
+    "revision": { "type": "integer" },
+    "sha256_prefix": { "type": ["string", "null"] },
+    "intent": { "type": ["object", "null"] },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "code"],
+        "properties": { "path": { "type": "string" }, "code": { "type": "string" } },
+        "additionalProperties": true
+      }
+    },
+    "enums": { "type": "object" },
+    "secrets_meta": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["ref", "type", "configured"],
+        "properties": {
+          "ref": { "type": "string" },
+          "type": { "type": "string" },
+          "configured": { "type": "boolean" },
+          "fingerprint": { "type": ["string", "null"] },
+          "host_masked": { "type": ["string", "null"] },
+          "in_use_by": { "type": "array", "items": { "type": "string" } },
+          "updated_at": { "type": ["string", "null"] }
+        },
+        "additionalProperties": true
+      }
+    },
+    "contract": { "const": 2 },
+    "contract_max": { "type": "integer" },
+    "capabilities": {
+      "type": "object",
+      "required": ["features", "limits", "protocols"],
+      "properties": {
+        "features": { "type": "object" },
+        "limits": { "type": "object" },
+        "protocols": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "properties": { "name": { "type": "string" } },
+            "additionalProperties": true
+          }
+        },
+        "min_core": { "type": "string" },
+        "schema_version": { "type": "integer" },
+        "acme": { "type": "boolean" },
+        "ca_fingerprint": { "type": "boolean" },
+        "ca_fingerprint_protocols": { "type": "array", "items": { "type": "string" } },
+        "network_preset": { "type": "boolean" },
+        "probe_scope": { "type": "boolean" },
+        "vps_cleanup": { "type": "boolean" },
+        "vps_protocols": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

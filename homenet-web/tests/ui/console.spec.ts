@@ -566,6 +566,15 @@ test('keyboard: login and topbar focus order, every focused control shows a 2px 
 
 test('end to end: login -> overview -> routes edit -> check and apply -> task banner -> overview', async ({ page }) => {
   const sent = homenetCalls(page);
+  // render_report replies as the browser received them (generation the apply must bind to)
+  const reports: Array<Record<string, unknown>> = [];
+  page.on('response', async (r) => {
+    if (!r.url().endsWith('/ubus')) return;
+    const req = JSON.parse(r.request().postData() || '{}');
+    if (req.params?.[1] !== 'homenet' || req.params?.[2] !== 'render_report') return;
+    const j = await r.json().catch(() => null);
+    if (j && Array.isArray(j.result) && j.result[0] === 0) reports.push(j.result[1]);
+  });
   await login(page);
   await expect(page.locator('.nav-tab[data-tab="overview"]')).toHaveClass(/active/);
   await expect(page.locator('#brandPill')).toHaveText('运行中');
@@ -585,6 +594,16 @@ test('end to end: login -> overview -> routes edit -> check and apply -> task ba
   const order = sent.map((x) => x.m).filter((m) => ['intent_set', 'render_report', 'task_start_apply'].includes(m));
   expect(order).toEqual(['intent_set', 'render_report', 'task_start_apply']);
   expect(sent.filter((x) => x.m === 'task_start_apply')).toHaveLength(1);
+  // payloads: intent_set carries the weak preset on the wire intent and the
+  // revision it was based on; task_start_apply binds exactly the generation
+  // that render_report reported (never a client-made id)
+  const set = sent.find((x) => x.m === 'intent_set')!;
+  expect(set.p.intent.general.network_preset).toBe('weak');
+  expect(typeof set.p.base_revision).toBe('number');
+  expect(reports).toHaveLength(1);
+  const gen = reports[0].generation_id as string;
+  expect(gen).toMatch(/^g4-\d{8}T\d{6}Z-[0-9a-f]{8}$/);
+  expect(sent.find((x) => x.m === 'task_start_apply')!.p).toEqual({ generation_id: gen });
 });
 
 test('-32002 again on the retried call: one re-login, exactly one retry, no loop', async ({ page }) => {
