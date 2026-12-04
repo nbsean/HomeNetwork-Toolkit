@@ -1,5 +1,26 @@
 # 更新记录
 
+## 未发布
+
+包版本：`homenet` 1.0.0-32，`homenet-web` 1.0.0-3，`luci-app-homenet` 1.0.0-22。
+
+### homenet
+
+- `vps/deploy-node.sh`、`vps/acme-renew.sh`：带口令保护的私钥（PKCS#8 `ENCRYPTED PRIVATE KEY` 或传统 PEM `Proc-Type: 4,ENCRYPTED`）在任何改动之前即被拒绝，并给出明确提示；配对检查调用 `openssl pkey` 时使用空口令（`-passin pass:`）并从 `/dev/null` 读入，不会等待口令输入。xray 无法加载这类私钥，请改用未加密的私钥。
+- `vps/deploy-node.sh`：`vless-ws-tls` 重启后的 TLS 握手检查失败时，提示中写明该单元仍在运行、使用的是操作者提供的证书与私钥（未改动、未记录），修正后重新部署即可。
+- `vps/deploy-node.sh --uninstall` 也会删除路由器上传留下的暂存文件 `deploy-node.sh.new` / `acme-renew.sh.new`（`--remove vless-ws-tls` 会删除 `acme-renew.sh.new`），状态目录因此能被完整删除。
+- 路由器下发到 VPS 的固定命令改为 `exec '<脚本路径>' …`（路径加单引号；路径本身为常量，行为不变）。
+- 日志：v3 的 LKG 备份行改为“已备份 N 份有效上游订阅缓存至 LKG 目录: …”。
+- 文档：`docs/acme-renew.md` 新增“部署与续期的并发”一节，说明可能重叠的情形、结果与规避方法。
+- 代码注释用语统一（不影响行为与任何键名）。
+
+### homenet-web
+
+- `www/qr.js` 文件头注释改为说明其为本项目编写的离线二维码 SVG 编码器（ISO/IEC 18004 字节模式、ECC-L、V1–V14），保留 SPDX 许可标识。功能不变。
+
+### luci-app-homenet
+
+- 状态卡片：当前账号无权读取 `homenet_web` 配置时，显示“当前账号无权读取 homenet_web 配置（需要 luci-app-homenet 读权限），无法显示控制台入口。”，不再误显示安装提示；运行状态与审计行照常显示。LuCI 2 与 LuCI 1 页面行为一致。
 ## 1.3.0（2026-12-04）
 
 包版本：`homenet` 1.0.0-31，`luci-app-homenet` 1.0.0-21（rpcd ACL 的 admin 组新增 `task_start_acme_renew`；精简为状态卡片与控制台入口），新增 `homenet-web` 1.0.0-2。许可：GPL-3.0-or-later。
