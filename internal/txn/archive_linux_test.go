@@ -141,7 +141,7 @@ func TestExplicitMissingNeverFallsBackLive(t *testing.T) {
 	rejectsUnchanged(t, b, "nonexistent-snap.tar.gz", "explicit missing")
 }
 
-// --- bomb limits (Governor ruling, option A) -------------------------------
+// --- bomb limits (design decision, option A) ------------------------------
 
 func guardFile(t *testing.T, p string, maxBytes int64, maxMembers int) (policy.GuardStats, string) {
 	t.Helper()

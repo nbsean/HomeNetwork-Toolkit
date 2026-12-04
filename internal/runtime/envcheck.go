@@ -526,9 +526,11 @@ func EnvCheck(ctx context.Context, run platform.Runner, probe CoreProbe, e *plat
 	if need == "v1.19.3" {
 		ci = 3 // trojan_in
 	}
-	// Note (v1.3 B3b, T-C): every outbound_core_version requirement maps to
-	// anytls_out (B2 mapping), including an xhttp transport or a ca_sha256
-	// pin; their floor is the same v1.19.34. Not changed here.
+	// Note (v1.3 B3b / v1.4 P1, T-C): every outbound_core_version
+	// requirement maps to anytls_out (B2 mapping), including an xhttp
+	// transport or a ca_sha256 pin; their floor is the same v1.19.34, so
+	// the finding is attributed to anytls_out even when no anytls node
+	// exists. Attribution only; not changed here.
 	if code == "outbound_core_version" {
 		ci = 1 // anytls_out
 	}

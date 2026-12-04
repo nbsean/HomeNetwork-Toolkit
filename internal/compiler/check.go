@@ -364,14 +364,14 @@ func (c *checker) sensitive() {
 // relaySPOF is the B3 relay_spof warning (never a fail; apply stays
 // possible after the LuCI warn acknowledgement).
 //
-// A relay node is pinned to airport A when every provider its dialer-proxy
+// A relay node is pinned to subscription A when every provider its dialer-proxy
 // group reaches is the one provider sub_A (✈️ S-A, a region group of A, or
-// 🚀 标准前置 with a single airport); a dialer reaching two or more airports
+// 🚀 标准前置 with a single subscription); a dialer reaching two or more subscriptions
 // is redundant and pins nothing. A group G hinges on A when the egress
 // leaves reachable from G include a relay pinned to A and every leaf is
 // bound to A: a relay pinned to A, or provider sub_A itself. Any other
 // leaf is an independent escape (DIRECT, a direct self node, an unpinned
-// relay or a relay pinned elsewhere, another airport's provider).
+// relay or a relay pinned elsewhere, another subscription's provider).
 //
 // One finding "groups.✈️ S-A" is raised when (a) the default landing pool
 // (Proxies' first member) hinges on A, or (b) more than half of the
@@ -434,7 +434,7 @@ func (c *checker) relaySPOF() {
 		}
 	}
 	// Map order does not matter: a strict majority (2k > n) has at most one
-	// winner, and add() dedups an airport already hit through (a).
+	// winner, and add() dedups an upstream subscription already hit through (a).
 	for a, k := range count {
 		if 2*k > n {
 			hit = append(hit, a)

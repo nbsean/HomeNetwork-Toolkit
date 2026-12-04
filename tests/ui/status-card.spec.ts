@@ -51,16 +51,29 @@ test.describe('status card', () => {
     await expect(page.locator('#hn-launch')).toHaveAttribute('href', 'http://localhost:8090/');
   });
 
-  for (const web of ['absent', 'denied']) {
-    test(`install hint when homenet-web is ${web}`, async ({ page }) => {
+  // T-C v1.4 P1: the stub answers uci.get with a real ubus status reply:
+  // 'absent' = [4] NOT_FOUND (install hint), 'denied' = [6] PERMISSION_DENIED
+  // and 'denied-jsonrpc' = JSON-RPC -32002 (no-permission hint).
+  test('install hint when homenet-web is absent (ubus 4)', async ({ page }) => {
+    await open(page, { web: 'absent' });
+    await expect(page.locator('#hn-launch')).toHaveCount(0);
+    await expect(page.locator('#hn-web-hint')).toContainText('安装 homenet-web 以使用完整控制台');
+    await expect(page.locator('#hn-web-hint code')).toHaveText('opkg install ./homenet-web_*_all.ipk');
+    await expect(page.locator('#hn-web-hint')).not.toContainText('无权读取');
+    await expect(page.locator('#hn-runtime')).toHaveText('运行中');
+  });
+
+  for (const web of ['denied', 'denied-jsonrpc']) {
+    test(`no-permission hint when the homenet_web read is ${web}`, async ({ page }) => {
       await open(page, { web });
       await expect(page.locator('#hn-launch')).toHaveCount(0);
-      await expect(page.locator('#hn-web-hint')).toContainText('安装 homenet-web 以使用完整控制台');
-      await expect(page.locator('#hn-web-hint code')).toHaveText('opkg install ./homenet-web_*_all.ipk');
+      await expect(page.locator('#hn-web-hint')).toHaveText('当前账号无权读取 homenet_web 配置（需要 luci-app-homenet 读权限），无法显示控制台入口。');
+      await expect(page.locator('#hn-web-hint')).not.toContainText('安装 homenet-web');
+      await expect(page.locator('#hn-web-hint code')).toHaveCount(0);
       await expect(page.locator('#hn-runtime')).toHaveText('运行中');
+      await expect(page.locator('#hn-audit-fail')).toHaveText('1');
     });
   }
-
   test('disabled / invalid homenet-web: no launcher', async ({ page }) => {
     await open(page, { web: 'disabled' });
     await expect(page.locator('#hn-launch')).toHaveCount(0);

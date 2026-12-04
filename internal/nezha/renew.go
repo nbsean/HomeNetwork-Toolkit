@@ -13,7 +13,7 @@ import (
 // upload of the packaged acme-renew.sh to RemoteAcme + StageSuffix, one
 // server.exec of a fixed template that renames it onto RemoteAcme first):
 //
-//	mv -f '<RemoteAcme>.new' '<RemoteAcme>' && exec <RemoteAcme> renew [--host '<host>'] [--force]
+//	mv -f '<RemoteAcme>.new' '<RemoteAcme>' && exec '<RemoteAcme>' renew [--host '<host>'] [--force]
 //
 // The script decides whether renewal is due (it never calls the ACME
 // client for a pair valid for more than 30 days unless --force, which is
@@ -54,7 +54,7 @@ func (r DeployRequest) validateRenew() string {
 }
 
 func renewCommand(r DeployRequest) string {
-	c := "exec " + RemoteAcme + " renew"
+	c := "exec '" + RemoteAcme + "' renew"
 	if r.Host != "" {
 		c += " --host " + shellQuote(r.Host)
 	}

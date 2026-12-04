@@ -161,7 +161,7 @@ func TestVPSDeployTaskEndToEndZeroPATTrace(t *testing.T) {
 	}
 }
 
-// User ruling Q1: the fake curl records each call's argv; fs.write and
+// Design decision Q1: the fake curl records each call's argv; fs.write and
 // every read call use --max-time 15, only server.exec uses 170, and the
 // rest of the argv equals the read side token for token.
 func TestVPSDeployCurlArgvOnlyExecLong(t *testing.T) {

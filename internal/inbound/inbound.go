@@ -22,7 +22,7 @@ const (
 	NamePrefix = "hn_in_"
 	// realityFlow is the only VLESS flow used (not part of intent).
 	realityFlow = "xtls-rprx-vision"
-	// Reality camouflage defaults (user ruling, overridable per listener).
+	// Reality camouflage defaults (design decision, overridable per listener).
 	defaultRealityDest = "www.apple.com:443"
 	defaultRealitySNI  = "www.apple.com"
 	// DefaultSSCipher is the ss2022 cipher used when none is requested.

@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// P1-3 (user ruling): INT/TERM landing in the commit window must not roll
+// P1-3 (design decision): INT/TERM landing in the commit window must not roll
 // back; the commit tail completes atomically and the FIRST signal decides
 // the exit code (130/143). Signals are fed through the Engine.Signals seam
 // (same signalLoop/onSignal path as signal.Notify); commitHook only marks

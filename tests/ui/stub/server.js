@@ -29,7 +29,9 @@ const HOSTILE = '<img src=x onerror="window.__hnXss=1">';
 function defaults() {
 	return {
 		// homenet-web UCI: 'ready' (port 8091) | 'default' (no port) |
-		// 'absent' (NOT_FOUND) | 'denied' (-32002) | 'disabled' | 'invalid'
+		// 'absent' (ubus NOT_FOUND [4]) | 'denied' (rpcd uci PERMISSION_DENIED [6],
+		// what a session without the homenet_web read grant gets) |
+		// 'denied-jsonrpc' (JSON-RPC -32002) | 'disabled' | 'invalid'
 		web: 'ready',
 		// audit_v4: 'fail' (1 fail, 2 warn) | 'clean' | 'warn' | 'error' | 'v3'
 		audit: 'fail',
@@ -97,7 +99,8 @@ function rpcCall(sid, object, method, params) {
 	if (object === 'homenet' && method === 'audit_v4')
 		return scn.audit === 'error' ? { result: [ 7 ] } : { result: [ 0, auditBody() ] };
 	if (object === 'uci' && method === 'get' && params.config === 'homenet_web') {
-		if (scn.web === 'denied') return { error: { code: -32002, message: 'Access denied' } };
+		if (scn.web === 'denied') return { result: [ 6 ] };
+		if (scn.web === 'denied-jsonrpc') return { error: { code: -32002, message: 'Access denied' } };
 		const v = webValues();
 		return v ? { result: [ 0, { values: v } ] } : { result: [ 4 ] };
 	}

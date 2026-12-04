@@ -40,7 +40,7 @@ func (e *Engine) ProbeEnv(inApply bool) runtime.ProbeEnv {
 	}
 }
 
-// v4Airports is the airports list of the bound v4 intent (nil outside v4;
+// v4Airports is the `airports` list of the bound v4 intent (nil outside v4;
 // empty in the B2 pure self-hosted mode).
 func (e *Engine) v4Airports() []any {
 	if e.v4 == nil {

@@ -446,7 +446,7 @@ remove_acme() {
 		say "certificate renewal timer removed"
 	fi
 	if [ -f "$CONF_DIR/acme-state.json" ] || [ -f "$STATE_DIR/acme-renew.sh" ]; then
-		rm -f "$CONF_DIR/acme-state.json" "$CONF_DIR/acme-state.json.tmp" "$STATE_DIR/acme-renew.sh" "$STATE_DIR/acme-renew.sh.tmp"
+		rm -f "$CONF_DIR/acme-state.json" "$CONF_DIR/acme-state.json.tmp" "$STATE_DIR/acme-renew.sh" "$STATE_DIR/acme-renew.sh.tmp" "$STATE_DIR/acme-renew.sh.new"
 		say "certificate renewal state removed"
 	fi
 	if [ "$PURGE_TLS" = 1 ]; then
@@ -468,6 +468,9 @@ remove_shared() {
 	rm -f "$STATE_DIR/deploy-vless-reality.sh"
 	rm -f "$STATE_DIR/xray.installed"
 	rm -f "$STATE_DIR/node.migrating"
+	# stray router-upload staging copies (<script>.new) left when the
+	# best-effort rm after a failed sha check also failed
+	rm -f "$STATE_DIR/deploy-node.sh.new" "$STATE_DIR/acme-renew.sh.new"
 	# xray download staging directories (mktemp -d .dl.XXXXXX) of an
 	# interrupted deploy
 	rm -rf "$STATE_DIR"/.dl.*
@@ -656,9 +659,15 @@ is_num "$VPS_ID" || die "invalid --vps-id"
 # pair_ok CRT KEY: the certificate's public key is the key's (never printed).
 # Duplicated byte for byte in deploy-node.sh and acme-renew.sh (neither
 # script sources the other): keep both copies in sync.
+# enc_key KEY: a passphrase-protected PEM key (PKCS#8 or traditional). xray
+# cannot load it, and openssl would ask for the passphrase: pair_ok refuses
+# it first, and its pkey call reads an empty passphrase (-passin pass:)
+# with stdin from /dev/null, so it never prompts.
+enc_key() { grep -Eq '^-+BEGIN ENCRYPTED PRIVATE KEY|^Proc-Type: 4,ENCRYPTED' "$1" 2>/dev/null; }
 pair_ok() {
+	enc_key "$2" && return 1
 	a=$(openssl x509 -noout -pubkey -in "$1" 2>/dev/null) || return 1
-	b=$(openssl pkey -pubout -in "$2" 2>/dev/null) || return 1
+	b=$(openssl pkey -pubout -passin pass: -in "$2" </dev/null 2>/dev/null) || return 1
 	[ -n "$a" ] && [ "$a" = "$b" ]
 }
 # tls_ok PORT HOST CRT: a real TLS handshake with 127.0.0.1:PORT (SNI
@@ -685,6 +694,9 @@ tls_cert_hook() {
 	for t in openssl timeout; do
 		command -v "$t" >/dev/null 2>&1 || die "vless-ws-tls needs openssl and timeout to check the TLS pair and handshake (missing tool: $t); nothing changed"
 	done
+	if enc_key "$R$WKEY"; then
+		die "vless-ws-tls key at $WKEY is passphrase-protected (xray needs an unencrypted key); nothing changed"
+	fi
 	if ! pair_ok "$R$WCERT" "$R$WKEY"; then
 		die "vless-ws-tls certificate at $WCERT does not match the key at $WKEY; nothing changed"
 	fi
@@ -1064,7 +1076,7 @@ say "port $PORT listening"
 # certificate. On failure wstls.tls is not recorded (the next run restarts
 # again); the operator's pair is never changed here.
 if [ "$PROTO" = vless-ws-tls ]; then
-	tls_ok "$PORT" "$WHOST" "$R$WCERT" || die "TLS handshake on 127.0.0.1:$PORT did not complete with the certificate at $WCERT"
+	tls_ok "$PORT" "$WHOST" "$R$WCERT" || die "TLS handshake on 127.0.0.1:$PORT did not complete with the certificate at $WCERT; $UNIT_NAME is left running with the operator's certificate and key (unchanged, not recorded): fix the pair and rerun"
 	say "TLS handshake ok"
 fi
 if [ "$PROTO" = vless-ws-tls ] && [ "$TLS_CHANGED" = 1 ]; then
