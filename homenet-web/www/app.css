@@ -951,6 +951,12 @@ a.nav-tab { text-decoration: none; display: inline-flex; align-items: center; }
 body[data-theme="argon-light"] { --accent: #3451c7; --accent-hover: #2a43a8; --text-3: #546173; --green: #166534; --amber: #92400e; --red: #991b1b; }
 body[data-theme="argon-dark"] { --accent: #8fa6ff; --accent-hover: #a9bbff; --text-3: #9aaac2; }
 body[data-theme="argon-dark"] .btn.primary:not(:disabled) { color: #0b1020; }
+body[data-theme="bootstrap"] { --text-3: #5a6169; }
+/* keyboard focus: a 2px accent ring on every interactive control */
+a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visible,
+.input:focus-visible, .select:focus-visible, .theme-select:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
