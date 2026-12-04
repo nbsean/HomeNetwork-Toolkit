@@ -1,29 +1,68 @@
 name: Validate G2 final gates
 
+# Path filters: this workflow is NOT a GitHub required check (dev has no
+# branch protection and the repo has no rulesets). If it is ever made
+# required, drop the paths filter and gate the job on an in-workflow
+# `git diff --name-only` change check instead; a path-skipped required check
+# stays pending and blocks the merge. tests/** is narrowed to the files
+# scripts/g2-final-gates.sh runs (gate 2: tests/engine_parity.py; gate 3:
+# the FILES list) and tests/helpers/**; backup/, .gitattributes and
+# .gitignore are read by those tests. validate.yml still runs every
+# tests/test_*.py on every push and pull request.
 on:
   pull_request:
     paths:
       - '.github/workflows/validate-g2-final.yml'
+      - 'go.mod'
       - 'cmd/**'
       - 'internal/**'
       - 'openclash/**'
+      - 'backup/**'
       - 'packaging/**'
       - 'luci-app-homenet/**'
       - 'scripts/**'
-      - 'tests/**'
+      - 'tests/engine_parity.py'
+      - 'tests/test_anytls_support.py'
+      - 'tests/test_openclash_policy.py'
+      - 'tests/test_hardening_blind_spots.py'
+      - 'tests/test_gist_landing_mode.py'
+      - 'tests/test_owrt_compat_fixes.py'
+      - 'tests/test_p1_runtime.py'
+      - 'tests/test_pull_vps.py'
+      - 'tests/test_router_fusion.py'
+      - 'tests/test_selfhost_failclosed.py'
+      - 'tests/test_transaction_atomicity.py'
       - 'tests/helpers/**'
+      - '.gitattributes'
+      - '.gitignore'
       - 'LICENSE'
       - 'THIRD_PARTY_NOTICES.md'
   push:
     branches: [dev, main]
     paths:
       - '.github/workflows/validate-g2-final.yml'
+      - 'go.mod'
       - 'cmd/**'
       - 'internal/**'
       - 'openclash/**'
+      - 'backup/**'
+      - 'packaging/**'
+      - 'luci-app-homenet/**'
       - 'scripts/**'
-      - 'tests/**'
+      - 'tests/engine_parity.py'
+      - 'tests/test_anytls_support.py'
+      - 'tests/test_openclash_policy.py'
+      - 'tests/test_hardening_blind_spots.py'
+      - 'tests/test_gist_landing_mode.py'
+      - 'tests/test_owrt_compat_fixes.py'
+      - 'tests/test_p1_runtime.py'
+      - 'tests/test_pull_vps.py'
+      - 'tests/test_router_fusion.py'
+      - 'tests/test_selfhost_failclosed.py'
+      - 'tests/test_transaction_atomicity.py'
       - 'tests/helpers/**'
+      - '.gitattributes'
+      - '.gitignore'
       - 'LICENSE'
       - 'THIRD_PARTY_NOTICES.md'
   workflow_dispatch:
