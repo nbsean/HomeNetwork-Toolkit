@@ -9,7 +9,8 @@
 // launcher port comes from UCI homenet_web.main.port (default 8090) and the
 // host is the address this page was opened with, so any LAN address works.
 // Without homenet-web the card keeps the basic status and shows an install
-// hint. Every value is rendered as a text node; nothing is stored.
+// hint (or a no-permission hint when the config read is denied). Every
+// value is rendered as a text node; nothing is stored.
 
 var DEFAULT_PORT = 8090;
 var RESERVED_PORTS = [ 80, 443, 9090 ];
@@ -34,9 +35,11 @@ var callAuditV4 = rpc.declare({
 });
 
 // rpcd answers NOT_FOUND for an absent /etc/config/homenet_web, which LuCI rpc
-// (default reject: false) resolves to the expect default {}; a denied read
-// rejects. Both mean "homenet-web not installed" for this card. The read
-// needs the uci grant for homenet_web in the luci-app-homenet ACL.
+// (default reject: false) resolves to the expect default {}: "homenet-web not
+// installed". A read the session's ACL denies rejects with JSON-RPC -32002
+// (Access denied): the card then says the account may not read the config
+// instead of the install hint (v1.4). The read needs the uci grant for
+// homenet_web in the luci-app-homenet ACL.
 var callWebConfig = rpc.declare({
 	object: 'uci',
 	method: 'get',
@@ -47,9 +50,16 @@ var callWebConfig = rpc.declare({
 function settle(p) {
 	return Promise.resolve(p).then(function(v) {
 		return { ok: true, value: v };
-	}, function() {
-		return { ok: false, value: null };
+	}, function(e) {
+		return { ok: false, value: null, denied: isDenied(e) };
 	});
+}
+
+// A JSON-RPC access denial (-32002 / Access denied) or a ubus permission
+// error (Permission denied), as LuCI rpc words its rejection.
+function isDenied(e) {
+	var m = (e && typeof e.message === 'string') ? e.message : '';
+	return /-32002|Access denied|Permission denied/i.test(m);
 }
 
 function isObj(v) {
@@ -169,6 +179,8 @@ function installHint() {
 }
 
 function launcher(web, loc) {
+	if (web.state === 'denied')
+		return E('p', { 'id': 'hn-web-hint' }, [ '当前账号无权读取 homenet_web 配置（需要 luci-app-homenet 读权限），无法显示控制台入口。' ]);
 	if (web.state === 'absent')
 		return installHint();
 	if (web.state === 'disabled')
@@ -210,7 +222,7 @@ return view.extend({
 	render: function(data) {
 		var st = data[0];
 		var au = data[1];
-		var web = webState(data[2].ok ? data[2].value : null);
+		var web = data[2].denied ? { state: 'denied' } : webState(data[2].ok ? data[2].value : null);
 		var warnings = (st.ok && isObj(st.value) && Array.isArray(st.value.warnings)) ? st.value.warnings : [];
 
 		return E('div', { 'id': 'hn-card' }, [

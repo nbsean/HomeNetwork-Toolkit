@@ -51,7 +51,9 @@ test.describe('status card', () => {
     await expect(page.locator('#hn-launch')).toHaveAttribute('href', 'http://localhost:8090/');
   });
 
-  for (const web of ['absent', 'denied']) {
+  // T-C v1.4 P1: 'denied' (uci.get -32002) has its own no-permission hint
+  // (next test); the install hint stays for an absent config.
+  for (const web of ['absent']) {
     test(`install hint when homenet-web is ${web}`, async ({ page }) => {
       await open(page, { web });
       await expect(page.locator('#hn-launch')).toHaveCount(0);
@@ -60,6 +62,16 @@ test.describe('status card', () => {
       await expect(page.locator('#hn-runtime')).toHaveText('运行中');
     });
   }
+
+  test('no-permission hint when the homenet_web read is denied', async ({ page }) => {
+    await open(page, { web: 'denied' });
+    await expect(page.locator('#hn-launch')).toHaveCount(0);
+    await expect(page.locator('#hn-web-hint')).toHaveText('当前账号无权读取 homenet_web 配置（需要 luci-app-homenet 读权限），无法显示控制台入口。');
+    await expect(page.locator('#hn-web-hint')).not.toContainText('安装 homenet-web');
+    await expect(page.locator('#hn-web-hint code')).toHaveCount(0);
+    await expect(page.locator('#hn-runtime')).toHaveText('运行中');
+    await expect(page.locator('#hn-audit-fail')).toHaveText('1');
+  });
 
   test('disabled / invalid homenet-web: no launcher', async ({ page }) => {
     await open(page, { web: 'disabled' });

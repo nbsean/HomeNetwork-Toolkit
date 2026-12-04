@@ -122,7 +122,9 @@ test('launcher defaults to port 8090 and brackets IPv6 hosts', async () => {
 });
 
 test('hint with the opkg command when homenet-web is absent', async () => {
-	for (const w of [{}, new Error('Access denied'), null]) {
+	// T-C v1.4 P1: an access-denied read is no longer "absent" (see below);
+	// a rejection that is not an access denial still means "not installed".
+	for (const w of [{}, new Error('RPC call to uci/get failed with HTTP error 500: x'), null]) {
 		const r = await render(base({ 'uci.get': w }));
 		assert.equal(r.byId('hn-launch'), null);
 		const hint = r.byId('hn-web-hint');
@@ -134,6 +136,24 @@ test('hint with the opkg command when homenet-web is absent', async () => {
 	}
 });
 
+test('a denied homenet_web read shows the no-permission hint, not the install hint', async () => {
+	const denials = [
+		new Error('RPC call to uci/get failed with error -32002: Access denied'),
+		new Error('Access denied'),
+		new Error('RPC call to uci/get failed with ubus code 6: Permission denied')
+	];
+	for (const w of denials) {
+		const r = await render(base({ 'uci.get': w }));
+		assert.equal(r.byId('hn-launch'), null, w.message);
+		const hint = r.byId('hn-web-hint');
+		assert.ok(hint, w.message);
+		assert.equal(hint.textContent, '当前账号无权读取 homenet_web 配置（需要 luci-app-homenet 读权限），无法显示控制台入口。');
+		assert.doesNotMatch(hint.textContent, /安装 homenet-web|opkg/);
+		// basic status still shows
+		assert.equal(r.byId('hn-runtime').textContent, '运行中');
+		assert.equal(r.byId('hn-audit-fail').textContent, '1');
+	}
+});
 test('disabled or invalid homenet-web shows no launcher', async () => {
 	const cases = [
 		[{ enabled: '0', port: '8090' }, /未启用/],
