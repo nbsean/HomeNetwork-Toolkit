@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- HomeNet web console (homenet-web, Route A). Offline single-page app:
+     every asset is same-origin, no external request, no browser storage. -->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>HomeNet 控制台</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body data-theme="argon-light">
+
+<div id="appFrame">
+  <div id="appScroll">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand-box">
+          <span class="brand-name">HomeNet</span>
+          <span class="pill" id="brandPill"><span class="dot gray"></span>未连接</span>
+        </div>
+        <nav class="nav-tabs" id="mainNav" aria-label="主导航">
+          <a class="nav-tab" data-tab="overview" href="#/overview">概览</a>
+          <a class="nav-tab" data-tab="routes" href="#/routes">线路与分流</a>
+          <a class="nav-tab" data-tab="inbound" href="#/inbound">外部回连</a>
+          <a class="nav-tab" data-tab="maintenance" href="#/maintenance">维护与同步</a>
+        </nav>
+        <div class="session-box">
+          <label class="sr-only" for="selTheme">界面主题</label>
+          <select class="select" id="selTheme" aria-label="界面主题">
+            <option value="auto">跟随系统</option>
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+            <option value="classic">经典</option>
+          </select>
+          <span id="sessionBox" class="session-box"></span>
+        </div>
+      </div>
+    </header>
+
+    <div class="task-banner-wrap" id="taskBannerHost"></div>
+    <main class="container" id="viewHost"></main>
+  </div>
+
+  <div id="dirtyBarHost"></div>
+  <div id="modalHost"></div>
+  <div id="authHost"></div>
+  <div class="toast-host" id="toastHost" role="status" aria-live="polite"></div>
+</div>
+
+<script src="qr.js"></script>
+<script src="api.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
