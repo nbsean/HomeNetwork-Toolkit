@@ -62,8 +62,13 @@ func TestRenewDeployUploadsAcmeScriptAndParsesResult(t *testing.T) {
 		"homenet-acme: renew_result: renewed host=edge.example.com not_after=2027-03-01T00:00:00Z chain_sha256=" + leaf + "," + ca + ",zz\n" +
 		"homenet-acme: done\n"
 	out, pat := runCleanup(t, rn("", false), dp)
-	if out.ResultCode != RenewOK || out.Renew == nil || !zeroed(pat) || dp.wrote != RemoteAcme {
+	if out.ResultCode != RenewOK || out.Renew == nil || !zeroed(pat) || dp.wrote != RemoteAcme+StageSuffix {
 		t.Fatalf("%+v", out)
+	}
+	// S2-A: the timer path is reached only through the rename.
+	if want := "server.exec|mv -f '/var/lib/homenet-deploy/acme-renew.sh.new' '/var/lib/homenet-deploy/acme-renew.sh' && " +
+		"exec /var/lib/homenet-deploy/acme-renew.sh renew"; dp.calls[3] != want {
+		t.Fatalf("calls %v", dp.calls)
 	}
 	r := *out.Renew
 	if !r.Renewed || r.Host != "edge.example.com" || r.NotAfter != "2027-03-01T00:00:00Z" || len(r.Chain) != 2 {

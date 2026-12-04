@@ -73,7 +73,9 @@ func (p *deployPanel) call(ctx context.Context, url string, tok, body []byte, lo
 	case "fs.write":
 		c, _ := req.Params.Args["content"].(string)
 		p.wrote, _ = req.Params.Args["path"].(string)
-		if long || (p.wrote != RemoteScript && p.wrote != RemoteAcme) || req.Params.Args["mode"] != "0700" {
+		// S2-A: only the staging names are ever written; the final paths
+		// are reached through the stage 3 mv -f alone.
+		if long || (p.wrote != RemoteScript+StageSuffix && p.wrote != RemoteAcme+StageSuffix) || req.Params.Args["mode"] != "0700" {
 			return toolErr(req.ID), nil
 		}
 		sum := ScriptSHA256([]byte(c))
@@ -145,8 +147,11 @@ func TestDeployOKPullsBackReadOnlyAndClearsPAT(t *testing.T) {
 	if r.out.ResultCode != DeployOK || r.out.Reason != "" || r.imported != 0 {
 		t.Fatalf("outcome %+v imported %d", r.out, r.imported)
 	}
-	if strings.Join(r.dp.calls, ",") != "meta.whoami,tools/list,fs.write,server.exec|"+mustCmd(t, goodReq()) {
+	if strings.Join(r.dp.calls, ",") != "meta.whoami,tools/list,fs.write,server.exec|"+installPrefix(RemoteScript)+mustCmd(t, goodReq()) {
 		t.Fatalf("calls %v", r.dp.calls)
+	}
+	if r.dp.wrote != RemoteScript+StageSuffix {
+		t.Fatalf("wrote %q", r.dp.wrote)
 	}
 	for _, tok := range r.dp.tokens {
 		if tok != deployTok {
@@ -296,6 +301,9 @@ func TestDeployCommandTemplateConstantQuotesEveryField(t *testing.T) {
 	if strings.Count(deployCommand, "%s") != 7 || !strings.HasPrefix(deployCommand, "exec "+RemoteScript+" ") {
 		t.Fatal("template shape")
 	}
+	if p := installPrefix(RemoteScript); p != "mv -f '/var/lib/homenet-deploy/deploy-node.sh.new' '/var/lib/homenet-deploy/deploy-node.sh' && " {
+		t.Fatalf("install prefix %q", p)
+	}
 	if q := shellQuote(`a'b;$(c)`); q != `'a'\''b;$(c)'` {
 		t.Fatalf("quote %s", q)
 	}
@@ -414,7 +422,9 @@ func TestDeployRemoteFailureAndUploadMismatchFail(t *testing.T) {
 	}
 	dp = goodDeployPanel()
 	dp.writeBad = true
-	if r := runDeploy(t, t.TempDir(), goodReq(), dp, goodPanel(t)); r.out.Reason != "fs_write_"+RejectTransport || touchedVPS(dp.calls[3:]) {
+	// S2-A: a sha mismatch never renames; only the staging file is removed.
+	if r := runDeploy(t, t.TempDir(), goodReq(), dp, goodPanel(t)); r.out.Reason != "fs_write_"+RejectTransport ||
+		len(dp.calls) != 4 || dp.calls[3] != "server.exec|rm -f '/var/lib/homenet-deploy/deploy-node.sh.new'" {
 		t.Fatalf("%+v %v", r.out, dp.calls)
 	}
 }
