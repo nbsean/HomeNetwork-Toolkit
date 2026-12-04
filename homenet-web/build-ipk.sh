@@ -4,12 +4,12 @@
 # Build a standalone OpenWrt .ipk for homenet-web without the SDK.
 #
 # The staged payload below is the single source of truth and is asserted
-# against the package Makefile by homenet-web/tests/test_homenet_web_pkg.py. The output is
+# against the package Makefile by tests/test_homenet_web_pkg.py. The output is
 # a gzip-compressed tar containing debian-binary, control.tar.gz and
 # data.tar.gz, which is the layout opkg accepts on all supported releases.
 #
 # The SPA sources in www/ are shipped as is: they hold only the real /ubus
-# transport (the test mock lives in homenet-web/tests/ and is never staged);
+# transport (the test mock lives in tests/homenet-web/ and is never staged);
 # the build refuses a payload that mentions a mock transport.
 #
 # Usage: sh build-ipk.sh [OUTPUT_DIR]

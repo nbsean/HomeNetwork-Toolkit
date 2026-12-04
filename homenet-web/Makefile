@@ -7,7 +7,7 @@
 # offline SPA from /usr/share/homenet/www and proxies same-origin /ubus
 # JSON-RPC to rpcd. Architecture independent; the install list must stay
 # identical to the payload staged by build-ipk.sh (enforced by
-# homenet-web/tests/test_homenet_web_pkg.py).
+# tests/test_homenet_web_pkg.py).
 #
 
 include $(TOPDIR)/rules.mk
@@ -68,7 +68,7 @@ define Package/homenet-web/install
 endef
 
 # postinst/postrm must stay byte-identical (after $$ -> $) to the scripts
-# build-ipk.sh writes; homenet-web/tests/test_homenet_web_pkg.py enforces that.
+# build-ipk.sh writes; tests/test_homenet_web_pkg.py enforces that.
 define Package/homenet-web/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
