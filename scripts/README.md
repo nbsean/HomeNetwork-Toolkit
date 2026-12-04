@@ -3,7 +3,7 @@
 
 CI 与发布用的辅助脚本，以及一个路由器上手动运行的脚本：
 
-- `bootstrap-openclash.sh`：干净 OpenWrt（21.02 / fw3 及以上 / fw4）上检查并安装 OpenClash 依赖，默认只检查（`--check`）。只用于干净环境，GL-BE3600 上永远拒绝。见 [docs/bootstrap-openclash.md](../docs/bootstrap-openclash.md)。
+- `bootstrap-openclash.sh`：干净 OpenWrt（21.02 / fw3 及以上 / fw4）上检查并安装 OpenClash 依赖，默认只检查（`--check`）。只用于干净环境，GL.iNet GL-BE3600（厂商衍生固件）上永远拒绝。见 [docs/bootstrap-openclash.md](../docs/bootstrap-openclash.md)。
 
 ---
 

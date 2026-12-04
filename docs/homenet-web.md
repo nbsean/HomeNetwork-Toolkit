@@ -53,7 +53,7 @@ LAN 接口重新启动（`ifup lan`，例如地址变化）时，`/etc/hotplug.d
 
 ## 权限（rpcd ACL）
 
-`/usr/share/rpcd/acl.d/homenet-web.json` 定义三个组，方法划分与 `luci-app-homenet` 完全一致（测试 `tests/test_homenet_web_pkg.py` 逐项比对）：
+`/usr/share/rpcd/acl.d/homenet-web.json` 定义三个组，方法划分与 `luci-app-homenet` 相同，另加 `session.access` / `session.destroy`（测试 `tests/test_homenet_web_pkg.py` 逐项比对）：
 
 | 组 | 方法 |
 |---|---|

@@ -83,7 +83,7 @@ exec /var/lib/homenet-deploy/deploy-node.sh --protocol 'vless-ws-tls' --port '<P
 - `tests/test_vps_deploy_script.py`：WS / XHTTP 部署、重复部署零改动、证书续期只重启、缺证书时零改动失败（不生成自签证书）、非法输入零改动拒绝、三协议并存、`--remove vless-ws-tls` 幂等且保留证书、`--uninstall`、封印不一致时重建。
 - Go：`internal/nezha`（参数校验、命令模板、导出解析与导入）、`internal/vault`（字段闭集）、`internal/compiler`（生成结果、XHTTP 内核门槛、`tls_bypass`）、`internal/surface`（ubus 参数闭集与命令行参数）。
 - G2：`v4-wstls-base.yaml` 在 v1.19.2 与 v1.19.34 上执行 `mihomo -t`；`v4-wstls-xhttp.yaml` 在 v1.19.34 上执行 `mihomo -t`，在 v1.19.2 上由编译器拒绝。
-- 实机部署（VPS、CDN、真实证书）尚未验证（NOT_TESTED，Stage 1 不接触硬件）。
+- 实机：v1.3.0 在测试 VPS 上用测试 CA 签发的证书验证了部署、TLS 握手与 WebSocket 升级；经 CDN 以及使用公共 CA 证书的部署尚未验证（NOT_TESTED）。
 
 ## 可选 CA 证书指纹（v1.3 B3a）
 
