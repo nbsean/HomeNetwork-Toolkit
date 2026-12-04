@@ -182,6 +182,185 @@ test('api.js: every wire field the adapter reads is declared in the contract', (
   for (const f of ['runtime.uptime_seconds', 'memory.total_kb', 'oom.count']) assert.ok(SRC.includes(f.split('.')[1]), f);
 });
 
+/* ---------------------------------------------------------------- 3b. derived READS guard */
+// READS above is a curated list, so nothing forced it to grow when the
+// adapter started reading another field. This derivation does:
+//
+// Heuristic (documented, deliberately simple):
+//  - Only the adapter functions that take a *wire reply* as their argument
+//    are scanned (ADAPTER_FOR). viewIntent is excluded: its argument is the
+//    intent document, which is backend-validated and only loosely typed in
+//    the contract; the wrap/unwrap helpers take client state, not wire.
+//  - Inside such a function, `<arg>.p` and `<arg>.p.q` are wire reads.
+//  - A local alias `x = <expr>` inherits the wire paths mentioned in
+//    `<expr>`: the explicit `<arg>.p[.q]` chains it contains, or the whole
+//    argument when it only mentions `<arg>` (e.g. `clone(c)`); `x.p` then
+//    reads that path. This follows the `rt = r.runtime || {}` /
+//    `v = clone(c)` style used throughout the adapter.
+//  - Reads through callback parameters (`list.map(f => f.code)`) and
+//    bracket keys are not derived; the `declared()` test and the fixtures
+//    keep covering those.
+// A derived path counts as covered when READS (or DYNAMIC_READS) lists it
+// or a dot-prefix of it.
+const ADAPTER_FOR = {
+  viewStatus: 'status.schema.json',
+  viewCaps: 'capabilities.schema.json',
+  viewTask: 'task_status.schema.json',
+  viewAudit: 'audit_v4.schema.json'
+};
+// EXPRESSLY ALLOWED dynamic reads: none today. A key read through a
+// computed path belongs here with a comment naming the path shape.
+const DYNAMIC_READS = {};
+
+// blankLiterals keeps the source length (so offsets line up) but blanks the
+// contents of strings, template strings and line/block comments, so brace
+// matching cannot be confused by them.
+function blankLiterals(src) {
+  let out = '', i = 0;
+  const n = src.length;
+  while (i < n) {
+    const c = src[i];
+    if (c === '/' && src[i + 1] === '/') {
+      const j = src.indexOf('\n', i);
+      const end = j < 0 ? n : j;
+      out += ' '.repeat(end - i); i = end;
+    } else if (c === '/' && src[i + 1] === '*') {
+      const j = src.indexOf('*/', i + 2);
+      const end = j < 0 ? n : j + 2;
+      out += src.slice(i, end).replace(/[^\n]/g, ' '); i = end;
+    } else if (c === '"' || c === "'" || c === '`') {
+      let j = i + 1;
+      while (j < n && src[j] !== c) j += src[j] === '\\' ? 2 : 1;
+      out += c + ' '.repeat(Math.max(0, j - i - 1)) + (j < n ? c : '');
+      i = j + 1;
+    } else {
+      out += c; i += 1;
+    }
+  }
+  return out;
+}
+
+// functionBody returns the body text of `function <name>(...) {...}`.
+function functionBody(src, name) {
+  const blank = blankLiterals(src);
+  const at = blank.indexOf('function ' + name + '(');
+  assert.ok(at >= 0, 'adapter function not found: ' + name);
+  let open = blank.indexOf('{', blank.indexOf(')', at));
+  let depth = 0;
+  for (let i = open; i < blank.length; i += 1) {
+    if (blank[i] === '{') depth += 1;
+    else if (blank[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return src.slice(open + 1, i);
+    }
+  }
+  throw new Error('unbalanced body: ' + name);
+}
+
+const CHAIN = /\b([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)(?:\s*\.\s*([A-Za-z_$][\w$]*))?/g;
+// JS collection / string members: never wire fields, so a chain ending in one
+// is truncated to its object (`r.findings.map` reads `findings`).
+const JS_MEMBER = new Set(['map', 'filter', 'some', 'every', 'forEach', 'find', 'findIndex', 'reduce', 'concat',
+  'slice', 'splice', 'sort', 'length', 'indexOf', 'includes', 'join', 'keys', 'values', 'entries', 'push', 'pop',
+  'shift', 'unshift', 'split', 'replace', 'trim', 'toString', 'toLowerCase', 'toUpperCase', 'then', 'catch',
+  'startsWith', 'endsWith', 'padStart', 'test', 'exec']);
+
+// aliasPath maps an alias right-hand side to the wire path it holds:
+//  - `f(<arg>)` (a wrapper such as clone) aliases the whole reply -> '';
+//  - the last `<arg>.p[.q]` chain that ends the expression (`... || {}`,
+//    `? x : y`) aliases that path; a chain ending in a JS member is not an
+//    object alias, so it yields no alias (null).
+function aliasPath(rhs, root) {
+  if (new RegExp('^\\s*[A-Za-z_$][\\w$]*\\s*\\(\\s*' + root + '\\s*\\)\\s*$').test(rhs)) return '';
+  let best = null;
+  const rx = new RegExp('\\b' + root + '\\s*\\.\\s*([A-Za-z_$][\\w$]*)(?:\\s*\\.\\s*([A-Za-z_$][\\w$]*))?', 'g');
+  for (const m of rhs.matchAll(rx)) {
+    const tail = rhs.slice(m.index + m[0].length);
+    if (!/^\s*(?:\|\||\?\?|\)|,|;|$)/.test(tail)) continue;
+    if (m[2] && JS_MEMBER.has(m[2])) continue;
+    best = m[2] ? m[1] + '.' + m[2] : m[1];
+  }
+  return best;
+}
+
+// rhsEnd returns the end index of the right-hand side starting at `from`,
+// stopping at a top-level `,`, `;` or newline so one declarator cannot
+// swallow the next (`const a = r.x || {}, b = r.y || {}`).
+function rhsEnd(body, from) {
+  let depth = 0;
+  for (let i = from; i < body.length; i += 1) {
+    const c = body[i];
+    if ('({['.includes(c)) depth += 1;
+    else if (')}]'.includes(c)) depth = Math.max(0, depth - 1);
+    else if (depth === 0 && (c === ',' || c === ';' || c === '\n')) return i;
+  }
+  return body.length;
+}
+
+function deriveReads(src) {
+  const derived = {};
+  for (const [fn, file] of Object.entries(ADAPTER_FOR)) {
+    const body = functionBody(src, fn);
+    const params = new RegExp('function\\s+' + fn + '\\s*\\(\\s*([A-Za-z_$][\\w$]*)').exec(src);
+    assert.ok(params, 'no first parameter: ' + fn);
+    const root = params[1];
+    const alias = {};
+    for (const m of body.matchAll(/(?:^|[\s,;(])(?:const\s+|let\s+|var\s+)?([A-Za-z_$][\w$]*)\s*=\s*/gm)) {
+      const name = m[1];
+      if (name === root) continue;
+      const from = m.index + m[0].length;
+      const path = aliasPath(body.slice(from, rhsEnd(body, from)), root);
+      if (path !== null) alias[name] = path;
+    }
+    const paths = new Set();
+    for (const m of body.matchAll(CHAIN)) {
+      const [name, p, q] = [m[1], m[2], m[3]];
+      const next = q && JS_MEMBER.has(q) ? p : (q ? p + '.' + q : p);
+      if (name === root) paths.add(next);
+      else if (name in alias) paths.add(alias[name] ? alias[name] + '.' + next : next);
+    }
+    paths.delete('');
+    derived[file] = paths;
+  }
+  return derived;
+}
+
+// normalise a READS entry: `findings[].code` -> `findings.code`
+const normRead = (e) => e.replace(/\[\]/g, '');
+const coveredBy = (path, list) => list.some((entry) => {
+  const e = normRead(entry);
+  return path === e || path.startsWith(e + '.') || e.startsWith(path + '.');
+});
+
+function missingReads(derived) {
+  const miss = [];
+  for (const [file, paths] of Object.entries(derived)) {
+    const list = (READS[file] || []).concat(DYNAMIC_READS[file] || []);
+    for (const p of paths) if (!coveredBy(p, list)) miss.push(file + ': ' + p);
+  }
+  return miss;
+}
+
+test('api.js: READS is enforced by a derivation, not only curated', () => {
+  const derived = deriveReads(SRC);
+  for (const f of Object.keys(ADAPTER_FOR)) void f;
+  for (const file of Object.values(ADAPTER_FOR)) assert.ok(derived[file].size >= 3, 'derivation is empty for ' + file);
+  // the derivation really sees the fields the curated list claims
+  for (const f of ['runtime.state', 'memory.total_kb', 'tx.generation_id', 'uci.core_type']) assert.ok(derived['status.schema.json'].has(f), f);
+  for (const f of ['state', 'log_tail', 'result_code', 'reason']) assert.ok(derived['task_status.schema.json'].has(f), f);
+  assert.deepStrictEqual(missingReads(derived), [], 'wire reads missing from READS');
+});
+
+test('api.js: a newly added wire read fails the READS guard', () => {
+  const marker = 'const rt = r.runtime || {}';
+  assert.ok(SRC.includes(marker), 'anchor moved');
+  const patched = SRC.replace(marker, marker + ';\n    const hnPid = r.runtime.pid');
+  const derived = deriveReads(patched);
+  assert.ok(derived['status.schema.json'].has('runtime.pid'), 'the new read was not derived');
+  assert.ok(!coveredBy('runtime.pid', READS['status.schema.json']));
+  assert.deepStrictEqual(missingReads(derived), ['status.schema.json: runtime.pid']);
+});
+
 test('api.js: the task-state view covers the contract state set', () => {
   const states = C.set['task_status.schema.json'].properties.state.enum;
   const m = SRC.match(/const STATE_ZH = \{([^}]*)\}/);

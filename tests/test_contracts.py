@@ -85,6 +85,89 @@ def escapes(pkg_root: str, rel_file: str, text: str) -> list[str]:
     return out
 
 
+# ---------------------------------------------------------------- E_* code guard
+# Every ubus error code the backend can answer is a string literal "E_..." in
+# internal/ or cmd/. contracts/error.schema.json is the closed set clients
+# switch on, so the two must match exactly: a new code without a schema update
+# fails here (and a schema code the backend never emits fails too). _test.go
+# files are excluded: they may hold canaries that are never emitted.
+GO_CODE_ROOTS = ("internal", "cmd")
+# test-only canaries, excluded explicitly so a copy in a helper is still safe
+E_CANARY = {"E_NEW_UNLISTED", "E_X"}
+E_CODE = re.compile(r"^E_[A-Z0-9_]+$")
+
+
+def go_literals(text: str) -> list[str]:
+    """The decoded contents of the interpreted and raw string literals in
+    text, skipping line and block comments (a quoted code in a comment is
+    prose, not an emitted value)."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            i = text.find("\n", i)
+            i = n if i < 0 else i + 1
+        elif c == "/" and i + 1 < n and text[i + 1] == "*":
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        elif c in ('"', "`"):
+            j, buf = i + 1, []
+            while j < n and text[j] != c:
+                if c == '"' and text[j] == "\\" and j + 1 < n:
+                    buf.append(text[j:j + 2])
+                    j += 2
+                    continue
+                buf.append(text[j])
+                j += 1
+            out.append("".join(buf))
+            i = j + 1
+        elif c == "'":  # rune literal, never a code
+            j = i + 1
+            while j < n and text[j] != "'":
+                j += 2 if text[j] == "\\" else 1
+            i = j + 1
+        else:
+            i += 1
+    return out
+
+
+def extract_error_codes(sources: dict[str, str]) -> set[str]:
+    """E_* string literals in {relative path: Go source}."""
+    out = set()
+    for text in sources.values():
+        for lit in go_literals(text):
+            if E_CODE.match(lit) and lit not in E_CANARY:
+                out.add(lit)
+    return out
+
+
+def error_code_guard(sources: dict[str, str], enum: set[str]) -> str:
+    """"" when the emitted set and the schema enum are equal, else the reason."""
+    got = extract_error_codes(sources)
+    extra = sorted(got - enum)
+    missing = sorted(enum - got)
+    if extra:
+        return "E_* codes missing from contracts/error.schema.json: " + ", ".join(extra)
+    if missing:
+        return "contracts/error.schema.json lists codes the backend never emits: " + ", ".join(missing)
+    return ""
+
+
+def go_sources(*roots: str) -> dict[str, str]:
+    """Every non-test .go file under roots (relative path -> text)."""
+    out = {}
+    base = REPO
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(os.path.join(base, root)):
+            dirnames[:] = [d for d in dirnames if d != "testdata"]
+            for name in filenames:
+                if not name.endswith(".go") or name.endswith("_test.go"):
+                    continue
+                path = os.path.join(dirpath, name)
+                out[os.path.relpath(path, base).replace(os.sep, "/")] = _read(path)
+    return out
+
+
 def package_files(root: str) -> list[str]:
     """Source and test files of a client package (docs and lockfiles excluded)."""
     out = []
@@ -109,6 +192,44 @@ class TestContractFiles(unittest.TestCase):
             self.assertFalse(text.startswith("\ufeff") or "\r" in text, name)
             if name.endswith(".json"):
                 self.assertEqual(json.loads(text)["x-contract-version"], cmax, name)
+
+
+class TestErrorCodeEnum(unittest.TestCase):
+    """§20 machine codes: the emitted E_* set and the schema enum are equal."""
+
+    def _enum(self) -> set[str]:
+        return set(_contract("error.schema.json")["$defs"]["code"]["enum"])
+
+    def test_every_emitted_error_code_is_in_the_schema_and_vice_versa(self) -> None:
+        src = go_sources(*GO_CODE_ROOTS)
+        self.assertGreater(len(src), 150, "Go source discovery broke")
+        msg = error_code_guard(src, self._enum())
+        self.assertEqual(msg, "", msg)
+        got = extract_error_codes(src)
+        self.assertEqual(len(got), 15, sorted(got))
+        self.assertIn("E_VALIDATION", got)
+        self.assertIn("E_BUSY", got)
+
+    def test_guard_detects_a_new_code_without_a_schema_update(self) -> None:
+        enum = self._enum()
+        # a synthetic new code (not emitted by the current tree) must fail
+        self.assertEqual(error_code_guard({"x.go": 'return emit("E_SYNTHETIC_UNLISTED")'}, enum),
+                         "E_* codes missing from contracts/error.schema.json: E_SYNTHETIC_UNLISTED")
+        # a schema code that no longer exists in the tree must fail too
+        self.assertTrue(error_code_guard({"x.go": '"E_BUSY"'}, enum))
+        # the real tree passes, and adding one code to it fails
+        src = go_sources(*GO_CODE_ROOTS)
+        self.assertEqual(error_code_guard(src, enum), "")
+        src = dict(src, **{"internal/zz_extra.go": 'var extraCode = "E_ZZ_EXTRA"'})
+        self.assertIn("E_ZZ_EXTRA", error_code_guard(src, enum))
+
+    def test_extractor_ignores_comments_canaries_and_test_files(self) -> None:
+        src = {"a.go": 'x := "E_BUSY"\n// "E_COMMENTED" is prose\n/* "E_BLOCK" */\ny := "not_a_code"\nz := "E_NEW_UNLISTED"',
+               "b.go": 'q := `E_RAW`'}
+        self.assertEqual(sorted(extract_error_codes(src)), ["E_BUSY", "E_RAW"])
+        src = go_sources(*GO_CODE_ROOTS)
+        self.assertEqual([p for p in src if p.endswith("_test.go")], [])
+        self.assertTrue(all(p.endswith(".go") for p in src))
 
 
 class TestLuciAgainstContract(unittest.TestCase):
