@@ -4,7 +4,8 @@
 // with synthetic data (TEST-NET / *.invalid / example names only).
 // Control plane (test only): POST /__ctl/reset {contract_max, caps, audit,
 // applied, pendingTx, pins},
-// POST /__ctl/expire (kill every session), GET /__ctl/state.
+// POST /__ctl/expire (kill every session; ?again=<method> also kills the session
+// that next calls homenet <method>, so a retried call sees -32002), GET /__ctl/state.
 'use strict';
 
 const http = require('http');
@@ -23,7 +24,7 @@ const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
   probe_scope: true, vps_cleanup: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 
-let scn, sessions, tasks, seq, counts, rev, intentDoc, appliedRev;
+let scn, sessions, tasks, seq, counts, rev, intentDoc, appliedRev, expireAgain = '';
 
 function fixtureIntent() {
   const d = { schema_version: 1 };
@@ -55,6 +56,7 @@ function fixtureIntent() {
 }
 
 function reset(over) {
+  expireAgain = '';
   // audit: live (saved vs applied revision) | pass | fail | failwarn | compile | livefail | error | malformed | v3
   scn = Object.assign({ contract_max: 3, caps: true, taskPolls: 2, renewReason: 'action_busy', audit: 'live', applied: true, pendingTx: false, pins: false }, over || {});
   sessions = new Set();
@@ -168,6 +170,10 @@ function homenet(method, p) {
       if (!p.ref || !p.type) return biz(method, 'E_INVALID_PARAM');
       return env(method, { secret: { ref: p.ref, type: p.type, configured: true, host_masked: null, fingerprint: '9f8e7d6c5b4a3921', updated_at: NOW, in_use_by: [] } });
     case 'task_start_nezha_pull': return newTask('nezha_pull');
+    case 'inbound_export':
+      if (p.listener_id !== 'l1') return biz(method, 'E_NOT_FOUND');
+      return env(method, { export_bundle: { uri: 'hnqa://export/qa-fixture-not-a-real-key@192.0.2.1:24443#l1',
+        clash_portable_yaml: 'proxies:\n  - name: l1\n    type: ss\n    server: 192.0.2.1\n    port: 24443\n', notice: 'QA fixture bundle' } });
     case 'task_start_acme_renew':
       if (!scn.caps) return null;
       if (!/^nzp_[A-Za-z0-9_-]{16,256}$/.test(String(p.deploy_pat))) return biz(method, 'E_INVALID_PARAM');
@@ -191,6 +197,7 @@ function rpcCall(sid, obj, method, params) {
   if (obj === 'session' && method === 'access') return { result: [0, { access: true }] };
   if (obj === 'session' && method === 'destroy') { sessions.delete(sid); counts.destroy = (counts.destroy || 0) + 1; return { result: [0] }; }
   if (obj !== 'homenet') return { result: [4] };
+  if (expireAgain && method === expireAgain) { expireAgain = ''; sessions.delete(sid); return DENIED; }
   const r = homenet(method, params || {});
   return r ? { result: [0, r] } : { result: [3] };
 }
@@ -209,7 +216,7 @@ http.createServer(async (req, res) => {
   if (url.pathname === '/__ctl/health') return json(res, { ok: true });
   if (url.pathname === '/__ctl/state') return json(res, { counts: counts, sessions: sessions.size });
   if (url.pathname === '/__ctl/reset' && req.method === 'POST') { const b = await readBody(req); reset(b ? JSON.parse(b) : {}); return json(res, { ok: true }); }
-  if (url.pathname === '/__ctl/expire' && req.method === 'POST') { sessions.clear(); return json(res, { ok: true }); }
+  if (url.pathname === '/__ctl/expire' && req.method === 'POST') { sessions.clear(); expireAgain = url.searchParams.get('again') || ''; return json(res, { ok: true }); }
   if (url.pathname === '/ubus' && req.method === 'POST') {
     const b = JSON.parse(await readBody(req) || '{}');
     const [sid, obj, method, params] = (b.params || []);

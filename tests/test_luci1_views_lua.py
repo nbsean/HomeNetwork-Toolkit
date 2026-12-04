@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """LuCI 1 views must read homenet only under the logged-in session's rpcd ACL.
 
 Details and upstream API references are in the comment below the imports.
@@ -113,7 +114,7 @@ local function record(obj, method, data)
 end
 
 local function allowed(method)
-	if case == "authorized" or case == "backend_error" or case == "backend_nontable" or case == "hostile" or case:match("^web_") then
+	if case == "authorized" or case == "backend_error" or case == "backend_nontable" or case == "hostile" or case:match("^web_") or case:match("^audit_v4_") then
 		return case ~= "web_denied" or method ~= "read"
 	end
 	if case == "audit_only" then
@@ -140,6 +141,12 @@ if case == "hostile" then
 	DATA.status.runtime.state = "<b>RT_HOSTILE</b>"
 	DATA.audit_v4.mode = "<i>MODE_HOSTILE</i>"
 	DATA.audit_v4.generation_id = "<script>GEN_HOSTILE</script>"
+end
+-- T-C v1.3 S2-D: the audit counts are usable only when audit_v4 says ok == true.
+if case == "audit_v4_ok_missing" then
+	DATA.audit_v4.ok = nil
+elseif case == "audit_v4_ok_truthy" then
+	DATA.audit_v4.ok = 1
 end
 
 local WEB = {
@@ -171,6 +178,8 @@ local function ubus(obj, method, data)
 		if case == "backend_error" then
 			error("backend failure")
 		elseif case == "backend_nontable" then
+			return nil, 9, "UNKNOWN_ERROR"
+		elseif case == "audit_v4_status_fail" and method == "status" then
 			return nil, 9, "UNKNOWN_ERROR"
 		end
 		return DATA[method]
@@ -405,6 +414,32 @@ class TestLuci1ViewsLua(unittest.TestCase):
                     self.assertEqual(self._homenet_calls(res), self._expected_methods(view))
                     self.assertIn("ubus:homenet", res["page"])
                     self.assertNotIn(DENIED_TEXT, res["page"])
+
+    def test_audit_usable_only_when_ok_true(self) -> None:
+        # T-C v1.3 S2-D: parity with the LuCI 2 card. The audit_v4 counts are
+        # shown only for ok == true (a missing or truthy-but-not-true ok is
+        # "审计不可用"), and the audit row still renders when status fails.
+        for case in ("audit_v4_ok_missing", "audit_v4_ok_truthy"):
+            with self.subTest(case=case):
+                page = self._render(OVERVIEW_HTM, case)["page"]
+                self.assertIn("RUNTIME_MARK", page)
+                self.assertIn("审计不可用", page)
+                self.assertNotIn("<strong>2</strong>", page)
+                self.assertNotIn("v4（意图编排）", page)
+        res = self._render(OVERVIEW_HTM, "audit_v4_status_fail")
+        page = res["page"]
+        self.assertEqual(self._homenet_calls(res), ["status", "audit_v4"])
+        self.assertIn("ubus:homenet", page)
+        self.assertNotIn("RUNTIME_MARK", page)
+        self.assertIn("安全审计", page)
+        self.assertIn("<strong>2</strong>", page)
+        self.assertIn("<strong>3</strong>", page)
+        self.assertEqual(page.count("<table"), page.count("</table>"))
+        for case in ("backend_error", "denied"):
+            with self.subTest(case=case):
+                page = self._render(OVERVIEW_HTM, case)["page"]
+                self.assertIn("审计不可用", page)
+                self.assertEqual(page.count("<table"), page.count("</table>"))
 
     def test_launcher_states(self) -> None:
         # v1.3 S2-C: the launcher appears only for an enabled homenet-web with

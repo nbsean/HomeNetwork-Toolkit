@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """G3 ACL contract (ruling C.3, scheme A): every registered ubus method of
 the go rpcd backend belongs to exactly one of the 3 ACL groups, and the
 read group grants no task_start_* method and no write access.

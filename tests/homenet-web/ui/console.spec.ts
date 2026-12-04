@@ -504,3 +504,127 @@ test('rework states stay readable in both themes at 390px (audit fail / error, d
     await page.click('#btnLogout');
   }
 });
+
+/* ---------------------------------------------------------------- S2-D QA additions (T-C v1.3 S2-D) */
+test('classic (Bootstrap-like) theme @ 1440 / 800 / 390: every page readable, no overflow', async ({ page }) => {
+  for (const width of [1440, 800, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await reset(page);
+    await login(page, { theme: 'classic' });
+    await expect(page.locator('body')).toHaveAttribute('data-theme', 'bootstrap');
+    for (const route of ['overview', 'routes', 'inbound', 'maintenance']) {
+      await page.goto('/#/' + route);
+      await expect(page.locator(`.nav-tab[data-tab="${route}"]`)).toHaveClass(/active/);
+      await noHorizontalOverflow(page);
+      expect(await contrastFailures(page), `classic ${width} ${route}`).toEqual([]);
+    }
+    await page.click('#btnLogout');
+  }
+});
+
+async function focusRing(page: Page) {
+  return page.evaluate(() => {
+    const e = document.activeElement as HTMLElement | null;
+    if (!e || e === document.body) return { id: '', tag: '', ring: false };
+    const cs = getComputedStyle(e);
+    const ring = cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) >= 2;
+    return { id: e.id || e.getAttribute('data-tab') || '', tag: e.tagName, ring };
+  });
+}
+
+test('keyboard: login and topbar focus order, every focused control shows a 2px ring', async ({ page }) => {
+  for (const theme of ['light', 'dark', 'classic']) {
+    await reset(page);
+    await page.goto('/#/overview');
+    await expect(page.locator('#inpPass')).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    expect(await focusRing(page)).toEqual({ id: 'inpUser', tag: 'INPUT', ring: true });
+    await page.keyboard.press('Tab');
+    await page.keyboard.type(PASS);
+    await page.keyboard.press('Tab');
+    expect(await focusRing(page)).toEqual({ id: 'btnLogin', tag: 'BUTTON', ring: true });
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#authHost')).toBeEmpty();
+    await page.selectOption('#selTheme', theme);
+    // keyboard entry point: the first nav tab, then Tab through the topbar and the overview controls
+    await page.locator('.nav-tab[data-tab="overview"]').focus();
+    const order: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      if (i) await page.keyboard.press('Tab');
+      const f = await focusRing(page);
+      expect(f.ring, `${theme}: visible focus on ${f.tag}#${f.id}`).toBe(true);
+      order.push(f.id || f.tag);
+    }
+    expect(order).toEqual(['overview', 'routes', 'inbound', 'maintenance', 'selTheme', 'btnLogout', 'selProbeScope', 'btnProbeNow']);
+    // Enter on a focused nav tab switches the route
+    await page.locator('.nav-tab[data-tab="maintenance"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.nav-tab[data-tab="maintenance"]')).toHaveClass(/active/);
+    await page.click('#btnLogout');
+  }
+});
+
+test('end to end: login -> overview -> routes edit -> check and apply -> task banner -> overview', async ({ page }) => {
+  const sent = homenetCalls(page);
+  await login(page);
+  await expect(page.locator('.nav-tab[data-tab="overview"]')).toHaveClass(/active/);
+  await expect(page.locator('#brandPill')).toHaveText('运行中');
+  await page.click('.nav-tab[data-tab="routes"]');
+  await expect(page).toHaveURL(/#\/routes$/);
+  await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
+  await expect(page.locator('#brandPill')).toHaveText('有待应用');
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#vaApplyNow')).toBeVisible();
+  expect(await contrastFailures(page), 'apply modal').toEqual([]);
+  await page.check('#chkSpofAck');
+  await page.click('#vaApplyNow');
+  await expect(page.locator('.task-banner.ok')).toBeVisible();
+  await page.click('.nav-tab[data-tab="overview"]');
+  await expect(page.locator('#viewHost .stack')).toBeVisible();
+  await expect(page.locator('#brandPill')).not.toHaveText('有待应用');
+  const order = sent.map((x) => x.m).filter((m) => ['intent_set', 'render_report', 'task_start_apply'].includes(m));
+  expect(order).toEqual(['intent_set', 'render_report', 'task_start_apply']);
+  expect(sent.filter((x) => x.m === 'task_start_apply')).toHaveLength(1);
+});
+
+test('-32002 again on the retried call: one re-login, exactly one retry, no loop', async ({ page }) => {
+  await login(page);
+  const sent = homenetCalls(page);
+  // the stub kills every session now, and the new session too at its next probe
+  await page.request.post('/__ctl/expire?again=task_start_probe');
+  await page.click('#btnProbeNow');
+  await expect(page.locator('#authHost .modal-title')).toHaveText('会话已过期，请重新登录');
+  await page.fill('#inpPass', PASS);
+  await page.click('#btnLogin');
+  await expect(page.locator('#toastHost')).not.toBeEmpty();
+  await page.waitForTimeout(1000);
+  // original call + exactly one retry; the second -32002 is surfaced, not re-tried
+  expect(sent.filter((x) => x.m === 'task_start_probe')).toHaveLength(2);
+  expect((await state(page)).counts.login).toBe(2);
+  await expect(page.locator('.task-banner')).toHaveCount(0);
+});
+
+test('inbound export: offline QR + YAML tab, readable, closing clears the bundle', async ({ page }) => {
+  const external: string[] = [];
+  page.on('request', (r: Request) => { if (!r.url().startsWith('http://127.0.0.1')) external.push(r.url()); });
+  for (const [theme, width] of [['light', 1440], ['dark', 390]] as const) {
+    await page.setViewportSize({ width, height: 900 });
+    await reset(page);
+    await login(page, { theme, hash: '#/inbound' });
+    await page.locator('.btn-exp').first().click();
+    await expect(page.locator('.qr-white-frame svg')).toBeVisible();
+    await expect(page.locator('.uri-box')).toContainText('hnqa://export/qa-fixture-not-a-real-key@192.0.2.1:24443');
+    const qr = await page.locator('.qr-white-frame svg').boundingBox();
+    expect(qr && qr.width >= 160 && qr.x >= 0 && qr.x + qr.width <= width).toBeTruthy();
+    expect(await contrastFailures(page), `${theme} ${width} qr`).toEqual([]);
+    if (width === 390) await noHorizontalOverflow(page);
+    await page.locator('.tab-strip [data-t="yaml"]').click();
+    await expect(page.locator('pre.code-block')).toContainText('type: ss');
+    expect(await contrastFailures(page), `${theme} ${width} yaml`).toEqual([]);
+    await page.click('#btnCloseExp');
+    await expect(page.locator('#modalHost')).toBeEmpty();
+    await expect(page.locator('body')).not.toContainText('qa-fixture-not-a-real-key');
+    await page.click('#btnLogout');
+  }
+  expect(external).toEqual([]);
+});

@@ -62,7 +62,7 @@ end
 
 local s, s_err = homenet_call("status")
 local a = homenet_call("audit_v4")
-local a_ok = type(a) == "table" and a.ok ~= false and type(a.summary) == "table"
+local a_ok = type(a) == "table" and a.ok == true and type(a.summary) == "table"
 	and count(a.summary.fail) ~= nil and count(a.summary.warn) ~= nil
 
 local modes = { v4 = "v4（意图编排）", v3 = "v3（模板配置）", invalid = "无效（已保存的策略未生效）" }
@@ -109,19 +109,22 @@ end
 	<tr class="tr"><td class="td" width="34%"><%:服务状态%></td><td class="td"><%=util.pcdata(v(runtime.state))%></td></tr>
 	<tr class="tr"><td class="td"><%:当前代际%></td><td class="td"><code><%=util.pcdata(generation or "尚未生成")%></code></td></tr>
 	<tr class="tr"><td class="td"><%:配置模式%></td><td class="td"><%=util.pcdata(mode)%></td></tr>
-	<% if a_ok then %>
-	<tr class="tr"><td class="td"><%:安全审计%></td><td class="td"><%:失败%> <strong><%=util.pcdata(v(a.summary.fail))%></strong> · <%:告警%> <strong><%=util.pcdata(v(a.summary.warn))%></strong></td></tr>
-	<% else %>
-	<tr class="tr"><td class="td"><%:安全审计%></td><td class="td"><%:审计不可用%></td></tr>
-	<% end %>
-</table>
-<% elseif s_err == "denied" then %>
+<% else %>
+<% if s_err == "denied" then %>
 <p class="alert-message warning"><%:当前账号无权查看（需要 luci-app-homenet 读权限）%></p>
 <% elseif s_err == "unavailable" then %>
 <p class="alert-message warning"><%:不可用：无法以当前登录会话校验权限%></p>
 <% else %>
 <p class="alert-message warning"><%:无法读取状态（ubus:homenet）%></p>
 <% end %>
+<table class="table">
+<% end %>
+	<% if a_ok then %>
+	<tr class="tr"><td class="td" width="34%"><%:安全审计%></td><td class="td"><%:失败%> <strong><%=util.pcdata(v(a.summary.fail))%></strong> · <%:告警%> <strong><%=util.pcdata(v(a.summary.warn))%></strong></td></tr>
+	<% else %>
+	<tr class="tr"><td class="td" width="34%"><%:安全审计%></td><td class="td"><%:审计不可用%></td></tr>
+	<% end %>
+</table>
 <p class="cbi-section-note"><%:本页只读；修改配置请使用 HomeNet 控制台。%></p>
 </div>
 

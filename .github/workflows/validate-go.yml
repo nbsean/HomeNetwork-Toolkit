@@ -5,14 +5,16 @@ name: Validate Go engine
 # required, drop the paths filter and gate the job on an in-workflow
 # `git diff --name-only` change check instead; a path-skipped required check
 # stays pending and blocks the merge.
-# tests/go_port_map.tsv is a T-C ledger read only by the Python helper
-# tests/helpers/go_negative_tests.py (validate.yml); no Go test reads it.
+# tests/go_port_map.tsv is a T-C ledger: no workflow reads the real file. Only the
+# Python helper self-test (tests/helpers/go_negative_tests.py, validate.yml)
+# exercises the parser, against a temporary file; no Go test reads it.
 on:
   push:
     branches: [dev, main]
     paths:
       - '.github/workflows/validate-go.yml'
       - 'go.mod'
+      - 'go.sum'
       - 'cmd/**'
       - 'internal/**'
       - 'packaging/**'
@@ -30,6 +32,7 @@ on:
     paths:
       - '.github/workflows/validate-go.yml'
       - 'go.mod'
+      - 'go.sum'
       - 'cmd/**'
       - 'internal/**'
       - 'packaging/**'
@@ -95,6 +98,13 @@ jobs:
             jq -r -s '[.[] | select(.Action == "fail") | "\(.Package)|\(.Test // "")"] as $f
                       | .[] | select(.Action == "output" and ("\(.Package)|\(.Test // "")" as $k | any($f[]; . == $k)))
                       | .Output' "$j" | tail -n 400
+            # Go 1.24+: compiler errors arrive as build-output events keyed by
+            # ImportPath (the fail event names it in FailedBuild).
+            echo "--- build output of failed packages (last 200 lines)"
+            jq -r -s '([.[] | select(.Action == "build-fail") | .ImportPath]
+                      + [.[] | select(.Action == "fail" and .FailedBuild != null) | .FailedBuild]) as $b
+                      | .[] | select(.Action == "build-output" and (.ImportPath as $k | any($b[]; . == $k)))
+                      | .Output' "$j" | tail -n 200
             exit 1
           fi
           xp=$(jq -r 'select(.Action == "skip" and .Test != null and (.Test | test("^(TestInteropWithFlockBinary|TestAdoptChild)"))) | "\(.Package) \(.Test)"' "$j")

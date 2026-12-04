@@ -2,14 +2,16 @@
 // Playwright QA for the slim luci-app-homenet status card (LuCI 2 view
 // overview.js) against tests/ui/stub/server.js: status fields, launcher href
 // (UCI port + the page's hostname), the install hint without homenet-web,
-// escaping, no storage / no external requests, and Light / Dark at 1440 / 390.
+// escaping, no storage / no external requests, and Light / Dark / Bootstrap-like
+// host at 1440 / 800 / 390.
 import { test, expect, Page } from '@playwright/test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 const SHOTS = path.join(__dirname, 'test-results', 'screens');
-const VIEWPORTS = [{ w: 1440, h: 900 }, { w: 390, h: 844 }] as const;
-const THEMES = ['light', 'dark'] as const;
+const VIEWPORTS = [{ w: 1440, h: 900 }, { w: 800, h: 900 }, { w: 390, h: 844 }] as const;
+// T-C v1.3 S2-D: + 800 px and a Bootstrap-like host theme
+const THEMES = ['light', 'dark', 'bootstrap'] as const;
 
 type Scenario = { web?: string; audit?: string; status?: string; hostile?: boolean };
 
@@ -127,3 +129,39 @@ test.describe('themes and viewports', () => {
     }
   }
 });
+
+// T-C v1.3 S2-D: the "homenet-web not installed" hint stays readable in every
+// host theme at 390 px (every visible text node >= 4.5:1, no overflow).
+for (const theme of THEMES) {
+  test(`install hint readable: ${theme} 390px`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, { web: 'absent' }, theme);
+    await expect(page.locator('#hn-web-hint')).toBeVisible();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+    const bad = await page.evaluate(() => {
+      const rgb = (s: string) => { const m = (s.match(/[\d.]+/g) || []).map(Number); return m.length >= 3 ? [m[0], m[1], m[2], m.length > 3 ? m[3] : 1] : null; };
+      const lum = (c: number[]) => {
+        const f = (v: number) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+        return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]);
+      };
+      const bgOf = (el: Element | null) => {
+        for (; el; el = el.parentElement) { const c = rgb(getComputedStyle(el).backgroundColor); if (c && c[3] >= 1) return c; }
+        return [255, 255, 255, 1];
+      };
+      const out: string[] = [];
+      for (const el of Array.from(document.querySelectorAll('#hn-card *')) as HTMLElement[]) {
+        if (!Array.from(el.childNodes).some((n) => n.nodeType === 3 && (n.textContent || '').trim())) continue;
+        const fg = rgb(getComputedStyle(el).color); const bg = bgOf(el);
+        if (!fg) continue;
+        const l1 = lum(fg), l2 = lum(bg);
+        const r = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+        if (r < 4.5) out.push(`${el.tagName}#${el.id} ${r.toFixed(2)}`);
+      }
+      return out;
+    });
+    expect(bad).toEqual([]);
+    fs.mkdirSync(SHOTS, { recursive: true });
+    await page.screenshot({ path: path.join(SHOTS, `status-card-hint-${theme}-390.png`), fullPage: true });
+  });
+}

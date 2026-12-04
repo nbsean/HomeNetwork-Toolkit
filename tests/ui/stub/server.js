@@ -122,7 +122,8 @@ function readBody(req) {
 }
 
 function theme(url) {
-	return url.searchParams.get('theme') === 'dark' ? 'dark' : 'light';
+	const t = url.searchParams.get('theme');
+	return t === 'dark' || t === 'bootstrap' ? t : 'light';
 }
 
 // A minimal LuCI-like frame: the page theme sets the colours, and the view
@@ -141,7 +142,12 @@ const BASE_CSS = [
 	'.btn{display:inline-block;padding:6px 12px;border:1px solid #888888;border-radius:3px;text-decoration:none;color:inherit;background:transparent;font:inherit}',
 	'.cbi-button-action{background:#1a5fb4;color:#ffffff;border-color:#1a5fb4}',
 	'[data-theme="dark"] .cbi-button-action{background:#8ab4f8;color:#111111;border-color:#8ab4f8}',
-	'.alert-message{padding:6px 8px;border:1px solid #999999}'
+	'.alert-message{padding:6px 8px;border:1px solid #999999}',
+	// Bootstrap-like host (stock luci-theme-bootstrap palette)
+	'[data-theme="bootstrap"] body{background:#f5f5f5;color:#404040;font-family:"Helvetica Neue",Helvetica,Arial,sans-serif}',
+	'[data-theme="bootstrap"] a{color:#0069d6}',
+	'[data-theme="bootstrap"] .cbi-section{background:#ffffff;border:1px solid #dddddd;border-radius:4px;padding:8px 14px;margin-bottom:14px}',
+	'[data-theme="bootstrap"] .cbi-button-action{background:#0069d6;color:#ffffff;border-color:#0054ad}'
 ].join('\n');
 
 function luci2Page(url) {
