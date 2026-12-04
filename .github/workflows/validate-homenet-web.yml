@@ -1,0 +1,87 @@
+name: Validate homenet-web
+# homenet-web (Route A standalone console): reproducible IPK build, package /
+# ACL / SPA static tests, the init-script harness (dash + busybox ash), the
+# apiClient node unit test and Playwright against a local /ubus stub serving
+# the shipped www/ bytes. No repository secrets are used.
+on:
+  push:
+    branches: [dev, main]
+    paths:
+      - 'homenet-web/**'
+      - 'tests/homenet-web/**'
+      - 'tests/test_homenet_web_pkg.py'
+      - 'luci-app-homenet/root/usr/share/rpcd/acl.d/**'
+      - '.github/workflows/validate-homenet-web.yml'
+  pull_request:
+    paths:
+      - 'homenet-web/**'
+      - 'tests/homenet-web/**'
+      - 'tests/test_homenet_web_pkg.py'
+      - 'luci-app-homenet/root/usr/share/rpcd/acl.d/**'
+      - '.github/workflows/validate-homenet-web.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  homenet-web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+
+      - name: Build the IPK twice (reproducible) and report sizes
+        env:
+          SOURCE_DATE_EPOCH: '1767225600'
+        run: |
+          sh homenet-web/build-ipk.sh "$RUNNER_TEMP/a"
+          sh homenet-web/build-ipk.sh "$RUNNER_TEMP/b"
+          cmp "$RUNNER_TEMP/a/homenet-web_1.0.0-1_all.ipk" "$RUNNER_TEMP/b/homenet-web_1.0.0-1_all.ipk"
+          www=$(cat homenet-web/www/* | wc -c)
+          ipk=$(wc -c < "$RUNNER_TEMP/a/homenet-web_1.0.0-1_all.ipk")
+          echo "www/ uncompressed: $www B (target 262144, cap 393216); IPK: $ipk B"
+          test "$www" -le 393216
+
+      - name: Init-script harness (dash, bash, busybox ash)
+        run: |
+          sudo apt-get install -y --no-install-recommends busybox >/dev/null
+          sh tests/homenet-web/init_test.sh
+          bash tests/homenet-web/init_test.sh | tail -1
+          busybox sh tests/homenet-web/init_test.sh | tail -1
+
+      - name: Package / ACL / SPA static tests + apiClient unit test
+        env:
+          REQUIRE_NODE: '1'
+        run: python3 -m unittest tests.test_homenet_web_pkg -v
+
+      - name: Install Playwright (pinned lockfile)
+        working-directory: tests/homenet-web/ui
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Playwright
+        working-directory: tests/homenet-web/ui
+        env:
+          CI: '1'
+        run: npx playwright test
+
+      - name: Upload Playwright artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: homenet-web-playwright
+          path: tests/homenet-web/ui/test-results
+          retention-days: 7

@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// homenet-web apiClient unit test (node --test, no npm dependencies).
+// Loads the shipped homenet-web/www/api.js in a vm context with a fake
+// fetch that plays rpcd's /ubus JSON-RPC, and pins: memory-only session,
+// login/destroy, -32002 -> re-login hook -> exactly one retry, ACL refusal
+// without re-login, business error mapping, the view <-> wire adapter and
+// the test-only mock transport staying out of the shipped file.
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const API = path.join(__dirname, '..', '..', 'homenet-web', 'www', 'api.js');
+const SRC = fs.readFileSync(API, 'utf8');
+
+function load() {
+  const ctx = { console, setTimeout, clearTimeout, JSON, Promise, Date, Math };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(SRC, ctx, { filename: 'api.js' });
+  return ctx.HomeNetApi;
+}
+
+function fakeUbus(handler) {
+  const calls = [];
+  const fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ url, init, body });
+    const [sid, obj, method, params] = body.params;
+    const out = handler(sid, obj, method, params, calls.length);
+    return { json: async () => Object.assign({ jsonrpc: '2.0', id: body.id }, out) };
+  };
+  return { fetch, calls };
+}
+
+const OK = (data) => ({ result: [0, data] });
+const DENIED = { error: { code: -32002, message: 'Access denied' } };
+
+test('shipped api.js has no mock transport and no storage', () => {
+  assert.ok(!/createMockTransport|mock=1|localStorage|sessionStorage|document\.cookie/.test(SRC));
+  const Api = load();
+  assert.strictEqual(typeof Api.createRpcTransport, 'function');
+  assert.strictEqual(Api.createMockTransport, undefined);
+});
+
+test('login keeps the session in memory and logout destroys it', async () => {
+  const Api = load();
+  const u = fakeUbus((sid, obj, m, p) => {
+    if (obj === 'session' && m === 'login') return p.password === 'pw' ? OK({ ubus_rpc_session: 'S1', expires: 300 }) : { result: [6] };
+    if (obj === 'session' && m === 'destroy') return OK({});
+    if (obj === 'homenet' && m === 'status') return sid === 'S1' ? OK({ ok: true, contract: 2, contract_max: 3, capabilities: { acme: true } }) : DENIED;
+    return { result: [3] };
+  });
+  const t = Api.createRpcTransport({ fetch: u.fetch });
+  const api = Api.createApiClient(t, {});
+  await assert.rejects(api.login('root', 'bad'), (e) => e.code === 'E_AUTH');
+  assert.strictEqual(api.isAuthed(), false);
+  await api.login('root', 'pw');
+  assert.strictEqual(api.isAuthed(), true);
+  const st = await api.getStatus();
+  assert.strictEqual(st.contract_max, 3);
+  assert.deepStrictEqual(Object.keys(t).sort(), ['invoke', 'isAuthed', 'kind', 'login', 'logout']);
+  const login = u.calls.find((c) => c.body.params[2] === 'login');
+  assert.strictEqual(login.body.params[0], '00000000000000000000000000000000');
+  assert.strictEqual(login.init.credentials, 'same-origin');
+  assert.strictEqual(login.url, '/ubus');
+  await api.logout();
+  assert.strictEqual(api.isAuthed(), false);
+  assert.ok(u.calls.some((c) => c.body.params[1] === 'session' && c.body.params[2] === 'destroy' && c.body.params[0] === 'S1'));
+});
+
+test('-32002 with a dead session asks for re-login and retries exactly once', async () => {
+  const Api = load();
+  let valid = 'S1';
+  let statusCalls = 0;
+  const u = fakeUbus((sid, obj, m) => {
+    if (obj === 'session' && m === 'login') { valid = valid === 'S1' && statusCalls ? 'S2' : valid; return OK({ ubus_rpc_session: valid }); }
+    if (obj === 'session' && m === 'access') return sid === valid ? OK({ access: false }) : DENIED;
+    if (m === 'status') { statusCalls++; return sid === valid ? OK({ ok: true, contract: 2 }) : DENIED; }
+    return { result: [3] };
+  });
+  const t = Api.createRpcTransport({ fetch: u.fetch });
+  let prompts = 0;
+  const api = Api.createApiClient(t, { onAuthRequired: async () => { prompts++; await t.login('root', 'pw'); } });
+  await t.login('root', 'pw');
+  valid = 'EXPIRED';
+  statusCalls = 1;
+  const st = await api.getStatus();
+  assert.strictEqual(st.contract, 2);
+  assert.strictEqual(prompts, 1);
+  assert.strictEqual(statusCalls, 3); // first (denied) + retry, counter started at 1
+});
+
+test('-32002 with a live session is an ACL refusal: no re-login', async () => {
+  const Api = load();
+  const u = fakeUbus((sid, obj, m) => {
+    if (obj === 'session' && m === 'login') return OK({ ubus_rpc_session: 'S1' });
+    if (obj === 'session' && m === 'access') return OK({ access: false });
+    return DENIED;
+  });
+  const t = Api.createRpcTransport({ fetch: u.fetch });
+  let prompts = 0;
+  const api = Api.createApiClient(t, { onAuthRequired: () => { prompts++; } });
+  await api.login('root', 'pw');
+  await assert.rejects(api.startTask('task_start_sync', {}), (e) => e.code === 'E_DENIED');
+  assert.strictEqual(prompts, 0);
+  assert.strictEqual(api.isAuthed(), true);
+});
+
+test('business errors map to ApiError codes', async () => {
+  const Api = load();
+  const u = fakeUbus((sid, obj, m) => {
+    if (obj === 'session') return OK({ ubus_rpc_session: 'S1' });
+    if (m === 'task_start_probe') return OK({ ok: false, error: 'E_RATE_LIMIT', detail: 'cooldown', retry_after_s: 41.2 });
+    if (m === 'intent_set') return OK({ ok: false, error: 'E_VALIDATION', errors: [{ path: 'general.health_interval_s', code: 'range' }] });
+    return { result: [3] };
+  });
+  const api = Api.createApiClient(Api.createRpcTransport({ fetch: u.fetch }), {});
+  await api.login('root', 'pw');
+  await assert.rejects(api.startTask('task_start_probe', { scope: 'all' }), (e) => e.code === 'E_RATE_LIMIT' && e.retry_after_s === 42);
+  await assert.rejects(api.query('task_start_cleanup_missing'), (e) => e.code === 'E_NOT_FOUND');
+  await assert.rejects(api.startTask('status'), (e) => e.code === 'E_INVALID_PARAM');
+});
+
+test('adapter: capabilities, deploy and the intent round trip', () => {
+  const Api = load();
+  const A = Api._adapter;
+  const caps = A.viewCaps({ acme: true, probe_scope: true, network_preset: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] });
+  assert.deepStrictEqual(Array.from(caps.vps_protocols), ['hy2', 'vless-reality', 'vless-ws-cdn', 'vless-xhttp-cdn']);
+  assert.deepStrictEqual(Array.from(caps.network_preset), ['standard', 'weak']);
+  const d = A.wireDeploy({ vps_id: 7, protocol: 'vless-xhttp-cdn', port: 443, node_name: 'jp3', region: 'JP', cdn_host: 'edge.example.net', path: '/a1', pat: 'nzp_x' });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(d)), { vps_id: 7, port: 443, node_name: 'jp3', region: 'JP', deploy_pat: 'nzp_x', protocol: 'vless-ws-tls', host: 'edge.example.net', path: '/a1', transport: 'xhttp' });
+  const raw = { schema_version: 1, airports: [{ id: 's2', role: 'fallback', priority: 2, subscription_ref: 'u2' }, { id: 's1', role: 'standard', priority: 1, subscription_ref: 'u1' }],
+    self_nodes: [{ id: 'n1', region: 'HK', node_ref: 'r1', mode: 'relay', via: { airport: 's1' } }, { id: 'n2', region: 'JP', node_ref: 'r2', mode: 'direct', via: null }],
+    self_pools: [{ id: 'p1', members: ['n1'] }, { id: 'p2', members: ['n2'] }], general: { health_interval_s: 300 }, inbound: { enabled: false, lan_allow: [], listeners: [] } };
+  const v = A.viewIntent(raw, []);
+  assert.strictEqual(v.sub_primary, 's1');
+  assert.strictEqual(v.self_pools[0].mode, 'relay');
+  assert.strictEqual(v.self_pools[0].via, 's1');
+  const edited = JSON.parse(JSON.stringify(v));
+  edited.self_pools[1].mode = 'relay'; edited.self_pools[1].via = 's2';
+  edited.general.network_preset = 'weak';
+  const w = A.wireIntent(edited, raw, v);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(w.self_nodes[1].via)), { airport: 's2' });
+  assert.strictEqual(w.self_nodes[1].mode, 'relay');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(w.self_nodes[0])), raw.self_nodes[0]);
+  assert.strictEqual(w.general.network_preset, 'weak');
+  assert.deepStrictEqual(Array.from(w.airports, (a) => a.id), ['s1', 's2']);
+  assert.strictEqual(w.self_nodes[0].node_ref, 'r1');
+});
+
+test('adapter: an upstream change keeps via.region and reports the pins (A3)', () => {
+  const A = load()._adapter;
+  const raw = { schema_version: 1, airports: [{ id: 's1', role: 'standard', priority: 1, subscription_ref: 'u1' }, { id: 's2', role: 'fallback', priority: 2, subscription_ref: 'u2' }],
+    self_nodes: [{ id: 'n1', region: 'HK', node_ref: 'r1', mode: 'relay', via: { airport: 's1', region: 'JP' } },
+      { id: 'n2', region: 'US', node_ref: 'r2', mode: 'relay', via: { airport: 's1', region: 'SG' } },
+      { id: 'n3', region: 'JP', node_ref: 'r3', mode: 'relay', via: { role: 'low_cost' } },
+      { id: 'n4', region: 'KR', node_ref: 'r4', mode: 'direct', via: null }],
+    self_pools: [{ id: 'p1', members: ['n1', 'n2'] }, { id: 'p2', members: ['n3'] }, { id: 'p3', members: ['n4'] }], general: {} };
+  const v = A.viewIntent(raw, []);
+  const e = JSON.parse(JSON.stringify(v));
+  e.self_pools[0].via = 's2';
+  e.self_pools[1].via = 's2';
+  e.self_pools[2].mode = 'relay'; e.self_pools[2].via = 's1';
+  const w = JSON.parse(JSON.stringify(A.wireIntent(e, raw, v)));
+  assert.deepStrictEqual(w.self_nodes.map((n) => n.via), [{ airport: 's2', region: 'JP' }, { airport: 's2', region: 'SG' }, { airport: 's2' }, { airport: 's1' }]);
+  assert.deepStrictEqual(raw.self_nodes[0].via, { airport: 's1', region: 'JP' }, 'raw doc untouched');
+  const r = A.viaRisks(e, raw, v);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(r.map((x) => [x.node, x.region, x.role]))), [['n1', 'JP', ''], ['n2', 'SG', ''], ['n3', '', 'low_cost']]);
+  assert.strictEqual(A.viaRisks(v, raw, v).length, 0);
+});
+
+test('adapter: audit view fails closed and keeps drift fields (A1/A2)', () => {
+  const A = load()._adapter;
+  const a = A.viewAudit({ mode: 'v4', pass: false, intent_drift: true, generation_id: 'g4-x',
+    findings: [{ code: 'x', severity: 'fail', path: 'a' }, { code: 'y', severity: 'warn' }, { code: 'z', severity: 'odd' }, { code: 'not_applied', severity: 'info' }] });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(a.summary)), { fail: 2, warn: 1, pass: 1 });
+  assert.strictEqual(a.intent_drift, true);
+  assert.strictEqual(a.not_applied, true);
+  assert.strictEqual(a.mode, 'v4');
+  assert.strictEqual(A.viewAudit({ ok: true }).error, 'E_MALFORMED');
+  assert.strictEqual(A.viewAudit({ mode: 'v3', pass: true, findings: [] }).summary.fail, 0);
+});
+
+test('adapter: task status, failure reason and restored apply', () => {
+  const A = load()._adapter;
+  const busy = A.viewTask({ task_id: 't', action: 'vps_renew', state: 'failed', result_code: 'VPS_RENEW_FAILED', reason: 'action_busy', log_tail: [] }, Date.now());
+  assert.strictEqual(busy.state, 'failed');
+  assert.strictEqual(busy.reason, 'action_busy');
+  const run = A.viewTask({ task_id: 't', action: 'sync', state: 'running', deadline_seconds: 180, log_tail: ['[homenet] step 1'] }, Date.now());
+  assert.strictEqual(run.state, 'running');
+  assert.strictEqual(run.phase, 'step 1');
+  const rec = A.viewTask({ task_id: 't', action: 'apply', state: 'recovered', result_code: 'APPLY_FAILED_RESTORED', generation_id: 'g4-x',
+    result: { attribution: { egress_chain: ['A', 'B'], providers: [{ name: 's', status: 'empty' }], restored_snapshot: 'snap.tar.gz' } }, log_tail: [] }, Date.now());
+  assert.strictEqual(rec.result.code, 'APPLY_FAILED_RESTORED');
+  assert.strictEqual(rec.result.restored_generation, 'snap.tar.gz');
+});
+
+test('the test-only mock transport stays loadable for UI tests', () => {
+  const Api = load();
+  const mk = require('./mock-transport.js')(Api.ApiError);
+  const t = mk.createMockTransport();
+  assert.strictEqual(t.kind, 'mock');
+});

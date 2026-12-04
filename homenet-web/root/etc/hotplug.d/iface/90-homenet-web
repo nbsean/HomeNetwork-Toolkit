@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Re-resolve the LAN listen address of homenet-web when the LAN interface
+# comes up (address change, late boot). Only restarts an enabled service;
+# the init script itself stays fail-closed without a LAN IPv4 address.
+
+[ "$ACTION" = "ifup" ] || exit 0
+[ "$INTERFACE" = "lan" ] || exit 0
+[ -x /etc/init.d/homenet-web ] || exit 0
+/etc/init.d/homenet-web enabled || exit 0
+/etc/init.d/homenet-web restart >/dev/null 2>&1
+exit 0

@@ -1,0 +1,156 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# homenet-web: dedicated uhttpd instance for the standalone HomeNet console.
+#
+# Guarantees (tests/homenet-web/init_test.sh pins each one):
+#  - binds ONLY the LAN IPv4 address of network.interface.lan, plus at most
+#    one ULA (fd00::/8) or global IPv6 address of the same interface, in
+#    brackets; link-local, loopback and unspecified addresses are ignored;
+#  - fail-closed: no LAN IPv4 address -> log and do not start; never a
+#    wildcard (0.0.0.0 / [::]) and never another interface's address;
+#  - the port comes from UCI homenet_web.main.port (default 8090) and must
+#    be a decimal 1024-65535 that is not 80, 443 or 9090, else no start;
+#  - uhttpd runs with -D -S -R and never with -a (no ubus ACL bypass) or
+#    -X (no CGI); /etc/config/uhttpd and the firewall are never touched.
+
+START=99
+USE_PROCD=1
+
+HNW_NAME=homenet-web
+HNW_DOCROOT=/usr/share/homenet/www
+HNW_DEFAULT_PORT=8090
+
+hnw_log() {
+	logger -t "$HNW_NAME" "$*" 2>/dev/null || true
+}
+
+# hnw_uci <option> <default>: one option of homenet_web.main.
+hnw_uci() {
+	_v=$(uci -q get "homenet_web.main.$1" 2>/dev/null) || _v=
+	[ -n "$_v" ] || _v=$2
+	printf '%s' "$_v"
+}
+
+# hnw_port_ok <port>: 0 when the port is acceptable, else prints the reason.
+hnw_port_ok() {
+	case "$1" in
+		''|*[!0-9]*) echo "port '$1' is not a decimal number"; return 1 ;;
+		0*) echo "port '$1' has a leading zero"; return 1 ;;
+	esac
+	[ "${#1}" -le 5 ] || { echo "port '$1' is out of range 1024-65535"; return 1; }
+	_p=$(( $1 + 0 ))
+	case "$_p" in
+		80|443|9090) echo "port $_p is reserved (80/443/9090)"; return 1 ;;
+	esac
+	if [ "$_p" -lt 1024 ] || [ "$_p" -gt 65535 ]; then
+		echo "port $_p is out of range 1024-65535"
+		return 1
+	fi
+	return 0
+}
+
+# hnw_ipv4_ok <addr>: a dotted quad that is neither unspecified nor loopback.
+hnw_ipv4_ok() {
+	case "$1" in
+		''|*[!0-9.]*|.*|*.|*..*) return 1 ;;
+		0.*|127.*|255.255.255.255) return 1 ;;
+	esac
+	_oIFS=$IFS
+	IFS=.
+	# shellcheck disable=SC2086
+	set -- $1
+	IFS=$_oIFS
+	[ "$#" -eq 4 ] || return 1
+	for _o in "$@"; do
+		[ "${#_o}" -le 3 ] && [ "$_o" -le 255 ] || return 1
+	done
+	return 0
+}
+
+# hnw_ipv6_ok <addr>: a ULA (fc00::/7, in practice fd00::/8) or global
+# unicast (2000::/3) literal; link-local, loopback, multicast and the
+# unspecified address are refused.
+hnw_ipv6_ok() {
+	case "$1" in
+		''|*[!0-9A-Fa-f:]*) return 1 ;;
+		*:*) ;;
+		*) return 1 ;;
+	esac
+	case "$1" in
+		[Ff][Dd]*|[Ff][Cc]*) return 0 ;;
+		[23][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]:*) return 0 ;;
+	esac
+	return 1
+}
+
+# hnw_lan_addrs: prints "<ipv4> [<ipv6>]" of network.interface.lan, or
+# nothing when the interface has no usable IPv4 address.
+hnw_lan_addrs() {
+	_st=$(ubus call network.interface.lan status 2>/dev/null) || _st=
+	[ -n "$_st" ] || return 0
+	_v4=
+	for _a in $(printf '%s' "$_st" | jsonfilter -e '@["ipv4-address"][*].address' 2>/dev/null); do
+		if hnw_ipv4_ok "$_a"; then
+			_v4=$_a
+			break
+		fi
+	done
+	[ -n "$_v4" ] || return 0
+	_v6=
+	_cands=$(printf '%s' "$_st" | jsonfilter -e '@["ipv6-address"][*].address' 2>/dev/null)
+	_cands="$_cands $(printf '%s' "$_st" | jsonfilter -e '@["ipv6-prefix-assignment"][*]["local-address"].address' 2>/dev/null)"
+	# ULA first (stable across prefix changes), then global.
+	for _a in $_cands; do
+		case "$_a" in [Ff][Dd]*|[Ff][Cc]*) hnw_ipv6_ok "$_a" && { _v6=$_a; break; } ;; esac
+	done
+	if [ -z "$_v6" ]; then
+		for _a in $_cands; do
+			hnw_ipv6_ok "$_a" && { _v6=$_a; break; }
+		done
+	fi
+	printf '%s %s\n' "$_v4" "$_v6"
+}
+
+start_service() {
+	_enabled=$(hnw_uci enabled 1)
+	if [ "$_enabled" != "1" ]; then
+		hnw_log "disabled in /etc/config/homenet_web (enabled=$_enabled); not starting"
+		return 0
+	fi
+	_port=$(hnw_uci port "$HNW_DEFAULT_PORT")
+	if ! _why=$(hnw_port_ok "$_port"); then
+		hnw_log "invalid port: $_why; not starting"
+		return 1
+	fi
+	_addrs=$(hnw_lan_addrs)
+	_lan4=${_addrs%% *}
+	_lan6=${_addrs#* }
+	[ "$_lan6" != "$_addrs" ] || _lan6=
+	if [ -z "$_lan4" ]; then
+		hnw_log "no LAN IPv4 address on network.interface.lan; fail-closed, not starting"
+		return 1
+	fi
+	if [ ! -f "$HNW_DOCROOT/index.html" ]; then
+		hnw_log "missing $HNW_DOCROOT/index.html; not starting"
+		return 1
+	fi
+
+	procd_open_instance "$HNW_NAME"
+	if [ -n "$_lan6" ]; then
+		procd_set_param command uhttpd -f -h "$HNW_DOCROOT" -u /ubus -D -S -R -n 3 \
+			-p "$_lan4:$_port" -p "[$_lan6]:$_port"
+	else
+		procd_set_param command uhttpd -f -h "$HNW_DOCROOT" -u /ubus -D -S -R -n 3 \
+			-p "$_lan4:$_port"
+	fi
+	procd_set_param respawn
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+	hnw_log "listening on $_lan4:$_port${_lan6:+ and [$_lan6]:$_port}"
+}
+
+service_triggers() {
+	procd_add_reload_trigger "homenet_web"
+}

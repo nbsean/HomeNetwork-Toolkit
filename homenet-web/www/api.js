@@ -1,0 +1,493 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* ==========================================================================
+   HomeNet web console · api.js (homenet-web, Route A)
+
+   The ONLY file that knows about the wire. Views (app.js) talk to the
+   apiClient below and never see JSON-RPC, ubus objects or session ids.
+
+   Layers
+     transport  -> { kind, login(user, pass), logout(), isAuthed(),
+                     invoke(method, params), [subscribe(taskId, onEvent)] }
+                   Route A: createRpcTransport() -> same-origin POST /ubus
+                   JSON-RPC 2.0, object "homenet". session.login returns the
+                   ubus_rpc_session, kept ONLY in the closure variable `sid`
+                   (never storage, never a URL). -32002 with a dead session
+                   => E_AUTH => apiClient asks the view to log in again and
+                   retries the original call exactly once; -32002 with a live
+                   session (ACL refusal) => E_DENIED, no login prompt.
+                   logout => session.destroy.
+                   Route B (future): an in-memory bearer token and a fetch()
+                   SSE stream implement the same interface; views do not
+                   change.
+     adapter    -> converts backend replies into the view model and view
+                   requests into backend parameters (status, intent, tasks,
+                   snapshots, secrets, node status, deploy / cleanup / renew).
+     apiClient  -> login, logout, isAuthed, getStatus, getIntent, setIntent,
+                   startTask, subscribeTask, query, mutate.
+
+   Errors are ApiError with a code: business codes from the backend
+   (E_VALIDATION, E_CONFLICT, E_BUSY, E_PENDING_TX, E_RATE_LIMIT, ...) or
+   E_AUTH, E_DENIED, E_NOT_FOUND, E_TRANSPORT.
+   ========================================================================== */
+(function (g) {
+  'use strict';
+
+  function ApiError(code, message, extra) {
+    this.name = 'ApiError';
+    this.code = code;
+    this.message = message || code;
+    if (extra) Object.keys(extra).forEach(k => { this[k] = extra[k]; });
+  }
+  ApiError.prototype = Object.create(Error.prototype);
+
+  function clone(o) { return o == null ? o : JSON.parse(JSON.stringify(o)); }
+  function uniq(a) { return a.filter((x, i) => a.indexOf(x) === i); }
+
+  /* ------------------------------------------------------------------
+     Route A transport: same-origin /ubus JSON-RPC
+     ------------------------------------------------------------------ */
+  function createRpcTransport(opts) {
+    opts = opts || {};
+    const endpoint = opts.endpoint || '/ubus';
+    const doFetch = opts.fetch || ((u, i) => g.fetch(u, i));
+    const NULL_SID = '00000000000000000000000000000000';
+    let sid = null;          // ubus_rpc_session: closure memory only
+    let seq = 0;
+
+    async function raw(session, object, method, params) {
+      const body = { jsonrpc: '2.0', id: ++seq, method: 'call', params: [session, object, method, params || {}] };
+      let res, j;
+      try {
+        res = await doFetch(endpoint, {
+          method: 'POST', credentials: 'same-origin', cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+        });
+        j = await res.json();
+      } catch (e) { throw new ApiError('E_TRANSPORT', 'network error'); }
+      return j || {};
+    }
+
+    /* true when the current session is still alive (the -32002 was an ACL refusal) */
+    async function sessionAlive() {
+      if (!sid) return false;
+      try {
+        const j = await raw(sid, 'session', 'access', { scope: 'ubus', object: 'homenet', 'function': 'status' });
+        return !j.error && Array.isArray(j.result) && j.result[0] === 0;
+      } catch (_) { return false; }
+    }
+
+    async function rpc(object, method, params) {
+      const j = await raw(sid || NULL_SID, object, method, params);
+      if (j.error) {
+        if (j.error.code === -32002) {
+          if (await sessionAlive()) throw new ApiError('E_DENIED', 'access denied by ACL', { ref: method });
+          sid = null;
+          throw new ApiError('E_AUTH', 'session expired');
+        }
+        throw new ApiError('E_TRANSPORT', j.error.message || 'rpc error', { rpc_code: j.error.code });
+      }
+      const r = Array.isArray(j.result) ? j.result : [];
+      if (r[0] === 3) throw new ApiError('E_NOT_FOUND', 'method not found', { ref: method });
+      if (r[0] === 6) throw new ApiError('E_DENIED', 'permission denied', { ref: method });
+      if (r[0] !== 0) throw new ApiError('E_TRANSPORT', 'ubus status ' + r[0], { ubus_status: r[0] });
+      const data = r[1] || {};
+      if (data.ok === false) {
+        const code = (typeof data.error === 'string' && data.error) || (typeof data.code === 'string' && data.code) || 'E_UNKNOWN';
+        const errs = Array.isArray(data.errors) ? data.errors.filter(e => e && typeof e.path === 'string') : [];
+        throw new ApiError(code, typeof data.detail === 'string' ? data.detail : code, {
+          path: errs.length ? errs[0].path : undefined, errors: errs,
+          retry_after_s: typeof data.retry_after_s === 'number' ? Math.ceil(data.retry_after_s) : undefined,
+          reason: typeof data.reason === 'string' ? data.reason : undefined,
+          in_use_by: Array.isArray(data.in_use_by) ? data.in_use_by : undefined
+        });
+      }
+      return data;
+    }
+
+    return {
+      kind: 'rpc',
+      async login(username, password) {
+        const j = await raw(NULL_SID, 'session', 'login', { username: username || 'root', password: password || '' });
+        const r = Array.isArray(j.result) ? j.result : [];
+        if (j.error || r[0] !== 0 || !r[1] || !r[1].ubus_rpc_session) throw new ApiError('E_AUTH', 'login failed');
+        sid = r[1].ubus_rpc_session;
+        return { expires: r[1].expires };
+      },
+      async logout() {
+        if (!sid) return;
+        try { await raw(sid, 'session', 'destroy', {}); } finally { sid = null; }
+      },
+      isAuthed() { return !!sid; },
+      invoke(method, params) { return rpc('homenet', method, params); }
+    };
+  }
+
+  /* ------------------------------------------------------------------
+     adapter: backend <-> view model
+     ------------------------------------------------------------------ */
+  var SUB_KEY = 'airports'; // intent.json data-layer key (v2.1 schema), never rendered
+  var VIA_SUB_KEY = 'airport'; // intent.json data-layer key (v2.1 schema), never rendered
+
+  /* deploy protocol names: backend <-> view (the CDN row has two transports) */
+  const PROTO_VIEW = { hysteria2: ['hy2'], 'vless-reality': ['vless-reality'], 'vless-ws-tls': ['vless-ws-cdn', 'vless-xhttp-cdn'] };
+
+  function viewCaps(c) {
+    if (!c || typeof c !== 'object') return null;
+    const v = clone(c);
+    if (v.probe_scope === true) v.probe_scope = ['active', 'all'];
+    if (v.network_preset === true) v.network_preset = ['standard', 'weak'];
+    if (Array.isArray(c.vps_protocols)) {
+      v.vps_protocols = [];
+      c.vps_protocols.forEach(p => { (PROTO_VIEW[p] || [p]).forEach(x => v.vps_protocols.push(x)); });
+    }
+    return v;
+  }
+
+  function num(x) { const n = parseInt(x, 10); return isFinite(n) ? n : null; }
+
+  function viewStatus(r) {
+    const rt = r.runtime || {}, mem = r.memory || {}, oom = r.oom || {}, tx = r.tx || {}, uci = r.uci || {};
+    const tot = num(mem.total_kb), av = num(mem.available_kb);
+    return {
+      contract: r.contract, contract_max: r.contract_max,
+      capabilities: viewCaps(r.capabilities), wire_capabilities: clone(r.capabilities) || null,
+      running: rt.state === '运行中', runtime_state: rt.state || '未知',
+      uptime_s: num(rt.uptime_seconds) || 0,
+      mem_total_mib: tot == null ? null : Math.round(tot / 1024),
+      mem_free_mib: av == null ? null : Math.round(av / 1024),
+      oom_count: num(oom.count) || 0,
+      pending_tx: !!tx.pending_present, generation_id: tx.generation_id || '',
+      device: uci.core_type ? '内核 ' + uci.core_type : '',
+      last_probe: null
+    };
+  }
+
+  /* the intent view: pools carry mode / via derived from their member nodes */
+  function viewIntent(doc, secrets) {
+    const d = doc || {};
+    const hostOf = (ref) => { const s = (secrets || []).find(x => x.ref === ref); return s ? (s.host_masked || '') : ''; };
+    const subs = (d[SUB_KEY] || []).slice().sort((a, b) => (a.priority || 0) - (b.priority || 0));
+    const nodes = d.self_nodes || [];
+    const byId = {};
+    nodes.forEach(n => { byId[n.id] = n; });
+    const pools = (d.self_pools || []).map(p => {
+      const ms = (p.members || []).map(id => byId[id]).filter(Boolean);
+      const relays = ms.filter(n => n.mode === 'relay');
+      const vias = uniq(relays.map(n => (n.via && n.via[VIA_SUB_KEY]) || '').filter(Boolean));
+      const mode = ms.length && relays.length === ms.length ? 'relay' : 'direct';
+      const v = { id: p.id, label: p.label || p.id, mode: mode, nodes: (p.members || []).slice(), strategy: p.strategy };
+      if (mode === 'relay') v.via = vias[0] || '';
+      return v;
+    });
+    const ib = d.inbound || { enabled: false, lan_allow: [], listeners: [] };
+    const out = {
+      general: clone(d.general) || {},
+      self_nodes: nodes.map(n => ({ id: n.id, region: n.region, mode: n.mode, label: n.label || n.id })),
+      self_pools: pools,
+      inbound: {
+        enabled: !!ib.enabled, lan_allow: (ib.lan_allow || []).slice(),
+        listeners: (ib.listeners || []).map(l => ({
+          id: l.id, label: l.id, mode: l.mode, has_cred: !!l.cred_ref, protocol: l.protocol, bind: l.listen, port: l.port,
+          routing: l.route_mode || 'split_isolated', endpoint_masked: l.endpoint_ref ? hostOf(l.endpoint_ref) : '', wan_port: 'unknown'
+        }))
+      }
+    };
+    out.subs = subs.map(a => ({ id: a.id, label: a.label || a.id, priority: a.priority, role: a.role, regions: [], subscription_ref: a.subscription_ref }));
+    out.sub_primary = subs.length ? subs[0].id : '';
+    return out;
+  }
+
+  /* view -> backend document; only what the views can edit is written back */
+  function wireIntent(view, rawDoc, origView) {
+    const d = clone(rawDoc) || {};
+    d.general = Object.assign({}, rawDoc.general || {}, view.general || {});
+    if (d.general.network_preset === undefined) delete d.general.network_preset;
+    const rawSubs = {};
+    (rawDoc[SUB_KEY] || []).forEach(a => { rawSubs[a.id] = a; });
+    const order = view.subs.slice().sort((a, b) => (a.id === view.sub_primary ? -1 : 0) - (b.id === view.sub_primary ? -1 : 0));
+    d[SUB_KEY] = order.map((a, i) => {
+      const x = Object.assign({}, rawSubs[a.id] || { id: a.id, role: a.role || 'standard', subscription_ref: a.subscription_ref });
+      x.priority = i + 1;
+      if (a.label && a.label !== a.id) x.label = a.label;
+      return x;
+    });
+    const nodes = {};
+    (d.self_nodes || []).forEach(n => { nodes[n.id] = n; });
+    changedPools(view, origView).forEach(p => {
+      (p.nodes || []).forEach(id => {
+        const n = nodes[id]; if (!n) return;
+        if (p.mode === 'relay' && p.via) { n.via = nextVia(n, p.via); n.mode = 'relay'; } else { n.mode = 'direct'; n.via = null; }
+      });
+    });
+    if (d.inbound && view.inbound) d.inbound.enabled = !!view.inbound.enabled;
+    return d;
+  }
+
+  /* pools whose mode / upstream differ from the loaded (saved) view */
+  function changedPools(view, origView) {
+    const orig = {};
+    ((origView && origView.self_pools) || []).forEach(p => { orig[p.id] = p; });
+    return (view.self_pools || []).filter(p => { const o = orig[p.id]; return !(o && o.mode === p.mode && (o.via || '') === (p.via || '')); });
+  }
+  /* A3: an upstream change copies the node's existing via and changes only
+     the upstream id, so a pinned relay region survives. role selects an
+     upstream by role and is mutually exclusive with an explicit upstream
+     (intent schema), so an explicit pick replaces it (reported by viaRisks). */
+  function nextVia(n, upstream) {
+    const v = (n.mode === 'relay' && n.via && typeof n.via === 'object') ? clone(n.via) : {};
+    delete v.role;
+    v[VIA_SUB_KEY] = upstream;
+    return v;
+  }
+  /* relay nodes whose pinned region (or role) is affected by an upstream
+     change. Neither intent_get nor any read method exposes which regions an
+     upstream serves, so every kept region pin is reported; the backend
+     intent_set / sync stays authoritative. */
+  function viaRisks(view, rawDoc, origView) {
+    const nodes = {};
+    ((rawDoc && rawDoc.self_nodes) || []).forEach(n => { nodes[n.id] = n; });
+    const out = [];
+    changedPools(view, origView).forEach(p => {
+      if (!(p.mode === 'relay' && p.via)) return;
+      (p.nodes || []).forEach(id => {
+        const n = nodes[id];
+        if (!n || n.mode !== 'relay' || !n.via || typeof n.via !== 'object') return;
+        const region = n.via.region || '', role = n.via.role || '';
+        if (region || role) out.push({ node: id, label: n.label || id, region: region, role: role, to: p.via });
+      });
+    });
+    return out;
+  }
+
+  const TASK_STATE = { queued: 'running', running: 'running', succeeded: 'ok' };
+  const STATE_ZH = { queued: '排队中', running: '执行中', succeeded: '完成', failed: '失败', recovered: '失败 · 已自动恢复',
+    recovery_failed: '失败 · 自动恢复未成功', timed_out: '超时' };
+
+  function viewTask(t, startedAt) {
+    const running = t.state === 'queued' || t.state === 'running';
+    const logs = Array.isArray(t.log_tail) ? t.log_tail : [];
+    const deadline = t.deadline_seconds || 0;
+    const elapsed = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
+    const s = {
+      task_id: t.task_id, action: t.action, wire_state: t.state,
+      state: TASK_STATE[t.state] || 'failed',
+      phase: running ? (logs.length ? String(logs[logs.length - 1]).replace(/^\[[^\]]*\]\s*/, '') : STATE_ZH[t.state]) : STATE_ZH[t.state] || t.state,
+      percent: running ? Math.min(95, deadline ? Math.round(elapsed / deadline * 100) + 5 : 30) : 100,
+      elapsed_s: elapsed, timeout_s: deadline, log_tail: logs,
+      result_code: t.result_code || null, reason: t.reason || null, generation_id: t.generation_id || null,
+      wire_result: t.result || null
+    };
+    if (!running) {
+      if (t.action === 'apply' && t.state === 'recovered') {
+        const at = (t.result && t.result.attribution) || t.attribution || {};
+        s.result = {
+          code: 'APPLY_FAILED_RESTORED', candidate: t.generation_id || '', restored_generation: at.restored_snapshot || '',
+          attribution: {
+            stage: 'apply', check: t.result_code || 'health_check',
+            detail: (at.egress_chain || []).join(' → ') || '—',
+            likely_cause: (at.providers || []).filter(p => p.status !== 'ok').map(p => p.name + '：' + p.status).join('；') || (t.reason || '—'),
+            changed_keys: [], downtime_s: null, restore_s: null
+          }
+        };
+      } else {
+        s.result = Object.assign({ candidate: t.generation_id || '', generation_id: t.generation_id || '' }, t.result || {});
+      }
+    }
+    return s;
+  }
+
+  function viewNezha(n) {
+    return {
+      configured: n.configured !== false, lkg_at: n.pulled_at || '—', warnings: n.warnings || [],
+      vps: (n.vps || []).map(v => ({
+        id: v.vps_id, name: '', status: v.status === 'online' ? 'online' : 'offline', reason: v.reason || '',
+        load: v.last_ok_at ? '最近成功 ' + v.last_ok_at : '—', ip_masked: '',
+        managed: uniq(((v.export && v.export.nodes) || []).map(x => x.protocol).filter(Boolean)),
+        hosts: uniq(((v.export && v.export.nodes) || []).filter(x => x.protocol === 'vless-ws-tls' && x.host).map(x => x.host))
+      }))
+    };
+  }
+
+  function viewSnapshots(r) {
+    return { items: (r.snapshots || []).map(s => ({ id: s.name, at: s.mtime || '', size: s.size })) };
+  }
+  function viewSecrets(r) {
+    return { items: (r.secrets || []).map(s => ({ ref: s.ref, type: s.type, configured: !!s.configured,
+      fp: s.fingerprint ? String(s.fingerprint).slice(0, 8) : '', host_masked: s.host_masked || '', in_use_by: s.in_use_by || [] })) };
+  }
+  /* A1/A2: fail closed. An unknown severity counts as a failure, a
+     malformed body is reported as unavailable, and mode / intent_drift /
+     not_applied are kept for the saved-vs-running line. */
+  function viewAudit(r) {
+    const sev = { fail: 'fail', warn: 'warn', info: 'pass' };
+    if (!r || !Array.isArray(r.findings)) return { error: 'E_MALFORMED' };
+    const findings = r.findings.map(f => ({ id: f.code, status: sev[f.severity] || 'fail', detail: f.path || '' }));
+    const n = (k) => findings.filter(f => f.status === k).length;
+    const sm = r.summary || {};
+    return {
+      mode: r.mode || '', generation_id: r.generation_id || '', pass: r.pass === true, intent_drift: r.intent_drift === true,
+      not_applied: r.findings.some(f => f.code === 'not_applied'),
+      summary: { fail: Math.max(n('fail'), sm.fail || 0), warn: Math.max(n('warn'), sm.warn || 0), pass: n('pass') },
+      findings: findings
+    };
+  }
+
+  /* view deploy form -> task_start_vps_deploy parameters */
+  function wireDeploy(p) {
+    const out = { vps_id: p.vps_id, port: p.port, node_name: p.node_name, region: p.region, deploy_pat: p.pat };
+    if (p.protocol === 'hy2') { out.protocol = 'hysteria2'; out.sni = p.sni || ''; out.dest = ''; }
+    else if (/-cdn$/.test(p.protocol)) { out.protocol = 'vless-ws-tls'; out.host = p.cdn_host; out.path = p.path; out.transport = p.protocol.indexOf('xhttp') >= 0 ? 'xhttp' : 'ws'; }
+    else { out.protocol = p.protocol; out.sni = p.sni || ''; out.dest = p.dest || ''; }
+    return out;
+  }
+
+  /* ------------------------------------------------------------------
+     apiClient: the only surface views use
+     ------------------------------------------------------------------ */
+  function createApiClient(transport, hooks) {
+    hooks = hooks || {};
+    let reloginInFlight = null;
+    let rawDoc = null, revision = 0, origView = null, secretsCache = [];
+    let lastDraftCounts = null;
+
+    async function withAuth(fn) {
+      try {
+        return await fn();
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.code !== 'E_AUTH' || typeof hooks.onAuthRequired !== 'function') throw e;
+        if (!reloginInFlight) {
+          reloginInFlight = Promise.resolve(hooks.onAuthRequired()).finally(() => { reloginInFlight = null; });
+        }
+        await reloginInFlight;
+        return fn();                   // retry exactly once
+      }
+    }
+    const invoke = (m, p) => withAuth(() => transport.invoke(m, p || {}));
+
+    async function getIntent() {
+      const [ig, sl] = await Promise.all([invoke('intent_get'), invoke('secret_list')]);
+      secretsCache = sl.secrets || [];
+      rawDoc = ig.intent || {};
+      revision = ig.revision || 0;
+      origView = viewIntent(rawDoc, secretsCache);
+      return { revision: revision, intent: clone(origView), enums: ig.enums || {}, contract_max: ig.contract_max };
+    }
+
+    const READ = {
+      audit_v4: (r) => viewAudit(r),
+      snapshots: (r) => viewSnapshots(r),
+      secret_list: (r) => { secretsCache = r.secrets || []; return viewSecrets(r); },
+      nezha_status: (r) => viewNezha(r),
+      render_report: (r) => {
+        const c = lastDraftCounts || {};
+        return Object.assign({}, c, {
+          generation_id: r.generation_id || '', can_apply: r.can_apply !== false, diff: r.diff || null,
+          findings: r.findings || [], warnings: (r.findings || []).filter(f => f.severity === 'warn').map(f => f.code)
+        });
+      }
+    };
+
+    function wireMutation(method, p) {
+      switch (method) {
+        case 'inbound_export':
+          return { listener_id: p.listener };
+        case 'inbound_rotate': {
+          const l = ((rawDoc && rawDoc.inbound && rawDoc.inbound.listeners) || []).find(x => x.id === p.listener);
+          if (!l || !l.cred_ref) throw new ApiError('E_NOT_FOUND', 'listener has no credential', { ref: p.listener });
+          return { ref: l.cred_ref, protocol: l.protocol };
+        }
+        default:
+          return p;
+      }
+    }
+    function viewMutation(method, r) {
+      if (method === 'inbound_export') {
+        const b = r.export_bundle || {};
+        return { uri: b.uri || '', client_yaml: b.clash_portable_yaml || b.clash_node_yaml || '', notice: b.notice || '' };
+      }
+      return r;
+    }
+    function wireTask(method, p) {
+      p = p || {};
+      switch (method) {
+        case 'task_start_apply': return p.generation_id ? { generation_id: p.generation_id } : {};
+        case 'task_start_vps_deploy': return wireDeploy(p);
+        case 'task_start_vps_cleanup': {
+          const o = { vps_id: p.vps_id, mode: p.mode, confirm: String(p.confirm), deploy_pat: p.pat };
+          if (p.mode === 'remove') o.protocol = p.protocol;
+          return o;
+        }
+        case 'task_start_acme_renew': {
+          const o = { vps_id: p.vps_id, deploy_pat: p.pat };
+          if (p.host) o.host = p.host;
+          return o;
+        }
+        default: return p;
+      }
+    }
+
+    return {
+      transportKind: transport.kind,
+      login: (username, password) => transport.login(username || 'root', password),
+      logout: () => transport.logout(),
+      isAuthed: () => transport.isAuthed(),
+      getStatus: () => invoke('status').then(viewStatus),
+      getIntent: getIntent,
+      viaRisks: (view) => (rawDoc ? viaRisks(view, rawDoc, origView) : []),
+      setIntent: async (view) => {
+        if (!rawDoc) throw new ApiError('E_CONFLICT', 'intent not loaded');
+        const doc = wireIntent(view, rawDoc, origView);
+        lastDraftCounts = {
+          subs: (doc[SUB_KEY] || []).length, self_nodes: (doc.self_nodes || []).length,
+          self_pools: (doc.self_pools || []).length, listeners: ((doc.inbound && doc.inbound.listeners) || []).length
+        };
+        const r = await invoke('intent_set', { base_revision: revision, intent: doc });
+        if (typeof r.revision === 'number') revision = r.revision;
+        rawDoc = doc;
+        origView = viewIntent(rawDoc, secretsCache);
+        return r;
+      },
+      startTask: (method, params) => {
+        if (!/^task_start_/.test(method)) return Promise.reject(new ApiError('E_INVALID_PARAM', 'not a task method', { param: 'method' }));
+        let wire;
+        try { wire = wireTask(method, params); } catch (e) { return Promise.reject(e); }
+        return invoke(method, wire);
+      },
+      /* read-only methods: audit_v4, snapshots, secret_list, render_report, nezha_status */
+      query: (method, params) => invoke(method, params).then(r => (READ[method] ? READ[method](r) : r)),
+      /* non-task admin methods: secret_set / secret_delete, inbound_rotate / inbound_export, nezha_import */
+      mutate: (method, params) => {
+        let wire;
+        try { wire = wireMutation(method, params || {}); } catch (e) { return Promise.reject(e); }
+        return invoke(method, wire).then(r => viewMutation(method, r));
+      },
+      subscribeTask(taskId, onUpdate, opts) {
+        if (typeof transport.subscribe === 'function') return transport.subscribe(taskId, onUpdate);
+        const every = (opts && opts.interval_ms) || 1000;
+        const t0 = Date.now();
+        let stopped = false;
+        let timer = null;
+        async function tick() {
+          if (stopped) return;
+          try {
+            const s = viewTask(await invoke('task_status', { task_id: taskId }), t0);
+            if (stopped) return;
+            if (s.state !== 'running') stopped = true;
+            onUpdate(s, null);
+            if (stopped) return;
+          } catch (e) {
+            if (stopped) return;
+            onUpdate(null, e);
+            if (e.code !== 'E_TRANSPORT') { stopped = true; return; }
+          }
+          timer = setTimeout(tick, every);
+        }
+        tick();
+        return function unsubscribe() { stopped = true; if (timer) clearTimeout(timer); };
+      }
+    };
+  }
+
+  g.HomeNetApi = { ApiError, createApiClient, createRpcTransport,
+    _adapter: { viewCaps, viewStatus, viewIntent, wireIntent, viaRisks, viewAudit, viewTask, viewNezha, wireDeploy } };
+})(typeof window !== 'undefined' ? window : globalThis);

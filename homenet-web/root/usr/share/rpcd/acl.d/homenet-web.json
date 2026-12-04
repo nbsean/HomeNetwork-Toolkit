@@ -1,0 +1,56 @@
+{
+	"homenet-web": {
+		"description": "HomeNet web console: read-only runtime status, audit, snapshots, intent, secret metadata and task status",
+		"read": {
+			"ubus": {
+				"session": [
+					"access",
+					"destroy"
+				],
+				"homenet": [
+					"status",
+					"audit",
+					"snapshots",
+					"task_status",
+					"intent_get",
+					"secret_list",
+					"audit_v4",
+					"render_report",
+					"nezha_status"
+				]
+			}
+		}
+	},
+	"homenet-web-diag": {
+		"description": "HomeNet web console: start connectivity probe and node pull tasks",
+		"write": {
+			"ubus": {
+				"homenet": [
+					"task_start_probe",
+					"task_start_nezha_pull"
+				]
+			}
+		}
+	},
+	"homenet-web-admin": {
+		"description": "HomeNet web console: sync, apply, rollback, intent and secret changes, inbound, VPS deploy / cleanup / renew",
+		"write": {
+			"ubus": {
+				"homenet": [
+					"task_start_sync",
+					"task_start_apply",
+					"task_start_rollback",
+					"intent_set",
+					"secret_set",
+					"secret_delete",
+					"inbound_rotate",
+					"inbound_export",
+					"nezha_import",
+					"task_start_vps_deploy",
+					"task_start_vps_cleanup",
+					"task_start_acme_renew"
+				]
+			}
+		}
+	}
+}

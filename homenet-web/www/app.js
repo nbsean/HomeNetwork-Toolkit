@@ -1,0 +1,1336 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* ==========================================================================
+   HomeNet web console · app.js (homenet-web, views only)
+   Views talk exclusively to `api` (HomeNetApi.createApiClient). They contain
+   no wire / RPC details. Every v1.3 control is gated on contract_max >= 3
+   plus status.capabilities, never on the scalar contract number.
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  /* ---------------------------------------------------------------- 1. utils */
+  const $ = (id) => document.getElementById(id);
+  function esc(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
+
+  function toast(msg) {
+    const host = $('toastHost');
+    const el = document.createElement('div');
+    el.className = 'toast-item';
+    el.textContent = msg;
+    host.appendChild(el);
+    setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, 3200);
+  }
+
+  function copyText(text, okMsg) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed'; ta.style.left = '-9999px';
+    document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+    ta.value = ''; document.body.removeChild(ta);
+    toast(ok ? (okMsg || '已复制') : '复制失败，请手动选中复制');
+  }
+
+  /* ---------------------------------------------------------------- 2. modal (template pattern) */
+  let modalCleanup = null;
+  function closeModal() {
+    if (typeof modalCleanup === 'function') { const fn = modalCleanup; modalCleanup = null; fn(); }
+    const host = $('modalHost');
+    while (host.firstChild) host.removeChild(host.firstChild);
+  }
+  function openModal(title, bodyHtml, footHtml, onMount, onCleanup) {
+    closeModal();
+    modalCleanup = onCleanup || null;
+    $('modalHost').innerHTML =
+      '<div class="modal-mask" id="modalMask">' +
+        '<div class="modal-card" role="dialog" aria-modal="true">' +
+          '<div class="modal-head">' +
+            '<h3 class="modal-title" id="modalTitle">' + esc(title) + '</h3>' +
+            '<button type="button" class="modal-close" id="modalCloseBtn" aria-label="关闭">×</button>' +
+          '</div>' +
+          '<div id="modalBody">' + bodyHtml + '</div>' +
+          '<div class="modal-foot" id="modalFoot">' + (footHtml || '') + '</div>' +
+        '</div>' +
+      '</div>';
+    $('modalCloseBtn').addEventListener('click', closeModal);
+    $('modalMask').addEventListener('click', (e) => { if (e.target.id === 'modalMask') closeModal(); });
+    if (typeof onMount === 'function') onMount();
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('modalHost').firstChild && !$('authHost').firstChild) closeModal();
+  });
+
+  /* ---------------------------------------------------------------- 3. api + state */
+  const Api = window.HomeNetApi;
+  /* Route A: same-origin /ubus JSON-RPC (the only transport shipped). */
+  const transport = Api.createRpcTransport({ endpoint: '/ubus' });
+  const api = Api.createApiClient(transport, { onAuthRequired: () => openLogin(true) });
+
+  const S = {
+    route: 'overview',
+    status: null,
+    saved: null,            // SAVED intent (intent_get); not the running config, see audit
+    draft: null,            // local edits (dirty when !== saved)
+    audit: null,            // audit_v4 view, or { error: code } (fail closed)
+    generation: '',
+    findings: [],
+    snapshots: [],
+    secrets: [],
+    nezha: null,
+    auditOpen: false,
+    probeScope: 'active',
+    probeCooldownUntil: 0,
+    activeTask: null,
+    taskUnsub: null,
+    lastRenew: null,        // latest task_start_acme_renew result read through task_status (memory only)
+    lastFailure: null
+  };
+
+  const REGION_ZH = { HK: '港', TW: '台', JP: '日', SG: '新', US: '美', KR: '韩', GB: '英', DE: '德' };
+  const ROLE_ZH = { standard: '标准前置', low_cost: '低成本前置', fallback: '备用兜底' };
+  const PROTO_ZH = {
+    shadowsocks: 'Shadowsocks AEAD-2022', 'vless-reality': 'VLESS-Reality', hy2: 'Hysteria2',
+    'vless-ws-cdn': 'VLESS + WS + TLS（经 CDN）', 'vless-xhttp-cdn': 'VLESS + XHTTP + TLS（经 CDN）',
+    mixed: 'Mixed（带认证）', socks: 'SOCKS5（带认证）'
+  };
+
+  /* capability helpers — the ONLY gate for v1.3 controls: the backend must
+     announce contract_max >= 3 AND list the feature in capabilities. The
+     scalar `contract` is never compared. */
+  function v13() { return !!(S.status && typeof S.status.contract_max === 'number' && S.status.contract_max >= 3); }
+  function caps() { return (v13() && S.status.capabilities) || null; }
+  function hasCap(k) { const c = caps(); return !!(c && c[k]); }
+  function capList(k) { const c = caps(); return (c && Array.isArray(c[k])) ? c[k] : []; }
+
+  function diffCount(a, b) {
+    if (a === b) return 0;
+    if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return 1;
+    if (Array.isArray(a) !== Array.isArray(b)) return 1;
+    const keys = {};
+    Object.keys(a).forEach(k => { keys[k] = 1; });
+    Object.keys(b).forEach(k => { keys[k] = 1; });
+    let n = 0;
+    Object.keys(keys).forEach(k => { n += diffCount(a[k], b[k]); });
+    return n;
+  }
+  function dirtyCount() { return (S.saved && S.draft) ? diffCount(S.saved, S.draft) : 0; }
+
+  /* A1: audit headline, fail closed (fail > warn > all pass; an error or a
+     missing / malformed report is never green) */
+  function auditState() {
+    const a = S.audit;
+    if (!a || a.error) return { cls: 'red', text: '审计不可用（' + ((a && a.error) || '未读取') + '）', fail: 0, warn: 0, error: true };
+    const fail = a.summary.fail, warn = a.summary.warn;
+    if (fail) return { cls: 'red', text: fail + ' 项失败' + (warn ? ' · ' + warn + ' 项告警' : ''), fail: fail, warn: warn };
+    if (warn) return { cls: 'amber', text: warn + ' 项告警', fail: 0, warn: warn };
+    return { cls: 'green', text: '全部合规通过', fail: 0, warn: 0 };
+  }
+  /* A2: two separate facts. draft vs saved (local) and saved vs running
+     (audit_v4 mode / not_applied / intent_drift / live findings + status
+     pending tx). Live findings (report.go liveFindings): config_missing /
+     config_drift / config_unparsable compare the running config with the
+     applied generation; live.* re-checks it against the saved intent, so
+     those count only when the saved intent is the applied one. */
+  const LIVE_CODES = ['config_missing', 'config_drift', 'config_unparsable'];
+  function liveFail(a, scope) {
+    return (a.findings || []).find(f => f.status === 'fail' &&
+      (scope === 'config' ? LIVE_CODES.indexOf(f.id) >= 0 : /^live\./.test(f.detail || '')));
+  }
+  function driftLines() {
+    const n = dirtyCount(), a = S.audit, st = S.status || {};
+    const out = [n ? { cls: 'amber', id: 'driftDraft', text: n + ' 项未保存改动' } : { cls: 'green', id: 'driftDraft', text: '草稿与已保存一致' }];
+    const mismatch = (f) => ({ cls: 'red', text: '运行配置与已生效版本不一致（' + f.id + '）' });
+    let run, lf;
+    if (!a || a.error) run = { cls: 'red', text: '运行状态未知：审计不可用' };
+    else if (a.mode === 'v3') run = { cls: 'amber', text: '运行中为 v3 配置（未启用 v4）' };
+    else if (a.mode === 'invalid') run = { cls: 'red', text: '已保存的策略无效，未生效' };
+    else if (a.not_applied || !a.generation_id) run = { cls: 'amber', text: '已保存，尚未生效' };
+    else if ((lf = liveFail(a, 'config'))) run = mismatch(lf);
+    else if (a.intent_drift) run = { cls: 'amber', text: '已保存/已同步，尚未生效（与运行中不一致）' };
+    else if ((lf = liveFail(a, 'live'))) run = mismatch(lf);
+    else if (st.pending_tx) run = { cls: 'amber', text: '运行状态待确认（有未完成事务）' };
+    else run = { cls: 'green', text: '已生效（与运行中一致）' };
+    run.id = 'driftRun';
+    out.push(run);
+    if (st.pending_tx) out.push({ cls: 'red', id: 'driftTx', text: '有未完成事务' });
+    return out;
+  }
+
+  /* relay_spof mirror of audit_v4 (client hint only; the server is authoritative) */
+  function relaySpof(it) {
+    const relays = it.self_pools.filter(p => p.mode === 'relay');
+    if (!relays.length) return false;
+    const vias = {};
+    relays.forEach(p => { vias[p.via] = 1; });
+    return Object.keys(vias).length === 1;
+  }
+
+  /* ---------------------------------------------------------------- 4. errors */
+  const ERR_ZH = {
+    E_CONFIRM: '需要显式确认',
+    E_VALIDATION: '配置校验未通过',
+    E_INVALID_PARAM: '参数不被后端接受',
+    E_NOT_FOUND: '对象或方法不存在',
+    E_BUSY: '已有任务在运行，请等待其结束',
+    E_PENDING_TX: '存在未完成的应用事务，请先等待完成或回滚',
+    E_RATE_LIMIT: '操作过于频繁',
+    E_AUTH: '会话无效或已过期',
+    E_DENIED: '当前账号无权执行此操作（rpcd ACL）',
+    E_CONFLICT: '配置已被其他会话修改，请刷新后重试',
+    E_STALE: '预检结果已过期，请重新检查',
+    E_IN_USE: '该凭据仍被配置引用',
+    E_TRANSPORT: '与路由器通信失败'
+  };
+  /* task failure reasons (task_status.reason) */
+  const REASON_ZH = {
+    action_busy: '该 VPS 有其他操作正在进行，请稍后再试',
+    not_configured: '尚未完成节点面板配置',
+    stale_generation: '预检结果已过期，请重新检查'
+  };
+  function reasonText(r) { return r ? (REASON_ZH[r] || r) : ''; }
+  function errText(e) {
+    if (!e) return '未知错误';
+    let t = (ERR_ZH[e.code] || e.code || '错误');
+    if (e.code === 'E_VALIDATION' && e.path) t += '：字段 ' + e.path;
+    if (e.code === 'E_RATE_LIMIT' && e.retry_after_s) t += '，请 ' + e.retry_after_s + ' 秒后重试';
+    if (e.code === 'E_INVALID_PARAM' && e.param) t += '（' + e.param + '）';
+    if (e.code === 'E_NOT_FOUND' && e.ref) t += '（' + e.ref + '）';
+    return t + (e.code ? ' · ' + e.code : '');
+  }
+  function errNotice(e) {
+    return '<div class="notice red"><span>' + esc(errText(e)) + '</span></div>';
+  }
+  function showError(e) { toast(errText(e)); }
+
+  /* ---------------------------------------------------------------- 5. login / re-login / logout */
+  let authResolve = null;
+  function openLogin(isRelogin) {
+    return new Promise((resolve) => {
+      authResolve = resolve;
+      $('authHost').innerHTML =
+        '<div class="modal-mask" style="z-index:150;">' +
+          '<div class="modal-card" role="dialog" aria-modal="true" style="width:min(95vw,420px);">' +
+            '<div class="modal-head"><h3 class="modal-title">' + (isRelogin ? '会话已过期，请重新登录' : '登录 HomeNet') + '</h3></div>' +
+            (isRelogin
+              ? '<div class="notice amber" style="margin-bottom:14px;"><span>路由器拒绝了上一次请求（会话失效）。重新登录后将<strong>自动重试一次</strong>刚才的操作，未保存的草稿不会丢失。</span></div>'
+              : '<p class="login-lead">使用路由器账户登录（默认 root）。会话令牌只保存在本页内存中，刷新或关闭页面即失效。</p>') +
+            '<form id="loginForm" autocomplete="off">' +
+              '<div class="field"><label class="field-label" for="inpUser">用户名</label>' +
+                '<input class="input" id="inpUser" value="root" autocomplete="username"></div>' +
+              '<div class="field"><label class="field-label" for="inpPass">密码</label>' +
+                '<input class="input" id="inpPass" type="password" autocomplete="current-password" placeholder="路由器登录密码">' +
+                '<div class="field-err" id="loginErr" style="display:none;"></div></div>' +
+              '<div class="modal-foot" style="margin-top:6px;">' +
+                '<button type="submit" class="btn primary" id="btnLogin">' + (isRelogin ? '重新登录并重试' : '登录') + '</button>' +
+              '</div>' +
+            '</form>' +
+          '</div>' +
+        '</div>';
+      const form = $('loginForm');
+      setTimeout(() => { const p = $('inpPass'); if (p) p.focus(); }, 0);
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const btn = $('btnLogin');
+        btn.disabled = true; btn.textContent = '登录中…';
+        try {
+          await api.login($('inpUser').value.trim() || 'root', $('inpPass').value);
+          $('inpPass').value = '';
+          $('authHost').innerHTML = '';
+          const r = authResolve; authResolve = null;
+          renderSession();
+          if (!isRelogin) await loadAll();
+          if (r) r(true);
+        } catch (e) {
+          btn.disabled = false; btn.textContent = isRelogin ? '重新登录并重试' : '登录';
+          const el = $('loginErr'); el.style.display = 'block';
+          el.textContent = e.code === 'E_AUTH' ? '用户名或密码错误' : errText(e);
+          $('inpPass').classList.add('is-err');
+        }
+      });
+    });
+  }
+
+  async function logout() {
+    try { await api.logout(); } catch (_) { /* ignore */ }
+    if (S.taskUnsub) { S.taskUnsub(); S.taskUnsub = null; }
+    S.status = null; S.saved = null; S.draft = null; S.activeTask = null; S.audit = null; S.auditOpen = false;
+    closeModal(); renderTaskBanner(); renderDirtyBar(); renderSession();
+    $('viewHost').innerHTML = '';
+    openLogin(false);
+  }
+
+  function renderSession() {
+    const box = $('sessionBox');
+    if (!api.isAuthed()) { box.innerHTML = ''; return; }
+    box.innerHTML = '<button type="button" class="btn sm" id="btnLogout">退出</button>';
+    $('btnLogout').addEventListener('click', logout);
+    renderBrand();
+  }
+
+  /* topbar: user-facing runtime status only (protocol metadata lives in
+     the collapsible technical-details panel) */
+  function runtimeBadge() {
+    const st = S.status;
+    if (!st) return { cls: '', dot: 'gray', text: '未连接' };
+    if (st.pending_tx || dirtyCount() > 0) return { cls: 'amber', dot: 'amber', text: '有待应用' };
+    if (st.running) return { cls: 'green', dot: 'green', text: '运行中' };
+    return { cls: 'red', dot: 'red', text: '未运行' };
+  }
+  function renderBrand() {
+    const pill = $('brandPill');
+    const b = api.isAuthed() ? runtimeBadge() : { cls: '', dot: 'gray', text: '未登录' };
+    pill.className = 'pill' + (b.cls ? ' ' + b.cls : '');
+    pill.innerHTML = '<span class="dot ' + b.dot + '"></span>' + esc(b.text);
+  }
+
+  function techDetails() {
+    const st = S.status || {};
+    const c = st.wire_capabilities;
+    const capText = c ? Object.keys(c).sort().map(k => k + ': ' + (Array.isArray(c[k]) ? c[k].join(', ') : String(c[k]))).join(' · ') : '未声明';
+    return '<details class="card tech-details" id="techDetails"><summary>技术详情</summary>' +
+      '<dl>' +
+        '<dt>contract</dt><dd class="mono">' + esc(st.contract == null ? '—' : st.contract) + '</dd>' +
+        '<dt>contract_max</dt><dd class="mono">' + esc(st.contract_max == null ? '—' : st.contract_max) + '</dd>' +
+        '<dt>capabilities</dt><dd class="mono">' + esc(capText) + '</dd>' +
+        '<dt>v1.3 功能</dt><dd>' + (v13() && c ? '已启用（按 capabilities 逐项开放）' : '未启用：后端未声明 contract_max ≥ 3 与 capabilities') + '</dd>' +
+        '<dt>传输</dt><dd class="mono">' + esc(api.transportKind) + ' · /ubus</dd>' +
+      '</dl></details>';
+  }
+
+  /* ---------------------------------------------------------------- 6. data loading */
+  async function loadAll() {
+    try {
+      const [st, ig] = await Promise.all([api.getStatus(), api.getIntent()]);
+      S.status = st;
+      S.saved = ig.intent;
+      S.draft = clone(ig.intent);
+      await loadSide();
+    } catch (e) { showError(e); }
+    renderSession();
+    render();
+  }
+  async function loadSide() {
+    const soft = (p, dflt) => p.catch((e) => { if (e && e.code === 'E_AUTH') throw e; return dflt; });
+    /* the audit never degrades to an empty (green) list: an error is kept */
+    const auditOf = (p) => p.catch((e) => { if (e && e.code === 'E_AUTH') throw e; return { error: (e && e.code) || 'E_UNKNOWN' }; });
+    const [au, sn, sl, nz] = await Promise.all([
+      auditOf(api.query('audit_v4')), soft(api.query('snapshots'), { items: [] }),
+      soft(api.query('secret_list'), { items: [] }), soft(api.query('nezha_status'), { configured: false, vps: [], lkg_at: '—' })
+    ]);
+    S.audit = au;
+    S.findings = au.findings || [];
+    S.generation = au.generation_id || (S.status && S.status.generation_id) || '';
+    S.snapshots = sn.items || [];
+    S.secrets = sl.items || [];
+    S.nezha = nz;
+  }
+  async function refreshAfterTask() {
+    try {
+      const [st, ig] = await Promise.all([api.getStatus(), api.getIntent()]);
+      S.status = st; S.saved = ig.intent;
+      await loadSide();
+    } catch (e) { showError(e); }
+    renderSession(); render();
+  }
+  function secretOf(ref) { return S.secrets.find(s => s.ref === ref) || { ref: ref, configured: false }; }
+
+  /* ---------------------------------------------------------------- 7. task banner (template component) */
+  function runTask(title, method, params, opts) {
+    opts = opts || {};
+    return api.startTask(method, params).then((r) => {
+      if (S.taskUnsub) S.taskUnsub();
+      S.activeTask = { title: title, method: method, phase: '已提交', percent: 6, state: 'running',
+        elapsed: 0, timeout: 0, logs: [], logExpanded: false, result: null };
+      renderTaskBanner();
+      S.taskUnsub = api.subscribeTask(r.task_id, (snap, err) => {
+        if (err) { showError(err); return; }
+        const t = S.activeTask; if (!t) return;
+        t.phase = snap.phase; t.percent = snap.percent; t.state = snap.state;
+        t.elapsed = snap.elapsed_s; t.timeout = snap.timeout_s; t.logs = snap.log_tail;
+        if (snap.state !== 'running') {
+          t.result = snap.result;
+          t.reason = snap.reason; t.result_code = snap.result_code;
+          if (snap.state === 'failed' && snap.reason) t.phase = snap.phase + ' · ' + reasonText(snap.reason);
+          S.taskUnsub = null;
+          if (snap.action === 'vps_renew') S.lastRenew = { state: snap.state, result_code: snap.result_code, reason: snap.reason, at: new Date().toISOString().slice(0, 16).replace('T', ' ') };
+          if (opts.onDone) opts.onDone(snap);
+          refreshAfterTask();
+        }
+        renderTaskBanner();
+        if (opts.onUpdate) opts.onUpdate(snap);
+      });
+      return r;
+    });
+  }
+
+  function renderTaskBanner() {
+    const host = $('taskBannerHost');
+    const t = S.activeTask;
+    if (!t) { host.innerHTML = ''; return; }
+    const cls = t.state === 'ok' ? 'ok' : (t.state === 'failed' ? 'fail' : (t.state === 'warn' ? 'warn' : ''));
+    const dot = t.state === 'ok' ? 'green' : (t.state === 'failed' ? 'red' : 'gray');
+    host.innerHTML =
+      '<div class="task-banner ' + cls + '">' +
+        '<div class="task-head">' +
+          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">' +
+            '<span class="dot ' + dot + '"></span><strong>' + esc(t.title) + '</strong>' +
+            '<span style="color:var(--text-3);font-size:12.5px;">' + esc(t.phase) + (t.timeout ? ' · ' + t.elapsed + 's / ' + t.timeout + 's' : '') + '</span>' +
+          '</div>' +
+          '<div class="task-actions">' +
+            '<button type="button" class="btn ghost sm" id="btnToggleTaskLog">' + (t.logExpanded ? '收起脱敏日志' : '展开脱敏日志 (' + t.logs.length + ')') + '</button>' +
+            (t.state !== 'running' ? '<button type="button" class="btn ghost sm" id="btnDismissTask">关闭</button>' : '') +
+          '</div>' +
+        '</div>' +
+        '<div class="task-progress-track"><div class="task-progress-fill" style="width:' + t.percent + '%;"></div></div>' +
+        (t.logExpanded ? '<div class="task-log-tail">' + esc(t.logs.join('\n')) + '</div>' : '') +
+      '</div>';
+    $('btnToggleTaskLog').addEventListener('click', () => { t.logExpanded = !t.logExpanded; renderTaskBanner(); });
+    const d = $('btnDismissTask');
+    if (d) d.addEventListener('click', () => { S.activeTask = null; renderTaskBanner(); });
+  }
+  function taskRunning() { return !!(S.activeTask && S.activeTask.state === 'running'); }
+
+  /* ---------------------------------------------------------------- 8. dirty bar (template component) */
+  function renderDirtyBar() {
+    const host = $('dirtyBarHost');
+    const n = dirtyCount();
+    if (n <= 0 || !api.isAuthed()) { host.innerHTML = ''; return; }
+    const spof = relaySpof(S.draft);
+    host.innerHTML =
+      '<div class="dirty-bar">' +
+        '<div class="dirty-bar-inner">' +
+          '<div style="display:flex;align-items:center;gap:8px;min-width:0;">' +
+            '<span class="dot amber"></span>' +
+            '<span>有 <strong>' + n + '</strong> 项修改未生效' + (spof ? ' · <span style="color:var(--amber);">含 relay_spof 告警</span>' : '') + '</span>' +
+          '</div>' +
+          '<div class="dirty-actions">' +
+            '<button type="button" class="btn sm" id="btnDiscardDraft">放弃修改</button>' +
+            '<button type="button" class="btn primary sm" id="btnValidateApply">检查并生效</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    $('btnDiscardDraft').addEventListener('click', () => {
+      S.draft = clone(S.saved);
+      toast('已放弃未生效修改');
+      render();
+    });
+    $('btnValidateApply').addEventListener('click', () => openApplyModal());
+  }
+
+  /* ---------------------------------------------------------------- 9. PAGE overview */
+  let cooldownTimer = null;
+  function cooldownLeft() { return Math.max(0, Math.ceil((S.probeCooldownUntil - Date.now()) / 1000)); }
+  function syncProbeBtn() {
+    const b = $('btnProbeNow');
+    const left = cooldownLeft();
+    if (b) {
+      b.disabled = left > 0 || taskRunning();
+      b.textContent = left > 0 ? ('冷却中 · ' + left + 's') : '立即探活';
+    }
+    const n = $('probeCdNote');
+    if (n) n.style.display = left > 0 ? '' : 'none';
+    if (left <= 0 && cooldownTimer) { clearInterval(cooldownTimer); cooldownTimer = null; }
+  }
+  function startCooldown(sec) {
+    S.probeCooldownUntil = Date.now() + sec * 1000;
+    if (!cooldownTimer) cooldownTimer = setInterval(syncProbeBtn, 1000);
+    syncProbeBtn();
+  }
+
+  function chainHtml(pool, it) {
+    if (!pool) return '<span class="flow-chip">家庭设备</span><span class="flow-arrow">→</span><span class="flow-chip primary">上游订阅兜底</span>';
+    const via = pool.mode === 'relay' ? (it.subs.find(a => a.id === pool.via) || { label: pool.via }) : null;
+    return '<span class="flow-chip">家庭设备</span><span class="flow-arrow">→</span>' +
+      (via ? '<span class="flow-chip">' + esc(via.label) + '</span><span class="flow-arrow">→</span>' : '') +
+      '<span class="flow-chip primary">' + esc(pool.label) + '</span><span class="flow-arrow">→</span><span class="flow-chip">目标网站</span>';
+  }
+
+  function attributionCard() {
+    const f = S.lastFailure;
+    if (!f) return '';
+    return '<section class="card" style="border-color:var(--red-border);">' +
+      '<div class="card-head"><div><div class="card-title-row"><h2 class="card-title">上次应用失败 · 已自动恢复</h2><span class="pill red">APPLY_FAILED_RESTORED</span></div>' +
+      '<div class="card-sub">现网已回到 <span class="mono">' + esc(f.restored_generation) + '</span>，草稿保留未丢失</div></div>' +
+      '<div class="item-actions"><button type="button" class="btn sm" id="btnShowAttr">查看归因</button><button type="button" class="btn ghost sm" id="btnDismissAttr">忽略</button></div></div>' +
+      '</section>';
+  }
+
+  function renderOverview() {
+    const st = S.status, it = S.saved;
+    const pools = it.self_pools;
+    const def = pools.find(p => p.id === it.general.default_landing_pool) || pools[0];
+    const eco = pools.find(p => p.id === it.general.low_cost_pool) || pools[0];
+    const memKnown = st.mem_total_mib != null && st.mem_free_mib != null && st.mem_total_mib > 0;
+    const memPct = memKnown ? Math.round((1 - st.mem_free_mib / st.mem_total_mib) * 100) : 0;
+    const au = auditState();
+    const scopes = capList('probe_scope');
+    const preset = hasCap('network_preset') ? (it.general.network_preset || 'standard') : '';
+    const pureSelf = it.subs.length === 0;
+
+    $('viewHost').innerHTML =
+      '<div class="stack">' +
+        attributionCard() +
+        '<section class="metrics-grid">' +
+          '<div class="metric-card"><span class="metric-label">运行状态</span>' +
+            '<div class="metric-val"><span class="dot ' + (st.running ? 'green' : 'red') + '"></span>' + esc(st.running ? '运行中' : (st.runtime_state || '未运行')) + '</div>' +
+            '<span class="metric-meta">' + esc(st.device ? st.device + ' · ' : '') + (st.running ? '已运行 ' + Math.floor(st.uptime_s / 86400) + ' 天 ' + Math.floor(st.uptime_s % 86400 / 3600) + ' 小时' : '代理内核未运行') + '</span>' + '</div>' +
+          '<div class="metric-card"><span class="metric-label">路由器内存</span>' +
+            '<div class="metric-val">' + (memKnown ? st.mem_free_mib + ' / ' + st.mem_total_mib + ' MiB 可用' : '未知') + '</div>' +
+            '<div class="bar-track"><div class="bar-fill" style="width:' + memPct + '%;"></div></div>' +
+            '<span class="metric-meta">' + st.oom_count + ' 次 OOM' + (preset ? ' · 网络预设：' + (preset === 'weak' ? '弱网' : '标准') : '') + '</span>' + '</div>' +
+          '<div class="metric-card"><span class="metric-label">当前生效版本</span>' +
+            '<div class="metric-val mono" style="font-size:15px;">' + esc(S.generation || '尚未生成') + '</div>' +
+            driftLines().map(l => '<span class="metric-meta drift-line" id="' + l.id + '"><span class="dot ' + l.cls + '"></span>' + esc(l.text) + '</span>').join('') + '</div>' +
+        '</section>' +
+
+        '<section class="card">' +
+          '<div class="card-head"><div><div class="card-title-row"><h2 class="card-title">当前流量走向</h2>' +
+            (pureSelf ? '<span class="pill accent">纯自建模式 · 无上游订阅</span>' : '') + '</div>' +
+            '<div class="card-sub">按当前已生效策略自动分流 · 修改「线路与分流」并应用后同步</div></div></div>' +
+          '<div class="row-list">' +
+            '<div class="flow-row"><div><div class="flow-title">日常海外访问</div><div class="flow-sub">默认落地池 · ' + (pureSelf ? '纯自建：故障时无订阅兜底' : '断线自动切上游订阅兜底') + '</div></div>' +
+              '<div class="flow-chain">' + chainHtml(def, it) + '</div></div>' +
+            '<div class="flow-row"><div><div class="flow-title">下载与省流通道</div><div class="flow-sub">优先低成本落地，故障时回落默认出口</div></div>' +
+              '<div class="flow-chain">' + chainHtml(eco, it) + '</div></div>' +
+          '</div>' +
+          '<div class="btn-row" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">' +
+            (scopes.length
+              ? '<select class="select" id="selProbeScope" style="width:auto;">' + scopes.map(s => '<option value="' + esc(s) + '"' + (S.probeScope === s ? ' selected' : '') + '>' +
+                  ({ all: '探活范围：全部线路', active: '探活范围：常用出口组' }[s] || s) + '</option>').join('') + '</select>'
+              : '') +
+            '<button type="button" class="btn primary" id="btnProbeNow">立即探活</button>' +
+            '<button type="button" class="btn" id="btnToggleAudit">' + (S.auditOpen ? '收起安全审计明细' : '展开安全审计明细') +
+              (au.error ? '（不可用）' : ((au.fail || au.warn) ? '（' + [au.fail ? au.fail + ' 项失败' : '', au.warn ? au.warn + ' 项告警' : ''].filter(Boolean).join(' · ') + '）' : '')) + '</button>' +
+          '</div>' +
+          '<div class="notice amber" id="probeCdNote" style="margin-top:12px;display:none;"><span>路由器限制探活频率：60 秒内仅允许一次。冷却时间以路由器返回的 <span class="mono">retry_after_s</span> 为准。</span></div>' +
+        '</section>' +
+
+        (S.auditOpen
+          ? '<section class="card"><div class="card-head"><div><h3 class="card-title">策略安全审计明细</h3><div class="card-sub">只读核验报告（audit_v4 · 按严重度排序）</div></div>' +
+              '<span class="pill ' + au.cls + '" id="auditPill">' + esc(au.text) + '</span></div>' +
+              (au.error ? '<div class="notice red" id="auditErr"><span>无法读取审计报告，合规状态未知（不视为通过）。请稍后刷新重试。</span></div>' : '<div class="table-wrap"><table class="clean-table"><thead><tr><th style="width:170px;">检查项</th><th style="width:80px;">状态</th><th>说明</th></tr></thead><tbody>' +
+                S.findings.map(f => '<tr><td class="mono">' + esc(f.id) + '</td><td><span class="pill ' + (f.status === 'pass' ? 'green' : (f.status === 'warn' ? 'amber' : 'red')) + '">' +
+                  (f.status === 'pass' ? '通过' : (f.status === 'warn' ? '告警' : '失败')) + '</span></td><td>' + esc(f.detail) + '</td></tr>').join('') +
+              '</tbody></table></div>') + '</section>'
+          : '') +
+        techDetails() +
+      '</div>';
+
+    const sel = $('selProbeScope');
+    if (sel) sel.addEventListener('change', () => { S.probeScope = sel.value; });
+    $('btnProbeNow').addEventListener('click', () => {
+      const p = scopes.length ? { scope: S.probeScope } : {};
+      runTask('立即探活（task_start_probe）', 'task_start_probe', p).catch((e) => {
+        if (e.code === 'E_RATE_LIMIT' && e.retry_after_s) { startCooldown(e.retry_after_s); toast('探活冷却中，' + e.retry_after_s + ' 秒后可再次探活'); }
+        else showError(e);
+      });
+    });
+    $('btnToggleAudit').addEventListener('click', () => { S.auditOpen = !S.auditOpen; render(); });
+    const sa = $('btnShowAttr'); if (sa) sa.addEventListener('click', () => openAttribution(S.lastFailure));
+    const da = $('btnDismissAttr'); if (da) da.addEventListener('click', () => { S.lastFailure = null; render(); });
+    syncProbeBtn();
+    if (cooldownLeft() > 0 && !cooldownTimer) cooldownTimer = setInterval(syncProbeBtn, 1000);
+  }
+
+  /* ---------------------------------------------------------------- 10. PAGE routes */
+  const PRESETS = {
+    standard: { zh: '标准网络', desc: '家宽稳定、延迟低：按配置的探测间隔检查线路', diff: ['探测间隔按配置（默认 300 秒）'] },
+    weak: { zh: '弱网 / 高丢包', desc: '移动网络或高丢包链路：拉长探测间隔并放宽自动选优，减少误判切换', diff: ['探测间隔下限 600 秒', 'url-test 容差 100'] }
+  };
+  /* v4 defaults that apply to every preset (compiler constants, not preset-specific) */
+  const V4_DEFAULTS = ['lazy: true', 'timeout 5000 ms', 'max-failed-times 5', '探测间隔错峰'];
+
+  function renderRoutes() {
+    const d = S.draft;
+    const pureSelf = d.subs.length === 0;
+    const spof = relaySpof(d);
+    const preset = d.general.network_preset || 'standard';
+    const showPreset = hasCap('network_preset');
+    const presetList = capList('network_preset');
+
+    $('viewHost').innerHTML =
+      '<div class="stack">' +
+        (showPreset
+          ? '<section class="card"><div class="card-head"><div><div class="card-title-row"><h2 class="card-title">全局网络预设</h2>' +
+              '<span class="pill ' + (preset === 'weak' ? 'amber' : 'green') + '">' + esc((PRESETS[preset] || { zh: preset }).zh) + '</span></div>' +
+              '<div class="card-sub">弱网预设只调整探测间隔下限与 url-test 容差；修改后需「检查并生效」</div></div></div>' +
+              '<div class="grid-2">' + presetList.map(k => {
+                const p = PRESETS[k] || { zh: k, desc: '', diff: [] };
+                return '<label class="check-pill block' + (preset === k ? ' sel' : '') + '"><input type="radio" name="preset" value="' + esc(k) + '"' + (preset === k ? ' checked' : '') + '>' +
+                  '<span><strong>' + esc(p.zh) + '</strong><span class="opt-desc">' + esc(p.desc) + '</span>' +
+                  '<span class="preset-diff">' + p.diff.map(x => '<span class="pill">' + esc(x) + '</span>').join('') + '</span></span></label>';
+              }).join('') + '</div>' +
+              '<div class="preset-defaults" id="presetDefaults">所有预设始终启用的 v4 默认值：' + V4_DEFAULTS.map(x => '<span class="pill">' + esc(x) + '</span>').join('') + '</div>' +
+            '</section>'
+          : '') +
+
+        '<section class="card"><div class="card-head"><div><div class="card-title-row">' +
+            '<h2 class="card-title">上游订阅（' + d.subs.length + '/8）</h2>' +
+            '<span class="pill ' + (pureSelf ? 'accent' : (d.subs.length === 1 ? 'accent' : 'green')) + '">' +
+              (pureSelf ? '纯自建模式（无上游订阅）' : (d.subs.length === 1 ? '单订阅精简模式' : '多订阅主备模式')) + '</span></div>' +
+            '<div class="card-sub">外部代理订阅用作中转前置与断网兜底 · 订阅链接只写不回显</div></div>' +
+            '<div class="item-actions">' +
+              (pureSelf ? '' : '<button type="button" class="btn ghost sm" id="btnPureSelf">切换为纯自建</button>') +
+              '<button type="button" class="btn sm" id="btnAddSub"' + (d.subs.length >= 8 ? ' disabled' : '') + '>+ 添加订阅源</button>' +
+            '</div></div>' +
+          (pureSelf
+            ? '<div class="notice"><span><strong>纯自建模式：</strong>未配置任何上游订阅。所有流量只走自建落地池；不生成订阅兜底组，自建全部离线时境外访问将中断（按设计 fail-closed）。中转池必须改为直连。</span></div>'
+            : '<div class="row-list">' + d.subs.map((ap, i) => {
+                const sec = secretOf(ap.subscription_ref);
+                return '<div class="item-row"><div class="item-main"><div class="item-title"><span>' + esc(ap.label) + '</span>' +
+                  '<span class="pill">' + esc(ROLE_ZH[ap.role] || ap.role) + ' · 优先级 ' + esc(ap.priority) + '</span>' +
+                  (d.sub_primary === ap.id ? '<span class="pill accent">主订阅</span>' : '') + '</div>' +
+                  '<div class="item-meta">' + (sec.configured ? '已配置' + (sec.host_masked ? ' · ' + esc(sec.host_masked) : '') + (sec.fp ? ' · #' + esc(sec.fp) : '') : '<span style="color:var(--red);">未配置订阅链接</span>') +
+                  (ap.regions.length ? ' · 地区：' + esc(ap.regions.map(r => REGION_ZH[r] || r).join('/')) : '') + '</div></div>' +
+                  '<div class="item-actions"><button type="button" class="btn ghost danger-text sm btn-del-ap" data-idx="' + i + '">删除</button></div></div>';
+              }).join('') + '</div>') +
+        '</section>' +
+
+        '<section class="card"><div class="card-head"><div><h2 class="card-title">自建节点与落地池</h2>' +
+            '<div class="card-sub">目标网站看到的最终出口 · 每个池可设为直连或经上游订阅中转</div></div></div>' +
+          '<div class="inline-selectors">' +
+            '<div class="inline-sel-item"><label class="inline-sel-label" for="selDef">日常默认落地</label><select class="select" id="selDef">' +
+              d.self_pools.map(p => '<option value="' + esc(p.id) + '"' + (d.general.default_landing_pool === p.id ? ' selected' : '') + '>' + esc(p.label) + '</option>').join('') + '</select></div>' +
+            '<div class="inline-sel-item"><label class="inline-sel-label" for="selEco">成本优化落地</label><select class="select" id="selEco">' +
+              d.self_pools.map(p => '<option value="' + esc(p.id) + '"' + (d.general.low_cost_pool === p.id ? ' selected' : '') + '>' + esc(p.label) + '</option>').join('') + '</select></div>' +
+          '</div>' +
+          (spof
+            ? '<div class="notice amber" style="margin-bottom:14px;"><span><strong>relay_spof 单点风险：</strong>所有「经中转」的落地池都经由同一个上游订阅（' +
+                esc((d.subs.find(a => a.id === d.self_pools.find(p => p.mode === 'relay').via) || { label: '?' }).label) +
+                '）。该订阅故障时所有中转线路会同时中断。应用前需要在确认弹窗中勾选知晓。</span></div>'
+            : '') +
+          '<div class="row-list">' + d.self_pools.map((p, i) =>
+            '<div class="item-row"><div class="item-main"><div class="item-title"><span>' + esc(p.label) + '</span>' +
+              '<span class="pill ' + (p.mode === 'direct' ? 'green' : 'accent') + '">' + (p.mode === 'direct' ? '直连' : '经中转') + '</span></div>' +
+              '<div class="item-meta">节点：' + esc(p.nodes.join('、')) + '</div></div>' +
+              '<div class="item-actions">' +
+                '<select class="select sel-mode" data-idx="' + i + '" style="width:auto;"><option value="direct"' + (p.mode === 'direct' ? ' selected' : '') + '>直连</option>' +
+                  '<option value="relay"' + (p.mode === 'relay' ? ' selected' : '') + (pureSelf ? ' disabled' : '') + '>经中转</option></select>' +
+                (p.mode === 'relay'
+                  ? '<select class="select sel-via" data-idx="' + i + '" style="width:auto;">' + d.subs.map(a => '<option value="' + esc(a.id) + '"' + (p.via === a.id ? ' selected' : '') + '>经 ' + esc(a.label) + '</option>').join('') + '</select>'
+                  : '') +
+              '</div></div>').join('') + '</div>' +
+        '</section>' +
+      '</div>';
+
+    document.querySelectorAll('input[name="preset"]').forEach(r => r.addEventListener('change', () => { d.general.network_preset = r.value; render(); }));
+    const ps = $('btnPureSelf');
+    if (ps) ps.addEventListener('click', () => {
+      d.subs = []; d.sub_primary = '';
+      d.self_pools.forEach(p => { if (p.mode === 'relay') { p.mode = 'direct'; delete p.via; } });
+      toast('已切换为纯自建草稿：中转池已改为直连');
+      render();
+    });
+    $('btnAddSub').addEventListener('click', openAddSub);
+    document.querySelectorAll('.btn-del-ap').forEach(b => b.addEventListener('click', () => {
+      const ap = d.subs[Number(b.dataset.idx)];
+      d.subs.splice(Number(b.dataset.idx), 1);
+      d.self_pools.forEach(p => { if (p.mode === 'relay' && p.via === ap.id) { if (d.subs.length) p.via = d.subs[0].id; else { p.mode = 'direct'; delete p.via; } } });
+      if (d.sub_primary === ap.id) d.sub_primary = d.subs.length ? d.subs[0].id : '';
+      render();
+    }));
+    $('selDef').addEventListener('change', (e) => { d.general.default_landing_pool = e.target.value; render(); });
+    $('selEco').addEventListener('change', (e) => { d.general.low_cost_pool = e.target.value; render(); });
+    document.querySelectorAll('.sel-mode').forEach(s => s.addEventListener('change', () => {
+      const p = d.self_pools[Number(s.dataset.idx)];
+      p.mode = s.value;
+      if (p.mode === 'relay') p.via = p.via || (d.subs[0] && d.subs[0].id); else delete p.via;
+      render();
+    }));
+    document.querySelectorAll('.sel-via').forEach(s => s.addEventListener('change', () => { d.self_pools[Number(s.dataset.idx)].via = s.value; render(); }));
+  }
+
+  function openAddSub() {
+    const d = S.draft;
+    const n = d.subs.length;
+    let k = n; while (d.subs.some(a => a.id === 'sub_' + String.fromCharCode(97 + k))) k++;
+    const id = 'sub_' + String.fromCharCode(97 + k);
+    const ref = id + '_url';
+    openModal('添加上游订阅',
+      '<div class="field"><label class="field-label" for="inpApLabel">显示名称</label><input class="input" id="inpApLabel" value="订阅 ' + String.fromCharCode(65 + n) + '"></div>' +
+      '<div class="field"><label class="field-label" for="inpApUrl">订阅链接（只写，保存后不回显）</label><input class="input" id="inpApUrl" type="password" placeholder="以 https 开头的订阅链接（sub.example.invalid）" autocomplete="off">' +
+        '<div class="field-hint">保存时经 secret_set 写入路由器；界面只显示主机名掩码与指纹前缀。</div><div class="field-err" id="apErr" style="display:none;"></div></div>',
+      '<button type="button" class="btn" id="apCancel">取消</button><button type="button" class="btn primary" id="apSave">保存到草稿</button>',
+      () => {
+        $('apCancel').addEventListener('click', closeModal);
+        $('apSave').addEventListener('click', async () => {
+          const v = $('inpApUrl').value.trim();
+          if (!/^https?:\/\/[a-z0-9.-]+/i.test(v)) { const e = $('apErr'); e.style.display = 'block'; e.textContent = '请输入有效的订阅链接'; return; }
+          try {
+            await api.mutate('secret_set', { ref: ref, type: 'url', value: v });
+            $('inpApUrl').value = '';
+            d.subs.push({ id: id, label: $('inpApLabel').value.trim() || id, priority: n + 1, role: 'standard', regions: [], subscription_ref: ref });
+            if (!d.sub_primary) d.sub_primary = id;
+            closeModal();
+            try { S.secrets = (await api.query('secret_list')).items || S.secrets; } catch (_) { /* keep */ }
+            render();
+          } catch (e) { showError(e); }
+        });
+      });
+  }
+
+  /* ---------------------------------------------------------------- 11. apply flow (stepper modal) */
+  function stepper(cur) {
+    const names = ['1 预检', '2 确认', '3 应用'];
+    return '<div class="stepper-h">' + names.map((n, i) => '<span class="pill' + (i + 1 === cur ? ' cur' : (i + 1 < cur ? ' green' : '')) + '">' + n + '</span>').join('') + '</div>';
+  }
+
+  function openApplyModal(startAt) {
+    const d = S.draft;
+    let report = null, cand = '', ack = false, saved = false, applying = false;
+    let unsub = null;
+    const spof = relaySpof(d);
+    const risks = api.viaRisks(d);
+    const nChanges = dirtyCount();
+
+    /* A3: kept region / role pins of relay nodes whose upstream changes.
+       Blocking until acknowledged; the upstream's regions are not exposed to
+       the console, so intent_set / sync decide (fail at sync if absent). */
+    function renderViaRisk() {
+      $('modalBody').innerHTML =
+        '<div class="notice amber" id="viaRisk" style="margin-bottom:12px;"><span><strong>中转地区约束：</strong>以下节点更换了上游订阅，原有的中转地区设置会保留。' +
+          '控制台无法得知新上游提供哪些地区；若新上游不含该地区，将在同步预检时被拒绝。</span></div>' +
+        '<div class="table-wrap"><table class="clean-table"><thead><tr><th>节点</th><th>保留的设置</th><th>新上游</th></tr></thead><tbody>' +
+          risks.map(r => '<tr><td>' + esc(r.label) + '</td><td>' +
+            (r.role ? '按角色选择（' + esc(ROLE_ZH[r.role] || r.role) + '）→ 改为指定上游' : '地区 ' + esc(REGION_ZH[r.region] || '') + ' <span class="mono">' + esc(r.region) + '</span>') +
+            '</td><td>' + esc((d.subs.find(a => a.id === r.to) || { label: r.to }).label) + '</td></tr>').join('') +
+        '</tbody></table></div>';
+      $('modalFoot').innerHTML = '<button type="button" class="btn" id="vrBack">返回修改</button><button type="button" class="btn primary" id="vrGo">保留设置并继续</button>';
+      $('vrBack').addEventListener('click', closeModal);
+      $('vrGo').addEventListener('click', renderPrecheck);
+    }
+
+    function renderPrecheck() {
+      $('modalBody').innerHTML = stepper(1) +
+        '<div class="card-sub" style="margin-bottom:10px;">保存草稿并在沙箱中预检，尚未改动现网配置：</div>' +
+        '<div class="step-list">' +
+          '<div class="step-row active" id="pcS1"><span class="step-badge">1</span><span>保存意图并校验 Schema 与凭据引用</span></div>' +
+          '<div class="step-row" id="pcS2"><span class="step-badge">2</span><span>拓扑检环与前置零自建复验</span></div>' +
+          '<div class="step-row" id="pcS3"><span class="step-badge">3</span><span>内核语法预检</span></div>' +
+        '</div><div id="pcErr"></div>';
+      $('modalFoot').innerHTML = '<button type="button" class="btn" id="vaCancel">取消</button><button type="button" class="btn primary" disabled>预检中…</button>';
+      $('vaCancel').addEventListener('click', closeModal);
+      (async () => {
+        try {
+          await api.setIntent(clone(d));
+          saved = true; S.saved = clone(d);
+          const r = await api.startTask('task_start_sync', {});
+          unsub = api.subscribeTask(r.task_id, (snap, err) => {
+            if (err) { const pe = $('pcErr'); if (pe) pe.innerHTML = errNotice(err); return; }
+            const idx = snap.log_tail.length;
+            ['pcS1', 'pcS2', 'pcS3'].forEach((id, i) => {
+              const el = $(id); if (!el) return;
+              if (i < idx - (snap.state === 'running' ? 1 : 0) || snap.state !== 'running') { el.className = 'step-row done'; el.querySelector('.step-badge').textContent = '✓'; }
+              else if (i === idx - 1) el.className = 'step-row active';
+            });
+            if (snap.state !== 'running') {
+              if (snap.state !== 'ok') { showErrIn({ code: snap.result_code || 'SYNC_FAILED', message: reasonText(snap.reason) }); return; }
+              cand = snap.generation_id || (snap.result && snap.result.candidate) || '';
+              api.query('render_report', { task_id: r.task_id }).then((rep) => { report = rep; cand = rep.generation_id || cand; renderConfirm(); }).catch(showErrIn);
+            }
+          });
+        } catch (e) { showErrIn(e); }
+      })();
+    }
+    function showErrIn(e) {
+      const pe = $('pcErr');
+      if (pe) pe.innerHTML = errNotice(e) + (e.code === 'E_VALIDATION' ? '<div class="field-hint">请在「线路与分流」修正字段 <span class="mono">' + esc(e.path) + '</span> 后重试。</div>' : '');
+      const f = $('modalFoot'); if (f) f.innerHTML = '<button type="button" class="btn" id="vaCancel">关闭</button>';
+      const c = $('vaCancel'); if (c) c.addEventListener('click', closeModal);
+    }
+
+    function renderConfirm() {
+      const n = nChanges;
+      $('modalBody').innerHTML = stepper(2) +
+        '<div class="notice green" style="margin-bottom:14px;">预检通过 · 候选代际 <strong class="mono">' + esc(cand) + '</strong></div>' +
+        '<div class="table-wrap" style="margin-bottom:14px;"><table class="clean-table"><thead><tr><th style="width:130px;">变更维度</th><th>预检摘要（render_report）</th></tr></thead><tbody>' +
+          (hasCap('network_preset') ? '<tr><td>网络预设</td><td>' + esc((PRESETS[d.general.network_preset || 'standard'] || {}).zh || '—') + '</td></tr>' : '') +
+          '<tr><td>上游订阅</td><td>' + (report.subs ? esc(report.subs) + ' 个订阅源' : '0 · 纯自建模式（无订阅兜底组）') + '</td></tr>' +
+          '<tr><td>自建落地</td><td>' + esc(report.self_nodes) + ' 个节点 · ' + esc(report.self_pools) + ' 个落地池</td></tr>' +
+          '<tr><td>外部回连</td><td>' + esc(report.listeners) + ' 个入口</td></tr>' +
+          (report.findings.length ? '<tr><td>预检提醒</td><td>' + report.findings.map(f => '<span class="pill ' + (f.severity === 'fail' ? 'red' : 'amber') + '" style="margin:0 4px 4px 0;">' + esc(f.code) + '</span>').join('') + '</td></tr>' : '') +
+        '</tbody></table></div>' +
+        (report.can_apply ? '' : '<div class="notice red" style="margin-bottom:10px;"><span>预检发现阻断项，无法应用；请先修正草稿。</span></div>') +
+        (spof
+          ? '<div class="notice amber" style="margin-bottom:10px;"><span><strong>relay_spof：</strong>全部中转池经由同一个上游订阅，该订阅故障会同时中断所有中转线路。</span></div>' +
+            '<label class="check-pill block" style="margin-bottom:12px;"><input type="checkbox" id="chkSpofAck"' + (ack ? ' checked' : '') + '><span>我已知晓 relay_spof 单点风险，仍然应用</span></label>'
+          : '') +
+        '<div class="notice red"><span><strong>断网提醒：</strong>应用将重启代理内核，全屋网络会中断约 <strong>26–38 秒</strong>。若健康检查失败，将自动恢复到 <span class="mono">' + esc(S.generation) + '</span>（额外中断约 13–19 秒）。期间请勿关闭此页面或断电。</span></div>';
+      $('modalFoot').innerHTML = '<button type="button" class="btn" id="vaCancel2">取消</button>' +
+        '<button type="button" class="btn primary" id="vaApplyNow"' + ((spof && !ack) || !report.can_apply ? ' disabled' : '') + '>确认应用（' + n + ' 项改动）</button>';
+      $('vaCancel2').addEventListener('click', closeModal);
+      const ck = $('chkSpofAck');
+      if (ck) ck.addEventListener('change', () => { ack = ck.checked; $('vaApplyNow').disabled = !ack || !report.can_apply; });
+      $('vaApplyNow').addEventListener('click', () => {
+        const params = cand ? { generation_id: cand } : {};
+        applying = true;
+        closeModal();
+        runTask('应用策略代际 ' + cand + '（task_start_apply）', 'task_start_apply', params, {
+          onDone: (snap) => {
+            if (snap.result && snap.result.code === 'APPLY_FAILED_RESTORED') {
+              S.lastFailure = snap.result;
+              openAttribution(snap.result);
+            } else {
+              S.lastFailure = null;
+              S.draft = null;            // re-cloned from fresh intent in refreshAfterTask
+              if (snap.state === 'ok') toast('已应用 ' + cand); else toast('应用未成功：' + (snap.result_code || snap.state) + (snap.reason ? ' · ' + reasonText(snap.reason) : ''));
+            }
+          }
+        }).catch(showError);
+      });
+    }
+
+    openModal('检查并生效', '', '', () => {
+      if (risks.length) renderViaRisk(); else renderPrecheck();
+    }, () => {
+      if (unsub) unsub();
+      if (saved && !applying) refreshAfterTask();   // saved (and maybe synced) but not applied: re-read audit
+    });
+  }
+
+  function openAttribution(f) {
+    const a = f.attribution;
+    openModal('应用失败 · 已自动恢复',
+      '<div class="notice red" style="margin-bottom:12px;"><span>候选代际 <span class="mono">' + esc(f.candidate) + '</span> 未通过健康检查，路由器已自动恢复到 <span class="mono">' + esc(f.restored_generation) + '</span>。现网当前可用；你的草稿已保留。</span></div>' +
+      '<div class="card-sub" style="margin-bottom:8px;font-weight:600;color:var(--text-2);">失败归因</div>' +
+      '<div class="attr-grid" style="margin-bottom:14px;">' +
+        '<span>失败阶段</span><span class="mono">' + esc(a.stage) + '</span>' +
+        '<span>失败检查项</span><span class="mono">' + esc(a.check) + '</span>' +
+        '<span>现象</span><span>' + esc(a.detail) + '</span>' +
+        '<span>可能原因</span><span>' + esc(a.likely_cause) + '</span>' +
+        (a.changed_keys.length ? '<span>相关改动</span><span>' : '<span></span><span>') + a.changed_keys.map(k => '<span class="pill" style="margin:0 4px 4px 0;">' + esc(k) + '</span>').join('') + '</span>' +
+        (a.downtime_s != null ? '<span>断网时长</span><span>共 ' + esc(a.downtime_s) + ' 秒（含恢复 ' + esc(a.restore_s) + ' 秒）</span>' : '') +
+      '</div>',
+      '<button type="button" class="btn" id="atClose">关闭</button><button type="button" class="btn primary" id="atEdit">返回修改草稿</button>',
+      () => {
+        $('atClose').addEventListener('click', closeModal);
+        $('atEdit').addEventListener('click', () => { closeModal(); location.hash = '#/routes'; });
+      });
+  }
+
+  /* ---------------------------------------------------------------- 12. PAGE inbound */
+  function renderInbound() {
+    const ib = S.draft.inbound;
+    $('viewHost').innerHTML =
+      '<div class="stack">' +
+        '<div class="notice amber"><span><strong>防火墙安全边界：</strong>HomeNet 不修改路由器防火墙配置；公网直连入口请手动在「网络 → 防火墙」放行对应端口。</span></div>' +
+        '<section class="card"><div class="item-row" style="padding:0;border:none;"><div class="item-main">' +
+          '<div class="item-title"><span>启用外部回连</span><span class="pill ' + (ib.enabled ? 'green' : '') + '">' + (ib.enabled ? '已启用' : '已停用') + '</span></div>' +
+          '<div class="item-meta">允许回连访问内网段：<span class="mono">' + esc(ib.lan_allow.join(', ')) + '</span> · 路由器管理口与回环地址全端口封禁</div></div>' +
+          '<div class="item-actions"><label class="switch"><input type="checkbox" id="chkInbound"' + (ib.enabled ? ' checked' : '') + '><span class="switch-track"></span></label></div></div>' +
+        '</section>' +
+        '<section class="listener-grid' + (ib.enabled ? '' : ' dimmed') + '">' +
+          ib.listeners.map((ln, i) => {
+            const wan = ln.mode === 'local' ? '<span class="pill">WAN：无需暴露</span>'
+              : '<span class="pill amber">需在防火墙手动放行</span>';
+            return '<div class="listener-card"><div>' +
+              '<div class="card-title-row" style="justify-content:space-between;margin-bottom:10px;"><div class="card-title-row"><h3 class="card-title">' + esc(ln.label) + '</h3>' +
+                '<span class="pill ' + (ln.mode === 'public' ? 'amber' : 'accent') + '">' + (ln.mode === 'public' ? '公网直连' : '本地 / VPN') + '</span></div>' + wan + '</div>' +
+              '<div class="listener-meta-grid">' +
+                '<div><span class="listener-meta-label">监听地址与端口</span><span class="mono">' + esc(ln.bind) + ':' + esc(ln.port) + '</span></div>' +
+                '<div><span class="listener-meta-label">传输协议</span>' + esc(PROTO_ZH[ln.protocol] || ln.protocol) + '</div>' +
+                '<div><span class="listener-meta-label">分流模式</span>' + (ln.routing === 'split_isolated' ? '完整分流并隔离管理口' : '仅回家直连') + '</div>' +
+                '<div><span class="listener-meta-label">外部访问入口</span><span class="mono">' + esc(ln.endpoint_masked || '导出时临时填写') + '</span></div>' +
+              '</div></div>' +
+              '<div class="item-actions" style="justify-content:flex-end;">' +
+                '<button type="button" class="btn primary sm btn-exp" data-idx="' + i + '">导出 / 扫码</button>' +
+                '<button type="button" class="btn sm btn-rot" data-idx="' + i + '"' + (ln.has_cred ? '' : ' disabled aria-describedby="rotHint' + i + '"') + '>轮换密钥</button>' +
+              '</div>' +
+              (ln.has_cred ? '' : '<div class="field-hint rot-hint" id="rotHint' + i + '">该入站未保存凭据引用，无法轮换</div>') + '</div>';
+          }).join('') +
+        '</section>' +
+      '</div>';
+    $('chkInbound').addEventListener('change', (e) => { ib.enabled = e.target.checked; render(); });
+    document.querySelectorAll('.btn-exp').forEach(b => b.addEventListener('click', () => openExport(ib.listeners[Number(b.dataset.idx)])));
+    document.querySelectorAll('.btn-rot').forEach(b => b.addEventListener('click', () => openRotate(ib.listeners[Number(b.dataset.idx)])));
+  }
+
+  function openExport(ln) {
+    let bundle = null, tab = 'qr';
+    function draw() {
+      const body = $('modalBody'); if (!body || !bundle) return;
+      body.innerHTML =
+        '<div class="tab-strip"><button type="button" class="' + (tab === 'qr' ? 'active' : '') + '" data-t="qr">手机扫码（本地离线）</button>' +
+          '<button type="button" class="' + (tab === 'yaml' ? 'active' : '') + '" data-t="yaml">客户端 YAML</button></div>' +
+        (tab === 'qr'
+          ? '<div class="qr-stage"><div class="qr-white-frame">' + window.OfflineQR.renderSVG(bundle.uri) + '</div>' +
+              '<div class="field-hint">二维码由浏览器本地生成，白底 + 4 模块静区，零外链请求</div>' +
+              '<div class="uri-box">' + esc(bundle.uri) + '</div>' +
+              '<button type="button" class="btn primary sm" id="btnCopyUri">复制分享链接</button></div>'
+          : '<pre class="code-block">' + esc(bundle.client_yaml) + '</pre>') +
+        (bundle.notice ? '<div class="field-hint" style="margin-top:12px;">' + esc(bundle.notice) + '</div>' : '');
+      body.querySelectorAll('[data-t]').forEach(b => b.addEventListener('click', () => { tab = b.dataset.t; draw(); }));
+      const c = $('btnCopyUri'); if (c) c.addEventListener('click', () => copyText(bundle.uri, '已复制分享链接'));
+    }
+    openModal('导出客户端配置：' + ln.label, '<div class="card-sub">正在生成…</div>',
+      '<button type="button" class="btn primary" id="btnCloseExp">关闭并清除屏幕凭据</button>',
+      () => {
+        $('btnCloseExp').addEventListener('click', closeModal);
+        api.mutate('inbound_export', { listener: ln.id }).then((b) => { bundle = b; draw(); }).catch((e) => { $('modalBody').innerHTML = errNotice(e); });
+      }, () => { bundle = null; });
+  }
+
+  function openRotate(ln) {
+    openModal('轮换密钥：' + ln.label,
+      '<div class="notice amber" style="margin-bottom:12px;"><span>轮换后旧客户端立即失效，需要重新扫码导入；新密钥在下一次「检查并生效」后才在路由器上启用。</span></div>' +
+      '<div class="field"><label class="field-label" for="inpRot">输入入口 ID <span class="mono">' + esc(ln.id) + '</span> 以确认</label><input class="input" id="inpRot" autocomplete="off"></div>',
+      '<button type="button" class="btn" id="rotCancel">取消</button><button type="button" class="btn danger" id="rotGo" disabled>轮换</button>',
+      () => {
+        $('rotCancel').addEventListener('click', closeModal);
+        $('inpRot').addEventListener('input', (e) => { $('rotGo').disabled = e.target.value !== ln.id; });
+        $('rotGo').addEventListener('click', () => {
+          api.mutate('inbound_rotate', { listener: ln.id, confirm: $('inpRot').value })
+            .then(() => { closeModal(); toast('已轮换，应用后生效'); }).catch(showError);
+        });
+      });
+  }
+
+  /* ---------------------------------------------------------------- 13. validators (mirror the deploy script) */
+  /* Client-side hint only; the backend validator is authoritative. */
+  const NON_NEUTRAL = ['proxy', 'vpn', 'hy2', 'hysteria', 'vless', 'vmess', 'trojan', 'v2ray', 'xray', 'clash', 'shadowsocks', 'gfw', 'tunnel'];
+  function validateHost(s, opts) {
+    const errs = [];
+    if (!s) return ['必填'];
+    if (s !== s.toLowerCase()) errs.push('必须全部小写');
+    const lo = s.toLowerCase();
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(lo) || lo.indexOf(':') >= 0 || /^\[/.test(lo)) errs.push('不能是 IP 地址，必须是域名');
+    if (lo.length > 253) errs.push('总长度不能超过 253 个字符');
+    const labels = lo.split('.');
+    if (labels.length < 2) errs.push('至少包含两级标签（如 a.example）');
+    labels.forEach(l => {
+      if (l.length < 1 || l.length > 63) errs.push('每级标签长度须为 1–63 个字符');
+      else if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(l)) errs.push('标签「' + l + '」只能含 a–z、0–9、-，且不能以 - 开头或结尾');
+    });
+    if (opts && opts.neutral) {
+      const hit = NON_NEUTRAL.filter(w => lo.indexOf(w) >= 0);
+      if (hit.length) errs.push('包含非中性词「' + hit.join('、') + '」，容易被识别，请换成普通站点名');
+    }
+    return errs.filter((x, i, a) => a.indexOf(x) === i);
+  }
+  function validatePath(p) {
+    if (!p) return ['必填'];
+    if (p[0] !== '/') return ['必须以 / 开头'];
+    if (p.length < 2 || p.length > 64) return ['长度须为 2–64 个字符'];
+    if (!/^\/[A-Za-z0-9._~\/-]+$/.test(p)) return ['只能含字母、数字与 . _ ~ / -'];
+    return [];
+  }
+  function errList(errs) { return errs.length ? '<div class="field-err">' + errs.map(esc).join('<br>') + '</div>' : ''; }
+
+  /* ---------------------------------------------------------------- 14. VPS deploy (hy2 / reality + v1.3 CDN) */
+  const REGION_CODES = ['HK', 'TW', 'JP', 'SG', 'US', 'KR', 'GB', 'DE'];
+  function patField(id, val) {
+    return '<div class="field"><label class="field-label" for="' + id + '">一次性部署 PAT（仅内存直传，不落盘）</label>' +
+      '<input class="input" id="' + id + '" type="password" autocomplete="off" value="' + esc(val || '') + '" placeholder="临时 PAT，任务结束即可在面板吊销"></div>';
+  }
+  function patOk(v) { return /^nzp_[A-Za-z0-9_-]{16,256}$/.test(v || ''); }
+
+  function openDeploy(vpsId, preset) {
+    preset = preset || {};
+    const protos = capList('vps_protocols').length ? capList('vps_protocols') : ['hy2', 'vless-reality'];
+    const vpsList = (S.nezha && S.nezha.vps) || [];
+    const f = {
+      vps_id: vpsId || (vpsList[0] && vpsList[0].id),
+      protocol: preset.protocol && protos.indexOf(preset.protocol) >= 0 ? preset.protocol : protos[0],
+      sni_mode: preset.sni ? 'custom' : 'auto', sni: preset.sni || '', dest: '',
+      cdn_host: preset.cdn_host || '', path: preset.path || '',
+      port: 443, node_name: '', region: 'HK', pat: ''
+    };
+    const touched = { sni: !!preset.sni, cdn_host: !!preset.cdn_host, path: !!preset.path };
+    const isCdn = () => /-cdn$/.test(f.protocol);
+
+    function errs() {
+      const e = {};
+      if (f.protocol === 'hy2' && f.sni_mode === 'custom') e.sni = validateHost(f.sni, { neutral: true });
+      if (f.protocol === 'vless-reality') { e.sni = validateHost(f.sni); e.dest = /^[a-z0-9.-]+:\d{1,5}$/i.test(f.dest) ? [] : ['格式为 域名:端口']; }
+      if (isCdn()) { e.cdn_host = validateHost(f.cdn_host, { neutral: true }); e.path = validatePath(f.path); }
+      e.port = (f.port === 443 || (f.port >= 1024 && f.port <= 65535)) ? [] : ['端口须为 443 或 1024–65535'];
+      e.node_name = /^[a-z0-9_]{1,24}$/.test(f.node_name) ? [] : ['1–24 位小写字母、数字或下划线'];
+      return e;
+    }
+    function valid() { const e = errs(); return Object.keys(e).every(k => !e[k].length) && patOk(f.pat) && !!f.vps_id; }
+
+    function draw() {
+      const e = errs();
+      const cdnProtos = protos.filter(p => /-cdn$/.test(p));
+      $('modalBody').innerHTML =
+        '<div class="grid-2">' +
+          '<div class="field"><label class="field-label" for="dVps">目标 VPS</label><select class="select" id="dVps">' +
+            vpsList.map(v => '<option value="' + esc(v.id) + '"' + (v.id === f.vps_id ? ' selected' : '') + '>#' + esc(v.id) + (v.name ? ' ' + esc(v.name) : '') + '</option>').join('') + '</select></div>' +
+          '<div class="field"><label class="field-label" for="dProto">协议</label><select class="select" id="dProto">' +
+            protos.filter(p => !/-cdn$/.test(p)).map(p => '<option value="' + p + '"' + (p === f.protocol ? ' selected' : '') + '>' + esc(PROTO_ZH[p] || p) + '</option>').join('') +
+            (cdnProtos.length ? '<option value="' + (isCdn() ? f.protocol : cdnProtos[0]) + '"' + (isCdn() ? ' selected' : '') + '>VLESS + TLS 经 CDN</option>' : '') +
+          '</select></div>' +
+        '</div>' +
+        '<div class="grid-3">' +
+          '<div class="field"><label class="field-label" for="dPort">端口</label><input class="input mono" id="dPort" inputmode="numeric" value="' + esc(f.port) + '" autocomplete="off">' + errList(e.port) + '</div>' +
+          '<div class="field"><label class="field-label" for="dName">节点名</label><input class="input mono" id="dName" value="' + esc(f.node_name) + '" placeholder="例如 hk2" autocomplete="off">' + (f.node_name ? errList(e.node_name) : '') + '</div>' +
+          '<div class="field"><label class="field-label" for="dRegion">地区</label><select class="select" id="dRegion">' +
+            REGION_CODES.map(r => '<option value="' + r + '"' + (r === f.region ? ' selected' : '') + '>' + esc(REGION_ZH[r] || r) + '</option>').join('') + '</select></div>' +
+        '</div>' +
+        (f.protocol === 'hy2'
+          ? '<div class="field"><span class="field-label">hy2 伪装 SNI</span><div class="check-grid">' +
+              '<label class="check-pill"><input type="radio" name="sniMode" value="auto"' + (f.sni_mode === 'auto' ? ' checked' : '') + '> 自动（推荐）</label>' +
+              '<label class="check-pill"><input type="radio" name="sniMode" value="custom"' + (f.sni_mode === 'custom' ? ' checked' : '') + '> 自定义</label></div>' +
+              (f.sni_mode === 'custom'
+                ? '<input class="input' + (touched.sni ? (e.sni.length ? ' is-err' : ' is-ok') : '') + '" id="dSni" style="margin-top:8px;" placeholder="例如 static.example.com" value="' + esc(f.sni) + '" autocomplete="off">' +
+                  (touched.sni ? errList(e.sni) : '') +
+                  '<div class="field-hint">规则与部署脚本一致：全小写 · 至少两级 · 每级 1–63 · 总长 ≤ 253 · 不能是 IP · 不含 proxy / vpn 等非中性词</div>'
+                : '') + '</div>'
+          : '') +
+        (f.protocol === 'vless-reality'
+          ? '<div class="grid-2">' +
+              '<div class="field"><label class="field-label" for="dSni">伪装 SNI</label><input class="input" id="dSni" value="' + esc(f.sni) + '" placeholder="www.example.com" autocomplete="off">' + (touched.sni ? errList(e.sni) : '') + '</div>' +
+              '<div class="field"><label class="field-label" for="dDest">伪装目标（域名:端口）</label><input class="input mono" id="dDest" value="' + esc(f.dest) + '" placeholder="www.example.com:443" autocomplete="off"></div>' +
+            '</div>'
+          : '') +
+        (isCdn()
+          ? '<div class="notice" style="margin-bottom:14px;"><span>流量路径：客户端 → CDN（TLS）→ VPS 源站（TLS）。CDN 侧需开启代理并启用回源 TLS 校验；VPS 防火墙由你自行管理。</span></div>' +
+            '<div class="field"><span class="field-label">传输方式</span><div class="check-grid">' +
+              cdnProtos.map(p => '<label class="check-pill"><input type="radio" name="dTr" value="' + p + '"' + (p === f.protocol ? ' checked' : '') + '> ' + (p.indexOf('xhttp') >= 0 ? 'XHTTP' : 'WebSocket') + '</label>').join('') +
+            '</div></div>' +
+            '<div class="grid-2">' +
+              '<div class="field"><label class="field-label" for="dCdn">CDN 接入域名（自有域名）</label>' +
+                '<input class="input' + (touched.cdn_host ? (e.cdn_host.length ? ' is-err' : ' is-ok') : '') + '" id="dCdn" placeholder="edge.example.com" value="' + esc(f.cdn_host) + '" autocomplete="off">' +
+                (touched.cdn_host ? errList(e.cdn_host) : '') + '</div>' +
+              '<div class="field"><label class="field-label" for="dPath">路径</label>' +
+                '<input class="input mono' + (touched.path ? (e.path.length ? ' is-err' : ' is-ok') : '') + '" id="dPath" placeholder="/assets/v2" value="' + esc(f.path) + '" autocomplete="off">' +
+                (touched.path ? errList(e.path) : '') + '</div>' +
+            '</div>' +
+            (hasCap('acme')
+              ? '<div class="field-hint" style="margin-bottom:14px;">源站证书由 VPS 上的 ACME 签发，续期定时器在 VPS 上运行；也可在「自有域名证书」卡片中手动续期。</div>'
+              : '')
+          : '') +
+        patField('dPat', f.pat) +
+        '<div class="notice"><span>部署完成只会生成<strong>候选节点</strong>，不会自动应用；请到「线路与分流」加入落地池后再「检查并生效」。</span></div>';
+      bind();
+      syncBtn();
+    }
+    function syncBtn() { const b = $('dGo'); if (b) b.disabled = !valid(); }
+    function bind() {
+      $('dVps').addEventListener('change', (e) => { f.vps_id = Number(e.target.value); });
+      $('dProto').addEventListener('change', (e) => { f.protocol = e.target.value; draw(); });
+      $('dRegion').addEventListener('change', (e) => { f.region = e.target.value; });
+      document.querySelectorAll('input[name="sniMode"]').forEach(r => r.addEventListener('change', () => { f.sni_mode = r.value; draw(); }));
+      document.querySelectorAll('input[name="dTr"]').forEach(r => r.addEventListener('change', () => { f.protocol = r.value; draw(); }));
+      [['dSni', 'sni'], ['dCdn', 'cdn_host'], ['dPath', 'path'], ['dDest', 'dest'], ['dName', 'node_name'], ['dPort', 'port']].forEach(([id, k]) => {
+        const el = $(id); if (!el) return;
+        el.addEventListener('input', () => { f[k] = k === 'port' ? Number(el.value) : el.value; syncBtn(); });
+        el.addEventListener('change', () => { touched[k] = true; draw(); const n = $(id); if (n) n.focus(); });
+      });
+      $('dPat').addEventListener('input', (e) => { f.pat = e.target.value; syncBtn(); });
+    }
+
+    openModal('一键部署自建节点', '',
+      '<button type="button" class="btn" id="dCancel">取消</button><button type="button" class="btn primary" id="dGo" disabled>开始部署</button>',
+      () => {
+        draw();
+        $('dCancel').addEventListener('click', closeModal);
+        $('dGo').addEventListener('click', () => {
+          const p = { vps_id: f.vps_id, protocol: f.protocol, port: f.port, node_name: f.node_name, region: f.region, pat: f.pat };
+          if (f.protocol === 'hy2') p.sni = f.sni_mode === 'custom' ? f.sni : '';
+          if (f.protocol === 'vless-reality') { p.sni = f.sni; p.dest = f.dest; }
+          if (isCdn()) { p.cdn_host = f.cdn_host; p.path = f.path; }
+          f.pat = '';
+          closeModal();
+          runTask('部署 #' + p.vps_id + ' ' + (PROTO_ZH[p.protocol] || p.protocol), 'task_start_vps_deploy', p).catch(showError);
+        });
+      }, () => { f.pat = ''; });
+  }
+
+  /* ---------------------------------------------------------------- 15. VPS cleanup (capabilities.vps_cleanup) */
+  const CLEAN_PROTO = { hysteria2: 'hysteria2', 'vless-reality': 'vless-reality', 'vless-ws-tls': 'vless-ws-tls' };
+  function openCleanup(vpsId) {
+    const v = S.nezha.vps.find(x => x.id === vpsId) || S.nezha.vps[0];
+    const managed = v.managed.filter(p => CLEAN_PROTO[p]);
+    let mode = 'remove', proto = managed[0] || 'hysteria2', pat = '';
+    function draw() {
+      $('modalBody').innerHTML =
+        '<div class="field"><span class="field-label">清理目标</span><div class="mono" style="font-size:13px;">#' + esc(v.id) +
+          ' · 受管服务：' + esc(managed.length ? managed.map(p => PROTO_ZH[p] || p).join('、') : '无') + '</div></div>' +
+        '<div class="field"><span class="field-label">清理方式</span>' +
+          '<label class="check-pill block' + (mode === 'remove' ? ' sel' : '') + '" style="margin-bottom:8px;"><input type="radio" name="cm" value="remove"' + (mode === 'remove' ? ' checked' : '') + '>' +
+            '<span><strong class="mono">--remove</strong> 停止单个协议服务并删除 HomeNet 写入的配置<span class="opt-desc">保留已安装的二进制，之后可快速重新部署</span></span></label>' +
+          '<label class="check-pill block danger-sel' + (mode === 'uninstall' ? ' sel' : '') + '"><input type="radio" name="cm" value="uninstall"' + (mode === 'uninstall' ? ' checked' : '') + '>' +
+            '<span><strong class="mono">--uninstall</strong> 额外卸载二进制、服务单元与证书续期定时器<span class="opt-desc">VPS 恢复到部署前状态</span></span></label></div>' +
+        (mode === 'remove'
+          ? '<div class="field"><label class="field-label" for="cmProto">要移除的协议</label><select class="select" id="cmProto">' +
+              Object.keys(CLEAN_PROTO).map(p => '<option value="' + p + '"' + (p === proto ? ' selected' : '') + '>' + esc(PROTO_ZH[p] || p) + '</option>').join('') + '</select></div>'
+          : '') +
+        '<div class="notice amber"><span><strong>请注意：</strong><ul>' +
+          '<li>清理<strong>不会自动应用</strong>路由器策略；</li>' +
+          '<li>路由器上引用该 VPS 的节点<strong>不会被删除</strong>，请在「线路与分流」手动移除后再「检查并生效」；</li>' +
+          '<li>不会修改 VPS 或路由器的<strong>防火墙</strong>规则，已放行的端口需自行关闭。</li></ul></span></div>' +
+        patField('cmPat', pat) +
+        '<div class="field" style="margin-top:14px;"><label class="field-label" for="cmId">输入 VPS ID <span class="mono">' + esc(v.id) + '</span> 以确认</label>' +
+          '<input class="input" id="cmId" inputmode="numeric" autocomplete="off" placeholder="' + esc(v.id) + '"></div>';
+      document.querySelectorAll('input[name="cm"]').forEach(r => r.addEventListener('change', () => { mode = r.value; const t = $('cmId').value; draw(); $('cmId').value = t; sync(); }));
+      const ps = $('cmProto'); if (ps) ps.addEventListener('change', () => { proto = ps.value; });
+      $('cmPat').addEventListener('input', (e) => { pat = e.target.value; sync(); });
+      $('cmId').addEventListener('input', sync);
+      sync();
+    }
+    function sync() {
+      const b = $('cmGo'); if (!b) return;
+      const ok = $('cmId').value.trim() === String(v.id) && patOk(pat);
+      b.disabled = !ok;
+      b.textContent = mode === 'uninstall' ? '卸载 #' + v.id : '移除 #' + v.id;
+    }
+    openModal('清理 VPS 部署', '',
+      '<button type="button" class="btn" id="cmCancel">取消</button><button type="button" class="btn danger" id="cmGo" disabled>移除</button>',
+      () => {
+        draw();
+        $('cmCancel').addEventListener('click', closeModal);
+        $('cmGo').addEventListener('click', () => {
+          const p = { vps_id: v.id, mode: mode, protocol: proto, confirm: $('cmId').value.trim(), pat: pat };
+          pat = '';
+          closeModal();
+          runTask('清理 #' + v.id + '（--' + mode + '）', 'task_start_vps_cleanup', p, {
+            onDone: (snap) => { if (snap.state === 'ok') toast('清理完成 · 请手动删除路由器上引用该 VPS 的节点'); }
+          }).catch(showError);
+        });
+      }, () => { pat = ''; });
+  }
+
+  /* ---------------------------------------------------------------- 16. CA fingerprint (write-only, per node) */
+  /* Per-node credential form (secret_set type node replaces the whole
+     credential). The optional ca_sha256 pin is offered only for protocols
+     listed in capabilities.ca_fingerprint_protocols (anytls / vless-ws-tls;
+     never hysteria2, whose fingerprint already is the pin, nor reality).
+     Every value is write-only: inputs are password fields cleared on close. */
+  const NODE_FORM = {
+    'vless-reality': [['uuid', 'UUID', 1, 1], ['public_key', 'Reality 公钥', 1, 1], ['short_id', 'Short ID（可选）', 0, 1], ['sni', 'SNI', 0, 0]],
+    anytls: [['password', '密码', 1, 1], ['sni', 'SNI（可选）', 0, 0]],
+    hysteria2: [['password', '密码', 1, 1], ['fingerprint', '证书指纹（必填，64 位十六进制）', 1, 1], ['sni', 'SNI（可选）', 0, 0]],
+    'vless-ws-tls': [['uuid', 'UUID', 1, 1], ['host', 'Host 域名', 1, 0], ['path', '路径', 1, 0], ['sni', 'SNI（可选）', 0, 0]]
+  };
+  const NODE_PROTO_ZH = { 'vless-reality': 'VLESS-Reality', anytls: 'AnyTLS', hysteria2: 'Hysteria2', 'vless-ws-tls': 'VLESS + TLS（WS / XHTTP）' };
+  function openCaReplace() {
+    const nodes = S.secrets.filter(s => s.type === 'node');
+    const pinProtos = capList('ca_fingerprint_protocols');
+    let proto = 'anytls';
+    const val = (id) => { const el = $(id); return el ? el.value.trim() : ''; };
+    function fieldsHtml() {
+      return [['server', '服务器地址', 1, 0], ['port', '端口', 1, 0]].concat(NODE_FORM[proto]).map(f =>
+        '<div class="field"><label class="field-label" for="nf_' + f[0] + '">' + esc(f[1]) + '</label>' +
+          '<input class="input' + (f[3] ? ' mono' : '') + '" id="nf_' + f[0] + '" type="' + (f[3] ? 'password' : 'text') + '" autocomplete="off"></div>').join('') +
+        (proto === 'vless-ws-tls' ? '<div class="field"><label class="field-label" for="nf_transport">传输</label><select class="select" id="nf_transport"><option value="ws">WebSocket</option><option value="xhttp">XHTTP</option></select></div>' : '') +
+        (pinProtos.indexOf(proto) >= 0
+          ? '<div class="field" id="caField"><label class="field-label" for="caInp">CA 指纹 ca_sha256（可选）</label>' +
+              '<input class="input mono" id="caInp" type="password" autocomplete="off" placeholder="64 位十六进制，可含冒号">' +
+              '<div class="field-hint">只写：保存后界面只显示「已配置」，不会回显任何字符。</div><div class="field-err" id="caErr" style="display:none;"></div></div>'
+          : '<div class="field-hint" id="caNa">' + esc(NODE_PROTO_ZH[proto]) + ' 不使用 CA 指纹（' + (proto === 'hysteria2' ? '证书指纹即固定项' : '无证书链') + '）。</div>');
+    }
+    function caOk() {
+      const raw = val('caInp').replace(/:/g, '').toLowerCase();
+      return { raw: raw, ok: !raw || /^[0-9a-f]{64}$/.test(raw) };
+    }
+    function draw() {
+      $('nfFields').innerHTML = fieldsHtml();
+      const inp = $('caInp');
+      if (inp) inp.addEventListener('input', () => {
+        const c = caOk(), e = $('caErr');
+        e.style.display = c.ok ? 'none' : 'block';
+        e.textContent = '格式应为 64 位十六进制（当前 ' + c.raw.length + ' 位）';
+        inp.classList.toggle('is-err', !c.ok);
+      });
+    }
+    openModal('录入节点凭据',
+      '<div class="notice" style="margin-bottom:12px;"><span>重新录入整条节点凭据（经 <span class="mono">secret_set</span> 写入路由器，覆盖原值）。所有字段只写不回显；可选的 <span class="mono">ca_sha256</span> 用于固定自签或私有 CA。</span></div>' +
+      '<div class="field"><label class="field-label" for="caRef">节点凭据</label><select class="select" id="caRef">' +
+        nodes.map(s => '<option value="' + esc(s.ref) + '">' + esc(s.ref) + '</option>').join('') + '</select></div>' +
+      '<div class="field"><label class="field-label" for="nfProto">协议</label><select class="select" id="nfProto">' +
+        Object.keys(NODE_FORM).map(k => '<option value="' + k + '"' + (k === proto ? ' selected' : '') + '>' + esc(NODE_PROTO_ZH[k]) + '</option>').join('') + '</select></div>' +
+      '<div id="nfFields"></div><div id="nfErr"></div>',
+      '<button type="button" class="btn" id="caCancel">取消</button><button type="button" class="btn primary" id="nfSave">保存凭据</button>',
+      () => {
+        draw();
+        $('nfProto').addEventListener('change', (e) => { proto = e.target.value; draw(); });
+        $('caCancel').addEventListener('click', closeModal);
+        $('nfSave').addEventListener('click', async () => {
+          const c = caOk();
+          const f = { protocol: proto };
+          ['server', 'port'].concat(NODE_FORM[proto].map(x => x[0]), proto === 'vless-ws-tls' ? ['transport'] : []).forEach(k => { const v = val('nf_' + k); if (v) f[k] = v; });
+          const miss = [['server', 1], ['port', 1]].concat(NODE_FORM[proto].map(x => [x[0], x[2]])).filter(x => x[1] && !f[x[0]]);
+          if (miss.length || !c.ok) { $('nfErr').innerHTML = '<div class="field-err">' + (miss.length ? '请填写必填字段' : 'CA 指纹格式不正确') + '</div>'; return; }
+          if (c.raw && pinProtos.indexOf(proto) >= 0) f.ca_sha256 = c.raw;
+          try {
+            await api.mutate('secret_set', { ref: $('caRef').value, type: 'node', fields: f });
+            closeModal();
+            toast('节点凭据已保存（只写，不回显）');
+            try { S.secrets = (await api.query('secret_list')).items || S.secrets; } catch (_) { /* keep */ }
+            render();
+          } catch (e) { $('nfErr').innerHTML = errNotice(e); }
+        });
+      }, () => { document.querySelectorAll('#modalBody input').forEach(i => { i.value = ''; }); });
+  }
+
+  /* ---------------------------------------------------------------- 17. PAGE maintenance */
+  /* ACME status: derived from capabilities.acme, the intent's own-domain
+     configuration (CDN host names of the node export) and the latest
+     task_start_acme_renew result read through task_status. There is no
+     status.acme call. */
+  function acmeView() {
+    if (!hasCap('acme')) return null;
+    const hosts = [];
+    ((S.nezha && S.nezha.vps) || []).forEach(v => (v.hosts || []).forEach(h => hosts.push({ vps_id: v.id, host: h })));
+    const r = S.lastRenew;
+    let state = '未检查', cls = '';
+    if (r) {
+      if (r.state === 'ok') { state = '上次续期成功'; cls = 'green'; }
+      else { state = '上次续期失败' + (r.reason ? ' · ' + reasonText(r.reason) : ''); cls = 'amber'; }
+    }
+    return { hosts: hosts, state: state, cls: cls, last: r };
+  }
+
+  function renderMaintenance() {
+    const nz = S.nezha || { vps: [], lkg_at: '—', configured: false };
+    const c = caps();
+    const ac = acmeView();
+    const cleanupOn = hasCap('vps_cleanup');
+    const pinCount = S.secrets.filter(s => s.type === 'node').length;
+
+    $('viewHost').innerHTML =
+      '<div class="stack">' +
+        (!c
+          ? '<div class="notice" id="noCapsNotice"><span>当前路由器后端未声明 v1.3 能力（contract_max ≥ 3 与 capabilities）：CDN 部署、VPS 清理、证书续期、CA 指纹与网络预设入口已隐藏。</span></div>'
+          : '') +
+
+        '<section class="card"><div class="card-head"><div><h2 class="card-title">VPS 节点同步与一键部署</h2>' +
+            '<div class="card-sub">日常拉取仅用只读 PAT；部署使用一次性 PAT 内存直传 · 最近拉取 ' + esc(nz.lkg_at) + '</div></div>' +
+            '<div class="item-actions"><button type="button" class="btn sm" id="btnPull">立即拉取状态</button>' +
+            '<button type="button" class="btn primary sm" id="btnDeploy"' + (nz.vps.length ? '' : ' disabled') + '>+ 一键部署</button></div></div>' +
+          (nz.vps.length ? '' : '<div class="card-sub">' + (nz.configured ? '白名单内暂无服务器。' : '尚未配置节点面板，或尚未拉取。') + '</div>') +
+          '<div class="row-list">' + nz.vps.map(v =>
+            '<div class="item-row"><div class="item-main"><div class="item-title"><span class="dot ' + (v.status === 'online' ? 'green' : 'red') + '"></span>' +
+              '<span>#' + esc(v.id) + (v.name ? ' ' + esc(v.name) : '') + '</span><span class="pill ' + (v.status === 'online' ? 'green' : 'amber') + '">' + (v.status === 'online' ? '在线' : '离线') + '</span></div>' +
+              '<div class="item-meta">' + esc(v.load) + ' · 受管服务：' + esc(v.managed.length ? v.managed.map(p => PROTO_ZH[p] || p).join('、') : '无') + '</div></div>' +
+              '<div class="item-actions"><button type="button" class="btn sm btn-dep" data-id="' + esc(v.id) + '">部署</button>' +
+                (cleanupOn ? '<button type="button" class="btn ghost danger-text sm btn-cln" data-id="' + esc(v.id) + '">清理</button>' : '') +
+              '</div></div>').join('') + '</div>' +
+        '</section>' +
+
+        (ac
+          ? '<section class="card" id="cardAcme"><div class="card-head"><div><div class="card-title-row"><h2 class="card-title">自有域名证书（ACME）</h2>' +
+                '<span class="pill' + (ac.cls ? ' ' + ac.cls : '') + '" id="acmeState">' + esc(ac.state) + '</span></div>' +
+                '<div class="card-sub">CDN 源站证书由 VPS 上的定时器自动续期；此处可手动触发一次续期</div>' +
+                '<div class="card-sub" id="acmeScope">状态为本次会话内最近一次续期结果；刷新页面后清空</div></div></div>' +
+              (ac.hosts.length
+                ? '<div class="row-list">' + ac.hosts.map((h, i) =>
+                    '<div class="item-row"><div class="item-main"><div class="item-title"><span class="mono">' + esc(h.host) + '</span></div>' +
+                      '<div class="item-meta">VPS #' + esc(h.vps_id) + (ac.last && ac.last.at ? ' · 本次会话内最近一次续期结果：' + esc(ac.last.result_code || ac.last.state) + '（' + esc(ac.last.at) + '）' : '') + '</div></div>' +
+                      '<div class="item-actions"><button type="button" class="btn sm btn-renew" data-idx="' + i + '">立即续期</button></div></div>').join('') + '</div>'
+                : '<div class="card-sub">尚无使用自有域名的 CDN 节点；部署「VLESS + TLS 经 CDN」后会出现在这里。</div>') +
+            '</section>'
+          : '') +
+
+        (hasCap('ca_fingerprint')
+          ? '<section class="card" id="cardCa"><div class="card-head"><div><h2 class="card-title">节点 CA 指纹（可选）</h2>' +
+                '<div class="card-sub">节点使用自签或私有 CA 时，在节点凭据中写入 ca_sha256 以固定 TLS 证书；只写不回显</div></div>' +
+                '<div class="item-actions"><button type="button" class="btn sm" id="btnCaReplace"' + (pinCount ? '' : ' disabled') + '>录入节点凭据</button></div></div>' +
+              '<div class="card-sub">支持的协议：' + esc(capList('ca_fingerprint_protocols').map(p => NODE_PROTO_ZH[p] || p).join('、') || '—') + '</div>' +
+            '</section>'
+          : '') +
+
+        '<section class="card"><div class="card-head"><div><h2 class="card-title">快照与回滚</h2><div class="card-sub">回滚会重启代理内核，断网约 13–19 秒</div></div></div>' +
+          (S.snapshots.length ? '' : '<div class="card-sub">暂无快照。</div>') +
+          '<div class="row-list">' + S.snapshots.map(s =>
+            '<div class="item-row"><div class="item-main"><div class="item-title"><span class="mono">' + esc(s.id) + '</span></div>' +
+              '<div class="item-meta">' + esc(s.at) + '</div></div>' +
+              '<div class="item-actions"><button type="button" class="btn sm btn-rb" data-id="' + esc(s.id) + '">回滚到此</button></div></div>').join('') + '</div>' +
+        '</section>' +
+        techDetails() +
+      '</div>';
+
+    $('btnPull').addEventListener('click', () => runTask('拉取节点状态', 'task_start_nezha_pull', {}).catch(showError));
+    $('btnDeploy').addEventListener('click', () => openDeploy());
+    document.querySelectorAll('.btn-dep').forEach(b => b.addEventListener('click', () => openDeploy(Number(b.dataset.id))));
+    document.querySelectorAll('.btn-cln').forEach(b => b.addEventListener('click', () => openCleanup(Number(b.dataset.id))));
+    document.querySelectorAll('.btn-renew').forEach(b => b.addEventListener('click', () => openRenew(ac.hosts[Number(b.dataset.idx)])));
+    const cr = $('btnCaReplace'); if (cr) cr.addEventListener('click', openCaReplace);
+    document.querySelectorAll('.btn-rb').forEach(b => b.addEventListener('click', () => openRollback(b.dataset.id)));
+  }
+
+  function openRenew(h) {
+    let pat = '';
+    openModal('续期证书：' + h.host,
+      '<div class="notice" style="margin-bottom:12px;"><span>续期在 VPS 上执行；新证书完整后才替换旧证书，失败时 VPS 保留原证书。</span></div>' + patField('rnPat', ''),
+      '<button type="button" class="btn" id="rnC">取消</button><button type="button" class="btn primary" id="rnGo" disabled>立即续期</button>',
+      () => {
+        $('rnC').addEventListener('click', closeModal);
+        $('rnPat').addEventListener('input', (e) => { pat = e.target.value; $('rnGo').disabled = !patOk(pat); });
+        $('rnGo').addEventListener('click', () => {
+          const p = { vps_id: h.vps_id, host: h.host, pat: pat };
+          pat = '';
+          closeModal();
+          runTask('证书续期 · ' + h.host, 'task_start_acme_renew', p).catch(showError);
+        });
+      }, () => { pat = ''; });
+  }
+
+  function openRollback(id) {
+    openModal('回滚到 ' + id,
+      '<div class="notice red"><span><strong>断网提醒：</strong>回滚将重启代理内核，全屋网络中断约 <strong>13–19 秒</strong>。未生效的草稿会保留。</span></div>',
+      '<button type="button" class="btn" id="rbC">取消</button><button type="button" class="btn danger" id="rbGo">确认回滚</button>',
+      () => {
+        $('rbC').addEventListener('click', closeModal);
+        $('rbGo').addEventListener('click', () => { closeModal(); runTask('回滚到 ' + id, 'task_start_rollback', { snapshot: id }).catch(showError); });
+      });
+  }
+
+  /* ---------------------------------------------------------------- 18. router + render */
+  const ROUTES = { overview: renderOverview, routes: renderRoutes, inbound: renderInbound, maintenance: renderMaintenance };
+
+  function render() {
+    document.querySelectorAll('.nav-tab').forEach(a => a.classList.toggle('active', a.dataset.tab === S.route));
+    if (!api.isAuthed() || !S.status || !S.saved) {
+      $('viewHost').innerHTML = '<div class="card"><div class="card-sub">请先登录以读取路由器状态。</div></div>';
+      renderDirtyBar();
+      return;
+    }
+    if (!S.draft) S.draft = clone(S.saved);
+    (ROUTES[S.route] || renderOverview)();
+    renderDirtyBar();
+    renderBrand();
+  }
+
+  /* ---------------------------------------------------------------- 19. theme (memory only) + hash routing
+     The theme follows the system preference by default; the topbar switch
+     overrides it for this page view only (nothing is persisted). */
+  const THEMES = { light: 'argon-light', dark: 'argon-dark', classic: 'bootstrap' };
+  let themeChoice = 'auto';
+  const darkMq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  function applyTheme() {
+    const t = themeChoice === 'auto' ? ((darkMq && darkMq.matches) ? 'argon-dark' : 'argon-light') : THEMES[themeChoice];
+    document.body.setAttribute('data-theme', t || 'argon-light');
+  }
+  $('selTheme').addEventListener('change', (e) => { themeChoice = THEMES[e.target.value] ? e.target.value : 'auto'; applyTheme(); });
+  if (darkMq && typeof darkMq.addEventListener === 'function') darkMq.addEventListener('change', applyTheme);
+
+  function parseHash() {
+    const h = location.hash.replace(/^#\/?/, '');
+    const qi = h.indexOf('?');
+    const route = (qi >= 0 ? h.slice(0, qi) : h) || 'overview';
+    return { route: ROUTES[route] ? route : 'overview' };
+  }
+
+  window.addEventListener('hashchange', () => {
+    S.route = parseHash().route;
+    closeModal();
+    render();
+    window.scrollTo(0, 0);
+  });
+
+  /* ---------------------------------------------------------------- 20. boot */
+  (function boot() {
+    applyTheme();
+    S.route = parseHash().route;
+    render();
+    openLogin(false);
+  })();
+})();

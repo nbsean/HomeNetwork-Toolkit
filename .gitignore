@@ -67,4 +67,7 @@ __pycache__/
 # Playwright UI QA (tests/ui)
 tests/ui/node_modules/
 tests/ui/test-results/
+tests/homenet-web/ui/node_modules
+tests/homenet-web/ui/test-results/
+homenet-web/dist/
 tests/ui/playwright-report/
