@@ -26,10 +26,12 @@ import (
 //     limited to exactly the target server and hold nezha:server:exec and
 //     nezha:server:write, and the panel must list fs.write and server.exec.
 //     Anything else fails before the VPS is touched.
-//  2. fs.write of the packaged script to RemoteScript (0700) and a sha256
-//     check of the panel's reply.
-//  3. server.exec of the compile-time command template deployCommand;
-//     every argument is a whitelisted request field, shell-quoted.
+//  2. fs.write of the packaged script to the staging name RemoteScript +
+//     StageSuffix (0700) and a sha256 check of the panel's reply (on a
+//     mismatch the staging file is removed and nothing is renamed).
+//  3. server.exec of installPrefix (mv -f onto RemoteScript) followed by
+//     the compile-time command template deployCommand; every argument is
+//     a whitelisted request field, shell-quoted.
 //  4. (VPS side) the script writes ExportPath.
 //  5. the deploy PAT is cleared; the persisted read-only PAT pulls the
 //     export back through Pull (schema + sha256 checked LKG cache). With
@@ -333,7 +335,7 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 		{needPreflight, func() string { return d.preflight(ctx, s.Req.VPSID) },
 			"stage 1: deploy token limited to vps " + strconv.Itoa(s.Req.VPSID) + " with exec+write scope"},
 		{needUpload, func() string { return d.upload(ctx, s.Req.VPSID, s.Script) }, "stage 2: script written to the vps (sha256 verified)"},
-		{needExec, func() string { return d.exec(ctx, s.Req.VPSID, cmd) }, s.Req.stage3()},
+		{needExec, func() string { return d.exec(ctx, s.Req.VPSID, installPrefix(d.path)+cmd) }, s.Req.stage3()},
 	}
 	for i, st := range steps {
 		if b.short(ctx, st.need) {
@@ -536,15 +538,31 @@ func (d *deployer) upload(ctx context.Context, id int, script []byte) string {
 		Size   int    `json:"size"`
 		SHA256 string `json:"sha256"`
 	}
-	args := map[string]any{"server_id": id, "path": d.path, "content": string(script), "encoding": "utf8", "mode": "0700", "create_dirs": true}
+	args := map[string]any{"server_id": id, "path": d.path + StageSuffix, "content": string(script), "encoding": "utf8", "mode": "0700", "create_dirs": true}
 	// Read-side argv (--max-time 15): only server.exec takes the long one.
 	if err := d.tool(ctx, "fs.write", args, &r, false); err != nil {
 		return "fs_write_" + FailClass(err)
 	}
 	if r.Size != len(script) || r.SHA256 != ScriptSHA256(script) {
+		// Never renamed: best-effort removal of the staging file only.
+		var x execResult
+		_ = d.tool(ctx, "server.exec", map[string]any{"server_id": id, "cmd": "/bin/sh",
+			"args": []string{"-c", "rm -f " + shellQuote(d.path+StageSuffix)}, "timeout_seconds": 10}, &x, true)
 		return "fs_write_" + RejectTransport
 	}
 	return ""
+}
+
+// StageSuffix (v1.3 S2-A): fs.write targets the staging name <path>.new in
+// the same directory; only the stage 3 command renames it onto <path>
+// (rename(2), atomic within one filesystem), so a renewal timer or a
+// foreground run reading <path> never executes a partially rewritten file.
+const StageSuffix = ".new"
+
+// installPrefix is the fixed head of every stage 3 command: it runs only
+// after the sha256 check passed and is followed by the exec template.
+func installPrefix(path string) string {
+	return "mv -f " + shellQuote(path+StageSuffix) + " " + shellQuote(path) + " && "
 }
 
 // execResult is the server.exec structuredContent subset.
