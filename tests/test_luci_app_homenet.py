@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """P1 synthetic tests for luci-app-homenet.
 
 Validates the locked contract: menu/ACL JSON, read-only rpcd handler output,

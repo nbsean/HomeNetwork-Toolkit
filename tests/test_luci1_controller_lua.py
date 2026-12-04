@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Regression guards for the LuCI 1 controller and the luci-app-homenet
 maintainer scripts (PR-G3.1 P0: blank /cgi-bin/luci/admin on a LuCI 1 vendor firmware based on OpenWrt 21.02).
 
