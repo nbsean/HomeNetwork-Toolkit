@@ -1,6 +1,7 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # 路线图（HomeNetwork-Toolkit）
 
-## 已完成（`dev` 分支 · v0.3.1）
+## 历史（v0.3.x）
 
 > 说明：下文提到的 `xray/`、`sing-box/`、`docker/`、`ip-check/` 运维脚本不包含在公开仓库中，此处仅保留历史记录。
 
@@ -27,13 +28,15 @@
    - 统一配置备份管理与恢复（`backup/backup-manager.sh`）；
    - 安全基线只读审计与网络故障诊断闭环（`security/security-audit.sh`、`network/net-diag.sh`）。
 
-## 后续实机验证
+## 实机验证
 
-- 在隔离测试环境完成 `homenet` 全流程实机联调验证，待独立审计通过后再评估合入 `main`。
+- 各正式版本的实机验证范围与尚未覆盖的路径，见 [CHANGELOG.md](../CHANGELOG.md) 对应版本的「已知问题与限制」。
 
 ## 明确不做（Out of Scope）
 
 以下协议已确认**不在本仓库规划与支持范围内**：
-- **AnyTLS**（Out of Scope）
 - **TUIC v5**（Out of Scope）
-- **Shadowsocks 2022**（Out of Scope）
+
+---
+
+本文档以 GPL-3.0-or-later 授权发布。

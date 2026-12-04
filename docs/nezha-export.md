@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Nezha V2 节点导出格式（homenet.node-export v1）
 
 本文说明 VPS 侧导出文件的格式，以及路由器侧（`homenet`）如何通过 Nezha V2 MCP **只读**拉取它。路由器从不登录 VPS，也不在 VPS 上执行命令：它只调用 4 个只读工具，只读取一个固定文件。
@@ -157,3 +158,7 @@ doc["nodes_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
   - 若这种竞态留下一个没有 pid 文件的空 `cleanup.lock` 目录，之后的清理都会以「no valid pid」拒绝执行；确认没有清理在运行后，由操作员手动删除该目录即可（如 `rmdir /var/lib/homenet-deploy/cleanup.lock`）。
 - 清理**从不修改防火墙**（不调用 `ufw` / `nft` / `iptables` / `ip6tables` / `firewall-cmd`，即使只读），也不会关闭已手工放行的端口；只删除本脚本家族创建的文件，不触碰其它单元或文件（如 `xray.service`、`xray@.service`、`/usr/local/bin/xray`、`/etc/xray/*`）。
 - **路由器侧的已导入节点 / LKG 缓存不会被清理**：`--remove` / `--uninstall` 只改 VPS。已通过 `nezha_import` 导入该节点的凭据与意图、以及拉取的 LKG 缓存仍留在路由器上，需要时在 LuCI 中手动删除该节点后再 `sync` / `apply`。
+
+---
+
+本文档以 GPL-3.0-or-later 授权发布。

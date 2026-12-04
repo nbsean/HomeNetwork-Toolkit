@@ -7,7 +7,7 @@
 
 1. **域名与 CDN**：一个解析到 VPS（或 CDN 回源到 VPS）的域名，即 `--host`。CDN 需开启 WebSocket（`ws`）或 HTTP/2 回源（`xhttp`），回源端口与 `--port` 一致（443 或 1024–65535）。
 2. **证书**：该域名的有效 TLS 证书与私钥，PEM 格式，放在 VPS 上的 `/etc/homenet-xray/tls/<host>.crt` 与 `/etc/homenet-xray/tls/<host>.key`。脚本只检查、引用这两个文件，从不生成、复制或删除它们。**CDN 模式不生成自签证书**；证书缺失、不可读或不是 PEM 时，部署在改动任何文件之前失败。v1.3 B3 的 VPS 侧 ACME 会通过脚本中的 `tls_cert_hook` 签发与续期这对文件。
-   - 配对与握手检查（v1.3 A3h）：部署前核对证书公钥与私钥公钥一致，不一致时以非零退出且不改动任何文件；服务（重新）启动并通过端口归属检查后，再用 `timeout 5 openssl s_client` 与 `127.0.0.1:<端口>`（SNI 为 `--host`）握手，对端证书须与已安装证书一致（比对 DER 的 sha256，不依赖 CA 信任），否则以非零退出且不记录这对证书（下次部署会再次重启）。VPS 上须有 `openssl` 与 `timeout`，缺少时部署直接失败。
+   - 配对与握手检查（`homenet` 1.0.0-31 起）：部署前核对证书公钥与私钥公钥一致，不一致时以非零退出且不改动任何文件；服务（重新）启动并通过端口归属检查后，再用 `timeout 5 openssl s_client` 与 `127.0.0.1:<端口>`（SNI 为 `--host`）握手，对端证书须与已安装证书一致（比对 DER 的 sha256，不依赖 CA 信任），否则以非零退出且不记录这对证书（下次部署会再次重启）。VPS 上须有 `openssl` 与 `timeout`，缺少时部署直接失败。
 3. **防火墙**：脚本从不修改防火墙，需要时由管理员自行放行 TCP 端口。
 
 ## 部署
@@ -83,7 +83,7 @@ exec /var/lib/homenet-deploy/deploy-node.sh --protocol 'vless-ws-tls' --port '<P
 - `tests/test_vps_deploy_script.py`：WS / XHTTP 部署、重复部署零改动、证书续期只重启、缺证书时零改动失败（不生成自签证书）、非法输入零改动拒绝、三协议并存、`--remove vless-ws-tls` 幂等且保留证书、`--uninstall`、封印不一致时重建。
 - Go：`internal/nezha`（参数校验、命令模板、导出解析与导入）、`internal/vault`（字段闭集）、`internal/compiler`（生成结果、XHTTP 内核门槛、`tls_bypass`）、`internal/surface`（ubus 参数闭集与命令行参数）。
 - G2：`v4-wstls-base.yaml` 在 v1.19.2 与 v1.19.34 上执行 `mihomo -t`；`v4-wstls-xhttp.yaml` 在 v1.19.34 上执行 `mihomo -t`，在 v1.19.2 上由编译器拒绝。
-- 实机部署（VPS、CDN、真实证书）尚未验证（NOT_TESTED，Stage 1 不接触硬件）。
+- 实机：v1.3.0 在测试 VPS 上用测试 CA 签发的证书验证了部署、TLS 握手与 WebSocket 升级；经 CDN 以及使用公共 CA 证书的部署尚未验证（NOT_TESTED）。
 
 ## 可选 CA 证书指纹（v1.3 B3a）
 

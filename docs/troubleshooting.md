@@ -1,6 +1,7 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # 故障排查
 
-本页收录与网络环境相关、但 HomeNet 本身不会自动检测的常见问题（v1.2.0 起）。HomeNet 目前不提供这些项的自动探测，计划在 v1.2.1 之后的版本中再考虑。
+本页收录与网络环境相关、但 HomeNet 本身不会自动检测的常见问题（v1.2.0 起）。HomeNet 目前不提供这些项的自动探测，计划在后续版本中再考虑。
 
 ## 1. 硬件加速与 TUN 模式冲突
 
@@ -39,3 +40,7 @@
 - 让路由器自身流量也经过代理（OpenClash 的路由器本机代理，`router_self_proxy`）时，路由器的更新检查、订阅下载、NTP 等流量也会再走一次代理出口，在同一条上行上叠加。
 
 **建议**：蜂窝单上行时保持 `tcp-concurrent: false`（HomeNet 生成的配置默认就是 `false`），并关闭路由器本机代理；需要时可以在意图中调大 `general.health_interval_s`，减少健康检查流量。
+
+---
+
+本文档以 GPL-3.0-or-later 授权发布。

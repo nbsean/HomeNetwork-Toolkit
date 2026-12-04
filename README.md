@@ -46,8 +46,8 @@ HomeNetwork-Toolkit 是一套面向 OpenWrt 家庭路由器的声明式运维工
 |---|---|
 | `homenet`（IPK `homenet`） | Go 编写、`CGO_ENABLED=0` 静态链接的单一二进制，安装为 `/usr/bin/homenet`。同一个文件既是命令行工具，也是 rpcd 后端（通过 `/usr/libexec/rpcd/homenet` 软链被调用时进入 rpcd 模式）。 |
 | rpcd ubus 插件 | 对象名 `homenet`。只读方法有 `status`、`audit`、`snapshots`、`intent_get`、`secret_list`、`audit_v4`、`render_report`、`nezha_status` 等；写方法以 `task_start_*` 异步任务或带锁的配置写入实现，访问权限由 rpcd ACL 控制。 |
-| `luci-app-homenet` | LuCI 1 / LuCI 2 双外壳。检测到 `rpc.js` 时视为 LuCI 2，由 JS 视图渲染；否则由 Lua 控制器注册同名页面。两套外壳调用同一组 ubus 方法，执行同一份 ACL。自 1.0.0-20（开发版）起只含状态卡片、安全审计与快照页，以及打开 `homenet-web` 的入口。 |
-| `homenet-web`（开发版，推荐） | 独立的完整控制台：专用 uhttpd 实例只监听 LAN 地址（默认端口 8090），提供离线单页应用，经同源 `/ubus` 调用 rpcd，不依赖 LuCI。见 [docs/homenet-web.md](docs/homenet-web.md)。 |
+| `luci-app-homenet` | LuCI 1 / LuCI 2 双外壳。检测到 `rpc.js` 时视为 LuCI 2，由 JS 视图渲染；否则由 Lua 控制器注册同名页面。两套外壳调用同一组 ubus 方法，执行同一份 ACL。自 1.0.0-20 起（v1.3.0 发布版为 1.0.0-21）只含状态卡片、安全审计与快照页，以及打开 `homenet-web` 的入口。 |
+| `homenet-web`（v1.3.0 起，推荐） | 独立的完整控制台：专用 uhttpd 实例只监听 LAN 地址（默认端口 8090），提供离线单页应用，经同源 `/ubus` 调用 rpcd，不依赖 LuCI。见 [docs/homenet-web.md](docs/homenet-web.md)。 |
 | v3 / v4 模式 | 判定依据是 `/etc/homenet/intent.json`（可用 `HOMENET_ETC` 覆盖目录）是否存在。**不存在**时为 v3，沿用 `secrets.yaml` 加模板渲染的路径；**存在且有效**时为 v4，走意图编译器；**存在但无效**时拒绝执行 sync/apply，也不会回退到 v3。 |
 
 ## 功能矩阵
@@ -71,8 +71,8 @@ HomeNetwork-Toolkit 是一套面向 OpenWrt 家庭路由器的声明式运维工
 | Smart 改写容忍 | OpenClash 开启 Smart 时，会把渲染出的 `url-test` / `load-balance` 组改写为 `smart`。v4 运行时漂移检查只容忍这一种改写（PR #14） | 已发布 · 1.0.0-12 |
 | DNS 跟随落地组 | 编译器按规则顺序生成 `nameserver-policy`，让远端 DoH 带上 `#<落地组>` 跟随对应出口；`respect-rules: false`；国内与直连优先的目标走国内 DoH。运行时 DNS 段同样纳入漂移检查（PR #16） | 已发布 · 1.0.0-13 |
 | LuCI 1 / LuCI 2 双支持 | LuCI 2 使用 JS 视图，LuCI 1 使用 Lua 控制器加 `.htm`。v1.2.0 菜单包括“运行总览”“安全审计与快照”“HomeNet 控制台” | 已发布（luci-app-homenet 1.0.0-18） |
-| 独立控制台 `homenet-web` | 完整控制台从 LuCI 移到独立软件包：只监听 LAN 的专用 uhttpd（端口在 `/etc/config/homenet_web` 配置，默认 8090），自带 rpcd ACL，不依赖 LuCI | 开发中（homenet-web 1.0.0-1） |
-| LuCI 状态卡片与控制台入口 | `luci-app-homenet` 精简为只读状态卡片（运行状态、当前代际、v3/v4 模式、审计失败/告警计数）加“打开 HomeNet 控制台”按钮（链接到当前路由器地址的 `homenet-web` 端口）；未安装 `homenet-web` 时显示安装提示，基本状态照常可看 | 开发中（luci-app-homenet 1.0.0-20） |
+| 独立控制台 `homenet-web` | 完整控制台从 LuCI 移到独立软件包：只监听 LAN 的专用 uhttpd（端口在 `/etc/config/homenet_web` 配置，默认 8090），自带 rpcd ACL，不依赖 LuCI | 已发布（homenet-web 1.0.0-2） |
+| LuCI 状态卡片与控制台入口 | `luci-app-homenet` 精简为只读状态卡片（运行状态、当前代际、v3/v4 模式、审计失败/告警计数）加“打开 HomeNet 控制台”按钮（链接到当前路由器地址的 `homenet-web` 端口）；未安装 `homenet-web` 时显示安装提示，基本状态照常可看 | 已发布（luci-app-homenet 1.0.0-21） |
 | 只读体检与辅助脚本 | `homenet doctor`（内存/OOM、fw3/fw4 WAN 端口边界、Fake-IP/DNS 等）；`homenet backup` / `audit` / `diag` 调用随包安装的 bash 脚本 | 已发布 · 1.0.0-4 |
 | 运行环境检测 | `homenet doctor --env`（含内核 `-t` 能力探测，可用内存低于 48 MiB 时跳过）和每次 `sync` 结束时，只读检测 OpenClash、内核版本与能力、依赖、防火墙、空间与内存，结果缓存到 `/tmp/homenet/envcheck.json`。`status` 只读取该缓存并以 `env` 字段返回，LuCI 概览显示“运行环境”卡片 | 已发布 · 1.0.0-15 |
 | `pull-vps` / `export` | 通过受限 SSH 拉取 VPS 参数并回填 v3 `secrets.yaml`；导出单文件 OpenClash YAML（v3 路径） | 已发布 · 1.0.0-4 |
@@ -112,23 +112,16 @@ sh homenet-web/build-ipk.sh ./ipk
 
 ### 2. 安装
 
-把下载的两个 IPK（或自行构建时 `./ipk` 中的两个文件）复制到路由器，然后执行：
+把下载的 IPK（或自行构建时 `./ipk` 中的文件）复制到路由器。当前正式版本 v1.3.0 推荐同时安装后端、独立控制台和 LuCI 状态卡片：
 
 ```sh
 opkg update            # 用于从软件源解析 bash 依赖
-opkg install ./homenet_1.0.0-24_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-18_all.ipk
-```
-
-`luci-app-homenet` 安装后会清理 LuCI 缓存并重载 rpcd。以上为当前正式版本 v1.2.0 的安装方式。
-
-**开发版（`dev` 分支，尚未发布）**：自行构建后，推荐同时安装后端、独立控制台和 LuCI 状态卡片：
-
-```sh
-opkg update
-opkg install ./homenet_1.0.0-30_aarch64_cortex-a53.ipk \
+opkg install ./homenet_1.0.0-31_aarch64_cortex-a53.ipk \
   ./homenet-web_1.0.0-2_all.ipk \
   ./luci-app-homenet_1.0.0-21_all.ipk
 ```
+
+`homenet` 按路由器架构选择 `homenet_1.0.0-31_<arch>.ipk`（`aarch64_cortex-a53` / `aarch64_generic` / `x86_64`）。`luci-app-homenet` 安装后会清理 LuCI 缓存并重载 rpcd。
 
 - `homenet`：后端（必需）。
 - `homenet-web`：完整控制台（推荐），浏览器打开 `http://<路由器 LAN 地址>:8090/`；端口与开关见 [docs/homenet-web.md](docs/homenet-web.md)。
@@ -164,11 +157,11 @@ homenet apply                        # 发布当前暂存代际（也可加 --ge
 
 ### 4. LuCI 入口
 
-**服务 → HomeNet**（路径 `admin/services/homenet`）：v1.2.0 为运行总览、安全审计与快照、HomeNet 控制台；开发版 `luci-app-homenet` 1.0.0-20 起为运行总览（状态卡片与“打开 HomeNet 控制台”入口）和安全审计与快照，完整控制台由 `homenet-web` 提供（其 ACL 组为 `homenet-web` / `-diag` / `-admin`，方法划分相同）。具体能看到哪些页面、能执行哪些操作，取决于账号被授予的 rpcd ACL 组：
+**服务 → HomeNet**（路径 `admin/services/homenet`）：v1.3.0（`luci-app-homenet` 1.0.0-20 起）为运行总览（状态卡片与“打开 HomeNet 控制台”入口）和安全审计与快照，完整控制台由 `homenet-web` 提供（其 ACL 组为 `homenet-web` / `-diag` / `-admin`，方法划分相同，另加 `session.access` / `session.destroy`）；v1.2.0 及更早版本另有 LuCI 内的“HomeNet 控制台”。具体能看到哪些页面、能执行哪些操作，取决于账号被授予的 rpcd ACL 组：
 
 | ACL 组 | 权限 |
 |---|---|
-| `luci-app-homenet` | 只读：状态、审计、快照、任务状态、意图与凭据元数据、Nezha 状态；开发版另可读取 `homenet_web` 的 UCI 配置（入口端口） |
+| `luci-app-homenet` | 只读：状态、审计、快照、任务状态、意图与凭据元数据、Nezha 状态；1.0.0-20 起另可读取 `homenet_web` 的 UCI 配置（入口端口） |
 | `luci-app-homenet-diag` | 发起探活任务、Nezha 拉取任务 |
 | `luci-app-homenet-admin` | sync / apply / rollback 任务、意图与凭据写入、入站轮换与导出、Nezha 导入、VPS 部署 |
 
@@ -222,7 +215,7 @@ homenet apply                        # 发布当前暂存代际（也可加 --ge
 - `main` 是审核主线，`dev` 是开发分支。所有改动都以 PR 形式提交到 `dev`，不要直接推送到 `main` 或 `dev`。
 - 提交前确认 CI 全部通过（Go 测试、Python/JS 测试、OpenWrt rootfs 安装测试、敏感信息扫描）。
 - 文本文件统一使用 UTF-8（无 BOM）和 LF 换行。
-- 更新记录与当前版本（v1.2.0）的已知问题见 [CHANGELOG.md](CHANGELOG.md)，路线图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+- 更新记录与当前版本（v1.3.0）的已知问题见 [CHANGELOG.md](CHANGELOG.md)，路线图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 许可证
 
