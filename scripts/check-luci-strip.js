@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Zero-dependency proof that the luci-app-homenet build-time strip
-// (luci-app-homenet/build-ipk.sh STRIP_AWK) changed no code.
+// (luci-app-homenet/strip.awk, run by build-ipk.sh) changed no code.
 //
 // Usage: node scripts/check-luci-strip.js <htdocs dir> <payload www dir>
 //
@@ -11,9 +11,9 @@
 //        this token" flag of every token (automatic semicolon insertion only
 //        depends on whether a line terminator separates two tokens).
 //   css: comments removed and whitespace runs collapsed, both sides identical.
-// It also asserts that each shipped file is no larger than its source and that
-// hn.css keeps the nezha-dash / @hamster1963 attribution in its first two
-// lines. Exit 1 on any difference. Syntax is checked separately (node --check).
+// It also asserts that each shipped file is no larger than its source and, for
+// any hn.css (none ships since v1.3 S2-C), that the nezha-dash / @hamster1963
+// attribution stays in its first two lines. Exit 1 on any difference. Syntax is checked separately (node --check).
 'use strict';
 
 const fs = require('fs');

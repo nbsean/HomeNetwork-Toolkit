@@ -1,21 +1,25 @@
 <%+header%>
 <%
+-- SPDX-License-Identifier: GPL-3.0-or-later
 local util = require "luci.util"
 local jsonc = require "luci.jsonc"
 
--- Read-only admin page. Every backend call runs under the logged-in LuCI
--- session and the same rpcd ACL that guards /ubus: the session id comes from
+-- HomeNet status card (LuCI 1), read-only: runtime state, current
+-- generation, mode and audit summary, plus a launcher for the standalone
+-- homenet-web console (port from UCI homenet_web.main.port, default 8090).
+-- Every backend call runs under the logged-in LuCI session and the same rpcd
+-- ACL that guards /ubus: the session id comes from
 -- luci.dispatcher.context.authsession (set by dispatch() after the sysauth
--- cookie was validated), "session access" is asked in-process through
+-- session was validated), "session access" is asked in-process through
 -- luci.util.ubus (libubus binding, no shell, no command line), and only an
--- explicit access == true lets the homenet method run. Without a session or
--- without luci.util.ubus the page reports "unavailable"; it never falls back
--- to a root-privileged call. Reference: openwrt/luci openwrt-21.02
+-- explicit access == true lets the call run. Without a session or without
+-- luci.util.ubus the page reports "unavailable"; it never falls back to a
+-- root-privileged call. Reference: openwrt/luci openwrt-21.02
 -- modules/luci-base/luasrc/dispatcher.lua (dispatch, _cbi has_uci_access),
 -- libs/luci-lib-base/luasrc/util.lua (ubus); openwrt/rpcd session.c
 -- (rpc_handle_access). No user input, no UCI writes, no service restart; the
 -- session id is never rendered, logged or passed on a command line.
-local function homenet_call(method)
+local function acl_call(scope, object, fn, obj, method, args)
 	local okd, disp = pcall(require, "luci.dispatcher")
 	local ctx = okd and type(disp) == "table" and disp.context or nil
 	local sid = ctx and ctx.authsession
@@ -24,9 +28,9 @@ local function homenet_call(method)
 	end
 	local oka, acl = pcall(util.ubus, "session", "access", {
 		ubus_rpc_session = sid,
-		scope = "ubus",
-		object = "homenet",
-		["function"] = method
+		scope = scope,
+		object = object,
+		["function"] = fn
 	})
 	sid = nil
 	if not oka then
@@ -35,11 +39,15 @@ local function homenet_call(method)
 	if type(acl) ~= "table" or acl.access ~= true then
 		return nil, "denied"
 	end
-	local okc, data = pcall(util.ubus, "homenet", method, {})
+	local okc, data = pcall(util.ubus, obj, method, args)
 	if not okc or type(data) ~= "table" then
 		return nil, "error"
 	end
 	return data
+end
+
+local function homenet_call(method)
+	return acl_call("ubus", "homenet", method, "homenet", method, {})
 end
 
 local function v(x)
@@ -47,34 +55,65 @@ local function v(x)
 	return tostring(x)
 end
 
+local function count(x)
+	if type(x) == "number" and x >= 0 and x == math.floor(x) then return x end
+	return nil
+end
+
 local s, s_err = homenet_call("status")
+local a = homenet_call("audit_v4")
+local a_ok = type(a) == "table" and a.ok ~= false and type(a.summary) == "table"
+	and count(a.summary.fail) ~= nil and count(a.summary.warn) ~= nil
+
+local modes = { v4 = "v4（意图编排）", v3 = "v3（模板配置）", invalid = "无效（已保存的策略未生效）" }
+local mode = "未知"
+local generation = nil
+if a_ok then
+	mode = modes[a.mode] or v(a.mode)
+	if type(a.generation_id) == "string" and a.generation_id ~= "" then generation = a.generation_id end
+end
+if not generation and s and type(s.tx) == "table" and type(s.tx.generation_id) == "string" and s.tx.generation_id ~= "" then
+	generation = s.tx.generation_id
+end
+
+-- homenet-web: absent (no config / no read access), disabled, invalid, ready.
+local web, port = "absent", nil
+local w = acl_call("uci", "homenet_web", "read", "uci", "get", { config = "homenet_web", section = "main" })
+if type(w) == "table" and type(w.values) == "table" then
+	local vals = w.values
+	local raw = vals.port
+	if raw == nil or raw == "" then raw = "8090" end
+	if vals.enabled == "0" then
+		web = "disabled"
+	elseif type(raw) == "string" and raw:match("^[1-9]%d%d%d%d?$") then
+		port = tonumber(raw)
+		if port < 1024 or port > 65535 or port == 80 or port == 443 or port == 9090 then
+			web, port = "invalid", nil
+		else
+			web = "ready"
+		end
+	else
+		web = "invalid"
+	end
+end
 %>
 
-<h2><%:HomeNet 运行总览%></h2>
+<h2><%:HomeNet%></h2>
 
+<div class="cbi-section">
+<h3><%:运行状态%></h3>
 <% if s and s.ok then
-	local cfg = s.config or {}
-	local runtime = s.runtime or {}
-	local mem = s.memory or {}
-	local oom = s.oom or {}
-	local uci = s.uci or {}
-	local tx = s.tx or {}
+	local runtime = type(s.runtime) == "table" and s.runtime or {}
 %>
 <table class="table">
-	<tr class="tr table-titles"><th class="th" width="34%"><%:配置态%></th><th class="th"><%:值%></th></tr>
-	<tr class="tr"><td class="td"><%:配置状态%></td><td class="td"><%=util.pcdata(v(cfg.state))%></td></tr>
-	<tr class="tr"><td class="td"><%:加载态%></td><td class="td"><%=util.pcdata(v(cfg.loaded_state))%></td></tr>
-	<tr class="tr"><td class="td"><%:运行配置路径%></td><td class="td"><code><%=util.pcdata(v(cfg.config_path))%></code></td></tr>
-	<tr class="tr"><td class="td"><%:服务状态%></td><td class="td"><%=util.pcdata(v(runtime.state))%></td></tr>
-	<tr class="tr"><td class="td"><%:核心 PID%></td><td class="td"><%=util.pcdata(v(runtime.pid))%></td></tr>
-	<tr class="tr"><td class="td"><%:内存状态%></td><td class="td"><%=util.pcdata(v(mem.state))%></td></tr>
-	<tr class="tr"><td class="td"><%:OOM 计数%></td><td class="td"><%=util.pcdata(v(oom.count))%></td></tr>
-	<tr class="tr"><td class="td"><%:enable%></td><td class="td"><%=util.pcdata(v(uci.enable))%></td></tr>
-	<tr class="tr"><td class="td"><%:smart_enable%></td><td class="td"><%=util.pcdata(v(uci.smart_enable))%></td></tr>
-	<tr class="tr"><td class="td"><%:core_type%></td><td class="td"><%=util.pcdata(v(uci.core_type))%></td></tr>
-	<tr class="tr"><td class="td"><%:operation_mode%></td><td class="td"><%=util.pcdata(v(uci.operation_mode))%></td></tr>
-	<tr class="tr"><td class="td"><%:mixed_port%></td><td class="td"><%=util.pcdata(v(uci.mixed_port))%></td></tr>
-	<tr class="tr"><td class="td"><%:事务状态%></td><td class="td"><%=util.pcdata(v(tx.state))%></td></tr>
+	<tr class="tr"><td class="td" width="34%"><%:服务状态%></td><td class="td"><%=util.pcdata(v(runtime.state))%></td></tr>
+	<tr class="tr"><td class="td"><%:当前代际%></td><td class="td"><code><%=util.pcdata(generation or "尚未生成")%></code></td></tr>
+	<tr class="tr"><td class="td"><%:配置模式%></td><td class="td"><%=util.pcdata(mode)%></td></tr>
+	<% if a_ok then %>
+	<tr class="tr"><td class="td"><%:安全审计%></td><td class="td"><%:失败%> <strong><%=util.pcdata(v(a.summary.fail))%></strong> · <%:告警%> <strong><%=util.pcdata(v(a.summary.warn))%></strong></td></tr>
+	<% else %>
+	<tr class="tr"><td class="td"><%:安全审计%></td><td class="td"><%:审计不可用%></td></tr>
+	<% end %>
 </table>
 <% elseif s_err == "denied" then %>
 <p class="alert-message warning"><%:当前账号无权查看（需要 luci-app-homenet 读权限）%></p>
@@ -83,6 +122,32 @@ local s, s_err = homenet_call("status")
 <% else %>
 <p class="alert-message warning"><%:无法读取状态（ubus:homenet）%></p>
 <% end %>
+<p class="cbi-section-note"><%:本页只读；修改配置请使用 HomeNet 控制台。%></p>
+</div>
+
+<div class="cbi-section">
+<h3><%:HomeNet 控制台%></h3>
+<% if web == "ready" then %>
+<p><a class="btn cbi-button cbi-button-action" id="hn-launch" href="#" data-port="<%=port%>" target="_blank" rel="noopener noreferrer" hidden><%:打开 HomeNet 控制台%></a></p>
+<p class="cbi-section-note" id="hn-launch-note"><%:在浏览器中打开%> <code>http://&lt;<%:路由器 LAN 地址%>&gt;:<%=port%>/</code> <%:，需要用路由器账户登录。%></p>
+<script>
+(function () {
+	var a = document.getElementById('hn-launch');
+	var h = window.location.hostname;
+	if (!a || !(/^[A-Za-z0-9.-]{1,253}$/.test(h) || /^\[[0-9A-Fa-f:.]{2,45}\]$/.test(h))) return;
+	a.setAttribute('href', 'http://' + h + ':' + a.getAttribute('data-port') + '/');
+	a.hidden = false;
+}());
+</script>
+<% elseif web == "disabled" then %>
+<p><%:homenet-web 已安装但未启用（/etc/config/homenet_web 中 enabled 为 0）。%></p>
+<% elseif web == "invalid" then %>
+<p><%:homenet-web 的端口配置无效，服务不会启动；请检查 /etc/config/homenet_web 中的 port。%></p>
+<% else %>
+<p><%:安装 homenet-web 以使用完整控制台：%></p>
+<p><code>opkg install ./homenet-web_*_all.ipk</code></p>
+<% end %>
+</div>
 
 <p><a href="#" onclick="window.location.reload(); return false;"><%:刷新%></a></p>
 

@@ -56,6 +56,8 @@ ALL_SOURCES = [
     os.path.abspath(__file__),
 ]
 
+# T-C v1.3 S2-C: the full console (console.js/.htm, homenet/hn-*.js, hn.css)
+# moved to homenet-web; luci-app-homenet ships the status card + audit only.
 EXPECTED_INSTALL = [
     ("usr/share/rpcd/acl.d/luci-app-homenet.json", "0644"),
     ("usr/share/luci/menu.d/luci-app-homenet.json", "0644"),
@@ -64,16 +66,6 @@ EXPECTED_INSTALL = [
     ("usr/lib/lua/luci/controller/homenet.lua", "0644"),
     ("usr/lib/lua/luci/view/homenet/overview.htm", "0644"),
     ("usr/lib/lua/luci/view/homenet/audit.htm", "0644"),
-    ("www/luci-static/resources/view/homenet/console.js", "0644"),
-    ("www/luci-static/resources/homenet/hn-core.js", "0644"),
-    ("www/luci-static/resources/homenet/hn-qr.js", "0644"),
-    ("www/luci-static/resources/homenet/hn-common.js", "0644"),
-    ("www/luci-static/resources/homenet/hn-app.js", "0644"),
-    ("www/luci-static/resources/homenet/hn.css", "0644"),
-    ("usr/lib/lua/luci/view/homenet/console.htm", "0644"),
-    ("www/luci-static/resources/homenet/hn-orchestrate.js", "0644"),  # T-C UI-2
-    ("www/luci-static/resources/homenet/hn-inbound.js", "0644"),  # T-C UI-2
-    ("www/luci-static/resources/homenet/hn-nezha.js", "0644"),  # T-C UI-2
 ]
 
 # T-C (go engine): the rpcd handler entry is now a symlink to the Go backend.
@@ -313,8 +305,10 @@ class TestLuciAppHomenet(unittest.TestCase):
         self.assertEqual(set(acl.keys()), set(({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status")), "luci-app-homenet-diag": ("write", ("task_start_probe", "task_start_nezha_pull")), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete", "inbound_rotate", "inbound_export", "nezha_import", "task_start_vps_deploy", "task_start_vps_cleanup", "task_start_acme_renew"))})))  # T-C G3: exactly 3 groups (read / diag / admin)  # T-C V2-1: + intent_get/secret_list (read), intent_set/secret_set/secret_delete (admin)  # T-C V2-2: + audit_v4/render_report (read)  # T-C V2-3: + inbound_rotate/inbound_export (admin)  # T-C V2-4: + nezha_status (read), task_start_nezha_pull (diag), nezha_import (admin)  # T-C V2-5: + task_start_vps_deploy (admin)  # B4: + task_start_vps_cleanup (admin)  # v1.3 B3b: + task_start_acme_renew (admin)
         group = acl["luci-app-homenet"]
         self.assertEqual(set(group.keys()), {"description", "read"})
-        self.assertEqual(set(group["read"].keys()), {"ubus"})
-        self.assertEqual({name: (set(acl[name][spec[0]]["ubus"].keys()), sorted(acl[name][spec[0]]["ubus"]["homenet"])) for name, spec in ({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status")), "luci-app-homenet-diag": ("write", ("task_start_probe", "task_start_nezha_pull")), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete", "inbound_rotate", "inbound_export", "nezha_import", "task_start_vps_deploy", "task_start_vps_cleanup", "task_start_acme_renew"))}).items()}, {name: ({"homenet"}, sorted(spec[1])) for name, spec in ({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status")), "luci-app-homenet-diag": ("write", ("task_start_probe", "task_start_nezha_pull")), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete", "inbound_rotate", "inbound_export", "nezha_import", "task_start_vps_deploy", "task_start_vps_cleanup", "task_start_acme_renew"))}).items()})  # T-C G3: per group ubus objects == {homenet} and exact method set; each method in exactly one group  # T-C V2-1: + intent_get/secret_list (read), intent_set/secret_set/secret_delete (admin)  # T-C V2-2: + audit_v4/render_report (read)  # T-C V2-3: + inbound_rotate/inbound_export (admin)  # T-C V2-4: + nezha_status (read), task_start_nezha_pull (diag), nezha_import (admin)  # T-C V2-5: + task_start_vps_deploy (admin)  # B4: + task_start_vps_cleanup (admin)  # v1.3 B3b: + task_start_acme_renew (admin)
+        self.assertEqual(set(group["read"].keys()), {"ubus", "uci"})  # T-C v1.3 S2-C: + homenet_web UCI read (launcher port)
+        self.assertEqual(group["read"]["uci"], ["homenet_web"])
+        self.assertEqual(group["read"]["ubus"]["uci"], ["get"])
+        self.assertEqual({name: (set(acl[name][spec[0]]["ubus"].keys()) - ({"uci"} if name == "luci-app-homenet" else set()), sorted(acl[name][spec[0]]["ubus"]["homenet"])) for name, spec in ({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status")), "luci-app-homenet-diag": ("write", ("task_start_probe", "task_start_nezha_pull")), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete", "inbound_rotate", "inbound_export", "nezha_import", "task_start_vps_deploy", "task_start_vps_cleanup", "task_start_acme_renew"))}).items()}, {name: ({"homenet"}, sorted(spec[1])) for name, spec in ({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status")), "luci-app-homenet-diag": ("write", ("task_start_probe", "task_start_nezha_pull")), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete", "inbound_rotate", "inbound_export", "nezha_import", "task_start_vps_deploy", "task_start_vps_cleanup", "task_start_acme_renew"))}).items()})  # T-C G3: per group ubus objects == {homenet} and exact method set; each method in exactly one group  # T-C V2-1: + intent_get/secret_list (read), intent_set/secret_set/secret_delete (admin)  # T-C V2-2: + audit_v4/render_report (read)  # T-C V2-3: + inbound_rotate/inbound_export (admin)  # T-C V2-4: + nezha_status (read), task_start_nezha_pull (diag), nezha_import (admin)  # T-C V2-5: + task_start_vps_deploy (admin)  # B4: + task_start_vps_cleanup (admin)  # v1.3 B3b: + task_start_acme_renew (admin)
         raw_acl = _read(ACL_JSON).lower()
         self.assertTrue(not any(m.startswith("task_start_") for m in group["read"]["ubus"]["homenet"]) and "write" not in group and all(set(acl[n].keys()) == {"description", "write"} for n in ({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status")), "luci-app-homenet-diag": ("write", ("task_start_probe", "task_start_nezha_pull")), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete", "inbound_rotate", "inbound_export", "nezha_import", "task_start_vps_deploy", "task_start_vps_cleanup", "task_start_acme_renew"))}) if n != "luci-app-homenet"))  # T-C G3: read group has no task_start_* and no write; write only in diag/admin  # T-C V2-1: + intent_get/secret_list (read), intent_set/secret_set/secret_delete (admin)  # T-C V2-2: + audit_v4/render_report (read)  # T-C V2-3: + inbound_rotate/inbound_export (admin)  # T-C V2-4: + nezha_status (read), task_start_nezha_pull (diag), nezha_import (admin)  # T-C V2-5: + task_start_vps_deploy (admin)  # B4: + task_start_vps_cleanup (admin)  # v1.3 B3b: + task_start_acme_renew (admin)
         self.assertNotIn('"file"', raw_acl)
@@ -326,9 +320,8 @@ class TestLuciAppHomenet(unittest.TestCase):
                 "admin/services/homenet",
                 "admin/services/homenet/overview",
                 "admin/services/homenet/audit",
-                "admin/services/homenet/console",
             },
-        )
+        )  # T-C v1.3 S2-C: console entry removed
         root = menu["admin/services/homenet"]
         self.assertEqual(root["title"], "HomeNet")
         self.assertEqual(root["action"]["type"], "alias")
@@ -1026,7 +1019,7 @@ class TestLuciAppHomenet(unittest.TestCase):
                 timeout=120,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            ipk = os.path.join(out_dir, "luci-app-homenet_1.0.0-19_all.ipk")
+            ipk = os.path.join(out_dir, "luci-app-homenet_1.0.0-20_all.ipk")
             self.assertTrue(os.path.isfile(ipk), proc.stdout)
 
             with tarfile.open(ipk, "r:gz") as outer:
@@ -1046,7 +1039,7 @@ class TestLuciAppHomenet(unittest.TestCase):
                 self.assertIsNotNone(postinst)
                 postinst_text = postinst.read()
             self.assertIn("Package: luci-app-homenet", control_text)
-            self.assertIn("Version: 1.0.0-19", control_text)
+            self.assertIn("Version: 1.0.0-20", control_text)
             self.assertIn("Architecture: all", control_text)
             self.assertIn("Depends: luci-base, rpcd, homenet", control_text)
             self.assertIn(b"rpcd reload", postinst_text)
@@ -1063,15 +1056,12 @@ class TestLuciAppHomenet(unittest.TestCase):
                     if not member.isfile():
                         continue
                     payload.append((rel, format(member.mode & 0o777, "04o")))
-                    # T-C S3-1: www/ js/css are stripped at build time; the
-                    # hn.css attribution survives in lines 1-2 and no shipped
+                    # T-C S3-1: www/ js are stripped at build time; no shipped
                     # JS keeps a whole-line // comment or an indented line.
+                    # (T-C v1.3 S2-C: hn.css and its attribution check left
+                    # with the console.)
                     if rel.startswith("www/") and rel.endswith((".js", ".css")):
                         body = data.extractfile(member).read().decode("utf-8")
-                        if rel.endswith("/hn.css"):
-                            head = "\n".join(body.split("\n")[:2])
-                            self.assertIn("nezha-dash", head)
-                            self.assertIn("@hamster1963", head)
                         if rel.endswith(".js"):
                             for line in body.split("\n"):
                                 self.assertFalse(line.startswith("//"), rel + ": " + line)

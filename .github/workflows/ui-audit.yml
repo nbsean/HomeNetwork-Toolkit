@@ -1,8 +1,10 @@
 name: UI audit (Playwright)
-# Independent browser QA for the HomeNet console UI: functional, responsive,
-# security and fault-injection suites against a local /ubus stub that serves
-# the real shipped files in release mode: the build-time stripped payload of the
-# luci-app-homenet IPK. Also checks that the IPK carries no test, Node or mock
+# Independent browser QA for the luci-app-homenet status card (v1.3 S2-C; the
+# full console is homenet-web, see validate-homenet-web.yml): status fields,
+# homenet-web launcher, install hint, escaping, storage / external-request
+# hygiene and Light / Dark at 1440 / 390 px against a local /ubus stub that
+# serves the real shipped files in release mode: the build-time stripped
+# payload of the luci-app-homenet IPK. Also checks that the IPK carries no test, Node or mock
 # files, builds reproducibly and that the strip changed no code. No repository secrets are used.
 on:
   push:
@@ -10,7 +12,6 @@ on:
     paths:
       - 'luci-app-homenet/htdocs/**'
       - 'luci-app-homenet/root/**'
-      - 'luci-app-homenet/dev/**'
       - 'luci-app-homenet/build-ipk.sh'
       - 'scripts/check-luci-strip.js'
       - 'tests/ui/**'
@@ -21,7 +22,6 @@ on:
     paths:
       - 'luci-app-homenet/htdocs/**'
       - 'luci-app-homenet/root/**'
-      - 'luci-app-homenet/dev/**'
       - 'luci-app-homenet/build-ipk.sh'
       - 'scripts/check-luci-strip.js'
       - 'tests/ui/**'
@@ -109,8 +109,7 @@ jobs:
           [ "$n" -gt 0 ] || { echo "FAIL: no JS in the payload" >&2; exit 1; }
           echo "NODE_CHECK_OK: $n payload JS files"
           # Comment/whitespace-free token sequence and per-token line-break
-          # flag (ASI) identical to htdocs; hn.css lines 1-2 keep nezha-dash
-          # and @hamster1963 (zero-dependency checker).
+          # flag (ASI) identical to htdocs (zero-dependency checker).
           node scripts/check-luci-strip.js luci-app-homenet/htdocs "$www"
 
       - name: Serve the stripped IPK payload to the UI audit

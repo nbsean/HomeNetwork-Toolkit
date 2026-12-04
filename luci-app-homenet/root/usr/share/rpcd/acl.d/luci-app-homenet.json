@@ -1,8 +1,14 @@
 {
 	"luci-app-homenet": {
-		"description": "Read-only access to HomeNetwork Toolkit runtime status, security audit findings, backup snapshots and task status",
+		"description": "Read-only access to HomeNetwork Toolkit runtime status, security audit findings, backup snapshots and task status, and the homenet-web console settings for the launcher",
 		"read": {
+			"uci": [
+				"homenet_web"
+			],
 			"ubus": {
+				"uci": [
+					"get"
+				],
 				"homenet": [
 					"status",
 					"audit",

@@ -1,7 +1,7 @@
 {
   "name": "homenet-ui-qa",
   "private": true,
-  "description": "Independent Playwright QA for the HomeNet console UI. Test-only; never packaged.",
+  "description": "Independent Playwright QA for the luci-app-homenet status card. Test-only; never packaged.",
   "license": "GPL-3.0-or-later",
   "scripts": {
     "test": "playwright test"

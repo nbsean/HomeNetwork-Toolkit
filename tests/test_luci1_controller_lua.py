@@ -48,8 +48,7 @@ EXPECTED_ENTRIES = [
      "luci.controller.homenet"),
     ("admin/services/homenet/audit", "template", "homenet/audit", "安全审计与快照", "20", "nil",
      "luci.controller.homenet"),
-    ("admin/services/homenet/console", "template", "homenet/console", "HomeNet 控制台", "30", "nil",
-     "luci.controller.homenet"),
+    # T-C v1.3 S2-C: the console entry moved to the homenet-web package.
 ]
 
 LOADERS = ("direct", "bytecode")
@@ -187,7 +186,7 @@ class TestLuci1ControllerLua(unittest.TestCase):
         self.assertEqual(fields["STDERR_WRITES"], ["0"], f"{case}/{loader}: wrote to stderr/print")
         return entries, fields
 
-    def test_rpcjs_absent_registers_three_entries(self) -> None:
+    def test_rpcjs_absent_registers_two_pages(self) -> None:
         for loader in LOADERS:
             with self.subTest(loader=loader):
                 entries, fields = self._ok("normal", loader)
