@@ -212,12 +212,56 @@ func emitCfg(method string, body map[string]any) int {
 	if _, has := body["ok"]; !has {
 		body["ok"] = true
 	}
+	addEnvelope(body, cfgEnvelope(method, body)) // §20: additive
 	out, ok := guardMethod(method, body)
 	if !ok {
 		out = map[string]any{"ok": false, "code": codeInternal, "error": codeInternal, "method": method}
+		addEnvelope(out, envelopeErr(codeInternal, "", ""))
 	}
 	writeJSON(out)
 	return 0
+}
+
+// cfgEnvelope builds the §20 envelope of a v4 method reply from the reply
+// itself, so the envelope can never disagree with the legacy fields.
+func cfgEnvelope(method string, body map[string]any) map[string]any {
+	if body["ok"] == false {
+		code, _ := body["error"].(string)
+		if code == "" {
+			code, _ = body["code"].(string)
+		}
+		path := ""
+		if errs, ok := body["errors"].([]vault.FieldError); ok && len(errs) > 0 {
+			path = errs[0].Path
+		}
+		detail, _ := body["detail"].(string)
+		if detail == "" { // render_report carries the cause in `reason`
+			detail, _ = body["reason"].(string)
+		}
+		return envelopeErr(code, detail, path)
+	}
+	data := map[string]any{}
+	switch method {
+	case "intent_get":
+		if rev, has := body["revision"]; has {
+			data["revision"] = rev
+		}
+	case "audit_v4":
+		if v, has := body["mode"]; has {
+			data["mode"] = v
+		}
+		if v, has := body["pass"]; has {
+			data["pass"] = v
+		}
+	case "render_report":
+		if v, has := body["generation_id"]; has {
+			data["generation_id"] = v
+		}
+		if v, has := body["can_apply"]; has {
+			data["can_apply"] = v
+		}
+	}
+	return envelopeOK(outcomeCode(method), data)
 }
 
 // exemptPaths is the single registry of guardOutput exemptions: method

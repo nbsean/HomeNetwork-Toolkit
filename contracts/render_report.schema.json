@@ -8,6 +8,7 @@
   "type": "object",
   "required": ["ok", "method", "mode", "generation_id", "can_apply", "findings", "diff"],
   "properties": {
+    "envelope": { "$ref": "envelope.schema.json" },
     "ok": { "const": true },
     "method": { "const": "render_report" },
     "mode": { "const": "v4" },

@@ -8,6 +8,7 @@
   "type": "object",
   "required": ["ok", "method", "mode", "pass", "intent_drift", "generation_id", "findings", "summary"],
   "properties": {
+    "envelope": { "$ref": "envelope.schema.json" },
     "ok": { "const": true },
     "method": { "const": "audit_v4" },
     "mode": { "enum": ["v3", "v4", "invalid"] },

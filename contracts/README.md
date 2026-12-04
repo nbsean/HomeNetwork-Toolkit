@@ -13,6 +13,7 @@ This directory is the one place the clients (`luci-app-homenet`, `homenet-web`) 
 | `task_accepted.schema.json` | the immediate `task_start_*` acceptance (`state: queued`) |
 | `capabilities.schema.json` | the Contract v3 feature map |
 | `error.schema.json` | the standard error envelope: `ok:false`, `error` (plus `code` on config / report methods), optional `errors[]{path, code}` |
+| `envelope.schema.json` | the additive §20 result envelope carried as the reply's top-level `envelope` while `capabilities.envelope_v3` is `true`: success `{ok:true, code, data}`, refusal `{ok:false, code:E_*, detail_code, path?}`; the closed outcome / detail code sets and the state code set |
 | `acl-groups.json` | the 23 `homenet` methods in the read / diag / admin groups, per-package group names and package extras (homenet-web: `session` `access` / `destroy` in read; luci: `uci get` on `homenet_web`) |
 | `uci-homenet_web.json` | `/etc/config/homenet_web` `main`: `port` (default 8090, 1024–65535, reserved 80 / 443 / 9090) and `enabled` (default 1). The file is not called `config.json` because the repository's sensitive-filename guard refuses that name. |
 
@@ -36,6 +37,7 @@ The schemas are **permissive for additive fields**: objects keep `additionalProp
 - Every file carries `"x-contract-version": N`, equal to the backend's `contract_max` (currently **3**). The tests check that each file has the same version as `contractMax` in `internal/surface/rpcd_ro_contract.go`.
 - The scalar `contract` stays **2** for luci-app-homenet ≤ 1.0.0-18 and is frozen. It is never raised, and no client may compare it with `==` or `===`.
 - An additive change (a new optional key, capability, error code or method) keeps old clients working. It updates the schema in the same PR that changes the backend output. A new error code or method is listed here before it ships.
+- The §20 envelope is the one additive view that carries **machine codes** (§20): `envelope.code` is the stable ASCII key, `envelope.data` holds the state / reason codes (`snake_case`) and `envelope.detail_code` the closed failure cause. The legacy keys (`runtime.state`, `task_status.reason`, the audit `state` fields, …) keep their exact values and remain what older clients read; a client that sees `capabilities.envelope_v3` may prefer the codes and must fall back to the legacy strings otherwise. The `E_*` half of `envelope.code` must equal `error.schema.json`'s enum and the backend's emitted set (`tests/test_contracts.py` checks all three).
 - A breaking change (removing or retyping a key that a client reads) needs a new `contract_max` generation and a Gate decision. The backend keeps answering the old shape for older clients.
 
 ## How clients gate features

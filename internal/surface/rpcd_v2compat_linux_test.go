@@ -112,13 +112,16 @@ var b2Transitions = map[string][2]string{
 }
 
 // v3Additive are the only top-level keys a later contract may add to a v2
-// reply (B1: contract_max and capabilities on status / intent_get).
-var v3Additive = map[string]bool{"contract_max": true, "capabilities": true}
+// reply (B1: contract_max and capabilities on status / intent_get; v1.4 S1
+// P3: the §20 envelope on the affected replies).
+var v3Additive = map[string]bool{"contract_max": true, "capabilities": true, "envelope": true}
 
 // v3CapsAdditive are the only keys B1 adds inside an existing
 // capabilities object (intent_get): the Contract v3 feature map (B3: +
-// ca_fingerprint_protocols).
-var v3CapsAdditive = []string{"acme", "ca_fingerprint", "ca_fingerprint_protocols", "network_preset", "probe_scope", "vps_cleanup", "vps_protocols"}
+// ca_fingerprint_protocols). envelope_v3 is the v1.4 S1 P3 §20 envelope
+// announcement.
+var v3CapsAdditive = []string{"acme", "ca_fingerprint", "ca_fingerprint_protocols", "envelope_v3",
+	"network_preset", "probe_scope", "vps_cleanup", "vps_protocols"}
 
 // enumsAdditive are the only values a later contract appends to an existing
 // enums list (v1.3 B2: node_protocols += vless-ws-tls). They are stripped

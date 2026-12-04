@@ -131,8 +131,10 @@ func callTaskStart(method string) int {
 	}
 	probe := action == "probe"
 	if left := probeCooldown(params, cfg.EnvCheckCache, time.Now()); probe && left > 0 {
-		return writeJSON(map[string]any{"ok": false, "schema_version": policy.SchemaVersion, "method": method,
-			"error": "E_RATE_LIMIT", "code": "E_RATE_LIMIT", "retry_after_s": left})
+		out := map[string]any{"ok": false, "schema_version": policy.SchemaVersion, "method": method,
+			"error": "E_RATE_LIMIT", "code": "E_RATE_LIMIT", "retry_after_s": left}
+		addEnvelope(out, envelopeErr("E_RATE_LIMIT", "", "")) // §20: additive
+		return writeJSON(out)
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -148,10 +150,14 @@ func callTaskStart(method string) int {
 	if probe { // B1: only an accepted task starts the scope's cooldown
 		probeCooldownStamp(params, cfg.EnvCheckCache, time.Now())
 	}
-	return writeJSON(map[string]any{
+	out := map[string]any{
 		"ok": true, "schema_version": policy.SchemaVersion, "method": method,
 		"task_id": rec.TaskID, "action": action, "state": string(rec.State), "accepted_at": rec.AcceptedAt,
-	})
+	}
+	addEnvelope(out, envelopeOK("task_accepted", map[string]any{ // §20: additive
+		"task_id": rec.TaskID, "action": action, "state_code": string(rec.State),
+	}))
+	return writeJSON(out)
 }
 
 // checkStartParams enforces the §2.2 parameter whitelist: only rollback
@@ -222,6 +228,17 @@ func statusBody(st task.Status) map[string]any {
 			}
 		}
 	}
+	// §20: additive machine view of the same task result. reason_code is the
+	// stable class of reason (task_status.reason keeps its exact legacy value).
+	var reason any
+	if st.Reason != "" {
+		reason = reasonCode(st.Reason)
+	}
+	addEnvelope(out, envelopeOK("task_status_ok", map[string]any{
+		"task_id": st.TaskID, "action": st.Action, "state_code": string(st.State),
+		"result_code": nullable(st.ResultCode), "reason_code": reason,
+		"generation_id": nullable(st.GenerationID),
+	}))
 	return out
 }
 

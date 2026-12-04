@@ -112,13 +112,14 @@ func drainStdin() {
 func callMethod(method string) int {
 	cfg := platform.Load()
 	var body map[string]any
+	var codes map[string]string
 	errCode := ""
 
 	switch method {
 	case "status":
-		body = runtime.Status(cfg)
+		body, codes = runtime.Status(cfg)
 	case "audit":
-		body = runtime.Audit(cfg)
+		body, codes = runtime.Audit(cfg)
 	case "snapshots":
 		body, errCode = runtime.Snapshots(cfg)
 	}
@@ -141,17 +142,20 @@ func callMethod(method string) int {
 	if method == "status" {
 		addContract(out, statusCapabilities()) // B4 contract + B1 contract_max / capabilities (rpcd_ro_contract.go)
 	}
+	addEnvelope(out, envelopeOK(outcomeCode(method), envelopeStates(codes))) // §20: additive
 	return writeJSON(out)
 }
 
 func emitError(method, code, detail string) int {
-	writeJSON(map[string]any{
+	out := map[string]any{
 		"ok":             false,
 		"schema_version": policy.SchemaVersion,
 		"method":         redact.StripCRLF(redact.Redact(method)),
 		"error":          code,
 		"detail":         redact.StripCRLF(redact.Redact(detail)),
-	})
+	}
+	addEnvelope(out, envelopeErr(code, detail, "")) // §20: additive
+	writeJSON(out)
 	return 1
 }
 

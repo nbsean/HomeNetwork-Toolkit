@@ -292,8 +292,10 @@ func emitVPSValidation(path, code string) int {
 }
 
 func emitVPSFieldError(method, path, code string) int {
-	return writeJSON(map[string]any{
+	out := map[string]any{
 		"ok": false, "schema_version": policy.SchemaVersion, "method": method,
 		"error": codeValidation, "code": codeValidation, "errors": []vault.FieldError{{Path: path, Code: code}},
-	})
+	}
+	addEnvelope(out, envelopeErr(codeValidation, "", path)) // §20: additive
+	return writeJSON(out)
 }

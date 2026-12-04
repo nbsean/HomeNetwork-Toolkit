@@ -337,49 +337,50 @@ func addPoolAndGroupFindings(fs *findingSet, f auditFacts) {
 	}
 }
 
-func ruleSetState(cfg platform.Config, auditCfg, pid string, hasPid bool) string {
-	ruleState := "未知"
+func ruleSetState(cfg platform.Config, auditCfg, pid string, hasPid bool) stateText {
+	ruleState := stUnknown
 	if isRegular(auditCfg) {
-		ruleState = "已配置"
+		ruleState = stConfigured
 	}
 	if hasPid && cfg.CoreConfigMatch(pid, auditCfg) {
-		ruleState = "已加载"
+		ruleState = stLoaded
 	}
 	return ruleState
 }
 
-func addRuleSetFinding(fs *findingSet, ruleState, providers string, onDisk int) {
-	switch ruleState {
-	case "已加载":
+func addRuleSetFinding(fs *findingSet, ruleState stateText, providers string, onDisk int) {
+	switch ruleState.code {
+	case "loaded":
 		if pn := atoiOrZero(providers); pn > 0 {
 			fs.add("rule_sets", "pass", "providers in config: "+providers+", mrs on disk: "+itoa(onDisk))
 		} else {
 			fs.add("rule_sets", "warn", "no rule providers declared in loaded config")
 		}
-	case "已配置":
+	case "configured":
 		fs.add("rule_sets", "warn", "providers declared in config ("+providers+"), core load unconfirmed")
 	default:
 		fs.add("rule_sets", "unknown", "rule providers not determinable")
 	}
 }
 
-func poolsObject(f auditFacts) map[string]any {
-	poolState := "未知"
+func poolsObject(f auditFacts, c statusCodes) map[string]any {
+	poolState := stUnknown
 	if f.directType != "" && f.relayType != "" {
-		poolState = "已配置"
+		poolState = stConfigured
 	}
+	c.set("pools", poolState)
 	return map[string]any{
 		policy.KeyDirect: map[string]any{
 			"name":   policy.PoolDirect,
 			"type":   strOrNull(f.directType),
 			"filter": f.directFilter,
-			"state":  poolState,
+			"state":  poolState.zh,
 		},
 		policy.KeyRelay: map[string]any{
 			"name":   policy.PoolRelay,
 			"type":   strOrNull(f.relayType),
 			"filter": f.relayFilter,
-			"state":  poolState,
+			"state":  poolState.zh,
 		},
 	}
 }
@@ -392,9 +393,13 @@ func sensitiveGroupsObject(f auditFacts) map[string]any {
 	}
 }
 
-// Audit builds the audit JSON object.
-func Audit(cfg platform.Config) map[string]any {
+// Audit builds the audit JSON object. The second return value is the §20
+// state code per block (pools, rule_sets, ports) plus the code of the fixed
+// ports.note text, for the additive result envelope; every legacy string
+// (including the Chinese state values and the note) is unchanged.
+func Audit(cfg platform.Config) (map[string]any, map[string]string) {
 	var fs findingSet
+	c := statusCodes{}
 	auditCfg := cfg.ResolveAuditConfig()
 	pid, hasPid := cfg.FindCorePID()
 	facts := loadAuditFacts(cfg, auditCfg)
@@ -403,6 +408,9 @@ func Audit(cfg platform.Config) map[string]any {
 	onDisk := countMrsFiles(cfg)
 	ruleState := ruleSetState(cfg, auditCfg, pid, hasPid)
 	addRuleSetFinding(&fs, ruleState, facts.providers, onDisk)
+	c.set("rule_sets", ruleState)
+	c.set("ports", stUnknown)
+	c["ports_note"] = "passive_read_only"
 	if hasPid {
 		fs.add("runtime", "pass", "core running")
 	} else {
@@ -411,21 +419,21 @@ func Audit(cfg platform.Config) map[string]any {
 
 	mixedPort := uciMixedPortValue(cfg.UCIGet("mixed_port"))
 	return map[string]any{
-		"pools":            poolsObject(facts),
+		"pools":            poolsObject(facts, c),
 		"sensitive_groups": sensitiveGroupsObject(facts),
 		"rule_sets": map[string]any{
 			"in_config": intOrNull(facts.providers),
 			"on_disk":   onDisk,
-			"state":     ruleState,
+			"state":     ruleState.zh,
 		},
 		"ports": map[string]any{
 			"mixed_port": strOrNull(mixedPort),
-			"listening":  "未知",
+			"listening":  stUnknown.zh,
 			"note":       "P1 被动只读，不做主动探测",
 		},
 		"findings": fs.array(),
 		"summary":  fs.summary(),
-	}
+	}, c
 }
 
 func boolOrNull(v string) any {

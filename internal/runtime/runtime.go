@@ -114,6 +114,23 @@ func uciMixedPortValue(v string) string {
 	return ""
 }
 
+// §20 state codes (v1.4 S1 P3). Every state object keeps its legacy Chinese
+// `state` string byte for byte (luci-app-homenet 1.0.0-22 and homenet-web
+// read it) and gains an ASCII code in the additive result envelope instead.
+// stateText pairs the two so they cannot drift apart.
+type stateText struct{ zh, code string }
+
+var (
+	stUnknown       = stateText{"未知", "unknown"}
+	stConfigured    = stateText{"已配置", "configured"}
+	stNotConfigured = stateText{"未配置", "not_configured"}
+	stLoaded        = stateText{"已加载", "loaded"}
+	stNotLoaded     = stateText{"未加载", "not_loaded"}
+	stRunning       = stateText{"运行中", "running"}
+	stFailed        = stateText{"失败", "failed"}
+	stNotRunning    = stateText{"未运行", "not_running"}
+)
+
 // statusWarnings collects the status warnings[] ids in emission order.
 type statusWarnings []string
 
@@ -127,7 +144,12 @@ func (w statusWarnings) array() []any {
 	return arr
 }
 
-func configObject(cfg platform.Config, auditCfg, pid string, hasPid bool) map[string]any {
+// statusCodes collects the §20 state code per status block.
+type statusCodes map[string]string
+
+func (c statusCodes) set(block string, st stateText) { c[block] = st.code }
+
+func configObject(cfg platform.Config, auditCfg, pid string, hasPid bool, c statusCodes) map[string]any {
 	ocPresent := isDir(cfg.OpenClashDir)
 	secrets := filepath.Join(cfg.OpenClashDir, "sec_providers", "secrets.yaml")
 	secretsPresent := isRegular(secrets)
@@ -135,85 +157,90 @@ func configObject(cfg platform.Config, auditCfg, pid string, hasPid bool) map[st
 	if fi, err := os.Stat(secrets); err == nil {
 		secretsMode = modeString(fi)
 	}
-	cfgState := "未知"
+	cfgState := stUnknown
 	if isRegular(auditCfg) {
-		cfgState = "已配置"
+		cfgState = stConfigured
 	} else if ocPresent {
-		cfgState = "未配置"
+		cfgState = stNotConfigured
 	}
-	loadedState := "未知"
+	loadedState := stUnknown
 	if hasPid && cfg.CoreConfigMatch(pid, auditCfg) {
-		loadedState = "已加载"
+		loadedState = stLoaded
 	} else if hasPid {
-		loadedState = "未知"
+		loadedState = stUnknown
 	} else if ocPresent {
-		loadedState = "未加载"
+		loadedState = stNotLoaded
 	}
+	c.set("config", cfgState)
+	c.set("config_loaded", loadedState)
 	return map[string]any{
 		"openclash_dir":   clean(cfg.OpenClashDir),
 		"present":         ocPresent,
-		"state":           cfgState,
+		"state":           cfgState.zh,
 		"config_path":     strOrNull(clean(auditCfg)),
 		"loaded_config":   clean(cfg.LoadedConfig),
-		"loaded_state":    loadedState,
+		"loaded_state":    loadedState.zh,
 		"secrets_present": secretsPresent,
 		"secrets_mode":    strOrNull(clean(secretsMode)),
 		"source":          "uci+filesystem+proc",
 	}
 }
 
-func runtimeObject(cfg platform.Config, pid string, hasPid bool) map[string]any {
+func runtimeObject(cfg platform.Config, pid string, hasPid bool, c statusCodes) map[string]any {
 	enable := cfg.UCIGet("enable")
-	runtimeState := "未知"
+	runtimeState := stUnknown
 	age := ""
 	if hasPid {
-		runtimeState = "运行中"
+		runtimeState = stRunning
 		if a, ok := cfg.ProcessAge(pid); ok {
 			age = a
 		}
 	} else if enable == "1" {
-		runtimeState = "失败"
+		runtimeState = stFailed
 	} else if enable != "" {
-		runtimeState = "未运行"
+		runtimeState = stNotRunning
 	}
+	c.set("runtime", runtimeState)
 	return map[string]any{
-		"state":          runtimeState,
+		"state":          runtimeState.zh,
 		"pid":            strOrNull(pid),
 		"uptime_seconds": strOrNull(age),
 		"source":         "proc",
 	}
 }
 
-func memoryObject(cfg platform.Config, w *statusWarnings) map[string]any {
+func memoryObject(cfg platform.Config, w *statusWarnings, c statusCodes) map[string]any {
 	memTotal, memAvail, memOK := cfg.Meminfo()
-	memState := "未知"
+	memState := stUnknown
 	if memOK {
-		memState = "已加载"
+		memState = stLoaded
 	} else {
 		w.add("meminfo_unavailable")
 	}
+	c.set("memory", memState)
 	return map[string]any{
-		"state":        memState,
+		"state":        memState.zh,
 		"total_kb":     strOrNull(memTotal),
 		"available_kb": strOrNull(memAvail),
 		"source":       clean(cfg.MeminfoPath),
 	}
 }
 
-func oomObject(cfg platform.Config, w *statusWarnings) map[string]any {
+func oomObject(cfg platform.Config, w *statusWarnings, c statusCodes) map[string]any {
 	oomCount := ""
-	oomState := "未知"
+	oomState := stUnknown
 	if commandExists("dmesg") {
 		if n, ok := cfg.OOMCount(); ok {
 			oomCount = n
-			oomState = "已加载"
+			oomState = stLoaded
 		}
 	}
 	if oomCount == "" {
 		w.add("dmesg_unavailable")
 	}
+	c.set("oom", oomState)
 	return map[string]any{
-		"state":  oomState,
+		"state":  oomState.zh,
 		"count":  strOrNull(oomCount),
 		"source": "dmesg",
 	}
@@ -229,25 +256,26 @@ func uciObject(cfg platform.Config) map[string]any {
 	}
 }
 
-func txObject(cfg platform.Config, w *statusWarnings) map[string]any {
+func txObject(cfg platform.Config, w *statusWarnings, c statusCodes) map[string]any {
 	txPresent := isRegular(cfg.TXState)
 	pendingPresent := exists(cfg.Pending)
-	txState := "未知"
+	txState := stUnknown
 	phase, generation, updated := "", "", ""
 	if txPresent {
 		phase = txSafe(cfg, "phase")
 		generation = txSafe(cfg, "generation_id")
 		updated = txSafe(cfg, "updated_at_utc")
 		if phase != "" || generation != "" {
-			txState = "已加载"
+			txState = stLoaded
 		} else {
 			w.add("tx_state_unreadable")
 		}
 	}
+	c.set("tx", txState)
 	return map[string]any{
 		"state_present":   txPresent,
 		"pending_present": pendingPresent,
-		"state":           txState,
+		"state":           txState.zh,
 		"phase":           strOrNull(phase),
 		"generation_id":   strOrNull(generation),
 		"updated_at_utc":  strOrNull(updated),
@@ -259,18 +287,21 @@ func txObject(cfg platform.Config, w *statusWarnings) map[string]any {
 // Status builds the status JSON object (envelope excluded; surface adds ok/
 // schema_version/method/source/collected_at). Warning order is preserved:
 // uci_unavailable, meminfo_unavailable, dmesg_unavailable, tx_state_unreadable.
-func Status(cfg platform.Config) map[string]any {
+// The second return value is the §20 state code per block (config,
+// config_loaded, runtime, memory, oom, tx) for the additive envelope.
+func Status(cfg platform.Config) (map[string]any, map[string]string) {
 	var w statusWarnings
+	c := statusCodes{}
 	auditCfg := cfg.ResolveAuditConfig()
 	pid, hasPid := cfg.FindCorePID()
-	config := configObject(cfg, auditCfg, pid, hasPid)
+	config := configObject(cfg, auditCfg, pid, hasPid, c)
 	if !commandExists("uci") {
 		w.add("uci_unavailable")
 	}
-	rt := runtimeObject(cfg, pid, hasPid)
-	mem := memoryObject(cfg, &w)
-	oom := oomObject(cfg, &w)
-	tx := txObject(cfg, &w)
+	rt := runtimeObject(cfg, pid, hasPid, c)
+	mem := memoryObject(cfg, &w, c)
+	oom := oomObject(cfg, &w, c)
+	tx := txObject(cfg, &w, c)
 	return map[string]any{
 		"config":   config,
 		"runtime":  rt,
@@ -280,7 +311,7 @@ func Status(cfg platform.Config) map[string]any {
 		"tx":       tx,
 		"warnings": w.array(),
 		"env":      EnvSummary(cfg.EnvCheckCache, time.Now()),
-	}
+	}, c
 }
 
 func modeString(fi os.FileInfo) string {

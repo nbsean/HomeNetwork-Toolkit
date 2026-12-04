@@ -1,0 +1,122 @@
+{
+  "$comment": "SPDX-License-Identifier: GPL-3.0-or-later",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "envelope.schema.json",
+  "title": "unified result envelope (Contract v3, additive)",
+  "description": "Additive machine-readable form of a reply, announced by capabilities.envelope_v3 = true (status / intent_get). Success: {ok:true, code:<outcome>, data:{...}}; refusal/failure: {ok:false, code:E_*, detail_code:<cause>, path?}. Every legacy top-level key of the reply is unchanged and remains the authority for older clients; the envelope is a second, strongly typed view. code is ASCII: the E_* subset equals error.schema.json's enum, the rest are snake_case outcome tokens. detail_code is the closed cause set below; path names the offending field when there is one. An unknown value must be ignored (clients keep the legacy path).",
+  "x-contract-version": 3,
+  "type": "object",
+  "required": ["ok", "code"],
+  "properties": {
+    "ok": { "type": "boolean" },
+    "code": { "$ref": "#/$defs/code" },
+    "data": { "$ref": "#/$defs/data" },
+    "error": { "$ref": "#/$defs/error" },
+    "detail_code": { "$ref": "#/$defs/detail_code" },
+    "path": { "type": "string" }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "code": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "status_ok",
+        "audit_ok",
+        "snapshots_ok",
+        "intent_get_ok",
+        "report_ok",
+        "task_accepted",
+        "task_status_ok",
+        "E_BUSY",
+        "E_CONFIRM",
+        "E_CONFLICT",
+        "E_INTERNAL",
+        "E_INVALID_PARAM",
+        "E_IN_USE",
+        "E_NOT_FOUND",
+        "E_PENDING_TX",
+        "E_RATE_LIMIT",
+        "E_SCHEMA_UNSUPPORTED",
+        "E_STALE",
+        "E_TIMEOUT",
+        "E_UNAVAILABLE",
+        "E_USAGE",
+        "E_VALIDATION"
+      ]
+    },
+    "detail_code": {
+      "type": "string",
+      "enum": [
+        "another_task_active",
+        "executable_unresolved",
+        "generation_id_invalid",
+        "intent_invalid",
+        "method_unsupported",
+        "parameter_unknown",
+        "parameters_invalid",
+        "pending_transaction",
+        "probe_scope_invalid",
+        "snapshot_dir_unavailable",
+        "snapshot_invalid",
+        "stale_generation",
+        "task_file_unreadable",
+        "task_id_invalid",
+        "task_not_found",
+        "task_start_failed",
+        "usage"
+      ]
+    },
+    "error": {
+      "type": "object",
+      "required": ["code"],
+      "properties": {
+        "code": { "$ref": "error.schema.json#/$defs/code" },
+        "detail_code": { "$ref": "#/$defs/detail_code" },
+        "path": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "states": { "$ref": "#/$defs/states" },
+        "note_code": { "enum": ["passive_read_only"] },
+        "state_code": { "$ref": "#/$defs/task_state" },
+        "result_code": { "type": ["string", "null"] },
+        "reason_code": { "type": ["string", "null"] },
+        "task_id": { "type": "string" },
+        "action": { "type": "string" },
+        "generation_id": { "type": ["string", "null"] },
+        "can_apply": { "type": "boolean" },
+        "mode": { "enum": ["v3", "v4", "invalid"] },
+        "pass": { "type": "boolean" },
+        "revision": { "type": "integer" }
+      },
+      "additionalProperties": true
+    },
+    "states": {
+      "type": "object",
+      "properties": {
+        "runtime": { "$ref": "#/$defs/state" },
+        "config": { "$ref": "#/$defs/state" },
+        "config_loaded": { "$ref": "#/$defs/state" },
+        "memory": { "$ref": "#/$defs/state" },
+        "oom": { "$ref": "#/$defs/state" },
+        "tx": { "$ref": "#/$defs/state" },
+        "pools": { "$ref": "#/$defs/state" },
+        "rule_sets": { "$ref": "#/$defs/state" },
+        "ports": { "$ref": "#/$defs/state" }
+      },
+      "additionalProperties": true
+    },
+    "state": {
+      "type": "string",
+      "enum": ["running", "not_running", "failed", "unknown", "configured", "not_configured", "loaded", "not_loaded"]
+    },
+    "task_state": {
+      "type": "string",
+      "enum": ["queued", "running", "succeeded", "failed", "recovered", "recovery_failed", "timed_out"]
+    }
+  }
+}

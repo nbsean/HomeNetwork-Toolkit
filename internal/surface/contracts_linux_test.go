@@ -218,9 +218,9 @@ func bodySchema(method string, body map[string]any) string {
 
 func TestContractsVersionAndDialect(t *testing.T) {
 	set := loadContracts(t)
-	want := []string{"acl-groups.json", "audit_v4.schema.json", "capabilities.schema.json", "error.schema.json",
-		"intent_get.schema.json", "render_report.schema.json", "status.schema.json", "task_accepted.schema.json",
-		"task_status.schema.json", "uci-homenet_web.json"}
+	want := []string{"acl-groups.json", "audit_v4.schema.json", "capabilities.schema.json", "envelope.schema.json",
+		"error.schema.json", "intent_get.schema.json", "render_report.schema.json", "status.schema.json",
+		"task_accepted.schema.json", "task_status.schema.json", "uci-homenet_web.json"}
 	var got []string
 	for f := range set {
 		got = append(got, f)
@@ -248,6 +248,12 @@ func TestContractsVersionAndDialect(t *testing.T) {
 		{"task_status.schema.json", `{"ok":true,"method":"task_status","task_id":"t","action":"sync","state":"done","log_tail":[]}`},
 		{"error.schema.json", `{"ok":false,"error":"E_NEW_UNLISTED"}`},
 		{"capabilities.schema.json", `{"acme":"yes","ca_fingerprint":true,"ca_fingerprint_protocols":[],"network_preset":true,"probe_scope":true,"vps_cleanup":true,"vps_protocols":[]}`},
+		// §20 envelope: an outcome code outside the closed set, a state code
+		// outside the state set and an unknown failure cause must all fail.
+		{"envelope.schema.json", `{"ok":true,"code":"OK"}`},
+		{"envelope.schema.json", `{"ok":true,"code":"status_ok","data":{"states":{"runtime":"up"}}}`},
+		{"envelope.schema.json", `{"ok":false,"code":"E_BUSY","detail_code":"busy"}`},
+		{"envelope.schema.json", `{"code":"status_ok"}`},
 	}
 	for i, c := range bad {
 		var v any
@@ -312,9 +318,20 @@ func TestContractsMatchLiveRPCD(t *testing.T) {
 	stage := filepath.Join(b.root, "staging")
 	b.env = append(b.env, "STAGING_DIR="+stage)
 	writeV2Records(t, b.run)
+	// envelopeMethods are the replies that must carry the §20 envelope; every
+	// envelope that is present is validated for every call.
+	envelopeMethods := map[string]bool{"status": true, "intent_get": true, "audit_v4": true,
+		"render_report": true, "task_status": true, "task_start_probe": true}
 	check := func(method, in string) map[string]any {
 		t.Helper()
 		m, _, _ := b.call(method, in)
+		if env, has := m["envelope"]; has {
+			if msg := set.check("envelope.schema.json", any(env)); msg != "" {
+				t.Fatalf("%s.envelope: %s (%v)", method, msg, env)
+			}
+		} else if envelopeMethods[method] && m["ok"] == true {
+			t.Fatalf("%s: envelope missing", method)
+		}
 		sch := bodySchema(method, m)
 		if sch == "" {
 			return m
@@ -336,6 +353,44 @@ func TestContractsMatchLiveRPCD(t *testing.T) {
 		if msg := set.check("capabilities.schema.json", m["capabilities"]); msg != "" {
 			t.Fatalf("%s.capabilities: %s", name, msg)
 		}
+	}
+	// §20: the envelope is announced, and each state code is the machine
+	// form of the legacy Chinese string in the same reply (the envelope can
+	// never disagree with it). Fixture-independent: only the mapping is
+	// checked, not which state the fixture happens to be in.
+	caps, _ := st["capabilities"].(map[string]any)
+	if caps["envelope_v3"] != true {
+		t.Fatalf("status.capabilities.envelope_v3 = %v", caps["envelope_v3"])
+	}
+	env, _ := st["envelope"].(map[string]any)
+	data, _ := env["data"].(map[string]any)
+	states, _ := data["states"].(map[string]any)
+	zhToCode := map[string]string{"运行中": "running", "未运行": "not_running", "失败": "failed", "未知": "unknown",
+		"已配置": "configured", "未配置": "not_configured", "已加载": "loaded", "未加载": "not_loaded"}
+	for block, key := range map[string]string{"runtime": "runtime", "config": "config", "memory": "memory",
+		"oom": "oom", "tx": "tx", "config_loaded": "config"} {
+		obj, _ := st[key].(map[string]any)
+		zh, _ := obj["state"].(string)
+		if key == "config" && block == "config_loaded" {
+			zh, _ = obj["loaded_state"].(string)
+		}
+		want, known := zhToCode[zh]
+		if !known {
+			t.Fatalf("status.%s.state has an unexpected legacy value %q", key, zh)
+		}
+		if states[block] != want {
+			t.Fatalf("status.envelope.data.states.%s = %v, legacy %q wants %s", block, states[block], zh, want)
+		}
+	}
+	// the audit keeps its Chinese state values and carries the same codes
+	au := check("audit", "")
+	auEnv, _ := au["envelope"].(map[string]any)
+	auStates, _ := auEnv["data"].(map[string]any)["states"].(map[string]any)
+	if rs, _ := au["rule_sets"].(map[string]any); auStates["rule_sets"] != zhToCode[rs["state"].(string)] {
+		t.Fatalf("audit.envelope.data.states.rule_sets = %v, legacy %v", auStates["rule_sets"], rs["state"])
+	}
+	if ports, _ := au["ports"].(map[string]any); auStates["ports"] != "unknown" || ports["listening"] != "未知" {
+		t.Fatalf("audit ports state: envelope %v legacy %v", auStates["ports"], ports["listening"])
 	}
 	// a live accepted task and its final status
 	acc := check("task_start_rollback", `{"snapshot":"openclash-backup-20260101-000000-1-aaaaaaaa.tar.gz"}`)
