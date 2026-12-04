@@ -1,5 +1,11 @@
 name: Validate G3 final gates
 
+# Path filters: this workflow is NOT a GitHub required check (dev has no
+# branch protection and the repo has no rulesets). If it is ever made
+# required, drop the paths filter and gate the job on an in-workflow
+# `git diff --name-only` change check instead; a path-skipped required check
+# stays pending and blocks the merge.
+# vps/** is listed because the IPK ships vps/*.sh (MANIFEST + sha256 gates).
 on:
   pull_request:
     paths:
@@ -11,6 +17,7 @@ on:
       - 'backup/**'
       - 'security/**'
       - 'network/**'
+      - 'vps/**'
       - 'scripts/**'
       - 'go.mod'
       - 'go.sum'
@@ -27,6 +34,7 @@ on:
       - 'backup/**'
       - 'security/**'
       - 'network/**'
+      - 'vps/**'
       - 'scripts/**'
       - 'go.mod'
       - 'go.sum'
