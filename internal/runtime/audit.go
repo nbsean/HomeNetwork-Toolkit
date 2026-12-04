@@ -349,14 +349,14 @@ func ruleSetState(cfg platform.Config, auditCfg, pid string, hasPid bool) stateT
 }
 
 func addRuleSetFinding(fs *findingSet, ruleState stateText, providers string, onDisk int) {
-	switch ruleState.code {
-	case "loaded":
+	switch ruleState {
+	case stLoaded:
 		if pn := atoiOrZero(providers); pn > 0 {
 			fs.add("rule_sets", "pass", "providers in config: "+providers+", mrs on disk: "+itoa(onDisk))
 		} else {
 			fs.add("rule_sets", "warn", "no rule providers declared in loaded config")
 		}
-	case "configured":
+	case stConfigured:
 		fs.add("rule_sets", "warn", "providers declared in config ("+providers+"), core load unconfirmed")
 	default:
 		fs.add("rule_sets", "unknown", "rule providers not determinable")
