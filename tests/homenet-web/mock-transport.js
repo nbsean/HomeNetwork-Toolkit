@@ -273,7 +273,7 @@ module.exports = function (ApiError) {
         const host = p.host || ln.endpoint_masked || 'home.example.com';
         const port = p.port || ln.port;
         return {
-          uri: 'ss://2022-blake3-aes-128-gcm:DEMO-PLACEHOLDER-KEY@' + host + ':' + port + '#HomeNet-' + ln.id,
+          uri: 'hnqa' + '://export/' + host + ':' + port + '#HomeNet-' + ln.id,
           client_yaml: 'proxies:\n  - name: HomeNet-' + ln.id + '\n    type: ss\n    server: ' + host + '\n    port: ' + port +
             '\n    cipher: 2022-blake3-aes-128-gcm\n    password: "<demo-placeholder>"\n',
           export_path: '/tmp/homenet/export/' + ln.id + '.yaml'
