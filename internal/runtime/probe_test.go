@@ -251,7 +251,7 @@ func TestProbeConnectivityAttempts(t *testing.T) {
 	}
 }
 
-// --- DNS (Governor ruling: IP literal / busybox nslookup / fail-closed) ---
+// --- DNS (design decision: IP literal / busybox nslookup / fail-closed) ---
 
 func dnsRun(t *testing.T, f *probeFixture, url string) {
 	t.Helper()

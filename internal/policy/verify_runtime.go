@@ -295,7 +295,7 @@ func (h hostSet) addProviderURLHosts(doc map[string]any) {
 }
 
 // collectAllowedHosts gathers proxy servers and provider URL hosts from both
-// documents, servers from landing/airport caches, and the router hostname.
+// documents, servers from landing / upstream subscription caches, and the router hostname.
 func (d *driftCtx) collectAllowedHosts() hostSet {
 	h := hostSet{}
 	for _, doc := range []map[string]any{d.ren, d.run} {

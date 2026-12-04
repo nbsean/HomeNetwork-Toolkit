@@ -27,7 +27,7 @@ type ProbeEnv struct {
 	DatapathVerify  bool
 	InApply         bool
 	V4              bool   // T-C V2-2: v4 mode (sub_* providers, HomeNet-v4.yaml)
-	NoSubs          bool   // B2: v4 intent with 0 airports (pure self-hosted)
+	NoSubs          bool   // B2: v4 intent with 0 `airports` (pure self-hosted)
 	BindV6OnlyPath  string // default /proc/sys/net/ipv6/bindv6only
 	Log, Warn       func(string)
 	Sleep           func(seconds int)

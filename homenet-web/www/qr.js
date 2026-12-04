@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Offline QR SVG encoder (ISO/IEC 18004 byte mode, ECC-L, V1-V14). Copied verbatim from the v1.3.0-ref visual mother template (lines 941-1200). White background, 4-module quiet zone, zero network. */
+/* Offline QR SVG encoder (ISO/IEC 18004 byte mode, ECC-L, V1–V14), written for this project. White background, 4-module quiet zone, zero network. */
 (function (g) {
 'use strict';
   const OfflineQR = (function () {

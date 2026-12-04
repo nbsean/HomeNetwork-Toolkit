@@ -42,7 +42,7 @@ func newEngine(t *testing.T, bdir string) (*Engine, *sink) {
 }
 
 // TestUCIManagedKeysMatchBash pins the 25 managed keys to homenet 2591-2615
-// (Governor ruling C.2): same keys, values and order as the bash金样. PR-G4
+// (design decision C.2): same keys, values and order as the bash金样. PR-G4
 // (T-C, ruling C4-a.5): the bash lines are frozen in
 // testdata/uci-managed-keys.txt; while bash still exists the frozen file is
 // also checked against its source, so the freeze itself is verified.

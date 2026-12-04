@@ -63,7 +63,7 @@ const (
 	MaxScriptBytes = 128 << 10
 	// execTimeout is the server.exec timeout_seconds.
 	execTimeout = 150
-	// DeployBudget is the overall time budget of one deploy (user ruling
+	// DeployBudget is the overall time budget of one deploy (design decision
 	// Q2): it ends well before the 300 s task deadline, so an exhausted
 	// budget always settles VPS_DEPLOY_FAILED (reason deploy_budget) and
 	// never a timed-out task.

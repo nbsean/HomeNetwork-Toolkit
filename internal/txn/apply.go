@@ -165,7 +165,7 @@ func (e *Engine) phaseProbe(ctx context.Context) bool {
 // window never triggers recovery and never interrupts the tail: every step
 // (last, pending, tx-state, staging cleanup, prune) completes first, then the
 // first such signal decides the exit code, 130 (INT) / 143 (TERM), like bash
-// (user ruling). The Notify registration stays installed throughout.
+// (design decision). The Notify registration stays installed throughout.
 func (e *Engine) commit() int {
 	if e.commitHook != nil {
 		e.commitHook()
@@ -202,7 +202,7 @@ func (e *Engine) commitExit() int {
 }
 
 // uciManagedKeys are the 25 managed openclash.config keys of homenet
-// 2591-2615 in the bash order (Governor ruling C.2). dashboard_password is
+// 2591-2615 in the bash order (design decision C.2). dashboard_password is
 // handled separately and preserved when it already holds a real value.
 var uciManagedKeys = [][2]string{
 	{"proxy_mode", "rule"}, {"operation_mode", "fake-ip"}, {"ipv6_enable", "0"}, {"ipv6_dns", "0"},

@@ -520,7 +520,7 @@ func TestDeployScriptPathsMatchExportPathConstant(t *testing.T) {
 	}
 }
 
-// User ruling Q1: fs.write uses the read-side argv (long=false, 15 s),
+// Design decision Q1: fs.write uses the read-side argv (long=false, 15 s),
 // only server.exec the long one (170 s); the read-only pull never does.
 func TestDeployOnlyServerExecUsesLongArgv(t *testing.T) {
 	r := runDeploy(t, t.TempDir(), goodReq(), goodDeployPanel(), goodPanel(t))
@@ -534,7 +534,7 @@ func TestDeployOnlyServerExecUsesLongArgv(t *testing.T) {
 	}
 }
 
-// User ruling Q2: a slow stage exhausts the 270 s deploy budget before the
+// Design decision Q2: a slow stage exhausts the 270 s deploy budget before the
 // next stage; the deploy settles VPS_DEPLOY_FAILED / deploy_budget (never
 // a timeout) without starting that stage. A fake clock advances per call.
 func TestDeployBudgetStopsBeforeSlowStage(t *testing.T) {

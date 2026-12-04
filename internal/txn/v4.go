@@ -218,9 +218,9 @@ func (e *Engine) lkgSavedLine(saved int, lkg string) string {
 	if e.v4 != nil {
 		return "已备份 " + strconv.Itoa(saved) + " 份有效订阅缓存至 LKG 目录: " + lkg + " (chmod 600)"
 	}
-	// v3 log line kept byte-for-byte for v3 parity (TestV3LKGLogLineUnchanged);
-	// the v4 line above uses the neutral wording.
-	return "已备份 " + strconv.Itoa(saved) + " 份有效机场订阅缓存至 LKG 目录: " + lkg + " (chmod 600)"
+	// v3 log line pinned byte for byte by TestV3LKGLogLineUnchanged (neutral
+	// wording since v1.4 P1 F09); the v4 line above is shorter.
+	return "已备份 " + strconv.Itoa(saved) + " 份有效上游订阅缓存至 LKG 目录: " + lkg + " (chmod 600)"
 }
 
 // v4VerifyPolicy keeps the runtime identity checks of the v3 verifier and
