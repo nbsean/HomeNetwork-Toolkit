@@ -62,7 +62,7 @@ func TestCleanupCommandTemplateAndResult(t *testing.T) {
 	}
 	// S2-A: the staged script reaches RemoteScript only through the mv -f.
 	want := "server.exec|mv -f '/var/lib/homenet-deploy/deploy-node.sh.new' '/var/lib/homenet-deploy/deploy-node.sh' && " +
-		"exec /var/lib/homenet-deploy/deploy-node.sh --remove 'hysteria2' --vps-id '7'"
+		"exec '/var/lib/homenet-deploy/deploy-node.sh' --remove 'hysteria2' --vps-id '7'"
 	if strings.Join(dp.calls, ",") != "meta.whoami,tools/list,fs.write,"+want || dp.wrote != RemoteScript+StageSuffix {
 		t.Fatalf("calls %v (no pull) wrote %q", dp.calls, dp.wrote)
 	}
@@ -76,7 +76,7 @@ func TestCleanupCommandTemplateAndResult(t *testing.T) {
 	dp.exec.Out = "homenet-deploy: nothing to remove for vless-reality\nhomenet-deploy: nothing to remove for vless-ws-tls\nhomenet-deploy: done\n"
 	out, _ = runCleanup(t, cl("uninstall", ""), dp)
 	b, _ = json.Marshal(out.Data)
-	if dp.calls[3] != "server.exec|"+installPrefix(RemoteScript)+"exec /var/lib/homenet-deploy/deploy-node.sh --uninstall" ||
+	if dp.calls[3] != "server.exec|"+installPrefix(RemoteScript)+"exec '/var/lib/homenet-deploy/deploy-node.sh' --uninstall" ||
 		string(b) != `{"export_deleted":true,"export_nodes_left":0,"mode":"uninstall","protocol":null,"removed":["hysteria2","shared"]}` {
 		t.Fatalf("%v %s", dp.calls, b)
 	}

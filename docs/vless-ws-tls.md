@@ -23,7 +23,7 @@ homenet vps deploy --protocol vless-ws-tls --vps-id 7 --port 443 \
 ubus `task_start_vps_deploy` 的参数闭集：`vps_id`、`protocol`、`port`、`host`、`path`、`transport`、`node_name`、`region`、`auto_import`、`deploy_pat`。不接受 `sni` / `dest`。路由器向 VPS 发送的固定命令模板为：
 
 ```
-exec /var/lib/homenet-deploy/deploy-node.sh --protocol 'vless-ws-tls' --port '<P>' --host '<H>' --path '<路径>' --transport '<ws|xhttp>' --node-name '<N>' --region '<R>' --vps-id '<ID>'
+exec '/var/lib/homenet-deploy/deploy-node.sh' --protocol 'vless-ws-tls' --port '<P>' --host '<H>' --path '<路径>' --transport '<ws|xhttp>' --node-name '<N>' --region '<R>' --vps-id '<ID>'
 ```
 
 | 参数 | 规则 |

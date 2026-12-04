@@ -124,7 +124,7 @@ func TestDeployDispatchTableWSTLS(t *testing.T) {
 		t.Fatalf("valid ws-tls request: %s", f)
 	}
 	cmd, good := renderCommand(ok)
-	if want := "exec /var/lib/homenet-deploy/deploy-node.sh --protocol 'vless-ws-tls' --port '443' --host 'edge.example.net' --path '/edge-a1' --transport 'ws' --node-name 'jp3' --region 'JP' --vps-id '7'"; !good || cmd != want {
+	if want := "exec '/var/lib/homenet-deploy/deploy-node.sh' --protocol 'vless-ws-tls' --port '443' --host 'edge.example.net' --path '/edge-a1' --transport 'ws' --node-name 'jp3' --region 'JP' --vps-id '7'"; !good || cmd != want {
 		t.Fatalf("command %q", cmd)
 	}
 	x := ok
@@ -184,7 +184,7 @@ func TestDeployDispatchTableWSTLS(t *testing.T) {
 	if rm.Validate() != "" {
 		t.Fatal("vless-ws-tls not removable")
 	}
-	if cmd, _ := renderCommand(rm); cmd != "exec /var/lib/homenet-deploy/deploy-node.sh --remove 'vless-ws-tls' --vps-id '7'" {
+	if cmd, _ := renderCommand(rm); cmd != "exec '/var/lib/homenet-deploy/deploy-node.sh' --remove 'vless-ws-tls' --vps-id '7'" {
 		t.Fatalf("remove command %q", cmd)
 	}
 	rm.Host = "edge.example.net"

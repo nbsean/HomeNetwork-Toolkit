@@ -90,12 +90,12 @@ const ReasonBudget = "deploy_budget"
 // deployCommand is the only command ever sent to server.exec (as
 // `/bin/sh -c <command>`). It is a compile-time constant; renderCommand
 // fills each %s with one shell-quoted, whitelist-validated field.
-const deployCommand = "exec " + RemoteScript + " --protocol %s --port %s --sni %s --dest %s --node-name %s --region %s --vps-id %s"
+const deployCommand = "exec '" + RemoteScript + "' --protocol %s --port %s --sni %s --dest %s --node-name %s --region %s --vps-id %s"
 
 // deployCommandWSTLS is the vless-ws-tls template (v1.3 B2): host, path
 // and transport replace sni and dest; the TLS pair stays at the script's
 // default location for --host (the router never sends a path for it).
-const deployCommandWSTLS = "exec " + RemoteScript + " --protocol %s --port %s --host %s --path %s --transport %s --node-name %s --region %s --vps-id %s"
+const deployCommandWSTLS = "exec '" + RemoteScript + "' --protocol %s --port %s --host %s --path %s --transport %s --node-name %s --region %s --vps-id %s"
 
 // Deploy result codes.
 const (
@@ -233,9 +233,9 @@ func renderCommand(r DeployRequest) (string, bool) {
 	case RenewMode:
 		return renewCommand(r), true
 	case CleanupUninstall:
-		return "exec " + RemoteScript + " --uninstall", true
+		return "exec '" + RemoteScript + "' --uninstall", true
 	case CleanupRemove:
-		return "exec " + RemoteScript + " --remove " + q(r.Protocol) + " --vps-id " + q(strconv.Itoa(r.VPSID)), true
+		return "exec '" + RemoteScript + "' --remove " + q(r.Protocol) + " --vps-id " + q(strconv.Itoa(r.VPSID)), true
 	}
 	if r.Protocol == DeployWSTLS {
 		return fmt.Sprintf(deployCommandWSTLS, q(r.Protocol), q(strconv.Itoa(r.Port)), q(r.Host), q(r.Path), q(r.Transport),

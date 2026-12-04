@@ -448,6 +448,62 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertFalse(self._exists(STATE_REL))
         self.assertNotIn("restart", self._log("systemctl"))
 
+    def _enc_key(self, tag: str, form: str) -> str:
+        """A passphrase-protected copy of pairs/<tag>/key (PKCS#8 or traditional)."""
+        key = os.path.join(self.pairs, tag, "key")
+        enc = key + "." + form
+        args = ["openssl", "pkey", "-in", key, "-out", enc, "-aes256", "-passout", "pass:p1-test-only"]
+        if form == "traditional":
+            args.insert(2, "-traditional")
+        subprocess.run(args, check=True, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+        self.assertIn("ENCRYPTED", open(enc, encoding="utf-8").read())
+        return enc
+
+    def _refused_no_prompt(self, *cmd: str) -> None:
+        """Run with no TTY (stdin /dev/null, new session): refused at once,
+        nothing changed, no restart, no handshake, no passphrase prompt."""
+        self._clear("systemctl")
+        self._clear("s_client")
+        before = self._snapshot()
+        t0 = time.monotonic()
+        res = subprocess.run(["sh", ACME, *cmd], env=self._env(), capture_output=True, text=True, timeout=120,
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+        self.assertLess(time.monotonic() - t0, 30, "refused at once, never waits for a passphrase")
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("private key for %s is passphrase-protected; nothing installed, nothing changed" % WSTLS_HOST, res.stderr)
+        self.assertNotIn("pass phrase", (res.stdout + res.stderr).lower())
+        self._no_secret(res)
+        self.assertEqual(self._snapshot(), before, "files or state changed")
+        self.assertNotIn("restart", self._log("systemctl"))
+        self.assertEqual(self._log("s_client"), "")
+
+    def test_issue_encrypted_key_refused_without_prompt(self) -> None:
+        """(v1.4 P1) issue: the client hands over a passphrase-protected key."""
+        self._deploy_wstls()
+        self._client()
+        self._pair("a", 80)
+        for form in ("pkcs8", "traditional"):
+            with self.subTest(form=form):
+                self._next("a")
+                shutil.copy(self._enc_key("a", form), os.path.join(self.log, "next", "key"))
+                self._refused_no_prompt("issue", "--host", WSTLS_HOST, "--dns-provider", "dns_example")
+                self.assertFalse(self._exists(STATE_REL))
+
+    def test_renew_encrypted_key_refused_without_prompt(self) -> None:
+        """(v1.4 P1) renew, from the client and from its fresher own copy."""
+        self.assertEqual(self._issue("a", 10).returncode, 0)
+        self._pair("b", 80)
+        for via in ("client", "fresh_copy"):
+            for form in ("pkcs8", "traditional"):
+                with self.subTest(via=via, form=form):
+                    self._next("b")
+                    shutil.copy(self._enc_key("b", form), os.path.join(self.log, "next", "key"))
+                    if via == "fresh_copy":
+                        d = os.path.join(self.home, ".acme.sh", WSTLS_HOST + "_ecc")
+                        shutil.copy(os.path.join(self.log, "next", "crt"), os.path.join(d, "fullchain.cer"))
+                        shutil.copy(os.path.join(self.log, "next", "key"), os.path.join(d, WSTLS_HOST + ".key"))
+                    self._refused_no_prompt("renew")
+
     def test_renew_mismatched_pair_refused_nothing_changed(self) -> None:
         self.assertEqual(self._issue("a", 10).returncode, 0)
         self._pair("b", 80)
