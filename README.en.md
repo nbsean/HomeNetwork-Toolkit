@@ -46,8 +46,8 @@ HomeNetwork-Toolkit is a declarative operations toolkit for OpenClash (Mihomo co
 |---|---|
 | `homenet` (IPK `homenet`) | A single Go binary, statically linked with `CGO_ENABLED=0`, installed as `/usr/bin/homenet`. The same file is both the CLI and the rpcd backend: it switches to rpcd mode when invoked through the `/usr/libexec/rpcd/homenet` symlink. |
 | rpcd ubus plugin | Object `homenet`. Read methods include `status`, `audit`, `snapshots`, `intent_get`, `secret_list`, `audit_v4`, `render_report` and `nezha_status`. Write methods are either asynchronous `task_start_*` tasks or locked configuration writes. rpcd ACLs control access. |
-| `luci-app-homenet` | Two shells, one for LuCI 1 and one for LuCI 2. If `rpc.js` is present, the system is treated as LuCI 2 and the JS views render the pages. Otherwise the Lua controller registers the same pages. Both shells call the same ubus methods under the same ACL. From 1.0.0-20 (development) it only contains the status card, the security audit & snapshots page and a launcher for `homenet-web`. |
-| `homenet-web` (development, recommended) | The standalone full console: a dedicated uhttpd instance bound only to LAN addresses (port 8090 by default) serving an offline single-page app that calls rpcd through same-origin `/ubus`. It does not depend on LuCI. See [docs/homenet-web.md](docs/homenet-web.md). |
+| `luci-app-homenet` | Two shells, one for LuCI 1 and one for LuCI 2. If `rpc.js` is present, the system is treated as LuCI 2 and the JS views render the pages. Otherwise the Lua controller registers the same pages. Both shells call the same ubus methods under the same ACL. From 1.0.0-20 on (1.0.0-21 in the v1.3.0 release) it only contains the status card, the security audit & snapshots page and a launcher for `homenet-web`. |
+| `homenet-web` (since v1.3.0, recommended) | The standalone full console: a dedicated uhttpd instance bound only to LAN addresses (port 8090 by default) serving an offline single-page app that calls rpcd through same-origin `/ubus`. It does not depend on LuCI. See [docs/homenet-web.md](docs/homenet-web.md). |
 | v3 / v4 modes | The mode depends on `/etc/homenet/intent.json` (the directory can be overridden with `HOMENET_ETC`). **Absent**: v3, which keeps the `secrets.yaml` plus template rendering path. **Present and valid**: v4, which uses the intent compiler. **Present but invalid**: sync and apply are refused, with no fallback to v3. |
 
 ## Feature matrix
@@ -71,8 +71,8 @@ This table lists only features merged into `dev`. "Since" is the first `homenet`
 | Smart rewrite tolerance | When OpenClash Smart is enabled, it rewrites rendered `url-test` / `load-balance` groups to `smart`. The v4 runtime drift check tolerates exactly this rewrite and nothing else (PR #14) | Shipped · 1.0.0-12 |
 | DNS follows landing groups | The compiler derives `nameserver-policy` in rule order, adding `#<landing group>` to the remote DoH servers so DNS uses the same exit as the traffic. It emits `respect-rules: false`, and domestic and direct-first targets use domestic DoH. The runtime DNS section is included in the drift check (PR #16) | Shipped · 1.0.0-13 |
 | LuCI 1 / LuCI 2 support | JS views on LuCI 2; a Lua controller with `.htm` pages on LuCI 1. v1.2.0 menu pages: runtime overview, security audit & snapshots, HomeNet console | Shipped (luci-app-homenet 1.0.0-18) |
-| Standalone console `homenet-web` | The full console moves out of LuCI into its own package: a LAN-only dedicated uhttpd (port set in `/etc/config/homenet_web`, default 8090) with its own rpcd ACL, independent of LuCI | In development (homenet-web 1.0.0-1) |
-| LuCI status card and console launcher | `luci-app-homenet` becomes a read-only status card (runtime state, current generation, v3/v4 mode, audit fail/warn counts) plus an "打开 HomeNet 控制台" (open HomeNet console) button linking to the `homenet-web` port on the current router address; without `homenet-web` it shows an install hint and the basic status | In development (luci-app-homenet 1.0.0-20) |
+| Standalone console `homenet-web` | The full console moves out of LuCI into its own package: a LAN-only dedicated uhttpd (port set in `/etc/config/homenet_web`, default 8090) with its own rpcd ACL, independent of LuCI | Shipped (homenet-web 1.0.0-2) |
+| LuCI status card and console launcher | `luci-app-homenet` becomes a read-only status card (runtime state, current generation, v3/v4 mode, audit fail/warn counts) plus an "打开 HomeNet 控制台" (open HomeNet console) button linking to the `homenet-web` port on the current router address; without `homenet-web` it shows an install hint and the basic status | Shipped (luci-app-homenet 1.0.0-21) |
 | Read-only checks and helper scripts | `homenet doctor` checks memory/OOM, fw3/fw4 WAN port boundaries, Fake-IP/DNS and more. `homenet backup` / `audit` / `diag` run the bundled bash scripts | Shipped · 1.0.0-4 |
 | Environment check | `homenet doctor --env` (with core `-t` capability probes, skipped below 48 MiB of available memory) and the end of every `sync` run a read-only check of OpenClash, the core version and capabilities, dependencies, firewall, space and memory, cached in `/tmp/homenet/envcheck.json`. `status` only reads that cache and returns it as `env`; the LuCI overview shows a runtime environment card | Shipped · 1.0.0-15 |
 | `pull-vps` / `export` | Pulls VPS parameters over restricted SSH into the v3 `secrets.yaml`, and exports a single-file OpenClash YAML (v3 path) | Shipped · 1.0.0-4 |
@@ -112,23 +112,16 @@ Building the IPKs requires GNU tar (busybox tar fails with an explicit error). S
 
 ### 2. Install
 
-Copy the two downloaded IPKs (or, if you built them yourself, the two files from `./ipk`) to the router, then run:
+Copy the downloaded IPKs (or, if you built them yourself, the files from `./ipk`) to the router. For the current release, v1.3.0, install the backend, the standalone console and the LuCI status card together (recommended):
 
 ```sh
 opkg update            # needed to resolve the bash dependency from the feed
-opkg install ./homenet_1.0.0-24_aarch64_cortex-a53.ipk ./luci-app-homenet_1.0.0-18_all.ipk
-```
-
-After installation, `luci-app-homenet` clears the LuCI caches and reloads rpcd. This is how to install the current release, v1.2.0.
-
-**Development version (`dev` branch, not released yet)**: after building it yourself, install the backend, the standalone console and the LuCI status card together (recommended):
-
-```sh
-opkg update
-opkg install ./homenet_1.0.0-30_aarch64_cortex-a53.ipk \
+opkg install ./homenet_1.0.0-31_aarch64_cortex-a53.ipk \
   ./homenet-web_1.0.0-2_all.ipk \
   ./luci-app-homenet_1.0.0-21_all.ipk
 ```
+
+Pick `homenet_1.0.0-31_<arch>.ipk` for your router (`aarch64_cortex-a53` / `aarch64_generic` / `x86_64`). After installation, `luci-app-homenet` clears the LuCI caches and reloads rpcd.
 
 - `homenet`: the backend (required).
 - `homenet-web`: the full console (recommended). Open `http://<router LAN address>:8090/` in a browser; see [docs/homenet-web.md](docs/homenet-web.md) for the port and the on/off switch.
@@ -164,11 +157,11 @@ homenet apply                        # publish the staged generation (optionally
 
 ### 4. LuCI entry
 
-Go to **Services → HomeNet** (path `admin/services/homenet`). In v1.2.0 it contains the runtime overview, security audit & snapshots, and the HomeNet console. From the development `luci-app-homenet` 1.0.0-20 on, it contains the runtime overview (status card with the "打开 HomeNet 控制台" launcher) and security audit & snapshots; the full console is `homenet-web` (ACL groups `homenet-web` / `-diag` / `-admin` with the same method split). Which pages and actions an account can use depends on the rpcd ACL groups granted to it:
+Go to **Services → HomeNet** (path `admin/services/homenet`). In v1.3.0 (`luci-app-homenet` 1.0.0-20 on) it contains the runtime overview (status card with the "打开 HomeNet 控制台" launcher) and security audit & snapshots; the full console is `homenet-web` (ACL groups `homenet-web` / `-diag` / `-admin` with the same method split plus `session.access` / `session.destroy`); v1.2.0 and earlier also have the HomeNet console inside LuCI. Which pages and actions an account can use depends on the rpcd ACL groups granted to it:
 
 | ACL group | Grants |
 |---|---|
-| `luci-app-homenet` | Read only: status, audit, snapshots, task status, intent and credential metadata, Nezha status; the development version can also read the `homenet_web` UCI config (launcher port) |
+| `luci-app-homenet` | Read only: status, audit, snapshots, task status, intent and credential metadata, Nezha status; from 1.0.0-20 on it can also read the `homenet_web` UCI config (launcher port) |
 | `luci-app-homenet-diag` | Start probe tasks and Nezha pull tasks |
 | `luci-app-homenet-admin` | sync / apply / rollback tasks, intent and credential writes, inbound rotation and export, Nezha import, VPS deploy |
 
@@ -222,7 +215,7 @@ Boundary: the READMEs and `docs/` are never packaged into any IPK. Only the file
 - `main` is the reviewed mainline and `dev` is the development branch. Send every change as a PR to `dev`; do not push directly to `main` or `dev`.
 - Make sure CI is green before merging (Go tests, Python/JS tests, the OpenWrt rootfs install test and the secret scans).
 - Text files are UTF-8 without BOM, with LF line endings.
-- See [CHANGELOG.md](CHANGELOG.md) for the history and the known issues of the current release (v1.2.0), and [docs/ROADMAP.md](docs/ROADMAP.md) for the roadmap.
+- See [CHANGELOG.md](CHANGELOG.md) for the history and the known issues of the current release (v1.3.0), and [docs/ROADMAP.md](docs/ROADMAP.md) for the roadmap.
 
 ## License
 
