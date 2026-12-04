@@ -252,3 +252,225 @@ test('apply flow: intent_set -> sync -> render_report -> apply with generation_i
   expect(sent.find((x) => x.m === 'render_report')!.p.task_id).toMatch(/^t-/);
   expect(sent.find((x) => x.m === 'task_start_apply')!.p).toEqual({ generation_id: 'g4-20260101T000000Z-0000000a' });
 });
+
+/* ---------------------------------------------------------------- rework round 1 (A1 / A2 / A3 + verify) */
+async function openAudit(page: Page) {
+  await page.click('#btnToggleAudit');
+  await expect(page.locator('#auditPill')).toBeVisible();
+}
+function homenetCalls(page: Page) {
+  const sent: Array<{ m: string; p: any }> = [];
+  page.on('request', (r: Request) => {
+    if (!r.url().endsWith('/ubus')) return;
+    const b = JSON.parse(r.postData() || '{}');
+    if (b.params?.[1] === 'homenet') sent.push({ m: b.params[2], p: b.params[3] });
+  });
+  return sent;
+}
+
+test('A1 audit: fail only is red "N 项失败", never green', async ({ page }) => {
+  await reset(page, { audit: 'fail' });
+  await login(page);
+  await expect(page.locator('#btnToggleAudit')).toContainText('1 项失败');
+  await openAudit(page);
+  await expect(page.locator('#auditPill')).toHaveText('1 项失败');
+  await expect(page.locator('#auditPill')).toHaveClass(/red/);
+  await expect(page.locator('#auditPill')).not.toHaveClass(/green/);
+  await expect(page.locator('#viewHost')).not.toContainText('全部合规通过');
+});
+
+test('A1 audit: fail + warn keeps fail precedence and both counts', async ({ page }) => {
+  await reset(page, { audit: 'failwarn' });
+  await login(page);
+  await expect(page.locator('#btnToggleAudit')).toContainText('1 项失败 · 1 项告警');
+  await openAudit(page);
+  await expect(page.locator('#auditPill')).toHaveText('1 项失败 · 1 项告警');
+  await expect(page.locator('#auditPill')).toHaveClass(/red/);
+  await expect(page.locator('.clean-table tbody tr')).toHaveCount(3);
+});
+
+test('A1 audit: a request error is "审计不可用", not green and not an empty list', async ({ page }) => {
+  for (const [audit, code] of [['error', 'E_INTERNAL'], ['malformed', 'E_MALFORMED']]) {
+    await reset(page, { audit });
+    await login(page);
+    await expect(page.locator('#btnToggleAudit')).toContainText('（不可用）');
+    await openAudit(page);
+    await expect(page.locator('#auditPill')).toHaveText(`审计不可用（${code}）`);
+    await expect(page.locator('#auditPill')).not.toHaveClass(/green/);
+    await expect(page.locator('#auditErr')).toBeVisible();
+    await expect(page.locator('#viewHost .clean-table')).toHaveCount(0);
+    await expect(page.locator('#driftRun')).toContainText('审计不可用');
+    await page.click('#btnLogout');
+  }
+});
+
+test('A1 audit: pass only is green "全部合规通过"', async ({ page }) => {
+  await reset(page, { audit: 'pass' });
+  await login(page);
+  await expect(page.locator('#btnToggleAudit')).toHaveText('展开安全审计明细');
+  await openAudit(page);
+  await expect(page.locator('#auditPill')).toHaveText('全部合规通过');
+  await expect(page.locator('#auditPill')).toHaveClass(/green/);
+});
+
+test('A2 drift: save + sync without apply, then reload shows "尚未生效", not "无漂移"', async ({ page }) => {
+  await login(page);
+  await expect(page.locator('#driftRun')).toHaveText('已生效（与运行中一致）');
+  await page.goto('/#/routes');
+  await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
+  await page.goto('/#/overview');
+  await expect(page.locator('#driftDraft')).toHaveText(/^\d+ 项未保存改动$/);
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#vaApplyNow')).toBeVisible();   // saved + synced
+  await page.click('#vaCancel2');                             // not applied
+  await expect(page.locator('#driftRun')).toHaveText('已保存/已同步，尚未生效（与运行中不一致）');
+  await expect(page.locator('#driftDraft')).toHaveText('草稿与已保存一致');
+  await page.reload();
+  await page.fill('#inpPass', PASS);
+  await page.click('#btnLogin');
+  await expect(page.locator('#driftRun')).toHaveText('已保存/已同步，尚未生效（与运行中不一致）');
+  await expect(page.locator('#viewHost')).not.toContainText('无漂移');
+  await expect(page.locator('#driftRun .dot')).toHaveClass(/amber/);
+});
+
+test('A2 drift: never applied, v3 mode, in sync and pending transaction', async ({ page }) => {
+  await reset(page, { applied: false });
+  await login(page);
+  await expect(page.locator('#driftRun')).toHaveText('已保存，尚未生效');
+  await expect(page.locator('#driftDraft')).toHaveText('草稿与已保存一致');
+  await page.click('#btnLogout');
+  await reset(page, { audit: 'v3' });
+  await login(page);
+  await expect(page.locator('#driftRun')).toHaveText('运行中为 v3 配置（未启用 v4）');
+  await page.click('#btnLogout');
+  await reset(page, { pendingTx: true });
+  await login(page);
+  await expect(page.locator('#driftRun')).toHaveText('已生效（与运行中一致）');
+  await expect(page.locator('#driftTx')).toHaveText('有未完成事务');
+});
+
+test('A3 via: an upstream change keeps both pinned relay regions; the region warning blocks until acknowledged', async ({ page }) => {
+  await reset(page, { pins: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await page.locator('.sel-via').first().selectOption('s2');
+  await page.click('#btnValidateApply');
+  const warn = page.locator('#viaRisk');
+  await expect(warn).toBeVisible();
+  await expect(page.locator('#modalBody')).toContainText('QA 节点 2');
+  await expect(page.locator('#modalBody')).toContainText('QA 节点 3');
+  await expect(page.locator('#modalBody')).toContainText('JP');
+  await expect(page.locator('#modalBody')).toContainText('SG');
+  expect(sent.filter((x) => x.m === 'intent_set')).toHaveLength(0);   // blocking
+  await page.click('#vrBack');
+  expect(sent.filter((x) => x.m === 'intent_set')).toHaveLength(0);
+  await page.click('#btnValidateApply');
+  await page.click('#vrGo');
+  await expect(page.locator('#vaApplyNow')).toBeVisible();
+  const set = sent.find((x) => x.m === 'intent_set')!;
+  const nodes = Object.fromEntries((set.p.intent.self_nodes as any[]).map((n) => [n.id, n]));
+  expect(nodes.n2).toMatchObject({ mode: 'relay', via: { airport: 's2', region: 'JP' } });
+  expect(nodes.n3).toMatchObject({ mode: 'relay', via: { airport: 's2', region: 'SG' } });
+  expect(nodes.n1).toMatchObject({ mode: 'direct', via: null });
+});
+
+test('A3 via: direct -> relay without a prior via writes only the upstream', async ({ page }) => {
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await page.locator('.sel-mode').first().selectOption('relay');
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#viaRisk')).toHaveCount(0);
+  await expect(page.locator('#vaApplyNow')).toBeVisible();
+  const n1 = (sent.find((x) => x.m === 'intent_set')!.p.intent.self_nodes as any[]).find((n) => n.id === 'n1');
+  expect(n1).toMatchObject({ mode: 'relay', via: { airport: 's1' } });
+  expect(Object.keys(n1.via)).toEqual(['airport']);
+});
+
+test('CA fingerprint: write-only ca_sha256 on anytls / vless-ws-tls, hidden for hysteria2 / reality', async ({ page }) => {
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/maintenance' });
+  await page.click('#btnCaReplace');
+  for (const [proto, shown] of [['anytls', true], ['vless-ws-tls', true], ['hysteria2', false], ['vless-reality', false]] as const) {
+    await page.selectOption('#nfProto', proto);
+    await expect(page.locator('#caInp')).toHaveCount(shown ? 1 : 0);
+    if (shown) await expect(page.locator('#caInp')).toHaveAttribute('type', 'password');
+    else await expect(page.locator('#caNa')).toBeVisible();
+  }
+  await page.selectOption('#nfProto', 'anytls');
+  const pin = 'ab'.repeat(32);
+  await page.fill('#nf_server', 'edge.example.invalid');
+  await page.fill('#nf_port', '443');
+  await page.fill('#nf_password', 'qa-synthetic-pw');
+  await page.fill('#caInp', pin.slice(0, 10));
+  await expect(page.locator('#caErr')).toBeVisible();
+  await page.fill('#caInp', pin.match(/../g)!.join(':').toUpperCase());
+  await expect(page.locator('#caErr')).toBeHidden();
+  await page.click('#nfSave');
+  await expect(page.locator('#modalHost')).toBeEmpty();
+  const set = sent.find((x) => x.m === 'secret_set')!;
+  expect(set.p).toMatchObject({ type: 'node', fields: { protocol: 'anytls', ca_sha256: pin } });
+  expect(await page.locator('body').innerText()).not.toContain(pin.slice(0, 16));
+  // reopening never shows a stored value
+  await page.click('#btnCaReplace');
+  await expect(page.locator('#caInp')).toHaveValue('');
+});
+
+test('CA fingerprint: the hysteria2 form never sends ca_sha256', async ({ page }) => {
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/maintenance' });
+  await page.click('#btnCaReplace');
+  await page.selectOption('#nfProto', 'hysteria2');
+  await page.fill('#nf_server', 'edge.example.invalid');
+  await page.fill('#nf_port', '443');
+  await page.fill('#nf_password', 'qa-synthetic-pw');
+  await page.fill('#nf_fingerprint', 'cd'.repeat(32));
+  await page.click('#nfSave');
+  await expect(page.locator('#modalHost')).toBeEmpty();
+  expect(sent.find((x) => x.m === 'secret_set')!.p.fields).not.toHaveProperty('ca_sha256');
+});
+
+test('inbound rotate: disabled with a hint when the listener has no cred_ref', async ({ page }) => {
+  await login(page, { hash: '#/inbound' });
+  const rot = page.locator('.btn-rot');
+  await expect(rot).toHaveCount(2);
+  await expect(rot.nth(0)).toBeEnabled();
+  await expect(rot.nth(1)).toBeDisabled();
+  await expect(page.locator('#rotHint1')).toHaveText('该入站未保存凭据引用，无法轮换');
+  await expect(rot.nth(1)).toHaveAttribute('aria-describedby', 'rotHint1');
+  await expect(page.locator('#rotHint0')).toHaveCount(0);
+});
+
+test('ACME status label says it is this session only', async ({ page }) => {
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('#acmeScope')).toHaveText('状态为本次会话内最近一次续期结果；刷新页面后清空');
+  await page.locator('.btn-renew').first().click();
+  await page.fill('#rnPat', 'nzp_qa-canary-renew-0123456789');
+  await page.click('#rnGo');
+  await expect(page.locator('#cardAcme .item-meta').first()).toContainText('本次会话内最近一次续期结果');
+});
+test('rework states stay readable in both themes at 390px (audit fail / error, drift, CA form)', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  for (const theme of ['light', 'dark']) {
+    for (const over of [{ audit: 'failwarn', pendingTx: true }, { audit: 'error', applied: false }]) {
+      await reset(page, over);
+      await login(page, { theme });
+      await openAudit(page);
+      await noHorizontalOverflow(page);
+      expect(await contrastFailures(page), `${theme} ${over.audit}`).toEqual([]);
+      await page.click('#btnLogout');
+    }
+    await reset(page, { pins: true });
+    await login(page, { theme, hash: '#/routes' });
+    await page.locator('.sel-via').first().selectOption('s2');
+    await page.click('#btnValidateApply');
+    await expect(page.locator('#viaRisk')).toBeVisible();
+    expect(await contrastFailures(page), `${theme} via risk`).toEqual([]);
+    await page.click('#vrBack');
+    await page.goto('/#/maintenance');
+    await page.click('#btnCaReplace');
+    expect(await contrastFailures(page), `${theme} CA form`).toEqual([]);
+    await noHorizontalOverflow(page);
+    await page.click('#caCancel');
+    await page.click('#btnLogout');
+  }
+});

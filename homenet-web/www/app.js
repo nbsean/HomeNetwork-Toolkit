@@ -75,8 +75,9 @@
   const S = {
     route: 'overview',
     status: null,
-    applied: null,          // intent as last loaded from the router
-    draft: null,            // local edits (dirty when !== applied)
+    saved: null,            // SAVED intent (intent_get); not the running config, see audit
+    draft: null,            // local edits (dirty when !== saved)
+    audit: null,            // audit_v4 view, or { error: code } (fail closed)
     generation: '',
     findings: [],
     snapshots: [],
@@ -118,7 +119,35 @@
     Object.keys(keys).forEach(k => { n += diffCount(a[k], b[k]); });
     return n;
   }
-  function dirtyCount() { return (S.applied && S.draft) ? diffCount(S.applied, S.draft) : 0; }
+  function dirtyCount() { return (S.saved && S.draft) ? diffCount(S.saved, S.draft) : 0; }
+
+  /* A1: audit headline, fail closed (fail > warn > all pass; an error or a
+     missing / malformed report is never green) */
+  function auditState() {
+    const a = S.audit;
+    if (!a || a.error) return { cls: 'red', text: '审计不可用（' + ((a && a.error) || '未读取') + '）', fail: 0, warn: 0, error: true };
+    const fail = a.summary.fail, warn = a.summary.warn;
+    if (fail) return { cls: 'red', text: fail + ' 项失败' + (warn ? ' · ' + warn + ' 项告警' : ''), fail: fail, warn: warn };
+    if (warn) return { cls: 'amber', text: warn + ' 项告警', fail: 0, warn: warn };
+    return { cls: 'green', text: '全部合规通过', fail: 0, warn: 0 };
+  }
+  /* A2: two separate facts. draft vs saved (local) and saved vs running
+     (audit_v4 mode / not_applied / intent_drift + status pending tx). */
+  function driftLines() {
+    const n = dirtyCount(), a = S.audit, st = S.status || {};
+    const out = [n ? { cls: 'amber', id: 'driftDraft', text: n + ' 项未保存改动' } : { cls: 'green', id: 'driftDraft', text: '草稿与已保存一致' }];
+    let run;
+    if (!a || a.error) run = { cls: 'red', text: '运行状态未知：审计不可用' };
+    else if (a.mode === 'v3') run = { cls: 'amber', text: '运行中为 v3 配置（未启用 v4）' };
+    else if (a.mode === 'invalid') run = { cls: 'red', text: '已保存的策略无效，未生效' };
+    else if (a.not_applied || !a.generation_id) run = { cls: 'amber', text: '已保存，尚未生效' };
+    else if (a.intent_drift) run = { cls: 'amber', text: '已保存/已同步，尚未生效（与运行中不一致）' };
+    else run = { cls: 'green', text: '已生效（与运行中一致）' };
+    run.id = 'driftRun';
+    out.push(run);
+    if (st.pending_tx) out.push({ cls: 'red', id: 'driftTx', text: '有未完成事务' });
+    return out;
+  }
 
   /* relay_spof mirror of audit_v4 (client hint only; the server is authoritative) */
   function relaySpof(it) {
@@ -217,7 +246,7 @@
   async function logout() {
     try { await api.logout(); } catch (_) { /* ignore */ }
     if (S.taskUnsub) { S.taskUnsub(); S.taskUnsub = null; }
-    S.status = null; S.applied = null; S.draft = null; S.activeTask = null;
+    S.status = null; S.saved = null; S.draft = null; S.activeTask = null; S.audit = null; S.auditOpen = false;
     closeModal(); renderTaskBanner(); renderDirtyBar(); renderSession();
     $('viewHost').innerHTML = '';
     openLogin(false);
@@ -266,7 +295,7 @@
     try {
       const [st, ig] = await Promise.all([api.getStatus(), api.getIntent()]);
       S.status = st;
-      S.applied = ig.intent;
+      S.saved = ig.intent;
       S.draft = clone(ig.intent);
       await loadSide();
     } catch (e) { showError(e); }
@@ -275,10 +304,13 @@
   }
   async function loadSide() {
     const soft = (p, dflt) => p.catch((e) => { if (e && e.code === 'E_AUTH') throw e; return dflt; });
+    /* the audit never degrades to an empty (green) list: an error is kept */
+    const auditOf = (p) => p.catch((e) => { if (e && e.code === 'E_AUTH') throw e; return { error: (e && e.code) || 'E_UNKNOWN' }; });
     const [au, sn, sl, nz] = await Promise.all([
-      soft(api.query('audit_v4'), { findings: [] }), soft(api.query('snapshots'), { items: [] }),
+      auditOf(api.query('audit_v4')), soft(api.query('snapshots'), { items: [] }),
       soft(api.query('secret_list'), { items: [] }), soft(api.query('nezha_status'), { configured: false, vps: [], lkg_at: '—' })
     ]);
+    S.audit = au;
     S.findings = au.findings || [];
     S.generation = au.generation_id || (S.status && S.status.generation_id) || '';
     S.snapshots = sn.items || [];
@@ -288,7 +320,7 @@
   async function refreshAfterTask() {
     try {
       const [st, ig] = await Promise.all([api.getStatus(), api.getIntent()]);
-      S.status = st; S.applied = ig.intent;
+      S.status = st; S.saved = ig.intent;
       await loadSide();
     } catch (e) { showError(e); }
     renderSession(); render();
@@ -371,7 +403,7 @@
         '</div>' +
       '</div>';
     $('btnDiscardDraft').addEventListener('click', () => {
-      S.draft = clone(S.applied);
+      S.draft = clone(S.saved);
       toast('已放弃未生效修改');
       render();
     });
@@ -417,14 +449,13 @@
   }
 
   function renderOverview() {
-    const st = S.status, it = S.applied;
+    const st = S.status, it = S.saved;
     const pools = it.self_pools;
     const def = pools.find(p => p.id === it.general.default_landing_pool) || pools[0];
     const eco = pools.find(p => p.id === it.general.low_cost_pool) || pools[0];
     const memKnown = st.mem_total_mib != null && st.mem_free_mib != null && st.mem_total_mib > 0;
     const memPct = memKnown ? Math.round((1 - st.mem_free_mib / st.mem_total_mib) * 100) : 0;
-    const warn = S.findings.filter(f => f.status === 'warn').length;
-    const n = dirtyCount();
+    const au = auditState();
     const scopes = capList('probe_scope');
     const preset = hasCap('network_preset') ? (it.general.network_preset || 'standard') : '';
     const pureSelf = it.subs.length === 0;
@@ -442,7 +473,7 @@
             '<span class="metric-meta">' + st.oom_count + ' 次 OOM' + (preset ? ' · 网络预设：' + (preset === 'weak' ? '弱网' : '标准') : '') + '</span>' + '</div>' +
           '<div class="metric-card"><span class="metric-label">当前生效版本</span>' +
             '<div class="metric-val mono" style="font-size:15px;">' + esc(S.generation || '尚未生成') + '</div>' +
-            '<span class="metric-meta" style="color:' + (n ? 'var(--amber)' : 'var(--green)') + ';">' + (n ? ('存在 ' + n + ' 项未应用改动') : '与已保存策略一致（无漂移）') + '</span>' + '</div>' +
+            driftLines().map(l => '<span class="metric-meta drift-line" id="' + l.id + '"><span class="dot ' + l.cls + '"></span>' + esc(l.text) + '</span>').join('') + '</div>' +
         '</section>' +
 
         '<section class="card">' +
@@ -461,18 +492,19 @@
                   ({ all: '探活范围：全部线路', active: '探活范围：常用出口组' }[s] || s) + '</option>').join('') + '</select>'
               : '') +
             '<button type="button" class="btn primary" id="btnProbeNow">立即探活</button>' +
-            '<button type="button" class="btn" id="btnToggleAudit">' + (S.auditOpen ? '收起安全审计明细' : '展开安全审计明细') + (warn ? '（' + warn + ' 项提醒）' : '') + '</button>' +
+            '<button type="button" class="btn" id="btnToggleAudit">' + (S.auditOpen ? '收起安全审计明细' : '展开安全审计明细') +
+              (au.error ? '（不可用）' : ((au.fail || au.warn) ? '（' + [au.fail ? au.fail + ' 项失败' : '', au.warn ? au.warn + ' 项告警' : ''].filter(Boolean).join(' · ') + '）' : '')) + '</button>' +
           '</div>' +
           '<div class="notice amber" id="probeCdNote" style="margin-top:12px;display:none;"><span>路由器限制探活频率：60 秒内仅允许一次。冷却时间以路由器返回的 <span class="mono">retry_after_s</span> 为准。</span></div>' +
         '</section>' +
 
         (S.auditOpen
           ? '<section class="card"><div class="card-head"><div><h3 class="card-title">策略安全审计明细</h3><div class="card-sub">只读核验报告（audit_v4 · 按严重度排序）</div></div>' +
-              '<span class="pill ' + (warn ? 'amber' : 'green') + '">' + (warn ? warn + ' 项告警' : '全部合规通过') + '</span></div>' +
-              '<div class="table-wrap"><table class="clean-table"><thead><tr><th style="width:170px;">检查项</th><th style="width:80px;">状态</th><th>说明</th></tr></thead><tbody>' +
+              '<span class="pill ' + au.cls + '" id="auditPill">' + esc(au.text) + '</span></div>' +
+              (au.error ? '<div class="notice red" id="auditErr"><span>无法读取审计报告，合规状态未知（不视为通过）。请稍后刷新重试。</span></div>' : '<div class="table-wrap"><table class="clean-table"><thead><tr><th style="width:170px;">检查项</th><th style="width:80px;">状态</th><th>说明</th></tr></thead><tbody>' +
                 S.findings.map(f => '<tr><td class="mono">' + esc(f.id) + '</td><td><span class="pill ' + (f.status === 'pass' ? 'green' : (f.status === 'warn' ? 'amber' : 'red')) + '">' +
                   (f.status === 'pass' ? '通过' : (f.status === 'warn' ? '告警' : '失败')) + '</span></td><td>' + esc(f.detail) + '</td></tr>').join('') +
-              '</tbody></table></div>' + '</section>'
+              '</tbody></table></div>') + '</section>'
           : '') +
         techDetails() +
       '</div>';
@@ -638,9 +670,28 @@
 
   function openApplyModal(startAt) {
     const d = S.draft;
-    let report = null, cand = '', ack = false;
+    let report = null, cand = '', ack = false, saved = false, applying = false;
     let unsub = null;
     const spof = relaySpof(d);
+    const risks = api.viaRisks(d);
+    const nChanges = dirtyCount();
+
+    /* A3: kept region / role pins of relay nodes whose upstream changes.
+       Blocking until acknowledged; the upstream's regions are not exposed to
+       the console, so intent_set / sync decide (fail at sync if absent). */
+    function renderViaRisk() {
+      $('modalBody').innerHTML =
+        '<div class="notice amber" id="viaRisk" style="margin-bottom:12px;"><span><strong>中转地区约束：</strong>以下节点更换了上游订阅，原有的中转地区设置会保留。' +
+          '控制台无法得知新上游提供哪些地区；若新上游不含该地区，将在同步预检时被拒绝。</span></div>' +
+        '<div class="table-wrap"><table class="clean-table"><thead><tr><th>节点</th><th>保留的设置</th><th>新上游</th></tr></thead><tbody>' +
+          risks.map(r => '<tr><td>' + esc(r.label) + '</td><td>' +
+            (r.role ? '按角色选择（' + esc(ROLE_ZH[r.role] || r.role) + '）→ 改为指定上游' : '地区 ' + esc(REGION_ZH[r.region] || '') + ' <span class="mono">' + esc(r.region) + '</span>') +
+            '</td><td>' + esc((d.subs.find(a => a.id === r.to) || { label: r.to }).label) + '</td></tr>').join('') +
+        '</tbody></table></div>';
+      $('modalFoot').innerHTML = '<button type="button" class="btn" id="vrBack">返回修改</button><button type="button" class="btn primary" id="vrGo">保留设置并继续</button>';
+      $('vrBack').addEventListener('click', closeModal);
+      $('vrGo').addEventListener('click', renderPrecheck);
+    }
 
     function renderPrecheck() {
       $('modalBody').innerHTML = stepper(1) +
@@ -655,6 +706,7 @@
       (async () => {
         try {
           await api.setIntent(clone(d));
+          saved = true; S.saved = clone(d);
           const r = await api.startTask('task_start_sync', {});
           unsub = api.subscribeTask(r.task_id, (snap, err) => {
             if (err) { const pe = $('pcErr'); if (pe) pe.innerHTML = errNotice(err); return; }
@@ -681,7 +733,7 @@
     }
 
     function renderConfirm() {
-      const n = dirtyCount();
+      const n = nChanges;
       $('modalBody').innerHTML = stepper(2) +
         '<div class="notice green" style="margin-bottom:14px;">预检通过 · 候选代际 <strong class="mono">' + esc(cand) + '</strong></div>' +
         '<div class="table-wrap" style="margin-bottom:14px;"><table class="clean-table"><thead><tr><th style="width:130px;">变更维度</th><th>预检摘要（render_report）</th></tr></thead><tbody>' +
@@ -704,6 +756,7 @@
       if (ck) ck.addEventListener('change', () => { ack = ck.checked; $('vaApplyNow').disabled = !ack || !report.can_apply; });
       $('vaApplyNow').addEventListener('click', () => {
         const params = cand ? { generation_id: cand } : {};
+        applying = true;
         closeModal();
         runTask('应用策略代际 ' + cand + '（task_start_apply）', 'task_start_apply', params, {
           onDone: (snap) => {
@@ -721,8 +774,11 @@
     }
 
     openModal('检查并生效', '', '', () => {
-      renderPrecheck();
-    }, () => { if (unsub) unsub(); });
+      if (risks.length) renderViaRisk(); else renderPrecheck();
+    }, () => {
+      if (unsub) unsub();
+      if (saved && !applying) refreshAfterTask();   // saved (and maybe synced) but not applied: re-read audit
+    });
   }
 
   function openAttribution(f) {
@@ -771,8 +827,9 @@
               '</div></div>' +
               '<div class="item-actions" style="justify-content:flex-end;">' +
                 '<button type="button" class="btn primary sm btn-exp" data-idx="' + i + '">导出 / 扫码</button>' +
-                '<button type="button" class="btn sm btn-rot" data-idx="' + i + '">轮换密钥</button>' +
-              '</div>' + '</div>';
+                '<button type="button" class="btn sm btn-rot" data-idx="' + i + '"' + (ln.has_cred ? '' : ' disabled aria-describedby="rotHint' + i + '"') + '>轮换密钥</button>' +
+              '</div>' +
+              (ln.has_cred ? '' : '<div class="field-hint rot-hint" id="rotHint' + i + '">该入站未保存凭据引用，无法轮换</div>') + '</div>';
           }).join('') +
         '</section>' +
       '</div>';
@@ -1028,27 +1085,76 @@
   }
 
   /* ---------------------------------------------------------------- 16. CA fingerprint (write-only, per node) */
+  /* Per-node credential form (secret_set type node replaces the whole
+     credential). The optional ca_sha256 pin is offered only for protocols
+     listed in capabilities.ca_fingerprint_protocols (anytls / vless-ws-tls;
+     never hysteria2, whose fingerprint already is the pin, nor reality).
+     Every value is write-only: inputs are password fields cleared on close. */
+  const NODE_FORM = {
+    'vless-reality': [['uuid', 'UUID', 1, 1], ['public_key', 'Reality 公钥', 1, 1], ['short_id', 'Short ID（可选）', 0, 1], ['sni', 'SNI', 0, 0]],
+    anytls: [['password', '密码', 1, 1], ['sni', 'SNI（可选）', 0, 0]],
+    hysteria2: [['password', '密码', 1, 1], ['fingerprint', '证书指纹（必填，64 位十六进制）', 1, 1], ['sni', 'SNI（可选）', 0, 0]],
+    'vless-ws-tls': [['uuid', 'UUID', 1, 1], ['host', 'Host 域名', 1, 0], ['path', '路径', 1, 0], ['sni', 'SNI（可选）', 0, 0]]
+  };
+  const NODE_PROTO_ZH = { 'vless-reality': 'VLESS-Reality', anytls: 'AnyTLS', hysteria2: 'Hysteria2', 'vless-ws-tls': 'VLESS + TLS（WS / XHTTP）' };
   function openCaReplace() {
     const nodes = S.secrets.filter(s => s.type === 'node');
-    openModal('节点 CA 指纹（ca_sha256）',
-      '<div class="notice" style="margin-bottom:12px;"><span>为使用自签或私有 CA 的节点固定 TLS 证书。指纹写入节点凭据的 <span class="mono">ca_sha256</span> 字段，只写不回显；需重新录入该节点凭据。</span></div>' +
+    const pinProtos = capList('ca_fingerprint_protocols');
+    let proto = 'anytls';
+    const val = (id) => { const el = $(id); return el ? el.value.trim() : ''; };
+    function fieldsHtml() {
+      return [['server', '服务器地址', 1, 0], ['port', '端口', 1, 0]].concat(NODE_FORM[proto]).map(f =>
+        '<div class="field"><label class="field-label" for="nf_' + f[0] + '">' + esc(f[1]) + '</label>' +
+          '<input class="input' + (f[3] ? ' mono' : '') + '" id="nf_' + f[0] + '" type="' + (f[3] ? 'password' : 'text') + '" autocomplete="off"></div>').join('') +
+        (proto === 'vless-ws-tls' ? '<div class="field"><label class="field-label" for="nf_transport">传输</label><select class="select" id="nf_transport"><option value="ws">WebSocket</option><option value="xhttp">XHTTP</option></select></div>' : '') +
+        (pinProtos.indexOf(proto) >= 0
+          ? '<div class="field" id="caField"><label class="field-label" for="caInp">CA 指纹 ca_sha256（可选）</label>' +
+              '<input class="input mono" id="caInp" type="password" autocomplete="off" placeholder="64 位十六进制，可含冒号">' +
+              '<div class="field-hint">只写：保存后界面只显示「已配置」，不会回显任何字符。</div><div class="field-err" id="caErr" style="display:none;"></div></div>'
+          : '<div class="field-hint" id="caNa">' + esc(NODE_PROTO_ZH[proto]) + ' 不使用 CA 指纹（' + (proto === 'hysteria2' ? '证书指纹即固定项' : '无证书链') + '）。</div>');
+    }
+    function caOk() {
+      const raw = val('caInp').replace(/:/g, '').toLowerCase();
+      return { raw: raw, ok: !raw || /^[0-9a-f]{64}$/.test(raw) };
+    }
+    function draw() {
+      $('nfFields').innerHTML = fieldsHtml();
+      const inp = $('caInp');
+      if (inp) inp.addEventListener('input', () => {
+        const c = caOk(), e = $('caErr');
+        e.style.display = c.ok ? 'none' : 'block';
+        e.textContent = '格式应为 64 位十六进制（当前 ' + c.raw.length + ' 位）';
+        inp.classList.toggle('is-err', !c.ok);
+      });
+    }
+    openModal('录入节点凭据',
+      '<div class="notice" style="margin-bottom:12px;"><span>重新录入整条节点凭据（经 <span class="mono">secret_set</span> 写入路由器，覆盖原值）。所有字段只写不回显；可选的 <span class="mono">ca_sha256</span> 用于固定自签或私有 CA。</span></div>' +
       '<div class="field"><label class="field-label" for="caRef">节点凭据</label><select class="select" id="caRef">' +
         nodes.map(s => '<option value="' + esc(s.ref) + '">' + esc(s.ref) + '</option>').join('') + '</select></div>' +
-      '<div class="field"><label class="field-label" for="caInp">新的 SHA-256 指纹</label>' +
-        '<input class="input mono" id="caInp" type="password" autocomplete="off" placeholder="64 位十六进制，可含冒号">' +
-        '<div class="field-hint">只写：保存后界面只显示「已设置」，不会回显任何字符。</div><div class="field-err" id="caErr" style="display:none;"></div></div>',
-      '<button type="button" class="btn" id="caCancel">关闭</button>',
+      '<div class="field"><label class="field-label" for="nfProto">协议</label><select class="select" id="nfProto">' +
+        Object.keys(NODE_FORM).map(k => '<option value="' + k + '"' + (k === proto ? ' selected' : '') + '>' + esc(NODE_PROTO_ZH[k]) + '</option>').join('') + '</select></div>' +
+      '<div id="nfFields"></div><div id="nfErr"></div>',
+      '<button type="button" class="btn" id="caCancel">取消</button><button type="button" class="btn primary" id="nfSave">保存凭据</button>',
       () => {
-        const inp = $('caInp');
-        inp.addEventListener('input', () => {
-          const raw = inp.value.replace(/:/g, '');
-          const ok = /^[0-9a-fA-F]{64}$/.test(raw);
-          const e = $('caErr'); e.style.display = inp.value && !ok ? 'block' : 'none';
-          e.textContent = '格式应为 64 位十六进制（当前 ' + raw.length + ' 位）';
-          inp.classList.toggle('is-err', !!inp.value && !ok);
-        });
+        draw();
+        $('nfProto').addEventListener('change', (e) => { proto = e.target.value; draw(); });
         $('caCancel').addEventListener('click', closeModal);
-      }, () => { const i = $('caInp'); if (i) i.value = ''; });
+        $('nfSave').addEventListener('click', async () => {
+          const c = caOk();
+          const f = { protocol: proto };
+          ['server', 'port'].concat(NODE_FORM[proto].map(x => x[0]), proto === 'vless-ws-tls' ? ['transport'] : []).forEach(k => { const v = val('nf_' + k); if (v) f[k] = v; });
+          const miss = [['server', 1], ['port', 1]].concat(NODE_FORM[proto].map(x => [x[0], x[2]])).filter(x => x[1] && !f[x[0]]);
+          if (miss.length || !c.ok) { $('nfErr').innerHTML = '<div class="field-err">' + (miss.length ? '请填写必填字段' : 'CA 指纹格式不正确') + '</div>'; return; }
+          if (c.raw && pinProtos.indexOf(proto) >= 0) f.ca_sha256 = c.raw;
+          try {
+            await api.mutate('secret_set', { ref: $('caRef').value, type: 'node', fields: f });
+            closeModal();
+            toast('节点凭据已保存（只写，不回显）');
+            try { S.secrets = (await api.query('secret_list')).items || S.secrets; } catch (_) { /* keep */ }
+            render();
+          } catch (e) { $('nfErr').innerHTML = errNotice(e); }
+        });
+      }, () => { document.querySelectorAll('#modalBody input').forEach(i => { i.value = ''; }); });
   }
 
   /* ---------------------------------------------------------------- 17. PAGE maintenance */
@@ -1099,11 +1205,12 @@
         (ac
           ? '<section class="card" id="cardAcme"><div class="card-head"><div><div class="card-title-row"><h2 class="card-title">自有域名证书（ACME）</h2>' +
                 '<span class="pill' + (ac.cls ? ' ' + ac.cls : '') + '" id="acmeState">' + esc(ac.state) + '</span></div>' +
-                '<div class="card-sub">CDN 源站证书由 VPS 上的定时器自动续期；此处可手动触发一次续期</div></div></div>' +
+                '<div class="card-sub">CDN 源站证书由 VPS 上的定时器自动续期；此处可手动触发一次续期</div>' +
+                '<div class="card-sub" id="acmeScope">状态为本次会话内最近一次续期结果；刷新页面后清空</div></div></div>' +
               (ac.hosts.length
                 ? '<div class="row-list">' + ac.hosts.map((h, i) =>
                     '<div class="item-row"><div class="item-main"><div class="item-title"><span class="mono">' + esc(h.host) + '</span></div>' +
-                      '<div class="item-meta">VPS #' + h.vps_id + (ac.last && ac.last.at ? ' · 最近一次续期结果：' + esc(ac.last.result_code || ac.last.state) + '（' + esc(ac.last.at) + '）' : '') + '</div></div>' +
+                      '<div class="item-meta">VPS #' + h.vps_id + (ac.last && ac.last.at ? ' · 本次会话内最近一次续期结果：' + esc(ac.last.result_code || ac.last.state) + '（' + esc(ac.last.at) + '）' : '') + '</div></div>' +
                       '<div class="item-actions"><button type="button" class="btn sm btn-renew" data-idx="' + i + '">立即续期</button></div></div>').join('') + '</div>'
                 : '<div class="card-sub">尚无使用自有域名的 CDN 节点；部署「VLESS + TLS 经 CDN」后会出现在这里。</div>') +
             '</section>'
@@ -1111,9 +1218,9 @@
 
         (hasCap('ca_fingerprint')
           ? '<section class="card" id="cardCa"><div class="card-head"><div><h2 class="card-title">节点 CA 指纹（可选）</h2>' +
-                '<div class="card-sub">节点使用自签或私有 CA 时，用于固定 TLS 证书；只写不回显</div></div>' +
-                '<div class="item-actions"><button type="button" class="btn sm" id="btnCaReplace"' + (pinCount ? '' : ' disabled') + '>说明与校验</button></div></div>' +
-              '<div class="card-sub">支持的协议：' + esc(capList('ca_fingerprint_protocols').map(p => PROTO_ZH[p] || p).join('、') || '—') + '</div>' +
+                '<div class="card-sub">节点使用自签或私有 CA 时，在节点凭据中写入 ca_sha256 以固定 TLS 证书；只写不回显</div></div>' +
+                '<div class="item-actions"><button type="button" class="btn sm" id="btnCaReplace"' + (pinCount ? '' : ' disabled') + '>录入节点凭据</button></div></div>' +
+              '<div class="card-sub">支持的协议：' + esc(capList('ca_fingerprint_protocols').map(p => NODE_PROTO_ZH[p] || p).join('、') || '—') + '</div>' +
             '</section>'
           : '') +
 
@@ -1168,12 +1275,12 @@
 
   function render() {
     document.querySelectorAll('.nav-tab').forEach(a => a.classList.toggle('active', a.dataset.tab === S.route));
-    if (!api.isAuthed() || !S.status || !S.applied) {
+    if (!api.isAuthed() || !S.status || !S.saved) {
       $('viewHost').innerHTML = '<div class="card"><div class="card-sub">请先登录以读取路由器状态。</div></div>';
       renderDirtyBar();
       return;
     }
-    if (!S.draft) S.draft = clone(S.applied);
+    if (!S.draft) S.draft = clone(S.saved);
     (ROUTES[S.route] || renderOverview)();
     renderDirtyBar();
     renderBrand();

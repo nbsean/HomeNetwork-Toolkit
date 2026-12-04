@@ -187,7 +187,7 @@
       inbound: {
         enabled: !!ib.enabled, lan_allow: (ib.lan_allow || []).slice(),
         listeners: (ib.listeners || []).map(l => ({
-          id: l.id, label: l.id, mode: l.mode, protocol: l.protocol, bind: l.listen, port: l.port,
+          id: l.id, label: l.id, mode: l.mode, has_cred: !!l.cred_ref, protocol: l.protocol, bind: l.listen, port: l.port,
           routing: l.route_mode || 'split_isolated', endpoint_masked: l.endpoint_ref ? hostOf(l.endpoint_ref) : '', wan_port: 'unknown'
         }))
       }
@@ -211,20 +211,52 @@
       if (a.label && a.label !== a.id) x.label = a.label;
       return x;
     });
-    const orig = {};
-    ((origView && origView.self_pools) || []).forEach(p => { orig[p.id] = p; });
     const nodes = {};
     (d.self_nodes || []).forEach(n => { nodes[n.id] = n; });
-    (view.self_pools || []).forEach(p => {
-      const o = orig[p.id];
-      if (o && o.mode === p.mode && (o.via || '') === (p.via || '')) return;
+    changedPools(view, origView).forEach(p => {
       (p.nodes || []).forEach(id => {
         const n = nodes[id]; if (!n) return;
-        if (p.mode === 'relay' && p.via) { n.mode = 'relay'; n.via = {}; n.via[VIA_SUB_KEY] = p.via; } else { n.mode = 'direct'; n.via = null; }
+        if (p.mode === 'relay' && p.via) { n.via = nextVia(n, p.via); n.mode = 'relay'; } else { n.mode = 'direct'; n.via = null; }
       });
     });
     if (d.inbound && view.inbound) d.inbound.enabled = !!view.inbound.enabled;
     return d;
+  }
+
+  /* pools whose mode / upstream differ from the loaded (saved) view */
+  function changedPools(view, origView) {
+    const orig = {};
+    ((origView && origView.self_pools) || []).forEach(p => { orig[p.id] = p; });
+    return (view.self_pools || []).filter(p => { const o = orig[p.id]; return !(o && o.mode === p.mode && (o.via || '') === (p.via || '')); });
+  }
+  /* A3: an upstream change copies the node's existing via and changes only
+     the upstream id, so a pinned relay region survives. role selects an
+     upstream by role and is mutually exclusive with an explicit upstream
+     (intent schema), so an explicit pick replaces it (reported by viaRisks). */
+  function nextVia(n, upstream) {
+    const v = (n.mode === 'relay' && n.via && typeof n.via === 'object') ? clone(n.via) : {};
+    delete v.role;
+    v[VIA_SUB_KEY] = upstream;
+    return v;
+  }
+  /* relay nodes whose pinned region (or role) is affected by an upstream
+     change. Neither intent_get nor any read method exposes which regions an
+     upstream serves, so every kept region pin is reported; the backend
+     intent_set / sync stays authoritative. */
+  function viaRisks(view, rawDoc, origView) {
+    const nodes = {};
+    ((rawDoc && rawDoc.self_nodes) || []).forEach(n => { nodes[n.id] = n; });
+    const out = [];
+    changedPools(view, origView).forEach(p => {
+      if (!(p.mode === 'relay' && p.via)) return;
+      (p.nodes || []).forEach(id => {
+        const n = nodes[id];
+        if (!n || n.mode !== 'relay' || !n.via || typeof n.via !== 'object') return;
+        const region = n.via.region || '', role = n.via.role || '';
+        if (region || role) out.push({ node: id, label: n.label || id, region: region, role: role, to: p.via });
+      });
+    });
+    return out;
   }
 
   const TASK_STATE = { queued: 'running', running: 'running', succeeded: 'ok' };
@@ -283,10 +315,21 @@
     return { items: (r.secrets || []).map(s => ({ ref: s.ref, type: s.type, configured: !!s.configured,
       fp: s.fingerprint ? String(s.fingerprint).slice(0, 8) : '', host_masked: s.host_masked || '', in_use_by: s.in_use_by || [] })) };
   }
+  /* A1/A2: fail closed. An unknown severity counts as a failure, a
+     malformed body is reported as unavailable, and mode / intent_drift /
+     not_applied are kept for the saved-vs-running line. */
   function viewAudit(r) {
     const sev = { fail: 'fail', warn: 'warn', info: 'pass' };
-    return { generation_id: r.generation_id || '', pass: !!r.pass,
-      findings: (r.findings || []).map(f => ({ id: f.code, status: sev[f.severity] || 'warn', detail: f.path || '' })) };
+    if (!r || !Array.isArray(r.findings)) return { error: 'E_MALFORMED' };
+    const findings = r.findings.map(f => ({ id: f.code, status: sev[f.severity] || 'fail', detail: f.path || '' }));
+    const n = (k) => findings.filter(f => f.status === k).length;
+    const sm = r.summary || {};
+    return {
+      mode: r.mode || '', generation_id: r.generation_id || '', pass: r.pass === true, intent_drift: r.intent_drift === true,
+      not_applied: r.findings.some(f => f.code === 'not_applied'),
+      summary: { fail: Math.max(n('fail'), sm.fail || 0), warn: Math.max(n('warn'), sm.warn || 0), pass: n('pass') },
+      findings: findings
+    };
   }
 
   /* view deploy form -> task_start_vps_deploy parameters */
@@ -390,6 +433,7 @@
       isAuthed: () => transport.isAuthed(),
       getStatus: () => invoke('status').then(viewStatus),
       getIntent: getIntent,
+      viaRisks: (view) => (rawDoc ? viaRisks(view, rawDoc, origView) : []),
       setIntent: async (view) => {
         if (!rawDoc) throw new ApiError('E_CONFLICT', 'intent not loaded');
         const doc = wireIntent(view, rawDoc, origView);
@@ -445,5 +489,5 @@
   }
 
   g.HomeNetApi = { ApiError, createApiClient, createRpcTransport,
-    _adapter: { viewCaps, viewStatus, viewIntent, wireIntent, viewTask, viewNezha, wireDeploy } };
+    _adapter: { viewCaps, viewStatus, viewIntent, wireIntent, viaRisks, viewAudit, viewTask, viewNezha, wireDeploy } };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -348,6 +348,8 @@ button, input, select, textarea { font-family: inherit; font-size: 13.5px; color
   letter-spacing: -0.01em;
 }
 .metric-meta { font-size: 12px; color: var(--text-3); }
+.drift-line { display: flex; align-items: center; gap: 6px; color: var(--text-2); }
+.drift-line .dot { flex: none; }
 .bar-track {
   height: 6px;
   border-radius: 99px;
@@ -625,6 +627,7 @@ button, input, select, textarea { font-family: inherit; font-size: 13.5px; color
   justify-content: space-between;
   gap: 14px;
 }
+.rot-hint { text-align: right; margin-top: -6px; }
 .listener-meta-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -2,7 +2,8 @@
 // homenet-web QA stub: serves the shipped SPA (homenet-web/www) and a
 // same-origin /ubus JSON-RPC endpoint that plays rpcd + the homenet object
 // with synthetic data (TEST-NET / *.invalid / example names only).
-// Control plane (test only): POST /__ctl/reset {contract_max, caps},
+// Control plane (test only): POST /__ctl/reset {contract_max, caps, audit,
+// applied, pendingTx, pins},
 // POST /__ctl/expire (kill every session), GET /__ctl/state.
 'use strict';
 
@@ -22,7 +23,7 @@ const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
   probe_scope: true, vps_cleanup: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 
-let scn, sessions, tasks, seq, counts, rev, intentDoc;
+let scn, sessions, tasks, seq, counts, rev, intentDoc, appliedRev;
 
 function fixtureIntent() {
   const d = { schema_version: 1 };
@@ -39,21 +40,30 @@ function fixtureIntent() {
     general: { default_landing_pool: 'p1', low_cost_pool: 'p2', ipv6: false, geodata_loader: 'memconservative', health_interval_s: 300 },
     sensitive: {}, custom_rules: [], tunnels: [],
     inbound: { enabled: true, lan_allow: ['192.0.2.0/24'], listeners: [
-      { id: 'l1', mode: 'public', protocol: 'ss2022', listen: '0.0.0.0', port: 24443, route_mode: 'split_isolated', cred_ref: 'in_l1' }
+      { id: 'l1', mode: 'public', protocol: 'ss2022', listen: '0.0.0.0', port: 24443, route_mode: 'split_isolated', cred_ref: 'in_l1' },
+      { id: 'l2', mode: 'local', protocol: 'mixed', listen: '192.0.2.1', port: 7892, route_mode: 'split_isolated' }
     ] },
     nezha: { enabled: true, panel_ref: 'nz_panel', pat_ref: 'nz_pat', vps_whitelist: [7, 8] }
   });
+  if (scn.pins) {
+    // A3: two relay nodes in one pool pinned to different relay regions
+    d.self_nodes[1].via = { airport: 's1', region: 'JP' };
+    d.self_nodes.push({ id: 'n3', region: 'US', node_ref: 'node_n3', mode: 'relay', via: { airport: 's1', region: 'SG' }, label: 'QA 节点 3' });
+    d.self_pools[1].members = ['n2', 'n3'];
+  }
   return d;
 }
 
 function reset(over) {
-  scn = Object.assign({ contract_max: 3, caps: true, taskPolls: 2, renewReason: 'action_busy' }, over || {});
+  // audit: live (saved vs applied revision) | pass | fail | failwarn | error | malformed | v3
+  scn = Object.assign({ contract_max: 3, caps: true, taskPolls: 2, renewReason: 'action_busy', audit: 'live', applied: true, pendingTx: false, pins: false }, over || {});
   sessions = new Set();
   tasks = {};
   seq = 0;
   counts = {};
   rev = 1;
   intentDoc = fixtureIntent();
+  appliedRev = scn.applied ? rev : 0;
 }
 reset();
 
@@ -65,7 +75,7 @@ function statusBody() {
     config: { present: true, state: '已配置' }, runtime: { state: '运行中', pid: '1234', uptime_seconds: '93600', source: 'proc' },
     memory: { state: '已加载', total_kb: '262144', available_kb: '131072', source: '/proc/meminfo' },
     oom: { state: '已加载', count: '0', source: 'dmesg' }, uci: { core_type: 'Meta' },
-    tx: { state_present: false, pending_present: false, state: '未知', phase: null, generation_id: GEN }, warnings: [], contract: 2
+    tx: { state_present: !!scn.pendingTx, pending_present: !!scn.pendingTx, state: '未知', phase: null, generation_id: GEN }, warnings: [], contract: 2
   });
   if (scn.contract_max) s.contract_max = scn.contract_max;
   if (scn.caps) s.capabilities = JSON.parse(JSON.stringify(CAPS));
@@ -75,7 +85,7 @@ function statusBody() {
 function secrets() {
   const m = (ref, type, host) => ({ ref: ref, type: type, configured: true, host_masked: host, fingerprint: '1a2b3c4d5e6f7a8b', updated_at: NOW, in_use_by: [] });
   return [m('sub_main', 'url', 'q***.invalid'), m('sub_spare', 'url', 'r***.invalid'), m('node_n1', 'node', null), m('node_n2', 'node', null),
-    m('nz_panel', 'url', 'p***.invalid'), m('nz_pat', 'token', null), m('in_l1', 'inbound_cred', null)];
+    m('nz_panel', 'url', 'p***.invalid'), m('nz_pat', 'token', null), m('in_l1', 'inbound_cred', null)].concat(scn.pins ? [m('node_n3', 'node', null)] : []);
 }
 
 function nezhaStatus() {
@@ -104,8 +114,29 @@ function taskStatus(p) {
   if (!done) return env('task_status', Object.assign(base, { state: 'running', result_code: null, reason: null }));
   if (t.action === 'vps_renew' && scn.renewReason)
     return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'VPS_RENEW_FAILED', reason: scn.renewReason }));
+  if (t.action === 'apply') appliedRev = t.rev;
   return env('task_status', Object.assign(base, { state: 'succeeded', exit_code: 0, result_code: 'OK', reason: null,
     generation_id: t.action === 'sync' || t.action === 'apply' ? GEN : null }));
+}
+
+function audit() {
+  const f = (code, severity, path) => ({ code: code, severity: severity, path: path || '' });
+  const body = (findings, extra) => {
+    const sum = { fail: 0, warn: 0, info: 0 };
+    findings.forEach((x) => { sum[x.severity]++; });
+    return env('audit_v4', Object.assign({ mode: 'v4', pass: !sum.fail, intent_drift: false, generation_id: GEN, findings: findings, summary: sum }, extra || {}));
+  };
+  switch (scn.audit) {
+    case 'error': return biz('audit_v4', 'E_INTERNAL');
+    case 'malformed': return env('audit_v4', { mode: 'v4' });
+    case 'v3': return env('audit_v4', { mode: 'v3', pass: true, intent_drift: false, generation_id: null, findings: [], summary: { fail: 0, warn: 0, info: 0 } });
+    case 'pass': return body([f('core_version', 'info', 'core')]);
+    case 'fail': return body([f('live_config_mismatch', 'fail', 'config')]);
+    case 'failwarn': return body([f('live_config_mismatch', 'fail', 'config'), f('relay_spof', 'warn', 'self_pools'), f('core_version', 'info', 'core')]);
+    default:
+      if (!appliedRev) return body([f('not_applied', 'info', 'generation')], { generation_id: null });
+      return body([], { intent_drift: appliedRev !== rev });
+  }
 }
 
 function homenet(method, p) {
@@ -118,7 +149,7 @@ function homenet(method, p) {
       return r;
     }
     case 'secret_list': return env('secret_list', { secrets: secrets() });
-    case 'audit_v4': return env('audit_v4', { mode: 'v4', pass: true, generation_id: GEN, findings: [{ code: 'not_applied', severity: 'info', path: 'generation' }] });
+    case 'audit_v4': return audit();
     case 'snapshots': return env('snapshots', { total: 1, snapshots: [{ name: 'openclash-backup-20260101-000000-1-aaaaaaaa.tar.gz', size: 2048, mtime: '2026-01-01 03:04:05' }] });
     case 'nezha_status': return nezhaStatus();
     case 'intent_set':
@@ -130,7 +161,10 @@ function homenet(method, p) {
     case 'task_status': return taskStatus(p);
     case 'task_start_probe': return newTask('probe');
     case 'task_start_sync': return newTask('sync');
-    case 'task_start_apply': return newTask('apply');
+    case 'task_start_apply': return newTask('apply', { rev: rev });
+    case 'secret_set':
+      if (!p.ref || !p.type) return biz(method, 'E_INVALID_PARAM');
+      return env(method, { secret: { ref: p.ref, type: p.type, configured: true, host_masked: null, fingerprint: '9f8e7d6c5b4a3921', updated_at: NOW, in_use_by: [] } });
     case 'task_start_nezha_pull': return newTask('nezha_pull');
     case 'task_start_acme_renew':
       if (!scn.caps) return null;

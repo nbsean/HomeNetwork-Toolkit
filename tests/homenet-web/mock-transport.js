@@ -236,7 +236,14 @@ module.exports = function (ApiError) {
       status: () => status(),
       intent_get: () => ({ generation_id: generation, intent: clone(intent) }),
       audit: () => ({ ok: true }),
-      audit_v4: () => ({ findings: auditFindings(intent) }),
+      audit_v4: () => {
+        // wire shape (code / severity / path), as the real audit_v4 sends it
+        const sev = { pass: 'info', warn: 'warn', fail: 'fail' };
+        const fs = auditFindings(intent).map(f => ({ code: f.id, severity: sev[f.status] || 'fail', path: f.detail }));
+        const sum = { fail: 0, warn: 0, info: 0 };
+        fs.forEach(f => { sum[f.severity]++; });
+        return { mode: 'v4', pass: !sum.fail, intent_drift: false, generation_id: generation, findings: fs, summary: sum };
+      },
       snapshots: () => ({ items: [
         { id: generation, at: '2026-12-01 21:14', note: '当前运行' },
         { id: 'gen-20261201-02', at: '2026-12-01 20:02', note: '' },

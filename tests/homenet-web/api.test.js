@@ -153,6 +153,39 @@ test('adapter: capabilities, deploy and the intent round trip', () => {
   assert.strictEqual(w.self_nodes[0].node_ref, 'r1');
 });
 
+test('adapter: an upstream change keeps via.region and reports the pins (A3)', () => {
+  const A = load()._adapter;
+  const raw = { schema_version: 1, airports: [{ id: 's1', role: 'standard', priority: 1, subscription_ref: 'u1' }, { id: 's2', role: 'fallback', priority: 2, subscription_ref: 'u2' }],
+    self_nodes: [{ id: 'n1', region: 'HK', node_ref: 'r1', mode: 'relay', via: { airport: 's1', region: 'JP' } },
+      { id: 'n2', region: 'US', node_ref: 'r2', mode: 'relay', via: { airport: 's1', region: 'SG' } },
+      { id: 'n3', region: 'JP', node_ref: 'r3', mode: 'relay', via: { role: 'low_cost' } },
+      { id: 'n4', region: 'KR', node_ref: 'r4', mode: 'direct', via: null }],
+    self_pools: [{ id: 'p1', members: ['n1', 'n2'] }, { id: 'p2', members: ['n3'] }, { id: 'p3', members: ['n4'] }], general: {} };
+  const v = A.viewIntent(raw, []);
+  const e = JSON.parse(JSON.stringify(v));
+  e.self_pools[0].via = 's2';
+  e.self_pools[1].via = 's2';
+  e.self_pools[2].mode = 'relay'; e.self_pools[2].via = 's1';
+  const w = JSON.parse(JSON.stringify(A.wireIntent(e, raw, v)));
+  assert.deepStrictEqual(w.self_nodes.map((n) => n.via), [{ airport: 's2', region: 'JP' }, { airport: 's2', region: 'SG' }, { airport: 's2' }, { airport: 's1' }]);
+  assert.deepStrictEqual(raw.self_nodes[0].via, { airport: 's1', region: 'JP' }, 'raw doc untouched');
+  const r = A.viaRisks(e, raw, v);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(r.map((x) => [x.node, x.region, x.role]))), [['n1', 'JP', ''], ['n2', 'SG', ''], ['n3', '', 'low_cost']]);
+  assert.strictEqual(A.viaRisks(v, raw, v).length, 0);
+});
+
+test('adapter: audit view fails closed and keeps drift fields (A1/A2)', () => {
+  const A = load()._adapter;
+  const a = A.viewAudit({ mode: 'v4', pass: false, intent_drift: true, generation_id: 'g4-x',
+    findings: [{ code: 'x', severity: 'fail', path: 'a' }, { code: 'y', severity: 'warn' }, { code: 'z', severity: 'odd' }, { code: 'not_applied', severity: 'info' }] });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(a.summary)), { fail: 2, warn: 1, pass: 1 });
+  assert.strictEqual(a.intent_drift, true);
+  assert.strictEqual(a.not_applied, true);
+  assert.strictEqual(a.mode, 'v4');
+  assert.strictEqual(A.viewAudit({ ok: true }).error, 'E_MALFORMED');
+  assert.strictEqual(A.viewAudit({ mode: 'v3', pass: true, findings: [] }).summary.fail, 0);
+});
+
 test('adapter: task status, failure reason and restored apply', () => {
   const A = load()._adapter;
   const busy = A.viewTask({ task_id: 't', action: 'vps_renew', state: 'failed', result_code: 'VPS_RENEW_FAILED', reason: 'action_busy', log_tail: [] }, Date.now());
