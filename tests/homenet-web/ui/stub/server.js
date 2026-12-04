@@ -170,6 +170,10 @@ function homenet(method, p) {
       if (!p.ref || !p.type) return biz(method, 'E_INVALID_PARAM');
       return env(method, { secret: { ref: p.ref, type: p.type, configured: true, host_masked: null, fingerprint: '9f8e7d6c5b4a3921', updated_at: NOW, in_use_by: [] } });
     case 'task_start_nezha_pull': return newTask('nezha_pull');
+    case 'inbound_export':
+      if (p.listener_id !== 'l1') return biz(method, 'E_NOT_FOUND');
+      return env(method, { export_bundle: { uri: 'ss://qa-fixture-not-a-real-key@192.0.2.1:24443#l1',
+        clash_portable_yaml: 'proxies:\n  - name: l1\n    type: ss\n    server: 192.0.2.1\n    port: 24443\n', notice: 'QA fixture bundle' } });
     case 'task_start_acme_renew':
       if (!scn.caps) return null;
       if (!/^nzp_[A-Za-z0-9_-]{16,256}$/.test(String(p.deploy_pat))) return biz(method, 'E_INVALID_PARAM');

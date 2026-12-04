@@ -603,3 +603,28 @@ test('-32002 again on the retried call: one re-login, exactly one retry, no loop
   expect((await state(page)).counts.login).toBe(2);
   await expect(page.locator('.task-banner')).toHaveCount(0);
 });
+
+test('inbound export: offline QR + YAML tab, readable, closing clears the bundle', async ({ page }) => {
+  const external: string[] = [];
+  page.on('request', (r: Request) => { if (!r.url().startsWith('http://127.0.0.1')) external.push(r.url()); });
+  for (const [theme, width] of [['light', 1440], ['dark', 390]] as const) {
+    await page.setViewportSize({ width, height: 900 });
+    await reset(page);
+    await login(page, { theme, hash: '#/inbound' });
+    await page.locator('.btn-exp').first().click();
+    await expect(page.locator('.qr-white-frame svg')).toBeVisible();
+    await expect(page.locator('.uri-box')).toContainText('ss://qa-fixture-not-a-real-key@192.0.2.1:24443');
+    const qr = await page.locator('.qr-white-frame svg').boundingBox();
+    expect(qr && qr.width >= 160 && qr.x >= 0 && qr.x + qr.width <= width).toBeTruthy();
+    expect(await contrastFailures(page), `${theme} ${width} qr`).toEqual([]);
+    if (width === 390) await noHorizontalOverflow(page);
+    await page.locator('.tab-strip [data-t="yaml"]').click();
+    await expect(page.locator('pre.code-block')).toContainText('type: ss');
+    expect(await contrastFailures(page), `${theme} ${width} yaml`).toEqual([]);
+    await page.click('#btnCloseExp');
+    await expect(page.locator('#modalHost')).toBeEmpty();
+    await expect(page.locator('body')).not.toContainText('qa-fixture-not-a-real-key');
+    await page.click('#btnLogout');
+  }
+  expect(external).toEqual([]);
+});
