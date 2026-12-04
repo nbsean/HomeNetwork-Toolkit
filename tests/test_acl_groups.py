@@ -32,11 +32,19 @@ def _acl() -> dict:
         return json.load(fh)
 
 
+# T-C v1.3 S2-C: the read group may also read the homenet_web UCI section
+# (status card launcher port): exactly ubus uci.get + uci ["homenet_web"].
+LAUNCHER_UCI = {"uci": ["homenet_web"], "ubus_uci": ["get"]}
+
+
 def _group_methods(group: dict) -> list[str]:
     out: list[str] = []
     for mode in ("read", "write"):
         ubus = group.get(mode, {}).get("ubus", {})
         for obj, methods in ubus.items():
+            if mode == "read" and obj == "uci":
+                assert methods == LAUNCHER_UCI["ubus_uci"], f"unexpected uci methods {methods}"
+                continue
             assert obj == "homenet", f"unexpected ubus object {obj}"
             out.extend(methods)
     return out
@@ -71,6 +79,13 @@ class TestAclGroups(unittest.TestCase):
         for name, (mode, methods) in EXPECTED.items():
             group = acl[name]
             self.assertEqual(set(group), {"description", mode}, name)
+            if name == READ_GROUP:  # T-C v1.3 S2-C
+                self.assertEqual(set(group[mode]), {"ubus", "uci"})
+                self.assertEqual(group[mode]["uci"], LAUNCHER_UCI["uci"])
+                self.assertEqual(group[mode]["ubus"]["uci"], LAUNCHER_UCI["ubus_uci"])
+            else:
+                self.assertEqual(set(group[mode]), {"ubus"})
+                self.assertNotIn("uci", group[mode]["ubus"])
             self.assertEqual(set(_group_methods(group)), methods, name)
 
     def test_read_group_has_no_task_start_and_no_write(self) -> None:

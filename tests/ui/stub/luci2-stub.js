@@ -1,10 +1,13 @@
 'use strict';
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Minimal LuCI 2 runtime stub for QA only (never shipped). It provides just
-// what the real view/homenet/console.js uses: L.resource, E(), view.extend()
-// and rpc.declare() over /ubus. The view source is fetched unmodified and
-// evaluated the way LuCI's class loader does (function body with the
-// required classes as arguments). The LuCI 2 session normally comes from the
-// LuCI login; this stub logs in once with the QA fixture account.
+// what the real view/homenet/overview.js uses: E(), view.extend() and
+// rpc.declare() over /ubus with LuCI's params / expect semantics (a non-zero
+// ubus status resolves to the expect default, a JSON-RPC error rejects). The
+// view source is fetched unmodified and evaluated the way LuCI's class loader
+// does (function body with the required classes as arguments). The LuCI 2
+// session normally comes from the LuCI login; this stub logs in once with the
+// QA fixture account.
 (function () {
 	var sid = null;
 	var seq = 0;
@@ -27,6 +30,10 @@
 		return n;
 	}
 
+	function sameType(a, b) {
+		return Object.prototype.toString.call(a) === Object.prototype.toString.call(b);
+	}
+
 	var rpc = {
 		declare: function (d) {
 			return function () {
@@ -34,22 +41,27 @@
 				(d.params || []).forEach(function (k, i) { if (args[i] !== undefined) p[k] = args[i]; });
 				return post([ sid, d.object, d.method, p ]).then(function (msg) {
 					if (msg.error)
-						throw new Error('RPC call to ' + d.object + '/' + d.method + ' failed with ubus RPC error code ' + msg.error.code + ': ' + msg.error.message);
+						throw new Error('RPC call to ' + d.object + '/' + d.method + ' failed with error ' + msg.error.code + ': ' + msg.error.message);
 					var res = msg.result;
 					if (!Array.isArray(res)) throw new Error('bad reply');
-					return res[0] === 0 ? res[1] : res[0];
+					var ret = res.length > 1 ? res[1] : res[0];
+					for (var key in (d.expect || {})) {
+						if (ret != null && key !== '') ret = ret[key];
+						if (ret == null || !sameType(ret, d.expect[key])) ret = d.expect[key];
+						break;
+					}
+					return ret;
 				});
 			};
 		}
 	};
 
 	var view = { extend: function (o) { return o; } };
-	window.L = { resource: function (p) { return '/luci-static/resources/' + p; } };
 	window.E = E;
 
 	post([ '00000000000000000000000000000000', 'session', 'login', { username: 'root', password: 'qa-fixture-pw' } ]).then(function (msg) {
 		sid = msg.result[1].ubus_rpc_session;
-		return fetch('/luci-static/resources/view/homenet/console.js').then(function (r) { return r.text(); });
+		return fetch('/luci-static/resources/view/homenet/overview.js').then(function (r) { return r.text(); });
 	}).then(function (src) {
 		/* jshint evil:true */
 		var v = (new Function('view', 'rpc', src))(view, rpc);
@@ -58,5 +70,6 @@
 		var host = document.getElementById('view');
 		while (host.firstChild) host.removeChild(host.firstChild);
 		host.appendChild(node);
+		host.setAttribute('data-ready', '1');
 	});
 }());

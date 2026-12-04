@@ -33,9 +33,10 @@ var callAuditV4 = rpc.declare({
 	expect: { }
 });
 
-// rpcd answers NOT_FOUND for an absent /etc/config/homenet_web and a denied
-// read rejects too; both mean "homenet-web not installed" for this card. The
-// read needs the uci grant for homenet_web in the luci-app-homenet ACL.
+// rpcd answers NOT_FOUND for an absent /etc/config/homenet_web, which LuCI rpc
+// (default reject: false) resolves to the expect default {}; a denied read
+// rejects. Both mean "homenet-web not installed" for this card. The read
+// needs the uci grant for homenet_web in the luci-app-homenet ACL.
 var callWebConfig = rpc.declare({
 	object: 'uci',
 	method: 'get',
@@ -102,7 +103,9 @@ function badge(cls, value, id) {
 }
 
 function runtimeBadge(st) {
-	if (!st.ok || !isObj(st.value))
+	// LuCI rpc resolves a non-zero ubus status to the expect default {}, so
+	// only an explicit ok: true counts as a status reply.
+	if (!st.ok || !isObj(st.value) || (st.value.ok !== true && st.value.ok !== false))
 		return badge('label-danger', '状态不可用', 'hn-runtime');
 	if (st.value.ok === false)
 		return badge('label-danger', '状态不可用（' + text(st.value.error) + '）', 'hn-runtime');
@@ -113,7 +116,7 @@ function runtimeBadge(st) {
 }
 
 function auditOk(au) {
-	return au.ok && isObj(au.value) && au.value.ok !== false && isObj(au.value.summary) &&
+	return au.ok && isObj(au.value) && au.value.ok === true && isObj(au.value.summary) &&
 		count(au.value.summary.fail) !== null && count(au.value.summary.warn) !== null;
 }
 
