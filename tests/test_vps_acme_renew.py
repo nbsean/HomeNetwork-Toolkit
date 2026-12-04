@@ -588,6 +588,18 @@ class TestAcmeRenew(unittest.TestCase):
             a = text[text.index(fn):text.index("\n}\n", text.index(fn))]
             b = dep[dep.index(fn):dep.index("\n}\n", dep.index(fn))]
             self.assertEqual(a, b, "%s differs between acme-renew.sh and deploy-node.sh" % fn)
+        # v1.4 P1: enc_key (one line) and its comment block are duplicated
+        # byte for byte too; pair_ok calls it first
+        for doc in (text, dep):
+            self.assertEqual(doc.count("\nenc_key() {"), 1)
+        lo = "# enc_key KEY: "
+        a = text[text.index(lo):text.index("\n", text.index("\nenc_key() {") + 1)]
+        b = dep[dep.index(lo):dep.index("\n", dep.index("\nenc_key() {") + 1)]
+        self.assertEqual(a, b, "enc_key differs between acme-renew.sh and deploy-node.sh")
+        self.assertIn("enc_key() { grep -Eq '^-+BEGIN ENCRYPTED PRIVATE KEY|^Proc-Type: 4,ENCRYPTED' \"$1\" 2>/dev/null; }", a)
+        for doc in (text, dep):
+            fn = doc[doc.index("pair_ok() {"):doc.index("\n}\n", doc.index("pair_ok() {"))]
+            self.assertTrue(fn.startswith("pair_ok() {\n\tenc_key \"$2\" && return 1\n"), fn)
 
     def test_client_failure_keeps_pair(self) -> None:
         self.assertEqual(self._issue("a", 10).returncode, 0)
