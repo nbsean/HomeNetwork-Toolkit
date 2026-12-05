@@ -175,7 +175,7 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		"secret_delete":    {"ref": isStr},
 		"audit_v4":         {},                       // T-C V2-2
 		"render_report":    {"task_id": isStr},       // T-C V2-2
-		"task_start_apply": {"generation_id": isStr}, // T-C V2-2
+		"task_start_apply": {"generation_id": isStr, "confirm_window": isStr}, // T-C V2-2
 
 		"inbound_rotate": {"ref": isStr, "protocol": isStr, "ss_cipher": isStr}, // T-C V2-3
 		"inbound_export": {"listener_id": isStr, "endpoint_override": isTable},  // T-C V2-3

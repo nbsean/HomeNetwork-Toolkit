@@ -66,8 +66,11 @@ func resolveTaskAction(action string, params map[string]string) (task.Action, bo
 			return code
 		}), true
 	case "apply":
-		gen := params["generation_id"]
-		return engineAction(func(ctx context.Context, e *txn.Engine) int { e.GenerationID = gen; return e.Apply(ctx) }), true
+		gen, win := params["generation_id"], params["confirm_window"] == "1"
+		return engineAction(func(ctx context.Context, e *txn.Engine) int {
+			e.GenerationID, e.WindowConfirmed = gen, win
+			return e.Apply(ctx)
+		}), true
 	case "adopt", "adopt_restore": // v1.6.0 PR D (confirm "" = restore)
 		return adoptAction(params["confirm"]), true
 	case "rollback":
@@ -107,6 +110,9 @@ func engineAction(run func(context.Context, *txn.Engine) int) task.Action {
 		code := run(ctx, e)
 		res := task.Result{ExitCode: code, ResultCode: resultCode(code), GenerationID: e.GenerationOut}
 		res.Reason = txn.ResultReason(code, e) // v1.5.0 PR A: settled-health reason
+		if res.Reason == "" && e.RecoveryReason != "" { // v1.6.0 PR H: hot reload / window reasons
+			res.Reason = e.RecoveryReason
+		}
 		if e.Stale {
 			res.ResultCode, res.Reason = "E_STALE", "stale_generation"
 		}

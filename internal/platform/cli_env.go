@@ -18,6 +18,8 @@ type CLIEnv struct {
 	ProbeURL, NodeProbeRetries, ProbeCurlBin              string
 	OpenClashInit, NetworkInit, RestoreRoot, SnapshotRoot string
 	ApplyAllowNonroot                                     bool
+	HotReloadOff                                          bool // v1.6.0 PR H: HOMENET_HOT_RELOAD=0 forces the restart path
+	RequireWindow                                         bool // v1.6.0 PR H: HOMENET_REQUIRE_WINDOW=1 (or the marker file) gates restart-class applies
 	ApplyReadyTimeout, ApplySettleSecs                    string // raw; "" = unset
 	ProbeServiceCmd, RuntimeActiveCfg, RuntimeCoreSmart   string
 	RuntimeProcCmd, RuntimeProcRoot                       string
@@ -99,6 +101,8 @@ func LoadCLIEnv() CLIEnv {
 		RestoreRoot:   envDefault("RESTORE_ROOT", "/"), SnapshotRoot: envDefault("SNAPSHOT_ROOT", "/"),
 
 		ApplyAllowNonroot: os.Getenv("APPLY_ALLOW_NONROOT") == "1",
+		HotReloadOff:      os.Getenv("HOMENET_HOT_RELOAD") == "0",
+		RequireWindow:     os.Getenv("HOMENET_REQUIRE_WINDOW") == "1",
 		ApplyReadyTimeout: os.Getenv("APPLY_READY_TIMEOUT"), ApplySettleSecs: os.Getenv("APPLY_SETTLE_SECS"),
 		ProbeServiceCmd: os.Getenv("PROBE_SERVICE_CMD"), RuntimeActiveCfg: os.Getenv("RUNTIME_ACTIVE_CFG"),
 		RuntimeCoreSmart: os.Getenv("RUNTIME_CORE_SMART"), RuntimeProcCmd: os.Getenv("RUNTIME_PROC_CMD"),

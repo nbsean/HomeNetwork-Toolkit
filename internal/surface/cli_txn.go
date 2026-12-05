@@ -26,8 +26,11 @@ func cmdSync(c *cli, _ []string) int {
 func cmdApply(c *cli, args []string) int {
 	e := c.newEngine()
 	defer e.Close()
+	if n := len(args); n > 0 && args[n-1] == "--window" { // v1.6.0 PR H: maintenance window confirmed
+		e.WindowConfirmed, args = true, args[:n-1]
+	}
 	if gen, ok := applyGenerationArg(args); !ok {
-		c.err("用法: homenet apply [--generation <id>]")
+		c.err("用法: homenet apply [--generation <id>] [--window]")
 		return 1
 	} else {
 		e.GenerationID = gen
