@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"net/netip"
+	"sort"
 	"strings"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/inbound"
@@ -19,6 +20,68 @@ type Env struct {
 	// versions are enforced; Core is its version ("" when unreadable).
 	CoreChecked bool
 	Core        string
+	// InCaps (v1.5.0 PR A Tier 0): inbound protocols the installed core
+	// parsed in an in-memory -t probe, collected only when Core is
+	// unreadable (Smart / alpha builds); nil = not probed.
+	InCaps map[string]bool
+	// CoreSmart (v1.5.0 PR A Tier 1): "yes" when `-v` names a Smart (or
+	// Oix) build, "no" when it names another build, "" when unknown.
+	// UCISmart: the router's OpenClash settings enable Smart (smart_enable,
+	// auto_smart_switch or core_type=Smart).
+	CoreSmart string
+	UCISmart  bool
+}
+
+// SmartSetting is intent general.smart_core ("on" | "off" | "" = unset).
+func SmartSetting(md Mode) string {
+	g, _ := md.Intent.Doc["general"].(map[string]any)
+	s, _ := g["smart_core"].(string)
+	return s
+}
+
+// smartGate: Smart effective over a non-Smart core binary is refused. At
+// start OpenClash would download a Smart core over it and, when that fails,
+// set enable=0 (start_fail) - homenet never downloads or swaps binaries.
+func smartGate(md Mode, env Env) []Finding {
+	on := SmartSetting(md) == "on" || (SmartSetting(md) == "" && env.UCISmart)
+	if !env.CoreChecked || !on || env.CoreSmart != "no" {
+		return nil
+	}
+	return []Finding{{"smart_core_mismatch", sevFail, "core"}}
+}
+
+// ProbeProtocols are the enabled listener protocols whose inbound minimum
+// core is above the base core (the ones a capability probe can vouch for),
+// sorted and unique.
+func ProbeProtocols(md Mode) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, l := range inbound.Listeners(md.Intent.Doc) {
+		spec, ok := intent.Protocol(l.Protocol)
+		if !ok || seen[l.Protocol] || intent.CoreAtLeast(intent.BaseCore(), spec.InboundMinCore()) {
+			continue
+		}
+		seen[l.Protocol] = true
+		out = append(out, l.Protocol)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// inboundProbed: an unreadable core version satisfies the inbound
+// requirement only when every protocol that needs more than the base core
+// was probed supported (outbound requirements stay version-only).
+func inboundProbed(md Mode, env Env) bool {
+	ps := ProbeProtocols(md)
+	if env.Core != "" || env.InCaps == nil || len(ps) == 0 {
+		return false
+	}
+	for _, p := range ps {
+		if !env.InCaps[p] {
+			return false
+		}
+	}
+	return true
 }
 
 // auditEnv lets the read-only audit compile the structure without ever
@@ -93,6 +156,9 @@ func coreGate(md Mode, env Env) []Finding {
 	}
 	need, code := CoreRequirement(md)
 	if code == "" || intent.CoreAtLeast(env.Core, need) {
+		return nil
+	}
+	if code == "inbound_core_version" && inboundProbed(md, env) {
 		return nil
 	}
 	return []Finding{{code, sevFail, "core"}}

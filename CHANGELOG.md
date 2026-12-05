@@ -1,5 +1,18 @@
 # 更新记录
 
+## 未发布（v1.5.0）
+
+包版本：`homenet` 1.0.0-34，`homenet-web` 1.0.0-7，`luci-app-homenet` 1.0.0-22。
+
+### homenet
+
+- 恢复后健康核验（v1.5.0 A）：应用失败自动恢复与手动回滚后，不再以一次 `pgrep` 判定成功。改为在约 45–75 秒内确认：代理插件仍为启用状态（重新读取）、procd 服务实例在运行、恰好一个代理内核进程且在 5 秒间隔前后身份（PID 与启动时间）不变、加载的是预期配置文件、控制器 `/version` 返回 200（配置了 `secret` 时携带 Bearer 头，未配置时不带）。任一不满足即以退出码 3（`RESTORE_FAILED` / `recovery_failed`）结束，任务结果 `reason` 与信封 `detail_code` 给出原因码：`proxy_disabled_after_restore`、`proxy_service_not_running`、`core_not_running`、`core_ambiguous`、`core_config_mismatch`、`core_unstable`、`controller_unreachable`。本工具不会自动重新启用代理插件。实机发现：恢复后插件因内核启动失败自行停用，旧检查却已报告恢复成功。
+- 内核能力探测（v1.5.0 A，Tier 0）：Smart / alpha 内核没有版本号时，对外部回连入口用到的 trojan / AnyTLS 协议，用内存中的最小配置对已安装内核做一次 `-t` 解析；解析通过即视为支持，不再仅因无法比较版本而拒绝。可用内存低于 48 MiB 时不探测（仍按原规则拒绝）。出站协议的版本要求不变。
+- 统一 Smart 开关（v1.5.0 A，Tier 1）：意图新增可选 `general.smart_core`（`on` / `off`，不设置则保持路由器现有插件设置，已有意图逐字节不变）。应用时与 25 项受管设置在同一次提交中同时设置 `smart_enable`、`auto_smart_switch`、`core_type`。预检新增阻断项 `smart_core_mismatch`：启用 Smart 但已安装内核不是 Smart 版本时拒绝（插件启动时会尝试下载 Smart 内核，失败即停用自身）。本工具从不下载或更换内核文件。`capabilities.smart_toggle` = true。
+
+### homenet-web
+
+- 常规设置新增「Smart 内核模式」（保持插件当前设置 / 开启 / 关闭，仅在后端声明 `smart_toggle` 时显示）；`smart_core_mismatch` 与上述恢复原因码均有中英文说明；应用后恢复失败时弹窗给出原因，而不是只显示结果码。
 ## 1.4.2（2026-12-05）
 
 包版本：`homenet` 1.0.0-33（不变），`homenet-web` 1.0.0-6，`luci-app-homenet` 1.0.0-22（不变）。0 B Go。许可：GPL-3.0-or-later。

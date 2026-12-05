@@ -187,6 +187,11 @@ func detailCode(s string) string {
 		return "confirm_mismatch"
 	case "vps_id is not whitelisted":
 		return "vps_not_whitelisted"
+	// v1.5.0 PR A: settled-health reasons of a failed recovery / rollback
+	// (already ASCII codes; listed so they reach detail_code).
+	case "proxy_disabled_after_restore", "proxy_service_not_running", "core_not_running", "core_ambiguous",
+		"core_config_mismatch", "core_unstable", "controller_unreachable":
+		return s
 	}
 	return ""
 }

@@ -38,17 +38,42 @@ var reCoreVersion = regexp.MustCompile(`\bv([0-9]+)\.([0-9]+)\.([0-9]+)\b`)
 // CoreVersion runs `<core> -v` and returns "vX.Y.Z" ("" when the version
 // cannot be read: the caller treats that as unknown, i.e. too old).
 func CoreVersion(ctx context.Context, run platform.Runner, bin string) string {
+	v, _ := coreVersionSmart(ctx, run, bin)
+	return v
+}
+
+// coreVersionSmart is CoreVersion plus the Smart flavor of the same `-v`
+// ("yes" Smart / Oix build, "no" any other build, "" when -v failed), the
+// test OpenClash's init uses before it downloads a Smart core.
+func coreVersionSmart(ctx context.Context, run platform.Runner, bin string) (string, string) {
 	ctx, cancel := context.WithTimeout(ctx, collectTimeout)
 	defer cancel()
 	out, _, code, err := run.Run(ctx, bin, []string{"-v"}, nil)
-	if err != nil || code != 0 {
-		return ""
+	if err != nil || code != 0 || len(out) == 0 {
+		return "", ""
+	}
+	s := strings.ToLower(string(out))
+	smart := "no"
+	if strings.Contains(s, "smart") || strings.Contains(s, "oix") {
+		smart = "yes"
 	}
 	m := reCoreVersion.FindStringSubmatch(string(out))
 	if m == nil {
-		return ""
+		return "", smart
 	}
-	return "v" + m[1] + "." + m[2] + "." + m[3]
+	return "v" + m[1] + "." + m[2] + "." + m[3], smart
+}
+
+// uciSmart reads (never writes) whether OpenClash enables Smart.
+func uciSmart(ctx context.Context, run platform.Runner) bool {
+	for _, k := range []string{"smart_enable", "auto_smart_switch", "core_type"} {
+		out, _, code, err := run.Run(ctx, "uci", []string{"-q", "get", "openclash.config." + k}, nil)
+		v := strings.TrimSpace(string(out))
+		if err == nil && code == 0 && (v == "1" || v == "Smart") {
+			return true
+		}
+	}
+	return false
 }
 
 // WANPortsOpen reads (never writes) `uci -q show firewall` and returns the
@@ -134,9 +159,46 @@ func markPorts(open map[int]bool, p string) {
 // when a core binary is installed (coreOK). warn receives the WAN ports no
 // firewall rule opens (read-only check; nothing is ever written).
 func CompileEnv(ctx context.Context, run platform.Runner, md compiler.Mode, coreBin string, coreOK bool, warn func(string)) (compiler.Env, error) {
+	var p CoreProbe
+	if _, avail, ok := (platform.Config{MeminfoPath: "/proc/meminfo"}).Meminfo(); ok && atoi(avail) >= envProbeMinKiB { // no uci read here
+		p = &execProbe{coreBin}
+	}
+	return CompileEnvProbe(ctx, run, p, md, coreBin, coreOK, warn)
+}
+
+// inboundProbeCfgs are the in-memory listener probes of the protocols a
+// Tier 0 capability check can vouch for (same configs as the env-check).
+var inboundProbeCfgs = map[string]string{
+	"anytls": "listeners:\n- {name: p, type: anytls, port: 1, listen: 127.0.0.1, users: {u: p}}\n",
+	"trojan": "listeners:\n- {name: p, type: trojan, port: 1, listen: 127.0.0.1, users: [{username: u, password: p}]}\n",
+}
+
+// CompileEnvProbe is CompileEnv with the core prober as a seam (nil = no
+// probe, e.g. low memory). v1.5.0 PR A Tier 0: when the core version is
+// unreadable (Smart / alpha), every inbound protocol above the base core is
+// probed once with `-t`; the result feeds the compiler core gate.
+func CompileEnvProbe(ctx context.Context, run platform.Runner, probe CoreProbe, md compiler.Mode, coreBin string, coreOK bool, warn func(string)) (compiler.Env, error) {
 	env := compiler.Env{CoreChecked: coreOK}
 	if coreOK {
-		env.Core = CoreVersion(ctx, run, coreBin)
+		env.Core, env.CoreSmart = coreVersionSmart(ctx, run, coreBin)
+		// read-only, and only when the Smart guard can fire (non-Smart core,
+		// intent leaves smart_core to the router settings)
+		env.UCISmart = env.CoreSmart == "no" && compiler.SmartSetting(md) == "" && uciSmart(ctx, run)
+	}
+	if coreOK && env.Core == "" && probe != nil {
+		for _, proto := range compiler.ProbeProtocols(md) {
+			cfg, ok := inboundProbeCfgs[proto]
+			if !ok {
+				continue
+			}
+			if env.InCaps == nil {
+				env.InCaps = map[string]bool{}
+			}
+			cx, cancel := context.WithTimeout(ctx, envProbeTimeout)
+			code, ran := probe.Test(cx, []byte(cfg+"rules: [\"MATCH,DIRECT\"]\n"))
+			cancel()
+			env.InCaps[proto] = ran && code == 0
+		}
 	}
 	ls := inbound.Listeners(md.Intent.Doc)
 	if len(ls) == 0 {

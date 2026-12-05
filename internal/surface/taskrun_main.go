@@ -104,6 +104,7 @@ func engineAction(run func(context.Context, *txn.Engine) int) task.Action {
 		defer e.Close()
 		code := run(ctx, e)
 		res := task.Result{ExitCode: code, ResultCode: resultCode(code), GenerationID: e.GenerationOut}
+		res.Reason = txn.ResultReason(code, e) // v1.5.0 PR A: settled-health reason
 		if e.Stale {
 			res.ResultCode, res.Reason = "E_STALE", "stale_generation"
 		}

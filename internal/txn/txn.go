@@ -54,6 +54,12 @@ type Engine struct {
 	// forwards every signal to TakeSignal; beginTx registers nothing.
 	RoutedSignals bool
 	Look          func(name string) string // PATH lookup for probe tools
+	// SettleSample replaces the /proc core identity sample of the settled-
+	// health check (tests only; nil = runtime.Locate).
+	SettleSample func(ctx context.Context) (runtime.CoreIdentity, string)
+	// RecoveryReason is the settled-health reason of a failed recovery or
+	// rollback ("" when healthy), reported as the task result reason.
+	RecoveryReason string
 
 	// v4 (T-C V2-2): EtcDir overrides $HOMENET_ETC (tests); GenerationID is
 	// the generation apply must bind ("" = legacy behaviour); GenerationOut
