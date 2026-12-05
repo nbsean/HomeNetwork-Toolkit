@@ -44,7 +44,7 @@
 
 ### homenet
 
-- 新增 `aarch64_cortex-a53_neon-vfpv4` 架构的 IPK（与 `aarch64_cortex-a53` 为同一个 arm64 程序，只是 IPK 的 Architecture 字段不同）：OpenWrt 23.05 的 IPQ53xx 机型（如 GL.iNet BE3600）的 opkg 只接受这个架构名，此前无法直接安装。CI、G3 门禁与 README 同步列出四种架构，并有测试保证三处一致。
+- 新增 `aarch64_cortex-a53_neon-vfpv4` 架构的 IPK（与 `aarch64_cortex-a53` 为同一个 arm64 程序，只是 IPK 的 Architecture 字段不同）：OpenWrt 23.05 的 IPQ53xx 机型（如部分 GL.iNet 型号）的 opkg 只接受这个架构名，此前无法直接安装。CI、G3 门禁与 README 同步列出四种架构，并有测试保证三处一致。
 
 ### homenet-web
 
@@ -52,7 +52,7 @@
 - 「快照与回滚」：时间按「YYYY-MM-DD HH:MM:SS UTC」显示，不再显示后端原样的纳秒与时区偏移（如 `11:25:27.197742078 +0000`）。
 ### 已知问题与限制
 
-- 同 1.4.0（见下文）。本版的两处控制台修正与新增架构均在测试路由器上实机验证；GL.iNet BE3600 上的安装验证见发布说明。
+- 同 1.4.0（见下文）。本版的两处控制台修正与新增架构均在测试路由器上实机验证；GL.iNet / OpenWrt 23.05 路由器上的安装验证见发布说明。
 
 ## 1.4.0（2026-12-04）
 
@@ -131,7 +131,7 @@
   - 状态文件 `/etc/homenet-xray/acme-state.json`（0600）只含 `host`、`method`、`dns_provider`、`client`、`not_after`、`last_renew`、`last_result`；ACME 账户私钥留在客户端目录，从不导出或打印。与 `deploy-node.sh` 清理模式共用 `cleanup.lock`，二者不会同时进行。脚本从不修改防火墙（HTTP-01 的 80 端口由管理员负责；CDN 后通常须用 DNS-01）。
   - `deploy-node.sh --remove vless-ws-tls` 与 `--uninstall` 现在会停止并删除续期定时器、服务、状态文件与已安装的续期脚本，**保留**证书与私钥；新参数 `--purge-tls`（只能与 `--remove vless-ws-tls` 或 `--uninstall` 同用）连证书一起删除。部署路径与 `tls_cert_hook` 行为不变。
   - 脚本随 IPK 安装到 `/usr/share/homenet/vps/acme-renew.sh`，供管理员复制到 VPS；路由器不执行也不下发它。详见 [docs/acme-renew.md](docs/acme-renew.md)。
-- 干净环境初始化脚本 `scripts/bootstrap-openclash.sh`（v1.3 B2）：在刚刷好的 OpenWrt 21.02（fw3）及以上（fw4）上检查并安装 OpenClash 依赖。默认只检查（`--check`），`--apply` 只通过开启签名校验的软件源安装缺失的包，不传 `--force-*`、不删除包、不自行下载；OpenClash IPK 只接受 sha256 与 `--openclash-sha256` 一致的本地文件；安装前后对防火墙、网络、dhcp 与 OpenClash 配置做快照，原有文件有任何变化即报错。检测到 GL.iNet 固件或无法识别设备型号时拒绝（`--force` 可越过），**GL.iNet GL-BE3600（厂商衍生固件）上无论如何都拒绝**（型号取自 `board_name`、`/proc/device-tree/model` 与 `/etc/board.json` 等多个来源）。不随 IPK 安装。详见 [docs/bootstrap-openclash.md](docs/bootstrap-openclash.md)。
+- 干净环境初始化脚本 `scripts/bootstrap-openclash.sh`（v1.3 B2）：在刚刷好的 OpenWrt 21.02（fw3）及以上（fw4）上检查并安装 OpenClash 依赖。默认只检查（`--check`），`--apply` 只通过开启签名校验的软件源安装缺失的包，不传 `--force-*`、不删除包、不自行下载；OpenClash IPK 只接受 sha256 与 `--openclash-sha256` 一致的本地文件；安装前后对防火墙、网络、dhcp 与 OpenClash 配置做快照，原有文件有任何变化即报错。检测到 GL.iNet 固件或无法识别设备型号时拒绝（`--force` 可越过），**在一款 GL.iNet 厂商衍生固件机型上无论如何都拒绝**（型号取自 `board_name`、`/proc/device-tree/model` 与 `/etc/board.json` 等多个来源）。不随 IPK 安装。详见 [docs/bootstrap-openclash.md](docs/bootstrap-openclash.md)。
 - 路由器触发的证书续期 `task_start_acme_renew`（v1.3 B3b，admin 组，`homenet` 1.0.0-29 / `luci-app-homenet` 1.0.0-19）：参数闭集 `vps_id`（白名单外 `E_NOT_FOUND`）、`host`（可选；须是该 VPS 缓存导出中 `vless-ws-tls` 节点的域名，否则 `E_VALIDATION` 路径 `host`）、`force`（布尔，即 `renew --force`，仅供手动使用）、`deploy_pat`。**没有 `confirm`**：续期不破坏现有配置。任务动作 `vps_renew`（期限 300 秒）上传随 IPK 安装的 `acme-renew.sh`（sha256 校验）并执行固定命令 `acme-renew.sh renew [--host '<域名>'] [--force]`，不拉取、不导入、不应用。结果 `VPS_RENEW_OK` / `VPS_RENEW_FAILED`，`result` 为 `{renewed, not_after, fingerprint_match, fingerprint, last_result}`（`fingerprint` 为证书链第一张 sha256 的前 16 位；`fingerprint_match` 为路由器上该域名节点的 `ca_sha256` 是否都在新证书链中，无此类节点时为 `null`）。`capabilities.acme` 改为 `true`（`contract` 仍为 2，`contract_max` 仍为 3）。`ubus list` 方法数 22 → 23。
   - `acme-renew.sh renew` 结束时多输出一行机器读取的 `renew_result:`（不含机密）；中断的安装（证书与私钥两次替换之间被终止）在下次运行时从 `.prev` 恢复配对的旧证书对。
   - 已知限制：对未到期证书执行 `renew --force` 后若回滚，之后的定时续期判为未到期而不会自愈，见 [docs/acme-renew.md](docs/acme-renew.md)。

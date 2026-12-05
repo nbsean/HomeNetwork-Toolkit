@@ -3,7 +3,7 @@
 
 `scripts/bootstrap-openclash.sh` 在路由器上运行，用于在**刚刷好的干净 OpenWrt**（21.02 / fw3 及更高版本 / fw4）上检查并安装 HomeNetwork Toolkit 所需的 OpenClash 依赖。脚本为 POSIX sh，可在 BusyBox ash 下运行，`shellcheck -s sh` 无告警。它不随 IPK 安装，需要时手动复制到路由器上执行。
 
-> **只用于干净环境。** 已经在用的路由器（尤其是厂商定制固件）不要运行它。脚本检测到 GL.iNet 固件时直接拒绝（`--force` 可越过）。GL.iNet **GL-BE3600** 的厂商固件（OpenWrt 兼容衍生版）不在支持范围内：脚本在该型号上**无论任何参数都拒绝**。设备型号从 `/tmp/sysinfo/board_name`、`/tmp/sysinfo/model`、`/proc/device-tree/model` 与 `/etc/board.json` 的 `model.id` / `model.name` 中任一来源识别，任何一个来源出现 BE3600 即拒绝；所有来源都读不到时视为型号未知，同样拒绝（`--force` 可越过）。
+> **只用于干净环境。** 已经在用的路由器（尤其是厂商定制固件）不要运行它。脚本检测到 GL.iNet 固件时直接拒绝（`--force` 可越过）。一款 GL.iNet 厂商衍生固件机型（OpenWrt 兼容衍生版）不在支持范围内：脚本在该机型上**无论任何参数都拒绝**（型号匹配写在脚本中）。设备型号从 `/tmp/sysinfo/board_name`、`/tmp/sysinfo/model`、`/proc/device-tree/model` 与 `/etc/board.json` 的 `model.id` / `model.name` 中任一来源识别，任何一个来源出现该机型即拒绝；所有来源都读不到时视为型号未知，同样拒绝（`--force` 可越过）。
 
 ## 用法
 
@@ -40,4 +40,4 @@ sh bootstrap-openclash.sh --apply \
 
 ## 测试
 
-`tests/test_bootstrap_openclash.py` 在临时根目录（`HOMENET_BOOTSTRAP_ROOT`）中用桩 `opkg` / `apk` 运行脚本，覆盖：默认 `--check` 零改动、fw3 / fw4 识别、`--apply` 幂等且不改受保护配置、受保护配置被改动时报错、不替换 dnsmasq、签名校验关闭时拒绝、IPK sha256 固定、GL.iNet / GL-BE3600 拒绝（每个型号来源分别覆盖）、型号未知时拒绝、`apk` 路径、参数错误与旧版本拒绝。尚未在真实路由器上运行；同一组测试另在 BusyBox ash（PATH 中只有 BusyBox applet）下跑通。
+`tests/test_bootstrap_openclash.py` 在临时根目录（`HOMENET_BOOTSTRAP_ROOT`）中用桩 `opkg` / `apk` 运行脚本，覆盖：默认 `--check` 零改动、fw3 / fw4 识别、`--apply` 幂等且不改受保护配置、受保护配置被改动时报错、不替换 dnsmasq、签名校验关闭时拒绝、IPK sha256 固定、GL.iNet 固件拒绝与该厂商机型无条件拒绝（每个型号来源分别覆盖）、型号未知时拒绝、`apk` 路径、参数错误与旧版本拒绝。尚未在真实路由器上运行；同一组测试另在 BusyBox ash（PATH 中只有 BusyBox applet）下跑通。

@@ -85,7 +85,7 @@ HomeNetwork-Toolkit 是一套面向 OpenWrt 家庭路由器的声明式运维工
 | 项 | 要求 |
 |---|---|
 | OpenWrt | 包定义面向 21.02、23.05、24.10。CI 在 OpenWrt 23.05.5 x86_64 rootfs 中完成真实安装测试 |
-| 架构（`homenet`） | `aarch64_cortex-a53`、`aarch64_cortex-a53_neon-vfpv4`（OpenWrt 23.05 的 IPQ53xx 机型，如 GL.iNet BE3600）、`aarch64_generic`、`x86_64`（由 CI 构建）。不提供 armv7 / mipsel 版本 |
+| 架构（`homenet`） | `aarch64_cortex-a53`、`aarch64_cortex-a53_neon-vfpv4`（OpenWrt 23.05 的 IPQ53xx 机型，如部分 GL.iNet 型号）、`aarch64_generic`、`x86_64`（由 CI 构建）。不提供 armv7 / mipsel 版本 |
 | 架构（`luci-app-homenet`） | `all` |
 | IPK 依赖 | `homenet`：`bash`；`luci-app-homenet`：`luci-base`、`rpcd`、`homenet`；`homenet-web`：`uhttpd`、`uhttpd-mod-ubus`、`rpcd`、`homenet` |
 | OpenClash | 必需。默认路径为 `/etc/openclash`，服务脚本为 `/etc/init.d/openclash` |

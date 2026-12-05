@@ -27,7 +27,7 @@
 #   - dnsmasq is never swapped for dnsmasq-full automatically (that removes
 #     the running DNS server): it is reported as action_required;
 #   - it refuses to run on GL.iNet firmware or an unidentifiable device
-#     (unless --force) and always on a GL-BE3600 (board_name, sysinfo /
+#     (unless --force) and always on one vendor board (board_name, sysinfo /
 #     device-tree model or board.json), whatever the options.
 #
 # The dependency list mirrors the router environment check (homenet doctor
@@ -66,13 +66,13 @@ if [ -n "$IPK$PIN" ]; then
 	case "$IPK" in /*) ;; *) die "--openclash-ipk must be an absolute path" ;; esac
 fi
 
-# ---- guard: never on GL.iNet firmware (GL-BE3600: never, even --force) ----
+# ---- guard: never on GL.iNet firmware (one vendor board: never, even --force) ----
 # Identity sources (lowercased, joined): /tmp/sysinfo/board_name and
 # /tmp/sysinfo/model, /proc/device-tree/model (NUL-terminated) and the
-# model id / name of /etc/board.json. Any source naming a BE3600 refuses
+# model id / name of /etc/board.json. Any source naming the refused board refuses
 # unconditionally; GL.iNet firmware markers refuse unless --force; when no
 # source is readable at all the device is unidentified: refused unless
-# --force (the BE3600 refusal still applies to every source that exists).
+# --force (the board refusal still applies to every source that exists).
 IDENT="" SEEN=0
 for f in /tmp/sysinfo/board_name /tmp/sysinfo/model /proc/device-tree/model; do
 	if [ -r "$R$f" ] && [ -s "$R$f" ]; then
@@ -87,7 +87,7 @@ if [ -r "$R/etc/board.json" ] && [ -s "$R/etc/board.json" ]; then
 	SEEN=1
 fi
 case "$IDENT" in
-	*be3600*|*"be 3600"*|*be-3600*) die "GL-BE3600 detected: this script never runs on it (clean environments only); nothing changed" ;;
+	*be3600*|*"be 3600"*|*be-3600*) die "unsupported vendor board detected: this script never runs on it (clean environments only); nothing changed" ;;
 esac
 GL=0
 if [ -e "$R/etc/glversion" ] || [ -d "$R/usr/share/glinet" ]; then
@@ -98,7 +98,7 @@ if [ -r "$R/etc/openwrt_release" ] && grep -qi 'gl[.-]*inet' "$R/etc/openwrt_rel
 	GL=1
 fi
 if [ "$GL" = 1 ] && [ "$FORCE" = 0 ]; then
-	die "GL.iNet firmware detected: refused (clean OpenWrt only; --force overrides, never on a GL-BE3600); nothing changed"
+	die "GL.iNet firmware detected: refused (clean OpenWrt only; --force overrides, except on the unsupported vendor board); nothing changed"
 fi
 if [ "$SEEN" = 0 ] && [ "$FORCE" = 0 ]; then
 	die "device model unknown (no board_name, device-tree model or board.json): refused (--force overrides); nothing changed"

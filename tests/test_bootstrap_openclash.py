@@ -5,7 +5,7 @@
 default and changes nothing; --apply installs only the missing packages
 through the (fake) package manager, never passes --force-*, never touches
 firewall / network / dhcp / OpenClash config, pins a local OpenClash IPK by
-sha256 and refuses GL.iNet firmware (GL-BE3600 always). No real router,
+sha256 and refuses GL.iNet firmware (one vendor board always). No real router,
 no network: stub-based, like tests/test_vps_deploy_script.py.
 """
 
@@ -188,7 +188,7 @@ class TestBootstrapOpenClash(unittest.TestCase):
         again = self._run("--apply", "--openclash-ipk", ipk, "--openclash-sha256", good)
         self.assertIn("already installed: local IPK not reinstalled", again.stdout)
 
-    def test_gl_inet_refused_be3600_always(self) -> None:
+    def test_gl_inet_refused_vendor_board_always(self) -> None:
         self._w("etc/glversion", "4.x\n")
         before = self._tree()
         res = self._run()
@@ -200,12 +200,12 @@ class TestBootstrapOpenClash(unittest.TestCase):
         for args in ((), ("--force",), ("--apply", "--force")):
             res = self._run(*args)
             self.assertEqual(res.returncode, 1, args)
-            self.assertIn("GL-BE3600 detected", res.stderr)
+            self.assertIn("unsupported vendor board detected", res.stderr)
         self.assertEqual(self._tree(), before)
         self.assertEqual(self._pm(), "")
 
-    def test_be3600_detected_from_every_identity_source(self) -> None:
-        """Review P2-2: GL-BE3600 is refused whatever source names it
+    def test_vendor_board_detected_from_every_identity_source(self) -> None:
+        """Review P2-2: the vendor board is refused whatever source names it
         (board_name, sysinfo model, device-tree model with its NUL, or the
         board.json model id / name), --force or not; the default x86 board
         name stays allowed."""
@@ -224,7 +224,7 @@ class TestBootstrapOpenClash(unittest.TestCase):
                 for args in ((), ("--force",), ("--apply", "--force")):
                     res = self._run(*args)
                     self.assertEqual(res.returncode, 1, (label, args))
-                    self.assertIn("GL-BE3600 detected", res.stderr)
+                    self.assertIn("unsupported vendor board detected", res.stderr)
                 self.assertEqual(self._tree(), before)
                 os.remove(os.path.join(self.root, rel))
         self.assertEqual(self._pm(), "")
