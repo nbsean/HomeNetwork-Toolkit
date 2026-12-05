@@ -202,6 +202,27 @@
     stale_generation: '预检结果已过期，请重新检查'
   };
   function reasonText(r) { return r ? (REASON_ZH[r] || r) : ''; }
+  /* v4 compile findings that block a pre-check (code@path in the "[ERR] v4 编译未通过" log line) */
+  const FINDING_ZH = {
+    inbound_core_version: '代理内核版本过低或无法识别：外部回连入口使用的协议需要更新的 Mihomo 正式版内核（如 trojan 入站需 v1.19.3 及以上，AnyTLS 需 v1.19.34 及以上）。请在代理插件中切换到满足要求的正式版内核，或改用 ss2022 等基础协议',
+    outbound_core_version: '代理内核版本过低或无法识别：节点使用的协议需要更新的 Mihomo 正式版内核。请在代理插件中切换到满足要求的正式版内核',
+    inbound_rule: '外部回连入口的分流规则不完整',
+    inbound_proxy_key: '外部回连入口不应直接指定出口'
+  };
+  /* failed sync: the blocking findings and the warnings of the log tail, readable; raw codes only as a fallback */
+  function syncFailHtml(logs) {
+    const lines = Array.isArray(logs) ? logs.map(String) : [];
+    const errs = [], warns = [];
+    lines.forEach(l => {
+      const m = l.match(/v4 编译未通过:\s*(.+)$/);
+      if (m) m[1].split(/[\s,，]+/).filter(Boolean).forEach(x => { const c = x.split('@')[0]; errs.push(FINDING_ZH[c] || ('编译检查未通过：' + x)); });
+      else if (/\[ERR\]/.test(l)) errs.push(l.replace(/^\[[^\]]*\]\[ERR\]\s*/, ''));
+      else if (/\[WARN\]/.test(l)) warns.push(l.replace(/^\[[^\]]*\]\[WARN\]\s*/, ''));
+    });
+    if (!errs.length) return '';
+    return '<div class="notice red"><span><strong>预检未通过</strong>：' + errs.map(esc).join('；') + '</span></div>' +
+      (warns.length ? '<div class="field-hint" style="margin-top:8px;">' + warns.map(esc).join('<br>') + '</div>' : '');
+  }
   function errText(e) {
     if (!e) return '未知错误';
     let t = (ERR_ZH[e.code] || e.code || '错误');
@@ -834,7 +855,7 @@
               else if (i === idx - 1) el.className = 'step-row active';
             });
             if (snap.state !== 'running') {
-              if (snap.state !== 'ok') { showErrIn({ code: snap.result_code || 'SYNC_FAILED', message: reasonText(snap.reason) }); return; }
+              if (snap.state !== 'ok') { showErrIn({ code: snap.result_code || 'SYNC_FAILED', message: reasonText(snap.reason) }, syncFailHtml(snap.log_tail)); return; }
               cand = snap.generation_id || (snap.result && snap.result.candidate) || '';
               api.query('render_report', { task_id: r.task_id }).then((rep) => { report = rep; cand = rep.generation_id || cand; renderConfirm(); }).catch(showErrIn);
             }
@@ -842,9 +863,9 @@
         } catch (e) { showErrIn(e); }
       })();
     }
-    function showErrIn(e) {
+    function showErrIn(e, extra) {
       const pe = $('pcErr');
-      if (pe) pe.innerHTML = errNotice(e) + (e.code === 'E_VALIDATION' ? '<div class="field-hint">请在「线路与分流」修正字段 <span class="mono">' + esc(e.path) + '</span> 后重试。</div>' : '');
+      if (pe) pe.innerHTML = (extra ? extra : errNotice(e)) + (e.code === 'E_VALIDATION' ? '<div class="field-hint">请在「线路与分流」修正字段 <span class="mono">' + esc(e.path) + '</span> 后重试。</div>' : '');
       const f = $('modalFoot'); if (f) f.innerHTML = '<button type="button" class="btn" id="vaCancel">关闭</button>';
       const c = $('vaCancel'); if (c) c.addEventListener('click', closeModal);
     }

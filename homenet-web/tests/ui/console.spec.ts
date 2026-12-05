@@ -1068,3 +1068,20 @@ test('v1.4.1 snapshots: backend mtime with nanoseconds and offset is shown as YY
   await expect(page.locator('#viewHost')).toContainText('2026-12-04 11:25:27 UTC');
   await expect(page.locator('#viewHost')).not.toContainText('197742078');
 });
+/* ---------------------------------------------------------------- v1.4.2: hardware finding (failed sync is unexplained) */
+test('v1.4.2 failed pre-check names the blocking finding and the core requirement; never a bare "ERROR"', async ({ page }) => {
+  await reset(page, { syncFailLog: [
+    '[homenet] === [sync] v4 模式：意图编译 -> DFS 不变量 I-1~I-5 -> 规则序 C1-C10 -> 暂存代际 ===',
+    '[homenet][WARN] WAN 端口 24462 未见放行规则，须手动放行；本工具绝不修改防火墙',
+    '[homenet][ERR] v4 编译未通过: inbound_core_version@core'] });
+  await login(page, { hash: '#/routes' });
+  await page.click('#btnGeneral');
+  await page.fill('#gen3', '600');
+  await page.click('#genSave');
+  await page.click('#btnValidateApply');
+  const err = page.locator('#pcErr');
+  await expect(err).toContainText('代理内核版本过低', { timeout: 20000 });
+  await expect(err).toContainText('外部回连入口');
+  await expect(err).toContainText('WAN 端口 24462 未见放行规则');
+  await expect(err).not.toContainText('ERROR · ERROR');
+});

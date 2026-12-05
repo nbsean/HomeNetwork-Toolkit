@@ -5,6 +5,17 @@
   'use strict';
   g.HomeNetI18n.setDict({
     "界面语言": "Language",
+    "AnyTLS 需 v1.19.34 及以上": "AnyTLS needs v1.19.34 or later",
+    "代理内核版本过低或无法识别": "The proxy core is too old or its version is unreadable",
+    "外部回连入口不应直接指定出口": "An access point must not name an egress directly",
+    "外部回连入口使用的协议需要更新的 Mihomo 正式版内核": "an access point uses a protocol that needs a newer Mihomo release core",
+    "外部回连入口的分流规则不完整": "The routing rules of an access point are incomplete",
+    "如 trojan 入站需 v1.19.3 及以上": "e.g. a trojan inbound needs v1.19.3 or later",
+    "或改用 ss2022 等基础协议": "or use a basic protocol such as ss2022",
+    "编译检查未通过": "Compile check failed",
+    "节点使用的协议需要更新的 Mihomo 正式版内核": "a node uses a protocol that needs a newer Mihomo release core",
+    "请在代理插件中切换到满足要求的正式版内核": "switch the proxy plugin to a release core that meets the requirement",
+    "预检未通过": "Pre-check failed",
     "不可删除": "cannot be deleted",
     "不启用": "Off",
     "+ 一键部署": "+ One-click deploy",
