@@ -41,7 +41,7 @@
   const orig = new Map(); // node -> original text, [el, attr] key string -> original value
 
   const has = (k) => Object.prototype.hasOwnProperty.call(EN, k);
-  const ASCII = /^[\x00-\x7f]*$/;
+  const ASCII = /^[\x00-\x7f\u2013\u2014]*$/; // v1.5.0: "—" / "–" placeholders count as neutral edge tokens
   /* exact segment; else an ASCII run (numbers, names, units) at either edge
      around an exact key; else every Chinese word of a whitespace-separated
      run is an exact key and every other word a number ("已运行 1 天 2 小时").

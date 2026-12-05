@@ -129,3 +129,17 @@ test('web server sending X-Frame-Options: DENY for .html (GL nginx): console sti
   const l = await log(page);
   expect(l.log.every((e) => e.path === '/ubus/' && e.sidOk)).toBeTruthy();
 });
+test('the frame fits between the LuCI header and footer and its last card can be scrolled into view', async ({ page }) => {
+  for (const vp of [{ w: 1440, h: 900 }, { w: 390, h: 844 }]) {
+    await page.setViewportSize({ width: vp.w, height: vp.h });
+    const f = await open(page);
+    await f.locator('a.nav-tab[data-tab="maintenance"]').click();
+    const box = await page.locator('#hn-console').boundingBox();
+    expect(box!.y + box!.height).toBeLessThanOrEqual(vp.h);          // no page scroll needed to reach the frame bottom
+    const fr = await consoleFrame(page);
+    const last = fr.locator('#viewHost .stack > *').last();
+    await last.scrollIntoViewIfNeeded();
+    const lb = await last.boundingBox();
+    expect(lb!.y + lb!.height).toBeLessThanOrEqual(box!.y + box!.height + 1);
+  }
+});

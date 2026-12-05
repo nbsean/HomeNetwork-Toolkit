@@ -51,3 +51,7 @@ test('tr(): exact segments only, numbers kept, user data untouched', () => {
   assert.strictEqual(I.tr('home.example.com'), 'home.example.com');
   assert.strictEqual(I.tr('默认落地池：直连池').startsWith('Default landing pool: '), true);
 });
+
+test('v1.5.0: a dash placeholder at a segment edge does not block the translation', () => {
+  assert.strictEqual(I.tr('最近拉取 —'), 'Last pull —');
+});

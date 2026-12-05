@@ -43,6 +43,17 @@ return view.extend({
 			'style': 'display:block;width:100%;border:0;min-height:520px;height:calc(100vh - 140px);background:transparent'
 		});
 		frame.srcdoc = doc;
+		// fill the space between the frame top and the LuCI footer; the console scrolls inside the frame
+		// (its dialogs are fixed to the frame viewport, so they stay in view)
+		var fit = function() {
+			var top = frame.getBoundingClientRect().top + (window.pageYOffset || 0);
+			var foot = document.querySelector('footer');
+			var h = window.innerHeight - top - (foot ? foot.offsetHeight : 0) - 8;
+			frame.style.height = Math.max(420, Math.floor(h)) + 'px';
+		};
+		window.addEventListener('resize', fit);
+		window.requestAnimationFrame(fit);
+		frame.addEventListener('load', fit);
 		return E('div', { 'id': 'hn-console-wrap', 'style': 'margin:0 -10px' }, [ frame ]);
 	},
 
