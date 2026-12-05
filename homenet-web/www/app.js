@@ -1525,7 +1525,7 @@
       '<div class="notice" style="margin-bottom:14px;"><span>面板地址与只读令牌只写不回显：留空表示沿用已保存的值，不会发送。修改写入草稿，需「检查并生效」。</span></div>' +
       fieldHtml('nz0', spec[0], n.enabled) +
       '<div class="field"><label class="field-label" for="nzUrl">面板地址（https://…）' + (has(n.panel_ref) ? '；已保存，留空沿用' : '') + '</label>' +
-        '<input class="input mono" id="nzUrl" spellcheck="false" autocomplete="off" placeholder="' + (has(n.panel_ref) ? '已保存（不显示）' : 'https://panel.example.com') + '">' +
+        '<input class="input mono" id="nzUrl" spellcheck="false" autocomplete="off" placeholder="' + (has(n.panel_ref) ? '已保存（不显示）' : '以 https:// 开头的面板地址') + '">' +
         '<div class="field-err" id="nzUrlE" style="display:none;"></div></div>' +
       '<div class="field"><label class="field-label" for="nzTok">只读令牌（PAT）' + (has(n.pat_ref) ? '；已保存，留空沿用' : '') + '</label>' +
         '<input class="input mono" id="nzTok" type="password" spellcheck="false" autocomplete="off" placeholder="' + (has(n.pat_ref) ? '已保存（不显示）' : '') + '">' +
