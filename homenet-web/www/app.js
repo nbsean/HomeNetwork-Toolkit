@@ -70,8 +70,14 @@
   /* ---------------------------------------------------------------- 3. api + state */
   const Api = window.HomeNetApi;
   /* Route A: same-origin /ubus JSON-RPC (the only transport shipped). */
-  const transport = Api.createRpcTransport({ endpoint: '/ubus' });
-  const api = Api.createApiClient(transport, { onAuthRequired: () => openLogin(true) });
+  /* Route A (default): same-origin /ubus JSON-RPC. Route B: homenet-serve REST + SSE, chosen once at boot. */
+  let transport = Api.createRpcTransport({ endpoint: '/ubus' });
+  let api = Api.createApiClient(transport, { onAuthRequired: () => openLogin(true) });
+  function useRouteB() {
+    transport = Api.createRestTransport({ base: 'api/v1/' });
+    api = Api.createApiClient(transport, { onAuthRequired: () => openLogin(true) });
+  }
+  const routeB = () => transport.kind === 'rest';
 
   const S = {
     route: 'overview',
@@ -221,12 +227,12 @@
             '<div class="modal-head"><h3 class="modal-title">' + (isRelogin ? '会话已过期，请重新登录' : '登录 HomeNet') + '</h3></div>' +
             (isRelogin
               ? '<div class="notice amber" style="margin-bottom:14px;"><span>路由器拒绝了上一次请求（会话失效）。重新登录后将<strong>自动重试一次</strong>刚才的操作，未保存的草稿不会丢失。</span></div>'
-              : '<p class="login-lead">使用路由器账户登录（默认 root）。会话令牌只保存在本页内存中，刷新或关闭页面即失效。</p>') +
+              : '<p class="login-lead">' + (routeB() ? '独立服务模式：输入 homenet-serve 启动时显示的访问令牌。令牌只保存在本页内存中，刷新或关闭页面即失效。' : '使用路由器账户登录（默认 root）。会话令牌只保存在本页内存中，刷新或关闭页面即失效。') + '</p>') +
             '<form id="loginForm" autocomplete="off">' +
-              '<div class="field"><label class="field-label" for="inpUser">用户名</label>' +
+              '<div class="field"' + (routeB() ? ' hidden' : '') + '><label class="field-label" for="inpUser">用户名</label>' +
                 '<input class="input" id="inpUser" value="root" autocomplete="username"></div>' +
-              '<div class="field"><label class="field-label" for="inpPass">密码</label>' +
-                '<input class="input" id="inpPass" type="password" autocomplete="current-password" placeholder="路由器登录密码">' +
+              '<div class="field"><label class="field-label" for="inpPass">' + (routeB() ? '访问令牌' : '密码') + '</label>' +
+                '<input class="input" id="inpPass" type="password" autocomplete="current-password" placeholder="' + (routeB() ? '启动时输出的 64 位令牌' : '路由器登录密码') + '">' +
                 '<div class="field-err" id="loginErr" style="display:none;"></div></div>' +
               '<div class="modal-foot" style="margin-top:6px;">' +
                 '<button type="submit" class="btn primary" id="btnLogin">' + (isRelogin ? '重新登录并重试' : '登录') + '</button>' +
@@ -251,7 +257,7 @@
         } catch (e) {
           btn.disabled = false; btn.textContent = isRelogin ? '重新登录并重试' : '登录';
           const el = $('loginErr'); el.style.display = 'block';
-          el.textContent = e.code === 'E_AUTH' ? '用户名或密码错误' : errText(e);
+          el.textContent = e.code === 'E_AUTH' ? (routeB() ? '访问令牌无效' : '用户名或密码错误') : errText(e);
           $('inpPass').classList.add('is-err');
         }
       });
@@ -1668,9 +1674,10 @@
   });
 
   /* ---------------------------------------------------------------- 20. boot */
-  (function boot() {
+  (async function boot() {
     applyTheme();
     S.route = parseHash().route;
+    if (await Api.detectRoute() === 'b') useRouteB();
     render();
     openLogin(false);
   })();

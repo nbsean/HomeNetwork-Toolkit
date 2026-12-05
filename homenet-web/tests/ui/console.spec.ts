@@ -938,3 +938,46 @@ test('B3 maintenance: nezha + credentials cards and modal fit at 1440x900 / 390x
     }
   }
 });
+/* ---------------------------------------------------------------- v1.4 B4: Route B (homenet-serve REST + SSE) */
+const ROUTE_B_TOKEN = 'qa' + '0'.repeat(62);
+
+test('B4 route B: detected via api/v1/health; token login; REST calls; task streamed over SSE; never /ubus; no storage', async ({ page }) => {
+  await reset(page, { routeB: true });
+  const ubus: string[] = [];
+  const rest: string[] = [];
+  page.on('request', (r: Request) => {
+    if (r.url().endsWith('/ubus')) ubus.push(r.url());
+    if (r.url().includes('/api/v1/call/')) {
+      rest.push(r.url().split('/api/v1/call/')[1] + ' ' + (r.headers()['authorization'] || '').slice(0, 9) + (r.headers()['authorization'] === 'Bearer ' + ROUTE_B_TOKEN ? 'OK' : 'BAD'));
+      expect(r.url()).not.toContain(ROUTE_B_TOKEN);
+    }
+  });
+  await page.goto('/#/overview');
+  await expect(page.locator('label[for="inpPass"]')).toHaveText('访问令牌');
+  await expect(page.locator('#inpUser')).toBeHidden();
+  await page.fill('#inpPass', 'b'.repeat(64));
+  await page.click('#btnLogin');
+  await expect(page.locator('#loginErr')).toHaveText('访问令牌无效');
+  await page.fill('#inpPass', ROUTE_B_TOKEN);
+  await page.click('#btnLogin');
+  await expect(page.locator('#authHost')).toBeEmpty();
+  await expect(page.locator('#viewHost .stack')).toBeVisible();
+  await page.goto('/#/maintenance');
+  await page.click('#btnPull');
+  await expect(page.locator('.task-banner.ok')).toBeVisible();
+  const st = await state(page);
+  expect((st.counts as any).sse).toBeGreaterThanOrEqual(1);
+  expect(ubus).toEqual([]);
+  expect(rest[0]).toBe('status Bearer bbBAD');                  // the rejected token attempt
+  expect(rest.slice(1).every((x) => x.endsWith('Bearer qaOK'))).toBe(true);
+  expect(rest).toContain('task_start_nezha_pull Bearer qaOK');
+  const stored = await page.evaluate(() => JSON.stringify(localStorage) + JSON.stringify(sessionStorage) + document.cookie);
+  expect(stored).not.toContain(ROUTE_B_TOKEN);
+  expect(await page.content()).not.toContain(ROUTE_B_TOKEN);
+});
+
+test('B4 route A unchanged: no api/v1 health -> /ubus login with user + password', async ({ page }) => {
+  await login(page);
+  await expect(page.locator('#viewHost .stack')).toBeVisible();
+  expect(((await state(page)).counts as any).rest).toBeUndefined();
+});
