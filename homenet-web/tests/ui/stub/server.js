@@ -310,7 +310,7 @@ http.createServer(async (req, res) => {
     return json(res, Object.assign({ jsonrpc: '2.0', id: b.id }, rpcCall(sid, obj, method, params)));
   }
   const rel = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\/+/, '');
-  if (!/^[a-z]+\.(html|js|css)$/.test(rel) || !fs.existsSync(path.join(WWW, rel))) { res.writeHead(404); return res.end('not found'); }
+  if (!/^[a-z][a-z-]*\.(html|js|css)$/.test(rel) || !fs.existsSync(path.join(WWW, rel))) { res.writeHead(404); return res.end('not found'); }
   res.writeHead(200, { 'Content-Type': TYPES[path.extname(rel)], 'Cache-Control': 'no-store' });
   res.end(fs.readFileSync(path.join(WWW, rel)));
 }).listen(PORT, HOST);

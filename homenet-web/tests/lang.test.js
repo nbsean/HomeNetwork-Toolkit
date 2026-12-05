@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// zh / en guard (v1.4 B5): the English dictionary covers exactly the Chinese
+// segments of the shipped sources, so a new hard-coded Chinese string without
+// a translation (or a stale entry) fails here. Non-translatable technical
+// tokens are never keys: a segment is a key only when it contains Chinese.
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert');
+const { sourceKeys, pieces } = require('./lang-keys.js');
+
+const { keys, ctx } = sourceKeys();
+const I = ctx.HomeNetI18n;
+const EN = (() => { let d; const c = { console, HomeNetI18n: { setDict: (x) => { d = x; } } }; c.globalThis = c;
+  require('node:vm').runInNewContext(require('node:fs').readFileSync(require('./paths.js').WWW + '/lang-en.js', 'utf8'), c); return d; })();
+
+test('dictionary keys == Chinese segments of app.js / api.js / index.html (both directions)', () => {
+  const dict = new Set(Object.keys(EN));
+  const missing = [...keys].filter((k) => !dict.has(k)).sort();
+  const stale = [...dict].filter((k) => !keys.has(k)).sort();
+  assert.deepStrictEqual(missing, [], 'Chinese UI text without an English entry (add it to www/lang-en.js)');
+  assert.deepStrictEqual(stale, [], 'English entries no longer used by the sources');
+  assert.ok(keys.size > 500, 'derivation found too little: ' + keys.size);
+});
+
+test('every English value is non-empty and contains no Chinese; technical tokens are not keys', () => {
+  for (const [k, v] of Object.entries(EN)) {
+    assert.ok(typeof v === 'string' && v.trim().length > 0, 'empty value for ' + k);
+    assert.doesNotMatch(v, /[\u3400-\u9fff]/, 'Chinese left in value of ' + k);
+  }
+  // allowlist by construction: protocol names, wire keys, CIDRs, versions, units never become keys
+  for (const tok of ['VLESS-Reality', 'hysteria2', 'airports', 'contract_max', '192.0.2.0/24', 'v1.4.0', '13–19', 'MiB', 'ss2022']) {
+    assert.deepStrictEqual(Array.from(I.keysOf(tok)), [], tok + ' must not be a key');
+  }
+});
+
+test('planted: a new hard-coded Chinese string is detected', () => {
+  const planted = pieces("x.innerHTML = '<span>新加的提示文字</span>';", 'js');
+  const ks = planted.flatMap((p) => Array.from(I.keysOf(p)));
+  assert.deepStrictEqual(ks, ['新加的提示文字']);
+  assert.ok(!Object.prototype.hasOwnProperty.call(EN, '新加的提示文字'));
+});
+
+test('tr(): exact segments only, numbers kept, user data untouched', () => {
+  I.setDict(EN);
+  assert.strictEqual(I.tr('概览'), 'Overview');
+  // '有 <strong>3</strong> 项修改未生效' renders as three text nodes, each translated alone
+  assert.deepStrictEqual(['有 ', '3', ' 项修改未生效'].map((s) => I.tr(s)), ['There are ', '3', ' changes not applied']);
+  assert.strictEqual(I.tr('上游订阅（2/8）'), 'Upstream subscription (2/8)');
+  assert.strictEqual(I.tr('QA 节点 1'), 'QA 节点 1');            // a user label is not a key: unchanged
+  assert.strictEqual(I.tr('home.example.com'), 'home.example.com');
+  assert.strictEqual(I.tr('默认落地池：直连池').startsWith('Default landing pool: '), true);
+});

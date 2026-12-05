@@ -33,6 +33,8 @@ MANIFEST="
 0644 usr/share/homenet/www/app.js www/app.js
 0644 usr/share/homenet/www/api.js www/api.js
 0644 usr/share/homenet/www/qr.js www/qr.js
+0644 usr/share/homenet/www/lang.js www/lang.js
+0644 usr/share/homenet/www/lang-en.js www/lang-en.js
 "
 
 die() {

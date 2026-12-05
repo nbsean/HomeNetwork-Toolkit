@@ -549,13 +549,13 @@ test('keyboard: login and topbar focus order, every focused control shows a 2px 
     // keyboard entry point: the first nav tab, then Tab through the topbar and the overview controls
     await page.locator('.nav-tab[data-tab="overview"]').focus();
     const order: string[] = [];
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 9; i++) {
       if (i) await page.keyboard.press('Tab');
       const f = await focusRing(page);
       expect(f.ring, `${theme}: visible focus on ${f.tag}#${f.id}`).toBe(true);
       order.push(f.id || f.tag);
     }
-    expect(order).toEqual(['overview', 'routes', 'inbound', 'maintenance', 'selTheme', 'btnLogout', 'selProbeScope', 'btnProbeNow']);
+    expect(order).toEqual(['overview', 'routes', 'inbound', 'maintenance', 'selTheme', 'selLang', 'btnLogout', 'selProbeScope', 'btnProbeNow']); // v1.4 B5: + selLang
     // Enter on a focused nav tab switches the route
     await page.locator('.nav-tab[data-tab="maintenance"]').focus();
     await page.keyboard.press('Enter');
@@ -980,4 +980,75 @@ test('B4 route A unchanged: no api/v1 health -> /ubus login with user + password
   await login(page);
   await expect(page.locator('#viewHost .stack')).toBeVisible();
   expect(((await state(page)).counts as any).rest).toBeUndefined();
+});
+/* ---------------------------------------------------------------- v1.4 B5: zh / en */
+/* visible UI text left in Chinese (user data and technical fields excluded) */
+async function chineseLeft(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const out: string[] = [];
+    const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let n: Node | null;
+    while ((n = w.nextNode())) {
+      const el = n.parentElement!;
+      if (el.closest('script,style,textarea,input,pre,code,.mono,[translate="no"]')) continue;
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height || getComputedStyle(el).visibility === 'hidden') continue;
+      const t = (n.nodeValue || '').trim();
+      if (/[\u3400-\u9fff]/.test(t) && !/QA |订阅 [A-Z]|自建|节点 \d/.test(t)) out.push(t.slice(0, 40));
+    }
+    for (const el of Array.from(document.querySelectorAll('[placeholder],[aria-label],[title]'))) {
+      for (const a of ['placeholder', 'aria-label', 'title']) {
+        const v = el.getAttribute(a);
+        if (v && /[\u3400-\u9fff]/.test(v) && !el.closest('[translate="no"]')) out.push(a + ':' + v.slice(0, 30));
+      }
+    }
+    return out;
+  });
+}
+
+test('B5 en: every page and the main modals show no Chinese UI text; geometry holds at 390x844', async ({ browser }) => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await reset(page);
+  await login(page, { theme: 'light' });
+  await page.selectOption('#selLang', 'en');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  for (const route of ['overview', 'routes', 'inbound', 'maintenance']) {
+    await page.goto('/#/' + route);
+    await expect(page.locator('#viewHost .stack')).toBeVisible();
+    expect(await chineseLeft(page), 'en ' + route).toEqual([]);
+    await noHorizontalOverflow(page);
+    expect(await contrastFailures(page), 'en contrast ' + route).toEqual([]);
+  }
+  for (const [route, btn] of [['routes', '#btnGeneral'], ['inbound', '#btnAddLn'], ['maintenance', '#btnNezhaCfg'], ['maintenance', '.btn-dep']]) {
+    await page.goto('/#/' + route);
+    await page.locator(btn).first().click();
+    await expect(page.locator('#modalHost .modal-card')).toBeVisible();
+    expect(await chineseLeft(page), 'en modal ' + btn).toEqual([]);
+    await noHorizontalOverflow(page);
+    await page.keyboard.press('Escape');
+  }
+  await page.close();
+});
+
+test('B5 zh <-> en: switching back restores the Chinese text exactly; inputs and user labels never change', async ({ page }) => {
+  await login(page, { hash: '#/routes' });
+  await page.selectOption('#selLang', 'zh');
+  const zh = await page.locator('#viewHost').innerText();
+  await page.selectOption('#selLang', 'en');
+  await expect(page.locator('#cardGeneral h2')).toHaveText('General settings');
+  await expect(page.locator('#viewHost')).toContainText('QA 直连池');        // user label untouched
+  await page.selectOption('#selLang', 'zh');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  expect(await page.locator('#viewHost').innerText()).toBe(zh);
+});
+
+test('B5 en: the login dialog is translated before sign-in', async ({ browser }) => {
+  const ctx = await browser.newContext({ locale: 'en-US' });
+  const page = await ctx.newPage();
+  await reset(page);
+  await page.goto('/#/overview');
+  await expect(page.locator('#btnLogin')).toHaveText('Sign in');
+  await expect(page.locator('label[for="inpPass"]')).toHaveText('Password');
+  expect(await chineseLeft(page)).toEqual([]);
+  await ctx.close();
 });
