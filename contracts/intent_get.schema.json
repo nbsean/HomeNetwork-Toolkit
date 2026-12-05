@@ -8,6 +8,7 @@
   "type": "object",
   "required": ["ok", "method", "present", "valid", "revision", "intent", "errors", "enums", "secrets_meta", "capabilities"],
   "properties": {
+    "envelope": { "$ref": "envelope.schema.json#/$defs/plain_envelope" },
     "ok": { "const": true },
     "method": { "const": "intent_get" },
     "present": { "type": "boolean" },

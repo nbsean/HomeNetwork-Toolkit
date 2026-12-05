@@ -198,5 +198,49 @@ class TestOneWayDependencies(unittest.TestCase):
         self.assertIsNone(FORBIDDEN_REF["luci-app-homenet"][1].search("opkg install homenet-web"))
 
 
+# Every "E_*" code literal in the Go production sources (internal/, cmd/, no
+# _test.go) must be in contracts/error.schema.json's code enum and vice versa,
+# so a new backend error code cannot ship without a contract decision.
+E_LITERAL = re.compile(r'"(E_[A-Z][A-Z_]*)"')
+
+
+def emitted_error_codes(root: str) -> set[str]:
+    codes: set[str] = set()
+    for top in ("internal", "cmd"):
+        for path in glob.glob(os.path.join(root, top, "**", "*.go"), recursive=True):
+            if path.endswith("_test.go"):
+                continue
+            with open(path, encoding="utf-8") as f:
+                codes.update(E_LITERAL.findall(f.read()))
+    return codes
+
+
+def schema_error_codes() -> set[str]:
+    with open(os.path.join(REPO, "contracts", "error.schema.json"), encoding="utf-8") as f:
+        doc = json.load(f)
+    return set(doc["$defs"]["code"]["enum"])
+
+
+class TestErrorCodeEnum(unittest.TestCase):
+    def test_emitted_codes_equal_schema_enum(self) -> None:
+        emitted, schema = emitted_error_codes(REPO), schema_error_codes()
+        self.assertEqual(sorted(emitted - schema), [], "emitted but not in contracts/error.schema.json")
+        self.assertEqual(sorted(schema - emitted), [], "in the schema but never emitted by production code")
+        self.assertGreaterEqual(len(emitted), 15)
+
+    def test_guard_catches_planted_code(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = os.path.join(tmp, "internal", "x")
+            os.makedirs(pkg)
+            with open(os.path.join(pkg, "x.go"), "w", encoding="utf-8") as f:
+                f.write('package x\nconst a = "E_BUSY"\nconst b = "E_PLANTED_NEW"\n')
+            with open(os.path.join(pkg, "x_test.go"), "w", encoding="utf-8") as f:
+                f.write('package x\nconst c = "E_TEST_ONLY"\n')
+            got = emitted_error_codes(tmp)
+        self.assertEqual(got, {"E_BUSY", "E_PLANTED_NEW"})
+        self.assertIn("E_PLANTED_NEW", got - schema_error_codes())
+
+
 if __name__ == "__main__":
     unittest.main()

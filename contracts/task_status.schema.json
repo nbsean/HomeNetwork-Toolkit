@@ -8,6 +8,7 @@
   "type": "object",
   "required": ["ok", "method", "task_id", "action", "state", "log_tail"],
   "properties": {
+    "envelope": { "$ref": "envelope.schema.json#/$defs/plain_envelope" },
     "ok": { "const": true },
     "method": { "const": "task_status" },
     "schema_version": { "const": 1 },

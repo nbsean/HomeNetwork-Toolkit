@@ -1,0 +1,99 @@
+{
+  "$comment": "SPDX-License-Identifier: GPL-3.0-or-later",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "envelope.schema.json",
+  "title": "§20 unified result envelope (additive top-level key `envelope` on every rpcd reply that carries `ok`)",
+  "description": "Gated by capabilities.envelope_v3 === true (contract stays 2, contract_max >= 3). Derived from the finished reply body, so it never disagrees with the legacy fields, which are unchanged. Clients use it only when the capability is true AND it validates; otherwise they read the legacy fields. Pick the definition by method: status -> #/$defs/status_envelope, audit -> #/$defs/audit_envelope, every other method and every failure -> #/$defs/plain_envelope.",
+  "x-contract-version": 3,
+  "$ref": "#/$defs/plain_envelope",
+  "$defs": {
+    "code": {
+      "type": "string",
+      "enum": ["ok", "E_BUSY", "E_CONFIRM", "E_CONFLICT", "E_IN_USE", "E_INTERNAL", "E_INVALID_PARAM", "E_NOT_FOUND", "E_PENDING_TX",
+        "E_RATE_LIMIT", "E_SCHEMA_UNSUPPORTED", "E_STALE", "E_TIMEOUT", "E_UNAVAILABLE", "E_USAGE", "E_VALIDATION"]
+    },
+    "detail_code": {
+      "type": "string",
+      "enum": ["usage", "unsupported_method", "snapshot_dir_unavailable", "invalid_params", "invalid_scope_or_groups",
+        "invalid_generation_id", "unknown_param", "invalid_snapshot_name", "intent_invalid", "stale_generation", "pending_tx",
+        "self_exe_unresolved", "task_busy", "task_start_failed", "task_id_invalid", "task_not_found", "task_file_unreadable",
+        "confirm_mismatch", "vps_not_whitelisted",
+        "conflict", "count", "duplicate", "enum", "pattern", "range", "ref_missing", "ref_type", "required", "sensitive", "type",
+        "unknown_key"]
+    },
+    "state": {
+      "type": "string",
+      "enum": ["unknown", "configured", "not_configured", "loaded", "not_loaded", "running", "failed", "stopped", "passive_read_only"]
+    },
+    "plain_envelope": {
+      "type": "object",
+      "required": ["v", "ok", "code"],
+      "properties": {
+        "v": { "const": 1 },
+        "ok": { "type": "boolean" },
+        "code": { "$ref": "#/$defs/code" },
+        "detail_code": { "$ref": "#/$defs/detail_code" },
+        "path": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "status_envelope": {
+      "type": "object",
+      "required": ["v", "ok", "code"],
+      "properties": {
+        "v": { "const": 1 },
+        "ok": { "const": true },
+        "code": { "const": "ok" },
+        "data": {
+          "type": "object",
+          "required": ["states"],
+          "properties": {
+            "states": {
+              "type": "object",
+              "required": ["config", "config_loaded", "runtime", "memory", "oom", "tx"],
+              "properties": {
+                "config": { "$ref": "#/$defs/state" },
+                "config_loaded": { "$ref": "#/$defs/state" },
+                "runtime": { "$ref": "#/$defs/state" },
+                "memory": { "$ref": "#/$defs/state" },
+                "oom": { "$ref": "#/$defs/state" },
+                "tx": { "$ref": "#/$defs/state" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "audit_envelope": {
+      "type": "object",
+      "required": ["v", "ok", "code"],
+      "properties": {
+        "v": { "const": 1 },
+        "ok": { "const": true },
+        "code": { "const": "ok" },
+        "data": {
+          "type": "object",
+          "required": ["states"],
+          "properties": {
+            "states": {
+              "type": "object",
+              "required": ["rule_sets", "pools", "ports_listening", "ports_note"],
+              "properties": {
+                "rule_sets": { "$ref": "#/$defs/state" },
+                "pools": { "$ref": "#/$defs/state" },
+                "ports_listening": { "$ref": "#/$defs/state" },
+                "ports_note": { "$ref": "#/$defs/state" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

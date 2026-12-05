@@ -8,6 +8,7 @@
   "type": "object",
   "required": ["ok", "error"],
   "properties": {
+    "envelope": { "$ref": "envelope.schema.json#/$defs/plain_envelope" },
     "ok": { "const": false },
     "error": { "$ref": "#/$defs/code" },
     "code": { "$ref": "#/$defs/code" },

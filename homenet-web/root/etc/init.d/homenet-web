@@ -3,7 +3,7 @@
 #
 # homenet-web: dedicated uhttpd instance for the standalone HomeNet console.
 #
-# Guarantees (tests/homenet-web/init_test.sh pins each one):
+# Guarantees (homenet-web/tests/init_test.sh pins each one):
 #  - binds ONLY the LAN IPv4 address of network.interface.lan, plus at most
 #    one ULA (fd00::/8) or global IPv6 address of the same interface, in
 #    brackets; link-local, loopback and unspecified addresses are ignored;

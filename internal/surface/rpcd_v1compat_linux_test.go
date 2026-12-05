@@ -24,7 +24,7 @@ import (
 // the v1.3 B1 Contract v3 keys (contract_max, status.capabilities; the
 // intent_get capabilities sub-keys are v3CapsAdditive).
 var v2Additive = map[string]bool{"contract": true, "result": true, "warn_codes": true, "attribution": true,
-	"contract_max": true, "capabilities": true}
+	"contract_max": true, "capabilities": true, "envelope": true} // v1.4 A1: + envelope
 
 var (
 	reStamp = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`)
