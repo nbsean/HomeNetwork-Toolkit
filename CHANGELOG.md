@@ -2,7 +2,11 @@
 
 ## 1.4.1（2026-12-05）
 
-包版本：`homenet` 1.0.0-33（不变），`homenet-web` 1.0.0-5，`luci-app-homenet` 1.0.0-22（不变）。仅控制台修正，0 B Go。许可：GPL-3.0-or-later。
+包版本：`homenet` 1.0.0-33（程序与内容不变），`homenet-web` 1.0.0-5，`luci-app-homenet` 1.0.0-22（不变）。0 B Go。许可：GPL-3.0-or-later。
+
+### homenet
+
+- 新增 `aarch64_cortex-a53_neon-vfpv4` 架构的 IPK（与 `aarch64_cortex-a53` 为同一个 arm64 程序，只是 IPK 的 Architecture 字段不同）：OpenWrt 23.05 的 IPQ53xx 机型（如 GL.iNet BE3600）的 opkg 只接受这个架构名，此前无法直接安装。CI、G3 门禁与 README 同步列出四种架构，并有测试保证三处一致。
 
 ### homenet-web
 

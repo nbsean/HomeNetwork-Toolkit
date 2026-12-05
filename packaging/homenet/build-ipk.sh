@@ -11,7 +11,7 @@
 #
 # Usage: sh packaging/homenet/build-ipk.sh <PKGARCH> <BINARY> [OUTPUT_DIR]
 #        sh packaging/homenet/build-ipk.sh --manifest
-#   PKGARCH e.g. aarch64_cortex-a53 (default arm64), x86_64, aarch64_generic.
+#   PKGARCH e.g. aarch64_cortex-a53 (default arm64), aarch64_cortex-a53_neon-vfpv4, x86_64, aarch64_generic.
 
 set -eu
 
