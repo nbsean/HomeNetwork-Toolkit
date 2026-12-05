@@ -647,3 +647,76 @@ test('inbound export: offline QR + YAML tab, readable, closing clears the bundle
   }
   expect(external).toEqual([]);
 });
+/* ---------------------------------------------------------------- v1.4 B1: general settings (0 B Go) */
+async function saveAndCapture(page: Page) {
+  const sent = homenetCalls(page);
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#vaApplyNow')).toBeVisible();
+  return sent.find((x) => x.m === 'intent_set')!.p.intent;
+}
+
+test('B1 general: IPv6 off -> on is the only change written; untouched keys round-trip byte-for-byte', async ({ page }) => {
+  await login(page, { hash: '#/routes' });
+  await expect(page.locator('#cardGeneral')).toContainText('IPv6 关');
+  await page.click('#btnGeneral');
+  await expect(page.locator('#gen0')).not.toBeChecked();
+  await page.locator('label.switch', { has: page.locator('#gen0') }).click();
+  await page.click('#genSave');
+  await expect(page.locator('#modalHost')).toBeEmpty();
+  await expect(page.locator('#cardGeneral')).toContainText('IPv6 开');
+  const doc = await saveAndCapture(page);
+  expect(doc.general).toEqual({ default_landing_pool: 'p1', low_cost_pool: 'p2', ipv6: true, geodata_loader: 'memconservative', health_interval_s: 300 });
+  // sections the console does not edit are preserved exactly
+  expect(doc.sensitive).toEqual({});
+  expect(doc.nezha).toEqual({ enabled: true, panel_ref: 'nz_panel', pat_ref: 'nz_pat', vps_whitelist: [7, 8] });
+  expect(doc.inbound.listeners.map((l: any) => l.id)).toEqual(['l1', 'l2']);
+});
+
+test('B1 general: options come from intent_get enums; absent keys are not invented', async ({ page }) => {
+  await login(page, { hash: '#/routes' });
+  await page.click('#btnGeneral');
+  expect(await page.locator('#gen1 option').evaluateAll((o) => o.map((x) => (x as HTMLOptionElement).value))).toEqual(['memconservative', 'standard']);
+  expect(await page.locator('#gen2 option').evaluateAll((o) => o.map((x) => (x as HTMLOptionElement).value))).toEqual(['off', 'strict', 'always']);
+  await expect(page.locator('#gen2')).toHaveValue('off');      // absent find_process_mode shows the default
+  await page.selectOption('#gen4', 'minimal');
+  await page.click('#genSave');
+  const doc = await saveAndCapture(page);
+  expect(doc.general.rule_profile).toBe('minimal');
+  expect('find_process_mode' in doc.general).toBe(false);      // default value not written back
+});
+
+test('B1 general: an out-of-range interval is refused in the form and nothing is saved', async ({ page }) => {
+  await login(page, { hash: '#/routes' });
+  await page.click('#btnGeneral');
+  await page.fill('#gen3', '30');
+  await page.click('#genSave');
+  await expect(page.locator('#gen3E')).toHaveText('范围 60–3600');
+  await expect(page.locator('#modalHost .modal-card')).toBeVisible();
+  await page.fill('#gen3', '600');
+  await page.click('#genSave');
+  const doc = await saveAndCapture(page);
+  expect(doc.general.health_interval_s).toBe(600);
+});
+
+test('B1 general: cancel discards; layout fits at 1440x900 and 390x844 in both themes', async ({ browser }) => {
+  for (const [w, h] of [[1440, 900], [390, 844]]) {
+    for (const theme of ['light', 'dark']) {
+      const page = await browser.newPage({ viewport: { width: w, height: h } }); // fresh in-memory session per case
+      await reset(page);
+      await login(page, { hash: '#/routes', theme });
+      await page.click('#btnGeneral');
+      await expect(page.locator('#modalHost .modal-card')).toBeVisible();
+      await noHorizontalOverflow(page);
+      expect(await contrastFailures(page), `general ${theme} ${w}`).toEqual([]);
+      const box = await page.locator('#modalHost .modal-card').boundingBox();
+      expect(box!.x).toBeGreaterThanOrEqual(0);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(w + 1);
+      await page.locator('label.switch', { has: page.locator('#gen0') }).click(); // edit, then cancel
+      await page.locator('#modalFoot [data-close]').click();
+      await expect(page.locator('#modalHost')).toBeEmpty();
+      await expect(page.locator('#dirtyBarHost')).toBeEmpty(); // cancel wrote nothing into the draft
+      await expect(page.locator('#cardGeneral')).toContainText('IPv6 关');
+      await page.close();
+    }
+  }
+});

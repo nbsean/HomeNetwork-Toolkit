@@ -60,6 +60,7 @@
       '</div>';
     $('modalCloseBtn').addEventListener('click', closeModal);
     $('modalMask').addEventListener('click', (e) => { if (e.target.id === 'modalMask') closeModal(); });
+    document.querySelectorAll('#modalFoot [data-close]').forEach(b => b.addEventListener('click', closeModal));
     if (typeof onMount === 'function') onMount();
   }
   document.addEventListener('keydown', (e) => {
@@ -89,7 +90,8 @@
     activeTask: null,
     taskUnsub: null,
     lastRenew: null,        // latest task_start_acme_renew result read through task_status (memory only)
-    lastFailure: null
+    lastFailure: null,
+    enums: {}               // intent_get enums: the backend's closed value tables (form options)
   };
 
   const REGION_ZH = { HK: '港', TW: '台', JP: '日', SG: '新', US: '美', KR: '韩', GB: '英', DE: '德' };
@@ -310,6 +312,7 @@
       S.status = st;
       S.saved = ig.intent;
       S.draft = clone(ig.intent);
+      S.enums = ig.enums || {};
       await loadSide();
     } catch (e) { showError(e); }
     renderSession();
@@ -333,7 +336,7 @@
   async function refreshAfterTask() {
     try {
       const [st, ig] = await Promise.all([api.getStatus(), api.getIntent()]);
-      S.status = st; S.saved = ig.intent;
+      S.status = st; S.saved = ig.intent; S.enums = ig.enums || {};
       await loadSide();
     } catch (e) { showError(e); }
     renderSession(); render();
@@ -546,6 +549,99 @@
   /* v4 defaults that apply to every preset (compiler constants, not preset-specific) */
   const V4_DEFAULTS = ['lazy: true', 'timeout 5000 ms', 'max-failed-times 5', '探测间隔错峰'];
 
+  /* table-driven form fields (shared by the general / inbound / Nezha forms).
+     spec: { k, label, t: 'bool'|'enum'|'int'|'text'|'lines', opts?, min?, max?, hint?, text? }
+     Options of an enum come from intent_get enums (the backend's closed tables). */
+  function fieldHtml(id, f, v) {
+    const lab = '<label class="field-label" for="' + id + '">' + esc(f.label) + '</label>';
+    const hint = f.hint ? '<div class="field-hint">' + esc(f.hint) + '</div>' : '';
+    if (f.t === 'bool') {
+      return '<div class="item-row" style="padding:0;border:none;margin-bottom:14px;"><div class="item-main"><div class="item-title"><span id="' + id + 'L">' + esc(f.label) + '</span></div>' +
+        (f.hint ? '<div class="item-meta">' + esc(f.hint) + '</div>' : '') + '</div><div class="item-actions"><label class="switch">' +
+        '<input type="checkbox" id="' + id + '" aria-labelledby="' + id + 'L"' + (v ? ' checked' : '') + '><span class="switch-track"></span></label></div></div>';
+    }
+    let ctl;
+    if (f.t === 'enum') {
+      ctl = '<select class="select" id="' + id + '">' + (f.opts || []).map(o => '<option value="' + esc(o) + '"' + (o === v ? ' selected' : '') + '>' +
+        esc(f.text ? f.text(o) : o) + '</option>').join('') + '</select>';
+    } else if (f.t === 'lines') {
+      ctl = '<textarea class="input mono" id="' + id + '" rows="3" spellcheck="false">' + esc((v || []).join('\n')) + '</textarea>';
+    } else {
+      ctl = '<input class="input' + (f.t === 'int' ? '' : ' mono') + '" id="' + id + '"' + (f.t === 'int' ? ' type="number" inputmode="numeric"' +
+        (f.min != null ? ' min="' + f.min + '"' : '') + (f.max != null ? ' max="' + f.max + '"' : '') : ' spellcheck="false"') +
+        ' value="' + esc(v == null ? '' : v) + '">';
+    }
+    return '<div class="field">' + lab + ctl + hint + '<div class="field-err" id="' + id + 'E" style="display:none;"></div></div>';
+  }
+  /* read one field back; returns { v } or { err } */
+  function fieldRead(id, f) {
+    const el = $(id);
+    if (!el) return { v: undefined };
+    if (f.t === 'bool') return { v: !!el.checked };
+    if (f.t === 'lines') return { v: el.value.split('\n').map(s => s.trim()).filter(Boolean) };
+    const s = el.value.trim();
+    if (f.t === 'int') {
+      if (!/^-?[0-9]+$/.test(s)) return { err: '请输入整数' };
+      const n = parseInt(s, 10);
+      if ((f.min != null && n < f.min) || (f.max != null && n > f.max)) return { err: '范围 ' + f.min + '–' + f.max };
+      return { v: n };
+    }
+    if (f.t === 'enum' && (f.opts || []).indexOf(s) < 0) return { err: '不在可选范围内' };
+    return { v: s };
+  }
+  /* read a whole spec; shows per-field errors; null when any field is invalid */
+  function formRead(prefix, spec) {
+    const out = {};
+    let ok = true;
+    spec.forEach((f, i) => {
+      const id = prefix + i, r = fieldRead(id, f), e = $(id + 'E');
+      if (e) { e.style.display = r.err ? '' : 'none'; e.textContent = r.err || ''; }
+      if (r.err) ok = false; else if (r.v !== undefined) out[f.k] = r.v;
+    });
+    return ok ? out : null;
+  }
+
+  const GEN_ZH = { memconservative: '省内存（推荐）', standard: '标准', off: '关闭', strict: '严格', always: '始终',
+    no_adblock: '不含广告拦截', minimal: '精简' };
+  function generalSpec() {
+    const e = S.enums || {}, txt = (o) => GEN_ZH[o] || o;
+    return [
+      { k: 'ipv6', label: 'IPv6', t: 'bool', hint: '关闭后生成的配置不解析也不代理 IPv6（同时关闭代理内核的 IPv6 与 IPv6 DNS 开关）；默认开启' },
+      { k: 'geodata_loader', label: '地理数据加载方式', t: 'enum', opts: e.geodata_loader || ['memconservative', 'standard'], text: txt },
+      { k: 'find_process_mode', label: '按进程匹配', t: 'enum', opts: e.find_process_mode || ['off', 'strict', 'always'], text: txt,
+        hint: '路由器上通常保持关闭' },
+      { k: 'health_interval_s', label: '默认探测间隔（秒）', t: 'int', min: 60, max: 3600 },
+      { k: 'rule_profile', label: '规则档位', t: 'enum', opts: e.rule_profile || ['standard', 'no_adblock', 'minimal'], text: txt }
+    ];
+  }
+  const GEN_DEF = { ipv6: true, geodata_loader: 'memconservative', find_process_mode: 'off', health_interval_s: 300, rule_profile: 'standard' };
+  function generalValue(g, k) { return g[k] === undefined ? GEN_DEF[k] : g[k]; }
+
+  function generalCard() {
+    const g = S.draft.general, spec = generalSpec();
+    const sum = spec.map(f => { const v = generalValue(g, f.k); return f.t === 'bool' ? (v ? '开' : '关') : (f.text ? f.text(v) : v); });
+    return '<section class="card" id="cardGeneral"><div class="card-head" style="margin-bottom:0;"><div><div class="card-title-row"><h2 class="card-title">常规设置</h2>' +
+        '<span class="pill ' + (generalValue(g, 'ipv6') ? 'green' : '') + '">IPv6 ' + (generalValue(g, 'ipv6') ? '开' : '关') + '</span></div>' +
+        '<div class="card-sub">' + esc(spec.map((f, i) => f.label + '：' + sum[i]).slice(1).join(' · ')) + '</div></div>' +
+        '<div class="item-actions"><button type="button" class="btn sm" id="btnGeneral">编辑</button></div></div></section>';
+  }
+  function openGeneral() {
+    const g = S.draft.general, spec = generalSpec();
+    openModal('常规设置',
+      '<div class="notice" style="margin-bottom:14px;"><span>修改写入草稿；需「检查并生效」后才会应用到路由器。</span></div>' +
+      spec.map((f, i) => fieldHtml('gen' + i, f, generalValue(g, f.k))).join(''),
+      '<button type="button" class="btn ghost" data-close>取消</button><button type="button" class="btn primary" id="genSave">保存到草稿</button>',
+      () => {
+        $('genSave').addEventListener('click', () => {
+          const v = formRead('gen', spec);
+          if (!v) return;
+          /* only keys that differ from the effective value are written, so an untouched form never changes the saved document */
+          Object.keys(v).forEach(k => { if (v[k] !== generalValue(g, k)) g[k] = v[k]; });
+          closeModal(); render();
+        });
+      });
+  }
+
   function renderRoutes() {
     const d = S.draft;
     const pureSelf = d.subs.length === 0;
@@ -556,6 +652,7 @@
 
     $('viewHost').innerHTML =
       '<div class="stack">' +
+        generalCard() +
         (showPreset
           ? '<section class="card"><div class="card-head"><div><div class="card-title-row"><h2 class="card-title">全局网络预设</h2>' +
               '<span class="pill ' + (preset === 'weak' ? 'amber' : 'green') + '">' + esc((PRESETS[preset] || { zh: preset }).zh) + '</span></div>' +
@@ -619,6 +716,7 @@
         '</section>' +
       '</div>';
 
+    $('btnGeneral').addEventListener('click', openGeneral);
     document.querySelectorAll('input[name="preset"]').forEach(r => r.addEventListener('change', () => { d.general.network_preset = r.value; render(); }));
     const ps = $('btnPureSelf');
     if (ps) ps.addEventListener('click', () => {
