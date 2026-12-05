@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """v1.4.1: the homenet IPK architecture matrix is the same everywhere it is built or documented.
 
-GL.iNet BE3600-class routers (IPQ5332, OpenWrt 23.05) only accept
+GL.iNet / OpenWrt 23.05 IPQ53xx routers only accept
 aarch64_cortex-a53_neon-vfpv4 (plus all / noarch); the arm64 binary is the
 same file, only the IPK Architecture field differs. A router whose opkg
 architecture list lacks the IPK's arch refuses the install, so every arch we

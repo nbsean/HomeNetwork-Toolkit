@@ -114,7 +114,7 @@ build_and_check aarch64_cortex-a53 "$TMP/homenet-arm64"
 build_and_check x86_64 "$TMP/homenet-amd64"
 # parameterised PKGARCH (blueprint §1.3 cross matrix)
 build_and_check aarch64_generic "$TMP/homenet-arm64"
-build_and_check aarch64_cortex-a53_neon-vfpv4 "$TMP/homenet-arm64" # v1.4.1: OpenWrt 23.05 IPQ53xx (e.g. GL.iNet BE3600)
+build_and_check aarch64_cortex-a53_neon-vfpv4 "$TMP/homenet-arm64" # v1.4.1: OpenWrt 23.05 IPQ53xx (e.g. some GL.iNet models)
 
 echo "== gate 4: installed x86_64 payload renders from the /usr/share/homenet layout (native sync --dry-run, no MAIN_TPL)"
 IROOT="$TMP/ipk-x86_64/x/root"

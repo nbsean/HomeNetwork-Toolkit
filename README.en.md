@@ -85,7 +85,7 @@ This table lists only features merged into `dev`. "Since" is the first `homenet`
 | Item | Requirement |
 |---|---|
 | OpenWrt | The package definitions target 21.02, 23.05 and 24.10. CI installs the packages for real in an OpenWrt 23.05.5 x86_64 rootfs |
-| Architectures (`homenet`) | `aarch64_cortex-a53`, `aarch64_cortex-a53_neon-vfpv4` (OpenWrt 23.05 IPQ53xx devices such as the GL.iNet BE3600), `aarch64_generic`, `x86_64` (built by CI). No armv7 or mipsel builds |
+| Architectures (`homenet`) | `aarch64_cortex-a53`, `aarch64_cortex-a53_neon-vfpv4` (OpenWrt 23.05 IPQ53xx devices, e.g. some GL.iNet models), `aarch64_generic`, `x86_64` (built by CI). No armv7 or mipsel builds |
 | Architecture (`luci-app-homenet`) | `all` |
 | IPK dependencies | `homenet`: `bash`; `luci-app-homenet`: `luci-base`, `rpcd`, `homenet`; `homenet-web`: `uhttpd`, `uhttpd-mod-ubus`, `rpcd`, `homenet` |
 | OpenClash | Required. Default path `/etc/openclash`, service script `/etc/init.d/openclash` |
