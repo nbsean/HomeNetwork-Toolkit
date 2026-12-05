@@ -31,6 +31,7 @@ const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: 
   secret_types: ['url', 'token', 'node', 'domain_list', 'pem_pair', 'endpoint', 'inbound_cred'] };
 
 let scn, sessions, tasks, seq, counts, rev, intentDoc, appliedRev, expireAgain = '';
+let extraSecrets = {}, deleted = {}; // secrets written / deleted through the console in this scenario
 
 function fixtureIntent() {
   const d = { schema_version: 1 };
@@ -63,6 +64,7 @@ function fixtureIntent() {
 
 function reset(over) {
   expireAgain = '';
+  extraSecrets = {}; deleted = {};
   // audit: live (saved vs applied revision) | pass | fail | failwarn | compile | livefail | error | malformed | v3
   scn = Object.assign({ contract_max: 3, caps: true, taskPolls: 2, renewReason: 'action_busy', audit: 'live', applied: true, pendingTx: false, pins: false }, over || {});
   sessions = new Set();
@@ -93,7 +95,9 @@ function statusBody() {
 function secrets() {
   const m = (ref, type, host) => ({ ref: ref, type: type, configured: true, host_masked: host, fingerprint: '1a2b3c4d5e6f7a8b', updated_at: NOW, in_use_by: [] });
   return [m('sub_main', 'url', 'q***.invalid'), m('sub_spare', 'url', 'r***.invalid'), m('node_n1', 'node', null), m('node_n2', 'node', null),
-    m('nz_panel', 'url', 'p***.invalid'), m('nz_pat', 'token', null), m('in_l1', 'inbound_cred', null)].concat(scn.pins ? [m('node_n3', 'node', null)] : []);
+    m('nz_panel', 'url', 'p***.invalid'), m('nz_pat', 'token', null), m('in_l1', 'inbound_cred', null), m('old_unused', 'token', null)]
+    .concat(scn.pins ? [m('node_n3', 'node', null)] : []).concat(Object.keys(extraSecrets).map(r => m(r, extraSecrets[r], null)))
+    .filter(s => !deleted[s.ref]).map(s => Object.assign(s, { in_use_by: JSON.stringify(intentDoc).includes('"' + s.ref + '"') ? ['intent'] : [] }));
 }
 
 function nezhaStatus() {
@@ -178,12 +182,26 @@ function homenet(method, p) {
     case 'task_start_apply': return newTask('apply', { rev: rev });
     case 'secret_set':
       if (!p.ref || !p.type) return biz(method, 'E_INVALID_PARAM');
+      extraSecrets[p.ref] = p.type;
       return env(method, { secret: { ref: p.ref, type: p.type, configured: true, host_masked: null, fingerprint: '9f8e7d6c5b4a3921', updated_at: NOW, in_use_by: [] } });
     case 'task_start_nezha_pull': return newTask('nezha_pull');
     case 'inbound_export':
       if (p.listener_id !== 'l1') return biz(method, 'E_NOT_FOUND');
       return env(method, { export_bundle: { uri: 'hnqa://export/qa-fixture-not-a-real-key@192.0.2.1:24443#l1',
         clash_portable_yaml: 'proxies:\n  - name: l1\n    type: ss\n    server: 192.0.2.1\n    port: 24443\n', notice: 'QA fixture bundle' } });
+    case 'inbound_rotate': {
+      if (!/^[a-z][a-z0-9_]{0,31}$/.test(String(p.ref)) || !ENUMS.listener_protocols.includes(p.protocol)) return biz(method, 'E_VALIDATION', { code: 'E_VALIDATION' });
+      extraSecrets[p.ref] = 'inbound_cred';
+      // one-time client: the canary must never reach the DOM or app state
+      return env(method, { ref: p.ref, export_path: '/etc/homenet/export/inbound-' + p.ref + '.client.json',
+        one_time_client: { protocol: p.protocol, password: 'QA-ONE-TIME-CANARY-0001' } });
+    }
+    case 'secret_delete': {
+      const used = JSON.stringify(intentDoc).includes('"' + p.ref + '"');
+      if (used) return biz(method, 'E_IN_USE', { code: 'E_IN_USE', in_use_by: ['intent'] });
+      deleted[p.ref] = true;
+      return env(method, { ref: p.ref, deleted: true });
+    }
     case 'task_start_acme_renew':
       if (!scn.caps) return null;
       if (!/^nzp_[A-Za-z0-9_-]{16,256}$/.test(String(p.deploy_pat))) return biz(method, 'E_INVALID_PARAM');

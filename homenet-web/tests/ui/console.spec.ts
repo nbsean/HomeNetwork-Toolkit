@@ -720,3 +720,137 @@ test('B1 general: cancel discards; layout fits at 1440x900 and 390x844 in both t
     }
   }
 });
+/* ---------------------------------------------------------------- v1.4 B2: inbound lan_allow + listener CRUD (0 B Go) */
+const QA_KEY_BODY = 'QUFLRVlDQU5BUllRQUtFWUNBTkFSWQ==';
+const QA_CERT = '-----BEGIN CERTIFICATE-----\nUUFDRVJUQ0FOQVJZ\n-----END CERTIFICATE-----';
+const QA_KEY = '-----BEGIN ' + 'PRIVATE KEY-----\n' + QA_KEY_BODY + '\n-----END ' + 'PRIVATE KEY-----';
+
+/* the page HTML, every form control value and both storages must be free of the secret */
+async function noSecretInPage(page: Page, needles: string[]) {
+  const html = await page.content();
+  const vals = await page.evaluate(() => Array.from(document.querySelectorAll('input, textarea, select'))
+    .map((e) => (e as HTMLInputElement).value).join('\n') + JSON.stringify(localStorage) + JSON.stringify(sessionStorage));
+  for (const n of needles) {
+    expect(html.includes(n), 'secret in DOM: ' + n.slice(0, 12)).toBe(false);
+    expect(vals.includes(n), 'secret in a control / storage: ' + n.slice(0, 12)).toBe(false);
+  }
+}
+
+test('B2 inbound: add a public trojan listener; exact payloads; certificate and one-time credential never kept', async ({ page }) => {
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/inbound' });
+  await page.click('#btnAddLn');
+  await page.fill('#ln0', 'tj');
+  await page.selectOption('#ln1', 'public');
+  await page.selectOption('#ln2', 'trojan');
+  await page.fill('#ln3', '::');
+  await page.fill('#ln4', '24445');
+  await expect(page.locator('#lnCertBox')).toBeVisible();
+  await expect(page.locator('#lnw6')).toBeHidden();               // reality-only fields hidden for trojan
+  await page.fill('#lnCert', QA_CERT);
+  await page.fill('#lnKey', QA_KEY);
+  await page.fill('#lnEpHost', 'home.example.com');
+  await page.fill('#lnEpPort', '40445');
+  await page.click('#lnSave');
+  await expect(page.locator('#modalHost')).toBeEmpty();
+  await expect(page.locator('.listener-card')).toHaveCount(3);
+  const ss = sent.filter((x) => x.m === 'secret_set');
+  expect(ss.map((x) => [x.p.ref, x.p.type])).toEqual([['cert_tj', 'pem_pair'], ['ep_tj', 'endpoint']]);
+  expect(ss[1].p.fields).toEqual({ host: 'home.example.com', external_port: '40445' });
+  expect(sent.find((x) => x.m === 'inbound_rotate')!.p).toEqual({ ref: 'in_tj', protocol: 'trojan' });
+  await noSecretInPage(page, [QA_KEY_BODY, 'QA-ONE-TIME-CANARY-0001']);
+  const doc = await saveAndCapture(page);
+  const tj = doc.inbound.listeners.find((l: any) => l.id === 'tj');
+  expect(tj).toEqual({ id: 'tj', mode: 'public', protocol: 'trojan', listen: '::', port: 24445, cert_ref: 'cert_tj', endpoint_ref: 'ep_tj', cred_ref: 'in_tj' });
+  // the two existing listeners are byte-identical to the fixture
+  expect(doc.inbound.listeners.slice(0, 2)).toEqual([
+    { id: 'l1', mode: 'public', protocol: 'ss2022', listen: '0.0.0.0', port: 24443, route_mode: 'split_isolated', cred_ref: 'in_l1' },
+    { id: 'l2', mode: 'local', protocol: 'mixed', listen: '192.0.2.1', port: 7892, route_mode: 'split_isolated' }]);
+});
+
+test('B2 inbound: early refusals (reserved / duplicate port, public + local-only protocol, missing cert); nothing sent', async ({ page }) => {
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/inbound' });
+  await page.click('#btnAddLn');
+  await page.fill('#ln0', 'bad');
+  await page.fill('#ln4', '443');
+  await page.click('#lnSave');
+  await expect(page.locator('#ln4E')).toHaveText('范围 1024–65535');  // backend schema: 1024-65535
+  await page.fill('#ln4', '9090');
+  await page.click('#lnSave');
+  await expect(page.locator('#ln4E')).toHaveText('保留端口，不可使用');
+  await page.fill('#ln4', '24443');
+  await page.click('#lnSave');
+  await expect(page.locator('#ln4E')).toHaveText('端口已被其它入口使用');
+  await page.fill('#ln4', '24446');
+  await page.selectOption('#ln1', 'public');
+  await page.click('#lnSave');                                   // mixed is not a public protocol
+  await expect(page.locator('#ln2E')).toContainText('公网直连只支持');
+  await page.selectOption('#ln2', 'anytls');
+  await page.fill('#ln3', '0.0.0.0');
+  await page.click('#lnSave');
+  await expect(page.locator('#lnCertE')).toHaveText('该协议需要证书与私钥（两项都填）');
+  expect(sent.filter((x) => ['secret_set', 'inbound_rotate', 'intent_set'].includes(x.m))).toEqual([]);
+});
+
+test('B2 inbound: edit keeps the credential unless the protocol changes; reality fields only for vless-reality', async ({ page }) => {
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/inbound' });
+  await page.locator('.btn-edit-ln').nth(0).click();               // l1 ss2022 public
+  await expect(page.locator('#ln0')).toBeDisabled();
+  await page.fill('#ln4', '24450');
+  await page.click('#lnSave');
+  expect(sent.filter((x) => x.m === 'inbound_rotate')).toEqual([]);
+  await page.locator('.btn-edit-ln').nth(0).click();
+  await page.selectOption('#ln2', 'vless-reality');
+  await expect(page.locator('#lnw6')).toBeVisible();
+  await page.fill('#ln6', 'www.example.com:443');
+  await page.fill('#ln7', 'www.example.com\ncdn.example.com');
+  await page.click('#lnSave');
+  expect(sent.find((x) => x.m === 'inbound_rotate')!.p).toEqual({ ref: 'in_l1_2', protocol: 'vless-reality' });
+  const doc = await saveAndCapture(page);
+  expect(doc.inbound.listeners[0]).toEqual({ id: 'l1', mode: 'public', protocol: 'vless-reality', listen: '0.0.0.0', port: 24450,
+    route_mode: 'split_isolated', cred_ref: 'in_l1_2', reality_dest: 'www.example.com:443', reality_server_names: ['www.example.com', 'cdn.example.com'] });
+});
+
+test('B2 inbound: lan_allow edit validates CIDRs; delete removes a listener; untouched inbound round-trips', async ({ page }) => {
+  await login(page, { hash: '#/inbound' });
+  await page.click('#btnLanAllow');
+  await page.fill('#lan0', '192.0.2.0/24\n10.0.0.0/33');
+  await page.click('#lanSave');
+  await expect(page.locator('#lan0E')).toHaveText('格式不正确：10.0.0.0/33');
+  await page.fill('#lan0', '192.0.2.0/24\n198.51.100.0/24\nfd00::/64');
+  await page.click('#lanSave');
+  await page.locator('.btn-del-ln').nth(1).click();
+  await page.click('#lnDelGo');
+  await expect(page.locator('.listener-card')).toHaveCount(1);
+  const doc = await saveAndCapture(page);
+  expect(doc.inbound.lan_allow).toEqual(['192.0.2.0/24', '198.51.100.0/24', 'fd00::/64']);
+  expect(doc.inbound.listeners.map((l: any) => l.id)).toEqual(['l1']);
+});
+
+test('B2 inbound: an unrelated edit leaves the inbound section byte-identical', async ({ page }) => {
+  await login(page, { hash: '#/routes' });
+  await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
+  const doc = await saveAndCapture(page);
+  expect(doc.inbound).toEqual({ enabled: true, lan_allow: ['192.0.2.0/24'], listeners: [
+    { id: 'l1', mode: 'public', protocol: 'ss2022', listen: '0.0.0.0', port: 24443, route_mode: 'split_isolated', cred_ref: 'in_l1' },
+    { id: 'l2', mode: 'local', protocol: 'mixed', listen: '192.0.2.1', port: 7892, route_mode: 'split_isolated' }] });
+});
+
+test('B2 inbound: listener modal fits at 390x844 and 1440x900 in both themes', async ({ browser }) => {
+  for (const [w, h] of [[1440, 900], [390, 844]]) {
+    for (const theme of ['light', 'dark']) {
+      const page = await browser.newPage({ viewport: { width: w, height: h } });
+      await reset(page);
+      await login(page, { hash: '#/inbound', theme });
+      await noHorizontalOverflow(page);
+      expect(await contrastFailures(page), `inbound ${theme} ${w}`).toEqual([]);
+      await page.click('#btnAddLn');
+      await page.selectOption('#ln2', 'anytls');
+      await noHorizontalOverflow(page);
+      expect(await contrastFailures(page), `listener modal ${theme} ${w}`).toEqual([]);
+      await page.close();
+    }
+  }
+});

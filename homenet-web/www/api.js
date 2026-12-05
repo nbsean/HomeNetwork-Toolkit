@@ -181,6 +181,16 @@
     };
   }
 
+  /* one listener: display fields plus `raw`, the exact wire object (kept
+     byte-for-byte unless the listener is edited) */
+  function listenerView(l, hostOf) {
+    return {
+      id: l.id, label: l.id, mode: l.mode, has_cred: !!l.cred_ref, protocol: l.protocol, bind: l.listen, port: l.port,
+      routing: l.route_mode || 'split_isolated', endpoint_masked: l.endpoint_ref ? hostOf(l.endpoint_ref) : '', wan_port: 'unknown',
+      raw: clone(l)
+    };
+  }
+
   /* the intent view: pools carry mode / via derived from their member nodes */
   function viewIntent(doc, secrets) {
     const d = doc || {};
@@ -205,10 +215,7 @@
       self_pools: pools,
       inbound: {
         enabled: !!ib.enabled, lan_allow: (ib.lan_allow || []).slice(),
-        listeners: (ib.listeners || []).map(l => ({
-          id: l.id, label: l.id, mode: l.mode, has_cred: !!l.cred_ref, protocol: l.protocol, bind: l.listen, port: l.port,
-          routing: l.route_mode || 'split_isolated', endpoint_masked: l.endpoint_ref ? hostOf(l.endpoint_ref) : '', wan_port: 'unknown'
-        }))
+        listeners: (ib.listeners || []).map(l => listenerView(l, hostOf))
       }
     };
     out.subs = subs.map(a => ({ id: a.id, label: a.label || a.id, priority: a.priority, role: a.role, regions: [], subscription_ref: a.subscription_ref }));
@@ -238,7 +245,14 @@
         if (p.mode === 'relay' && p.via) { n.via = nextVia(n, p.via); n.mode = 'relay'; } else { n.mode = 'direct'; n.via = null; }
       });
     });
-    if (d.inbound && view.inbound) d.inbound.enabled = !!view.inbound.enabled;
+    if (d.inbound && view.inbound) {
+      d.inbound.enabled = !!view.inbound.enabled;
+      /* lan_allow / listeners are written only when edited, so an untouched document round-trips byte-for-byte */
+      const oi = (origView && origView.inbound) || {};
+      if (JSON.stringify(view.inbound.lan_allow) !== JSON.stringify(oi.lan_allow)) d.inbound.lan_allow = view.inbound.lan_allow.slice();
+      const raws = view.inbound.listeners.map(l => l.raw);
+      if (JSON.stringify(raws) !== JSON.stringify((oi.listeners || []).map(l => l.raw))) d.inbound.listeners = clone(raws);
+    }
     return d;
   }
 
@@ -411,6 +425,7 @@
         case 'inbound_export':
           return { listener_id: p.listener };
         case 'inbound_rotate': {
+          if (p.ref) return p.ss_cipher ? { ref: p.ref, protocol: p.protocol, ss_cipher: p.ss_cipher } : { ref: p.ref, protocol: p.protocol }; // new / re-typed listener
           const l = ((rawDoc && rawDoc.inbound && rawDoc.inbound.listeners) || []).find(x => x.id === p.listener);
           if (!l || !l.cred_ref) throw new ApiError('E_NOT_FOUND', 'listener has no credential', { ref: p.listener });
           return { ref: l.cred_ref, protocol: l.protocol };
@@ -507,6 +522,6 @@
     };
   }
 
-  g.HomeNetApi = { ApiError, createApiClient, createRpcTransport,
+  g.HomeNetApi = { ApiError, createApiClient, createRpcTransport, listenerView,
     _adapter: { viewCaps, viewStatus, viewIntent, wireIntent, viaRisks, viewAudit, viewTask, viewNezha, wireDeploy, envelopeOf, envStates } };
 })(typeof window !== 'undefined' ? window : globalThis);

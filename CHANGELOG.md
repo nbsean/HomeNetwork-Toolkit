@@ -22,6 +22,7 @@
 - `www/qr.js` 文件头注释改为说明其为本项目编写的离线二维码 SVG 编码器（ISO/IEC 18004 字节模式、ECC-L、V1–V14），保留 SPDX 许可标识。功能不变。
 - 后端声明 `capabilities.envelope_v3` 且信封有效时，运行状态取自 `envelope.data.states.runtime`，错误附带 `detail_code`；旧后端或信封无效时沿用原字段。界面不变。
 - 「线路与分流」新增「常规设置」卡片（v1.4 B1，0 B Go）：可编辑 `general.ipv6`（IPv6 开关）、`geodata_loader`、`find_process_mode`、`health_interval_s`（60–3600 秒）与 `rule_profile`；选项来自后端 `intent_get` 的 `enums`。只写入与当前生效值不同的键，未改动的键与其它配置段原样保留；修改进入草稿，经「检查并生效」应用。
+- 「外部回连」补齐配置（v1.4 B2，0 B Go）：可编辑允许访问的内网段 `lan_allow`（CIDR，最多 16 个），并可添加、编辑、删除入口（`id` / 模式 / 协议 / 监听地址 / 端口 / 分流模式，最多 4 个；VLESS-Reality 另有伪装目标与 SNI）。证书与私钥、公网主机名与端口经 `secret_set` 只写保存；新入口或更换协议时经 `inbound_rotate` 生成凭据，一次性返回的客户端信息不保留、不显示，客户端配置请用「导出 / 扫码」获取。保留端口、端口冲突、公网直连协议与证书缺失在表单中提前提示，后端校验为准。
 
 ### luci-app-homenet
 
