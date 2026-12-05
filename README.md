@@ -115,12 +115,12 @@ sh homenet-web/build-ipk.sh ./ipk
 
 ### 2. 安装
 
-把下载的 IPK（或自行构建时 `./ipk` 中的文件）复制到路由器。当前正式版本 v1.4.0 推荐同时安装后端、独立控制台和 LuCI 状态卡片：
+把下载的 IPK（或自行构建时 `./ipk` 中的文件）复制到路由器。当前正式版本 v1.4.1 推荐同时安装后端、独立控制台和 LuCI 状态卡片：
 
 ```sh
 opkg update            # 用于从软件源解析 bash 依赖
 opkg install ./homenet_1.0.0-33_aarch64_cortex-a53.ipk \
-  ./homenet-web_1.0.0-4_all.ipk \
+  ./homenet-web_1.0.0-5_all.ipk \
   ./luci-app-homenet_1.0.0-22_all.ipk
 ```
 
@@ -218,7 +218,7 @@ homenet apply                        # 发布当前暂存代际（也可加 --ge
 - `main` 是审核主线，`dev` 是开发分支。所有改动都以 PR 形式提交到 `dev`，不要直接推送到 `main` 或 `dev`。
 - 提交前确认 CI 全部通过（Go 测试、Python/JS 测试、OpenWrt rootfs 安装测试、敏感信息扫描）。
 - 文本文件统一使用 UTF-8（无 BOM）和 LF 换行。
-- 更新记录与当前版本（v1.4.0）的已知问题见 [CHANGELOG.md](CHANGELOG.md)，路线图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+- 更新记录与当前版本（v1.4.1）的已知问题见 [CHANGELOG.md](CHANGELOG.md)，路线图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 许可证
 
