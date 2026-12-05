@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Playwright QA for the slim luci-app-homenet status card (v1.3 S2-C).
+// Playwright QA for the luci-app-homenet LuCI 2 view (v1.5.0 PR L: embedded homenet-web console).
 import { defineConfig, devices } from '@playwright/test';
 
 const PORT = Number(process.env.QA_PORT || 18790);
@@ -7,7 +7,7 @@ const PORT = Number(process.env.QA_PORT || 18790);
 // The stub keeps one shared scenario, so tests run serially in one worker.
 export default defineConfig({
   testDir: '.',
-  testMatch: ['status-card.spec.ts'],
+  testMatch: ['luci2-console.spec.ts'],
   outputDir: 'test-results/artifacts',
   fullyParallel: false,
   workers: 1,

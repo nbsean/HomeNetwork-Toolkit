@@ -64,7 +64,8 @@ test('login keeps the session in memory and logout destroys it', async () => {
   assert.strictEqual(api.isAuthed(), true);
   const st = await api.getStatus();
   assert.strictEqual(st.contract_max, 3);
-  assert.deepStrictEqual(Object.keys(t).sort(), ['invoke', 'isAuthed', 'kind', 'login', 'logout']);
+  assert.deepStrictEqual(Object.keys(t).sort(), ['embedded', 'invoke', 'isAuthed', 'kind', 'login', 'logout']);
+  assert.strictEqual(t.embedded, false);
   const login = u.calls.find((c) => c.body.params[2] === 'login');
   assert.strictEqual(login.body.params[0], '00000000000000000000000000000000');
   assert.strictEqual(login.init.credentials, 'same-origin');
@@ -206,4 +207,27 @@ test('the test-only mock transport stays loadable for UI tests', () => {
   const mk = require('./mock-transport.js')(Api.ApiError);
   const t = mk.createMockTransport();
   assert.strictEqual(t.kind, 'mock');
+});
+
+test('v1.5.0 embedded transport: host session read per call, host ubus path, logout never destroys it', async () => {
+  const Api = load();
+  let host = 'H1';
+  const u = fakeUbus((sid, obj, m) => {
+    if (obj === 'homenet' && m === 'status') return sid === host && sid ? OK({ ok: true, contract: 2, contract_max: 3 }) : DENIED;
+    if (obj === 'session' && m === 'access') return DENIED;
+    if (obj === 'session' && m === 'destroy') return OK({});
+    return { result: [3] };
+  });
+  const t = Api.createRpcTransport({ fetch: u.fetch, endpoint: '/ubus/', session: () => host });
+  assert.strictEqual(t.embedded, true);
+  assert.strictEqual(t.isAuthed(), true);
+  await t.invoke('status', {});
+  host = 'H2';                             /* the host page renewed its session: the next call follows it */
+  await t.invoke('status', {});
+  assert.deepStrictEqual(u.calls.filter((c) => c.body.params[1] === 'homenet').map((c) => c.body.params[0]), ['H1', 'H2']);
+  assert.ok(u.calls.every((c) => c.url === '/ubus/'));
+  await t.logout();
+  assert.ok(!u.calls.some((c) => c.body.params[2] === 'destroy'), 'the host page owns the session');
+  host = '';
+  await assert.rejects(t.invoke('status', {}), (e) => e.code === 'E_AUTH');
 });

@@ -71,7 +71,18 @@
   const Api = window.HomeNetApi;
   /* Route A: same-origin /ubus JSON-RPC (the only transport shipped). */
   /* Route A (default): same-origin /ubus JSON-RPC. Route B: homenet-serve REST + SSE, chosen once at boot. */
-  let transport = Api.createRpcTransport({ endpoint: '/ubus' });
+  /* v1.5.0: embedded in LuCI 2 (same-origin frame of the LuCI view): the
+     host page's session and ubus path are used, no second login. */
+  const HOST = (function () {
+    try {
+      const p = window.parent;
+      if (!p || p === window || !p.L || !p.L.env || typeof p.L.env.sessionid !== 'string') return null;
+      const path = typeof p.L.env.ubuspath === 'string' && /^\/[A-Za-z0-9_\/-]*$/.test(p.L.env.ubuspath) ? p.L.env.ubuspath : '/ubus/';
+      return { session: () => (p.L && p.L.env && typeof p.L.env.sessionid === 'string' ? p.L.env.sessionid : ''), endpoint: path };
+    } catch (_) { return null; }  /* cross-origin parent: standalone behaviour */
+  })();
+  if (HOST) document.body.setAttribute('data-embed', 'luci');
+  let transport = HOST ? Api.createRpcTransport({ endpoint: HOST.endpoint, session: HOST.session }) : Api.createRpcTransport({ endpoint: '/ubus' });
   let api = Api.createApiClient(transport, { onAuthRequired: () => openLogin(true) });
   function useRouteB() {
     transport = Api.createRestTransport({ base: 'api/v1/' });
@@ -249,6 +260,13 @@
   /* ---------------------------------------------------------------- 5. login / re-login / logout */
   let authResolve = null;
   function openLogin(isRelogin) {
+    if (HOST && isRelogin) {   /* embedded: the LuCI session expired; LuCI owns the login */
+      $('authHost').innerHTML = '<div class="modal-mask" style="z-index:150;"><div class="modal-card" role="dialog" aria-modal="true" style="width:min(95vw,420px);">' +
+        '<div class="modal-head"><h3 class="modal-title">会话已过期</h3></div><p class="login-lead">路由器管理界面的登录已失效，请刷新页面重新登录。</p>' +
+        '<div class="modal-foot"><button type="button" class="btn primary" id="btnHostReload">刷新页面</button></div></div></div>';
+      $('btnHostReload').addEventListener('click', () => { try { window.parent.location.reload(); } catch (_) { window.location.reload(); } });
+      return new Promise(() => {});
+    }
     return new Promise((resolve) => {
       authResolve = resolve;
       $('authHost').innerHTML =
@@ -306,6 +324,7 @@
   function renderSession() {
     const box = $('sessionBox');
     if (!api.isAuthed()) { box.innerHTML = ''; return; }
+    if (HOST) { box.innerHTML = ''; renderBrand(); return; }  /* embedded: LuCI owns the session */
     box.innerHTML = '<button type="button" class="btn sm" id="btnLogout">退出</button>';
     $('btnLogout').addEventListener('click', logout);
     renderBrand();
@@ -368,6 +387,7 @@
     S.snapshots = sn.items || [];
     S.secrets = sl.items || [];
     S.nezha = nz;
+    S.web = hasCap('web_config') ? await soft(api.query('web_config'), null) : null;
   }
   async function refreshAfterTask() {
     try {
@@ -1472,6 +1492,52 @@
     return { hosts: hosts, state: state, cls: cls, last: r };
   }
 
+  /* v1.5.0: console entry (dedicated web instance on its own port; the LuCI
+     web server is never touched). Shown with capability web_config. */
+  function webUrl(port) {
+    const h = location.hostname;
+    const host = /:/.test(h) && !/^\[/.test(h) ? '[' + h + ']' : h;
+    return 'http://' + host + ':' + port + '/';
+  }
+  function webCard() {
+    const w = S.web;
+    if (!w) return '';
+    const on = w.present && w.enabled;
+    return '<section class="card" id="cardWeb"><div class="card-head"><div><div class="card-title-row"><h2 class="card-title">控制台入口</h2>' +
+        '<span class="pill ' + (on ? (w.running ? 'green' : 'amber') : '') + '" id="webState">' + (!w.present ? '未安装' : on ? (w.running ? '已启用' : '已启用 · 未运行') : '已关闭') + '</span></div>' +
+        '<div class="card-sub">独立控制台在局域网地址的单独端口上提供与本页相同的界面；关闭后仍可在路由器管理界面中使用' +
+          (on ? ' · 地址 <span class="mono">' + esc(webUrl(w.port)) + '</span>' : '') + '</div></div>' +
+        (w.present ? '<div class="item-actions"><button type="button" class="btn sm" id="btnWebCfg">设置</button></div>' : '') + '</div></section>';
+  }
+  function openWebCfg() {
+    const w = S.web;
+    const used = (w.reserved_ports || []).filter(p => p !== w.port);
+    openModal('控制台入口',
+      '<div class="notice" style="margin-bottom:14px;"><span>只修改独立控制台自己的服务，不影响路由器管理界面、网络与代理。保存后该服务会重启；若你正通过它访问本页，连接会中断，请改用新地址。</span></div>' +
+      fieldHtml('webEn', { label: '启用独立控制台', t: 'bool' }, w.enabled) +
+      fieldHtml('webPort', { label: '端口', t: 'int', min: 1024, max: 65535, hint: '1024–65535；不能与 80、443、代理内核控制器或已用端口相同' }, w.port),
+      '<button type="button" class="btn ghost" data-close>取消</button><button type="button" class="btn primary" id="webSave">保存</button>',
+      () => {
+        $('webSave').addEventListener('click', async () => {
+          const en = fieldRead('webEn', { t: 'bool' }).v, pr = fieldRead('webPort', { t: 'int', min: 1024, max: 65535 });
+          const errEl = $('webPortE');
+          const bad = pr.err || (used.indexOf(pr.v) >= 0 ? '该端口已被占用或保留' : '');
+          errEl.style.display = bad ? '' : 'none'; errEl.textContent = bad;
+          if (bad) return;
+          $('webSave').disabled = true;
+          try {
+            await api.mutate('web_config_set', { enabled: en, port: pr.v });
+            S.web = Object.assign({}, w, { enabled: en, port: pr.v, running: en });
+            closeModal(); render();
+            toast(en ? '已保存，控制台地址：' + webUrl(pr.v) : '已关闭独立控制台');
+          } catch (e) {
+            $('webSave').disabled = false;
+            if (e.code === 'E_VALIDATION') { errEl.style.display = ''; errEl.textContent = '该端口不可用（超出范围或与已用端口冲突）'; } else showError(e);
+          }
+        });
+      });
+  }
+
   function renderMaintenance() {
     const nz = S.nezha || { vps: [], lkg_at: '—', configured: false };
     const c = caps();
@@ -1529,6 +1595,7 @@
               '<div class="item-meta">' + esc(s.at) + '</div></div>' +
               '<div class="item-actions"><button type="button" class="btn sm btn-rb" data-id="' + esc(s.id) + '">回滚到此</button></div></div>').join('') + '</div>' +
         '</section>' +
+        webCard() +
         secretsCard() +
         techDetails() +
       '</div>';
@@ -1541,6 +1608,7 @@
     const cr = $('btnCaReplace'); if (cr) cr.addEventListener('click', openCaReplace);
     document.querySelectorAll('.btn-rb').forEach(b => b.addEventListener('click', () => openRollback(b.dataset.id)));
     $('btnNezhaCfg').addEventListener('click', openNezhaCfg);
+    const wc = $('btnWebCfg'); if (wc) wc.addEventListener('click', openWebCfg);
     document.querySelectorAll('.btn-sdel').forEach(b => b.addEventListener('click', () => openSecretDelete(b.dataset.ref)));
   }
 
@@ -1725,8 +1793,8 @@
   (async function boot() {
     applyTheme();
     S.route = parseHash().route;
-    if (await Api.detectRoute() === 'b') useRouteB();
+    if (!HOST && await Api.detectRoute() === 'b') useRouteB();
     render();
-    openLogin(false);
+    if (HOST && api.isAuthed()) { renderSession(); await loadAll(); } else openLogin(false);
   })();
 })();

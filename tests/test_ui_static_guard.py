@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Static guard for the luci-app-homenet LuCI 2 views.
 
-T-C v1.3 S2-C: the full HomeNet console moved to the homenet-web package
-(its own guard lives in homenet-web/tests/test_homenet_web_pkg.py). luci-app-homenet now
-ships only the read-only status card (view/homenet/overview.js, with the
-homenet-web launcher) and the audit view (view/homenet/audit.js). This guard
+v1.5.0 PR L: the HomeNet console is the homenet-web package (its own guard
+lives in homenet-web/tests/test_homenet_web_pkg.py). luci-app-homenet ships
+one LuCI 2 view (view/homenet/console.js) that frames the same-origin
+homenet-web files, and the LuCI 1 card (overview.htm). This guard
 scans those shipped sources and fails on persistent browser storage, console
 output, dynamic code evaluation, external resources, innerHTML, forbidden
 wording, any development mock, and on a release path that stages anything
@@ -27,7 +27,7 @@ import unittest
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP_DIR = os.path.join(REPO_ROOT, "luci-app-homenet")
 VIEW_DIR = os.path.join(APP_DIR, "htdocs", "luci-static", "resources", "view", "homenet")
-OVERVIEW_JS = os.path.join(VIEW_DIR, "overview.js")
+CONSOLE_JS = os.path.join(VIEW_DIR, "console.js")
 OVERVIEW_HTM = os.path.join(APP_DIR, "root", "usr", "lib", "lua", "luci", "view", "homenet", "overview.htm")
 MAKEFILE = os.path.join(APP_DIR, "Makefile")
 BUILD_SCRIPT = os.path.join(APP_DIR, "build-ipk.sh")
@@ -121,10 +121,10 @@ def _find_node() -> str | None:
 
 
 class TestUiStaticGuard(unittest.TestCase):
-    def test_shipped_views_are_exactly_overview_and_audit(self) -> None:
-        # T-C v1.3 S2-C: console.js and resources/homenet/ (hn-*.js, hn.css)
-        # are gone; nothing else may come back without a ruling.
-        self.assertEqual([os.path.basename(p) for p in _shipped()], ["audit.js", "overview.js"])
+    def test_shipped_views_are_exactly_console(self) -> None:
+        # v1.5.0 PR L: one LuCI 2 view (the embedded homenet-web console);
+        # nothing else may come back without a ruling.
+        self.assertEqual([os.path.basename(p) for p in _shipped()], ["console.js"])
         res = os.path.join(APP_DIR, "htdocs", "luci-static", "resources")
         self.assertEqual(sorted(os.listdir(res)), ["view"])
         self.assertFalse(os.path.exists(os.path.join(APP_DIR, "dev")))
@@ -189,7 +189,7 @@ class TestUiStaticGuard(unittest.TestCase):
             "Self- node naming": "self.render(); selfTest()",
             "region regex": "a || b; 'UI_DENIED'",
             "region code set": "HN.TASK_POLL_MS = 2000; ok",
-            "bare domain": "L.resource('view/homenet/overview.js'); 'http://' + h + ':' + port + '/'",
+            "bare domain": "L.resource('homenet-web/index.html'); 'http://' + h + ':' + port + '/'",
             "external URL": "'http://' + h + ':' + port + '/'",
         }
         for label, text in neutral.items():
@@ -197,14 +197,14 @@ class TestUiStaticGuard(unittest.TestCase):
                 self.assertIsNone(rules[label].search(text))
 
     def test_launcher_is_lan_only_and_spdx(self) -> None:
-        # The launcher host is the page's own hostname and the port comes from
-        # UCI homenet_web.main.port; no hard-coded address or https link.
-        js, htm = _read(OVERVIEW_JS), _read(OVERVIEW_HTM)
-        self.assertIn("window.location", js)
-        self.assertIn("'homenet_web', 'main'", js)
-        self.assertIn("DEFAULT_PORT = 8090", js)
+        # LuCI 2 frames the same-origin homenet-web files (no host, no port);
+        # the LuCI 1 launcher host is the page's own hostname and the port
+        # comes from homenet web_config; no hard-coded address or https link.
+        js, htm = _read(CONSOLE_JS), _read(OVERVIEW_HTM)
+        self.assertIn("L.resource('homenet-web/index.html')", js)
+        self.assertNotIn("window.location", js)
         self.assertIn("window.location.hostname", htm)
-        self.assertIn('"homenet_web"', htm)
+        self.assertIn('homenet_call("web_config")', htm)
         for text in (js, htm):
             self.assertNotRegex(text, r"https:|\b(?:\d{1,3}\.){3}\d{1,3}\b")
             self.assertIn("SPDX-License-Identifier: GPL-3.0-or-later", text)
@@ -216,7 +216,7 @@ class TestUiStaticGuard(unittest.TestCase):
             self.assertNotIn("$script_dir/dev", text)
             self.assertNotIn("./dev/", text)
             self.assertNotIn("resources/homenet/", text)
-            self.assertNotIn("console.", text)
+            self.assertNotRegex(text, r"\bconsole\.(?!js\b)")  # v1.5.0: view/homenet/console.js is the LuCI 2 view
         self.assertIn('src="$script_dir/htdocs/${rel#www/}"', _read(BUILD_SCRIPT))
         self.assertIn('src="$script_dir/root/$rel"', _read(BUILD_SCRIPT))
         for sub in ("htdocs", "root"):

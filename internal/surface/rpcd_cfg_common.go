@@ -101,6 +101,9 @@ func lookupCfg(m string) (cfgMethod, bool) {
 	if spec, ok := cfgNezhaMethods[m]; ok { // T-C V2-4
 		return spec, true
 	}
+	if spec, ok := cfgWebMethods[m]; ok { // v1.5.0 PR L
+		return spec, true
+	}
 	spec, ok := cfgInboundMethods[m] // T-C V2-3
 	return spec, ok
 }

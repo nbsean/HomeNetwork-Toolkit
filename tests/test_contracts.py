@@ -32,7 +32,7 @@ CONTRACTS = os.path.join(REPO, "contracts")
 LUCI = os.path.join(REPO, "luci-app-homenet")
 WEB = os.path.join(REPO, "homenet-web")
 LUCI_ACL = os.path.join(LUCI, "root", "usr", "share", "rpcd", "acl.d", "luci-app-homenet.json")
-LUCI_JS = os.path.join(LUCI, "htdocs", "luci-static", "resources", "view", "homenet", "overview.js")
+LUCI_JS = os.path.join(LUCI, "htdocs", "luci-static", "resources", "view", "homenet", "console.js")
 LUCI_HTM = os.path.join(LUCI, "root", "usr", "lib", "lua", "luci", "view", "homenet", "overview.htm")
 PACKAGES = {"homenet-web": WEB, "luci-app-homenet": LUCI}
 SPDX = "SPDX-License-Identifier: GPL-3.0-or-later"
@@ -135,19 +135,20 @@ class TestLuciAgainstContract(unittest.TestCase):
             self.assertEqual(set(entry[mode]), {"ubus"} | set(extra), group)
 
     def test_luci_launcher_matches_config_contract(self) -> None:
+        # v1.5.0 PR L: the port rules live in homenet web_config(_set) (Go) and
+        # the init script; the LuCI 1 card shows the port only within the range
+        # and posts it to web_config_set; the LuCI 2 view has no port at all.
         port = _contract("uci-homenet_web.json")["homenet_web"]["main"]["port"]
         js = _read(LUCI_JS)
-        self.assertRegex(js, r"var DEFAULT_PORT = %d;" % port["default"])
-        m = re.search(r"var RESERVED_PORTS = \[([^\]]*)\];", js)
-        self.assertTrue(m, "RESERVED_PORTS missing")
-        self.assertEqual([int(x) for x in m.group(1).split(",")], port["reserved"])
-        self.assertIn("port < %d || port > %d || RESERVED_PORTS.indexOf(port) >= 0" % (port["min"], port["max"]), js)
-        self.assertIn("values.enabled === '0'", js)
+        self.assertNotRegex(js, r"\b%d\b" % port["default"])
         htm = _read(LUCI_HTM)
-        self.assertIn('raw = "%d"' % port["default"], htm)
-        reserved = " or ".join("port == %d" % p for p in port["reserved"])
-        self.assertIn("port < %d or port > %d or %s" % (port["min"], port["max"], reserved), htm)
-        self.assertIn('vals.enabled == "0"', htm)
+        self.assertIn("web.port >= %d and web.port <= %d" % (port["min"], port["max"]), htm)
+        self.assertIn('local port, enabled, running = %d, false, false' % port["default"], htm)
+        self.assertIn('min="%d" max="%d"' % (port["min"], port["max"]), htm)
+        go = _read(os.path.join(REPO, "internal", "surface", "rpcd_cfg_web.go"))
+        self.assertIn("webAlwaysReserved = []int{%s}" % ", ".join(str(p) for p in port["reserved"]), go)
+        self.assertIn("port < %d || port > %d" % (port["min"], port["max"]), go)
+        self.assertIn("webDefaultPort = %d" % port["default"], go)
 
 
 class TestNoVersionEquality(unittest.TestCase):
@@ -174,7 +175,7 @@ class TestOneWayDependencies(unittest.TestCase):
     def test_client_packages_reference_only_contracts(self) -> None:
         for pkg, root in PACKAGES.items():
             files = package_files(root)
-            self.assertGreater(len(files), 8, pkg)
+            self.assertGreater(len(files), 6, pkg)  # v1.5.0 PR L: luci-app-homenet ships 7 source files
             for rel in files:
                 try:
                     text = _read(os.path.join(root, rel))
