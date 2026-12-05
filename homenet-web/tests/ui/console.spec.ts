@@ -907,11 +907,11 @@ test('B3 nezha: enabling without URL/token is refused; a bad whitelist is refuse
   expect(sent.filter((x) => ['secret_set', 'intent_set'].includes(x.m))).toEqual([]);
 });
 
-test('B3 credentials: only unused references can be deleted, with typed confirmation; in-use ones are disabled', async ({ page }) => {
+test('B3 credentials: only unused references can be deleted, with typed confirmation; in-use ones have no delete control', async ({ page }) => {
   const sent = homenetCalls(page);
   await login(page, { hash: '#/maintenance' });
-  const used = page.locator('.btn-sdel[data-ref="nz_pat"]');
-  await expect(used).toBeDisabled();
+  await expect(page.locator('.btn-sdel[data-ref="nz_pat"]')).toHaveCount(0); // v1.4.1: label instead of a disabled button
+  await expect(page.locator('#cardSecrets .item-row', { hasText: 'nz_pat' }).locator('.sdel-locked')).toBeVisible();
   const unused = page.locator('.btn-sdel[data-ref="old_unused"]');
   await expect(unused).toBeEnabled();
   await unused.click();
@@ -1051,4 +1051,20 @@ test('B5 en: the login dialog is translated before sign-in', async ({ browser })
   await expect(page.locator('label[for="inpPass"]')).toHaveText('Password');
   expect(await chineseLeft(page)).toEqual([]);
   await ctx.close();
+});
+/* ---------------------------------------------------------------- v1.4.1: hardware findings */
+test('v1.4.1 credentials: in-use rows have no delete control (no misleading disabled button); unused rows keep it', async ({ page }) => {
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('.btn-sdel[data-ref="nz_pat"]')).toHaveCount(0);
+  const row = page.locator('#cardSecrets .item-row', { hasText: 'nz_pat' });
+  await expect(row.locator('.sdel-locked')).toHaveText('使用中，不可删除');
+  await expect(page.locator('.btn-sdel[data-ref="old_unused"]')).toBeEnabled();
+  expect(await page.locator('#cardSecrets button[disabled]').count()).toBe(0);
+});
+
+test('v1.4.1 snapshots: backend mtime with nanoseconds and offset is shown as YYYY-MM-DD HH:MM:SS UTC', async ({ page }) => {
+  await reset(page, { snapMtime: '2026-12-04 11:25:27.197742078 +0000' });
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('#viewHost')).toContainText('2026-12-04 11:25:27 UTC');
+  await expect(page.locator('#viewHost')).not.toContainText('197742078');
 });

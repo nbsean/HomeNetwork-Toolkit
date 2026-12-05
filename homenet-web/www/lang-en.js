@@ -5,6 +5,7 @@
   'use strict';
   g.HomeNetI18n.setDict({
     "界面语言": "Language",
+    "不可删除": "cannot be deleted",
     "不启用": "Off",
     "+ 一键部署": "+ One-click deploy",
     "+ 添加入口": "+ Add access point",

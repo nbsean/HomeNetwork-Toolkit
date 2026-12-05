@@ -460,8 +460,13 @@
     };
   }
 
+  /* backend mtime is `date` style (`2026-12-04 11:25:27.197742078 +0000`): show seconds precision in UTC */
+  function shortTime(t) {
+    const m = String(t || '').match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.\d+)?\s*(?:\+0000|Z|UTC)?$/);
+    return m ? m[1] + ' ' + m[2] + ' UTC' : String(t || '');
+  }
   function viewSnapshots(r) {
-    return { items: (r.snapshots || []).map(s => ({ id: s.name, at: s.mtime || '', size: s.size })) };
+    return { items: (r.snapshots || []).map(s => ({ id: s.name, at: shortTime(s.mtime), size: s.size })) };
   }
   function viewSecrets(r) {
     return { items: (r.secrets || []).map(s => ({ ref: s.ref, type: s.type, configured: !!s.configured,
