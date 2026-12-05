@@ -69,6 +69,9 @@ func rpcdMain(args []string) int {
 		for k, v := range webSignatures() { // v1.5.0 PR L
 			sig[k] = v
 		}
+		for k, v := range adoptSignatures() { // v1.6.0 PR C
+			sig[k] = v
+		}
 		return writeJSON(sig)
 	case "call":
 		if len(args) < 2 {

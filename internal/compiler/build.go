@@ -369,7 +369,11 @@ func customRule(r map[string]any) string {
 	if !ok {
 		target = poolGroupPrefix + strings.TrimPrefix(t, "pool:")
 	}
-	s := asStr(r["type"]) + "," + asStr(r["value"]) + "," + target
+	value := asStr(r["value"])
+	if asStr(r["type"]) == "RULE-SET" {
+		value = customSetPrefix + value // v1.6.0 PR C
+	}
+	s := asStr(r["type"]) + "," + value + "," + target
 	if r["no_resolve"] == true {
 		s += ",no-resolve"
 	}

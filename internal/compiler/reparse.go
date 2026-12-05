@@ -57,6 +57,10 @@ func hasIncludeAll(n *policy.BoundedNode) bool {
 	return false
 }
 
+// The four bounded-node accessors stay out of line (v1.6.0: -12 KiB; they
+// are called from hundreds of sites).
+//
+//go:noinline
 func get(n *policy.BoundedNode, key string) *policy.BoundedNode {
 	if n == nil || n.Kind != policy.YMap {
 		return nil
@@ -69,6 +73,7 @@ func get(n *policy.BoundedNode, key string) *policy.BoundedNode {
 	return nil
 }
 
+//go:noinline
 func scalar(n *policy.BoundedNode) string {
 	if n == nil || n.Kind != policy.YScalar {
 		return ""
@@ -76,6 +81,7 @@ func scalar(n *policy.BoundedNode) string {
 	return n.Value
 }
 
+//go:noinline
 func strList(n *policy.BoundedNode) ([]string, bool) {
 	if n == nil {
 		return nil, true
@@ -93,6 +99,7 @@ func strList(n *policy.BoundedNode) ([]string, bool) {
 	return out, true
 }
 
+//go:noinline
 func seqOrEmpty(n *policy.BoundedNode) ([]*policy.BoundedNode, bool) {
 	if n == nil || (n.Kind == policy.YScalar && n.Tag == "!!null") {
 		return nil, true
