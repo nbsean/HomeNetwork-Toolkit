@@ -1,5 +1,16 @@
 # 更新记录
 
+## 1.4.2（2026-12-05）
+
+包版本：`homenet` 1.0.0-33（不变），`homenet-web` 1.0.0-6，`luci-app-homenet` 1.0.0-22（不变）。0 B Go。许可：GPL-3.0-or-later。
+
+### homenet-web
+
+- 「检查并生效」预检失败时，不再只显示「ERROR · ERROR」：从任务日志中读出编译未通过的检查项并给出说明（例如 `inbound_core_version`：外部回连入口使用的协议需要更新的 Mihomo 正式版内核，trojan 入站需 v1.19.3 及以上、AnyTLS 需 v1.19.34 及以上；当前内核为无版本号的 alpha / Smart 构建时同样会被拒绝），并列出同一次预检的警告（如 WAN 端口未放行）。实机发现：测试路由器使用 Smart alpha 内核时，添加 trojan 入口后预检失败但界面没有原因。
+
+### 已知问题与限制
+
+- 同 1.4.1。外部回连的 trojan / AnyTLS 入口需要正式版 Mihomo 内核；Smart / alpha 内核没有可比较的版本号，按设计拒绝（fail-closed）。切换内核时注意：Smart 内核专用的 `smart` 策略组不能被正式版内核解析，需同时关闭 OpenClash 的 Smart 选项。
 ## 1.4.1（2026-12-05）
 
 包版本：`homenet` 1.0.0-33（程序与内容不变），`homenet-web` 1.0.0-5，`luci-app-homenet` 1.0.0-22（不变）。0 B Go。许可：GPL-3.0-or-later。
