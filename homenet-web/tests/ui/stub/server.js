@@ -147,6 +147,7 @@ function audit() {
     findings.forEach((x) => { sum[x.severity]++; });
     return env('audit_v4', Object.assign({ mode: 'v4', pass: !sum.fail, intent_drift: false, generation_id: GEN, findings: findings, summary: sum }, extra || {}));
   };
+  if (Array.isArray(scn.auditFindings)) return body(scn.auditFindings); /* v1.5.0 F: arbitrary findings */
   switch (scn.audit) {
     case 'error': return biz('audit_v4', 'E_INTERNAL');
     case 'malformed': return env('audit_v4', { mode: 'v4' });
