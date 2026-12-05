@@ -88,8 +88,11 @@ func TestCompileWithoutListenersIsByteIdentical(t *testing.T) {
 	// 1.0.0-20 digests 63b33b83... / 747f54d9... (whose quicReject chain is
 	// above), so the staggered intervals and the region-group pruning are
 	// the only other changes.
-	want := []string{"a09ded20c786273d4498263a7431a33f44091b6892ca9d4e73d35c35be9d92eb", "dcf28d1765386ccf3e7041df05d3f4c30758fb655ecf76ddc543f5fa225e665c"}
-	norm := []string{"2f6f6460653569df132630b923204aabc58e4a6101d59ffb8e7987012eea9da5", "30a556320089d77b0b77582ab168c46f1d57951fcd0d11c560febbd410faa72e"}
+	// v1.6.0: + `proxy: DIRECT` per subscription provider (cold-start fix);
+	// with that line removed the text still hashes to the previous pins
+	// a09ded20... / dcf28d17....
+	want := []string{"22beecd7da38a91c79f70386e3e5c25b84d4b9e26e396d3a89e7513e1eeb5017", "55ef2e25e2b0dea4404eaebf0321de2a6bd344f36928d0decf374e5dd8e02d62"}
+	norm := []string{"7bd9c8be6ccb9090705fc5f2504261127818a58e044150d377fa5038605adb6e", "4d5bd1397698b5a96c0c7f492638927e6c9d44745a921724ad0e0a24ccb12287"}
 	for i, mod := range []func(map[string]any){
 		func(map[string]any) {},
 		func(d map[string]any) { d["general"] = map[string]any{"rule_profile": "minimal", "ipv6": false} },
@@ -123,7 +126,7 @@ func TestCompileWithListenersPassesI5AndIsolates(t *testing.T) {
 		t.Fatalf("compile: %v", ErrFindings(err))
 	}
 	text := string(v.text)
-	if strings.Contains(text, "\n    proxy:") || strings.Count(text, `rule: "hn_in_`) != 3 {
+	if strings.Count(text, "\n    proxy:") != strings.Count(text, "\n    proxy: DIRECT\n") || strings.Count(text, `rule: "hn_in_`) != 3 { // v1.6.0: only providers carry proxy (DIRECT)
 		t.Fatalf("listener routing:\n%s", text)
 	}
 	root, err := policy.ParseBoundedYAML(v.text, policy.MaxRuntimePolicyBytes, 0)

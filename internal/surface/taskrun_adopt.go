@@ -5,6 +5,7 @@ package surface
 import (
 	"context"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/txn"
 )
 
@@ -18,7 +19,7 @@ func adoptRequest() (txn.AdoptReq, string) {
 	if code != "" {
 		return txn.AdoptReq{}, code
 	}
-	return txn.AdoptReq{Input: in, SourcePath: in.UCI["config_path"],
+	return txn.AdoptReq{Input: in, SourcePath: in.UCI["config_path"], CachePaths: compiler.ProviderPaths(in.Config, in.Running, false),
 		Overwrite: adoptEnv("HOMENET_OC_OVERWRITE", "/etc/openclash/custom/openclash_custom_overwrite.sh")}, ""
 }
 

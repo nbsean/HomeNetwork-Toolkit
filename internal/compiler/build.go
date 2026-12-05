@@ -167,7 +167,7 @@ func (p *plan) build() *model {
 		m.addProxy(proxyNode{name: n.name, dialer: n.dialer})
 	}
 	for _, s := range p.subs {
-		m.providers[providerPrefix+s.id] = provider{exclude: selfExclude, lazy: true}
+		m.providers[providerPrefix+s.id] = provider{exclude: selfExclude, lazy: true, direct: true}
 	}
 	p.subscriptionGroups(m)
 	p.frontendGroups(m)

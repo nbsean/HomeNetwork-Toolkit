@@ -190,6 +190,13 @@ func vmessFields(it *policy.BoundedNode) (map[string]string, bool) {
 // the running copy names it (relative "./x" paths are under the OpenClash
 // directory; the caller joins and reads them). Names / paths only.
 func SelfHostedProviderPaths(source, running []byte) map[string]string {
+	return ProviderPaths(source, running, true)
+}
+
+// ProviderPaths lists the cached file path of every proxy provider of the
+// source config (only the self-hosted ones when selfOnly), as the running
+// copy names it. Names / paths only.
+func ProviderPaths(source, running []byte, selfOnly bool) map[string]string {
 	out := map[string]string{}
 	src, err1 := policy.ParseBoundedYAML(source, policy.MaxRuntimePolicyBytes, 0)
 	run, err2 := policy.ParseBoundedYAML(running, policy.MaxRuntimePolicyBytes, 0)
@@ -201,7 +208,7 @@ func SelfHostedProviderPaths(source, running []byte) map[string]string {
 		return out
 	}
 	for _, n := range pp.Keys {
-		if scalar(get(get(get(pp, n), "override"), "dialer-proxy")) == "" {
+		if selfOnly && scalar(get(get(get(pp, n), "override"), "dialer-proxy")) == "" {
 			continue
 		}
 		path := scalar(get(get(rp, n), "path"))

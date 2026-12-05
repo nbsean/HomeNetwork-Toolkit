@@ -271,6 +271,10 @@ func (e *emitter) providers(p *plan, st *vault.Store, subRefs map[string]string)
 		// the F1 seed and the LKG already use proxy_provider/.
 		e.kv(4, "path", q("./proxy_provider/"+name+".yaml"))
 		e.kv(4, "interval", "86400")
+		// v1.6.0: the download never follows the rules (a cold start with a
+		// self-hosted pool first in Proxies would dial it through a relay
+		// whose airport front has no nodes yet).
+		e.kv(4, "proxy", "DIRECT")
 		e.line(4, "header:")
 		e.line(6, "User-Agent:")
 		e.line(8, "- "+q(providerUA))
