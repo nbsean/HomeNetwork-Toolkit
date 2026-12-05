@@ -56,6 +56,7 @@ function fixtureIntent() {
     nezha: { enabled: true, panel_ref: 'nz_panel', pat_ref: 'nz_pat', vps_whitelist: [7, 8] }
   });
   if (scn.nezhaOff) d.nezha = { enabled: false, panel_ref: null, pat_ref: null, vps_whitelist: [] };
+  if (scn.roleVia) d.self_nodes[1].via = { role: 'low_cost' }; // v1.6.0: adopted relay nodes use a front role
   if (scn.pins) {
     // A3: two relay nodes in one pool pinned to different relay regions
     d.self_nodes[1].via = { airport: 's1', region: 'JP' };

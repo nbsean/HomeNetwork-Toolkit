@@ -1467,3 +1467,11 @@ test('v1.6.0 G: adoption preview in English at 390 px has no overflow', async ({
   const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(over).toBeLessThanOrEqual(0);
 });
+test('overview flow: a relay pool reached by front role shows the role, never an empty hop (v1.6.0)', async ({ page }) => {
+  await reset(page, { roleVia: true });
+  await login(page);
+  const eco = page.locator('.flow-chain').nth(1);
+  await expect(eco).toContainText('低成本前置');
+  await expect(eco.locator('.flow-chip')).toHaveText(['家庭设备', '低成本前置', 'QA 中转池', '目标网站']);
+  for (const chip of await page.locator('.flow-chain .flow-chip').allInnerTexts()) expect(chip.trim()).not.toBe('');
+});

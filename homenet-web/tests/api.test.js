@@ -251,3 +251,14 @@ test('adapter v1.5.0 E: untouched pools / nodes round-trip; edits write only wha
   assert.deepStrictEqual(w.self_nodes[1], raw.self_nodes[1], 'other node untouched');
   assert.strictEqual(w.airports[0].role, 'low_cost');
 });
+test('adapter: a relay pool reached by front role carries viaRole (v1.6.0 adoption shape)', () => {
+  const A = load()._adapter;
+  const raw = { schema_version: 1, airports: [{ id: 's1', role: 'standard', priority: 1, subscription_ref: 'u1' }],
+    self_nodes: [{ id: 'a', region: 'HK', node_ref: 'r', mode: 'relay', via: { role: 'standard' } },
+      { id: 'b', region: 'US', node_ref: 'r2', mode: 'relay', via: { role: 'standard' } },
+      { id: 'c', region: 'HK', node_ref: 'r', mode: 'relay', via: { role: 'low_cost' } },
+      { id: 'd', region: 'JP', node_ref: 'r3', mode: 'relay', via: { airport: 's1' } }],
+    self_pools: [{ id: 'land', members: ['a', 'b'] }, { id: 'land_low', members: ['c'] }, { id: 'mix', members: ['a', 'c'] }, { id: 'up', members: ['d'] }], general: {} };
+  const v = A.viewIntent(raw, []);
+  assert.deepStrictEqual(v.self_pools.map((p) => [p.id, p.via, p.viaRole || '']), [['land', '', 'standard'], ['land_low', '', 'low_cost'], ['mix', '', ''], ['up', 's1', '']]);
+});

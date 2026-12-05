@@ -313,9 +313,12 @@
       const ms = (p.members || []).map(id => byId[id]).filter(Boolean);
       const relays = ms.filter(n => n.mode === 'relay');
       const vias = uniq(relays.map(n => (n.via && n.via[VIA_SUB_KEY]) || '').filter(Boolean));
+      const roles = uniq(relays.map(n => (n.via && n.via.role) || ''));
       const mode = ms.length && relays.length === ms.length ? 'relay' : 'direct';
       const v = { id: p.id, label: p.label || p.id, mode: mode, nodes: (p.members || []).slice(), strategy: p.strategy };
       if (mode === 'relay') v.via = vias[0] || '';
+      /* v1.6.0: all members relay by one front role (adopted pools) -> show the role, not an empty upstream */
+      if (mode === 'relay' && !vias.length && roles.length === 1 && roles[0]) v.viaRole = roles[0];
       return v;
     });
     const ib = d.inbound || { enabled: false, lan_allow: [], listeners: [] };
