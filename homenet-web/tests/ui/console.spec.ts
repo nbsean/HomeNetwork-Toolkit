@@ -1205,3 +1205,124 @@ test('v1.5.0 L: console entry hidden without the capability', async ({ page }) =
   await login(page, { hash: '#/maintenance' });
   await expect(page.locator('#cardWeb')).toHaveCount(0);
 });
+/* ---------------------------------------------------------------- v1.5.0 PR E: pool / node / subscription editors */
+function intentOf(sent: Array<{ m: string; p: any }>) { return sent.filter((x) => x.m === 'intent_set').pop()!.p.intent; }
+async function saveAll(page: Page, sent: Array<{ m: string; p: any }>) {
+  await page.click('#btnValidateApply');
+  await expect.poll(() => sent.some((x) => x.m === 'intent_set')).toBe(true);
+}
+
+test('v1.5.0 E: add a landing pool with members and strategy; edit and delete it', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await page.click('#btnAddPool');
+  await page.fill('#poolId', 'p3');
+  await page.fill('#poolLabel', 'QA 新池');
+  await page.check('#poolM_n1');
+  await page.check('#poolM_n2');
+  await page.selectOption('#poolStrategy', 'url-test');
+  await page.click('#poolSave');
+  await expect(page.locator('#viewHost')).toContainText('QA 新池');
+  // edit: drop n2, rename
+  await page.locator('.btn-edit-pool[data-id="p3"]').click();
+  await page.uncheck('#poolM_n2');
+  await page.fill('#poolLabel', 'QA 新池 2');
+  await page.click('#poolSave');
+  await saveAll(page, sent);
+  const doc = intentOf(sent);
+  const p3 = doc.self_pools.find((p: any) => p.id === 'p3');
+  expect(p3).toEqual({ id: 'p3', members: ['n1'], strategy: 'url-test', label: 'QA 新池 2' });
+  expect(doc.self_pools.find((p: any) => p.id === 'p1')).toEqual({ id: 'p1', members: ['n1'], strategy: 'fallback', label: 'QA 直连池' });
+});
+
+test('v1.5.0 E: a pool in use as default / low-cost cannot be deleted; an unused one can', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await expect(page.locator('.btn-del-pool[data-id="p1"]')).toBeDisabled();
+  await page.click('#btnAddPool');
+  await page.fill('#poolId', 'p9');
+  await page.check('#poolM_n1');
+  await page.click('#poolSave');
+  await page.locator('.btn-del-pool[data-id="p9"]').click();
+  await expect(page.locator('#viewHost')).not.toContainText('p9');
+  await page.click('#btnGeneral'); await page.fill('#gen3', '600'); await page.click('#genSave');
+  await saveAll(page, sent);
+  expect(intentOf(sent).self_pools.map((p: any) => p.id)).toEqual(['p1', 'p2']);
+});
+
+test('v1.5.0 E: pool form validation (id pattern, duplicate, members required)', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  await page.click('#btnAddPool');
+  await page.fill('#poolId', 'P-1');
+  await page.click('#poolSave');
+  await expect(page.locator('#poolIdE')).toBeVisible();
+  await page.fill('#poolId', 'p1');
+  await page.click('#poolSave');
+  await expect(page.locator('#poolIdE')).toContainText('已存在');
+  await page.fill('#poolId', 'p5');
+  await page.click('#poolSave');
+  await expect(page.locator('#poolMembersE')).toBeVisible();
+});
+
+test('v1.5.0 E: node editor sets mode / upstream / region / label; only that node changes', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await page.locator('.btn-edit-node[data-id="n1"]').click();
+  await page.selectOption('#nodeMode', 'relay');
+  await page.selectOption('#nodeVia', 's2');
+  await page.selectOption('#nodeRegion', 'SG');
+  await page.fill('#nodeLabel', 'QA 节点 1b');
+  await page.click('#nodeSave');
+  await saveAll(page, sent);
+  const doc = intentOf(sent);
+  expect(doc.self_nodes[0]).toEqual({ id: 'n1', region: 'SG', node_ref: 'node_n1', mode: 'relay', via: { airport: 's2' }, label: 'QA 节点 1b' });
+  expect(doc.self_nodes[1]).toEqual({ id: 'n2', region: 'JP', node_ref: 'node_n2', mode: 'relay', via: { airport: 's1' }, label: 'QA 节点 2' });
+});
+
+test('v1.5.0 E: node set back to direct clears the upstream', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await page.locator('.btn-edit-node[data-id="n2"]').click();
+  await page.selectOption('#nodeMode', 'direct');
+  await expect(page.locator('#nodeVia')).toBeDisabled();
+  await page.click('#nodeSave');
+  await saveAll(page, sent);
+  expect(intentOf(sent).self_nodes[1]).toMatchObject({ id: 'n2', mode: 'direct', via: null });
+});
+
+test('v1.5.0 E: subscription edit (label, role, replace URL write-only) and delete', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await page.locator('.btn-edit-ap[data-idx="1"]').click();
+  await page.fill('#apLabel', 'QA 订阅 B2');
+  await page.selectOption('#apRole', 'low_cost');
+  await page.fill('#apUrl', 'https://sub.example.invalid/new');
+  await page.click('#apEditSave');
+  await expect(page.locator('#viewHost')).toContainText('QA 订阅 B2');
+  const ss = sent.filter((x) => x.m === 'secret_set').pop()!;
+  expect(ss.p).toEqual({ ref: 'sub_spare', type: 'url', value: 'https://sub.example.invalid/new' });
+  await saveAll(page, sent);
+  const doc = intentOf(sent);
+  expect(doc.airports[1]).toEqual({ id: 's2', role: 'low_cost', priority: 2, subscription_ref: 'sub_spare', label: 'QA 订阅 B2' });
+  expect(await page.locator('#apUrl').count()).toBe(0);
+});
+
+test('v1.5.0 E: editors in English at 390 px have no overflow', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  await page.selectOption('#selLang', 'en');
+  for (const open of ['#btnAddPool', '.btn-edit-node[data-id="n1"]', '.btn-edit-ap[data-idx="0"]']) {
+    await page.locator(open).first().click();
+    await expect(page.locator('#modalHost .modal-card')).toBeVisible();
+    const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(over).toBeLessThanOrEqual(0);
+    await page.keyboard.press('Escape');
+  }
+});

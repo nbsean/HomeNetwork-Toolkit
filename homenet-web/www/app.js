@@ -745,12 +745,14 @@
                   (d.sub_primary === ap.id ? '<span class="pill accent">主订阅</span>' : '') + '</div>' +
                   '<div class="item-meta">' + (sec.configured ? '已配置' + (sec.host_masked ? ' · ' + esc(sec.host_masked) : '') + (sec.fp ? ' · #' + esc(sec.fp) : '') : '<span style="color:var(--red);">未配置订阅链接</span>') +
                   (ap.regions.length ? ' · 地区：' + esc(ap.regions.map(r => REGION_ZH[r] || r).join('/')) : '') + '</div></div>' +
-                  '<div class="item-actions"><button type="button" class="btn ghost danger-text sm btn-del-ap" data-idx="' + i + '">删除</button></div></div>';
+                  '<div class="item-actions"><button type="button" class="btn ghost sm btn-edit-ap" data-idx="' + i + '">编辑</button>' +
+                  '<button type="button" class="btn ghost danger-text sm btn-del-ap" data-idx="' + i + '">删除</button></div></div>';
               }).join('') + '</div>') +
         '</section>' +
 
         '<section class="card"><div class="card-head"><div><h2 class="card-title">自建节点与落地池</h2>' +
-            '<div class="card-sub">目标网站看到的最终出口 · 每个池可设为直连或经上游订阅中转</div></div></div>' +
+            '<div class="card-sub">目标网站看到的最终出口 · 每个池可设为直连或经上游订阅中转</div></div>' +
+            '<div class="item-actions"><button type="button" class="btn sm" id="btnAddPool"' + (d.self_pools.length >= 16 || !d.self_nodes.length ? ' disabled' : '') + '>+ 添加落地池</button></div></div>' +
           '<div class="inline-selectors">' +
             '<div class="inline-sel-item"><label class="inline-sel-label" for="selDef">日常默认落地</label><select class="select" id="selDef">' +
               d.self_pools.map(p => '<option value="' + esc(p.id) + '"' + (d.general.default_landing_pool === p.id ? ' selected' : '') + '>' + esc(p.label) + '</option>').join('') + '</select></div>' +
@@ -765,18 +767,36 @@
           '<div class="row-list">' + d.self_pools.map((p, i) =>
             '<div class="item-row"><div class="item-main"><div class="item-title"><span>' + esc(p.label) + '</span>' +
               '<span class="pill ' + (p.mode === 'direct' ? 'green' : 'accent') + '">' + (p.mode === 'direct' ? '直连' : '经中转') + '</span></div>' +
-              '<div class="item-meta">节点：' + esc(p.nodes.join('、')) + '</div></div>' +
+              '<div class="item-meta">节点：' + esc(p.nodes.map(id => (d.self_nodes.find(n => n.id === id) || { label: id }).label).join('、')) +
+                (p.strategy && p.strategy !== 'fallback' ? ' · ' + esc(STRAT_ZH[p.strategy] || p.strategy) : '') + '</div></div>' +
               '<div class="item-actions">' +
+                '<button type="button" class="btn ghost sm btn-edit-pool" data-id="' + esc(p.id) + '">编辑</button>' +
+                '<button type="button" class="btn ghost danger-text sm btn-del-pool" data-id="' + esc(p.id) + '"' + (poolInUse(d, p.id) ? ' disabled title="正在用作默认或成本优化落地"' : '') + '>删除</button>' +
                 '<select class="select sel-mode" data-idx="' + i + '" style="width:auto;"><option value="direct"' + (p.mode === 'direct' ? ' selected' : '') + '>直连</option>' +
                   '<option value="relay"' + (p.mode === 'relay' ? ' selected' : '') + (pureSelf ? ' disabled' : '') + '>经中转</option></select>' +
                 (p.mode === 'relay'
                   ? '<select class="select sel-via" data-idx="' + i + '" style="width:auto;">' + d.subs.map(a => '<option value="' + esc(a.id) + '"' + (p.via === a.id ? ' selected' : '') + '>经 ' + esc(a.label) + '</option>').join('') + '</select>'
                   : '') +
               '</div></div>').join('') + '</div>' +
+          '<h3 class="card-title" style="font-size:14px;margin:18px 0 6px;">自建节点（' + d.self_nodes.length + '）</h3>' +
+          '<div class="row-list">' + d.self_nodes.map(n =>
+            '<div class="item-row"><div class="item-main"><div class="item-title"><span>' + esc(n.label) + '</span>' +
+              '<span class="pill">' + esc(REGION_ZH[n.region] || n.region) + '</span>' +
+              '<span class="pill ' + (n.mode === 'direct' ? 'green' : 'accent') + '">' + (n.mode === 'direct' ? '直连' : '经中转') + '</span></div>' +
+              '<div class="item-meta">' + (n.mode === 'relay' && n.via ? nodeViaText(d, n.via) : '直接连接') + '</div></div>' +
+              '<div class="item-actions"><button type="button" class="btn ghost sm btn-edit-node" data-id="' + esc(n.id) + '">编辑</button></div></div>').join('') + '</div>' +
         '</section>' +
       '</div>';
 
     $('btnGeneral').addEventListener('click', openGeneral);
+    $('btnAddPool').addEventListener('click', () => openPool(null));
+    document.querySelectorAll('.btn-edit-pool').forEach(b => b.addEventListener('click', () => openPool(b.dataset.id)));
+    document.querySelectorAll('.btn-del-pool').forEach(b => b.addEventListener('click', () => {
+      const i = d.self_pools.findIndex(p => p.id === b.dataset.id);
+      if (i >= 0 && !poolInUse(d, b.dataset.id)) { d.self_pools.splice(i, 1); render(); }
+    }));
+    document.querySelectorAll('.btn-edit-node').forEach(b => b.addEventListener('click', () => openNode(b.dataset.id)));
+    document.querySelectorAll('.btn-edit-ap').forEach(b => b.addEventListener('click', () => openEditSub(Number(b.dataset.idx))));
     document.querySelectorAll('input[name="preset"]').forEach(r => r.addEventListener('change', () => { d.general.network_preset = r.value; render(); }));
     const ps = $('btnPureSelf');
     if (ps) ps.addEventListener('click', () => {
@@ -802,6 +822,114 @@
       render();
     }));
     document.querySelectorAll('.sel-via').forEach(s => s.addEventListener('change', () => { d.self_pools[Number(s.dataset.idx)].via = s.value; render(); }));
+  }
+
+  /* ---------------------------------------------------------------- v1.5.0 E: pool / node / subscription editors */
+  const STRAT_ZH = { fallback: '故障切换', 'url-test': '自动选最快', 'load-balance': '负载均衡' };
+  function poolInUse(d, id) { return d.general.default_landing_pool === id || d.general.low_cost_pool === id; }
+  function nodeViaText(d, via) {
+    if (via.role) return '经中转 · 按角色：' + (ROLE_ZH[via.role] || via.role);
+    const ap = d.subs.find(a => a.id === via.upstream);
+    return '经中转 · ' + esc(ap ? ap.label : via.upstream) + (via.region ? ' · ' + esc(REGION_ZH[via.region] || via.region) : '');
+  }
+  function fieldErr(id, msg) { const e = $(id + 'E'); if (e) { e.style.display = msg ? '' : 'none'; e.textContent = msg || ''; } return !msg; }
+  function openPool(id) {
+    const d = S.draft;
+    const cur = id ? d.self_pools.find(p => p.id === id) : null;
+    const strategies = (S.enums && S.enums.pool_strategies) || ['fallback', 'url-test', 'load-balance'];
+    openModal(cur ? '编辑落地池' : '添加落地池',
+      '<div class="field"><label class="field-label" for="poolId">标识</label><input class="input mono" id="poolId" value="' + esc(cur ? cur.id : '') + '"' + (cur ? ' disabled' : '') + ' spellcheck="false">' +
+        '<div class="field-hint">小写字母开头，可含数字和下划线，最多 16 个字符</div><div class="field-err" id="poolIdE" style="display:none;"></div></div>' +
+      '<div class="field"><label class="field-label" for="poolLabel">显示名称</label><input class="input" id="poolLabel" value="' + esc(cur && cur.label !== cur.id ? cur.label : '') + '" maxlength="32"></div>' +
+      '<div class="field"><span class="field-label">成员节点</span><div class="row-list">' + d.self_nodes.map(n =>
+        '<label class="check-pill block"><input type="checkbox" id="poolM_' + esc(n.id) + '" value="' + esc(n.id) + '"' + (cur && cur.nodes.indexOf(n.id) >= 0 ? ' checked' : '') + '><span>' + esc(n.label) + ' · ' + esc(REGION_ZH[n.region] || n.region) + '</span></label>').join('') +
+        '</div><div class="field-err" id="poolMembersE" style="display:none;"></div></div>' +
+      '<div class="field"><label class="field-label" for="poolStrategy">选择策略</label><select class="select" id="poolStrategy">' + strategies.map(s =>
+        '<option value="' + esc(s) + '"' + ((cur ? cur.strategy || 'fallback' : 'fallback') === s ? ' selected' : '') + '>' + esc(STRAT_ZH[s] || s) + '</option>').join('') + '</select></div>',
+      '<button type="button" class="btn ghost" data-close>取消</button><button type="button" class="btn primary" id="poolSave">保存到草稿</button>',
+      () => {
+        $('poolSave').addEventListener('click', () => {
+          const pid = cur ? cur.id : $('poolId').value.trim();
+          const members = d.self_nodes.map(n => n.id).filter(nid => $('poolM_' + nid) && $('poolM_' + nid).checked);
+          let ok = fieldErr('poolId', !/^[a-z][a-z0-9_]{0,15}$/.test(pid) ? '格式不正确' : (!cur && d.self_pools.some(p => p.id === pid) ? '该标识已存在' : ''));
+          ok = fieldErr('poolMembers', !members.length ? '至少选择一个节点' : (members.length > 16 ? '最多 16 个节点' : '')) && ok;
+          if (!ok) return;
+          const label = $('poolLabel').value.trim() || pid;
+          const strategy = $('poolStrategy').value;
+          if (cur) { cur.label = label; cur.nodes = members; cur.strategy = strategy; }
+          else d.self_pools.push({ id: pid, label: label, mode: 'direct', nodes: members, strategy: strategy });
+          closeModal(); render();
+        });
+      });
+  }
+  function openNode(id) {
+    const d = S.draft;
+    const n = d.self_nodes.find(x => x.id === id);
+    if (!n) return;
+    const regions = (S.enums && S.enums.regions) || Object.keys(REGION_ZH);
+    const via = n.via || {};
+    const draw = () => { const relay = $('nodeMode').value === 'relay'; $('nodeVia').disabled = !relay || !d.subs.length; $('nodeViaRegion').disabled = !relay || !d.subs.length; };
+    openModal('编辑自建节点',
+      '<div class="field"><label class="field-label" for="nodeLabel">显示名称</label><input class="input" id="nodeLabel" value="' + esc(n.label !== n.id ? n.label : '') + '" maxlength="32"></div>' +
+      '<div class="field"><label class="field-label" for="nodeRegion">节点地区</label><select class="select" id="nodeRegion">' + regions.map(r =>
+        '<option value="' + esc(r) + '"' + (n.region === r ? ' selected' : '') + '>' + esc((REGION_ZH[r] || r) + ' · ' + r) + '</option>').join('') + '</select></div>' +
+      '<div class="field"><label class="field-label" for="nodeMode">连接方式</label><select class="select" id="nodeMode">' +
+        '<option value="direct"' + (n.mode === 'direct' ? ' selected' : '') + '>直连</option>' +
+        '<option value="relay"' + (n.mode === 'relay' ? ' selected' : '') + (d.subs.length ? '' : ' disabled') + '>经中转</option></select>' +
+        (d.subs.length ? '' : '<div class="field-hint">未配置上游订阅，只能直连</div>') + '</div>' +
+      '<div class="field"><label class="field-label" for="nodeVia">中转上游</label><select class="select" id="nodeVia">' + d.subs.map(a =>
+        '<option value="' + esc(a.id) + '"' + (via.upstream === a.id ? ' selected' : '') + '>' + esc(a.label) + '</option>').join('') + '</select>' +
+        (via.role ? '<div class="field-hint">当前按角色选择上游（' + esc(ROLE_ZH[via.role] || via.role) + '）；保存后改为指定上游</div>' : '') + '</div>' +
+      '<div class="field"><label class="field-label" for="nodeViaRegion">中转地区（可选）</label><select class="select" id="nodeViaRegion"><option value="">不限</option>' + regions.map(r =>
+        '<option value="' + esc(r) + '"' + (via.region === r ? ' selected' : '') + '>' + esc((REGION_ZH[r] || r) + ' · ' + r) + '</option>').join('') + '</select></div>',
+      '<button type="button" class="btn ghost" data-close>取消</button><button type="button" class="btn primary" id="nodeSave">保存到草稿</button>',
+      () => {
+        draw();
+        $('nodeMode').addEventListener('change', draw);
+        $('nodeSave').addEventListener('click', () => {
+          const relay = $('nodeMode').value === 'relay' && d.subs.length;
+          const orig = JSON.stringify([n.mode, n.region, n.label, n.via]);
+          n.label = $('nodeLabel').value.trim() || n.id;
+          n.region = $('nodeRegion').value;
+          n.mode = relay ? 'relay' : 'direct';
+          if (relay) {
+            const v = { upstream: $('nodeVia').value };
+            if ($('nodeViaRegion').value) v.region = $('nodeViaRegion').value;
+            n.via = (via.role && n.mode === 'relay' && orig === JSON.stringify([n.mode, n.region, n.label, n.via])) ? via : v;
+          } else n.via = null;
+          closeModal(); render();
+        });
+      });
+  }
+  function openEditSub(i) {
+    const d = S.draft;
+    const ap = d.subs[i];
+    if (!ap) return;
+    const roles = (S.enums && S.enums.roles) || Object.keys(ROLE_ZH);
+    openModal('编辑上游订阅',
+      '<div class="field"><label class="field-label" for="apLabel">显示名称</label><input class="input" id="apLabel" value="' + esc(ap.label !== ap.id ? ap.label : '') + '" maxlength="32"></div>' +
+      '<div class="field"><label class="field-label" for="apRole">角色</label><select class="select" id="apRole">' + roles.map(r =>
+        '<option value="' + esc(r) + '"' + (ap.role === r ? ' selected' : '') + '>' + esc(ROLE_ZH[r] || r) + '</option>').join('') + '</select></div>' +
+      '<div class="field"><label class="field-label" for="apUrl">更换订阅链接（可选，只写不回显）</label><input class="input" id="apUrl" type="password" autocomplete="off" placeholder="留空则保持现有链接">' +
+        '<div class="field-err" id="apUrlE" style="display:none;"></div></div>',
+      '<button type="button" class="btn ghost" data-close>取消</button><button type="button" class="btn primary" id="apEditSave">保存到草稿</button>',
+      () => {
+        $('apEditSave').addEventListener('click', async () => {
+          const url = $('apUrl').value.trim();
+          if (url && !fieldErr('apUrl', /^https?:\/\/[a-z0-9.-]+/i.test(url) ? '' : '请输入有效的订阅链接')) return;
+          $('apEditSave').disabled = true;
+          try {
+            if (url) {
+              await api.mutate('secret_set', { ref: ap.subscription_ref, type: 'url', value: url });
+              $('apUrl').value = '';
+              try { S.secrets = (await api.query('secret_list')).items || S.secrets; } catch (_) { /* keep */ }
+            }
+            ap.label = $('apLabel').value.trim() || ap.id;
+            ap.role = $('apRole').value;
+            closeModal(); render();
+          } catch (e) { $('apEditSave').disabled = false; showError(e); }
+        });
+      }, () => { const u = $('apUrl'); if (u) u.value = ''; });
   }
 
   function openAddSub() {
