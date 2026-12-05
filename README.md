@@ -72,7 +72,7 @@ HomeNetwork-Toolkit 是一套面向 OpenWrt 家庭路由器的声明式运维工
 | DNS 跟随落地组 | 编译器按规则顺序生成 `nameserver-policy`，让远端 DoH 带上 `#<落地组>` 跟随对应出口；`respect-rules: false`；国内与直连优先的目标走国内 DoH。运行时 DNS 段同样纳入漂移检查（PR #16） | 已发布 · 1.0.0-13 |
 | LuCI 1 / LuCI 2 双支持 | LuCI 2 使用 JS 视图，LuCI 1 使用 Lua 控制器加 `.htm`。v1.2.0 菜单包括“运行总览”“安全审计与快照”“HomeNet 控制台” | 已发布（luci-app-homenet 1.0.0-18） |
 | 独立控制台 `homenet-web` | 完整控制台从 LuCI 移到独立软件包：只监听 LAN 的专用 uhttpd（端口在 `/etc/config/homenet_web` 配置，默认 8090），自带 rpcd ACL，不依赖 LuCI | 已发布（homenet-web 1.0.0-2 起；v1.4.2 为 1.0.0-6） |
-| LuCI 状态卡片与控制台入口 | `luci-app-homenet` 精简为只读状态卡片（运行状态、当前代际、v3/v4 模式、审计失败/告警计数）加“打开 HomeNet 控制台”按钮（链接到当前路由器地址的 `homenet-web` 端口）；未安装 `homenet-web` 时显示安装提示，基本状态照常可看 | 已发布（luci-app-homenet 1.0.0-21 起；v1.4.0 为 1.0.0-22） |
+| LuCI 中的控制台 | LuCI 2：「服务 → HomeNet」内嵌完整 homenet-web 控制台（同一登录会话，不跳转端口）；LuCI 1：一张状态卡片，含独立控制台开关、端口与「打开 HomeNet 控制台」按钮 | 已发布（v1.5.0，luci-app-homenet 1.0.0-23） |
 | 控制台配置补齐（v1.4.0） | `homenet-web` 新增常规设置（IPv6 开关、地理数据加载、进程匹配、默认探测间隔、规则档位）、外部回连网段与入口的增删改（证书、公网端点与入站凭据只写不回显）、节点面板设置（面板地址与只读令牌只写不回显、服务器白名单）与凭据列表（未被引用的凭据可删除）；均不改动后端 | 已发布（homenet-web 1.0.0-4） |
 | 中英双语界面（v1.4.0） | 顶栏选择中文 / English，默认跟随浏览器语言，不写入任何存储；用户数据与技术字段保持原样 | 已发布（homenet-web 1.0.0-4） |
 | 统一结果信封（v1.4.0） | 每个 ubus 回复附加 `envelope`（`code` / `detail_code` / 状态机器码），由 `capabilities.envelope_v3` 声明；原有字段与 `contract: 2` 不变，契约见 [contracts/](contracts/README.md) | 已发布（homenet 1.0.0-33） |
@@ -115,16 +115,16 @@ sh homenet-web/build-ipk.sh ./ipk
 
 ### 2. 安装
 
-把下载的 IPK（或自行构建时 `./ipk` 中的文件）复制到路由器。当前正式版本 v1.4.2 推荐同时安装后端、独立控制台和 LuCI 状态卡片：
+把下载的 IPK（或自行构建时 `./ipk` 中的文件）复制到路由器。当前正式版本 v1.5.0 推荐同时安装后端、独立控制台和 LuCI 状态卡片：
 
 ```sh
 opkg update            # 用于从软件源解析 bash 依赖
-opkg install ./homenet_1.0.0-33_aarch64_cortex-a53.ipk \
-  ./homenet-web_1.0.0-6_all.ipk \
-  ./luci-app-homenet_1.0.0-22_all.ipk
+opkg install ./homenet_1.0.0-34_aarch64_cortex-a53.ipk \
+  ./homenet-web_1.0.0-7_all.ipk \
+  ./luci-app-homenet_1.0.0-23_all.ipk
 ```
 
-`homenet` 按路由器架构选择 `homenet_1.0.0-33_<arch>.ipk`（`aarch64_cortex-a53` / `aarch64_cortex-a53_neon-vfpv4` / `aarch64_generic` / `x86_64`，以路由器 `opkg print-architecture` 的输出为准）。`luci-app-homenet` 安装后会清理 LuCI 缓存并重载 rpcd。
+`homenet` 按路由器架构选择 `homenet_1.0.0-34_<arch>.ipk`（`aarch64_cortex-a53` / `aarch64_cortex-a53_neon-vfpv4` / `aarch64_generic` / `x86_64`，以路由器 `opkg print-architecture` 的输出为准）。`luci-app-homenet` 安装后会清理 LuCI 缓存并重载 rpcd。
 
 - `homenet`：后端（必需）。
 - `homenet-web`：完整控制台（推荐），浏览器打开 `http://<路由器 LAN 地址>:8090/`；端口与开关见 [docs/homenet-web.md](docs/homenet-web.md)。
@@ -218,7 +218,7 @@ homenet apply                        # 发布当前暂存代际（也可加 --ge
 - `main` 是审核主线，`dev` 是开发分支。所有改动都以 PR 形式提交到 `dev`，不要直接推送到 `main` 或 `dev`。
 - 提交前确认 CI 全部通过（Go 测试、Python/JS 测试、OpenWrt rootfs 安装测试、敏感信息扫描）。
 - 文本文件统一使用 UTF-8（无 BOM）和 LF 换行。
-- 更新记录与当前版本（v1.4.2）的已知问题见 [CHANGELOG.md](CHANGELOG.md)，路线图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+- 更新记录与当前版本（v1.5.0）的已知问题见 [CHANGELOG.md](CHANGELOG.md)，路线图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 许可证
 
