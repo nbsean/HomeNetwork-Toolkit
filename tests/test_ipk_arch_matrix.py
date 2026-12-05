@@ -7,6 +7,8 @@ same file, only the IPK Architecture field differs. A router whose opkg
 architecture list lacks the IPK's arch refuses the install, so every arch we
 claim must be built by CI, by the G3 gate, and listed in both READMEs.
 """
+from __future__ import annotations
+
 import os
 import re
 import unittest
