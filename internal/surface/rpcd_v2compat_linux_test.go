@@ -118,7 +118,7 @@ var v3Additive = map[string]bool{"contract_max": true, "capabilities": true, "en
 // v3CapsAdditive are the only keys B1 adds inside an existing
 // capabilities object (intent_get): the Contract v3 feature map (B3: +
 // ca_fingerprint_protocols).
-var v3CapsAdditive = []string{"acme", "ca_fingerprint", "ca_fingerprint_protocols", "envelope_v3", "network_preset", "probe_scope", "smart_toggle", "vps_cleanup", "vps_protocols"} // v1.5.0 PR A: + smart_toggle
+var v3CapsAdditive = []string{"acme", "ca_fingerprint", "ca_fingerprint_protocols", "envelope_v3", "network_preset", "probe_scope", "smart_toggle", "vps_cleanup", "vps_protocols", "web_config"} // v1.5.0 PR A: + smart_toggle; PR L: + web_config
 
 // enumsAdditive are the only values a later contract appends to an existing
 // enums list (v1.3 B2: node_protocols += vless-ws-tls). They are stripped
@@ -129,7 +129,8 @@ var enumsAdditive = map[string][]string{"node_protocols": {"vless-ws-tls"}}
 // listAdditive are the only methods a later tree adds to the v2 `list`
 // (v1.3 B3b: task_start_acme_renew, admin). The golden stays as recorded;
 // the added method and its exact signature are pinned here.
-var listAdditive = map[string]string{"task_start_acme_renew": `{"deploy_pat":"string","force":true,"host":"string","vps_id":0}`}
+var listAdditive = map[string]string{"task_start_acme_renew": `{"deploy_pat":"string","force":true,"host":"string","vps_id":0}`,
+	"web_config": `{}`, "web_config_set": `{"enabled":true,"port":0}`} // v1.5.0 PR L
 
 // stripAdditive removes from a reply body the documented additive keys the
 // recorded body does not carry, top-level and inside capabilities, and the

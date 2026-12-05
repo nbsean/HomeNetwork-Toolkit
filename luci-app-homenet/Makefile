@@ -1,7 +1,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# luci-app-homenet - LuCI status card and homenet-web launcher for HomeNetwork Toolkit.
+# luci-app-homenet - HomeNetwork Toolkit console in LuCI (embedded homenet-web on LuCI 2, card on LuCI 1).
 #
 # Architecture independent and SDK friendly so the same definition builds on
 # 21.02, 23.05 and 24.10. The install list must stay identical to the payload
@@ -12,7 +12,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-homenet
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=22
+PKG_RELEASE:=23
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=HomeNetwork Toolkit
 
@@ -22,18 +22,18 @@ define Package/luci-app-homenet
   SECTION:=luci
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
-  TITLE:=HomeNetwork Toolkit status card and console launcher
+  TITLE:=HomeNetwork Toolkit console in LuCI
   DEPENDS:=+luci-base +rpcd +homenet
   PKGARCH:=all
 endef
 
 define Package/luci-app-homenet/description
- Read-only LuCI views for the HomeNetwork Toolkit homenet backend: a status
- card (runtime state, generation, mode, audit summary) with a launcher for the
- standalone homenet-web console, and the security audit and snapshot page.
- The full console is the homenet-web package. Access is split into three rpcd
- ACL groups: read (status, audit, snapshots, task status, homenet_web UCI
- read), diag (connectivity probe task) and admin (sync, apply and rollback tasks).
+ HomeNetwork Toolkit in LuCI: on LuCI 2 the full homenet-web console is shown
+ inside the LuCI menu (same-origin frame, the LuCI session is reused); on
+ LuCI 1 a status card with the console switch, port and an Open Console
+ button. Access is split into three rpcd ACL groups: read (status, audit,
+ snapshots, task status, console settings, homenet_web UCI read), diag
+ (probe and pull tasks) and admin (sync, apply, rollback and changes).
 endef
 
 # Pure POSIX sh + LuCI JS payloads, nothing to compile. The explicit empty
@@ -67,15 +67,13 @@ define Package/luci-app-homenet/install
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d
 	$(INSTALL_DATA) ./root/usr/share/luci/menu.d/luci-app-homenet.json $(1)/usr/share/luci/menu.d/luci-app-homenet.json
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/homenet
-	$(call HomeNetStrip,js,luci-static/resources/view/homenet/overview.js)
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/luci-static/resources/view/homenet/overview.js $(1)/www/luci-static/resources/view/homenet/overview.js
-	$(call HomeNetStrip,js,luci-static/resources/view/homenet/audit.js)
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/luci-static/resources/view/homenet/audit.js $(1)/www/luci-static/resources/view/homenet/audit.js
+	$(call HomeNetStrip,js,luci-static/resources/view/homenet/console.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/luci-static/resources/view/homenet/console.js $(1)/www/luci-static/resources/view/homenet/console.js
+	$(LN) /usr/share/homenet/www $(1)/www/luci-static/resources/homenet-web
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/controller
 	$(INSTALL_DATA) ./root/usr/lib/lua/luci/controller/homenet.lua $(1)/usr/lib/lua/luci/controller/homenet.lua
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/view/homenet
 	$(INSTALL_DATA) ./root/usr/lib/lua/luci/view/homenet/overview.htm $(1)/usr/lib/lua/luci/view/homenet/overview.htm
-	$(INSTALL_DATA) ./root/usr/lib/lua/luci/view/homenet/audit.htm $(1)/usr/lib/lua/luci/view/homenet/audit.htm
 endef
 
 # postinst/postrm must stay byte-identical (after $$ -> $) to the scripts

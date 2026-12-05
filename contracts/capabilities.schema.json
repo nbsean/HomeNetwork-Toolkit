@@ -24,6 +24,7 @@
     "probe_scope": { "type": "boolean" },
     "smart_toggle": { "type": "boolean", "description": "v1.5.0: intent general.smart_core (on | off) is accepted; apply sets smart_enable / auto_smart_switch / core_type together" },
     "vps_cleanup": { "type": "boolean" },
+    "web_config": { "type": "boolean", "description": "v1.5.0: web_config / web_config_set manage the homenet-web console instance (enable + port)" },
     "vps_protocols": { "type": "array", "items": { "type": "string" } }
   },
   "additionalProperties": true

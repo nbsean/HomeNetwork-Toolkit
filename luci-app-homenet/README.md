@@ -2,19 +2,27 @@
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-只读 LuCI 插件：在 OpenWrt LuCI 中显示 HomeNetwork-Toolkit 的**状态卡片**（运行状态、当前代际、配置模式、审计失败/告警计数）和**安全审计与快照**页，并提供打开独立控制台 `homenet-web` 的入口。插件**不复制业务引擎**，只授权、调用、展示。
+在 OpenWrt LuCI 中使用 HomeNetwork-Toolkit 控制台的插件。插件**不复制业务引擎**，只授权、调用、展示。
 
-## 状态卡片与控制台入口（v1.3）
+## LuCI 2：内嵌完整控制台（v1.5.0）
 
-- 完整控制台（编排、入站、Nezha、维护等）已移到独立软件包 `homenet-web`（见 [docs/homenet-web.md](../docs/homenet-web.md)）。本插件不再包含控制台页面。
-- 状态卡片读取 `status` 与 `audit_v4`。审计不可用或返回格式异常时显示「审计不可用」，不会显示为通过。
-- 入口链接为 `http://<浏览器当前访问路由器所用的地址>:<端口>/`，端口取自 UCI `homenet_web.main.port`（缺省 8090）。只有 `/etc/config/homenet_web` 存在、`enabled` 不为 `0` 且端口合法时才显示按钮；未安装时显示「安装 homenet-web 以使用完整控制台」和 opkg 命令，基本状态照常显示。
-- 为读取端口，read 组额外授予 `homenet_web` 的 UCI 只读权限（`ubus uci.get`），不涉及其他 UCI 配置。
+- 菜单 **服务 → HomeNet** 直接显示完整的 `homenet-web` 控制台（与独立控制台外观完全相同），不跳转到 8090 端口，也不需要再次登录：控制台在同源框架中使用当前 LuCI 登录会话与 ubus 路径（只在内存中读取，不写入任何存储或地址）。
+- 实现：本插件安装一个链接 `/www/luci-static/resources/homenet-web -> /usr/share/homenet/www`（不复制文件），视图 `view/homenet/console.js` 以框架方式加载 `homenet-web/index.html`。框架隔离样式：路由器主题与控制台互不影响。
+- 未安装 `homenet-web` 时链接失效，页面显示安装提示。
 
+## LuCI 1：精简卡片（v1.5.0）
+
+- 基于 OpenWrt 21.02 的 LuCI 1 固件只有一个页面：使用与控制台相同视觉语言的状态卡片（运行状态、当前代际、配置模式、审计失败 / 告警计数），以及独立控制台的**启用开关**、**端口**与「打开 HomeNet 控制台」按钮（`http://<当前访问地址>:<端口>/`，控制台关闭或未运行时按钮不可用并给出提示）。
+- 保存走 LuCI 的 CSRF 令牌（仅 POST），控制器在当前会话的 rpcd ACL 允许 `web_config_set` 后才调用，从不以 root 直调。
+
+## 控制台开关与端口（两种界面相同）
+
+- 后端方法 `web_config`（读）/ `web_config_set`（管理）只修改 UCI `homenet_web.main.enabled` / `.port`，并只重启 `homenet-web` 自己的服务；从不修改 LuCI 所用的 `uhttpd.main`（80/443）、网络、防火墙或代理插件。
+- 端口 1024–65535；拒绝 80、443、9090、代理内核正在使用的端口与外部回连入口端口。关闭独立控制台后，LuCI 2 内嵌控制台仍可使用。
 ## 权威实现（单一事实源）
 
 - 策略含义、核心身份判定、事务/恢复流程由 `homenet`（Go 二进制，`/usr/bin/homenet`）负责；本插件**不重实现**这些逻辑。
-- LuCI 页面只调用只读方法：状态卡片用 `status`、`audit_v4`，审计页用 `audit`、`snapshots`。ACL 的 diag / admin 组保持不变，供 `ubus` 命令行和已有调用方继续使用；本插件页面不调用写方法。
+- LuCI 1 卡片读取 `status`、`audit_v4`、`web_config`，只写 `web_config_set`；LuCI 2 内嵌控制台按 ACL 三组（read / diag / admin）调用与独立控制台相同的方法。
 - 运行核心生效配置的“权威定位”在 `homenet` CLI（`internal/runtime`）；插件只声称它能**证明**的事实（见下），不凭猜测下结论。
 
 ## P1 契约
@@ -27,8 +35,8 @@
 
 ## LuCI 1 / LuCI 2 双栈与 /ubus
 
-- LuCI 2（23.05+）用客户端 JS：`htdocs/luci-static/resources/view/homenet/*.js`，经 `rpc.js` 调 `homenet` 方法。
-- 基于 OpenWrt 21.02 的 LuCI 1 厂商固件无 `rpc.js`：控制器 `root/usr/lib/lua/luci/controller/homenet.lua` 检测到 LuCI 2 时直接 `return`，仅在 LuCI 1 注册两个只读页面（状态卡片、安全审计与快照）；页面以当前登录会话读取：会话 id 取自 `luci.dispatcher.context.authsession`，先经进程内 `luci.util.ubus("session", "access", {ubus_rpc_session, scope="ubus", object="homenet", function=<method>})` 校验，仅 `access == true` 时才 `luci.util.ubus("homenet", <method>, {})`，`pcdata` 转义，**不写 UCI、不重启服务、不传用户输入**。
+- LuCI 2（23.05+）用客户端 JS：`htdocs/luci-static/resources/view/homenet/console.js`（内嵌 homenet-web 控制台）。
+- 基于 OpenWrt 21.02 的 LuCI 1 厂商固件无 `rpc.js`：控制器 `root/usr/lib/lua/luci/controller/homenet.lua` 检测到 LuCI 2 时直接 `return`，仅在 LuCI 1 注册一个卡片页面与一个仅 POST 的保存动作；页面以当前登录会话读取：会话 id 取自 `luci.dispatcher.context.authsession`，先经进程内 `luci.util.ubus("session", "access", {ubus_rpc_session, scope="ubus", object="homenet", function=<method>})` 校验，仅 `access == true` 时才 `luci.util.ubus("homenet", <method>, {})`，`pcdata` 转义，**不写 UCI、不重启服务、不传用户输入**。
 - 安全边界：LuCI 1 页面与 `/ubus`、LuCI 2 客户端执行同一份 rpcd ACL（read 组 `luci-app-homenet`）；会话无该权限时显示「当前账号无权查看」，无会话或无 `luci.util.ubus` 时显示「不可用」，均不调用 homenet 方法，也不回退到 root 直调；会话 id 不进页面、日志、URL 或命令行。依据：openwrt/luci `openwrt-21.02` 的 `modules/luci-base/luasrc/dispatcher.lua`、`libs/luci-lib-base/luasrc/util.lua`，openwrt/rpcd `session.c`。
 
 ## loaded 判定（只认精确 `-f`）
@@ -64,9 +72,10 @@ time ubus call homenet snapshots '{}'
 ## 布局
 
 - `/usr/libexec/rpcd/homenet` — 安装时创建的软链，指向 `/usr/bin/homenet`（Go rpcd 后端：只读 status/audit/snapshots 与 P2 task_* 方法），仓库内不再有 sh handler。
-- `root/usr/share/rpcd/acl.d/luci-app-homenet.json` — ACL（read / diag / admin 三组；read 组含 `homenet_web` UCI 只读）。
-- `root/usr/share/luci/menu.d/luci-app-homenet.json` — 菜单（HomeNet → 运行总览、安全审计与快照）。
-- `htdocs/luci-static/resources/view/homenet/overview.js` / `audit.js` — LuCI 2 状态卡片 / 审计视图。
+- `root/usr/share/rpcd/acl.d/luci-app-homenet.json` — ACL（read / diag / admin 三组；read 组含 `homenet_web` UCI 只读与 `session.access`）。
+- `root/usr/share/luci/menu.d/luci-app-homenet.json` — 菜单（服务 → HomeNet，单一入口）。
+- `htdocs/luci-static/resources/view/homenet/console.js` — LuCI 2 内嵌控制台视图。
+- `/www/luci-static/resources/homenet-web` — 安装时创建的链接，指向 `/usr/share/homenet/www`（homenet-web 文件）。
 - `root/usr/lib/lua/luci/controller/homenet.lua` — LuCI 1 控制器（LuCI 2 时 early-return）。
-- `root/usr/lib/lua/luci/view/homenet/*.htm` — LuCI 1 只读页面。
+- `root/usr/lib/lua/luci/view/homenet/overview.htm` — LuCI 1 精简卡片。
 - `Makefile` / `build-ipk.sh` — IPK 打包（21.02 / 23.05 / 24.10）。

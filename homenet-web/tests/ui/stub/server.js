@@ -22,7 +22,7 @@ const NOW = '2026-01-01T00:00:00Z';
 const GEN = 'g4-20260101T000000Z-0000000a';
 const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
-  envelope_v3: true, probe_scope: true, smart_toggle: true, vps_cleanup: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
+  envelope_v3: true, probe_scope: true, smart_toggle: true, vps_cleanup: true, web_config: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 // intent_get enums: the backend's closed value tables (subset used by the console forms)
 const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: ['memconservative', 'standard'],
   rule_profile: ['standard', 'no_adblock', 'minimal'], listener_modes: ['local', 'public'],
@@ -30,7 +30,7 @@ const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: 
   nezha_tools: ['meta.whoami', 'server.list', 'server.get', 'fs.read'],
   secret_types: ['url', 'token', 'node', 'domain_list', 'pem_pair', 'endpoint', 'inbound_cred'] };
 
-let scn, sessions, tasks, seq, counts, rev, intentDoc, appliedRev, expireAgain = '';
+let scn, sessions, tasks, seq, counts, rev, intentDoc, appliedRev, expireAgain = '', webCfg = {};
 let extraSecrets = {}, deleted = {}; // secrets written / deleted through the console in this scenario
 const ROUTE_B_TOKEN = 'qa' + '0'.repeat(62); // Route B fixture access token (test only)
 
@@ -70,6 +70,9 @@ function reset(over) {
   // audit: live (saved vs applied revision) | pass | fail | failwarn | compile | livefail | error | malformed | v3
   scn = Object.assign({ contract_max: 3, caps: true, taskPolls: 2, renewReason: 'action_busy', audit: 'live', applied: true, pendingTx: false, pins: false }, over || {});
   sessions = new Set();
+  webCfg = {};
+  /* v1.5.0 PR L: a LuCI 2 host page session (the embedded console uses it, no login) */
+  if (scn.hostSession) sessions.add(scn.hostSession);
   tasks = {};
   seq = 0;
   counts = {};
@@ -208,6 +211,17 @@ function homenet(method, p) {
       deleted[p.ref] = true;
       return env(method, { ref: p.ref, deleted: true });
     }
+    case 'web_config': /* v1.5.0 PR L */
+      if (!scn.caps) return null;
+      return env(method, Object.assign({ present: true, enabled: true, port: 8090, running: true, reserved_ports: [80, 443, 9090, 7893, 24443] }, webCfg));
+    case 'web_config_set':
+      if (!scn.caps) return null;
+      counts.webSet = (counts.webSet || 0) + 1;
+      if (typeof p.enabled !== 'boolean' || !Number.isInteger(p.port)) return biz(method, 'E_INVALID_PARAM');
+      if (p.port < 1024 || p.port > 65535 || [80, 443, 9090, 7893, 24443].includes(p.port))
+        return biz(method, 'E_VALIDATION', { errors: [{ path: 'port', code: p.port < 1024 || p.port > 65535 ? 'range' : 'conflict' }] });
+      webCfg = { enabled: p.enabled, port: p.port, running: p.enabled };
+      return env(method, { enabled: p.enabled, port: p.port, restart: 'scheduled' });
     case 'task_start_acme_renew':
       if (!scn.caps) return null;
       if (!/^nzp_[A-Za-z0-9_-]{16,256}$/.test(String(p.deploy_pat))) return biz(method, 'E_INVALID_PARAM');
@@ -308,7 +322,14 @@ http.createServer(async (req, res) => {
     }
     res.writeHead(404); return res.end('{}');
   }
-  if (url.pathname === '/ubus' && req.method === 'POST') {
+  if (url.pathname === '/__luci2-host.html') {   /* v1.5.0 PR L: stands in for the LuCI 2 view (L.env + same-origin frame) */
+    res.writeHead(200, { 'Content-Type': TYPES['.html'], 'Cache-Control': 'no-store' });
+    return res.end('<!DOCTYPE html><html><head><meta charset="utf-8"><title>LuCI</title></head><body style="margin:0;font:14px serif;background:#eee">' +
+      '<header style="height:56px;background:#333;color:#fff">LuCI</header><script>window.L = { env: { sessionid: ' + JSON.stringify(scn.hostSession || '') +
+      ', ubuspath: "/ubus/" } };</script><iframe id="hn" title="HomeNet" src="/index.html#/overview" style="display:block;border:0;width:100%;height:calc(100vh - 56px)"></iframe></body></html>');
+  }
+  if ((url.pathname === '/ubus' || url.pathname === '/ubus/') && req.method === 'POST') {
+    if (url.pathname === '/ubus/') counts.ubusSlash = (counts.ubusSlash || 0) + 1;
     const b = JSON.parse(await readBody(req) || '{}');
     const [sid, obj, method, params] = (b.params || []);
     return json(res, Object.assign({ jsonrpc: '2.0', id: b.id }, rpcCall(sid, obj, method, params)));

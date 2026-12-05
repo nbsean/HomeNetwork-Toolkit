@@ -1,13 +1,16 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 --
--- luci-app-homenet — read-only LuCI 1 (Lua) controller for HomeNetwork Toolkit.
+-- luci-app-homenet — LuCI 1 (Lua) controller for HomeNetwork Toolkit.
 --
--- LuCI 2 renders this app client-side (htdocs/luci-static). On LuCI 2 the
--- JS shim /www/luci-static/resources/rpc.js exists, so skip registering the
--- legacy Lua views to avoid duplicate menu entries. On a LuCI 1 vendor
--- firmware based on OpenWrt 21.02 that shim is absent and the two read-only
--- pages below are registered (status card with the homenet-web launcher, and
--- the security audit). The full console lives in the homenet-web package.
+-- LuCI 2 renders this app client-side (htdocs/luci-static: the embedded
+-- homenet-web console). On LuCI 2 the JS shim /www/luci-static/resources/
+-- rpc.js exists, so skip registering the legacy Lua page to avoid duplicate
+-- menu entries. On a LuCI 1 vendor firmware based on OpenWrt 21.02 that shim
+-- is absent and one lean page is registered: a status card styled like the
+-- homenet-web console, with the console enable switch, its port and an Open
+-- Console button. The save action is POST-only with the LuCI CSRF token
+-- (dispatcher post()), and it calls the homenet web_config_set method only
+-- after the logged-in session's rpcd ACL allows it (never as root).
 --
 -- No nixio dependency: that vendor firmware's LuCI controller environment does
 -- not expose the nixio.fs module (its require returns nil there), so file existence is
@@ -33,9 +36,8 @@ function index()
 			return
 		end
 
-		entry({"admin", "services", "homenet"}, firstchild(), _("HomeNet"), 60).dependent = false
-		entry({"admin", "services", "homenet", "overview"}, template("homenet/overview"), _("运行总览"), 10)
-		entry({"admin", "services", "homenet", "audit"}, template("homenet/audit"), _("安全审计与快照"), 20)
+		entry({"admin", "services", "homenet"}, template("homenet/overview"), _("HomeNet"), 60).dependent = false
+		entry({"admin", "services", "homenet", "web"}, post("action_web"), nil).leaf = true
 	end
 
 	-- A failure here must never propagate into the dispatcher's createtree(),
@@ -43,4 +45,46 @@ function index()
 	if not pcall(register) then
 		return
 	end
+end
+
+-- action_web: the LuCI 1 card's console switch / port form. The dispatcher
+-- already checked POST + CSRF token (post()). The change is made through
+-- the homenet web_config_set method, only when "session access" for that
+-- method is granted to the logged-in session; the reply decides the
+-- redirect flag (ok / invalid / denied / error). No shell, no UCI write here.
+function action_web()
+	local http = require "luci.http"
+	local util = require "luci.util"
+	local disp = require "luci.dispatcher"
+	local result = "error"
+	local ok = pcall(function()
+		local sid = disp.context and disp.context.authsession
+		if type(sid) ~= "string" or sid == "" or type(util.ubus) ~= "function" then
+			result = "denied"
+			return
+		end
+		local acl = util.ubus("session", "access", {
+			ubus_rpc_session = sid, scope = "ubus", object = "homenet", ["function"] = "web_config_set"
+		})
+		sid = nil
+		if type(acl) ~= "table" or acl.access ~= true then
+			result = "denied"
+			return
+		end
+		local port = tonumber(http.formvalue("port") or "")
+		if not port or port ~= math.floor(port) then
+			result = "invalid"
+			return
+		end
+		local r = util.ubus("homenet", "web_config_set", { enabled = (http.formvalue("enabled") == "1"), port = port })
+		if type(r) == "table" and r.ok == true then
+			result = "ok"
+		elseif type(r) == "table" and r.code == "E_VALIDATION" then
+			result = "invalid"
+		end
+	end)
+	if not ok then
+		result = "error"
+	end
+	http.redirect(disp.build_url("admin", "services", "homenet") .. "?web=" .. result)
 end

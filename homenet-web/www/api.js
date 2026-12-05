@@ -52,6 +52,10 @@
     const doFetch = opts.fetch || ((u, i) => g.fetch(u, i));
     const NULL_SID = '00000000000000000000000000000000';
     let sid = null;          // ubus_rpc_session: closure memory only
+    /* v1.5.0 embedded (LuCI 2): the host page's session is read on every call
+       from opts.session() (memory only, never stored, never in a URL) */
+    const hostSid = typeof opts.session === 'function' ? opts.session : null;
+    if (hostSid) sid = hostSid() || null;
     let seq = 0;
 
     async function raw(session, object, method, params) {
@@ -77,6 +81,7 @@
     }
 
     async function rpc(object, method, params) {
+      if (hostSid) sid = hostSid() || null;
       const j = await raw(sid || NULL_SID, object, method, params);
       if (j.error) {
         if (j.error.code === -32002) {
@@ -108,6 +113,7 @@
 
     return {
       kind: 'rpc',
+      embedded: !!hostSid,
       async login(username, password) {
         const j = await raw(NULL_SID, 'session', 'login', { username: username || 'root', password: password || '' });
         const r = Array.isArray(j.result) ? j.result : [];
@@ -116,7 +122,7 @@
         return { expires: r[1].expires };
       },
       async logout() {
-        if (!sid) return;
+        if (!sid || hostSid) return; /* the host page owns an embedded session */
         try { await raw(sid, 'session', 'destroy', {}); } finally { sid = null; }
       },
       isAuthed() { return !!sid; },

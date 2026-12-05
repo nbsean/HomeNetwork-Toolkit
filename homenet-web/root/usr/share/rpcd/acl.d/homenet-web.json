@@ -16,7 +16,8 @@
 					"secret_list",
 					"audit_v4",
 					"render_report",
-					"nezha_status"
+					"nezha_status",
+					"web_config"
 				]
 			}
 		}
@@ -48,7 +49,8 @@
 					"nezha_import",
 					"task_start_vps_deploy",
 					"task_start_vps_cleanup",
-					"task_start_acme_renew"
+					"task_start_acme_renew",
+					"web_config_set"
 				]
 			}
 		}

@@ -44,12 +44,9 @@ CACHE_CMDS = ("rm -f /tmp/luci-indexcache*", "rm -rf /tmp/luci-modulecache/*")
 
 # (path, target type, template view, title, order, dependent, module) as in the source.
 EXPECTED_ENTRIES = [
-    ("admin/services/homenet", "firstchild", "", "HomeNet", "60", "false", "luci.controller.homenet"),
-    ("admin/services/homenet/overview", "template", "homenet/overview", "运行总览", "10", "nil",
-     "luci.controller.homenet"),
-    ("admin/services/homenet/audit", "template", "homenet/audit", "安全审计与快照", "20", "nil",
-     "luci.controller.homenet"),
-    # T-C v1.3 S2-C: the console entry moved to the homenet-web package.
+    # v1.5.0 PR L: one lean card page + its POST-only (CSRF) console settings action
+    ("admin/services/homenet", "template", "homenet/overview", "HomeNet", "60", "false", "luci.controller.homenet"),
+    ("admin/services/homenet/web", "call", "action_web", "nil", "nil", "nil", "luci.controller.homenet"),
 ]
 
 LOADERS = ("direct", "bytecode")
@@ -78,6 +75,7 @@ stubs.entry = function(path, target, title, order)
 end
 stubs.firstchild = function() return { type = "firstchild" } end
 stubs.template = function(name) return { type = "template", view = name } end
+stubs.post = function(name) return { type = "call", view = name, post = true } end
 stubs._ = function(text) return text end
 stubs.print = function() stderr_writes = stderr_writes + 1 end
 stubs.io = {

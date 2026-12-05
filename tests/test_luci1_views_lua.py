@@ -44,8 +44,7 @@ import unittest
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VIEW_DIR = os.path.join(REPO_ROOT, "luci-app-homenet", "root", "usr", "lib", "lua", "luci", "view", "homenet")
 OVERVIEW_HTM = os.path.join(VIEW_DIR, "overview.htm")
-AUDIT_HTM = os.path.join(VIEW_DIR, "audit.htm")
-VIEWS = (OVERVIEW_HTM, AUDIT_HTM)
+VIEWS = (OVERVIEW_HTM,)  # v1.5.0 PR L: one lean card (audit.htm removed)
 
 REQUIRE_LUA = os.environ.get("REQUIRE_LUA") == "1"
 
@@ -55,15 +54,9 @@ SID = "5e551d0f5e551d0f5e551d0f5e551d0f"
 
 DENIED_TEXT = "当前账号无权查看"
 UNAVAILABLE_TEXT = "不可用"
-READ_METHODS = {"status", "audit", "snapshots", "audit_v4"}  # T-C v1.3 S2-C: + audit_v4 (status card)
+READ_METHODS = {"status", "audit_v4", "web_config"}  # v1.5.0 PR L: card = status + audit_v4 + web_config
 NO_WEB_TEXT = "安装 homenet-web 以使用完整控制台"
-# v1.4 P1: shown instead of the install hint when the homenet_web read is denied
-WEB_DENIED_TEXT = "当前账号无权读取 homenet_web 配置（需要 luci-app-homenet 读权限），无法显示控制台入口。"
-# T-C v1.3 S2-C: the status card also reads UCI homenet_web.main (launcher
-# port) under its own session access check (scope uci, object homenet_web,
-# function read).
-WEB_ACCESS = ("session", "access", "match", "uci", "homenet_web", "read")
-WEB_GET = ("uci", "get", "none", "nil", "nil", "nil")
+WEB_DENIED_TEXT = "当前账号无权读取控制台设置（需要 luci-app-homenet 读权限）。"
 
 TOKEN_RE = re.compile(r"<%(.*?)%>", re.S)
 
@@ -117,10 +110,7 @@ end
 
 local function allowed(method)
 	if case == "authorized" or case == "backend_error" or case == "backend_nontable" or case == "hostile" or case:match("^web_") or case:match("^audit_v4_") then
-		return case ~= "web_denied" or method ~= "read"
-	end
-	if case == "audit_only" then
-		return method == "audit"
+		return case ~= "web_denied" or method ~= "web_config"
 	end
 	return false
 end
@@ -151,13 +141,17 @@ elseif case == "audit_v4_ok_truthy" then
 	DATA.audit_v4.ok = 1
 end
 
+-- v1.5.0 PR L: homenet web_config replies per case (nil = homenet-web absent)
 local WEB = {
-	web_ready = { values = { enabled = "1", port = "8091" } },
-	web_default = { values = { enabled = "1" } },
-	web_disabled = { values = { enabled = "0", port = "8090" } },
-	web_invalid = { values = { enabled = "1", port = "80" } },
-	web_hostile = { values = { enabled = "1", port = "8090\"><script>x</script>" } },
+	web_ready = { ok = true, present = true, enabled = true, running = true, port = 8091 },
+	web_flash_ok = { ok = true, present = true, enabled = true, running = true, port = 8091 },
+	web_flash_bad = { ok = true, present = true, enabled = true, running = true, port = 8091 },
+	web_stopped = { ok = true, present = true, enabled = true, running = false, port = 8090 },
+	web_disabled = { ok = true, present = true, enabled = false, running = false, port = 8090 },
+	web_hostile = { ok = true, present = true, enabled = true, running = true, port = "8090\"><script>x</script>" },
+	web_absent = { ok = true, present = false, enabled = false, running = false, port = 8090 },
 }
+local FLASH = { web_flash_ok = "ok", web_flash_bad = "<script>x</script>" }
 
 local function ubus(obj, method, data)
 	record(obj, method, data)
@@ -184,11 +178,11 @@ local function ubus(obj, method, data)
 		elseif case == "audit_v4_status_fail" and method == "status" then
 			return nil, 9, "UNKNOWN_ERROR"
 		end
+		if method == "web_config" then
+			if WEB[case] then return WEB[case] end
+			return nil, 3, "METHOD_NOT_FOUND"
+		end
 		return DATA[method]
-	end
-	if obj == "uci" and method == "get" then
-		if WEB[case] then return WEB[case] end
-		return nil, 4, "NOT_FOUND"
 	end
 	return nil, 3, "METHOD_NOT_FOUND"
 end
@@ -203,6 +197,7 @@ package.loaded["luci.util"] = {
 	pcdata = pcdata,
 }
 package.loaded["luci.jsonc"] = { parse = function() error("jsonc.parse must not be used") end }
+package.loaded["luci.http"] = { formvalue = function(k) if k == "web" then return FLASH[case] end return nil end }
 
 local authsession = sid_value
 if case == "no_session" then
@@ -224,6 +219,8 @@ local env = setmetatable({
 	write = function(s) buf[#buf + 1] = s end,
 	translate = function(s) return s end,
 	include = function(name) buf[#buf + 1] = "[[" .. name .. "]]" end,
+	token = "CSRF_TOKEN_MARK",
+	luci = { dispatcher = { build_url = function(...) return "/cgi-bin/luci/" .. table.concat({ ... }, "/") end } },
 }, { __index = _G })
 
 local chunk = assert(loadfile(tpl_path))
@@ -343,19 +340,17 @@ class TestLuci1ViewsLua(unittest.TestCase):
 
     @staticmethod
     def _expected_methods(view: str) -> list[str]:
-        # T-C v1.3 S2-C: the overview is the status card (status + audit_v4).
-        return ["status", "audit_v4"] if view == OVERVIEW_HTM else ["audit", "snapshots"]
+        # v1.5.0 PR L: status card + the console entry (web_config)
+        return ["status", "audit_v4", "web_config"]
 
     def _expected_access(self, view: str) -> list[tuple[str, ...]]:
-        out = [("session", "access", "match", "ubus", "homenet", m) for m in self._expected_methods(view)]
-        return out + ([WEB_ACCESS] if view == OVERVIEW_HTM else [])
+        return [("session", "access", "match", "ubus", "homenet", m) for m in self._expected_methods(view)]
 
     def test_authorized_session_renders_data(self) -> None:
         # T-C v1.3 S2-C: the overview card shows runtime state, generation,
         # mode and the audit_v4 fail/warn counts (CFG_STATE_MARK and the PID
         # left with the old overview tables).
-        marks = {OVERVIEW_HTM: ["RUNTIME_MARK", "GEN_MARK", "v4（意图编排）", "<strong>2</strong>", "<strong>3</strong>", NO_WEB_TEXT],
-                 AUDIT_HTM: ["FINDING_MARK", "GROUP_MARK", "SNAP_NAME_MARK", "SNAP_MTIME_MARK"]}
+        marks = {OVERVIEW_HTM: ["RUNTIME_MARK", "GEN_MARK", "v4（意图编排）", "<strong>2</strong>", "<strong>3</strong>", NO_WEB_TEXT]}
         for view in VIEWS:
             with self.subTest(view=os.path.basename(view)):
                 res = self._render(view, "authorized")
@@ -364,8 +359,6 @@ class TestLuci1ViewsLua(unittest.TestCase):
                     # session access with the logged-in session id, then the call
                     expected.append(("session", "access", "match", "ubus", "homenet", m))
                     expected.append(("homenet", m, "none", "nil", "nil", "nil"))
-                if view == OVERVIEW_HTM:
-                    expected += [WEB_ACCESS, WEB_GET]
                 self.assertEqual(res["calls"], expected)
                 for mark in marks[view]:
                     self.assertIn(mark, res["page"])
@@ -402,11 +395,13 @@ class TestLuci1ViewsLua(unittest.TestCase):
                         self.assertEqual(res["calls"], [])
 
     def test_each_method_is_authorised_separately(self) -> None:
-        res = self._render(AUDIT_HTM, "audit_only")
-        self.assertEqual(self._homenet_calls(res), ["audit"])
-        self.assertIn("FINDING_MARK", res["page"])
-        self.assertNotIn("SNAP_NAME_MARK", res["page"])
-        self.assertEqual(res["page"].count(DENIED_TEXT), 1)
+        # web_config refused alone: status and audit still render, the console
+        # section shows the no-permission hint (never the install hint)
+        res = self._render(OVERVIEW_HTM, "web_denied")
+        self.assertEqual(self._homenet_calls(res), ["status", "audit_v4"])
+        self.assertIn("RUNTIME_MARK", res["page"])
+        self.assertIn(WEB_DENIED_TEXT, res["page"])
+        self.assertNotIn("opkg install", res["page"])
 
     def test_backend_failure_after_authorisation(self) -> None:
         for view in VIEWS:
@@ -430,7 +425,7 @@ class TestLuci1ViewsLua(unittest.TestCase):
                 self.assertNotIn("v4（意图编排）", page)
         res = self._render(OVERVIEW_HTM, "audit_v4_status_fail")
         page = res["page"]
-        self.assertEqual(self._homenet_calls(res), ["status", "audit_v4"])
+        self.assertEqual(self._homenet_calls(res), ["status", "audit_v4", "web_config"])
         self.assertIn("ubus:homenet", page)
         self.assertNotIn("RUNTIME_MARK", page)
         self.assertIn("安全审计", page)
@@ -444,29 +439,34 @@ class TestLuci1ViewsLua(unittest.TestCase):
                 self.assertEqual(page.count("<table"), page.count("</table>"))
 
     def test_launcher_states(self) -> None:
-        # v1.3 S2-C: the launcher appears only for an enabled homenet-web with
-        # a valid port (UCI homenet_web.main.port, default 8090); the href is
-        # built client-side from the page hostname and that port.
+        # v1.5.0 PR L: the console section (web_config, under the session ACL):
+        # switch + port form (POST with the LuCI CSRF token) and an Open
+        # Console button that is live only when the console is enabled and
+        # running; its href is built client-side from the page hostname.
         cases = {
-            "web_ready": ('data-port="8091"', True),
-            "web_default": ('data-port="8090"', True),
-            "web_disabled": ("已安装但未启用", False),
-            "web_invalid": ("端口配置无效", False),
-            "web_hostile": ("端口配置无效", False),
-            # T-C v1.4 P1: a denied homenet_web read shows the no-permission
-            # hint, never the install hint (asserted below)
-            "web_denied": (WEB_DENIED_TEXT, False),
-            "authorized": (NO_WEB_TEXT, False),
+            # case: (text, form shown, launcher live)
+            "web_ready": ('data-port="8091"', True, True),
+            "web_stopped": ("控制台服务未在运行", True, False),
+            "web_disabled": ("独立控制台已关闭", True, False),
+            "web_hostile": ('data-port="8090"', True, True),
+            "web_absent": (NO_WEB_TEXT, False, False),
+            "web_denied": (WEB_DENIED_TEXT, False, False),
+            "authorized": (NO_WEB_TEXT, False, False),
         }
-        for case, (text, launcher) in cases.items():
+        for case, (text, form, live) in cases.items():
             with self.subTest(case=case):
                 res = self._render(OVERVIEW_HTM, case)
                 page = res["page"]
                 self.assertIn(text, page)
-                self.assertEqual('id="hn-launch"' in page, launcher)
+                self.assertEqual('id="hn-web-form"' in page, form)
                 self.assertNotIn("<script>x", page)
-                gets = [c for c in res["calls"] if c[:2] == ("uci", "get")]
-                self.assertEqual(len(gets), 0 if case == "web_denied" else 1)
+                if form:
+                    self.assertIn('name="token" value="CSRF_TOKEN_MARK"', page)
+                    self.assertIn('action="/cgi-bin/luci/admin/services/homenet/web"', page)
+                    self.assertIn('id="hn-launch"', page)
+                    self.assertEqual('aria-disabled="true"' not in page.split('id="hn-launch"')[1].split(">")[0], live)
+                    self.assertIn("window.location.hostname", page)
+                    self.assertNotIn("http://192.", page)
                 if case == "web_denied":
                     self.assertNotIn(NO_WEB_TEXT, page)
                     self.assertNotIn("opkg install", page)
@@ -474,10 +474,14 @@ class TestLuci1ViewsLua(unittest.TestCase):
                     self.assertIn("RUNTIME_MARK", page)  # basic status still shows
                 else:
                     self.assertNotIn(WEB_DENIED_TEXT, page)
-                if launcher:
-                    self.assertIn("window.location.hostname", page)
-                    self.assertNotIn(NO_WEB_TEXT, page)
-                    self.assertNotIn("http://192.", page)
+
+    def test_save_flash_is_closed_set(self) -> None:
+        page = self._render(OVERVIEW_HTM, "web_flash_ok")["page"]
+        self.assertIn('id="hn-flash"', page)
+        self.assertIn("已保存；控制台服务正在重启。", page)
+        page = self._render(OVERVIEW_HTM, "web_flash_bad")["page"]
+        self.assertNotIn('id="hn-flash"', page)  # unknown flag: nothing echoed
+        self.assertNotIn("<script>x", page)
 
     def test_status_values_are_escaped(self) -> None:
         res = self._render(OVERVIEW_HTM, "hostile")
@@ -506,15 +510,14 @@ class TestLuci1ViewsLua(unittest.TestCase):
             "\treturn nil\n"
             "end\n"
         )
-        # T-C v1.3 S2-C: audit.htm keeps the original single-helper layout.
-        src = _read(AUDIT_HTM)
+        src = _read(OVERVIEW_HTM)
         start = src.index("local function homenet_call(method)")
         end = src.index("local function v(x)")
         lua_path = self._compile(src[:start] + legacy_fn + "\n" + src[end:], "legacy")
         proc = self._run(lua_path, "denied")
         out = proc.stdout.decode("utf-8")
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8"))
-        self.assertIn("POPENS\t2", out)  # audit + snapshots
+        self.assertIn("POPENS\t3", out)  # status + audit_v4 + web_config
         self.assertNotIn("CALL\tsession\taccess", out)
         self.assertNotIn(DENIED_TEXT, out)
 

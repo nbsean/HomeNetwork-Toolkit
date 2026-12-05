@@ -3,22 +3,21 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 local util = require "luci.util"
 local jsonc = require "luci.jsonc"
+local http = require "luci.http"
 
--- HomeNet status card (LuCI 1), read-only: runtime state, current
--- generation, mode and audit summary, plus a launcher for the standalone
--- homenet-web console (port from UCI homenet_web.main.port, default 8090).
+-- HomeNet card (LuCI 1, v1.5.0): one lean card in the homenet-web visual
+-- language (Argon tokens, scoped under #hn-card so the LuCI theme and the
+-- card never style each other): status summary, the standalone console
+-- enable switch + port (POST with the LuCI CSRF token to the controller
+-- action, which calls web_config_set under this session's ACL) and an Open
+-- Console button for http://<this host>:<port>/.
 -- Every backend call runs under the logged-in LuCI session and the same rpcd
 -- ACL that guards /ubus: the session id comes from
--- luci.dispatcher.context.authsession (set by dispatch() after the sysauth
--- session was validated), "session access" is asked in-process through
--- luci.util.ubus (libubus binding, no shell, no command line), and only an
--- explicit access == true lets the call run. Without a session or without
--- luci.util.ubus the page reports "unavailable"; it never falls back to a
--- root-privileged call. Reference: openwrt/luci openwrt-21.02
--- modules/luci-base/luasrc/dispatcher.lua (dispatch, _cbi has_uci_access),
--- libs/luci-lib-base/luasrc/util.lua (ubus); openwrt/rpcd session.c
--- (rpc_handle_access). No user input, no UCI writes, no service restart; the
--- session id is never rendered, logged or passed on a command line.
+-- luci.dispatcher.context.authsession, "session access" is asked in-process
+-- through luci.util.ubus (libubus binding, no shell, no command line), and
+-- only an explicit access == true lets the call run. Without a session or
+-- without luci.util.ubus the card reports "unavailable"; it never falls back
+-- to a root-privileged call. The session id is never rendered or logged.
 local function acl_call(scope, object, fn, obj, method, args)
 	local okd, disp = pcall(require, "luci.dispatcher")
 	local ctx = okd and type(disp) == "table" and disp.context or nil
@@ -76,88 +75,140 @@ if not generation and s and type(s.tx) == "table" and type(s.tx.generation_id) =
 	generation = s.tx.generation_id
 end
 
--- homenet-web: absent (no config), denied (the session may not read the
--- homenet_web config: no-permission hint, not the install hint), disabled,
--- invalid, ready.
-local web, port = "absent", nil
-local w, w_err = acl_call("uci", "homenet_web", "read", "uci", "get", { config = "homenet_web", section = "main" })
+-- Console entry: web_config (read group). absent / denied / ready.
+local web, w_err = homenet_call("web_config")
+local w_state = "absent"
+local port, enabled, running = 8090, false, false
 if w_err == "denied" then
-	web = "denied"
-elseif type(w) == "table" and type(w.values) == "table" then
-	local vals = w.values
-	local raw = vals.port
-	if raw == nil or raw == "" then raw = "8090" end
-	if vals.enabled == "0" then
-		web = "disabled"
-	elseif type(raw) == "string" and raw:match("^[1-9]%d%d%d%d?$") then
-		port = tonumber(raw)
-		if port < 1024 or port > 65535 or port == 80 or port == 443 or port == 9090 then
-			web, port = "invalid", nil
-		else
-			web = "ready"
-		end
-	else
-		web = "invalid"
+	w_state = "denied"
+elseif type(web) == "table" and web.ok == true and web.present == true then
+	w_state = "ready"
+	enabled = web.enabled == true
+	running = web.running == true
+	if type(web.port) == "number" and web.port >= 1024 and web.port <= 65535 and web.port == math.floor(web.port) then
+		port = web.port
 	end
 end
+local flash = http.formvalue("web")
+local flashes = {
+	ok = "已保存；控制台服务正在重启。",
+	invalid = "端口不可用：需在 1024–65535 之间，且不能与 80、443、代理内核端口或已用端口相同。",
+	denied = "当前账号无权修改控制台设置（需要 luci-app-homenet 管理权限）。",
+	error = "保存失败，请稍后重试。"
+}
+local okstate = s and s.ok and type(s.runtime) == "table"
+local runtime = okstate and s.runtime or {}
 %>
+<style>
+#hn-card{--bg:#f3f5f9;--surface:#fff;--border:#e3e8f0;--text:#111827;--text-2:#374151;--text-3:#546173;--accent:#3451c7;--accent-hover:#2a43a8;--green:#15803d;--green-soft:rgba(22,163,74,.10);--amber:#b45309;--amber-soft:rgba(217,119,6,.10);--red:#b91c1c;--red-soft:rgba(220,38,38,.09);--input-bg:#fff;--switch-off:#cbd5e1;--on-accent:#fff;
+font-family:system-ui,-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;font-size:13.5px;line-height:1.55;color:var(--text);box-sizing:border-box;max-width:760px;margin:12px 0;padding:20px 22px;background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:0 1px 3px rgba(15,23,42,.05),0 4px 12px rgba(15,23,42,.025)}
+@media (prefers-color-scheme:dark){#hn-card{--surface:#1a2130;--border:#2a3449;--text:#edf2f7;--text-2:#cbd5e1;--text-3:#8fa0b9;--accent:#6382ff;--accent-hover:#7c96ff;--green:#4ade80;--green-soft:rgba(34,197,94,.15);--amber:#fbbf24;--amber-soft:rgba(245,158,11,.16);--red:#f87171;--red-soft:rgba(239,68,68,.16);--input-bg:#131925;--switch-off:#3a465f;--on-accent:#0b1020}}
+#hn-card *{box-sizing:border-box}
+#hn-card .hn-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 14px}
+#hn-card .hn-title{font-size:17px;font-weight:650;margin:0;padding:0;border:0;background:none;line-height:1.3;color:var(--text)}
+#hn-card .hn-pill{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;background:var(--bg);color:var(--text-2)}
+#hn-card .hn-pill.green{background:var(--green-soft);color:var(--green)}
+#hn-card .hn-pill.amber{background:var(--amber-soft);color:var(--amber)}
+#hn-card .hn-pill.red{background:var(--red-soft);color:var(--red)}
+#hn-card dl{display:grid;grid-template-columns:minmax(96px,34%) 1fr;gap:8px 14px;margin:0 0 16px}
+#hn-card dt{color:var(--text-3);margin:0}
+#hn-card dd{margin:0;color:var(--text);word-break:break-all}
+#hn-card code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;background:transparent;color:var(--text)}
+#hn-card .hn-sep{border:0;border-top:1px solid var(--border);margin:16px 0}
+#hn-card .hn-row{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:0 0 12px}
+#hn-card .hn-label{font-weight:600;color:var(--text)}
+#hn-card .hn-hint{font-size:12.5px;color:var(--text-3);margin:4px 0 0}
+#hn-card .hn-switch{position:relative;display:inline-block;width:40px;height:22px;flex:none}
+#hn-card .hn-switch input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+#hn-card .hn-track{position:absolute;inset:0;border-radius:999px;background:var(--switch-off);transition:background .15s}
+#hn-card .hn-track:after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s}
+#hn-card .hn-switch input:checked+.hn-track{background:var(--accent)}
+#hn-card .hn-switch input:checked+.hn-track:after{transform:translateX(18px)}
+#hn-card .hn-switch input:focus-visible+.hn-track{outline:2px solid var(--accent);outline-offset:2px}
+#hn-card .hn-input{width:120px;height:34px;padding:0 10px;border:1px solid var(--border);border-radius:8px;background:var(--input-bg);color:var(--text);font:inherit}
+#hn-card .hn-btn{display:inline-flex;align-items:center;justify-content:center;height:34px;padding:0 16px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);font:inherit;font-weight:600;cursor:pointer;text-decoration:none}
+#hn-card .hn-btn.primary,#hn-card a.hn-btn.primary:link,#hn-card a.hn-btn.primary:visited{background:var(--accent);border-color:var(--accent);color:var(--on-accent)!important}
+#hn-card .hn-btn.primary:hover{background:var(--accent-hover)}
+#hn-card .hn-btn[aria-disabled="true"]{opacity:.55;pointer-events:none}
+#hn-card .hn-actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+#hn-card .hn-note{padding:9px 12px;border-radius:8px;margin:0 0 14px;background:var(--bg);color:var(--text-2)}
+#hn-card .hn-note.green{background:var(--green-soft);color:var(--green)}
+#hn-card .hn-note.amber{background:var(--amber-soft);color:var(--amber)}
+@media (max-width:480px){#hn-card{padding:16px}#hn-card dl{grid-template-columns:1fr}#hn-card dt{margin-top:4px}}
+</style>
 
-<h2><%:HomeNet%></h2>
+<div id="hn-card">
+	<div class="hn-head">
+		<h2 class="hn-title">HomeNet</h2>
+		<% if okstate then %>
+		<span class="hn-pill <%= runtime.state == "运行中" and "green" or "amber" %>"><%=util.pcdata(v(runtime.state))%></span>
+		<% end %>
+	</div>
 
-<div class="cbi-section">
-<h3><%:运行状态%></h3>
-<% if s and s.ok then
-	local runtime = type(s.runtime) == "table" and s.runtime or {}
-%>
-<table class="table">
-	<tr class="tr"><td class="td" width="34%"><%:服务状态%></td><td class="td"><%=util.pcdata(v(runtime.state))%></td></tr>
-	<tr class="tr"><td class="td"><%:当前代际%></td><td class="td"><code><%=util.pcdata(generation or "尚未生成")%></code></td></tr>
-	<tr class="tr"><td class="td"><%:配置模式%></td><td class="td"><%=util.pcdata(mode)%></td></tr>
-<% else %>
-<% if s_err == "denied" then %>
-<p class="alert-message warning"><%:当前账号无权查看（需要 luci-app-homenet 读权限）%></p>
-<% elseif s_err == "unavailable" then %>
-<p class="alert-message warning"><%:不可用：无法以当前登录会话校验权限%></p>
-<% else %>
-<p class="alert-message warning"><%:无法读取状态（ubus:homenet）%></p>
-<% end %>
-<table class="table">
-<% end %>
-	<% if a_ok then %>
-	<tr class="tr"><td class="td" width="34%"><%:安全审计%></td><td class="td"><%:失败%> <strong><%=util.pcdata(v(a.summary.fail))%></strong> · <%:告警%> <strong><%=util.pcdata(v(a.summary.warn))%></strong></td></tr>
-	<% else %>
-	<tr class="tr"><td class="td" width="34%"><%:安全审计%></td><td class="td"><%:审计不可用%></td></tr>
+	<% if flash and flashes[flash] then %>
+	<p class="hn-note <%= flash == "ok" and "green" or "amber" %>" id="hn-flash"><%=util.pcdata(flashes[flash])%></p>
 	<% end %>
-</table>
-<p class="cbi-section-note"><%:本页只读；修改配置请使用 HomeNet 控制台。%></p>
-</div>
 
-<div class="cbi-section">
-<h3><%:HomeNet 控制台%></h3>
-<% if web == "ready" then %>
-<p><a class="btn cbi-button cbi-button-action" id="hn-launch" href="#" data-port="<%=port%>" target="_blank" rel="noopener noreferrer" hidden><%:打开 HomeNet 控制台%></a></p>
-<p class="cbi-section-note" id="hn-launch-note"><%:在浏览器中打开%> <code>http://&lt;<%:路由器 LAN 地址%>&gt;:<%=port%>/</code> <%:，需要用路由器账户登录。%></p>
-<script>
-(function () {
-	var a = document.getElementById('hn-launch');
-	var h = window.location.hostname;
-	if (!a || !(/^[A-Za-z0-9.-]{1,253}$/.test(h) || /^\[[0-9A-Fa-f:.]{2,45}\]$/.test(h))) return;
-	a.setAttribute('href', 'http://' + h + ':' + a.getAttribute('data-port') + '/');
-	a.hidden = false;
-}());
-</script>
-<% elseif web == "denied" then %>
-<p id="hn-web-hint"><%:当前账号无权读取 homenet_web 配置（需要 luci-app-homenet 读权限），无法显示控制台入口。%></p>
-<% elseif web == "disabled" then %>
-<p><%:homenet-web 已安装但未启用（/etc/config/homenet_web 中 enabled 为 0）。%></p>
-<% elseif web == "invalid" then %>
-<p><%:homenet-web 的端口配置无效，服务不会启动；请检查 /etc/config/homenet_web 中的 port。%></p>
-<% else %>
-<p><%:安装 homenet-web 以使用完整控制台：%></p>
-<p><code>opkg install ./homenet-web_*_all.ipk</code></p>
-<% end %>
-</div>
+	<% if not okstate then %>
+	<% if s_err == "denied" then %>
+	<p class="hn-note amber"><%:当前账号无权查看（需要 luci-app-homenet 读权限）%></p>
+	<% elseif s_err == "unavailable" then %>
+	<p class="hn-note amber"><%:不可用：无法以当前登录会话校验权限%></p>
+	<% else %>
+	<p class="hn-note amber"><%:无法读取状态（ubus:homenet）%></p>
+	<% end %>
+	<% end %>
+	<dl>
+		<% if okstate then %>
+		<dt><%:当前代际%></dt><dd><code><%=util.pcdata(generation or "尚未生成")%></code></dd>
+		<dt><%:配置模式%></dt><dd><%=util.pcdata(mode)%></dd>
+		<% end %>
+		<% if a_ok then %>
+		<dt><%:安全审计%></dt><dd><%:失败%> <strong><%=util.pcdata(v(a.summary.fail))%></strong> · <%:告警%> <strong><%=util.pcdata(v(a.summary.warn))%></strong></dd>
+		<% else %>
+		<dt><%:安全审计%></dt><dd><%:审计不可用%></dd>
+		<% end %>
+	</dl>
 
-<p><a href="#" onclick="window.location.reload(); return false;"><%:刷新%></a></p>
+	<hr class="hn-sep">
+
+	<% if w_state == "ready" then %>
+	<form method="post" action="<%=luci.dispatcher.build_url("admin", "services", "homenet", "web")%>" id="hn-web-form">
+		<input type="hidden" name="token" value="<%=token%>">
+		<div class="hn-row">
+			<div>
+				<div class="hn-label" id="hn-en-label"><%:独立控制台%></div>
+				<p class="hn-hint"><%:在局域网地址的单独端口上提供完整的 HomeNet 控制台；只影响该控制台自己的服务。%></p>
+			</div>
+			<label class="hn-switch"><input type="checkbox" name="enabled" value="1" id="hn-en" aria-labelledby="hn-en-label"<%= enabled and " checked" or "" %>><span class="hn-track"></span></label>
+		</div>
+		<div class="hn-row">
+			<label class="hn-label" for="hn-port"><%:端口%></label>
+			<input class="hn-input" type="number" inputmode="numeric" min="1024" max="65535" name="port" id="hn-port" value="<%=port%>">
+		</div>
+		<div class="hn-actions">
+			<button type="submit" class="hn-btn"><%:保存%></button>
+			<a class="hn-btn primary" id="hn-launch" href="#" data-port="<%=port%>" target="_blank" rel="noopener noreferrer"<%= (enabled and running) and "" or ' aria-disabled="true"' %>><%:打开 HomeNet 控制台%></a>
+		</div>
+		<% if not (enabled and running) then %>
+		<p class="hn-hint" id="hn-launch-note"><%= enabled and translate("控制台服务未在运行，保存后会重启。") or translate("独立控制台已关闭；打开开关并保存后可用。") %></p>
+		<% end %>
+	</form>
+	<script>
+	(function () {
+		var a = document.getElementById('hn-launch');
+		var h = window.location.hostname;
+		if (!a || a.getAttribute('aria-disabled') === 'true') return;
+		if (!(/^[A-Za-z0-9.-]{1,253}$/.test(h) || /^\[[0-9A-Fa-f:.]{2,45}\]$/.test(h))) { a.setAttribute('aria-disabled', 'true'); return; }
+		a.setAttribute('href', 'http://' + h + ':' + a.getAttribute('data-port') + '/');
+	}());
+	</script>
+	<% elseif w_state == "denied" then %>
+	<p class="hn-hint" id="hn-web-hint"><%:当前账号无权读取控制台设置（需要 luci-app-homenet 读权限）。%></p>
+	<% else %>
+	<p class="hn-label"><%:安装 homenet-web 以使用完整控制台：%></p>
+	<p><code>opkg install ./homenet-web_*_all.ipk</code></p>
+	<% end %>
+</div>
 
 <%+footer%>

@@ -1151,3 +1151,57 @@ test('v1.5.0 A: a failed recovery shows the settled-health reason, not a generic
   await expect(page.locator('#modalHost')).toContainText('恢复后代理插件被自身停用', { timeout: 30000 });
   await expect(page.locator('#modalHost')).toContainText('RESTORE_FAILED');
 });
+/* ---------------------------------------------------------------- v1.5.0 PR L: embedded LuCI 2 + console entry */
+const HOST_SID = '0123456789abcdef0123456789abcdef';
+test('v1.5.0 L: embedded in LuCI 2 it uses the host session and ubus path, no login, no logout', async ({ page }) => {
+  await reset(page, { hostSession: HOST_SID });
+  await page.goto('/__luci2-host.html');
+  const f = page.frameLocator('#hn');
+  await expect(f.locator('#viewHost .stack')).toBeVisible();
+  await expect(f.locator('#authHost')).toBeEmpty();
+  await expect(f.locator('#btnLogout')).toHaveCount(0);
+  await expect(f.locator('body')).toHaveAttribute('data-embed', 'luci');
+  const st = await state(page);
+  expect(st.counts.login || 0).toBe(0);
+  expect(st.counts.ubusSlash || 0).toBeGreaterThan(0);
+  const html = await page.frame({ url: /index\.html/ })!.content();
+  expect(html).not.toContain(HOST_SID);
+});
+
+test('v1.5.0 L: embedded session expiry asks to reload the router page (no second login form)', async ({ page }) => {
+  await reset(page, { hostSession: HOST_SID });
+  await page.goto('/__luci2-host.html');
+  const f = page.frameLocator('#hn');
+  await expect(f.locator('#viewHost .stack')).toBeVisible();
+  await page.request.post('/__ctl/expire');
+  await f.locator('a.nav-tab[data-tab="maintenance"]').click();
+  await f.locator('#btnPull').click();
+  await expect(f.locator('#btnHostReload')).toBeVisible({ timeout: 15000 });
+  await expect(f.locator('#inpPass')).toHaveCount(0);
+});
+
+test('v1.5.0 L: console entry card toggles and changes the port; conflicts are refused', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('#cardWeb')).toContainText('控制台入口');
+  await expect(page.locator('#webState')).toContainText('已启用');
+  await page.click('#btnWebCfg');
+  await page.fill('#webPort', '7893');
+  await page.click('#webSave');
+  await expect(page.locator('#webPortE')).toContainText('该端口已被占用或保留');
+  expect((await state(page)).counts.webSet || 0).toBe(0);
+  await page.fill('#webPort', '8443');
+  await page.click('#webSave');
+  await expect(page.locator('#cardWeb')).toContainText(':8443/');
+  await page.click('#btnWebCfg');
+  await page.locator('label.switch', { has: page.locator('#webEn') }).click();
+  await page.click('#webSave');
+  await expect(page.locator('#webState')).toContainText('已关闭');
+  expect((await state(page)).counts.webSet).toBe(2);
+});
+
+test('v1.5.0 L: console entry hidden without the capability', async ({ page }) => {
+  await reset(page, { caps: false });
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('#cardWeb')).toHaveCount(0);
+});

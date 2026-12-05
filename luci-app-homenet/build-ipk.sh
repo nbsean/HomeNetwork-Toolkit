@@ -13,7 +13,7 @@ set -eu
 
 PKG_NAME=luci-app-homenet
 PKG_VERSION=1.0.0
-PKG_RELEASE=22
+PKG_RELEASE=23
 PKG_ARCH=all
 
 # "<mode> <destination path> [<symlink target>]"; www/ paths come from htdocs/,
@@ -22,13 +22,12 @@ PKG_ARCH=all
 # conservatively stripped at build time (see strip.awk); git sources stay as is.
 MANIFEST="
 symlink usr/libexec/rpcd/homenet /usr/bin/homenet
+symlink www/luci-static/resources/homenet-web /usr/share/homenet/www
 0644 usr/share/rpcd/acl.d/luci-app-homenet.json
 0644 usr/share/luci/menu.d/luci-app-homenet.json
-0644 www/luci-static/resources/view/homenet/overview.js
-0644 www/luci-static/resources/view/homenet/audit.js
+0644 www/luci-static/resources/view/homenet/console.js
 0644 usr/lib/lua/luci/controller/homenet.lua
 0644 usr/lib/lua/luci/view/homenet/overview.htm
-0644 usr/lib/lua/luci/view/homenet/audit.htm
 "
 
 die() {
@@ -127,7 +126,7 @@ Priority: optional
 Maintainer: HomeNetwork Toolkit
 Architecture: $PKG_ARCH
 Installed-Size: $installed_size
-Description: LuCI status card and homenet-web launcher for HomeNetwork Toolkit
+Description: HomeNet console in LuCI (embedded homenet-web on LuCI 2, status card and console settings on LuCI 1)
 EOF
 
 # postinst/postrm: keep identical to the Makefile defines (see the comment
