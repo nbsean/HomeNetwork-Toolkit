@@ -62,7 +62,7 @@ func fakeBackend() {
 
 func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
 
-const tok = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+const tok = "qa-route-b-token-" + "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX" // synthetic, not hex
 
 func newTest(t *testing.T, mut func(*Config)) (*Server, *httptest.Server) {
 	t.Helper()
