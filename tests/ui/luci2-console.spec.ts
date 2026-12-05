@@ -13,7 +13,7 @@ const SHOTS = path.join(__dirname, 'test-results', 'screens');
 const VIEWPORTS = [{ w: 1440, h: 900 }, { w: 800, h: 900 }, { w: 390, h: 844 }] as const;
 const THEMES = ['light', 'dark', 'bootstrap'] as const;
 
-type Scenario = { web?: string; session?: string };
+type Scenario = { web?: string; session?: string; frameDenyHtml?: boolean };
 
 async function reset(page: Page, s: Scenario = {}) {
   const r = await page.request.post('/__ctl/reset', { data: s });
@@ -25,6 +25,11 @@ async function open(page: Page, s: Scenario = {}, theme: string = 'light'): Prom
   await page.goto(`/luci2.html?theme=${theme}`);
   await expect(page.locator('#view[data-ready="1"]')).toBeVisible();
   return page.frameLocator('#hn-console');
+}
+
+async function consoleFrame(page: Page) {
+  const h = await page.locator('#hn-console').elementHandle();
+  return (await h!.contentFrame())!;
 }
 
 async function log(page: Page) {
@@ -44,10 +49,9 @@ test.describe('embedded console', () => {
     expect(l.log.length).toBeGreaterThan(0);
     expect(l.log.every((e) => e.path === '/ubus/' && e.sidOk)).toBeTruthy();
     expect(l.log.some((e) => e.object === 'session' && e.method === 'login')).toBeFalsy();
-    const src = await page.locator('#hn-console').getAttribute('src');
-    expect(src).toBe('/luci-static/resources/homenet-web/index.html#/overview');
+    expect(await page.locator('#hn-console').getAttribute('src')).toBeNull(); // srcdoc: framed without a .html response
     // the host page holds its own session (L.env); the framed console never writes it into its DOM
-    expect(await page.frame({ url: /homenet-web\/index\.html/ })!.content()).not.toContain(l.sid);
+    expect(await (await consoleFrame(page)).content()).not.toContain(l.sid);
   });
 
   test('every console page opens inside the frame (no navigation of the host)', async ({ page }) => {
@@ -83,7 +87,7 @@ test.describe('embedded console', () => {
     const f = await open(page);
     await expect(f.locator('#viewHost .stack')).toBeVisible();
     expect(external).toEqual([]);
-    const frame = page.frame({ url: /homenet-web\/index\.html/ })!;
+    const frame = (await consoleFrame(page));
     expect(await frame.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie])).toEqual([0, 0, '']);
   });
 });
@@ -97,7 +101,7 @@ test.describe('identical look in every host theme', () => {
       for (const theme of THEMES) {
         const f = await open(page, {}, theme);
         await expect(f.locator('#viewHost .stack')).toBeVisible();
-        const frame = page.frame({ url: /homenet-web\/index\.html/ })!;
+        const frame = (await consoleFrame(page));
         styles.push(await frame.evaluate(() => {
           const pick = (sel: string) => { const el = document.querySelector(sel); if (!el) return 'missing'; const c = getComputedStyle(el); return [c.fontFamily, c.fontSize, c.color, c.backgroundColor].join('|'); };
           return [pick('body'), pick('.topbar'), pick('.nav-tab'), pick('.card'), pick('#selTheme')].join(';');
@@ -112,4 +116,16 @@ test.describe('identical look in every host theme', () => {
       expect(new Set(styles).size, styles.join('\n')).toBe(1);
     });
   }
+});
+
+test('web server sending X-Frame-Options: DENY for .html (GL nginx): console still embedded', async ({ page }) => {
+  const f = await open(page, { frameDenyHtml: true });
+  await expect(f.locator('#viewHost .stack')).toBeVisible();
+  await expect(f.locator('body')).toHaveAttribute('data-embed', 'luci');
+  for (const tab of ['routes', 'maintenance']) {
+    await f.locator(`a.nav-tab[data-tab="${tab}"]`).click();
+    await expect(f.locator(`a.nav-tab[data-tab="${tab}"]`)).toHaveClass(/active/);
+  }
+  const l = await log(page);
+  expect(l.log.every((e) => e.path === '/ubus/' && e.sidOk)).toBeTruthy();
 });

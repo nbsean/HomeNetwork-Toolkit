@@ -11,6 +11,8 @@ const { createDocument } = require('./fake-dom.js');
 
 const VIEW = path.join(__dirname, '..', '..', 'luci-app-homenet', 'htdocs', 'luci-static', 'resources', 'view', 'homenet', 'console.js');
 const SRC = fs.readFileSync(VIEW, 'utf8');
+const PAGE = '<!DOCTYPE html>\n<html><head>\n<link rel="stylesheet" href="app.css">\n</head><body><a class="nav-tab" href="#/routes">x</a>\n' +
+  '<script src="qr.js"></script>\n<script src="app.js"></script>\n</body></html>\n';
 
 function load(fetchImpl) {
 	const doc = createDocument();
@@ -35,23 +37,26 @@ async function render(fetchImpl) {
 	return { node, fetches, byId: (id) => node.find((n) => n.getAttribute && n.getAttribute('id') === id)[0] || null };
 }
 
-test('homenet-web present: one same-origin iframe of the console, nothing else', async () => {
-	const r = await render(() => Promise.resolve({ ok: true }));
+test('homenet-web present: one srcdoc frame of the same-origin console, assets pointed at its directory', async () => {
+	const r = await render(() => Promise.resolve({ ok: true, text: () => Promise.resolve(PAGE) }));
 	assert.equal(r.fetches.length, 1);
 	assert.equal(r.fetches[0].u, '/luci-static/resources/homenet-web/index.html');
-	assert.equal(r.fetches[0].init.method, 'HEAD');
 	assert.equal(r.fetches[0].init.credentials, 'same-origin');
 	const f = r.byId('hn-console');
 	assert.ok(f);
 	assert.equal(f.tagName, 'iframe');
-	assert.equal(f.getAttribute('src'), '/luci-static/resources/homenet-web/index.html#/overview');
-	assert.equal(r.byId('hn-console-missing'), null);
-	// the session id never goes into the frame URL or any attribute
+	assert.equal(f.getAttribute('src'), null);
+	assert.match(f.srcdoc, /href="\/luci-static\/resources\/homenet-web\/app\.css"/);
+	assert.match(f.srcdoc, /src="\/luci-static\/resources\/homenet-web\/app\.js"/);
+	assert.match(f.srcdoc, /href="#\/routes"/, 'route links untouched');
+	assert.ok(!/<base/i.test(f.srcdoc));
 	for (const n of r.node.all()) for (const v of Object.values(n.attrs || {})) assert.ok(!String(v).includes('SSSS'), v);
+	assert.ok(!f.srcdoc.includes('SSSS'));
 });
 
-test('homenet-web absent (404 or network error): install hint, no iframe', async () => {
-	for (const impl of [() => Promise.resolve({ ok: false, status: 404 }), () => Promise.reject(new Error('net'))]) {
+test('homenet-web absent (404, network error, not a page): install hint, no frame', async () => {
+	for (const impl of [() => Promise.resolve({ ok: false, status: 404 }), () => Promise.reject(new Error('net')),
+		() => Promise.resolve({ ok: true, text: () => Promise.resolve('not found') })]) {
 		const r = await render(impl);
 		assert.equal(r.byId('hn-console'), null);
 		assert.ok(r.byId('hn-console-missing'));

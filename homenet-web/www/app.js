@@ -2065,6 +2065,15 @@
     return { route: ROUTES[route] ? route : 'overview' };
   }
 
+  /* v1.5.0: framed by srcdoc (LuCI 2 embed behind a web server that refuses framing .html), the document URL is
+     about:srcdoc and a "#/x" link would resolve against the host page and navigate the frame away. Route links
+     are handled in place: the hash is set on this document, which fires hashchange as usual. */
+  document.addEventListener('click', (e) => {
+    const a = e.target && e.target.closest ? e.target.closest('a[href^="#/"]') : null;
+    if (!a || location.protocol !== 'about:') return;
+    e.preventDefault();
+    location.hash = a.getAttribute('href');
+  });
   window.addEventListener('hashchange', () => {
     S.route = parseHash().route;
     closeModal();

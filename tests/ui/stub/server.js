@@ -28,6 +28,7 @@ const SID = '0a1b2c3d4e5f60718293a4b5c6d7e8f9';
 function defaults() {
 	return {
 		web: 'present',   // 'present' | 'absent' (homenet-web not installed: dangling link -> 404)
+		frameDenyHtml: false, // v1.5.0: GL-style web server adding X-Frame-Options: DENY to every .html
 		session: 'valid'  // 'valid' | 'expired' (every call -32002)
 	};
 }
@@ -130,7 +131,9 @@ function serveFile(req, res, base, rel) {
 		return send(res, 404, 'text/plain', 'not found');
 	fs.readFile(file, (err, data) => {
 		if (err) return send(res, 404, 'text/plain', 'not found');
-		res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+		const h = { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' };
+		if (scn.frameDenyHtml && path.extname(file) === '.html') h['X-Frame-Options'] = 'DENY';
+		res.writeHead(200, h);
 		res.end(req.method === 'HEAD' ? undefined : data);
 	});
 }

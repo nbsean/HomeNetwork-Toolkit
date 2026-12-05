@@ -189,7 +189,7 @@ class TestUiStaticGuard(unittest.TestCase):
             "Self- node naming": "self.render(); selfTest()",
             "region regex": "a || b; 'UI_DENIED'",
             "region code set": "HN.TASK_POLL_MS = 2000; ok",
-            "bare domain": "L.resource('homenet-web/index.html'); 'http://' + h + ':' + port + '/'",
+            "bare domain": "L.resource('homenet-web/'); 'http://' + h + ':' + port + '/'",
             "external URL": "'http://' + h + ':' + port + '/'",
         }
         for label, text in neutral.items():
@@ -201,7 +201,7 @@ class TestUiStaticGuard(unittest.TestCase):
         # the LuCI 1 launcher host is the page's own hostname and the port
         # comes from homenet web_config; no hard-coded address or https link.
         js, htm = _read(CONSOLE_JS), _read(OVERVIEW_HTM)
-        self.assertIn("L.resource('homenet-web/index.html')", js)
+        self.assertIn("L.resource('homenet-web/')", js)
         self.assertNotIn("window.location", js)
         self.assertIn("window.location.hostname", htm)
         self.assertIn('homenet_call("web_config")', htm)
