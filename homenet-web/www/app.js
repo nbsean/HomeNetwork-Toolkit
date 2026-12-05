@@ -938,13 +938,13 @@
                 '<div><span class="listener-meta-label">分流模式</span>' + (ln.routing === 'split_isolated' ? '完整分流并隔离管理口' : '仅回家直连') + '</div>' +
                 '<div><span class="listener-meta-label">外部访问入口</span><span class="mono">' + esc(ln.endpoint_masked || '导出时临时填写') + '</span></div>' +
               '</div></div>' +
+              '<div>' + (ln.has_cred ? '' : '<div class="field-hint" id="rotHint' + i + '" style="text-align:right;margin:0 0 6px;">该入站未保存凭据引用，无法轮换</div>') +
               '<div class="item-actions" style="justify-content:flex-end;">' +
                 '<button type="button" class="btn ghost danger-text sm btn-del-ln" data-idx="' + i + '">删除</button>' +
                 '<button type="button" class="btn sm btn-edit-ln" data-idx="' + i + '">编辑</button>' +
                 '<button type="button" class="btn primary sm btn-exp" data-idx="' + i + '">导出 / 扫码</button>' +
                 '<button type="button" class="btn sm btn-rot" data-idx="' + i + '"' + (ln.has_cred ? '' : ' disabled aria-describedby="rotHint' + i + '"') + '>轮换密钥</button>' +
-              '</div>' +
-              (ln.has_cred ? '' : '<div class="field-hint rot-hint" id="rotHint' + i + '">该入站未保存凭据引用，无法轮换</div>') + '</div>';
+              '</div></div></div>';
           }).join('') +
         '</section>' +
       '</div>';
