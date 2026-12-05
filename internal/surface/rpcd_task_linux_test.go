@@ -147,7 +147,7 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	var m map[string]map[string]any                                 // T-C V2-1: values may be int / table
-	if err := json.Unmarshal(out, &m); err != nil || len(m) != 26 { // v1.6.0 PR C: 25 -> 26  // v1.5.0 PR L: 23 -> 25 // T-C V2-1: 8 -> 13  // T-C V2-2: 13 -> 15  // T-C V2-3: 15 -> 17  // T-C V2-4: 17 -> 20  // T-C V2-5: 20 -> 21  // B4: 21 -> 22  // v1.3 B3b: 22 -> 23
+	if err := json.Unmarshal(out, &m); err != nil || len(m) != 28 { // v1.6.0 PR D: 26 -> 28  // v1.6.0 PR C: 25 -> 26  // v1.5.0 PR L: 23 -> 25 // T-C V2-1: 8 -> 13  // T-C V2-2: 13 -> 15  // T-C V2-3: 15 -> 17  // T-C V2-4: 17 -> 20  // T-C V2-5: 20 -> 21  // B4: 21 -> 22  // v1.3 B3b: 22 -> 23
 		t.Fatalf("list: %s", out)
 	}
 	if m["task_start_rollback"]["snapshot"] != "string" || m["task_status"]["task_id"] != "string" || len(m["task_start_rollback"]) != 1 || len(m["task_status"]) != 1 {

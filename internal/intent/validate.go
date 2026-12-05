@@ -59,6 +59,10 @@ func newValidator(lookup RefLookup) *validator {
 	return v
 }
 
+// v1.6.0 byte budget: kept out of line (called from many sites; inlining
+// copies cost several KiB of router binary).
+//
+//go:noinline
 func (v *validator) add(path, code string) {
 	v.errs = append(v.errs, vault.FieldError{Path: path, Code: code})
 }
@@ -95,6 +99,10 @@ func safeKey(k string) string {
 	return "*"
 }
 
+// v1.6.0 byte budget: kept out of line (called from many sites; inlining
+// copies cost several KiB of router binary).
+//
+//go:noinline
 func join(path, key string) string {
 	if path == "" {
 		return key
@@ -102,6 +110,10 @@ func join(path, key string) string {
 	return path + "." + key
 }
 
+// v1.6.0 byte budget: kept out of line (called from many sites; inlining
+// copies cost several KiB of router binary).
+//
+//go:noinline
 func idx(path string, i int) string { return path + "[" + strconv.Itoa(i) + "]" }
 
 // sensitive is the zero-sensitive gate for every stored string.

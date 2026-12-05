@@ -47,6 +47,9 @@ var windDown = map[string]time.Duration{
 	"vps_cleanup": 0,
 	// B3b: the renew writes nothing on the router either.
 	"vps_renew": 0,
+	// v1.6.0 PR D: adoption writes live state like apply.
+	"adopt":         windDownCap,
+	"adopt_restore": windDownCap,
 }
 
 // progressEvery is how often a running task file is refreshed with log_tail.
