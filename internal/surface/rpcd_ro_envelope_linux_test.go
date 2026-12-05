@@ -86,6 +86,17 @@ func TestEnvelopeTablesFrozenAndMatchSchema(t *testing.T) {
 			t.Fatalf("unknown value %q mapped", unknown)
 		}
 	}
+	for _, c := range vaultFieldCodes() {
+		if !vaultFieldCode(c) {
+			t.Fatalf("vault code %q not passed through", c)
+		}
+	}
+	if vaultFieldCode("brand_new_code") || vaultFieldCode("") { // planted: an unlisted field code never reaches detail_code
+		t.Fatal("unlisted field code passed through")
+	}
+	if e := envelopeOf(map[string]any{"ok": false, "error": "E_VALIDATION", "errors": []any{map[string]any{"path": "x", "code": "brand_new_code"}}}); e["detail_code"] != nil || e["path"] != "x" {
+		t.Fatalf("unlisted field code envelope %v", e)
+	}
 	set := loadContracts(t)
 	if got, want := schemaEnum(t, set, "state"), uniqSorted(frozenStates); !reflect.DeepEqual(got, want) {
 		t.Fatalf("state enum %v, tables %v", got, want)

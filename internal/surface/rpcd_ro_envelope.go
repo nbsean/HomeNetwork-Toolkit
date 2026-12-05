@@ -2,7 +2,11 @@
 
 package surface
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
+)
 
 // §20 (v1.4.0 A1): every rpcd reply that carries "ok" also carries an
 // additive "envelope" with ASCII machine codes, derived from the finished
@@ -48,7 +52,7 @@ func envelopeOf(body map[string]any) map[string]any {
 				if p, _ := e0["path"].(string); p != "" {
 					env["path"] = p
 				}
-				if c, _ := e0["code"].(string); dc == "" && fieldCodeASCII(c) {
+				if c, _ := e0["code"].(string); dc == "" && vaultFieldCode(c) {
 					dc = c
 				}
 			}
@@ -65,17 +69,15 @@ func envelopeOf(body map[string]any) map[string]any {
 	return env
 }
 
-// fieldCodeASCII accepts vault field-error codes (snake case) only.
-func fieldCodeASCII(s string) bool {
-	if s == "" || len(s) > 48 {
-		return false
+// vaultFieldCode accepts exactly the closed vault field-error code set
+// (contracts/envelope.schema.json $defs/detail_code lists the same codes).
+func vaultFieldCode(s string) bool {
+	switch s {
+	case vault.CodeConflict, vault.CodeCount, vault.CodeDuplicate, vault.CodeEnum, vault.CodePattern, vault.CodeRange,
+		vault.CodeRefMissing, vault.CodeRefType, vault.CodeRequired, vault.CodeSensitive, vault.CodeType, vault.CodeUnknownKey:
+		return true
 	}
-	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r == '_' || r >= '0' && r <= '9') {
-			return false
-		}
-	}
-	return true
+	return false
 }
 
 func envelopeStates(method string, d map[string]any) map[string]any {
