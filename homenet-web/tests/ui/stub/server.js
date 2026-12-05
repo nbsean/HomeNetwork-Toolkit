@@ -128,7 +128,7 @@ function taskStatus(p) {
   if (!done) return env('task_status', Object.assign(base, { state: 'running', result_code: null, reason: null }));
   if (t.action === 'vps_renew' && scn.renewReason)
     return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'VPS_RENEW_FAILED', reason: scn.renewReason }));
-  if (t.action === 'sync' && Array.isArray(scn.syncFailLog)) /* real failed v4 compile (owrt-test, v1.4.2 finding) */
+  if (t.action === 'sync' && Array.isArray(scn.syncFailLog)) /* a failed v4 compile as logged on a real router (v1.4.2 finding) */
     return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'ERROR', reason: null, log_tail: scn.syncFailLog }));
   if (t.action === 'apply') appliedRev = t.rev;
   return env('task_status', Object.assign(base, { state: 'succeeded', exit_code: 0, result_code: 'OK', reason: null,
