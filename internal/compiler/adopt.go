@@ -30,6 +30,9 @@ type AdoptInput struct {
 	UCI     map[string]string // openclash.config.* values (selected keys)
 	Running []byte            // the running copy (optional): its extra rule providers are reported as injected
 	Hooks   AdoptHooks
+	// ProviderFiles (v1.6.0 PR V): cached provider files of the
+	// self-hosted providers, by provider name (read on the router).
+	ProviderFiles map[string][]byte
 }
 
 // AdoptHooks are the router-side counts adoption reports (D5).
@@ -205,17 +208,20 @@ type adDoc struct {
 	Airports []adAirport `json:"airports"`
 	RuleSets []adRuleSet `json:"rule_sets,omitempty"`
 	Custom   []adCustom  `json:"custom_rules"`
+	Nodes    []adSelfNode `json:"self_nodes"`
+	Pools    []adPool     `json:"self_pools"`
 	General  struct {
 		IPv6     bool   `json:"ipv6"`
 		FindProc string `json:"find_process_mode,omitempty"`
+		Landing  string `json:"default_landing_pool,omitempty"`
+		LowCost  string `json:"low_cost_pool,omitempty"`
 	} `json:"general"`
+	Sensitive map[string]any `json:"sensitive"`
 }
 
 // adoptFixed is the rest of the adopted intent: no self-hosted nodes, pools,
 // tunnels or listeners; the sensitive groups follow Proxies (no pool).
-const adoptFixed = `{"self_nodes":[],"self_pools":[],"tunnels":[],"personal_ref":null,` +
-	`"inbound":{"enabled":false,"lan_allow":[],"listeners":[]},"sensitive":{"ai":{"pools":[],"fail_closed":false,"fallback":"PROXY"},` +
-	`"hq_ip":{"pools":[],"fail_closed":false,"fallback":"PROXY"}}}`
+const adoptFixed = `{"tunnels":[],"personal_ref":null,"inbound":{"enabled":false,"lan_allow":[],"listeners":[]}}`
 
 type adoptCtx struct {
 	in      AdoptInput
@@ -226,6 +232,7 @@ type adoptCtx struct {
 	rep     adReport
 	creds   []intent.NewCred
 	used    map[string]bool
+	sh      *shState // v1.6.0 PR V: adopted self-hosted nodes
 }
 
 func srcHash(s string) string {
@@ -265,7 +272,19 @@ func Adopt(in AdoptInput) Adoption {
 		d.General.FindProc, a.rep.General.FindProc = "strict", "strict"
 	}
 	airports, ruleSets, custom := d.Airports, d.RuleSets, d.Custom
-	sig := []string{"sensitive_not_isolated"} // no self-hosted landing: sensitive groups follow Proxies
+	// AI / HQ: pinned to the self-hosted landing pool when one was adopted
+	// (airport fallback after it, as before); else they follow Proxies.
+	sens := func(pools []string) map[string]any {
+		return map[string]any{"pools": pools, "fail_closed": false, "fallback": "PROXY"}
+	}
+	d.Nodes, d.Pools = []adSelfNode{}, []adPool{}
+	sig := []string{}
+	if a.selfHostedDoc(&d) {
+		d.Sensitive = map[string]any{"ai": sens([]string{a.sh.sensPool}), "hq_ip": sens([]string{a.sh.sensPool})}
+	} else {
+		d.Sensitive = map[string]any{"ai": sens([]string{}), "hq_ip": sens([]string{})}
+		sig = append(sig, "sensitive_not_isolated")
+	}
 	if len(airports) == 0 {
 		a.drop("airports", "subscription", DropBlocker, "no_upstream", 0)
 	}
@@ -359,9 +378,10 @@ func (a *adoptCtx) subscriptions() []adAirport {
 		row := adSub{Name: name, Src: srcHash(url), Status: "drop"}
 		switch {
 		case scalar(get(get(p, "override"), "dialer-proxy")) != "":
-			a.selfPPs[name] = true
-			row.Reason = "self_hosted_nodes"
-			a.drop("provider:"+name, "self_hosted_provider", DropBlocker, row.Reason, 1)
+			a.selfPPs[name] = true // groups over it are superseded by the v4 pools
+			if !a.selfHosted(name, p, &row) {
+				a.drop("provider:"+name, "self_hosted_provider", DropBlocker, row.Reason, 1)
+			}
 		case !strings.HasPrefix(url, "https://") || len(airports) >= intent.MaxAirports:
 			row.Reason = "unsupported_url"
 			a.drop("provider:"+name, "subscription", DropSignoff, row.Reason, 1)
@@ -513,7 +533,7 @@ func (a *adoptCtx) mapTarget(name string) (string, bool) {
 	if strings.HasPrefix(name, "流媒体-") {
 		return "STREAM", true
 	}
-	if a.groups[name] == nil || a.reachesSelf(name, map[string]bool{}) {
+	if a.groups[name] == nil || (a.reachesSelf(name, map[string]bool{}) && (a.sh == nil || a.selfBlocked())) {
 		return "", false
 	}
 	return "PROXY", true
@@ -552,13 +572,15 @@ func (a *adoptCtx) groupMap() {
 		switch t := businessTarget(n); {
 		case t != "" && t != "DIRECT" && t != "REJECT":
 			row.V4, row.Status = customTargets[t], "carry"
-		case a.reachesSelf(n, map[string]bool{}):
-			row.Status, row.Reason = "drop", "self_hosted_nodes"
-			nd++
 		case strings.HasPrefix(n, "流媒体-"):
 			row.V4 = gStream
 		case n == gNoMatch:
 			row.V4, row.Status = gNoMatch, "carry"
+		case a.reachesSelf(n, map[string]bool{}) && a.sh != nil && len(a.sh.nodes) > 0 && !a.selfBlocked():
+			row.V4 = poolGroupPrefix + "land"
+		case a.reachesSelf(n, map[string]bool{}):
+			row.Status, row.Reason = "drop", "self_hosted_nodes"
+			nd++
 		case len(use) > 0 || regionOf(n) != "":
 			row.V4 = "region"
 		case strings.HasPrefix(n, "前置"):
@@ -575,12 +597,32 @@ func (a *adoptCtx) groupMap() {
 
 func regionOf(name string) string {
 	for _, r := range regionTable {
-		if strings.HasPrefix(name, r.code+"-") || strings.Contains(name, regionZH(r.code)) {
+		if strings.HasPrefix(name, r.code+"-") || strings.Contains(name, regionZH(r.code)) || codeWord(name, r.code) {
 			return r.code
 		}
 	}
 	return ""
 }
+
+// codeWord: the region code as a separate upper-case token ("US 01", "[HK] x").
+func codeWord(name, code string) bool {
+	for i := strings.Index(name, code); i >= 0; {
+		end := i + len(code)
+		before := i == 0 || !isAlnum(name[i-1])
+		after := end == len(name) || !isAlnum(name[end])
+		if before && after {
+			return true
+		}
+		j := strings.Index(name[end:], code)
+		if j < 0 {
+			break
+		}
+		i = end + j
+	}
+	return false
+}
+
+func isAlnum(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' }
 
 func regionZH(code string) string {
 	const t = "HK香港|TW台湾|JP日本|SG新加坡|US美国|KR韩国|GB英国|DE德国"

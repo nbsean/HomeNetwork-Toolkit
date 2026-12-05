@@ -134,3 +134,25 @@ func treeDiff(a, b map[string]string) string {
 	}
 	return ""
 }
+
+// v1.6.0 PR V: the reader feeds the self-hosted provider cache (by the running
+// copy's provider path) into the adoption; a self-hosted provider with a
+// cached vmess node is carried, not a blocker, and nothing secret is printed.
+func TestAdoptPreviewReadsSelfHostedCache(t *testing.T) {
+	a := newAdoptBox(t, "0")
+	src := filepath.Join(a.ocDir, "config", "main.yaml")
+	cfg := "mode: rule\nproxy-providers:\n  P1:\n    type: http\n    url: \"https://" + adoptCanary + "/s\"\n" +
+		"  SELF:\n    type: http\n    url: \"https://" + adoptCanary + "/self\"\n    path: ./proxy_provider/self.yaml\n    override:\n      dialer-proxy: FRONT\n" +
+		"proxy-groups:\n  - name: Proxies\n    type: select\n    proxies: [S, P1-NODE]\n  - name: S\n    type: fallback\n    use: [SELF]\n" +
+		"  - name: FRONT\n    type: select\n    proxies: [P1-NODE]\n  - name: P1-NODE\n    type: url-test\n    use: [P1]\n    filter: \"(?i)hk\"\n" +
+		"rules:\n  - MATCH,Proxies\n"
+	os.WriteFile(src, []byte(cfg), 0o600)
+	os.WriteFile(filepath.Join(a.ocDir, "main.yaml"), []byte(cfg), 0o600)
+	os.MkdirAll(filepath.Join(a.ocDir, "proxy_provider"), 0o700)
+	os.WriteFile(filepath.Join(a.ocDir, "proxy_provider", "self.yaml"), []byte("proxies:\n  - {name: \"US 01\", type: vmess, server: 198.51.100.99, port: 18080, uuid: " + strings.Join([]string{"11111111", "2222", "4333", "8444", "555555555555"}, "-") + ", alterId: 0, cipher: auto, network: http, http-opts: {method: GET, path: [\"/secret-path\"]}}\n"), 0o600)
+	rep := a.ok("adopt_preview", map[string]any{})["report"].(map[string]any)
+	b, _ := json.Marshal(rep)
+	if rep["blockers"] != float64(0) || strings.Contains(string(b), "198.51.100.99") || strings.Contains(string(b), "secret-path") || strings.Contains(string(b), "11111111") {
+		t.Fatalf("report: %s", b)
+	}
+}

@@ -187,6 +187,40 @@ func (e *emitter) node(n selfNode, f map[string]string) error {
 			e.line(6, "headers:")
 			e.kv(8, "Host", q(f["host"]))
 		}
+	case "vmess":
+		// v1.6.0 PR V: AEAD vmess (alterId 0); http = HTTP/1.1 obfuscation
+		// (GET + one path), ws with an optional Host; TLS verified, never
+		// skip-cert-verify.
+		e.kv(4, "type", "vmess")
+		e.kv(4, "server", q(f["server"]))
+		e.kv(4, "port", strconv.Itoa(port))
+		e.kv(4, "uuid", q(f["uuid"]))
+		e.kv(4, "alterId", "0")
+		e.kv(4, "cipher", orDefault(f["cipher"], "auto"))
+		e.kv(4, "udp", "true")
+		if f["tls"] == "true" {
+			e.kv(4, "tls", "true")
+			e.optional("servername", f["sni"])
+		}
+		nw := f["network"]
+		e.kv(4, "network", nw)
+		switch nw {
+		case "http":
+			e.line(4, "http-opts:")
+			e.kv(6, "method", q("GET"))
+			e.kv(6, "path", "["+q(f["path"])+"]")
+			if f["host"] != "" {
+				e.line(6, "headers:")
+				e.kv(8, "Host", "["+q(f["host"])+"]")
+			}
+		case "ws":
+			e.line(4, "ws-opts:")
+			e.kv(6, "path", q(f["path"]))
+			if f["host"] != "" {
+				e.line(6, "headers:")
+				e.kv(8, "Host", q(f["host"]))
+			}
+		}
 	case "anytls", "hysteria2":
 		// Password nodes share one table-driven body; hysteria2 never gets
 		// skip-cert-verify or obfs (its certificate is pinned by fingerprint).

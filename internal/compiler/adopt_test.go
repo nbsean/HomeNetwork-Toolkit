@@ -217,7 +217,7 @@ func TestAdoptMapsRuleSetsRulesAndSubscriptions(t *testing.T) {
 		m := d.(map[string]any)
 		codes[m["id"].(string)] = m["severity"].(string) + ":" + m["code"].(string)
 	}
-	for id, w := range map[string]string{"provider:SELF-HK": "blocker:self_hosted_nodes", "rule:10": "signoff:unmapped_target",
+	for id, w := range map[string]string{"provider:SELF-HK": "blocker:self_hosted_cache_missing", "rule:10": "signoff:unmapped_target",
 		"rule:12": "signoff:unsupported_type", "listeners": "signoff:recreate_after_cutover"} {
 		if codes[id] != w {
 			t.Fatalf("drop %s = %q, want %q (all %v)", id, codes[id], w, codes)
