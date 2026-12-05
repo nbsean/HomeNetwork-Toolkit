@@ -323,6 +323,7 @@
       general: clone(d.general) || {},
       self_nodes: nodes.map(n => ({ id: n.id, region: n.region, mode: n.mode, label: n.label || n.id, via: viewVia(n.via) })),
       self_pools: pools,
+      custom_rules: clone(d.custom_rules || []),
       inbound: {
         enabled: !!ib.enabled, lan_allow: (ib.lan_allow || []).slice(),
         listeners: (ib.listeners || []).map(l => listenerView(l, hostOf))
@@ -381,6 +382,8 @@
         if (p.mode === 'relay' && p.via) { n.via = nextVia(n, p.via); n.mode = 'relay'; } else { n.mode = 'direct'; n.via = null; }
       });
     });
+    /* v1.5.0 F: custom rules (ordered) are written only when edited */
+    if (view.custom_rules && origView && JSON.stringify(view.custom_rules) !== JSON.stringify(origView.custom_rules)) d.custom_rules = clone(view.custom_rules);
     /* v1.5.0 E: node edits (mode / via / region / label) override the pool-level change of the same node */
     const ovn = {};
     ((origView && origView.self_nodes) || []).forEach(n => { ovn[n.id] = n; });

@@ -1326,3 +1326,68 @@ test('v1.5.0 E: editors in English at 390 px have no overflow', async ({ page })
     await page.keyboard.press('Escape');
   }
 });
+
+/* ---------------------------------------------------------------- v1.5.0 PR F: custom rules + finding copy */
+test('v1.5.0 F: custom rules add / edit / reorder / delete; order is kept in the saved intent', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await expect(page.locator('#cardRules')).toContainText('自定义规则（0/256）');
+  const add = async (type: string, value: string, target: string) => {
+    await page.click('#btnAddRule');
+    await page.selectOption('#ruleType', type);
+    await page.fill('#ruleValue', value);
+    await page.selectOption('#ruleTarget', target);
+    await page.click('#ruleSave');
+  };
+  await add('DOMAIN-SUFFIX', 'Example.COM', 'DIRECT');
+  await add('IP-CIDR', '198.51.100.7/24', 'pool:p2');
+  await add('DST-PORT', '5000-5100', 'REJECT');
+  await expect(page.locator('.rule-row')).toHaveCount(3);
+  await page.locator('.btn-rule-up[data-idx="2"]').click();          // REJECT rule moves above the CIDR rule
+  await page.locator('.btn-edit-rule[data-idx="0"]').click();
+  await page.selectOption('#ruleTarget', 'PROXY');
+  await page.click('#ruleSave');
+  await page.locator('.btn-del-rule[data-idx="2"]').click();         // drop the CIDR rule
+  await page.click('#btnValidateApply');
+  await expect.poll(() => sent.some((x) => x.m === 'intent_set')).toBe(true);
+  expect(sent.filter((x) => x.m === 'intent_set').pop()!.p.intent.custom_rules).toEqual([
+    { type: 'DOMAIN-SUFFIX', value: 'example.com', target: 'PROXY' },
+    { type: 'DST-PORT', value: '5000-5100', target: 'REJECT' }
+  ]);
+});
+
+test('v1.5.0 F: rule validation per type, no_resolve only for IP rules, PROCESS-NAME needs process matching', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  await page.click('#btnAddRule');
+  for (const [type, value] of [['DOMAIN', 'bad domain'], ['IP-CIDR', '2001:db8::/32'], ['IP-CIDR6', '10.0.0.0/8'], ['DST-PORT', '70000'], ['GEOIP', 'c n'], ['DOMAIN-KEYWORD', 'a,b']]) {
+    await page.selectOption('#ruleType', type);
+    await page.fill('#ruleValue', value);
+    await page.click('#ruleSave');
+    await expect(page.locator('#ruleValueE')).toBeVisible();
+  }
+  await page.selectOption('#ruleType', 'DOMAIN');
+  await expect(page.locator('#ruleNoResolve')).toBeDisabled();
+  await page.selectOption('#ruleType', 'IP-CIDR');
+  await expect(page.locator('#ruleNoResolve')).toBeEnabled();
+  await page.selectOption('#ruleType', 'PROCESS-NAME');
+  await expect(page.locator('#ruleTypeE')).toContainText('按进程匹配');
+});
+
+test('v1.5.0 F: findings show readable text (pre-check pills and audit table) in zh and en', async ({ page }) => {
+  await reset(page, { caps: true, auditFindings: [{ code: 'relay_spof', severity: 'warn', path: 'self_pools' }, { code: 'tls_bypass', severity: 'fail', path: 'self_nodes[0]' }] });
+  await login(page, { hash: '#/overview' });
+  await page.click('#btnToggleAudit');
+  await expect(page.locator('#viewHost')).toContainText('全部中转池经由同一个上游订阅');
+  await expect(page.locator('#viewHost')).toContainText('跳过了 TLS 证书校验');
+  await page.selectOption('#selLang', 'en');
+  await expect(page.locator('#viewHost')).toContainText('All relay pools go through the same upstream subscription');
+});
+
+test('v1.5.0 F: every compiler and audit code has zh copy and an en translation', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/overview' });
+  const missing = await page.evaluate(() => (window as any).__hnFindingCopyGaps && (window as any).__hnFindingCopyGaps());
+  expect(missing).toEqual([]);
+});

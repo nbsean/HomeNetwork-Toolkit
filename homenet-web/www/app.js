@@ -227,15 +227,75 @@
     outbound_core_version: '代理内核版本过低或无法识别：节点使用的协议需要更新的 Mihomo 正式版内核。请在代理插件中切换到满足要求的正式版内核',
     inbound_rule: '外部回连入口的分流规则不完整',
     inbound_proxy_key: '外部回连入口不应直接指定出口',
+    /* v1.5.0 F: every compiler / audit code (audit_v4, render_report, pre-check) */
+    compile: '策略无法编译，请检查草稿中的配置',
+    compiler_version: '配置由其他版本的编译器生成，请重新检查并生效',
+    config_drift: '运行中的配置与本工具生成的配置不一致（可能被手动修改）',
+    config_missing: '未找到已生成的配置文件',
+    config_unparsable: '运行中的配置文件无法解析',
+    skeleton_missing: '缺少配置骨架模板，请重新安装 homenet',
+    stale_generation: '预检结果已过期，请重新检查',
+    not_applied: '已保存的策略尚未生效',
+    runtime_config_unreadable: '无法读取代理内核正在使用的配置',
+    runtime_drift: '代理内核正在使用的配置与发布的配置不一致',
+    render: '生成配置文本失败',
+    rule_final: '最后一条规则不是兜底规则',
+    rule_order: '规则顺序不符合要求（敏感与自定义规则须在通用规则之前）',
+    rule_target: '规则指向了不存在的策略组',
+    ref_unknown: '引用了不存在的组或节点',
+    graph_limit: '策略组嵌套过深或数量过多',
+    i1_cycle: '策略组之间存在循环引用',
+    i1_include_all: '策略组错误地包含了全部节点',
+    i2_frontend_reaches_self: '中转前置能绕回自建落地，可能形成回环',
+    i3_relay_dialer: '中转节点没有正确的前置拨号',
+    i4_sensitive_reach: '敏感分组可能经过非预期的出口',
+    i4_sensitive_shape: '敏感分组结构不符合隔离要求',
+    i5_dns_drift: '生成的 DNS 设置在重新解析后发生变化',
+    i5_reparse: '生成的配置重新解析失败',
+    i5_rules_drift: '生成的规则在重新解析后发生变化',
+    provider_filter: '订阅节点筛选条件无效',
+    provider_lazy: '订阅健康检查设置不符合要求',
+    relay_spof: '全部中转池经由同一个上游订阅，该订阅故障会同时中断所有中转线路',
+    tls_bypass: '有节点跳过了 TLS 证书校验',
+    inbound_isolation: '外部回连入口未与局域网正确隔离',
+    inbound_route: '外部回连入口的出口设置无效',
+    dns_binding: 'DNS 服务器与出口的绑定不正确',
+    dns_direct_first: '国内 DNS 未优先直连',
+    dns_fallback: 'DNS 兜底设置不正确',
+    dns_group_name: 'DNS 指向了不存在的策略组',
+    dns_missing: '缺少 DNS 设置',
+    dns_respect_rules: 'DNS 未按分流规则解析',
+    dns_ruleset: 'DNS 分流规则集缺失或不正确',
+    dns_suffix: 'DNS 域名后缀规则不正确',
+    dns_target: 'DNS 解析目标不正确',
+    nameserver: 'DNS 服务器地址无效',
+    core_version: '代理内核版本检查',
+    intent_: '保存的策略未通过校验',
     smart_core_mismatch: 'Smart 设置与已安装的代理内核不符：已启用 Smart，但内核不是 Smart 版本（插件启动时会尝试下载 Smart 内核，失败后会停用自身）。请在常规设置中关闭 Smart，或先在插件中安装 Smart 内核'
   };
+  /* v1.5.0 F: readable text of one finding code (live.* prefix and intent_<field code> included) */
+  const FIELD_ZH = { required: '缺少必填项', unknown_key: '含有未知字段', type: '类型错误', range: '超出范围', count: '数量不符合要求', pattern: '格式不正确',
+    enum: '不在可选范围内', duplicate: '存在重复项', ref_missing: '引用不存在', ref_type: '引用类型不匹配', sensitive: '敏感字段不能明文保存', conflict: '与其他设置冲突' };
+  function findingText(code) {
+    const c = String(code || '').replace(/^live\./, '');
+    if (FINDING_ZH[c]) return FINDING_ZH[c];
+    if (c.indexOf('intent_') === 0) return FINDING_ZH.intent_ + (FIELD_ZH[c.slice(7)] ? '：' + FIELD_ZH[c.slice(7)] : '');
+    return '';
+  }
+  window.__hnFindingCopyGaps = () => Object.keys(FINDING_ZH).concat(Object.keys(FIELD_ZH).map(k => FIELD_ZH[k])).filter(k => {
+    const zh = FINDING_ZH[k] || k;
+    if (!window.HomeNetI18n) return true;
+    const was = window.HomeNetI18n.lang(); window.HomeNetI18n.setLang('en');
+    const same = window.HomeNetI18n.tr(zh) === zh; window.HomeNetI18n.setLang(was);
+    return same;
+  });
   /* failed sync: the blocking findings and the warnings of the log tail, readable; raw codes only as a fallback */
   function syncFailHtml(logs) {
     const lines = Array.isArray(logs) ? logs.map(String) : [];
     const errs = [], warns = [];
     lines.forEach(l => {
       const m = l.match(/v4 编译未通过:\s*(.+)$/);
-      if (m) m[1].split(/[\s,，]+/).filter(Boolean).forEach(x => { const c = x.split('@')[0]; errs.push(FINDING_ZH[c] || ('编译检查未通过：' + x)); });
+      if (m) m[1].split(/[\s,，]+/).filter(Boolean).forEach(x => { const c = x.split('@')[0]; errs.push(findingText(c) || ('编译检查未通过：' + x)); });
       else if (/\[ERR\]/.test(l)) errs.push(l.replace(/^\[[^\]]*\]\[ERR\]\s*/, ''));
       else if (/\[WARN\]/.test(l)) warns.push(l.replace(/^\[[^\]]*\]\[WARN\]\s*/, ''));
     });
@@ -575,7 +635,7 @@
               '<span class="pill ' + au.cls + '" id="auditPill">' + esc(au.text) + '</span></div>' +
               (au.error ? '<div class="notice red" id="auditErr"><span>无法读取审计报告，合规状态未知（不视为通过）。请稍后刷新重试。</span></div>' : '<div class="table-wrap"><table class="clean-table"><thead><tr><th style="width:170px;">检查项</th><th style="width:80px;">状态</th><th>说明</th></tr></thead><tbody>' +
                 S.findings.map(f => '<tr><td class="mono">' + esc(f.id) + '</td><td><span class="pill ' + (f.status === 'pass' ? 'green' : (f.status === 'warn' ? 'amber' : 'red')) + '">' +
-                  (f.status === 'pass' ? '通过' : (f.status === 'warn' ? '告警' : '失败')) + '</span></td><td>' + esc(f.detail) + '</td></tr>').join('') +
+                  (f.status === 'pass' ? '通过' : (f.status === 'warn' ? '告警' : '失败')) + '</span></td><td>' + (findingText(f.id) ? esc(findingText(f.id)) + (f.detail ? ' <span class="mono" style="color:var(--text-3);">' + esc(f.detail) + '</span>' : '') : esc(f.detail)) + '</td></tr>').join('') +
               '</tbody></table></div>') + '</section>'
           : '') +
         techDetails() +
@@ -786,6 +846,7 @@
               '<div class="item-meta">' + (n.mode === 'relay' && n.via ? nodeViaText(d, n.via) : '直接连接') + '</div></div>' +
               '<div class="item-actions"><button type="button" class="btn ghost sm btn-edit-node" data-id="' + esc(n.id) + '">编辑</button></div></div>').join('') + '</div>' +
         '</section>' +
+        rulesCard(d) +
       '</div>';
 
     $('btnGeneral').addEventListener('click', openGeneral);
@@ -797,6 +858,17 @@
     }));
     document.querySelectorAll('.btn-edit-node').forEach(b => b.addEventListener('click', () => openNode(b.dataset.id)));
     document.querySelectorAll('.btn-edit-ap').forEach(b => b.addEventListener('click', () => openEditSub(Number(b.dataset.idx))));
+    $('btnAddRule').addEventListener('click', () => openRule(-1));
+    document.querySelectorAll('.btn-edit-rule').forEach(b => b.addEventListener('click', () => openRule(Number(b.dataset.idx))));
+    document.querySelectorAll('.btn-del-rule').forEach(b => b.addEventListener('click', () => { d.custom_rules.splice(Number(b.dataset.idx), 1); render(); }));
+    document.querySelectorAll('.btn-rule-up').forEach(b => b.addEventListener('click', () => {
+      const i = Number(b.dataset.idx); if (i < 1) return;
+      const r = d.custom_rules.splice(i, 1)[0]; d.custom_rules.splice(i - 1, 0, r); render();
+    }));
+    document.querySelectorAll('.btn-rule-down').forEach(b => b.addEventListener('click', () => {
+      const i = Number(b.dataset.idx); if (i >= d.custom_rules.length - 1) return;
+      const r = d.custom_rules.splice(i, 1)[0]; d.custom_rules.splice(i + 1, 0, r); render();
+    }));
     document.querySelectorAll('input[name="preset"]').forEach(r => r.addEventListener('change', () => { d.general.network_preset = r.value; render(); }));
     const ps = $('btnPureSelf');
     if (ps) ps.addEventListener('click', () => {
@@ -822,6 +894,89 @@
       render();
     }));
     document.querySelectorAll('.sel-via').forEach(s => s.addEventListener('change', () => { d.self_pools[Number(s.dataset.idx)].via = s.value; render(); }));
+  }
+
+  /* ---------------------------------------------------------------- v1.5.0 F: custom rules (ordered; first match wins) */
+  const RULE_TYPE_ZH = { DOMAIN: '完整域名', 'DOMAIN-SUFFIX': '域名后缀', 'DOMAIN-KEYWORD': '域名关键词', 'IP-CIDR': 'IPv4 网段', 'IP-CIDR6': 'IPv6 网段',
+    GEOSITE: '地理站点分类', GEOIP: '地理 IP 分类', 'DST-PORT': '目标端口', 'PROCESS-NAME': '进程名' };
+  const RULE_IP = { 'IP-CIDR': 1, 'IP-CIDR6': 1, GEOIP: 1 };
+  function ruleTargetText(d, t) {
+    if (t.indexOf('pool:') === 0) { const p = d.self_pools.find(x => x.id === t.slice(5)); return '落地池 ' + (p ? p.label : t.slice(5)); }
+    return { DIRECT: '直连', REJECT: '拒绝', PROXY: '代理（默认出口）', LOW_COST: '成本优化出口' }[t] || t;
+  }
+  /* client-side check mirrors the backend closed rules; intent_set / sync stay authoritative */
+  function ruleValueErr(type, v) {
+    const dom = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
+    const cidr4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}\/(3[0-2]|[12]?\d)$/;
+    switch (type) {
+      case 'DOMAIN': case 'DOMAIN-SUFFIX': return dom.test(v) ? '' : '域名格式不正确';
+      case 'DOMAIN-KEYWORD': return v && !/[\s,]/.test(v) && v.length <= 128 ? '' : '关键词不能含空格或逗号';
+      case 'PROCESS-NAME': return v && !/[,\/\\]/.test(v) && v.length <= 128 ? '' : '进程名不能含逗号或斜杠';
+      case 'IP-CIDR': return cidr4.test(v) ? '' : '请输入 IPv4 网段，如 192.0.2.0/24';
+      case 'IP-CIDR6': return /^[0-9a-f:]+\/(12[0-8]|1[01]\d|\d?\d)$/i.test(v) && v.indexOf(':') >= 0 && v.indexOf('.') < 0 ? '' : '请输入 IPv6 网段，如 2001:db8::/32';
+      case 'GEOSITE': case 'GEOIP': return /^!?[a-z0-9@!_-]{1,64}$/i.test(v) ? '' : '分类名称不正确';
+      case 'DST-PORT': {
+        const m = v.match(/^(\d{1,5})(?:-(\d{1,5}))?$/); if (!m) return '请输入端口或端口范围，如 443 或 5000-5100';
+        const a = +m[1], b = m[2] ? +m[2] : a; return a >= 1 && b <= 65535 && a <= b ? '' : '端口范围 1–65535';
+      }
+    }
+    return '类型不受支持';
+  }
+  function rulesCard(d) {
+    const rs = d.custom_rules || [];
+    return '<section class="card" id="cardRules"><div class="card-head"><div><h2 class="card-title">自定义规则（' + rs.length + '/256）</h2>' +
+        '<div class="card-sub">按顺序匹配，先匹配者生效；位于内置分流规则之前</div></div>' +
+        '<div class="item-actions"><button type="button" class="btn sm" id="btnAddRule"' + (rs.length >= 256 ? ' disabled' : '') + '>+ 添加规则</button></div></div>' +
+      (rs.length ? '' : '<div class="card-sub">尚无自定义规则。</div>') +
+      '<div class="row-list">' + rs.map((r, i) =>
+        '<div class="item-row rule-row"><div class="item-main"><div class="item-title"><span class="pill">' + (i + 1) + '</span><span class="mono">' + esc(r.value) + '</span></div>' +
+          '<div class="item-meta">' + esc(RULE_TYPE_ZH[r.type] || r.type) + ' → ' + esc(ruleTargetText(d, r.target)) + (r.no_resolve ? ' · 不解析域名' : '') + '</div></div>' +
+          '<div class="item-actions">' +
+            '<button type="button" class="btn ghost sm btn-rule-up" data-idx="' + i + '" aria-label="上移"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
+            '<button type="button" class="btn ghost sm btn-rule-down" data-idx="' + i + '" aria-label="下移"' + (i === rs.length - 1 ? ' disabled' : '') + '>↓</button>' +
+            '<button type="button" class="btn ghost sm btn-edit-rule" data-idx="' + i + '">编辑</button>' +
+            '<button type="button" class="btn ghost danger-text sm btn-del-rule" data-idx="' + i + '">删除</button></div></div>').join('') + '</div></section>';
+  }
+  function openRule(i) {
+    const d = S.draft;
+    d.custom_rules = d.custom_rules || [];
+    const cur = i >= 0 ? d.custom_rules[i] : null;
+    const types = (S.enums && S.enums.rule_types) || Object.keys(RULE_TYPE_ZH);
+    const targets = ['DIRECT', 'REJECT', 'PROXY', 'LOW_COST'].concat(d.self_pools.map(p => 'pool:' + p.id));
+    const procOff = (d.general.find_process_mode || 'off') === 'off';
+    const draw = () => {
+      const t = $('ruleType').value;
+      $('ruleNoResolve').disabled = !RULE_IP[t];
+      if (!RULE_IP[t]) $('ruleNoResolve').checked = false;
+      fieldErr('ruleType', t === 'PROCESS-NAME' && procOff ? '进程名规则需要先在常规设置中开启「按进程匹配」' : '');
+    };
+    openModal(cur ? '编辑规则' : '添加规则',
+      '<div class="field"><label class="field-label" for="ruleType">匹配类型</label><select class="select" id="ruleType">' + types.map(t =>
+        '<option value="' + esc(t) + '"' + ((cur ? cur.type : 'DOMAIN-SUFFIX') === t ? ' selected' : '') + '>' + esc((RULE_TYPE_ZH[t] || t) + ' · ' + t) + '</option>').join('') + '</select>' +
+        '<div class="field-err" id="ruleTypeE" style="display:none;"></div></div>' +
+      '<div class="field"><label class="field-label" for="ruleValue">匹配内容</label><input class="input mono" id="ruleValue" value="' + esc(cur ? cur.value : '') + '" spellcheck="false" maxlength="256">' +
+        '<div class="field-err" id="ruleValueE" style="display:none;"></div></div>' +
+      '<div class="field"><label class="field-label" for="ruleTarget">去向</label><select class="select" id="ruleTarget">' + targets.map(t =>
+        '<option value="' + esc(t) + '"' + ((cur ? cur.target : 'DIRECT') === t ? ' selected' : '') + '>' + esc(ruleTargetText(d, t)) + '</option>').join('') + '</select></div>' +
+      '<label class="check-pill block"><input type="checkbox" id="ruleNoResolve"' + (cur && cur.no_resolve ? ' checked' : '') + '><span>不解析域名（仅 IP 类规则）</span></label>',
+      '<button type="button" class="btn ghost" data-close>取消</button><button type="button" class="btn primary" id="ruleSave">保存到草稿</button>',
+      () => {
+        draw();
+        $('ruleType').addEventListener('change', draw);
+        $('ruleSave').addEventListener('click', () => {
+          const t = $('ruleType').value;
+          let v = $('ruleValue').value.trim();
+          if (t === 'DOMAIN' || t === 'DOMAIN-SUFFIX') v = v.toLowerCase();
+          let ok = fieldErr('ruleValue', ruleValueErr(t, v));
+          ok = fieldErr('ruleType', t === 'PROCESS-NAME' && procOff ? '进程名规则需要先在常规设置中开启「按进程匹配」' : '') && ok;
+          if (!ok) return;
+          if (t === 'IP-CIDR') { const [a, n] = v.split('/'); const m = n === '0' ? 0 : (~0 << (32 - +n)) >>> 0; const ip = a.split('.').reduce((x, o) => (x << 8) + +o, 0) >>> 0; const net = (ip & m) >>> 0; v = [24, 16, 8, 0].map(s => (net >>> s) & 255).join('.') + '/' + n; }
+          const r = { type: t, value: v, target: $('ruleTarget').value };
+          if (RULE_IP[t] && $('ruleNoResolve').checked) r.no_resolve = true;
+          if (cur) d.custom_rules[i] = r; else d.custom_rules.push(r);
+          closeModal(); render();
+        });
+      });
   }
 
   /* ---------------------------------------------------------------- v1.5.0 E: pool / node / subscription editors */
@@ -1040,7 +1195,7 @@
           '<tr><td>上游订阅</td><td>' + (report.subs ? esc(report.subs) + ' 个订阅源' : '0 · 纯自建模式（无订阅兜底组）') + '</td></tr>' +
           '<tr><td>自建落地</td><td>' + esc(report.self_nodes) + ' 个节点 · ' + esc(report.self_pools) + ' 个落地池</td></tr>' +
           '<tr><td>外部回连</td><td>' + esc(report.listeners) + ' 个入口</td></tr>' +
-          (report.findings.length ? '<tr><td>预检提醒</td><td>' + report.findings.map(f => '<span class="pill ' + (f.severity === 'fail' ? 'red' : 'amber') + '" style="margin:0 4px 4px 0;">' + esc(f.code) + '</span>').join('') + '</td></tr>' : '') +
+          (report.findings.length ? '<tr><td>预检提醒</td><td>' + report.findings.map(f => '<div style="margin:0 0 6px;"><span class="pill ' + (f.severity === 'fail' ? 'red' : 'amber') + '" style="margin-right:6px;">' + esc(f.code) + '</span>' + esc(findingText(f.code)) + '</div>').join('') + '</td></tr>' : '') +
         '</tbody></table></div>' +
         (report.can_apply ? '' : '<div class="notice red" style="margin-bottom:10px;"><span>预检发现阻断项，无法应用；请先修正草稿。</span></div>') +
         (spof
