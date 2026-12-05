@@ -574,7 +574,8 @@
 
   function chainHtml(pool, it) {
     if (!pool) return '<span class="flow-chip">家庭设备</span><span class="flow-arrow">→</span><span class="flow-chip primary">上游订阅兜底</span>';
-    const via = pool.mode === 'relay' ? (it.subs.find(a => a.id === pool.via) || { label: pool.via }) : null;
+    const via = pool.mode !== 'relay' ? null : pool.viaRole ? { label: ROLE_ZH[pool.viaRole] || pool.viaRole }
+      : pool.via ? (it.subs.find(a => a.id === pool.via) || { label: pool.via }) : null;
     return '<span class="flow-chip">家庭设备</span><span class="flow-arrow">→</span>' +
       (via ? '<span class="flow-chip">' + esc(via.label) + '</span><span class="flow-arrow">→</span>' : '') +
       '<span class="flow-chip primary">' + esc(pool.label) + '</span><span class="flow-arrow">→</span><span class="flow-chip">目标网站</span>';
