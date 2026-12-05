@@ -1,8 +1,8 @@
 # 更新记录
 
-## 未发布
+## 1.4.0（2026-12-04）
 
-包版本：`homenet` 1.0.0-33，`homenet-web` 1.0.0-4，`luci-app-homenet` 1.0.0-22。
+包版本：`homenet` 1.0.0-33，`homenet-web` 1.0.0-4，`luci-app-homenet` 1.0.0-22；另附独立程序 `homenet-serve`（不在 IPK 中）。`contract` 仍为 2，ubus 方法仍为 23 个，路由器上的 `homenet` 程序 amd64 5,583,032 字节（较 1.3.0 增加 12,288）、arm64 5,308,600 字节（不变）。许可：GPL-3.0-or-later。
 
 - 自 v1.4.0 起，本文件的每个版本条目按软件包分节（`homenet` / `homenet-web` / `luci-app-homenet`，另有 `contracts/`）；客户端契约的单一来源为 [contracts/](contracts/README.md)。
 
@@ -36,6 +36,14 @@
 
 - 状态卡片：当前账号无权读取 `homenet_web` 配置时，显示“当前账号无权读取 homenet_web 配置（需要 luci-app-homenet 读权限），无法显示控制台入口。”，不再误显示安装提示；运行状态与审计行照常显示。LuCI 2 页面按 `uci get` 的返回区分：无权限（ubus 状态 6，或 JSON-RPC -32002）显示上述提示，配置不存在（ubus 状态 4）仍显示安装提示；LuCI 1 页面先以当前登录会话检查 `homenet_web` 的读权限，无权限时显示同一提示。
 
+### 已知问题与限制
+
+- **实机验证覆盖**：v1.4.0 在测试路由器（OpenWrt 21.02 兼容衍生版，LuCI 1 / fw3，aarch64）上升级到本版三个 IPK 后做了只读验证：统一结果信封（状态码、错误码与 `detail_code`）、`capabilities.envelope_v3`、真实 `session.login` 密码登录经 LAN 上的 `homenet-web`、四个页面与新表单在 1440 / 390 宽度下的显示与中英切换（未保存任何修改）、`task_start_probe` 的 `groups` 以 JSON 数组经 ubus 到达并被校验，以及 `homenet-serve` 在路由器回环地址上的令牌认证、方法白名单、SSE 参数校验与退出清理。新表单的保存路径（`intent_set` / `secret_set` / `inbound_rotate` / `secret_delete`）由单元测试与浏览器端到端测试覆盖，未在实机上写入；本版没有对测试 VPS 做实机操作。
+- 路由器 → Nezha 面板 → VPS 的端到端路径与真实 CA 的 ACME 申请仍只由单元测试与 VPS 侧脚本验证（同 1.3.0）。
+- `acme-renew.sh`：对未到期证书执行 `renew --force` 后若回滚，之后的定时续期判为未到期而不会自愈，见 [docs/acme-renew.md](docs/acme-renew.md)。
+- 1.3.0「已知问题」中计划在 1.3.1 修复的各项（加密私钥直接拒绝、部署失败提示、`--uninstall` 清理暂存文件、命令模板路径加引号、控制台载荷断言、归因与并发说明、LuCI 无权读取提示、残余用语）已在本版修复（见上文 homenet / luci-app-homenet 各节）；`.local` SNI 沿用、第 0 条 QUIC 拒绝规则，以及 1.1.0 的 HY2-F2、UDP 端口需手动放行与沿用 1.0.0 的主题问题仍然有效。
+- `homenet-serve` 是可选的独立程序：只提供单个访问令牌，没有多用户、权限分级、TLS 与数据库；默认只监听回环地址，需要远程访问时请经 SSH 隧道。
+- 中英双语：英文由词典逐段替换，部分由多个片段拼成的句子用词较直；用户输入的名称不翻译。
 ## 1.3.0（2026-12-04）
 
 包版本：`homenet` 1.0.0-31，`luci-app-homenet` 1.0.0-21（rpcd ACL 的 admin 组新增 `task_start_acme_renew`；精简为状态卡片与控制台入口），新增 `homenet-web` 1.0.0-2。许可：GPL-3.0-or-later。
