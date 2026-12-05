@@ -621,7 +621,11 @@
     function wireTask(method, p) {
       p = p || {};
       switch (method) {
-        case 'task_start_apply': return p.generation_id ? { generation_id: p.generation_id } : {};
+        case 'task_start_apply': {
+          const o = p.generation_id ? { generation_id: p.generation_id } : {};
+          if (p.confirm_window === '1') o.confirm_window = '1'; // v1.6.0 PR H
+          return o;
+        }
         case 'task_start_vps_deploy': return wireDeploy(p);
         case 'task_start_vps_cleanup': {
           const o = { vps_id: p.vps_id, mode: p.mode, confirm: String(p.confirm), deploy_pat: p.pat };

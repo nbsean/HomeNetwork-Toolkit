@@ -22,7 +22,7 @@ const NOW = '2026-01-01T00:00:00Z';
 const GEN = 'g4-20260101T000000Z-0000000a';
 const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
-  envelope_v3: true, probe_scope: true, smart_toggle: true, vps_cleanup: true, web_config: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
+  envelope_v3: true, probe_scope: true, smart_toggle: true, vps_cleanup: true, web_config: true, adopt: true, rule_sets: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 // intent_get enums: the backend's closed value tables (subset used by the console forms)
 const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: ['memconservative', 'standard'],
   rule_profile: ['standard', 'no_adblock', 'minimal'], listener_modes: ['local', 'public'],
@@ -31,6 +31,7 @@ const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: 
   secret_types: ['url', 'token', 'node', 'domain_list', 'pem_pair', 'endpoint', 'inbound_cred'] };
 
 let scn, sessions, tasks, seq, counts, rev, intentDoc, appliedRev, expireAgain = '', webCfg = {};
+let lastAdoptConfirm = '', lastApplyParams = null; // v1.6.0 PR G
 let extraSecrets = {}, deleted = {}; // secrets written / deleted through the console in this scenario
 const ROUTE_B_TOKEN = 'qa' + '0'.repeat(62); // Route B fixture access token (test only)
 
@@ -70,7 +71,7 @@ function reset(over) {
   // audit: live (saved vs applied revision) | pass | fail | failwarn | compile | livefail | error | malformed | v3
   scn = Object.assign({ contract_max: 3, caps: true, taskPolls: 2, renewReason: 'action_busy', audit: 'live', applied: true, pendingTx: false, pins: false }, over || {});
   sessions = new Set();
-  webCfg = {};
+  webCfg = {}; lastAdoptConfirm = ''; lastApplyParams = null;
   /* v1.5.0 PR L: a LuCI 2 host page session (the embedded console uses it, no login) */
   if (scn.hostSession) sessions.add(scn.hostSession);
   tasks = {};
@@ -94,6 +95,7 @@ function statusBody() {
   });
   if (scn.contract_max) s.contract_max = scn.contract_max;
   if (scn.caps) s.capabilities = JSON.parse(JSON.stringify(CAPS));
+  if (scn.caps && scn.noAdopt) { delete s.capabilities.adopt; delete s.capabilities.rule_sets; }
   return s;
 }
 
@@ -114,6 +116,36 @@ function nezhaStatus() {
       { vps_id: 8, status: 'offline', reason: 'unreachable', last_pull_at: NOW, last_ok_at: null, export_available: false, export: null }
     ]
   });
+}
+
+/* v1.6.0: a synthetic adoption preview in the shape adopt_preview returns */
+function adoptReport() {
+  const blk = !!scn.adoptBlocker;
+  return {
+    ok: true, confirm: 'a1b2c3d4e5f6', blockers: blk ? 1 : 0,
+    invariants: { router_self_proxy: blk ? '1' : '0', router_self_proxy_ok: !blk, enable_redirect_dns: '2', enable_redirect_dns_ok: true, dnsmasq_server_lines: 0, ipv6: true },
+    hooks: { custom_overwrite_lines: 8, custom_dns_servers: 4, enable_custom_dns: '1', action: 'disable_after_backup' },
+    subscriptions: [{ name: 'SUB-A', src: '#1a2b3c4d', status: 'carry', id: 'sub_a', role: 'standard', priority: 1 },
+      { name: 'SUB-B', src: '#5e6f7a8b', status: 'carry', id: 'sub_b', role: 'fallback', priority: 2 },
+      { name: 'SELF-HK', src: '#9c0d1e2f', status: 'drop', reason: 'self_hosted_nodes' }],
+    rule_sets: [{ name: 'ai_non_ip', behavior: 'classical', format: 'text', src: '#0f1e2d3c', status: 'carry', id: 'ai_non_ip' },
+      { name: 'apple_cdn', behavior: 'domain', format: 'text', src: '#4b5a6978', status: 'carry', id: 'apple_cdn' },
+      { name: 'oc-cn-domain', status: 'injected' }],
+    rules: [{ pos: 1, type: 'RULE-SET', match: 'ai_non_ip', target: 'AI专用', v4: 'AI', status: 'carry' },
+      { pos: 2, type: 'DOMAIN-SUFFIX', match: 'domain(len 12)', target: '中国', v4: 'CHINA', status: 'carry' },
+      { pos: 3, type: 'SRC-IP-CIDR', match: 'private cidr/16', target: 'DIRECT', status: 'drop', reason: 'unsupported_type' },
+      { pos: 4, type: 'MATCH', target: 'NO-MATCH', status: 'builtin' }],
+    groups: [{ name: 'Proxies', type: 'select', members: 3, providers: 0, v4: 'Proxies', status: 'carry' },
+      { name: '香港', type: 'fallback', members: 2, providers: 0, v4: 'region', status: 'approx' },
+      { name: '香港-自建', type: 'fallback', members: 0, providers: 1, status: 'drop', reason: 'self_hosted_nodes' }],
+    listeners: [{ type: 'shadowsocks', port: 8848, listen: 'any', status: 'drop', reason: 'recreate_after_cutover' }],
+    uci_diff: [{ key: 'enable_respect_rules', from: '1', to: '0' }],
+    general: { ipv6: true, smart_core: 'keep' }, counts: { rule_sets: 2, custom_rules: 2, airports: 2 },
+    signoff: ['custom_dns_disabled', 'custom_overwrite_disabled', 'sensitive_not_isolated'],
+    drops: (blk ? [{ id: 'router_self_proxy', kind: 'invariant', severity: 'blocker', code: 'router_self_proxy_not_0', count: 1 }] : [])
+      .concat([{ id: 'rule:3', kind: 'rule', severity: 'signoff', code: 'unsupported_type', count: 1 },
+        { id: 'listeners', kind: 'listener', severity: 'signoff', code: 'recreate_after_cutover', count: 1 }])
+  };
 }
 
 function newTask(action, extra) {
@@ -145,7 +177,7 @@ function audit() {
   const body = (findings, extra) => {
     const sum = { fail: 0, warn: 0, info: 0 };
     findings.forEach((x) => { sum[x.severity]++; });
-    return env('audit_v4', Object.assign({ mode: 'v4', pass: !sum.fail, intent_drift: false, generation_id: GEN, findings: findings, summary: sum }, extra || {}));
+    return env('audit_v4', Object.assign({ mode: scn.v3 ? 'v3' : 'v4', pass: !sum.fail, intent_drift: false, generation_id: GEN, findings: findings, summary: sum }, extra || {}));
   };
   if (Array.isArray(scn.auditFindings)) return body(scn.auditFindings); /* v1.5.0 F: arbitrary findings */
   switch (scn.audit) {
@@ -189,7 +221,7 @@ function homenet(method, p) {
     case 'task_status': return taskStatus(p);
     case 'task_start_probe': return newTask('probe');
     case 'task_start_sync': return newTask('sync');
-    case 'task_start_apply': return newTask('apply', { rev: rev });
+    case 'task_start_apply': lastApplyParams = p; return newTask('apply', { rev: rev });
     case 'secret_set':
       if (!p.ref || !p.type) return biz(method, 'E_INVALID_PARAM');
       extraSecrets[p.ref] = p.type;
@@ -212,6 +244,15 @@ function homenet(method, p) {
       deleted[p.ref] = true;
       return env(method, { ref: p.ref, deleted: true });
     }
+    case 'adopt_preview': /* v1.6.0 PR C: redacted preview (synthetic) */
+      if (!scn.caps) return null;
+      return env(method, { report: adoptReport() });
+    case 'task_start_adopt': /* v1.6.0 PR D */
+      if (!scn.caps) return null;
+      counts.adopt = (counts.adopt || 0) + 1;
+      if (!/^[0-9a-f]{12}$/.test(String(p.confirm))) return biz(method, 'E_INVALID_PARAM');
+      lastAdoptConfirm = p.confirm;
+      return newTask('adopt');
     case 'web_config': /* v1.5.0 PR L */
       if (!scn.caps) return null;
       return env(method, Object.assign({ present: true, enabled: true, port: 8090, running: true, reserved_ports: [80, 443, 9090, 7893, 24443] }, webCfg));
@@ -288,7 +329,7 @@ function json(res, obj) {
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://' + HOST);
   if (url.pathname === '/__ctl/health') return json(res, { ok: true });
-  if (url.pathname === '/__ctl/state') return json(res, { counts: counts, sessions: sessions.size });
+  if (url.pathname === '/__ctl/state') return json(res, { counts: counts, sessions: sessions.size, adoptConfirm: lastAdoptConfirm, lastApply: lastApplyParams });
   if (url.pathname === '/__ctl/reset' && req.method === 'POST') { const b = await readBody(req); reset(b ? JSON.parse(b) : {}); return json(res, { ok: true }); }
   if (url.pathname === '/__ctl/expire' && req.method === 'POST') { sessions.clear(); expireAgain = url.searchParams.get('again') || ''; return json(res, { ok: true }); }
   /* Route B emulation (scn.routeB): the homenet-serve REST + SSE surface over the same fixture */
