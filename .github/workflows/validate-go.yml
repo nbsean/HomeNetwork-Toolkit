@@ -157,12 +157,12 @@ jobs:
       - name: multi-arch homenet IPK build + size gate + SIZE_BASE (PR-G4 C6)
         run: |
           set -eu
-          # arm64 -> aarch64_cortex-a53, aarch64_generic; amd64 -> x86_64
+          # arm64 -> aarch64_cortex-a53, aarch64_cortex-a53_neon-vfpv4 (OpenWrt 23.05 IPQ53xx, v1.4.1), aarch64_generic; amd64 -> x86_64
           # (blueprint §1.3 / part 2 C4-a.5; no armv7/mipsel, no qemu rootfs).
           ver=$(sed -n 's/^PKG_VERSION=//p' packaging/homenet/build-ipk.sh)
           rel=$(sed -n 's/^PKG_RELEASE=//p' packaging/homenet/build-ipk.sh)
           : > size-base.txt
-          for pair in arm64:aarch64_cortex-a53 arm64:aarch64_generic amd64:x86_64; do
+          for pair in arm64:aarch64_cortex-a53 arm64:aarch64_cortex-a53_neon-vfpv4 arm64:aarch64_generic amd64:x86_64; do
             arch=${pair%%:*}; pkgarch=${pair#*:}
             sh packaging/homenet/build-ipk.sh "$pkgarch" "./homenet-$arch" "./ipk"
             ipk="./ipk/homenet_${ver}-${rel}_${pkgarch}.ipk"
@@ -185,7 +185,7 @@ jobs:
         run: |
           set -eu
           sleep 2
-          for pair in arm64:aarch64_cortex-a53 arm64:aarch64_generic amd64:x86_64; do
+          for pair in arm64:aarch64_cortex-a53 arm64:aarch64_cortex-a53_neon-vfpv4 arm64:aarch64_generic amd64:x86_64; do
             arch=${pair%%:*}; pkgarch=${pair#*:}
             sh packaging/homenet/build-ipk.sh "$pkgarch" "./homenet-$arch" "$RUNNER_TEMP/ipk-repro"
           done
