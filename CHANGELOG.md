@@ -2,7 +2,7 @@
 
 ## 未发布
 
-包版本：`homenet` 1.0.0-32，`homenet-web` 1.0.0-3，`luci-app-homenet` 1.0.0-22。
+包版本：`homenet` 1.0.0-33，`homenet-web` 1.0.0-4，`luci-app-homenet` 1.0.0-22。
 
 - 自 v1.4.0 起，本文件的每个版本条目按软件包分节（`homenet` / `homenet-web` / `luci-app-homenet`，另有 `contracts/`）；客户端契约的单一来源为 [contracts/](contracts/README.md)。
 
@@ -15,10 +15,12 @@
 - 日志：v3 的 LKG 备份行改为“已备份 N 份有效上游订阅缓存至 LKG 目录: …”。
 - 文档：`docs/acme-renew.md` 新增“部署与续期的并发”一节，说明可能重叠的情形、结果与规避方法。
 - 代码注释用语统一（不影响行为与任何键名）。
+- rpcd：每个带 `ok` 的回复新增顶层 `envelope`（§20 统一结果信封）：`{v, ok, code, detail_code?, path?, data?}`，其中 `code` 为 `ok` 或 `E_*`，`detail_code` / `data.states` 为 ASCII 机器码（如 `task_busy`、`running`、`passive_read_only`）；由同一回复推导，原有键与值全部不变，`contract` 仍为 2。`status` / `intent_get` 的 `capabilities` 新增 `envelope_v3: true`。契约见 `contracts/envelope.schema.json`。
 
 ### homenet-web
 
 - `www/qr.js` 文件头注释改为说明其为本项目编写的离线二维码 SVG 编码器（ISO/IEC 18004 字节模式、ECC-L、V1–V14），保留 SPDX 许可标识。功能不变。
+- 后端声明 `capabilities.envelope_v3` 且信封有效时，运行状态取自 `envelope.data.states.runtime`，错误附带 `detail_code`；旧后端或信封无效时沿用原字段。界面不变。
 
 ### luci-app-homenet
 

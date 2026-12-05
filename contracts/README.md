@@ -12,6 +12,7 @@ This directory is the one place the clients (`luci-app-homenet`, `homenet-web`) 
 | `task_status.schema.json` | `task_status` result envelope (state set, result / warn_codes / attribution) |
 | `task_accepted.schema.json` | the immediate `task_start_*` acceptance (`state: queued`) |
 | `capabilities.schema.json` | the Contract v3 feature map |
+| `envelope.schema.json` | the additive §20 result envelope (top-level `envelope` on every reply that carries `ok`): `{v: 1, ok, code: "ok" \| E_*, detail_code?, path?, data?: {states}}`. Strict (`additionalProperties: false`), closed code sets. Pick `$defs/status_envelope` for `status`, `$defs/audit_envelope` for `audit`, `$defs/plain_envelope` for everything else and every failure. |
 | `error.schema.json` | the standard error envelope: `ok:false`, `error` (plus `code` on config / report methods), optional `errors[]{path, code}` |
 | `acl-groups.json` | the 23 `homenet` methods in the read / diag / admin groups, per-package group names and package extras (homenet-web: `session` `access` / `destroy` in read; luci: `uci get` on `homenet_web`) |
 | `uci-homenet_web.json` | `/etc/config/homenet_web` `main`: `port` (default 8090, 1024–65535, reserved 80 / 443 / 9090) and `enabled` (default 1). The file is not called `config.json` because the repository's sensitive-filename guard refuses that name. |
@@ -29,7 +30,7 @@ The schemas are JSON Schema draft 2020-12, written in a small subset that the te
 
 Any other keyword in a schema fails the tests, so a schema can never claim more than the tests actually check.
 
-The schemas are **permissive for additive fields**: objects keep `additionalProperties: true`. They are **strict** on what clients depend on: required keys, types, the task state set, the finding severity set, the error code set, and the frozen `contract: 2`.
+The reply schemas are **permissive for additive fields**: their objects keep `additionalProperties: true`. The envelope schema is the exception: it is fully strict, because it is the closed machine-code surface. They are **strict** on what clients depend on: required keys, types, the task state set, the finding severity set, the error code set, and the frozen `contract: 2`.
 
 ## Versioning
 
@@ -59,6 +60,14 @@ Rules:
   - An unknown finding severity counts as a failure (fail closed).
   - An unknown task state is shown as failed.
 - **Errors:** the machine code (`error`) is the stable key. Display text is chosen by the client, and `detail` is only a diagnostic.
+
+### The §20 envelope
+
+Every reply that carries `ok` also carries `envelope`, derived from the same reply, so the two never disagree; every legacy key and value is unchanged. Use it only when `capabilities.envelope_v3 === true` **and** it validates; otherwise read the legacy fields.
+
+- `code` is `"ok"` or the reply's `E_*` code; `detail_code` (failures only) maps the English `detail` / `reason`, or the first field-error code; `path` is the first field-error path. An unmapped detail has no `detail_code`.
+- `data.states` (status and audit only) gives ASCII codes for the display state values (`running`, `stopped`, `loaded`, `configured`, `passive_read_only`, ...). If any state value is unknown to the backend table, `data` is omitted entirely, never guessed.
+- New codes are added to the schema in the same PR as the backend table; the tests check the tables, the schema enums and the source literals against each other.
 
 ## Where the contract is checked
 
