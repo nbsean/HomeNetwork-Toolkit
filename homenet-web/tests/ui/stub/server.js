@@ -32,6 +32,7 @@ const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: 
 
 let scn, sessions, tasks, seq, counts, rev, intentDoc, appliedRev, expireAgain = '';
 let extraSecrets = {}, deleted = {}; // secrets written / deleted through the console in this scenario
+const ROUTE_B_TOKEN = 'qa' + '0'.repeat(62); // Route B fixture access token (test only)
 
 function fixtureIntent() {
   const d = { schema_version: 1 };
@@ -271,6 +272,38 @@ http.createServer(async (req, res) => {
   if (url.pathname === '/__ctl/state') return json(res, { counts: counts, sessions: sessions.size });
   if (url.pathname === '/__ctl/reset' && req.method === 'POST') { const b = await readBody(req); reset(b ? JSON.parse(b) : {}); return json(res, { ok: true }); }
   if (url.pathname === '/__ctl/expire' && req.method === 'POST') { sessions.clear(); expireAgain = url.searchParams.get('again') || ''; return json(res, { ok: true }); }
+  /* Route B emulation (scn.routeB): the homenet-serve REST + SSE surface over the same fixture */
+  if (url.pathname === '/api/v1/health') {
+    if (!scn.routeB) { res.writeHead(404); return res.end('not found'); }
+    return json(res, { ok: true, route: 'b' });
+  }
+  if (scn.routeB && url.pathname.indexOf('/api/v1/') === 0) {
+    if (req.headers.authorization !== 'Bearer ' + ROUTE_B_TOKEN) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: false, error: 'E_AUTH', code: 'E_AUTH', envelope: { v: 1, ok: false, code: 'E_AUTH' } }));
+    }
+    counts.rest = (counts.rest || 0) + 1;
+    const m = url.pathname.match(/^\/api\/v1\/call\/([a-z0-9_]+)$/);
+    if (m && req.method === 'POST') {
+      const r = homenet(m[1], JSON.parse(await readBody(req) || '{}'));
+      if (!r) { res.writeHead(404); return res.end('{}'); }
+      withEnvelope(r);
+      return json(res, r);
+    }
+    const e = url.pathname.match(/^\/api\/v1\/tasks\/([A-Za-z0-9-]+)\/events$/);
+    if (e) {
+      counts.sse = (counts.sse || 0) + 1;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+      const tick = () => {
+        const s = homenet('task_status', { task_id: e[1] });
+        res.write('event: status\ndata: ' + JSON.stringify(s) + '\n\n');
+        if (!s.ok || ['succeeded', 'failed', 'recovered', 'recovery_failed', 'timed_out'].includes(s.state)) return res.end();
+        setTimeout(tick, 100);
+      };
+      return tick();
+    }
+    res.writeHead(404); return res.end('{}');
+  }
   if (url.pathname === '/ubus' && req.method === 'POST') {
     const b = JSON.parse(await readBody(req) || '{}');
     const [sid, obj, method, params] = (b.params || []);

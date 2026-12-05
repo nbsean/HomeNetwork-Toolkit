@@ -125,6 +125,110 @@
   }
 
   /* ------------------------------------------------------------------
+     Route B transport: homenet-serve REST + SSE, one Bearer token kept in
+     closure memory only (never storage, never the URL)
+     ------------------------------------------------------------------ */
+  function createRestTransport(opts) {
+    opts = opts || {};
+    const base = opts.base || 'api/v1/';
+    const doFetch = opts.fetch || ((u, i) => g.fetch(u, i));
+    let token = null;
+
+    async function call(method, params) {
+      if (!token) throw new ApiError('E_AUTH', 'not logged in');
+      let res, data;
+      try {
+        res = await doFetch(base + 'call/' + encodeURIComponent(method), {
+          method: 'POST', credentials: 'omit', cache: 'no-store',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify(params || {})
+        });
+        data = await res.json();
+      } catch (e) { throw new ApiError('E_TRANSPORT', 'network error'); }
+      if (res.status === 401) { token = null; throw new ApiError('E_AUTH', 'token rejected'); }
+      if (!data || typeof data !== 'object') throw new ApiError('E_MALFORMED', 'malformed reply');
+      if (data.ok === false) {
+        const code = (typeof data.error === 'string' && data.error) || (typeof data.code === 'string' && data.code) || 'E_UNKNOWN';
+        const errs = Array.isArray(data.errors) ? data.errors.filter(e => e && typeof e.path === 'string') : [];
+        const env = envelopeOf(data);
+        throw new ApiError(code, typeof data.detail === 'string' ? data.detail : code, {
+          detail_code: env && env.code === code && typeof env.detail_code === 'string' ? env.detail_code : undefined,
+          path: errs.length ? errs[0].path : undefined, errors: errs,
+          retry_after_s: typeof data.retry_after_s === 'number' ? Math.ceil(data.retry_after_s) : undefined,
+          reason: typeof data.reason === 'string' ? data.reason : undefined,
+          in_use_by: Array.isArray(data.in_use_by) ? data.in_use_by : undefined
+        });
+      }
+      return data;
+    }
+
+    /* SSE read over fetch: the browser's built-in SSE client cannot send an Authorization header */
+    function subscribe(taskId, onUpdate) {
+      let stopped = false;
+      const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+      const t0 = Date.now();
+      (async () => {
+        try {
+          const res = await doFetch(base + 'tasks/' + encodeURIComponent(taskId) + '/events', {
+            method: 'GET', credentials: 'omit', cache: 'no-store', headers: { Authorization: 'Bearer ' + token }, signal: ctl ? ctl.signal : undefined
+          });
+          if (res.status === 401) { token = null; throw new ApiError('E_AUTH', 'token rejected'); }
+          if (!res.ok || !res.body) throw new ApiError('E_TRANSPORT', 'stream ' + res.status);
+          const rd = res.body.getReader(), dec = new TextDecoder();
+          let buf = '';
+          for (;;) {
+            const { value, done } = await rd.read();
+            if (done || stopped) break;
+            buf += dec.decode(value, { stream: true });
+            let i;
+            while ((i = buf.indexOf('\n\n')) >= 0) {
+              const ev = buf.slice(0, i); buf = buf.slice(i + 2);
+              const line = ev.split('\n').find(l => l.indexOf('data: ') === 0);
+              if (!line || stopped) continue;
+              const r = JSON.parse(line.slice(6));
+              if (r.ok === false) throw new ApiError(r.error || r.code || 'E_UNKNOWN', 'task_status failed');
+              const s = viewTask(r, t0);
+              if (s.state !== 'running') stopped = true;
+              onUpdate(s, null);
+            }
+          }
+        } catch (e) {
+          if (!stopped && !(e && e.name === 'AbortError')) onUpdate(null, e instanceof ApiError ? e : new ApiError('E_TRANSPORT', 'stream error'));
+        }
+      })();
+      return function unsubscribe() { stopped = true; if (ctl) ctl.abort(); };
+    }
+
+    return {
+      kind: 'rest',
+      async login(_username, password) {
+        const t = String(password || '').trim();
+        if (t.length < 32) throw new ApiError('E_AUTH', 'login failed');
+        token = t;
+        try { await call('status', {}); } catch (e) { token = null; throw e.code === 'E_AUTH' ? e : new ApiError('E_AUTH', 'login failed'); }
+        return {};
+      },
+      async logout() { token = null; },
+      isAuthed() { return !!token; },
+      invoke(method, params) { return call(method, params); },
+      subscribe: subscribe
+    };
+  }
+
+  /* Route detection: homenet-serve answers api/v1/health with route "b";
+     uhttpd (Route A) has no such path. */
+  async function detectRoute(fetchImpl) {
+    const f = fetchImpl || ((u, i) => g.fetch(u, i));
+    try {
+      const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+      const tm = ctl ? setTimeout(() => ctl.abort(), 1500) : null;
+      const res = await f('api/v1/health', { cache: 'no-store', credentials: 'omit', signal: ctl ? ctl.signal : undefined });
+      if (tm) clearTimeout(tm);
+      const j = res.ok ? await res.json() : null;
+      return j && j.ok === true && j.route === 'b' ? 'b' : 'a';
+    } catch (_) { return 'a'; }
+  }
+
+  /* ------------------------------------------------------------------
      adapter: backend <-> view model
      ------------------------------------------------------------------ */
   var SUB_KEY = 'airports'; // intent.json data-layer key (v2.1 schema), never rendered
@@ -537,6 +641,6 @@
     };
   }
 
-  g.HomeNetApi = { ApiError, createApiClient, createRpcTransport, listenerView,
+  g.HomeNetApi = { ApiError, createApiClient, createRpcTransport, createRestTransport, detectRoute, listenerView,
     _adapter: { viewCaps, viewStatus, viewIntent, wireIntent, viaRisks, viewAudit, viewTask, viewNezha, wireDeploy, envelopeOf, envStates } };
 })(typeof window !== 'undefined' ? window : globalThis);

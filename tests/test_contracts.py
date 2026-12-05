@@ -204,11 +204,19 @@ class TestOneWayDependencies(unittest.TestCase):
 E_LITERAL = re.compile(r'"(E_[A-Z][A-Z_]*)"')
 
 
-def emitted_error_codes(root: str) -> set[str]:
+# Route B (homenet-serve) is a separate HTTP front end, not the router
+# backend; its transport-layer codes are checked by test_route_b_codes.
+ROUTE_B_DIRS = (os.path.join("internal", "serve"), os.path.join("cmd", "homenet-serve"))
+
+
+def emitted_error_codes(root: str, route_b: bool = False) -> set[str]:
     codes: set[str] = set()
     for top in ("internal", "cmd"):
         for path in glob.glob(os.path.join(root, top, "**", "*.go"), recursive=True):
             if path.endswith("_test.go"):
+                continue
+            rel = os.path.relpath(path, root)
+            if any(rel.startswith(d + os.sep) for d in ROUTE_B_DIRS) != route_b:
                 continue
             with open(path, encoding="utf-8") as f:
                 codes.update(E_LITERAL.findall(f.read()))
@@ -241,6 +249,11 @@ class TestErrorCodeEnum(unittest.TestCase):
         self.assertEqual(got, {"E_BUSY", "E_PLANTED_NEW"})
         self.assertIn("E_PLANTED_NEW", got - schema_error_codes())
 
+    def test_route_b_codes(self) -> None:
+        # transport-layer codes of homenet-serve: the backend enum plus E_AUTH (a 401), nothing else
+        got = emitted_error_codes(REPO, route_b=True)
+        self.assertIn("E_AUTH", got)
+        self.assertEqual(sorted(got - schema_error_codes() - {"E_AUTH"}), [])
 
 if __name__ == "__main__":
     unittest.main()

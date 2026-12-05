@@ -111,7 +111,7 @@ func TestForbiddenImports(t *testing.T) {
 			if p == "C" {
 				t.Errorf("%s: cgo is forbidden", sf.path)
 			}
-			if forbidden[p] {
+			if forbidden[p] && !routeBExempt(sf.pkgPath, p) {
 				t.Errorf("%s: forbidden import %q", sf.path, p)
 			}
 			if p == "syscall" && sf.pkgPath != "internal/platform" {
@@ -120,6 +120,93 @@ func TestForbiddenImports(t *testing.T) {
 			if !isStdlib(p) && !strings.HasPrefix(p, mod) && !allowedThirdParty[p] {
 				t.Errorf("%s: third-party dependency %q (only go.yaml.in/yaml/v3 or gopkg.in/yaml.v3 is allowed)", sf.path, p)
 			}
+		}
+	}
+}
+
+// routeBPkgs are the only packages allowed HTTP / socket imports (v1.4 B4,
+// Route B `homenet-serve`, a separate binary that is never part of a router
+// package). TestRouteBIsolated proves the router binary never reaches them.
+var routeBPkgs = map[string]bool{"internal/serve": true, "cmd/homenet-serve": true}
+
+func routeBExempt(pkgDir, imp string) bool {
+	return routeBPkgs[pkgDir] && (imp == "net/http" || imp == "net")
+}
+
+// TestRouteBIsolated: no package outside routeBPkgs imports a routeBPkgs
+// package (so ./cmd/homenet and everything it reaches stay HTTP-free), and
+// the exemption is exactly two imports in exactly two directories.
+func TestRouteBIsolated(t *testing.T) {
+	mod := "github.com/nbsean/HomeNetwork-Toolkit/"
+	for _, sf := range collect(t) {
+		if routeBPkgs[sf.pkgPath] {
+			continue
+		}
+		for _, imp := range sf.file.Imports {
+			p := strings.TrimPrefix(strings.Trim(imp.Path.Value, `"`), mod)
+			if routeBPkgs[p] {
+				t.Errorf("%s imports Route B package %q (the router binary must stay HTTP-free)", sf.path, p)
+			}
+		}
+	}
+	// transitive: the import closure of cmd/homenet (module-internal edges)
+	edges := map[string]map[string]bool{}
+	for _, sf := range collect(t) {
+		if edges[sf.pkgPath] == nil {
+			edges[sf.pkgPath] = map[string]bool{}
+		}
+		for _, imp := range sf.file.Imports {
+			if p := strings.Trim(imp.Path.Value, `"`); strings.HasPrefix(p, mod) {
+				edges[sf.pkgPath][strings.TrimPrefix(p, mod)] = true
+			}
+		}
+	}
+	reach := func(g map[string]map[string]bool, from string) map[string]bool {
+		seen := map[string]bool{from: true}
+		stack := []string{from}
+		for len(stack) > 0 {
+			n := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			for d := range g[n] {
+				if !seen[d] {
+					seen[d] = true
+					stack = append(stack, d)
+				}
+			}
+		}
+		return seen
+	}
+	closure := reach(edges, "cmd/homenet")
+	if !closure["internal/surface"] || len(closure) < 10 {
+		t.Fatalf("closure walk found too little: %v", closure)
+	}
+	for p := range routeBPkgs {
+		if closure[p] {
+			t.Errorf("router binary closure reaches Route B package %s", p)
+		}
+	}
+	// planted: an edge internal/nezha -> internal/serve would be caught
+	planted := map[string]map[string]bool{}
+	for k, v := range edges {
+		planted[k] = map[string]bool{}
+		for d := range v {
+			planted[k][d] = true
+		}
+	}
+	planted["internal/nezha"]["internal/serve"] = true
+	if !reach(planted, "cmd/homenet")["internal/serve"] {
+		t.Fatal("planted edge not detected by the closure walk")
+	}
+	for _, c := range []struct {
+		dir, imp string
+		want     bool
+	}{
+		{"internal/serve", "net/http", true}, {"cmd/homenet-serve", "net", true},
+		{"internal/serve", "crypto/tls", false}, {"internal/serve", "unsafe", false}, {"internal/serve", "reflect", false},
+		{"internal/surface", "net/http", false}, {"cmd/homenet", "net", false}, {"internal/serve/x", "net/http", false},
+	} {
+		if routeBExempt(c.dir, c.imp) != c.want {
+			t.Errorf("routeBExempt(%q, %q) != %v", c.dir, c.imp, c.want)
 		}
 	}
 }
@@ -166,7 +253,7 @@ func TestExecConfinedToPlatform(t *testing.T) {
 				importsExec = true
 			}
 		}
-		if importsExec && sf.pkgPath != "internal/platform" {
+		if importsExec && sf.pkgPath != "internal/platform" && !routeBPkgs[sf.pkgPath] { // v1.4 B4: Route B execs the router binary
 			t.Errorf("%s: os/exec must only be used in internal/platform", sf.path)
 		}
 	}
@@ -193,7 +280,7 @@ func TestIOConfinedToSurface(t *testing.T) {
 			}
 			return true
 		})
-		if bad && sf.pkgPath != "internal/surface" {
+		if bad && sf.pkgPath != "internal/surface" && !routeBPkgs[sf.pkgPath] { // v1.4 B4: Route B is its own binary
 			t.Errorf("%s: %s I/O must only be used in internal/surface", sf.path, why)
 		}
 		// fmt.Print* calls also count as stdout/stderr I/O.
@@ -204,7 +291,7 @@ func TestIOConfinedToSurface(t *testing.T) {
 						name := se.Sel.Name
 						// Print*/Fprint* write to a stream (I/O); Sprint* only formats.
 						if strings.HasPrefix(name, "Print") || strings.HasPrefix(name, "Fprint") {
-							if sf.pkgPath != "internal/surface" {
+							if sf.pkgPath != "internal/surface" && !routeBPkgs[sf.pkgPath] {
 								t.Errorf("%s: fmt.%s I/O must only be used in internal/surface", sf.path, name)
 							}
 						}
@@ -236,6 +323,7 @@ var internalDeps = map[string][]string{
 	"task":     {"platform", "redact"},
 	"redact":   {},
 	"platform": {},
+	"serve":    {}, // v1.4 B4 Route B: HTTP front end, no internal deps (forwards to the router binary by exec)
 }
 
 // internalImports returns the internal package names (e.g. "txn") a file
@@ -263,11 +351,17 @@ func TestInternalDependencyGraph(t *testing.T) {
 					t.Errorf("%s: cmd/homenet may only import internal/surface, got internal/%s", sf.path, dep)
 				}
 			}
+		case sf.pkgPath == "cmd/homenet-serve": // v1.4 B4: Route B binary
+			for _, dep := range internalImports(sf) {
+				if dep != "serve" && dep != "platform" {
+					t.Errorf("%s: cmd/homenet-serve may only import internal/serve and internal/platform, got internal/%s", sf.path, dep)
+				}
+			}
 		case strings.HasPrefix(sf.pkgPath, "internal/"):
 			pkg := strings.TrimPrefix(sf.pkgPath, "internal/")
 			allowed, known := internalDeps[pkg]
 			if !known {
-				t.Errorf("%s: unknown internal package %q (exactly 12 are allowed)", sf.path, pkg) // T-C V2-4: 11 -> 12
+				t.Errorf("%s: unknown internal package %q (exactly 13 are allowed)", sf.path, pkg) // T-C V2-4: 11 -> 12; v1.4 B4: + serve
 				continue
 			}
 			for _, dep := range internalImports(sf) {
