@@ -216,7 +216,13 @@
       inbound: {
         enabled: !!ib.enabled, lan_allow: (ib.lan_allow || []).slice(),
         listeners: (ib.listeners || []).map(l => listenerView(l, hostOf))
-      }
+      },
+      /* v1.4 B3: the intent nezha section (non-secret refs; the URL and token live in the vault) */
+      nezha: (() => {
+        const n = d.nezha || {};
+        return { enabled: !!n.enabled, panel_ref: n.panel_ref || '', pat_ref: n.pat_ref || '',
+          vps_whitelist: Array.isArray(n.vps_whitelist) ? n.vps_whitelist.slice() : [], tools: Array.isArray(n.tools) ? n.tools.slice() : null };
+      })()
     };
     out.subs = subs.map(a => ({ id: a.id, label: a.label || a.id, priority: a.priority, role: a.role, regions: [], subscription_ref: a.subscription_ref }));
     out.sub_primary = subs.length ? subs[0].id : '';
@@ -252,6 +258,15 @@
       if (JSON.stringify(view.inbound.lan_allow) !== JSON.stringify(oi.lan_allow)) d.inbound.lan_allow = view.inbound.lan_allow.slice();
       const raws = view.inbound.listeners.map(l => l.raw);
       if (JSON.stringify(raws) !== JSON.stringify((oi.listeners || []).map(l => l.raw))) d.inbound.listeners = clone(raws);
+    }
+    /* nezha: only the edited keys are written (tools is read-only in the console) */
+    if (view.nezha && origView && origView.nezha) {
+      const on = origView.nezha, vn = view.nezha;
+      const keys = ['enabled', 'panel_ref', 'pat_ref', 'vps_whitelist'].filter(k => JSON.stringify(vn[k]) !== JSON.stringify(on[k]));
+      if (keys.length) {
+        d.nezha = Object.assign({}, rawDoc.nezha || {});
+        keys.forEach(k => { d.nezha[k] = (k === 'panel_ref' || k === 'pat_ref') ? (vn[k] || null) : clone(vn[k]); });
+      }
     }
     return d;
   }

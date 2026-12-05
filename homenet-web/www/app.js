@@ -1440,6 +1440,7 @@
           ? '<div class="notice" id="noCapsNotice"><span>当前路由器后端未声明 v1.3 能力（contract_max ≥ 3 与 capabilities）：CDN 部署、VPS 清理、证书续期、CA 指纹与网络预设入口已隐藏。</span></div>'
           : '') +
 
+        nezhaCard() +
         '<section class="card"><div class="card-head"><div><h2 class="card-title">VPS 节点同步与一键部署</h2>' +
             '<div class="card-sub">日常拉取仅用只读 PAT；部署使用一次性 PAT 内存直传 · 最近拉取 ' + esc(nz.lkg_at) + '</div></div>' +
             '<div class="item-actions"><button type="button" class="btn sm" id="btnPull">立即拉取状态</button>' +
@@ -1483,6 +1484,7 @@
               '<div class="item-meta">' + esc(s.at) + '</div></div>' +
               '<div class="item-actions"><button type="button" class="btn sm btn-rb" data-id="' + esc(s.id) + '">回滚到此</button></div></div>').join('') + '</div>' +
         '</section>' +
+        secretsCard() +
         techDetails() +
       '</div>';
 
@@ -1493,6 +1495,106 @@
     document.querySelectorAll('.btn-renew').forEach(b => b.addEventListener('click', () => openRenew(ac.hosts[Number(b.dataset.idx)])));
     const cr = $('btnCaReplace'); if (cr) cr.addEventListener('click', openCaReplace);
     document.querySelectorAll('.btn-rb').forEach(b => b.addEventListener('click', () => openRollback(b.dataset.id)));
+    $('btnNezhaCfg').addEventListener('click', openNezhaCfg);
+    document.querySelectorAll('.btn-sdel').forEach(b => b.addEventListener('click', () => openSecretDelete(b.dataset.ref)));
+  }
+
+  /* v1.4 B3: Nezha panel settings (0 B Go). Source of truth = intent_get
+     (nezha section) + secret_list metadata. The panel URL and the read-only
+     token are write-only: an empty field keeps the stored value and sends
+     nothing. tools is shown, never edited. */
+  function nezhaCard() {
+    const n = S.draft.nezha || { enabled: false, vps_whitelist: [] };
+    const url = n.panel_ref ? secretOf(n.panel_ref) : null, tok = n.pat_ref ? secretOf(n.pat_ref) : null;
+    const st = (s) => !s ? '未设置' : (s.configured ? '已保存' + (s.host_masked ? ' · ' + esc(s.host_masked) : '') + (s.fp ? ' · #' + esc(s.fp) : '') : '<span style="color:var(--red);">引用的凭据不存在</span>');
+    return '<section class="card" id="cardNezha"><div class="card-head" style="margin-bottom:0;"><div><div class="card-title-row"><h2 class="card-title">节点面板设置</h2>' +
+        '<span class="pill ' + (n.enabled ? 'green' : '') + '">' + (n.enabled ? '已启用' : '未启用') + '</span></div>' +
+        '<div class="card-sub">面板地址：' + st(url) + ' · 只读令牌：' + st(tok) + ' · 服务器白名单：' + esc(n.vps_whitelist.length ? n.vps_whitelist.join('、') : '—') + '</div></div>' +
+        '<div class="item-actions"><button type="button" class="btn sm" id="btnNezhaCfg">编辑</button></div></div></section>';
+  }
+
+  function openNezhaCfg() {
+    const n = S.draft.nezha;
+    const tools = (n.tools || (S.enums && S.enums.nezha_tools) || []);
+    const spec = [
+      { k: 'enabled', label: '启用节点面板同步', t: 'bool', hint: '启用后需同时配置面板地址与只读令牌' },
+      { k: 'vps_whitelist', label: '服务器 ID 白名单（每行一个正整数，最多 16 个）', t: 'lines' }
+    ];
+    const has = (ref) => !!ref && secretOf(ref).configured;
+    openModal('节点面板设置',
+      '<div class="notice" style="margin-bottom:14px;"><span>面板地址与只读令牌只写不回显：留空表示沿用已保存的值，不会发送。修改写入草稿，需「检查并生效」。</span></div>' +
+      fieldHtml('nz0', spec[0], n.enabled) +
+      '<div class="field"><label class="field-label" for="nzUrl">面板地址（https://…）' + (has(n.panel_ref) ? '；已保存，留空沿用' : '') + '</label>' +
+        '<input class="input mono" id="nzUrl" spellcheck="false" autocomplete="off" placeholder="' + (has(n.panel_ref) ? '已保存（不显示）' : '以 https:// 开头的面板地址') + '">' +
+        '<div class="field-err" id="nzUrlE" style="display:none;"></div></div>' +
+      '<div class="field"><label class="field-label" for="nzTok">只读令牌（PAT）' + (has(n.pat_ref) ? '；已保存，留空沿用' : '') + '</label>' +
+        '<input class="input mono" id="nzTok" type="password" spellcheck="false" autocomplete="off" placeholder="' + (has(n.pat_ref) ? '已保存（不显示）' : '') + '">' +
+        '<div class="field-err" id="nzTokE" style="display:none;"></div></div>' +
+      fieldHtml('nz1', spec[1], n.vps_whitelist.map(String)) +
+      '<div class="field"><span class="field-label">允许调用的只读工具（只读显示）</span><div>' + (tools.length ? tools.map(x => '<span class="pill mono">' + esc(x) + '</span>').join(' ') : '—') + '</div></div>',
+      '<button type="button" class="btn" data-close>取消</button><button type="button" class="btn primary" id="nzSave">保存到草稿</button>',
+      () => $('nzSave').addEventListener('click', () => saveNezhaCfg(spec).catch((e) => { $('nzSave').disabled = false; showError(e); })),
+      () => { ['nzUrl', 'nzTok'].forEach(id => { const el = $(id); if (el) el.value = ''; }); });
+  }
+
+  async function saveNezhaCfg(spec) {
+    const n = S.draft.nezha;
+    const v = formRead('nz', spec);
+    if (!v) return;
+    const errAt = (id, msg) => { const el = $(id); el.style.display = msg ? '' : 'none'; el.textContent = msg || ''; return !msg; };
+    const wl = v.vps_whitelist;
+    const ids = wl.map(s => /^[1-9][0-9]{0,9}$/.test(s) ? Number(s) : NaN);
+    if (!errAt('nz1E', ids.some(x => !(x >= 1 && x <= 2147483647)) ? '每行一个正整数' : (new Set(ids).size !== ids.length ? '有重复的 ID' : (ids.length > 16 ? '最多 16 个' : '')))) return;
+    const url = $('nzUrl').value.trim(), tok = $('nzTok').value.trim();
+    if (!errAt('nzUrlE', url && !/^https?:\/\/[^\s/?#]+/i.test(url) ? '请输入 http(s):// 开头的面板地址' : '')) return;
+    const hasUrl = !!url || (!!n.panel_ref && secretOf(n.panel_ref).configured), hasTok = !!tok || (!!n.pat_ref && secretOf(n.pat_ref).configured);
+    if (!errAt('nzTokE', v.enabled && (!hasUrl || !hasTok) ? '启用前需要面板地址与只读令牌' : '')) return;
+    $('nzSave').disabled = true;
+    const urlRef = n.panel_ref || freeRef('nz_panel'), tokRef = n.pat_ref || freeRef('nz_pat');
+    if (url) await api.mutate('secret_set', { ref: urlRef, type: 'url', value: url });
+    if (tok) await api.mutate('secret_set', { ref: tokRef, type: 'token', value: tok });
+    $('nzUrl').value = ''; $('nzTok').value = '';
+    if (url) n.panel_ref = urlRef;
+    if (tok) n.pat_ref = tokRef;
+    n.enabled = v.enabled;
+    n.vps_whitelist = ids;
+    try { S.secrets = (await api.query('secret_list')).items || S.secrets; } catch (_) { /* metadata refreshes on next load */ }
+    closeModal(); render();
+    toast('已更新节点面板设置（草稿）');
+  }
+
+  /* v1.4 B3: credential store overview; only references the saved intent
+     does not use can be deleted (the backend refuses E_IN_USE otherwise). */
+  const SECRET_TYPE_ZH = { url: '链接', token: '令牌', node: '节点', domain_list: '域名列表', pem_pair: '证书与私钥', endpoint: '公网端点', inbound_cred: '入站凭据' };
+  function secretsCard() {
+    const rows = S.secrets.slice().sort((a, b) => a.ref < b.ref ? -1 : 1);
+    return '<section class="card" id="cardSecrets"><div class="card-head"><div><h2 class="card-title">凭据（' + rows.length + '）</h2>' +
+        '<div class="card-sub">只显示引用名、类型与指纹前缀</div><div class="card-sub" id="sdelHint">标为「使用中」的凭据仍被已保存的配置引用，需先在配置中移除才能删除</div></div></div>' +
+      (rows.length ? '<div class="row-list">' + rows.map((s) => {
+        const used = (s.in_use_by || []).length > 0;
+        return '<div class="item-row"><div class="item-main"><div class="item-title"><span class="mono">' + esc(s.ref) + '</span>' +
+          '<span class="pill">' + esc(SECRET_TYPE_ZH[s.type] || s.type) + '</span>' + (used ? '<span class="pill green">使用中</span>' : '<span class="pill amber">未使用</span>') + '</div>' +
+          '<div class="item-meta">' + (s.host_masked ? esc(s.host_masked) + ' · ' : '') + (s.fp ? '#' + esc(s.fp) : '—') + '</div></div>' +
+          '<div class="item-actions"><button type="button" class="btn ghost danger-text sm btn-sdel" data-ref="' + esc(s.ref) + '"' +
+            (used ? ' disabled aria-describedby="sdelHint"' : '') + '>删除</button></div></div>';
+      }).join('') + '</div>' : '<div class="card-sub">暂无凭据。</div>') +
+    '</section>';
+  }
+  function openSecretDelete(ref) {
+    openModal('删除凭据：' + ref,
+      '<div class="notice red" style="margin-bottom:12px;"><span>删除后不可恢复；该凭据当前未被已保存的配置引用。</span></div>' +
+      '<div class="field"><label class="field-label" for="sdIn">输入引用名 <span class="mono">' + esc(ref) + '</span> 以确认</label><input class="input mono" id="sdIn" autocomplete="off"></div>',
+      '<button type="button" class="btn" data-close>取消</button><button type="button" class="btn danger" id="sdGo" disabled>删除</button>',
+      () => {
+        $('sdIn').addEventListener('input', (e) => { $('sdGo').disabled = e.target.value !== ref; });
+        $('sdGo').addEventListener('click', () => {
+          $('sdGo').disabled = true;
+          api.mutate('secret_delete', { ref: ref }).then(async () => {
+            try { S.secrets = (await api.query('secret_list')).items || []; } catch (_) { S.secrets = S.secrets.filter(s => s.ref !== ref); }
+            closeModal(); render(); toast('已删除凭据 ' + ref);
+          }).catch((e) => { closeModal(); showError(e); });
+        });
+      });
   }
 
   function openRenew(h) {
