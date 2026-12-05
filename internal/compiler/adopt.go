@@ -26,10 +26,10 @@ import (
 
 // AdoptInput is everything adoption reads.
 type AdoptInput struct {
-	Config   []byte            // the active OpenClash YAML (source file)
-	UCI      map[string]string // openclash.config.* values (selected keys)
-	Running  []byte            // the running copy (optional): its extra rule providers are reported as injected
-	Hooks    AdoptHooks
+	Config  []byte            // the active OpenClash YAML (source file)
+	UCI     map[string]string // openclash.config.* values (selected keys)
+	Running []byte            // the running copy (optional): its extra rule providers are reported as injected
+	Hooks   AdoptHooks
 }
 
 // AdoptHooks are the router-side counts adoption reports (D5).

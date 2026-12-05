@@ -6,6 +6,8 @@ package txn
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -175,5 +177,39 @@ func TestSettleRollbackExit3(t *testing.T) {
 	}
 	if ResultReason(ExitRestoreF, e) != "proxy_disabled_after_restore" || ResultReason(ExitOK, e) != "" {
 		t.Fatalf("result reason %q", ResultReason(ExitRestoreF, e))
+	}
+}
+
+// v1.6.0 rehearsal finding: the pre-adoption configuration may not start
+// (here: OpenClash disables itself after the start). AdoptRestore must
+// report RESTORE_FAILED with the settled-health reason, never OK.
+func TestAdoptRestoreRequiresSettledHealth(t *testing.T) {
+	s := newSettleBox(t)
+	s.enable = []string{"1", "0"}
+	s.ids = []runtime.CoreIdentity{s.id("100", "777"), {}}
+	e, k := s.engine()
+	bdir := t.TempDir()
+	e.Env.BackupDir = bdir
+	e.Env.ApplyAllowNonroot = true
+	e.EtcDir = t.TempDir()
+	e.Env.OpenClashInit = filepath.Join(s.bin, "oc-init")
+	writeExec(t, e.Env.OpenClashInit, "#!/bin/sh\nexit 0\n")
+	// uci: the settle box answers enable / config_path; import succeeds
+	writeExec(t, filepath.Join(s.bin, "uci"), "#!/bin/sh\ncase \"$*\" in\n  *openclash.config.enable*) n=$(cat '"+s.bin+"/n' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '"+s.bin+"/n'; [ $n -le 1 ] && echo 1 || echo 0;;\n  *openclash.config.config_path*) echo '"+s.cfg+"';;\n  import*) cat >/dev/null;;\n  *) exit 1;;\nesac\n")
+	dir := filepath.Join(bdir, "adopt-20260101T000000Z")
+	os.MkdirAll(dir, 0o700)
+	src := filepath.Join(t.TempDir(), "main.yaml")
+	files := map[string]string{"uci-openclash.txt": "package openclash\n", "uci-dhcp.txt": "package dhcp\n", "source.yaml": "mode: rule\n", "source.path": src + "\n"}
+	man := ""
+	for n, b := range files {
+		os.WriteFile(filepath.Join(dir, n), []byte(b), 0o600)
+		h := sha256.Sum256([]byte(b))
+		man += hex.EncodeToString(h[:]) + "  " + n + "\n"
+	}
+	os.WriteFile(filepath.Join(dir, "MANIFEST.sha256"), []byte(man), 0o600)
+	writeMarker(filepath.Join(bdir, "adopt-last"), filepath.Base(dir))
+	e.Env.RestoreRoot = "/"
+	if code := e.AdoptRestore(context.Background()); code != ExitRestoreF || e.AdoptReason() != "restore_unhealthy" {
+		t.Fatalf("code=%d reason=%q\n%s", code, e.AdoptReason(), k.text())
 	}
 }

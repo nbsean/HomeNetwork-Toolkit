@@ -252,6 +252,13 @@ func (e *Engine) AdoptRestore(ctx context.Context) int {
 	if !e.runInit(ctx, e.Env.OpenClashInit, "start") || !ok {
 		return e.adoptFail("restore_failed", "恢复接管前配置失败")
 	}
+	// the pre-adoption configuration must actually come up (same settled-health
+	// check as a recovery); a core that fails to start is RESTORE_FAILED.
+	if !e.restoredHealthy(ctx) {
+		e.adoptReason = "restore_unhealthy"
+		e.Err("已写回接管前配置，但代理插件未能稳定运行（" + e.RecoveryReason + "），请手动检查")
+		return ExitRestoreF
+	}
 	e.Log("已恢复接管前配置（" + name + "）")
 	return ExitOK
 }

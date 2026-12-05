@@ -39,7 +39,7 @@ var frozenDetails = map[string]string{
 	"unknown parameter": "unknown_param", "invalid snapshot name": "invalid_snapshot_name",
 	"invalid confirm": "invalid_confirm", "confirm is required": "confirm_required", // v1.6.0 PR D
 	"invalid confirm_window": "invalid_confirm_window", // v1.6.0 PR H
-	"intent.json invalid": "intent_invalid", "stale_generation": "stale_generation",
+	"intent.json invalid":    "intent_invalid", "stale_generation": "stale_generation",
 	"an unfinished transaction exists; only task_start_rollback is allowed": "pending_tx",
 	"cannot resolve own executable":                                         "self_exe_unresolved", "another task is active": "task_busy",
 	"task start failed": "task_start_failed", "task_id is required and must match the task id format": "task_id_invalid",

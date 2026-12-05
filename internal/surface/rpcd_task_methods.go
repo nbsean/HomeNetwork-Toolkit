@@ -51,9 +51,9 @@ func rpcdSignatures() map[string]any {
 		// hardware in Stage 1).
 		"task_start_probe": map[string]any{"scope": "string", "groups": "string"},
 		"task_start_sync":  map[string]any{}, "task_start_apply": map[string]any{"generation_id": "string", "confirm_window": "string"}, // T-C V2-2  // v1.6.0 PR H: + confirm_window ("1")
-		"task_start_rollback":   map[string]any{"snapshot": "string"},
-		"task_status":           map[string]any{"task_id": "string"},
-		"task_start_nezha_pull": map[string]any{}, // T-C V2-4
+		"task_start_rollback":      map[string]any{"snapshot": "string"},
+		"task_status":              map[string]any{"task_id": "string"},
+		"task_start_nezha_pull":    map[string]any{},                    // T-C V2-4
 		"task_start_adopt":         map[string]any{"confirm": "string"}, // v1.6.0 PR D
 		"task_start_adopt_restore": map[string]any{},
 	}
