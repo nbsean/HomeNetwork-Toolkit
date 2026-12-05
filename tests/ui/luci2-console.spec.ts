@@ -122,10 +122,12 @@ test('web server sending X-Frame-Options: DENY for .html (GL nginx): console sti
   const f = await open(page, { frameDenyHtml: true });
   await expect(f.locator('#viewHost .stack')).toBeVisible();
   await expect(f.locator('body')).toHaveAttribute('data-embed', 'luci');
-  for (const tab of ['routes', 'maintenance']) {
+  for (const tab of ['routes', 'maintenance', 'overview', 'maintenance']) {
     await f.locator(`a.nav-tab[data-tab="${tab}"]`).click();
     await expect(f.locator(`a.nav-tab[data-tab="${tab}"]`)).toHaveClass(/active/);
+    await expect(f.locator('a.nav-tab.active')).toHaveCount(1);
   }
+  await expect(f.locator('#cardWeb')).toBeVisible();     // content matches the highlighted tab
   const l = await log(page);
   expect(l.log.every((e) => e.path === '/ubus/' && e.sidOk)).toBeTruthy();
 });

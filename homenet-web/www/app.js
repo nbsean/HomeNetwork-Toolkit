@@ -2072,7 +2072,10 @@
     const a = e.target && e.target.closest ? e.target.closest('a[href^="#/"]') : null;
     if (!a || location.protocol !== 'about:') return;
     e.preventDefault();
-    location.hash = a.getAttribute('href');
+    const r = a.getAttribute('href').replace(/^#\/?/, '');
+    S.route = ROUTES[r] ? r : 'overview';   /* route in place; a srcdoc document does not reliably fire hashchange */
+    try { history.replaceState(null, '', '#/' + S.route); } catch (_) { /* about:srcdoc may refuse */ }
+    closeModal(); render(); window.scrollTo(0, 0);
   });
   window.addEventListener('hashchange', () => {
     S.route = parseHash().route;
