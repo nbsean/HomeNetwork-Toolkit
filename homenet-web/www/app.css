@@ -965,3 +965,5 @@ a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visibl
 .check-stack { display: flex; flex-direction: column; gap: 8px; }
 .btn.ghost:disabled { background: transparent; border-color: transparent; }
 @media (min-width: 640px) { .card-head > div:first-child { flex: 1 1 0; min-width: 0; } }
+/* v1.6.0 G: short identifiers / pill + value cells never break */
+.nowrap { white-space: nowrap; }

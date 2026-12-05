@@ -218,7 +218,17 @@
     core_ambiguous: '恢复后同时存在多个代理内核进程',
     core_config_mismatch: '恢复后代理内核未加载预期的配置文件',
     core_unstable: '恢复后代理内核在观察期内反复重启',
-    controller_unreachable: '恢复后代理内核控制器无响应'
+    controller_unreachable: '恢复后代理内核控制器无响应',
+    /* v1.6.0: adoption / hot reload / maintenance window */
+    stale_preview: '路由器配置在预览后发生变化，请重新预览',
+    blockers: '预览中仍有阻断项',
+    already_v4: '已由本工具管理，无需接管',
+    backup_failed: '接管前备份失败，未做任何修改',
+    sync_failed: '预检未通过，已撤销接管（路由器未改动）',
+    invariant_violation: '接管后关键开关异常，已恢复原配置',
+    hot_reload_reverted: '热重载未通过检查，已恢复上一份配置（未重启）',
+    hot_reload_revert_failed: '热重载恢复失败，请手动检查代理插件（未自动重启）',
+    maintenance_window_required: '此改动需要重启代理插件，请勾选维护窗口确认后再应用'
   };
   function reasonText(r) { return r ? (REASON_ZH[r] || r) : ''; }
   /* v4 compile findings that block a pre-check (code@path in the "[ERR] v4 编译未通过" log line) */
@@ -1202,14 +1212,18 @@
           ? '<div class="notice amber" style="margin-bottom:10px;"><span><strong>relay_spof：</strong>全部中转池经由同一个上游订阅，该订阅故障会同时中断所有中转线路。</span></div>' +
             '<label class="check-pill block" style="margin-bottom:12px;"><input type="checkbox" id="chkSpofAck"' + (ack ? ' checked' : '') + '><span>我已知晓 relay_spof 单点风险，仍然应用</span></label>'
           : '') +
-        '<div class="notice red"><span><strong>断网提醒：</strong>应用将重启代理内核，全屋网络会中断约 <strong>26–38 秒</strong>。若健康检查失败，将自动恢复到 <span class="mono">' + esc(S.generation) + '</span>（额外中断约 13–19 秒）。期间请勿关闭此页面或断电。</span></div>';
+        '<div class="notice red"><span><strong>断网提醒：</strong>应用将重启代理内核，全屋网络会中断约 <strong>26–38 秒</strong>。若健康检查失败，将自动恢复到 <span class="mono">' + esc(S.generation) + '</span>（额外中断约 13–19 秒）。期间请勿关闭此页面或断电。</span></div>' +
+        (hasCap('adopt') ? '<div class="field-hint" style="margin-top:8px;">只改订阅、节点、策略组或规则时，路由器会尝试不重启直接重新加载（不中断网络）；其余改动按上述方式重启。</div>' +
+          '<label class="check-pill block" id="winWrap" style="margin-top:10px;"><input type="checkbox" id="chkWindow"' + (S.window ? ' checked' : '') + '><span>需要重启时，我确认现在是维护窗口</span></label>' : '');
       $('modalFoot').innerHTML = '<button type="button" class="btn" id="vaCancel2">取消</button>' +
         '<button type="button" class="btn primary" id="vaApplyNow"' + ((spof && !ack) || !report.can_apply ? ' disabled' : '') + '>确认应用（' + n + ' 项改动）</button>';
       $('vaCancel2').addEventListener('click', closeModal);
       const ck = $('chkSpofAck');
       if (ck) ck.addEventListener('change', () => { ack = ck.checked; $('vaApplyNow').disabled = !ack || !report.can_apply; });
+      const cw = $('chkWindow'); if (cw) cw.addEventListener('change', () => { S.window = cw.checked; $('winWrap').classList.toggle('sel', cw.checked); });
       $('vaApplyNow').addEventListener('click', () => {
         const params = cand ? { generation_id: cand } : {};
+        if (S.window && hasCap('adopt')) params.confirm_window = '1';
         applying = true;
         closeModal();
         runTask('应用策略代际 ' + cand + '（task_start_apply）', 'task_start_apply', params, {
@@ -1821,6 +1835,98 @@
       });
   }
 
+  /* v1.6.0 PR G: adoption of the router's own proxy plugin configuration
+     (adopt_preview -> per-item sign-off -> task_start_adopt). The preview
+     carries no URL / domain / IP: sources are hash prefixes. */
+  const ADOPT_ST = { carry: ['green', '迁移'], approx: ['amber', '近似迁移'], builtin: ['', '已内置'], unused: ['', '未使用'], injected: ['', '插件注入'], drop: ['red', '不迁移'], ok: ['green', '满足'], bad: ['red', '不满足'] };
+  const ADOPT_CODE_ZH = {
+    self_hosted_nodes: '自建节点由订阅文件提供（经前置拨号），v4 自建节点需在凭据库中录入',
+    unsupported_url: '订阅地址不是 https',
+    unsupported_provider: '规则集类型或格式不受支持',
+    rule_set_dropped: '引用的规则集未迁移',
+    unmapped_target: '去向策略组无法对应到 v4',
+    unsupported_type: '规则类型不受支持',
+    malformed: '规则格式无法识别',
+    recreate_after_cutover: '接管后在「外部回连」中重新创建',
+    self_hosted_groups: '只包含自建节点的策略组',
+    router_self_proxy_not_0: '路由器自身流量走代理（router_self_proxy 必须为 0）',
+    redirect_dns_not_2: 'DNS 重定向方式不是 2',
+    no_upstream: '没有可迁移的上游订阅',
+    too_many_rules: '自定义规则超过上限',
+    sensitive_not_isolated: 'AI / 高质量 IP 分流不再固定到自建落地，改为跟随代理组',
+    custom_overwrite_disabled: '自定义覆写脚本将停用（已备份）',
+    custom_dns_disabled: '自定义 DNS 服务器将停用（已备份）'
+  };
+  function adoptCode(c) { return ADOPT_CODE_ZH[c] || c; }
+  function adoptPill(st) { const p = ADOPT_ST[st] || ['', st]; return '<span class="pill' + (p[0] ? ' ' + p[0] : '') + '">' + esc(p[1]) + '</span>'; }
+
+  function adoptCard() {
+    if (!hasCap('adopt') || (S.audit && S.audit.mode === 'v4')) return '';
+    return '<section class="card" id="cardAdopt"><div class="card-head"><div><h2 class="card-title">接管现有配置</h2>' +
+        '<div class="card-sub">读取路由器上代理插件正在使用的配置，逐项列出迁移到本工具后的对应关系；预览不修改任何设置</div></div>' +
+        '<div class="item-actions"><button type="button" class="btn sm" id="btnAdopt">预览接管</button></div></div></section>';
+  }
+
+  function adoptTable(head, rows) {
+    return '<div class="table-wrap" style="margin-bottom:12px;"><table class="clean-table"><thead><tr>' + head.map(h => '<th>' + esc(h) + '</th>').join('') +
+      '</tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
+  }
+
+  async function openAdopt() {
+    let rep;
+    try { rep = (await api.query('adopt_preview', {})).report; } catch (e) { showError(e); return; }
+    const signs = (rep.signoff || []).map(c => ({ key: 's:' + c, text: adoptCode(c) }))
+      .concat((rep.drops || []).filter(d => d.severity === 'signoff').map(d => ({ key: 'd:' + d.id, text: d.id + ' · ' + adoptCode(d.code) + (d.count > 1 ? '（' + d.count + '）' : '') })));
+    const blockers = (rep.drops || []).filter(d => d.severity === 'blocker');
+    const checked = {};
+    const inv = rep.invariants || {};
+    const body =
+      (blockers.length
+        ? '<div class="notice red" id="adoptBlockers" style="margin-bottom:12px;"><span><strong>阻断项：</strong>' + blockers.map(b => esc(b.id) + ' · ' + esc(adoptCode(b.code))).join('；') + '。解决后重新预览。</span></div>'
+        : '<div class="notice green" style="margin-bottom:12px;"><span>没有阻断项 · 确认码 <span class="mono">' + esc(rep.confirm) + '</span></span></div>') +
+      '<div class="card-sub" style="margin-bottom:6px;">关键开关</div>' +
+      adoptTable(['开关', '当前值', '要求'], [
+        '<tr><td class="mono">router_self_proxy</td><td class="mono">' + esc(inv.router_self_proxy) + '</td><td class="nowrap">' + adoptPill(inv.router_self_proxy_ok ? 'ok' : 'bad') + ' 0</td></tr>',
+        '<tr><td class="mono">enable_redirect_dns</td><td class="mono">' + esc(inv.enable_redirect_dns) + '</td><td class="nowrap">' + adoptPill(inv.enable_redirect_dns_ok ? 'ok' : 'bad') + ' 2</td></tr>',
+        '<tr><td>IPv6</td><td>' + (inv.ipv6 ? '开启' : '关闭') + '</td><td>保持开启</td></tr>']) +
+      '<div class="card-sub" style="margin-bottom:6px;">上游订阅（' + (rep.subscriptions || []).length + '）</div>' +
+      adoptTable(['名称', '来源', '处理'], (rep.subscriptions || []).map(s => '<tr><td class="nowrap">' + esc(s.name) + '</td><td class="mono">' + esc(s.src) + '</td><td>' + adoptPill(s.status) +
+        (s.role ? ' ' + esc(ROLE_ZH[s.role] || s.role) : '') + (s.reason ? ' · ' + esc(adoptCode(s.reason)) : '') + '</td></tr>')) +
+      '<div class="card-sub" style="margin-bottom:6px;">规则集（' + (rep.rule_sets || []).length + '）</div>' +
+      adoptTable(['名称', '类型', '来源', '处理'], (rep.rule_sets || []).map(s => '<tr><td>' + esc(s.name) + '</td><td>' + esc(s.behavior || '—') + '</td><td class="mono">' + esc(s.src || '—') +
+        '</td><td>' + adoptPill(s.status) + '</td></tr>')) +
+      '<details class="adopt-more" style="margin-bottom:12px;"><summary><span>规则（' + (rep.rules || []).length + '）</span> · <span>策略组（' + (rep.groups || []).length + '）</span></summary>' +
+        adoptTable(['#', '类型', '匹配', '去向', '处理'], (rep.rules || []).map(r => '<tr><td>' + esc(r.pos) + '</td><td>' + esc(r.type) + '</td><td class="mono">' + esc(r.match || '') +
+          '</td><td>' + esc(r.target) + (r.v4 ? ' → ' + esc(r.v4) : '') + '</td><td>' + adoptPill(r.status) + (r.reason ? ' · ' + esc(adoptCode(r.reason)) : '') + '</td></tr>')) +
+        adoptTable(['策略组', '类型', '对应', '处理'], (rep.groups || []).map(g => '<tr><td>' + esc(g.name) + '</td><td>' + esc(g.type) + '</td><td>' + esc(g.v4 === 'region' ? '地区组' : (g.v4 || '—')) +
+          '</td><td>' + adoptPill(g.status) + '</td></tr>')) +
+        adoptTable(['受管开关', '当前', '接管后'], (rep.uci_diff || []).map(u => '<tr><td class="mono">' + esc(u.key) + '</td><td class="mono">' + esc(u.from || '—') + '</td><td class="mono">' + esc(u.to) + '</td></tr>')) +
+      '</details>' +
+      (signs.length ? '<div class="card-sub" style="margin-bottom:6px;">逐项确认（' + signs.length + '）</div>' + signs.map((s, i) =>
+        '<label class="check-pill block adopt-sign" style="margin-bottom:6px;"><input type="checkbox" data-k="' + esc(s.key) + '" id="adoptSign' + i + '"><span>' + esc(s.text) + '</span></label>').join('') : '') +
+      '<label class="check-pill block danger-sel" id="adoptWinWrap" style="margin:10px 0 0;"><input type="checkbox" id="adoptWin"><span>我确认现在是维护窗口：接管会重启代理插件，全屋 DNS 与网络会中断约 30 秒；失败会自动恢复原配置</span></label>';
+    openModal('接管现有配置 · 预览', body,
+      '<button type="button" class="btn ghost" data-close>取消</button><button type="button" class="btn primary" id="adoptGo" disabled>确认接管</button>',
+      () => {
+        const go = $('adoptGo');
+        const upd = () => {
+          const all = signs.every(s => checked[s.key]);
+          go.disabled = !!blockers.length || !all || !$('adoptWin').checked;
+        };
+        document.querySelectorAll('.adopt-sign input').forEach(el => el.addEventListener('change', () => {
+          checked[el.dataset.k] = el.checked; el.closest('label').classList.toggle('sel', el.checked); upd();
+        }));
+        $('adoptWin').addEventListener('change', (ev) => { $('adoptWinWrap').classList.toggle('sel', ev.target.checked); upd(); });
+        go.addEventListener('click', () => {
+          go.disabled = true;
+          closeModal();
+          runTask('接管现有配置（task_start_adopt）', 'task_start_adopt', { confirm: rep.confirm }, {
+            onDone: (snap) => { if (snap.state === 'ok') toast('已接管：现在由本工具管理'); else toast('接管未完成，已恢复原配置：' + (snap.reason ? reasonText(snap.reason) : (snap.result_code || snap.state))); }
+          }).catch(showError);
+        });
+      });
+  }
+
   function renderMaintenance() {
     const nz = S.nezha || { vps: [], lkg_at: '—', configured: false };
     const c = caps();
@@ -1878,6 +1984,7 @@
               '<div class="item-meta">' + esc(s.at) + '</div></div>' +
               '<div class="item-actions"><button type="button" class="btn sm btn-rb" data-id="' + esc(s.id) + '">回滚到此</button></div></div>').join('') + '</div>' +
         '</section>' +
+        adoptCard() +
         webCard() +
         secretsCard() +
         techDetails() +
@@ -1892,6 +1999,7 @@
     document.querySelectorAll('.btn-rb').forEach(b => b.addEventListener('click', () => openRollback(b.dataset.id)));
     $('btnNezhaCfg').addEventListener('click', openNezhaCfg);
     const wc = $('btnWebCfg'); if (wc) wc.addEventListener('click', openWebCfg);
+    const ad = $('btnAdopt'); if (ad) ad.addEventListener('click', openAdopt);
     document.querySelectorAll('.btn-sdel').forEach(b => b.addEventListener('click', () => openSecretDelete(b.dataset.ref)));
   }
 

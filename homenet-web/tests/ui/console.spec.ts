@@ -1391,3 +1391,79 @@ test('v1.5.0 F: every compiler and audit code has zh copy and an en translation'
   const missing = await page.evaluate(() => (window as any).__hnFindingCopyGaps && (window as any).__hnFindingCopyGaps());
   expect(missing).toEqual([]);
 });
+
+/* ---------------------------------------------------------------- v1.6.0 PR G: adoption preview / sign-off / window */
+test('v1.6.0 G: no adoption entry once the router is on v4, or without the capability', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('#cardAdopt')).toHaveCount(0);
+});
+
+test('v1.6.0 G: no adoption entry without the adopt capability', async ({ page }) => {
+  await reset(page, { caps: true, v3: true, noAdopt: true });
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('#viewHost .stack')).toBeVisible();
+  await expect(page.locator('#cardAdopt')).toHaveCount(0);
+});
+
+test('v1.6.0 G: adoption preview shows hashes only; every sign-off + window gates the start', async ({ page }) => {
+  await reset(page, { caps: true, v3: true });
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('#cardAdopt')).toBeVisible();
+  await page.click('#btnAdopt');
+  const modal = page.locator('#modalHost .modal-card');
+  await expect(modal).toBeVisible();
+  const text = await modal.innerText();
+  expect(text).toContain('#1a2b3c4d');
+  expect(text).not.toMatch(/https?:\/\//);
+  const go = page.locator('#adoptGo');
+  await expect(go).toBeDisabled();
+  const signs = page.locator('.adopt-sign input');
+  const n = await signs.count();
+  expect(n).toBe(5);                                                     // 3 sign-offs + 2 sign-off drops
+  for (let i = 0; i < n; i++) await signs.nth(i).check();
+  await expect(go).toBeDisabled();                                       // window not confirmed yet
+  await page.check('#adoptWin');
+  await expect(go).toBeEnabled();
+  await signs.nth(0).uncheck();
+  await expect(go).toBeDisabled();
+  await signs.nth(0).check();
+  await go.click();
+  await expect.poll(async () => (await (await page.request.get('/__ctl/state')).json()).adoptConfirm).toBe('a1b2c3d4e5f6');
+});
+
+test('v1.6.0 G: a blocker keeps the adoption disabled', async ({ page }) => {
+  await reset(page, { caps: true, v3: true, adoptBlocker: true });
+  await login(page, { hash: '#/maintenance' });
+  await page.click('#btnAdopt');
+  await expect(page.locator('#adoptBlockers')).toBeVisible();
+  for (const el of await page.locator('.adopt-sign input').all()) await el.check();
+  await page.check('#adoptWin');
+  await expect(page.locator('#adoptGo')).toBeDisabled();
+  expect((await state(page)).counts.adopt || 0).toBe(0);
+});
+
+test('v1.6.0 G: apply sends confirm_window only when ticked', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#vaApplyNow')).toBeVisible();
+  await page.check('#chkSpofAck');
+  await expect(page.locator('#chkWindow')).toBeVisible();
+  await page.check('#chkWindow');
+  await page.click('#vaApplyNow');
+  await expect.poll(async () => (await (await page.request.get('/__ctl/state')).json()).lastApply).toMatchObject({ confirm_window: '1' });
+});
+
+test('v1.6.0 G: adoption preview in English at 390 px has no overflow', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await reset(page, { caps: true, v3: true });
+  await login(page, { hash: '#/maintenance' });
+  await page.selectOption('#selLang', 'en');
+  await expect(page.locator('#cardAdopt')).toContainText('Adopt the existing configuration');
+  await page.click('#btnAdopt');
+  await expect(page.locator('#modalHost .modal-card')).toContainText('Confirm each item');
+  const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(over).toBeLessThanOrEqual(0);
+});
