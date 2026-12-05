@@ -25,7 +25,8 @@ func TestStaticPayloadsMatchTables(t *testing.T) {
 			"lan_allow": MaxLANAllow, "listeners": MaxListeners, "vps_whitelist": MaxWhitelist, "intent_bytes": MaxFileBytes,
 			"secrets_bytes": vault.MaxFileBytes, "domain_list_entries": vault.MaxDomainEntries, "url_length": vault.MaxURLLen}}
 	enums := map[string]any{"regions": Regions, "roles": Roles, "pool_strategies": PoolStrategies, "rule_types": RuleTypes,
-		"rule_targets": []string{"DIRECT", "REJECT", "PROXY", "LOW_COST", "pool:<id>"}, "listener_modes": listenerModes,
+		"rule_targets": append([]string{"DIRECT", "REJECT", "PROXY", "LOW_COST", "pool:<id>"}, GroupTargets...), "listener_modes": listenerModes,
+		"rule_set_behaviors": RuleSetBehaviors, "rule_set_formats": RuleSetFormats, // v1.6.0 PR C
 		"listener_protocols": ListenerProtocols, "route_modes": routeModes, "geodata_loader": geodataLoaders,
 		"find_process_mode": findProcModes, "rule_profile": ruleProfiles, "sensitive_fallback": sensitiveFallbk,
 		"secret_types": vault.Types, "node_protocols": vault.NodeProtocols, "error_codes": vault.FieldCodes,

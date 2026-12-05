@@ -112,8 +112,9 @@ const enumsJSON = `{"error_codes":["required","unknown_key","type","range","coun
 	`"listener_protocols":["ss2022","anytls","trojan","vless-reality","socks","mixed"],"nezha_tools":["meta.whoami","server.list","server.get","fs.read"],` +
 	`"node_modes":["direct","relay"],"node_protocols":["vless-reality","anytls","hysteria2","vless-ws-tls"],"pool_strategies":["fallback","url-test","load-balance"],"regions":["HK","TW","JP","SG","US","KR","GB","DE"],` +
 	`"roles":["standard","low_cost","fallback"],"route_modes":["split_isolated","home_direct"],"rule_profile":["standard","no_adblock","minimal"],` +
-	`"rule_targets":["DIRECT","REJECT","PROXY","LOW_COST","pool:<id>"],` +
-	`"rule_types":["DOMAIN","DOMAIN-SUFFIX","DOMAIN-KEYWORD","IP-CIDR","IP-CIDR6","GEOSITE","GEOIP","DST-PORT","PROCESS-NAME"],` +
+	`"rule_set_behaviors":["domain","ipcidr","classical"],"rule_set_formats":["text","yaml","mrs"],` +
+	`"rule_targets":["DIRECT","REJECT","PROXY","LOW_COST","pool:<id>","DIRECT_FIRST","CHINA","AI","HQ_IP","STREAM","NETFLIX","YOUTUBE"],` +
+	`"rule_types":["DOMAIN","DOMAIN-SUFFIX","DOMAIN-KEYWORD","IP-CIDR","IP-CIDR6","GEOSITE","GEOIP","DST-PORT","PROCESS-NAME","RULE-SET"],` +
 	`"secret_types":["url","token","node","domain_list","pem_pair","endpoint","inbound_cred"],"sensitive_fallback":["REJECT","PROXY"]}`
 
 // BaseCore is the oldest supported Mihomo core.

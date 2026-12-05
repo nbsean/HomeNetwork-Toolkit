@@ -17,7 +17,8 @@
 					"audit_v4",
 					"render_report",
 					"nezha_status",
-					"web_config"
+					"web_config",
+					"adopt_preview"
 				]
 			}
 		}

@@ -17,6 +17,7 @@ const (
 	MaxSelfPools  = 16
 	MaxPoolMember = 16
 	MaxRules      = 256
+	MaxRuleSets   = 32 // v1.6.0 PR C
 	MaxTunnels    = 16
 	MaxTunnelCIDR = 16
 	MaxFakeIP     = 16
@@ -42,8 +43,20 @@ var SmartCoreValues = []string{"on", "off"}
 // PoolStrategies is the closed pool strategy set.
 var PoolStrategies = []string{"fallback", "url-test", "load-balance"}
 
-// RuleTypes is the closed custom rule type set.
-var RuleTypes = []string{"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "IP-CIDR", "IP-CIDR6", "GEOSITE", "GEOIP", "DST-PORT", "PROCESS-NAME"}
+// RuleTypes is the closed custom rule type set (v1.6.0 PR C: + RULE-SET,
+// appended; the value names a rule_sets id).
+var RuleTypes = []string{"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "IP-CIDR", "IP-CIDR6", "GEOSITE", "GEOIP", "DST-PORT", "PROCESS-NAME", "RULE-SET"}
+
+// GroupTargets are the business-group custom rule targets (v1.6.0 PR C,
+// appended to the rule_targets enum after pool:<id>).
+var GroupTargets = []string{"DIRECT_FIRST", "CHINA", "AI", "HQ_IP", "STREAM", "NETFLIX", "YOUTUBE"}
+
+// streamTargets are the targets whose groups the minimal rule profile omits.
+var streamTargets = map[string]bool{"STREAM": true, "NETFLIX": true, "YOUTUBE": true}
+
+// RuleSetBehaviors / RuleSetFormats are the closed rule_sets[] value sets.
+var RuleSetBehaviors = []string{"domain", "ipcidr", "classical"}
+var RuleSetFormats = []string{"text", "yaml", "mrs"}
 
 // ListenerProtocols is the closed inbound listener protocol set.
 var ListenerProtocols = []string{"ss2022", "anytls", "trojan", "vless-reality", "socks", "mixed"}
@@ -80,6 +93,7 @@ const (
 	kList                   // array a..b of item
 	kObj                    // object of sub
 	kSkip                   // allowed key handled by the post function
+	kRSID                   // rule set id (^[a-z][a-z0-9_]{0,31}$), unique among rule sets, set a
 )
 
 // Reference sets for kID / kMember.
@@ -88,6 +102,7 @@ const (
 	setAirport
 	setNode
 	setPool
+	setRuleSet // v1.6.0 PR C
 	setCount
 )
 
@@ -99,6 +114,7 @@ const (
 	fNullAbs             // JSON null treated as absent
 	fUniq                // list items must be unique
 	fDefObj              // absent object stores its defaults
+	fOmitAbs             // v1.6.0: absent list stays absent (no stored [])
 )
 
 type field struct {
@@ -183,6 +199,17 @@ var sensitiveSchema = schema{fields: []field{
 	{key: "hq_ip", k: kObj, flags: fNullAbs | fDefObj, sub: &sensitiveGroupSchema},
 }}
 
+// ruleSetSchema (v1.6.0 PR C): a custom rule provider; the URL lives in the
+// vault (url_ref), never in the intent.
+var ruleSetSchema = schema{fields: []field{
+	{key: "id", k: kRSID, flags: fReq, a: setRuleSet},
+	{key: "behavior", k: kEnum, flags: fReq, enum: RuleSetBehaviors},
+	{key: "format", k: kEnum, flags: fReq, enum: RuleSetFormats},
+	{key: "url_ref", k: kRef, flags: fReq, ref: vault.TypeURL},
+	{key: "interval_s", k: kInt, a: 3600, b: 604800},
+	labelField,
+}}
+
 var ruleSchema = schema{fields: []field{
 	{key: "type", k: kEnum, flags: fReq, enum: RuleTypes},
 	{key: "value", k: kStr, flags: fReq, a: maxRuleValue},
@@ -238,6 +265,9 @@ var docSchema = schema{fields: []field{
 	list("self_pools", 0, 0, MaxSelfPools, field{k: kObj, sub: &poolSchema}),
 	{key: "general", k: kObj, flags: fNullAbs | fDefObj, sub: &generalSchema},
 	{key: "sensitive", k: kObj, flags: fNullAbs | fDefObj, sub: &sensitiveSchema},
+	// v1.6.0 PR C: before custom_rules (RULE-SET values reference it); absent
+	// stays absent so existing documents keep their bytes.
+	{key: "rule_sets", k: kList, flags: fOmitAbs, a: 0, b: MaxRuleSets, item: &field{k: kObj, sub: &ruleSetSchema}},
 	list("custom_rules", 0, 0, MaxRules, field{k: kObj, sub: &ruleSchema}),
 	list("tunnels", 0, 0, MaxTunnels, field{k: kObj, sub: &tunnelSchema}),
 	{key: "personal_ref", k: kRef, flags: fNull | fNilDef, ref: vault.TypeDomainList},
@@ -261,7 +291,7 @@ func (s *schema) defaults() map[string]any {
 		switch {
 		case f.def != nil:
 			out[f.key] = f.def
-		case f.k == kList:
+		case f.k == kList && !f.has(fOmitAbs):
 			out[f.key] = []any{}
 		case f.has(fNilDef):
 			out[f.key] = nil
@@ -310,7 +340,7 @@ func (v *validator) absent(f *field, out map[string]any) {
 	switch {
 	case f.def != nil:
 		out[f.key] = f.def
-	case f.k == kList:
+	case f.k == kList && !f.has(fOmitAbs):
 		out[f.key] = []any{}
 	case f.has(fNilDef):
 		out[f.key] = nil
@@ -330,6 +360,12 @@ func (v *validator) value(p string, f *field, x any) (any, bool) {
 	case kID:
 		s, ok := v.id(p, x)
 		if ok && f.a != setNone {
+			v.sets[f.a][s] = true
+		}
+		return s, ok
+	case kRSID:
+		s, ok := v.ruleSetID(p, x)
+		if ok {
 			v.sets[f.a][s] = true
 		}
 		return s, ok

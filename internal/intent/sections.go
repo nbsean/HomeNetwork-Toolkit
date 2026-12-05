@@ -83,6 +83,7 @@ func postAirport(v *validator, p string, _, out map[string]any) {
 func postGeneral(v *validator, _ string, _, out map[string]any) {
 	fpm, _ := out["find_process_mode"].(string)
 	v.findProcess = fpm != "off"
+	v.minimal = out["rule_profile"] == "minimal" // v1.6.0 PR C: no stream groups
 }
 
 // postNode: via is null for direct; {`airport`}, {`airport`, `region`} or {`role`}
@@ -157,7 +158,11 @@ func postRule(v *validator, p string, m, out map[string]any) {
 	if tok && t == "PROCESS-NAME" && !v.findProcess {
 		v.add(join(p, "type"), vault.CodeConflict)
 	}
-	if s, ok := out["value"].(string); ok && tok {
+	if s, ok := out["value"].(string); ok && tok && t == "RULE-SET" {
+		if !v.sets[setRuleSet][s] {
+			v.add(join(p, "value"), vault.CodeRefMissing)
+		}
+	} else if s, ok := out["value"].(string); ok && tok {
 		if n, ok := ruleValue(t, s); ok {
 			out["value"] = n
 		} else {
@@ -167,7 +172,7 @@ func postRule(v *validator, p string, m, out map[string]any) {
 	if s, ok := out["target"].(string); ok && !v.ruleTarget(join(p, "target"), s) {
 		delete(out, "target")
 	}
-	if _, ok := out["no_resolve"]; ok && !ipRuleTypes[out["type"]] {
+	if _, ok := out["no_resolve"]; ok && !ipRuleTypes[out["type"]] && out["type"] != "RULE-SET" {
 		v.add(join(p, "no_resolve"), vault.CodeConflict)
 	}
 }
@@ -176,6 +181,15 @@ func (v *validator) ruleTarget(p, s string) bool {
 	switch s {
 	case "DIRECT", "REJECT", "PROXY", "LOW_COST":
 		return true
+	}
+	for _, g := range GroupTargets { // v1.6.0 PR C
+		if s == g {
+			if streamTargets[s] && v.minimal {
+				v.add(p, vault.CodeConflict)
+				return false
+			}
+			return true
+		}
 	}
 	if id, ok := strings.CutPrefix(s, "pool:"); ok {
 		if v.sets[setPool][id] {

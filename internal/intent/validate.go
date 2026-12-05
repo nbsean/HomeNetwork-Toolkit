@@ -47,6 +47,7 @@ type validator struct {
 	ports       map[int]bool
 	nets        []netip.Prefix
 	findProcess bool
+	minimal     bool // v1.6.0 PR C: rule_profile minimal
 	schema      int
 }
 
@@ -190,6 +191,24 @@ func (v *validator) array(path string, x any, lo, hi int) ([]any, bool) {
 		return nil, false
 	}
 	return a, true
+}
+
+// ruleSetID validates a rule set id (v1.6.0 PR C): a ref-shaped name,
+// unique among rule sets (the set itself).
+func (v *validator) ruleSetID(path string, x any) (string, bool) {
+	s, ok := v.str(path, x, 32)
+	if !ok {
+		return "", false
+	}
+	if !reSafeKey.MatchString(s) {
+		v.add(path, vault.CodePattern)
+		return "", false
+	}
+	if v.sets[setRuleSet][s] {
+		v.add(path, vault.CodeDuplicate)
+		return "", false
+	}
+	return s, true
 }
 
 // id validates an ID and enforces file-wide uniqueness.

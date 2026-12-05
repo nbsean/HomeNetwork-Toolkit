@@ -328,7 +328,32 @@ func groupFilter(name string) string {
 	return ""
 }
 
-func (e *emitter) rules(rules []string) {
+// customSet is one intent rule_sets[] entry as the emitter needs it.
+type customSet struct{ behavior, format, ref, interval string }
+
+func customSetBehaviors(doc map[string]any) map[string]string {
+	out := map[string]string{}
+	for _, r := range asList(doc["rule_sets"]) {
+		m := asMap(r)
+		out[customSetPrefix+asStr(m["id"])] = asStr(m["behavior"])
+	}
+	return out
+}
+
+func customSetSpecs(doc map[string]any) map[string]customSet {
+	out := map[string]customSet{}
+	for _, r := range asList(doc["rule_sets"]) {
+		m := asMap(r)
+		iv := "86400"
+		if n := asInt(m["interval_s"]); n > 0 {
+			iv = strconv.Itoa(n)
+		}
+		out[customSetPrefix+asStr(m["id"])] = customSet{asStr(m["behavior"]), asStr(m["format"]), asStr(m["url_ref"]), iv}
+	}
+	return out
+}
+
+func (e *emitter) rules(rules []string, custom map[string]customSet, st *vault.Store) error {
 	used := map[string]bool{}
 	for _, r := range rules {
 		if f := strings.Split(r, ","); f[0] == "RULE-SET" {
@@ -342,6 +367,20 @@ func (e *emitter) rules(rules []string) {
 	sort.Strings(names)
 	e.line(0, "rule-providers:")
 	for _, n := range names {
+		if cs, ok := custom[n]; ok { // v1.6.0 PR C: URL from the vault
+			c, ok := st.Cred(cs.ref)
+			if !ok || c.Type != vault.TypeURL {
+				return errCred
+			}
+			e.line(2, n+":")
+			e.kv(4, "type", "http")
+			e.kv(4, "behavior", cs.behavior)
+			e.kv(4, "format", cs.format)
+			e.kv(4, "url", q(c.Value))
+			e.kv(4, "path", q("./rule_provider/"+n+"."+customSetExt[cs.format]))
+			e.kv(4, "interval", cs.interval)
+			continue
+		}
 		src := ruleProviders[n]
 		e.line(2, n+":")
 		e.kv(4, "type", "http")
@@ -355,4 +394,5 @@ func (e *emitter) rules(rules []string) {
 	for _, r := range rules {
 		e.line(2, "- "+q(r))
 	}
+	return nil
 }

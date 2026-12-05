@@ -65,6 +65,7 @@ func CompileEnv(md Mode, skeleton []byte, env Env) (Validated, error) {
 	doc := md.Intent.Doc
 	p := newPlan(doc)
 	m := p.build()
+	m.customSets = customSetBehaviors(doc)
 	rules := p.rules(doc, personalList(doc, md.Vault))
 	m.setRules(rules)
 	block, bf := inboundBlock(doc, md.Vault, env, m)
@@ -136,7 +137,9 @@ func renderBlock(p *plan, m *model, rules []taggedRule, st *vault.Store, doc map
 	for i, r := range rules {
 		texts[i] = r.text
 	}
-	e.rules(texts)
+	if err := e.rules(texts, customSetSpecs(doc), st); err != nil {
+		return nil, err
+	}
 	e.b.WriteString(block)
 	if e.b.Len() > policy.MaxRuntimePolicyBytes {
 		return nil, errors.New("config too large")

@@ -41,6 +41,10 @@ func (m *model) setRules(rules []taggedRule) {
 	m.ruleSets = map[string]string{}
 	for _, r := range m.rules {
 		if f := strings.Split(r, ","); f[0] == "RULE-SET" && len(f) >= 3 {
+			if b, ok := m.customSets[f[1]]; ok { // v1.6.0 PR C
+				m.ruleSets[f[1]] = b
+				continue
+			}
 			m.ruleSets[f[1]] = ruleProviders[f[1]][0]
 		}
 	}

@@ -39,6 +39,7 @@ var cliRoutes = [...]cliRoute{
 	{"export", modeNative, cmdExport},
 	{"intent", modeNative, cmdIntent},
 	{"secret", modeNative, cmdSecret},
+	{"adopt", modeNative, cmdAdopt}, // v1.6.0 PR C
 	{"inbound", modeNative, cmdInbound},
 	{"nezha", modeNative, cmdNezha},
 	{"vps", modeNative, cmdVPS}, // T-C V2-5

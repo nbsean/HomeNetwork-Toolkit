@@ -74,7 +74,16 @@ var businessTable = [...]string{gProxies, gCost, gDirect1st, gNetflix, gYouTube,
 
 // customTargets maps custom_rules[].target keywords to groups (pool:<id>
 // is handled by the caller).
-var customTargets = map[string]string{"DIRECT": "DIRECT", "REJECT": "REJECT", "PROXY": gProxies, "LOW_COST": gCost}
+var customTargets = map[string]string{"DIRECT": "DIRECT", "REJECT": "REJECT", "PROXY": gProxies, "LOW_COST": gCost,
+	// v1.6.0 PR C: business / sensitive groups
+	"DIRECT_FIRST": gDirect1st, "CHINA": gChina, "AI": gAI, "HQ_IP": gHQ, "STREAM": gStream, "NETFLIX": gNetflix, "YOUTUBE": gYouTube}
+
+// customSetPrefix names the rule provider of an intent rule_sets[] entry
+// (v1.6.0 PR C); built-in provider names never carry it.
+const customSetPrefix = "u-"
+
+// customSetExt is the provider file extension per rule set format.
+var customSetExt = map[string]string{"text": "txt", "yaml": "yaml", "mrs": "mrs"}
 
 // Segment numbers (C1..C10) and their names.
 const (
