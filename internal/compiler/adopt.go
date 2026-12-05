@@ -48,6 +48,9 @@ type Adoption struct {
 	Creds  []intent.NewCred
 	Report map[string]any
 	Errors vault.ValidationErrors
+	// Seeds (v1.6.0): adopted airport id -> source provider name; the
+	// adoption seeds sub_<id>.yaml from that provider's cache.
+	Seeds map[string]string
 }
 
 // Severity of a dropped item.
@@ -232,7 +235,8 @@ type adoptCtx struct {
 	rep     adReport
 	creds   []intent.NewCred
 	used    map[string]bool
-	sh      *shState // v1.6.0 PR V: adopted self-hosted nodes
+	sh      *shState          // v1.6.0 PR V: adopted self-hosted nodes
+	seeds   map[string]string // v1.6.0: airport id -> source provider name
 }
 
 func srcHash(s string) string {
@@ -344,7 +348,7 @@ func Adopt(in AdoptInput) Adoption {
 	for k, v := range decodeObj([]byte(adoptFixed)) {
 		doc[k] = v
 	}
-	return Adoption{Doc: doc, Creds: a.creds, Report: rep}
+	return Adoption{Doc: doc, Creds: a.creds, Report: rep, Seeds: a.seeds}
 }
 
 // decodeObj decodes a JSON object the way intent.DecodeJSON does (numbers
@@ -394,6 +398,10 @@ func (a *adoptCtx) subscriptions() []adAirport {
 			}
 			a.creds = append(a.creds, intent.NewCred{Ref: id + "_url", Cred: vault.Cred{Type: vault.TypeURL, Value: url}})
 			airports = append(airports, adAirport{id, role, prio, id + "_url", truncLabel(name)})
+			if a.seeds == nil {
+				a.seeds = map[string]string{}
+			}
+			a.seeds[id] = name
 			row.Status, row.ID, row.Role, row.Priority, row.Filter = "carry", id, role, prio, scalar(get(p, "filter")) != ""
 		}
 		a.rep.Subscriptions = append(a.rep.Subscriptions, row)

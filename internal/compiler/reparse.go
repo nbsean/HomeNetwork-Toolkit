@@ -134,7 +134,8 @@ func readProviders(m *model, n *policy.BoundedNode) bool {
 	}
 	for i, k := range n.Keys {
 		v := n.Vals[i]
-		m.providers[k] = provider{exclude: scalar(get(v, "exclude-filter")), lazy: scalar(get(get(v, "health-check"), "lazy")) == "true"}
+		m.providers[k] = provider{exclude: scalar(get(v, "exclude-filter")), lazy: scalar(get(get(v, "health-check"), "lazy")) == "true",
+			direct: scalar(get(v, "proxy")) == "DIRECT"}
 	}
 	return true
 }

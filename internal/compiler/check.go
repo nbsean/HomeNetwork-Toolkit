@@ -50,6 +50,7 @@ type proxyNode struct {
 type provider struct {
 	exclude string
 	lazy    bool
+	direct  bool // v1.6.0: the subscription is fetched DIRECT (proxy: DIRECT)
 }
 
 // model is the structural view of one v4 config: no credential ever lives
@@ -465,6 +466,9 @@ func (c *checker) providers() {
 		}
 		if !p.lazy {
 			c.add("provider_lazy", sevFail, "providers."+name)
+		}
+		if !p.direct { // v1.6.0: never fetch a subscription through the rules
+			c.add("provider_direct", sevFail, "providers."+name)
 		}
 	}
 }

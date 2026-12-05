@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +33,9 @@ type AdoptReq struct {
 	Confirm    string
 	SourcePath string // the active source config (backed up)
 	Overwrite  string // OpenClash custom overwrite script path
+	// CachePaths (v1.6.0): source provider name -> its cache path (from the
+	// running copy); the adopted airports are seeded from them.
+	CachePaths map[string]string
 }
 
 // adoptExtraUCI are written with the managed keys in the same commit (D5).
@@ -82,6 +86,13 @@ func (e *Engine) Adopt(ctx context.Context, req AdoptReq) int {
 			return e.adoptFail("hook_failed", "无法停用自定义覆写脚本，已撤销")
 		}
 	}
+	seeds := map[string]string{}
+	for id, name := range ad.Seeds {
+		if p := req.CachePaths[name]; p != "" {
+			seeds[id] = p
+		}
+	}
+	e.Log("接管订阅缓存种子: " + strconv.Itoa(e.seedAdoptedCaches(seeds)) + "/" + strconv.Itoa(len(ad.Seeds)) + " 个上游订阅")
 	e.adopting = true
 	defer func() { e.adopting = false }()
 	if code := e.Sync(ctx); code != ExitOK {
@@ -110,6 +121,40 @@ func (e *Engine) Adopt(ctx context.Context, req AdoptReq) int {
 	e.Log("接管完成: 已迁移到 v4 意图（备份 " + filepath.Base(dir) + "）")
 	return ExitOK
 }
+
+// seedAdoptedCaches copies each adopted airport's source provider cache to
+// proxy_provider/sub_<id>.yaml (timestamps kept, so the core refetches a
+// stale cache at once and keeps a fresh one): the first v4 start has nodes
+// without a cold download. Same validation as the v3 seed; only paths
+// inside the OpenClash directory; a valid v4 cache is never overwritten.
+// Best effort: returns the number seeded.
+func (e *Engine) seedAdoptedCaches(seeds map[string]string) int {
+	n := 0
+	for id, p := range seeds {
+		if !seedID(id) || strings.Contains(p, "..") {
+			continue
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(e.Env.OpenClashDir, p)
+		}
+		if !strings.HasPrefix(p, e.Env.OpenClashDir+"/") {
+			continue
+		}
+		dst := filepath.Join(e.providerDir(), providerFile(id))
+		if _, _, _, why := readSeed(dst); why == "" {
+			continue
+		}
+		b, fi, _, why := readSeed(p)
+		if why != "" || os.MkdirAll(e.providerDir(), 0o700) != nil || platform.WritePrivateFile(dst, b) != nil {
+			continue
+		}
+		_ = os.Chtimes(dst, platform.AccessTime(fi), fi.ModTime())
+		n++
+	}
+	return n
+}
+
+func providerFile(id string) string { return "sub_" + id + ".yaml" }
 
 // adoptBackup writes <backup>/adopt-<UTC>/ with the UCI exports, the
 // source config, the overwrite script and a sha256 manifest.
