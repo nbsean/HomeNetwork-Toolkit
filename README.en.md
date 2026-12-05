@@ -115,12 +115,12 @@ Building the IPKs requires GNU tar (busybox tar fails with an explicit error). S
 
 ### 2. Install
 
-Copy the downloaded IPKs (or, if you built them yourself, the files from `./ipk`) to the router. For the current release, v1.4.0, install the backend, the standalone console and the LuCI status card together (recommended):
+Copy the downloaded IPKs (or, if you built them yourself, the files from `./ipk`) to the router. For the current release, v1.4.1, install the backend, the standalone console and the LuCI status card together (recommended):
 
 ```sh
 opkg update            # needed to resolve the bash dependency from the feed
 opkg install ./homenet_1.0.0-33_aarch64_cortex-a53.ipk \
-  ./homenet-web_1.0.0-4_all.ipk \
+  ./homenet-web_1.0.0-5_all.ipk \
   ./luci-app-homenet_1.0.0-22_all.ipk
 ```
 
@@ -218,7 +218,7 @@ Boundary: the READMEs and `docs/` are never packaged into any IPK. Only the file
 - `main` is the reviewed mainline and `dev` is the development branch. Send every change as a PR to `dev`; do not push directly to `main` or `dev`.
 - Make sure CI is green before merging (Go tests, Python/JS tests, the OpenWrt rootfs install test and the secret scans).
 - Text files are UTF-8 without BOM, with LF line endings.
-- See [CHANGELOG.md](CHANGELOG.md) for the history and the known issues of the current release (v1.4.0), and [docs/ROADMAP.md](docs/ROADMAP.md) for the roadmap.
+- See [CHANGELOG.md](CHANGELOG.md) for the history and the known issues of the current release (v1.4.1), and [docs/ROADMAP.md](docs/ROADMAP.md) for the roadmap.
 
 ## License
 
