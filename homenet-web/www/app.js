@@ -1581,8 +1581,9 @@
         return '<div class="item-row"><div class="item-main"><div class="item-title"><span class="mono">' + esc(s.ref) + '</span>' +
           '<span class="pill">' + esc(SECRET_TYPE_ZH[s.type] || s.type) + '</span>' + (used ? '<span class="pill green">使用中</span>' : '<span class="pill amber">未使用</span>') + '</div>' +
           '<div class="item-meta">' + (s.host_masked ? esc(s.host_masked) + ' · ' : '') + (s.fp ? '#' + esc(s.fp) : '—') + '</div></div>' +
-          '<div class="item-actions"><button type="button" class="btn ghost danger-text sm btn-sdel" data-ref="' + esc(s.ref) + '"' +
-            (used ? ' disabled aria-describedby="sdelHint"' : '') + '>删除</button></div></div>';
+          '<div class="item-actions">' + (used
+            ? '<span class="field-hint sdel-locked" aria-describedby="sdelHint">使用中，不可删除</span>'
+            : '<button type="button" class="btn ghost danger-text sm btn-sdel" data-ref="' + esc(s.ref) + '">删除</button>') + '</div></div>';
       }).join('') + '</div>' : '<div class="card-sub">暂无凭据。</div>') +
     '</section>';
   }

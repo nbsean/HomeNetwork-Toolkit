@@ -170,7 +170,7 @@ function homenet(method, p) {
     }
     case 'secret_list': return env('secret_list', { secrets: secrets() });
     case 'audit_v4': return audit();
-    case 'snapshots': return env('snapshots', { total: 1, snapshots: [{ name: 'openclash-backup-20260101-000000-1-aaaaaaaa.tar.gz', size: 2048, mtime: '2026-01-01 03:04:05' }] });
+    case 'snapshots': return env('snapshots', { total: 1, snapshots: [{ name: 'openclash-backup-20260101-000000-1-aaaaaaaa.tar.gz', size: 2048, mtime: scn.snapMtime || '2026-01-01 03:04:05' }] });
     case 'nezha_status': return nezhaStatus();
     case 'intent_set':
       if (p.base_revision !== rev) return biz(method, 'E_CONFLICT');
