@@ -854,3 +854,87 @@ test('B2 inbound: listener modal fits at 390x844 and 1440x900 in both themes', a
     }
   }
 });
+/* ---------------------------------------------------------------- v1.4 B3: Nezha panel settings + credential delete (0 B Go) */
+const QA_PAT = 'nzr_' + 'QAREADONLYTOKENCANARY0001';
+
+test('B3 nezha: card shows stored metadata only; empty secret fields send nothing; whitelist edit writes only that key', async ({ page }) => {
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('#cardNezha')).toContainText('已启用');
+  await expect(page.locator('#cardNezha')).toContainText('p***.invalid');
+  await expect(page.locator('#cardNezha')).toContainText('7、8');
+  await page.click('#btnNezhaCfg');
+  await expect(page.locator('#nzUrl')).toHaveValue('');
+  await expect(page.locator('#nzTok')).toHaveValue('');
+  await expect(page.locator('#nzTok')).toHaveAttribute('type', 'password');
+  await expect(page.locator('#modalBody')).toContainText('meta.whoami');            // tools shown read-only
+  await page.fill('#nz1', '7\n8\n9');
+  await page.click('#nzSave');
+  await expect(page.locator('#modalHost')).toBeEmpty();
+  expect(sent.filter((x) => x.m === 'secret_set')).toEqual([]);
+  const doc = await saveAndCapture(page);
+  expect(doc.nezha).toEqual({ enabled: true, panel_ref: 'nz_panel', pat_ref: 'nz_pat', vps_whitelist: [7, 8, 9] });
+});
+
+test('B3 nezha: new URL + token go to secret_set once, are never kept, and refs stay', async ({ page }) => {
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/maintenance' });
+  await page.click('#btnNezhaCfg');
+  await page.fill('#nzUrl', 'https://panel.example.com');
+  await page.fill('#nzTok', QA_PAT);
+  await page.click('#nzSave');
+  await expect(page.locator('#modalHost')).toBeEmpty();
+  const ss = sent.filter((x) => x.m === 'secret_set');
+  expect(ss.map((x) => x.p)).toEqual([{ ref: 'nz_panel', type: 'url', value: 'https://panel.example.com' }, { ref: 'nz_pat', type: 'token', value: QA_PAT }]);
+  await noSecretInPage(page, [QA_PAT, 'panel.example.com']);
+  await page.click('#btnNezhaCfg');
+  await expect(page.locator('#nzTok')).toHaveValue('');                          // never re-filled
+  await page.locator('#modalFoot [data-close]').click();
+  await noSecretInPage(page, [QA_PAT]);
+});
+
+test('B3 nezha: enabling without URL/token is refused; a bad whitelist is refused; nothing sent', async ({ page }) => {
+  const sent = homenetCalls(page);
+  await reset(page, { nezhaOff: true });
+  await login(page, { hash: '#/maintenance' });
+  await page.click('#btnNezhaCfg');
+  await page.locator('label.switch', { has: page.locator('#nz0') }).click();
+  await page.click('#nzSave');
+  await expect(page.locator('#nzTokE')).toHaveText('启用前需要面板地址与只读令牌');
+  await page.fill('#nz1', '7\nabc');
+  await page.click('#nzSave');
+  await expect(page.locator('#nz1E')).toHaveText('每行一个正整数');
+  expect(sent.filter((x) => ['secret_set', 'intent_set'].includes(x.m))).toEqual([]);
+});
+
+test('B3 credentials: only unused references can be deleted, with typed confirmation; in-use ones are disabled', async ({ page }) => {
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/maintenance' });
+  const used = page.locator('.btn-sdel[data-ref="nz_pat"]');
+  await expect(used).toBeDisabled();
+  const unused = page.locator('.btn-sdel[data-ref="old_unused"]');
+  await expect(unused).toBeEnabled();
+  await unused.click();
+  await expect(page.locator('#sdGo')).toBeDisabled();
+  await page.fill('#sdIn', 'old_unused');
+  await page.click('#sdGo');
+  await expect(page.locator('#modalHost')).toBeEmpty();
+  expect(sent.find((x) => x.m === 'secret_delete')!.p).toEqual({ ref: 'old_unused' });
+  await expect(page.locator('.btn-sdel[data-ref="old_unused"]')).toHaveCount(0);
+});
+
+test('B3 maintenance: nezha + credentials cards and modal fit at 1440x900 / 390x844 in both themes', async ({ browser }) => {
+  for (const [w, h] of [[1440, 900], [390, 844]]) {
+    for (const theme of ['light', 'dark']) {
+      const page = await browser.newPage({ viewport: { width: w, height: h } });
+      await reset(page);
+      await login(page, { hash: '#/maintenance', theme });
+      await noHorizontalOverflow(page);
+      expect(await contrastFailures(page), `maintenance ${theme} ${w}`).toEqual([]);
+      await page.click('#btnNezhaCfg');
+      await noHorizontalOverflow(page);
+      expect(await contrastFailures(page), `nezha modal ${theme} ${w}`).toEqual([]);
+      await page.close();
+    }
+  }
+});
