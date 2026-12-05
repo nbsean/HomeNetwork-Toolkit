@@ -778,7 +778,7 @@
                   ? '<select class="select sel-via" data-idx="' + i + '" style="width:auto;">' + d.subs.map(a => '<option value="' + esc(a.id) + '"' + (p.via === a.id ? ' selected' : '') + '>经 ' + esc(a.label) + '</option>').join('') + '</select>'
                   : '') +
               '</div></div>').join('') + '</div>' +
-          '<h3 class="card-title" style="font-size:14px;margin:18px 0 6px;">自建节点（' + d.self_nodes.length + '）</h3>' +
+          '<h3 class="card-title sub-head">自建节点（' + d.self_nodes.length + '）</h3>' +
           '<div class="row-list">' + d.self_nodes.map(n =>
             '<div class="item-row"><div class="item-main"><div class="item-title"><span>' + esc(n.label) + '</span>' +
               '<span class="pill">' + esc(REGION_ZH[n.region] || n.region) + '</span>' +
@@ -841,7 +841,7 @@
       '<div class="field"><label class="field-label" for="poolId">标识</label><input class="input mono" id="poolId" value="' + esc(cur ? cur.id : '') + '"' + (cur ? ' disabled' : '') + ' spellcheck="false">' +
         '<div class="field-hint">小写字母开头，可含数字和下划线，最多 16 个字符</div><div class="field-err" id="poolIdE" style="display:none;"></div></div>' +
       '<div class="field"><label class="field-label" for="poolLabel">显示名称</label><input class="input" id="poolLabel" value="' + esc(cur && cur.label !== cur.id ? cur.label : '') + '" maxlength="32"></div>' +
-      '<div class="field"><span class="field-label">成员节点</span><div class="row-list">' + d.self_nodes.map(n =>
+      '<div class="field"><span class="field-label">成员节点</span><div class="check-stack">' + d.self_nodes.map(n =>
         '<label class="check-pill block"><input type="checkbox" id="poolM_' + esc(n.id) + '" value="' + esc(n.id) + '"' + (cur && cur.nodes.indexOf(n.id) >= 0 ? ' checked' : '') + '><span>' + esc(n.label) + ' · ' + esc(REGION_ZH[n.region] || n.region) + '</span></label>').join('') +
         '</div><div class="field-err" id="poolMembersE" style="display:none;"></div></div>' +
       '<div class="field"><label class="field-label" for="poolStrategy">选择策略</label><select class="select" id="poolStrategy">' + strategies.map(s =>
