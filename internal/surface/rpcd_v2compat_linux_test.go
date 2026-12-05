@@ -136,7 +136,7 @@ var enumsKeysAdditive = []string{"rule_set_behaviors", "rule_set_formats"}
 // the added method and its exact signature are pinned here.
 var listAdditive = map[string]string{"task_start_acme_renew": `{"deploy_pat":"string","force":true,"host":"string","vps_id":0}`,
 	"web_config": `{}`, "web_config_set": `{"enabled":true,"port":0}`, // v1.5.0 PR L
-	"adopt_preview": `{}`, // v1.6.0 PR C
+	"adopt_preview":    `{}`,                                                     // v1.6.0 PR C
 	"task_start_adopt": `{"confirm":"string"}`, "task_start_adopt_restore": `{}`} // v1.6.0 PR D
 
 // stripAdditive removes from a reply body the documented additive keys the

@@ -23,12 +23,12 @@ import (
 // refused without the confirmation.
 
 type ctlRec struct {
-	calls  []string
-	putOK  bool // first PUT result
-	revOK  bool // revert PUT result
-	ver    string
-	puts   int
-	rules  int
+	calls []string
+	putOK bool // first PUT result
+	revOK bool // revert PUT result
+	ver   string
+	puts  int
+	rules int
 }
 
 func (c *ctlRec) call(method, path, data string) string {
@@ -121,10 +121,10 @@ func TestHotReloadSuccessNoRestart(t *testing.T) {
 
 func TestHotReloadRevertAndRestoreFailedNeverRestarts(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		revOK       bool
-		code        int
-		reason      string
+		name   string
+		revOK  bool
+		code   int
+		reason string
 	}{{"reverted", true, ExitRestored, ReasonHotReverted}, {"revert failed", false, ExitRestoreF, ReasonHotRevertFailed}} {
 		b, gen, run := hotBox(t)
 		before := initCalls(b)

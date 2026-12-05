@@ -173,8 +173,8 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		"intent_set":       {"base_revision": isInt, "intent": isTable},
 		"secret_set":       {"ref": isStr, "type": isStr, "value": isStr, "fields": isTable},
 		"secret_delete":    {"ref": isStr},
-		"audit_v4":         {},                       // T-C V2-2
-		"render_report":    {"task_id": isStr},       // T-C V2-2
+		"audit_v4":         {},                                                // T-C V2-2
+		"render_report":    {"task_id": isStr},                                // T-C V2-2
 		"task_start_apply": {"generation_id": isStr, "confirm_window": isStr}, // T-C V2-2
 
 		"inbound_rotate": {"ref": isStr, "protocol": isStr, "ss_cipher": isStr}, // T-C V2-3

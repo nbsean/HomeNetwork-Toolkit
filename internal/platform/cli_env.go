@@ -18,8 +18,8 @@ type CLIEnv struct {
 	ProbeURL, NodeProbeRetries, ProbeCurlBin              string
 	OpenClashInit, NetworkInit, RestoreRoot, SnapshotRoot string
 	ApplyAllowNonroot                                     bool
-	HotReloadOff                                          bool // v1.6.0 PR H: HOMENET_HOT_RELOAD=0 forces the restart path
-	RequireWindow                                         bool // v1.6.0 PR H: HOMENET_REQUIRE_WINDOW=1 (or the marker file) gates restart-class applies
+	HotReloadOff                                          bool   // v1.6.0 PR H: HOMENET_HOT_RELOAD=0 forces the restart path
+	RequireWindow                                         bool   // v1.6.0 PR H: HOMENET_REQUIRE_WINDOW=1 (or the marker file) gates restart-class applies
 	ApplyReadyTimeout, ApplySettleSecs                    string // raw; "" = unset
 	ProbeServiceCmd, RuntimeActiveCfg, RuntimeCoreSmart   string
 	RuntimeProcCmd, RuntimeProcRoot                       string

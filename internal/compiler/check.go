@@ -67,7 +67,7 @@ type model struct {
 	ruleSets  map[string]string // rule-provider name -> behavior
 	// customSets (v1.6.0 PR C): u-<id> -> behavior of the intent rule sets.
 	customSets map[string]string
-	dns       dnsModel
+	dns        dnsModel
 }
 
 func newModel() *model {

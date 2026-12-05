@@ -79,7 +79,7 @@ type Engine struct {
 	// v1.6.0 PR D: adoption state (adopting: the apply writes the D5 switches).
 	adopting    bool
 	adoptReason string
-	Stale         bool
+	Stale       bool
 	// WarnCodes (B4, Contract v2) are the warn finding codes of the
 	// compiled (sync) or bound (apply) v4 generation, e.g. relay_spof.
 	WarnCodes []string
