@@ -35,6 +35,14 @@ func (e *Engine) Apply(ctx context.Context) int {
 	if !ok {
 		return ExitErr
 	}
+	if h := e.hotPlan(ctx); h != nil { // v1.6.0 PR H: no stop/start, no dnsmasq restart
+		e.tx.genID = gen
+		return e.hotApply(ctx, h)
+	}
+	if e.v4 != nil && e.windowRequired() && !e.WindowConfirmed {
+		e.RecoveryReason = ReasonWindowRequired
+		return e.fail("此改动需要重启 OpenClash（会短暂中断全屋 DNS），请在维护窗口确认后再生效（未做任何修改）")
+	}
 	snap := e.createSnapshot()
 	if snap == "" {
 		return e.fail("快照创建或空间/可恢复性自检失败，已中止发布（未停服、未修改现网）")

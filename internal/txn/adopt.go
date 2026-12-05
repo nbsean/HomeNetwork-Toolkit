@@ -104,6 +104,9 @@ func (e *Engine) Adopt(ctx context.Context, req AdoptReq) int {
 		}
 		return code
 	}
+	// decision 5: from now on restart-class applies on this router need an
+	// explicit maintenance-window confirmation (hot reloads do not).
+	_ = platform.WritePrivateFile(filepath.Join(e.etcDir(), "require-window"), []byte("1\n"))
 	e.Log("接管完成: 已迁移到 v4 意图（备份 " + filepath.Base(dir) + "）")
 	return ExitOK
 }
@@ -177,6 +180,7 @@ func (e *Engine) adoptUndo(ctx context.Context, req AdoptReq, backup string) {
 	dir := e.etcDir()
 	_ = os.Remove(intent.Path(dir))
 	_ = os.Remove(vault.Path(dir))
+	_ = os.Remove(filepath.Join(dir, "require-window"))
 	if req.Overwrite != "" && isFile(req.Overwrite+".homenet-disabled") && !isFile(req.Overwrite) {
 		_ = os.Rename(req.Overwrite+".homenet-disabled", req.Overwrite)
 	}
@@ -244,6 +248,7 @@ func (e *Engine) AdoptRestore(ctx context.Context) int {
 	}
 	_ = os.Remove(intent.Path(e.etcDir()))
 	_ = os.Remove(vault.Path(e.etcDir()))
+	_ = os.Remove(filepath.Join(e.etcDir(), "require-window"))
 	if !e.runInit(ctx, e.Env.OpenClashInit, "start") || !ok {
 		return e.adoptFail("restore_failed", "恢复接管前配置失败")
 	}

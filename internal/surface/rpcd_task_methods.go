@@ -50,7 +50,7 @@ func rpcdSignatures() map[string]any {
 		// (openwrt/rpcd + openwrt/ubus master, read in v1.3 B2; not run on
 		// hardware in Stage 1).
 		"task_start_probe": map[string]any{"scope": "string", "groups": "string"},
-		"task_start_sync":  map[string]any{}, "task_start_apply": map[string]any{"generation_id": "string"}, // T-C V2-2
+		"task_start_sync":  map[string]any{}, "task_start_apply": map[string]any{"generation_id": "string", "confirm_window": "string"}, // T-C V2-2  // v1.6.0 PR H: + confirm_window ("1")
 		"task_start_rollback":   map[string]any{"snapshot": "string"},
 		"task_status":           map[string]any{"task_id": "string"},
 		"task_start_nezha_pull": map[string]any{}, // T-C V2-4
@@ -177,6 +177,12 @@ func checkStartParams(action string, p map[string]string) string {
 		if action == "adopt" && k == "confirm" { // v1.6.0 PR D: 12 lowercase hex
 			if len(v) != 12 || strings.Trim(v, "0123456789abcdef") != "" {
 				return "invalid confirm"
+			}
+			continue
+		}
+		if action == "apply" && k == "confirm_window" { // v1.6.0 PR H
+			if v != "1" {
+				return "invalid confirm_window"
 			}
 			continue
 		}

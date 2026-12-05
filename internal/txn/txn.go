@@ -68,6 +68,14 @@ type Engine struct {
 	GenerationID  string
 	GenerationOut string
 
+	// Ctl (v1.6.0 PR H) replaces the controller HTTP call in tests; it
+	// returns "<body>\n<status>" like the curl invocation.
+	Ctl func(method, path, data string) string
+
+	// WindowConfirmed (v1.6.0 PR H): the operator confirmed a maintenance
+	// window for a restart-class apply on a router that requires one.
+	WindowConfirmed bool
+
 	// v1.6.0 PR D: adoption state (adopting: the apply writes the D5 switches).
 	adopting    bool
 	adoptReason string

@@ -5,6 +5,7 @@
 ### homenet
 
 - 接管预览（v1.6.0 C）：新增只读命令 `homenet adopt inspect|preview` 与 ubus 方法 `adopt_preview`（read 组；方法数 25 → 26），读取路由器上正在使用的 OpenClash 配置，给出迁移到 v4 意图的逐项报告：上游订阅、规则集、规则、策略组、外部回连入口、关键开关（`router_self_proxy` 必须为 0、`enable_redirect_dns` 必须为 2）、自定义覆写脚本与自定义 DNS、受管 UCI 键的变化，以及每一个无法原样迁移的项目（阻断项 / 需确认项）。报告不含任何链接、域名、IP、凭据或文件内容：来源只显示哈希前缀，规则内容只显示类别。预览不写任何文件。
+- 热重载（v1.6.0 H）：v4 模式下，如果新代际与已生效代际只在订阅、节点、策略组、规则集与规则（以及 DNS 分流策略 / fake-ip 过滤）上不同，且受管 UCI 键不变，生效时改为经代理内核控制器重新加载（`PUT /configs?force=true`），不停止、不启动 OpenClash，因此不会重启 dnsmasq、不会中断全屋 DNS。重新加载只替换正在运行配置中由本工具管理的部分，OpenClash 写入的端口、密钥、DNS 监听、TUN 等保持原样；生效后要求内核进程不变、控制器响应、规则集数量与偏离检查一致。失败时经控制器恢复上一份配置；恢复也失败则报告 `RESTORE_FAILED`（原因 `hot_reload_revert_failed`），绝不自动重启。其余改动仍走原有的重启式生效；接管后的路由器上，重启式生效需要显式确认维护窗口（`homenet apply --window` / `task_start_apply` 参数 `confirm_window`，否则原因 `maintenance_window_required`）。设置 `HOMENET_HOT_RELOAD=0` 可强制重启式生效。
 - 接管执行与恢复（v1.6.0 D）：`homenet adopt apply --confirm <预览确认码>` / `adopt restore` 与 ubus 任务 `task_start_adopt` / `task_start_adopt_restore`（admin 组；方法数 26 → 28）。确认码必须与当前预览一致、预览中没有阻断项、尚无 v4 意图，才会开始；开始前完整备份 openclash / dhcp 的 UCI、正在使用的配置文件和自定义覆写脚本；随后写入 v4 意图、停用自定义覆写脚本与自定义 DNS（同一次 UCI 提交），再走正常的预检与生效事务。任何一步失败都会撤销接管自己的写入，路由器回到原配置。生效后重新读取 `router_self_proxy`、`enable_redirect_dns` 与 dnsmasq 上游设置，任何变化都按失败处理。不修改网络、防火墙、无线与 DHCP 选项。
 - 自定义规则集（v1.6.0 C）：意图新增 `rule_sets`（远程规则集，链接保存在凭据库中），自定义规则新增 `RULE-SET` 类型，以及「直连优先 / 中国 / AI / 高质量 IP / 海外流媒体 / Netflix / YouTube」去向。未使用时现有意图逐字节不变。
 ## 1.5.0（2026-12-05）
