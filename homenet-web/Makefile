@@ -65,6 +65,8 @@ define Package/homenet-web/install
 	$(INSTALL_DATA) ./www/app.js $(1)/usr/share/homenet/www/app.js
 	$(INSTALL_DATA) ./www/api.js $(1)/usr/share/homenet/www/api.js
 	$(INSTALL_DATA) ./www/qr.js $(1)/usr/share/homenet/www/qr.js
+	$(INSTALL_DATA) ./www/lang.js $(1)/usr/share/homenet/www/lang.js
+	$(INSTALL_DATA) ./www/lang-en.js $(1)/usr/share/homenet/www/lang-en.js
 endef
 
 # postinst/postrm must stay byte-identical (after $$ -> $) to the scripts

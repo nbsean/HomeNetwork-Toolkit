@@ -20,6 +20,7 @@ export default defineConfig({
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     serviceWorkers: 'block',
+    locale: 'zh-CN', // the console's source language; English is covered by explicit en-US contexts
     contextOptions: { reducedMotion: 'reduce' }
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],

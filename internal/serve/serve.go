@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package serve is Route B: a standalone HTTP front end for the homenet-web
-// console. It serves the five console files and forwards method calls to the
+// console. It serves the console files (fixed allowlist) and forwards method calls to the
 // router binary's existing `homenet __rpcd call <method>` contract path, so
 // the router binary itself carries no HTTP code (it never imports this
 // package; cmd/homenet/arch_test.go enforces that). Authentication is one
@@ -55,7 +55,8 @@ var (
 	staticFiles = map[string]string{
 		"index.html": "text/html; charset=utf-8", "app.css": "text/css; charset=utf-8",
 		"app.js": "application/javascript; charset=utf-8", "api.js": "application/javascript; charset=utf-8",
-		"qr.js": "application/javascript; charset=utf-8",
+		"qr.js": "application/javascript; charset=utf-8", "lang.js": "application/javascript; charset=utf-8",
+		"lang-en.js": "application/javascript; charset=utf-8",
 	}
 	reTaskID = regexp.MustCompile(`^t-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$`)
 	terminal = map[string]bool{"succeeded": true, "failed": true, "recovered": true, "recovery_failed": true, "timed_out": true}

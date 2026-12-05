@@ -51,7 +51,7 @@ UCI = os.path.join(ROOT, "etc", "config", "homenet_web")
 ACL = os.path.join(ROOT, "usr", "share", "rpcd", "acl.d", "homenet-web.json")
 TEST_DIR = HERE
 
-SPA_FILES = ["index.html", "app.css", "app.js", "api.js", "qr.js"]
+SPA_FILES = ["index.html", "app.css", "app.js", "api.js", "qr.js", "lang.js", "lang-en.js"]
 EXPECTED_PAYLOAD = {
     "etc/config/homenet_web": "0600",
     "etc/init.d/homenet-web": "0755",

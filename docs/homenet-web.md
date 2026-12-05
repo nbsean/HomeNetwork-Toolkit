@@ -109,3 +109,9 @@ ssh -L 8091:127.0.0.1:8091 root@<路由器>                                     
 - 接口：`POST /api/v1/call/<方法>`（只接受 `contracts/acl-groups.json` 中的 23 个方法，请求体为参数 JSON，最大 64 KiB），`GET /api/v1/tasks/<task_id>/events`（SSE，任务结束或客户端断开即关闭，最多 8 路），`GET /api/v1/health`（无需令牌）。未认证返回 401 `E_AUTH`。
 - 控制台页面在启动时探测 `api/v1/health`：由 `homenet-serve` 提供时使用令牌登录与 REST/SSE；由 uhttpd 提供时照旧使用 `/ubus`。
 - 不做的事（按设计）：没有多用户与权限分级、没有 TLS 证书申请、没有数据库；需要这些能力时请使用 Route A。
+
+## 界面语言（中文 / English）
+
+顶栏的「界面语言」选择中文或 English，默认跟随浏览器语言，只在本页内存中生效（刷新后按浏览器语言重新选择，不写入任何存储）。英文模式下，界面文字按词典 `www/lang-en.js` 逐段替换；用户输入的名称、主机名、ID 与技术字段（协议名、键名、CIDR、版本号、单位）保持原样。
+
+*English summary: the topbar language selector switches between Chinese and English (default: browser language, memory only). The English dictionary lives in `www/lang-en.js`; `homenet-web/tests/lang.test.js` keeps it equal to the Chinese UI segments in the sources, so a new untranslated string fails the build.*

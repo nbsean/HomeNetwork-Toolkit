@@ -607,7 +607,7 @@
     return ok ? out : null;
   }
 
-  const GEN_ZH = { memconservative: '省内存（推荐）', standard: '标准', off: '关闭', strict: '严格', always: '始终',
+  const GEN_ZH = { memconservative: '省内存（推荐）', standard: '标准', off: '不启用', strict: '严格', always: '始终',
     no_adblock: '不含广告拦截', minimal: '精简' };
   function generalSpec() {
     const e = S.enums || {}, txt = (o) => GEN_ZH[o] || o;
@@ -942,7 +942,7 @@
                 '<div><span class="listener-meta-label">监听地址与端口</span><span class="mono">' + esc(ln.bind) + ':' + esc(ln.port) + '</span></div>' +
                 '<div><span class="listener-meta-label">传输协议</span>' + esc(PROTO_ZH[ln.protocol] || ln.protocol) + '</div>' +
                 '<div><span class="listener-meta-label">分流模式</span>' + (ln.routing === 'split_isolated' ? '完整分流并隔离管理口' : '仅回家直连') + '</div>' +
-                '<div><span class="listener-meta-label">外部访问入口</span><span class="mono">' + esc(ln.endpoint_masked || '导出时临时填写') + '</span></div>' +
+                '<div><span class="listener-meta-label">外部访问入口</span>' + (ln.endpoint_masked ? '<span class="mono">' + esc(ln.endpoint_masked) + '</span>' : '<span>导出时临时填写</span>') + '</div>' +
               '</div></div>' +
               '<div>' + (ln.has_cred ? '' : '<div class="field-hint" id="rotHint' + i + '" style="text-align:right;margin:0 0 6px;">该入站未保存凭据引用，无法轮换</div>') +
               '<div class="item-actions" style="justify-content:flex-end;">' +
@@ -1252,7 +1252,7 @@
               : '')
           : '') +
         patField('dPat', f.pat) +
-        '<div class="notice"><span>部署完成只会生成<strong>候选节点</strong>，不会自动应用；请到「线路与分流」加入落地池后再「检查并生效」。</span></div>';
+        '<div class="notice"><span>部署完成只会生成候选节点，不会自动应用；请到「线路与分流」加入落地池后再「检查并生效」。</span></div>';
       bind();
       syncBtn();
     }
@@ -1657,6 +1657,14 @@
     document.body.setAttribute('data-theme', t || 'argon-light');
   }
   $('selTheme').addEventListener('change', (e) => { themeChoice = THEMES[e.target.value] ? e.target.value : 'auto'; applyTheme(); });
+  /* v1.4 B5: zh / en (memory only; the browser language picks the start value) */
+  const I18N = window.HomeNetI18n;
+  if (I18N) {
+    const pick = /^zh\b/i.test(navigator.language || 'zh') ? 'zh' : 'en';
+    $('selLang').value = pick;
+    I18N.setLang(pick);
+    $('selLang').addEventListener('change', (e) => { I18N.setLang(e.target.value); });
+  }
   if (darkMq && typeof darkMq.addEventListener === 'function') darkMq.addEventListener('change', applyTheme);
 
   function parseHash() {
