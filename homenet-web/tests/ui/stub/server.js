@@ -207,8 +207,8 @@ function rpcCall(sid, obj, method, params) {
   return r ? { result: [0, r] } : { result: [3] };
 }
 
-/* §20 envelope, mirroring the Go derivation in internal/surface/rpcd_ro_envelope.go
-   (scn.envelope: 'v1' default | 'off' = old backend | 'bad' = malformed). */
+/* §20 envelope per contracts/envelope.schema.json, derived from the reply like the backend does
+   (scn.envelope: 'v1' default | 'off' = old backend | 'bad' = malformed | 'flip' = disagreeing state). */
 const STATE_CODE = { '未知': 'unknown', '已配置': 'configured', '未配置': 'not_configured', '已加载': 'loaded', '未加载': 'not_loaded',
   '运行中': 'running', '失败': 'failed', '未运行': 'stopped' };
 const DETAIL_CODE = { 'another task is active': 'task_busy', stale_generation: 'stale_generation' }; // 'qa' stays unmapped
