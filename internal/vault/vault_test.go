@@ -122,7 +122,7 @@ func TestValidateRejectsMalformedNodes(t *testing.T) {
 	f["password"] = "x" // vless has no password
 	_, errs = Validate(TypeNode, nil, f)
 	wantCode(t, errs, "fields.password", CodeUnknownKey)
-	_, errs = Validate(TypeNode, nil, map[string]string{"protocol": "vmess"})
+	_, errs = Validate(TypeNode, nil, map[string]string{"protocol": "shadowsocksr"}) // v1.6.0: vmess is now a node protocol
 	wantCode(t, errs, "fields.protocol", CodeEnum)
 	_, errs = Validate(TypeNode, strp("x"), nodeFields())
 	wantCode(t, errs, "value", CodeUnknownKey)

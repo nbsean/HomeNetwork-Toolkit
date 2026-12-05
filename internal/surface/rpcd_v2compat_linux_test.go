@@ -124,7 +124,7 @@ var v3CapsAdditive = []string{"acme", "ca_fingerprint", "ca_fingerprint_protocol
 // enums list (v1.3 B2: node_protocols += vless-ws-tls). They are stripped
 // only when the recorded list is exactly the prefix before them, so a
 // reordered or removed value still fails.
-var enumsAdditive = map[string][]string{"node_protocols": {"vless-ws-tls"},
+var enumsAdditive = map[string][]string{"node_protocols": {"vless-ws-tls", "vmess"}, // v1.6.0 PR V: + vmess
 	// v1.6.0 PR C: custom rule sets + business-group targets (appended)
 	"rule_types": {"RULE-SET"}, "rule_targets": {"DIRECT_FIRST", "CHINA", "AI", "HQ_IP", "STREAM", "NETFLIX", "YOUTUBE"}}
 

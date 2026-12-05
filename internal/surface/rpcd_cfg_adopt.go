@@ -79,6 +79,7 @@ func readAdoptInput(cfgPath string) (compiler.AdoptInput, string) {
 		in.Hooks.DnsmasqServers = len(strings.Fields(v))
 	}
 	in.Running = runningCopy(cfgPath)
+	in.ProviderFiles = providerFiles(b, in.Running)
 	return in, ""
 }
 
@@ -124,6 +125,28 @@ func countEnabledDNSServers() int {
 // runningCopy reads the running copy of the config (OpenClash writes it
 // into its directory under the source's base name); the adoption compares
 // rule provider names (injected ones are reported, never adopted).
+// providerFiles reads the cached files of the self-hosted providers (v1.6.0
+// PR V); only regular files under the OpenClash directory, no "..".
+func providerFiles(src, run []byte) map[string][]byte {
+	dir := adoptEnv("HOMENET_OC_DIR", "/etc/openclash")
+	out := map[string][]byte{}
+	for name, p := range compiler.SelfHostedProviderPaths(src, run) {
+		if strings.Contains(p, "..") {
+			continue
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(dir, p)
+		}
+		if !strings.HasPrefix(p, dir+"/") {
+			continue
+		}
+		if b, err := platform.ReadRegularFile(p, 1<<20); err == nil {
+			out[name] = b
+		}
+	}
+	return out
+}
+
 func runningCopy(src string) []byte {
 	run := filepath.Join(adoptEnv("HOMENET_OC_DIR", "/etc/openclash"), filepath.Base(src))
 	if run == src {

@@ -55,7 +55,7 @@ var nodeFingerprints = map[string]bool{
 }
 
 // NodeProtocols is the closed node protocol set (v1.3 B2: + vless-ws-tls).
-var NodeProtocols = []string{"vless-reality", "anytls", "hysteria2", "vless-ws-tls"}
+var NodeProtocols = []string{"vless-reality", "anytls", "hysteria2", "vless-ws-tls", "vmess"} // v1.6.0 PR V: + vmess
 
 // ValidWSPath is a vless-ws-tls request path, the syntax of deploy-node.sh
 // ws_path: '/' then at most 63 bytes of [A-Za-z0-9._-] segments joined by
@@ -378,6 +378,17 @@ var fieldSpecs = map[string]map[string]fieldRule{
 		"path":      {true, ValidWSPath, CodePattern},
 		"transport": {true, func(s string) bool { return s == "ws" || s == "xhttp" }, CodeEnum},
 		"ca_sha256": ruleCAPin},
+	// vmess (v1.6.0 PR V, self-hosted nodes adopted from an existing
+	// router): AEAD only (alterId 0, not a field), transport tcp / http
+	// (HTTP/1.1 obfuscation) / ws; optional TLS with sni; never
+	// skip-cert-verify. path / host / sni cross-checks in checkVmess.
+	"vmess": {"protocol": ruleProto, "server": ruleServer, "port": rulePort, "sni": ruleSNI,
+		"uuid":    {true, reNodeUUID.MatchString, CodePattern},
+		"network": {true, func(s string) bool { return s == "tcp" || s == "http" || s == "ws" }, CodeEnum},
+		"path":    {false, ValidWSPath, CodePattern},
+		"host":    {false, ValidDomain, CodePattern},
+		"tls":     {false, func(s string) bool { return s == "true" || s == "false" }, CodePattern},
+		"cipher":  {false, func(s string) bool { return s == "auto" || s == "aes-128-gcm" || s == "chacha20-poly1305" || s == "none" }, CodeEnum}},
 	TypeEndpoint: {"host": {true, ValidHost, CodePattern}, "external_port": {false, validPort, CodeRange}},
 	TypePEMPair:  {"cert": {true, isCert, CodePattern}, "key": {true, isKey, CodePattern}},
 }
@@ -417,6 +428,27 @@ func checkFields(typ string, f map[string]string) ValidationErrors {
 		case v != "" && !r.ok(v):
 			errs = append(errs, FieldError{Path: "fields." + k, Code: r.code})
 		}
+	}
+	if key == "vmess" {
+		errs = append(errs, checkVmess(f)...)
+	}
+	return errs
+}
+
+// checkVmess: http / ws need a path, tcp takes neither path nor host; sni
+// only with tls=true.
+func checkVmess(f map[string]string) ValidationErrors {
+	var errs ValidationErrors
+	switch nw := f["network"]; {
+	case (nw == "http" || nw == "ws") && f["path"] == "":
+		errs = append(errs, FieldError{Path: "fields.path", Code: CodeRequired})
+	case nw == "tcp" && f["path"] != "":
+		errs = append(errs, FieldError{Path: "fields.path", Code: CodeConflict})
+	case nw == "tcp" && f["host"] != "":
+		errs = append(errs, FieldError{Path: "fields.host", Code: CodeConflict})
+	}
+	if f["sni"] != "" && f["tls"] != "true" {
+		errs = append(errs, FieldError{Path: "fields.sni", Code: CodeConflict})
 	}
 	return errs
 }
