@@ -41,7 +41,7 @@ const (
 func contractCapsFields() string {
 	return `"acme":true,"ca_fingerprint":true,` +
 		`"ca_fingerprint_protocols":["` + strings.Join(vault.CAPinProtocols(), `","`) + `"],` +
-		`"network_preset":true,"probe_scope":true,"vps_cleanup":true,` +
+		`"envelope_v3":true,"network_preset":true,"probe_scope":true,"vps_cleanup":true,` +
 		`"vps_protocols":["` + strings.Join(nezha.DeployProtocols(), `","`) + `"]`
 }
 

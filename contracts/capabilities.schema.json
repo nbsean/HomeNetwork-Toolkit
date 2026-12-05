@@ -19,6 +19,7 @@
     "acme": { "type": "boolean" },
     "ca_fingerprint": { "type": "boolean" },
     "ca_fingerprint_protocols": { "type": "array", "items": { "type": "string" } },
+    "envelope_v3": { "type": "boolean" },
     "network_preset": { "type": "boolean" },
     "probe_scope": { "type": "boolean" },
     "vps_cleanup": { "type": "boolean" },

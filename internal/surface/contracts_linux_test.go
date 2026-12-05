@@ -218,7 +218,7 @@ func bodySchema(method string, body map[string]any) string {
 
 func TestContractsVersionAndDialect(t *testing.T) {
 	set := loadContracts(t)
-	want := []string{"acl-groups.json", "audit_v4.schema.json", "capabilities.schema.json", "error.schema.json",
+	want := []string{"acl-groups.json", "audit_v4.schema.json", "capabilities.schema.json", "envelope.schema.json", "error.schema.json",
 		"intent_get.schema.json", "render_report.schema.json", "status.schema.json", "task_accepted.schema.json",
 		"task_status.schema.json", "uci-homenet_web.json"}
 	var got []string

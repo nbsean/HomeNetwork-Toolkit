@@ -156,6 +156,7 @@ func emitError(method, code, detail string) int {
 }
 
 func writeJSON(v map[string]any) int {
+	addEnvelope(v) // §20 additive envelope (rpcd_ro_envelope.go); no-op without "ok"
 	b, err := json.Marshal(v)
 	if err != nil {
 		return 1
