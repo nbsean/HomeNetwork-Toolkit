@@ -17,12 +17,15 @@ const PAGE = '<!DOCTYPE html>\n<html><head>\n<link rel="stylesheet" href="app.cs
 function load(fetchImpl) {
 	const doc = createDocument();
 	const fetches = [];
+	doc.querySelector = () => null;
 	globalThis.document = doc;
+	globalThis.window = { innerHeight: 900, pageYOffset: 0, addEventListener() {}, requestAnimationFrame(f) { f(); } };
 	/* LuCI L.path(): parts not matching the segment pattern (e.g. with a trailing slash) are dropped */
 	globalThis.L = { resource: (...ps) => { const u = ['/luci-static/resources']; ps.forEach((x) => { if (/^(?:[a-zA-Z0-9_.%,;-]+\/)*[a-zA-Z0-9_.%,;-]+$/.test(x)) u.push('/', x); }); if (u.length === 1) u.push('/'); return u.join(''); }, env: { sessionid: 'S'.repeat(32) } };
 	globalThis.fetch = (u, init) => { fetches.push({ u, init }); return fetchImpl(u, init); };
 	globalThis.E = function (tag, attrs, kids) {
 		const n = doc.createElement(tag);
+		n.style = {}; n.getBoundingClientRect = () => ({ top: 120 });
 		Object.keys(attrs || {}).forEach((k) => { if (attrs[k] != null) n.setAttribute(k, attrs[k]); });
 		[].concat(kids || []).forEach((c) => n.appendChild(typeof c === 'string' ? doc.createTextNode(c) : c));
 		return n;
@@ -53,6 +56,7 @@ test('homenet-web present: one srcdoc frame of the same-origin console, assets p
 	assert.ok(!/<base/i.test(f.srcdoc));
 	for (const n of r.node.all()) for (const v of Object.values(n.attrs || {})) assert.ok(!String(v).includes('SSSS'), v);
 	assert.ok(!f.srcdoc.includes('SSSS'));
+	assert.equal(f.style.height, '772px', 'frame fits between header and footer');
 });
 
 test('homenet-web absent (404, network error, not a page): install hint, no frame', async () => {
