@@ -321,7 +321,7 @@
     const ib = d.inbound || { enabled: false, lan_allow: [], listeners: [] };
     const out = {
       general: clone(d.general) || {},
-      self_nodes: nodes.map(n => ({ id: n.id, region: n.region, mode: n.mode, label: n.label || n.id })),
+      self_nodes: nodes.map(n => ({ id: n.id, region: n.region, mode: n.mode, label: n.label || n.id, via: viewVia(n.via) })),
       self_pools: pools,
       inbound: {
         enabled: !!ib.enabled, lan_allow: (ib.lan_allow || []).slice(),
@@ -339,6 +339,24 @@
     return out;
   }
 
+  /* v1.5.0 E: node relay target in neutral view words (upstream id / region / role); wire key mapping stays here */
+  function viewVia(v) {
+    if (!v || typeof v !== 'object') return null;
+    const o = {};
+    if (v[VIA_SUB_KEY]) o.upstream = v[VIA_SUB_KEY];
+    if (v.region) o.region = v.region;
+    if (v.role) o.role = v.role;
+    return o;
+  }
+  function wireVia(o) {
+    if (!o) return null;
+    const v = {};
+    if (o.role) { v.role = o.role; return v; }
+    if (o.upstream) v[VIA_SUB_KEY] = o.upstream;
+    if (o.region) v.region = o.region;
+    return v;
+  }
+
   /* view -> backend document; only what the views can edit is written back */
   function wireIntent(view, rawDoc, origView) {
     const d = clone(rawDoc) || {};
@@ -352,6 +370,7 @@
       const x = Object.assign({}, rawSubs[a.id] || { id: a.id, role: a.role || 'standard', subscription_ref: a.subscription_ref });
       x.priority = i + 1;
       if (a.label && a.label !== a.id) x.label = a.label;
+      if (a.role) x.role = a.role; /* v1.5.0 E: editable role */
       return x;
     });
     const nodes = {};
@@ -362,6 +381,29 @@
         if (p.mode === 'relay' && p.via) { n.via = nextVia(n, p.via); n.mode = 'relay'; } else { n.mode = 'direct'; n.via = null; }
       });
     });
+    /* v1.5.0 E: node edits (mode / via / region / label) override the pool-level change of the same node */
+    const ovn = {};
+    ((origView && origView.self_nodes) || []).forEach(n => { ovn[n.id] = n; });
+    (view.self_nodes || []).forEach(v => {
+      const o = ovn[v.id], n = nodes[v.id];
+      if (!o || !n || JSON.stringify([v.mode, v.region, v.label, v.via]) === JSON.stringify([o.mode, o.region, o.label, o.via])) return;
+      n.mode = v.mode; n.region = v.region;
+      n.via = v.mode === 'relay' ? wireVia(v.via) : null;
+      if (v.label && v.label !== v.id) n.label = v.label; else delete n.label;
+    });
+    /* v1.5.0 E: pools are rewritten only when a pool was added, removed or edited (id / label / members / strategy) */
+    const poolKey = (ps) => JSON.stringify((ps || []).map(p => [p.id, p.label, p.nodes, p.strategy || 'fallback']));
+    if (origView && poolKey(view.self_pools) !== poolKey(origView.self_pools)) {
+      const rawPools = {};
+      (rawDoc.self_pools || []).forEach(p => { rawPools[p.id] = p; });
+      d.self_pools = view.self_pools.map(p => {
+        const x = Object.assign({}, rawPools[p.id] || { id: p.id });
+        x.members = p.nodes.slice();
+        if (p.strategy && p.strategy !== 'fallback') x.strategy = p.strategy; else if (x.strategy !== undefined && x.strategy !== 'fallback') delete x.strategy;
+        if (p.label && p.label !== p.id) x.label = p.label; else delete x.label;
+        return x;
+      });
+    }
     if (d.inbound && view.inbound) {
       d.inbound.enabled = !!view.inbound.enabled;
       /* lan_allow / listeners are written only when edited, so an untouched document round-trips byte-for-byte */
@@ -386,7 +428,8 @@
   function changedPools(view, origView) {
     const orig = {};
     ((origView && origView.self_pools) || []).forEach(p => { orig[p.id] = p; });
-    return (view.self_pools || []).filter(p => { const o = orig[p.id]; return !(o && o.mode === p.mode && (o.via || '') === (p.via || '')); });
+    /* v1.5.0 E: a newly added pool (no saved counterpart) never re-moded its member nodes */
+    return (view.self_pools || []).filter(p => { const o = orig[p.id]; return o && !(o.mode === p.mode && (o.via || '') === (p.via || '')); });
   }
   /* A3: an upstream change copies the node's existing via and changes only
      the upstream id, so a pinned relay region survives. role selects an

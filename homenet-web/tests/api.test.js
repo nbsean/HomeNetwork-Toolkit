@@ -231,3 +231,23 @@ test('v1.5.0 embedded transport: host session read per call, host ubus path, log
   host = '';
   await assert.rejects(t.invoke('status', {}), (e) => e.code === 'E_AUTH');
 });
+test('adapter v1.5.0 E: untouched pools / nodes round-trip; edits write only what changed', () => {
+  const A = load()._adapter;
+  const raw = { schema_version: 1, airports: [{ id: 's1', role: 'standard', priority: 1, subscription_ref: 'u1' }],
+    self_nodes: [{ id: 'n1', region: 'HK', node_ref: 'r1', mode: 'direct', via: null, label: 'A' }, { id: 'n2', region: 'JP', node_ref: 'r2', mode: 'relay', via: { role: 'standard' } }],
+    self_pools: [{ id: 'p1', members: ['n1'], strategy: 'fallback', label: 'P' }, { id: 'p2', members: ['n2'] }, { id: 'p4', label: 'p4', members: ['n1'] }], general: { default_landing_pool: 'p1' } };
+  const v = A.viewIntent(raw, []);
+  const same = JSON.parse(JSON.stringify(A.wireIntent(JSON.parse(JSON.stringify(v)), raw, v)));
+  assert.deepStrictEqual(same.self_pools, raw.self_pools, 'pools byte-identical when untouched');
+  assert.deepStrictEqual(same.self_nodes, raw.self_nodes, 'nodes untouched (role via kept)');
+  const e = JSON.parse(JSON.stringify(v));
+  e.self_pools.push({ id: 'p3', label: 'p3', mode: 'direct', nodes: ['n1', 'n2'], strategy: 'url-test' });
+  e.self_pools[1].label = 'Two';
+  e.self_nodes[0].region = 'SG';
+  e.subs[0].role = 'low_cost';
+  const w = JSON.parse(JSON.stringify(A.wireIntent(e, raw, v)));
+  assert.deepStrictEqual(w.self_pools, [{ id: 'p1', members: ['n1'], strategy: 'fallback', label: 'P' }, { id: 'p2', members: ['n2'], label: 'Two' }, { id: 'p4', members: ['n1'] }, { id: 'p3', members: ['n1', 'n2'], strategy: 'url-test' }]);
+  assert.deepStrictEqual(w.self_nodes[0], { id: 'n1', region: 'SG', node_ref: 'r1', mode: 'direct', via: null, label: 'A' });
+  assert.deepStrictEqual(w.self_nodes[1], raw.self_nodes[1], 'other node untouched');
+  assert.strictEqual(w.airports[0].role, 'low_cost');
+});
