@@ -36,6 +36,9 @@ var Regions = []string{"HK", "TW", "JP", "SG", "US", "KR", "GB", "DE"}
 // Roles is the closed subscription role set.
 var Roles = []string{"standard", "low_cost", "fallback"}
 
+// SmartCoreValues is the closed general.smart_core set (v1.5.0 PR A).
+var SmartCoreValues = []string{"on", "off"}
+
 // PoolStrategies is the closed pool strategy set.
 var PoolStrategies = []string{"fallback", "url-test", "load-balance"}
 
@@ -164,6 +167,9 @@ var generalSchema = schema{fields: []field{
 	// B4 (Contract v2): optional, no stored default (absent = "standard"),
 	// so existing intents and their normalised form stay byte-identical.
 	{key: "network_preset", k: kEnum, enum: []string{"standard", "weak"}},
+	// v1.5.0 PR A Tier 1: optional unified Smart toggle; absent = keep the
+	// router's OpenClash settings (no stored default, byte-identical).
+	{key: "smart_core", k: kEnum, enum: SmartCoreValues},
 }, post: postGeneral}
 
 var sensitiveGroupSchema = schema{fields: []field{

@@ -28,6 +28,10 @@ var frozenStates = map[string]string{
 }
 
 var frozenDetails = map[string]string{
+	// v1.5.0 PR A settled-health reasons (identity mapping)
+	"proxy_disabled_after_restore": "proxy_disabled_after_restore", "proxy_service_not_running": "proxy_service_not_running",
+	"core_not_running": "core_not_running", "core_ambiguous": "core_ambiguous", "core_config_mismatch": "core_config_mismatch",
+	"core_unstable": "core_unstable", "controller_unreachable": "controller_unreachable",
 	"usage: homenet list|call <method>": "usage", "usage: homenet call <method>": "usage",
 	"unsupported method": "unsupported_method", "snapshot directory unavailable": "snapshot_dir_unavailable",
 	"parameters must be empty, {} or null": "invalid_params", "invalid parameters": "invalid_params",

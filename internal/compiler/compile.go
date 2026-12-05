@@ -59,7 +59,7 @@ func CompileEnv(md Mode, skeleton []byte, env Env) (Validated, error) {
 	if !md.V4() || md.Vault == nil || !regionsMatchIntent() {
 		return Validated{}, ErrInvalidIntent
 	}
-	if fs := coreGate(md, env); fs != nil {
+	if fs := append(coreGate(md, env), smartGate(md, env)...); fs != nil {
 		return Validated{}, &CompileError{fs}
 	}
 	doc := md.Intent.Doc

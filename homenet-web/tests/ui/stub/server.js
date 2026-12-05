@@ -22,7 +22,7 @@ const NOW = '2026-01-01T00:00:00Z';
 const GEN = 'g4-20260101T000000Z-0000000a';
 const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
-  envelope_v3: true, probe_scope: true, vps_cleanup: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
+  envelope_v3: true, probe_scope: true, smart_toggle: true, vps_cleanup: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 // intent_get enums: the backend's closed value tables (subset used by the console forms)
 const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: ['memconservative', 'standard'],
   rule_profile: ['standard', 'no_adblock', 'minimal'], listener_modes: ['local', 'public'],
@@ -130,6 +130,8 @@ function taskStatus(p) {
     return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'VPS_RENEW_FAILED', reason: scn.renewReason }));
   if (t.action === 'sync' && Array.isArray(scn.syncFailLog)) /* a failed v4 compile as logged on a real router (v1.4.2 finding) */
     return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'ERROR', reason: null, log_tail: scn.syncFailLog }));
+  if (t.action === 'apply' && scn.applyRecoveryFailed) /* v1.5.0 PR A: settled-health reason of a failed recovery */
+    return env('task_status', Object.assign(base, { state: 'recovery_failed', exit_code: 3, result_code: 'RESTORE_FAILED', reason: scn.applyRecoveryFailed }));
   if (t.action === 'apply') appliedRev = t.rev;
   return env('task_status', Object.assign(base, { state: 'succeeded', exit_code: 0, result_code: 'OK', reason: null,
     generation_id: t.action === 'sync' || t.action === 'apply' ? GEN : null }));

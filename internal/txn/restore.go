@@ -114,22 +114,9 @@ func (e *Engine) restoredHealthy(ctx context.Context) bool {
 	if e.Env.RestoreRoot != "/" {
 		return true
 	}
-	tries := intOr(e.Env.RecoveryHealthAttempts, 3)
-	interval := intOr(e.Env.RecoveryHealthInterval, 1)
-	if e.Env.ApplySettleSecs == "0" {
-		interval = 0
-	}
-	for i := 1; i <= tries; i++ {
-		_, _, code, err := e.Run.Run(ctx, "pgrep", []string{"-fa", "clash_meta|mihomo|/etc/openclash/clash"}, nil)
-		if err == nil && code == 0 {
-			return true
-		}
-		if i < tries && interval > 0 {
-			e.sleep(ctx, interval)
-		}
-	}
-	e.Warn("恢复后未检测到运行中的 clash_meta/mihomo 进程")
-	return false
+	// v1.5.0 PR A: a bare pgrep accepted a core that lived for one look
+	// before OpenClash's start_fail disabled it (seen on a real router).
+	return e.settledHealthy(ctx)
 }
 
 func intOr(raw string, def int) int {

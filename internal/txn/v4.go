@@ -178,6 +178,22 @@ func (e *Engine) uciValue(key, v3 string) string {
 	return v3
 }
 
+// smartUCI (v1.5.0 PR A Tier 1) are the three OpenClash Smart keys a v4
+// intent with general.smart_core sets together; nil when unset (the router
+// settings stay untouched) and outside v4. Binaries are never changed.
+func (e *Engine) smartUCI() [][2]string {
+	if e.v4 == nil {
+		return nil
+	}
+	switch compiler.SmartSetting(e.v4.mode) {
+	case "on":
+		return [][2]string{{"smart_enable", "1"}, {"auto_smart_switch", "1"}, {"core_type", "Smart"}}
+	case "off":
+		return [][2]string{{"smart_enable", "0"}, {"auto_smart_switch", "0"}, {"core_type", "Meta"}}
+	}
+	return nil
+}
+
 // v4Commit records the applied generation (commit tail).
 func (e *Engine) v4Commit() {
 	_ = compiler.MarkApplied(e.v4Staging(), e.v4.staged)

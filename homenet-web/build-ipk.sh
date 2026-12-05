@@ -18,7 +18,7 @@ set -eu
 
 PKG_NAME=homenet-web
 PKG_VERSION=1.0.0
-PKG_RELEASE=6
+PKG_RELEASE=7
 PKG_ARCH=all
 
 # "<mode> <destination path> <source path under the package dir>"; keep

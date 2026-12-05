@@ -17,7 +17,8 @@
       "enum": ["usage", "unsupported_method", "snapshot_dir_unavailable", "invalid_params", "invalid_scope_or_groups",
         "invalid_generation_id", "unknown_param", "invalid_snapshot_name", "intent_invalid", "stale_generation", "pending_tx",
         "self_exe_unresolved", "task_busy", "task_start_failed", "task_id_invalid", "task_not_found", "task_file_unreadable",
-        "confirm_mismatch", "vps_not_whitelisted",
+        "confirm_mismatch", "vps_not_whitelisted", "proxy_disabled_after_restore", "proxy_service_not_running", "core_not_running",
+        "core_ambiguous", "core_config_mismatch", "core_unstable", "controller_unreachable",
         "conflict", "count", "duplicate", "enum", "pattern", "range", "ref_missing", "ref_type", "required", "sensitive", "type",
         "unknown_key"]
     },

@@ -199,7 +199,15 @@
   const REASON_ZH = {
     action_busy: '该 VPS 有其他操作正在进行，请稍后再试',
     not_configured: '尚未完成节点面板配置',
-    stale_generation: '预检结果已过期，请重新检查'
+    stale_generation: '预检结果已过期，请重新检查',
+    /* v1.5.0: settled-health reasons of a failed recovery / rollback */
+    proxy_disabled_after_restore: '恢复后代理插件被自身停用（通常是代理内核启动失败）；本工具不会自动重新启用，请检查内核与 Smart 设置后在插件中手动启动',
+    proxy_service_not_running: '恢复后代理插件服务未在运行',
+    core_not_running: '恢复后未找到运行中的代理内核',
+    core_ambiguous: '恢复后同时存在多个代理内核进程',
+    core_config_mismatch: '恢复后代理内核未加载预期的配置文件',
+    core_unstable: '恢复后代理内核在观察期内反复重启',
+    controller_unreachable: '恢复后代理内核控制器无响应'
   };
   function reasonText(r) { return r ? (REASON_ZH[r] || r) : ''; }
   /* v4 compile findings that block a pre-check (code@path in the "[ERR] v4 编译未通过" log line) */
@@ -207,7 +215,8 @@
     inbound_core_version: '代理内核版本过低或无法识别：外部回连入口使用的协议需要更新的 Mihomo 正式版内核（如 trojan 入站需 v1.19.3 及以上，AnyTLS 需 v1.19.34 及以上）。请在代理插件中切换到满足要求的正式版内核，或改用 ss2022 等基础协议',
     outbound_core_version: '代理内核版本过低或无法识别：节点使用的协议需要更新的 Mihomo 正式版内核。请在代理插件中切换到满足要求的正式版内核',
     inbound_rule: '外部回连入口的分流规则不完整',
-    inbound_proxy_key: '外部回连入口不应直接指定出口'
+    inbound_proxy_key: '外部回连入口不应直接指定出口',
+    smart_core_mismatch: 'Smart 设置与已安装的代理内核不符：已启用 Smart，但内核不是 Smart 版本（插件启动时会尝试下载 Smart 内核，失败后会停用自身）。请在常规设置中关闭 Smart，或先在插件中安装 Smart 内核'
   };
   /* failed sync: the blocking findings and the warnings of the log tail, readable; raw codes only as a fallback */
   function syncFailHtml(logs) {
@@ -629,7 +638,7 @@
   }
 
   const GEN_ZH = { memconservative: '省内存（推荐）', standard: '标准', off: '不启用', strict: '严格', always: '始终',
-    no_adblock: '不含广告拦截', minimal: '精简' };
+    no_adblock: '不含广告拦截', minimal: '精简', keep: '保持插件当前设置', on: '开启', '': '保持插件当前设置' };
   function generalSpec() {
     const e = S.enums || {}, txt = (o) => GEN_ZH[o] || o;
     return [
@@ -639,9 +648,10 @@
         hint: '路由器上通常保持关闭' },
       { k: 'health_interval_s', label: '默认探测间隔（秒）', t: 'int', min: 60, max: 3600 },
       { k: 'rule_profile', label: '规则档位', t: 'enum', opts: e.rule_profile || ['standard', 'no_adblock', 'minimal'], text: txt }
-    ];
+    ].concat(hasCap('smart_toggle') ? [{ k: 'smart_core', label: 'Smart 内核模式', t: 'enum', opts: ['', 'on', 'off'], text: txt,
+      hint: '开启或关闭时同时设置插件的 Smart 开关、自动切换与内核类型；不会下载或更换内核文件。与已安装内核不符时预检会拒绝' }] : []);
   }
-  const GEN_DEF = { ipv6: true, geodata_loader: 'memconservative', find_process_mode: 'off', health_interval_s: 300, rule_profile: 'standard' };
+  const GEN_DEF = { ipv6: true, geodata_loader: 'memconservative', find_process_mode: 'off', health_interval_s: 300, rule_profile: 'standard', smart_core: '' };
   function generalValue(g, k) { return g[k] === undefined ? GEN_DEF[k] : g[k]; }
 
   function generalCard() {
@@ -663,7 +673,10 @@
           const v = formRead('gen', spec);
           if (!v) return;
           /* only keys that differ from the effective value are written, so an untouched form never changes the saved document */
-          Object.keys(v).forEach(k => { if (v[k] !== generalValue(g, k)) g[k] = v[k]; });
+          Object.keys(v).forEach(k => {
+            if (v[k] === generalValue(g, k)) return;
+            if (k === 'smart_core' && v[k] === '') delete g[k]; else g[k] = v[k]; /* "" = keep: never stored */
+          });
           closeModal(); render();
         });
       });
@@ -904,7 +917,12 @@
             } else {
               S.lastFailure = null;
               S.draft = null;            // re-cloned from fresh intent in refreshAfterTask
-              if (snap.state === 'ok') toast('已应用 ' + cand); else toast('应用未成功：' + (snap.result_code || snap.state) + (snap.reason ? ' · ' + reasonText(snap.reason) : ''));
+              if (snap.state === 'ok') toast('已应用 ' + cand);
+              else if (snap.reason && REASON_ZH[snap.reason]) openModal('应用未成功 · 需要人工处理',
+                '<div class="notice red"><span><strong>' + esc(snap.result_code || snap.state) + '</strong>：' + esc(reasonText(snap.reason)) + '</span></div>' +
+                '<div class="field-hint" style="margin-top:8px;">未完成事务的记录已保留，可在「维护与同步 → 快照与回滚」中重试回滚。</div>',
+                '<button type="button" class="btn primary" data-close>知道了</button>');
+              else toast('应用未成功：' + (snap.result_code || snap.state) + (snap.reason ? ' · ' + reasonText(snap.reason) : ''));
             }
           }
         }).catch(showError);

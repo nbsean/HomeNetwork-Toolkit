@@ -1085,3 +1085,69 @@ test('v1.4.2 failed pre-check names the blocking finding and the core requiremen
   await expect(err).toContainText('WAN 端口 24462 未见放行规则');
   await expect(err).not.toContainText('ERROR · ERROR');
 });
+/* ---------------------------------------------------------------- v1.5.0 PR A: Smart toggle + recovery reasons */
+test('v1.5.0 A: Smart core mode field only with the capability; keep / on / off payloads', async ({ page, browser }) => {
+  const p0 = await browser.newPage();
+  await reset(p0, { caps: false });
+  await login(p0, { hash: '#/routes' });
+  await p0.click('#btnGeneral');
+  await expect(p0.locator('#modalHost')).not.toContainText('Smart 内核模式');
+  await p0.close();
+
+  await reset(page, { caps: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await page.click('#btnGeneral');
+  await expect(page.locator('#modalHost')).toContainText('Smart 内核模式');
+  await page.selectOption('#gen5', 'off');
+  await page.click('#genSave');
+  await page.click('#btnValidateApply');
+  await expect.poll(() => sent.some((x) => x.m === 'intent_set')).toBe(true);
+  expect(sent.find((x) => x.m === 'intent_set')!.p.intent.general.smart_core).toBe('off');
+});
+
+test('v1.5.0 A: untouched General form never writes smart_core; keep after on removes it', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await page.click('#btnGeneral');
+  await page.fill('#gen3', '600');
+  await page.click('#genSave');
+  await page.click('#btnGeneral');
+  await page.selectOption('#gen5', 'on');
+  await page.click('#genSave');
+  await page.click('#btnGeneral');
+  await page.selectOption('#gen5', '');
+  await page.click('#genSave');
+  await page.click('#btnValidateApply');
+  await expect.poll(() => sent.some((x) => x.m === 'intent_set')).toBe(true);
+  const g = sent.find((x) => x.m === 'intent_set')!.p.intent.general;
+  expect(g.health_interval_s).toBe(600);
+  expect('smart_core' in g).toBe(false);
+});
+
+test('v1.5.0 A: smart_core_mismatch finding is explained in zh and en', async ({ page }) => {
+  await reset(page, { caps: true, syncFailLog: ['[homenet][ERR] v4 编译未通过: smart_core_mismatch@core'] });
+  await login(page, { hash: '#/routes' });
+  await page.click('#btnGeneral');
+  await page.fill('#gen3', '600');
+  await page.click('#genSave');
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#pcErr')).toContainText('Smart 设置与已安装的代理内核不符', { timeout: 20000 });
+  await page.selectOption('#selLang', 'en');
+  await expect(page.locator('#pcErr')).toContainText('The Smart setting does not match the installed proxy core');
+});
+
+test('v1.5.0 A: a failed recovery shows the settled-health reason, not a generic toast', async ({ page }) => {
+  await reset(page, { caps: true, applyRecoveryFailed: 'proxy_disabled_after_restore' });
+  await login(page, { hash: '#/routes' });
+  await page.click('#btnGeneral');
+  await page.fill('#gen3', '600');
+  await page.click('#genSave');
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#vaApplyNow')).toBeVisible({ timeout: 20000 });
+  if (await page.locator('#chkSpofAck').count()) await page.check('#chkSpofAck');
+  await page.click('#vaApplyNow');
+  await expect(page.locator('#modalHost')).toContainText('恢复后代理插件被自身停用', { timeout: 30000 });
+  await expect(page.locator('#modalHost')).toContainText('RESTORE_FAILED');
+});

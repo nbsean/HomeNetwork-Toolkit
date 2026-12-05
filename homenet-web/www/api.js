@@ -338,6 +338,7 @@
     const d = clone(rawDoc) || {};
     d.general = Object.assign({}, rawDoc.general || {}, view.general || {});
     if (d.general.network_preset === undefined) delete d.general.network_preset;
+    if (!view.general || view.general.smart_core === undefined) delete d.general.smart_core; /* v1.5.0: unset = keep router settings */
     const rawSubs = {};
     (rawDoc[SUB_KEY] || []).forEach(a => { rawSubs[a.id] = a; });
     const order = view.subs.slice().sort((a, b) => (a.id === view.sub_primary ? -1 : 0) - (b.id === view.sub_primary ? -1 : 0));

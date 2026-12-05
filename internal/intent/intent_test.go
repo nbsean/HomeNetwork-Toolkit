@@ -504,3 +504,22 @@ func TestUniqueIDNormalizesAndDeduplicates(t *testing.T) {
 		t.Fatal("duplicate id")
 	}
 }
+
+// v1.5.0 PR A Tier 1: general.smart_core is optional ("on" | "off"), with no
+// stored default, so existing intents normalise byte-identically.
+func TestGeneralSmartCore(t *testing.T) {
+	for _, v := range []any{"on", "off"} {
+		if r := mutate(t, func(m map[string]any) { sec(m, "general")["smart_core"] = v }); len(r.Errors) != 0 {
+			t.Fatalf("%v rejected: %v", v, r.Errors)
+		}
+	}
+	for _, v := range []any{"auto", true, 1, nil} {
+		if r := mutate(t, func(m map[string]any) { sec(m, "general")["smart_core"] = v }); len(r.Errors) == 0 {
+			t.Fatalf("%v accepted", v)
+		}
+	}
+	r := mutate(t, func(m map[string]any) {})
+	if g, _ := r.Doc["general"].(map[string]any); g == nil || g["smart_core"] != nil {
+		t.Fatalf("absent smart_core must stay absent: %v", r.Doc["general"])
+	}
+}

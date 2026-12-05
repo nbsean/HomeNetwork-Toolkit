@@ -108,7 +108,8 @@ func TestCompileEnvCollectsOnlyWhatIsNeeded(t *testing.T) {
 	md := compiler.Mode{Kind: compiler.ModeV4}
 	md.Intent.Doc = map[string]any{"inbound": map[string]any{"enabled": true, "listeners": []any{}}}
 	env, err := CompileEnv(context.Background(), f, md, "core", true, nil)
-	if err != nil || env.Core != "v1.19.2" || !env.CoreChecked || len(f.calls) != 1 {
+	// core -v, then (v1.5.0 PR A) the three read-only Smart UCI gets for a non-Smart core
+	if err != nil || env.Core != "v1.19.2" || !env.CoreChecked || len(f.calls) != 4 || env.CoreSmart != "no" {
 		t.Fatalf("env %+v err %v calls %v", env, err, f.calls)
 	}
 	md.Intent.Doc["inbound"] = map[string]any{"enabled": true, "listeners": []any{
@@ -120,11 +121,50 @@ func TestCompileEnvCollectsOnlyWhatIsNeeded(t *testing.T) {
 		t.Fatalf("env %+v err %v warned %v", env, err, warned)
 	}
 	for _, c := range f.calls {
-		if strings.HasPrefix(c, "uci") && c != "uci -q show firewall" {
+		if strings.HasPrefix(c, "uci") && c != "uci -q show firewall" && !strings.HasPrefix(c, "uci -q get openclash.config.") {
 			t.Fatalf("non read-only uci call %q", c)
 		}
 	}
 	if _, err := CompileEnv(context.Background(), &fakeRun{fail: map[string]bool{"ubus": true}}, md, "core", false, nil); err == nil {
 		t.Fatal("listeners without router addresses must fail closed")
+	}
+}
+
+// v1.5.0 PR A Tier 0: an unreadable version + a trojan listener runs exactly
+// one in-memory -t listener probe; a readable version runs none.
+type tier0Probe struct {
+	cfgs []string
+	code int
+}
+
+func (p *tier0Probe) Test(_ context.Context, cfg []byte) (int, bool) {
+	p.cfgs = append(p.cfgs, string(cfg))
+	return p.code, true
+}
+
+func TestCompileEnvTier0Probe(t *testing.T) {
+	md := compiler.Mode{Kind: compiler.ModeV4}
+	md.Intent.Doc = map[string]any{"inbound": map[string]any{"enabled": true, "listeners": []any{
+		map[string]any{"id": "t1", "mode": "local", "protocol": "trojan", "listen": "127.0.0.1", "port": 24462}}}}
+	f := &fakeRun{out: map[string]string{"core": "Mihomo Meta alpha-smart-gdaf3ad0 linux arm64", "ubus": dumpOK}}
+	p := &tier0Probe{code: 0}
+	env, err := CompileEnvProbe(context.Background(), f, p, md, "core", true, nil)
+	if err != nil || env.Core != "" || !env.InCaps["trojan"] || len(p.cfgs) != 1 || !strings.Contains(p.cfgs[0], "type: trojan") {
+		t.Fatalf("env %+v err %v probes %q", env, err, p.cfgs)
+	}
+	p = &tier0Probe{code: 1}
+	env, _ = CompileEnvProbe(context.Background(), f, p, md, "core", true, nil)
+	if v, ok := env.InCaps["trojan"]; !ok || v {
+		t.Fatalf("failed probe must record unsupported: %+v", env.InCaps)
+	}
+	f = &fakeRun{out: map[string]string{"core": "Mihomo Meta v1.19.34 linux arm64", "ubus": dumpOK}}
+	p = &tier0Probe{}
+	env, _ = CompileEnvProbe(context.Background(), f, p, md, "core", true, nil)
+	if len(p.cfgs) != 0 || env.InCaps != nil {
+		t.Fatalf("readable version must not probe: %q %+v", p.cfgs, env.InCaps)
+	}
+	env, _ = CompileEnvProbe(context.Background(), &fakeRun{out: map[string]string{"core": "Mihomo Meta alpha-x", "ubus": dumpOK}}, nil, md, "core", true, nil)
+	if env.InCaps != nil {
+		t.Fatalf("no prober (low memory): no caps, %+v", env.InCaps)
 	}
 }

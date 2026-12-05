@@ -22,6 +22,7 @@
     "envelope_v3": { "type": "boolean" },
     "network_preset": { "type": "boolean" },
     "probe_scope": { "type": "boolean" },
+    "smart_toggle": { "type": "boolean", "description": "v1.5.0: intent general.smart_core (on | off) is accepted; apply sets smart_enable / auto_smart_switch / core_type together" },
     "vps_cleanup": { "type": "boolean" },
     "vps_protocols": { "type": "array", "items": { "type": "string" } }
   },
