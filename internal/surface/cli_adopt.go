@@ -13,6 +13,14 @@ import (
 
 func cmdAdopt(c *cli, args []string) int {
 	sub := argOr(args, 0, "")
+	switch { // v1.6.0 PR D
+	case sub == "apply" && len(args) == 3 && args[1] == "--confirm" && args[2] != "":
+		return cliAdoptRun(c, args[2])
+	case sub == "restore" && len(args) == 1:
+		return cliAdoptRun(c, "")
+	case sub == "apply" || sub == "restore":
+		return cliAdoptUsage(c)
+	}
 	cfg := ""
 	switch {
 	case len(args) == 1:
@@ -41,6 +49,6 @@ func cmdAdopt(c *cli, args []string) int {
 }
 
 func cliAdoptUsage(c *cli) int {
-	c.err("用法: homenet adopt inspect|preview [--config <路径>]")
+	c.err("用法: homenet adopt inspect|preview [--config <路径>] | adopt apply --confirm <预览确认码> | adopt restore")
 	return 1
 }

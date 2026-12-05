@@ -189,6 +189,10 @@ func kindOK(k paramKind, v any) bool {
 }
 
 // cfgErr builds a failure body; errs is attached for E_VALIDATION.
+// v1.6.0 byte budget: kept out of line (called from many sites; inlining
+// copies cost several KiB of router binary).
+//
+//go:noinline
 func cfgErr(code string, errs ...vault.FieldError) map[string]any {
 	out := map[string]any{"ok": false, "code": code, "error": code}
 	if code == codeValidation {

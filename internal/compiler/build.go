@@ -33,11 +33,19 @@ type plan struct {
 	tolerance string // url-test tolerance ("" = urlTestTolerance)
 }
 
+// v1.6.0 byte budget: kept out of line (called from many sites; inlining
+// copies cost several KiB of router binary).
+//
+//go:noinline
 func asList(x any) []any {
 	l, _ := x.([]any)
 	return l
 }
 
+// v1.6.0 byte budget: kept out of line (called from many sites; inlining
+// copies cost several KiB of router binary).
+//
+//go:noinline
 func asMap(x any) map[string]any {
 	m, _ := x.(map[string]any)
 	if m == nil {
@@ -46,11 +54,19 @@ func asMap(x any) map[string]any {
 	return m
 }
 
+// v1.6.0 byte budget: kept out of line (called from many sites; inlining
+// copies cost several KiB of router binary).
+//
+//go:noinline
 func asStr(x any) string {
 	s, _ := x.(string)
 	return s
 }
 
+// v1.6.0 byte budget: kept out of line (called from many sites; inlining
+// copies cost several KiB of router binary).
+//
+//go:noinline
 func asInt(x any) int {
 	n, _ := x.(int)
 	return n

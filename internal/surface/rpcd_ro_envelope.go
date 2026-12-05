@@ -165,6 +165,10 @@ func detailCode(s string) string {
 		return "unknown_param"
 	case "invalid snapshot name":
 		return "invalid_snapshot_name"
+	case "invalid confirm": // v1.6.0 PR D
+		return "invalid_confirm"
+	case "confirm is required":
+		return "confirm_required"
 	case "intent.json invalid":
 		return "intent_invalid"
 	case "stale_generation":

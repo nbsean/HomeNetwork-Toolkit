@@ -232,6 +232,12 @@ func (e *Engine) phaseUCI(ctx context.Context) bool {
 	for _, kv := range e.smartUCI() { // v1.5.0 PR A Tier 1, same single commit
 		ok = ok && e.uci(ctx, nil, "set", "openclash.config."+kv[0]+"="+kv[1])
 	}
+	if e.adopting { // v1.6.0 PR D (D5): custom DNS off in the same commit
+		for _, kv := range adoptExtraUCI {
+			ok = ok && e.uci(ctx, nil, "set", "openclash.config."+kv[0]+"="+kv[1])
+		}
+		ok = ok && e.disableDNSServers(ctx)
+	}
 	if !ok {
 		e.uciRevert(ctx)
 		e.Warn("UCI config_path 或受管策略开关写入失败，触发回滚")

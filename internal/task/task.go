@@ -80,6 +80,9 @@ var deadlines = map[string]time.Duration{
 	"vps_cleanup": 300 * time.Second,
 	// B3b: router-triggered ACME renew (same MCP stages, no pull).
 	"vps_renew": 300 * time.Second,
+	// v1.6.0 PR D: adoption = backup + sync + apply (+ undo); restore = one restart.
+	"adopt":         540 * time.Second,
+	"adopt_restore": 240 * time.Second,
 }
 
 // Deadline returns the ceiling for an action label.

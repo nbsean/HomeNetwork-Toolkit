@@ -68,6 +68,8 @@ func resolveTaskAction(action string, params map[string]string) (task.Action, bo
 	case "apply":
 		gen := params["generation_id"]
 		return engineAction(func(ctx context.Context, e *txn.Engine) int { e.GenerationID = gen; return e.Apply(ctx) }), true
+	case "adopt", "adopt_restore": // v1.6.0 PR D (confirm "" = restore)
+		return adoptAction(params["confirm"]), true
 	case "rollback":
 		snap := params["snapshot"]
 		if snap != "" && !platform.RollbackSnapshotNameOK(snap) {
@@ -115,6 +117,20 @@ func engineAction(run func(context.Context, *txn.Engine) int) task.Action {
 			if code == txn.ExitRestored && e.Attribution != nil {
 				res.Data["attribution"] = e.Attribution
 			}
+		}
+		return res
+	}
+}
+
+// adoptAction (v1.6.0 PR D): adoption apply (confirm set) or restore.
+func adoptAction(confirm string) task.Action {
+	return func(ctx context.Context, log io.Writer) task.Result {
+		e := newTaskEngine(log)
+		defer e.Close()
+		rc := runAdopt(ctx, e, confirm)
+		res := task.Result{ExitCode: rc, ResultCode: resultCode(rc), Reason: e.AdoptReason(), GenerationID: e.GenerationOut}
+		if e.Stale {
+			res.ResultCode = "E_STALE"
 		}
 		return res
 	}

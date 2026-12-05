@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
@@ -29,6 +31,9 @@ var taskStartActions = map[string]string{
 	"task_start_rollback": "rollback",
 	// T-C V2-4: diag group; read-only MCP pull, runner never imports txn.
 	"task_start_nezha_pull": "nezha_pull",
+	// v1.6.0 PR D: admin; adoption apply (confirm = the preview hash) / restore
+	"task_start_adopt":         "adopt",
+	"task_start_adopt_restore": "adopt_restore",
 }
 
 // rpcdSignatures is the G3 `list` output (§2.2): 8 methods.
@@ -49,6 +54,8 @@ func rpcdSignatures() map[string]any {
 		"task_start_rollback":   map[string]any{"snapshot": "string"},
 		"task_status":           map[string]any{"task_id": "string"},
 		"task_start_nezha_pull": map[string]any{}, // T-C V2-4
+		"task_start_adopt":         map[string]any{"confirm": "string"}, // v1.6.0 PR D
+		"task_start_adopt_restore": map[string]any{},
 	}
 }
 
@@ -138,6 +145,9 @@ func callTaskStart(method string) int {
 	if err != nil {
 		return emitBusiness(method, "E_INTERNAL", "cannot resolve own executable")
 	}
+	if action == "adopt" && params["confirm"] == "" && !taskBusy() { // v1.6.0 PR D (busy wins, like every start)
+		return emitBusiness(method, "E_INVALID_PARAM", "confirm is required")
+	}
 	rec, err := task.Start(task.StartSpec{Dir: platform.TaskRunDir(), Action: action, Params: params, Exe: exe, Env: os.Environ()})
 	switch {
 	case errors.Is(err, task.ErrBusy):
@@ -164,6 +174,12 @@ func checkStartParams(action string, p map[string]string) string {
 			}
 			continue
 		}
+		if action == "adopt" && k == "confirm" { // v1.6.0 PR D: 12 lowercase hex
+			if len(v) != 12 || strings.Trim(v, "0123456789abcdef") != "" {
+				return "invalid confirm"
+			}
+			continue
+		}
 		if action == "apply" && k == "generation_id" {
 			if !compiler.ValidGenerationID(v) {
 				return "invalid generation_id"
@@ -178,6 +194,16 @@ func checkStartParams(action string, p map[string]string) string {
 		}
 	}
 	return ""
+}
+
+// taskBusy reports a held task lock (probe only; released at once).
+func taskBusy() bool {
+	f, err := platform.TryLockFile(filepath.Join(platform.TaskRunDir(), "task.lock"))
+	if err != nil {
+		return errors.Is(err, platform.ErrLocked)
+	}
+	f.Close()
+	return false
 }
 
 func exists(p string) bool {
@@ -233,6 +259,10 @@ func nullable(s string) any {
 }
 
 // emitBusiness writes an ok:false business error (exit 0, §1.1).
+// v1.6.0 byte budget: kept out of line (called from many sites; inlining
+// copies cost several KiB of router binary).
+//
+//go:noinline
 func emitBusiness(method, code, detail string) int {
 	emitError(method, code, detail)
 	return 0

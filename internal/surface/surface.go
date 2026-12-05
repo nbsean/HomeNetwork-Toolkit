@@ -161,6 +161,10 @@ func emitError(method, code, detail string) int {
 	return 1
 }
 
+// v1.6.0 byte budget: kept out of line (called from many sites; inlining
+// copies cost several KiB of router binary).
+//
+//go:noinline
 func writeJSON(v map[string]any) int {
 	addEnvelope(v) // §20 additive envelope (rpcd_ro_envelope.go); no-op without "ok"
 	b, err := json.Marshal(v)
