@@ -94,7 +94,9 @@
       if (data.ok === false) {
         const code = (typeof data.error === 'string' && data.error) || (typeof data.code === 'string' && data.code) || 'E_UNKNOWN';
         const errs = Array.isArray(data.errors) ? data.errors.filter(e => e && typeof e.path === 'string') : [];
+        const env = envelopeOf(data);
         throw new ApiError(code, typeof data.detail === 'string' ? data.detail : code, {
+          detail_code: env && env.code === code && typeof env.detail_code === 'string' ? env.detail_code : undefined,
           path: errs.length ? errs[0].path : undefined, errors: errs,
           retry_after_s: typeof data.retry_after_s === 'number' ? Math.ceil(data.retry_after_s) : undefined,
           reason: typeof data.reason === 'string' ? data.reason : undefined,
@@ -145,13 +147,30 @@
 
   function num(x) { const n = parseInt(x, 10); return isFinite(n) ? n : null; }
 
+  /* §20 envelope (contracts/envelope.schema.json): used only when the reply
+     itself announces capabilities.envelope_v3 === true (status) or when
+     the error reply carries a well-formed envelope; anything else -> null and
+     the legacy fields are read. */
+  function envelopeOf(r) {
+    const e = r && r.envelope;
+    if (!e || typeof e !== 'object' || e.v !== 1 || typeof e.ok !== 'boolean' || typeof e.code !== 'string') return null;
+    return e.ok === (r.ok !== false) ? e : null;
+  }
+  function envStates(r) {
+    const e = r && r.capabilities && r.capabilities.envelope_v3 === true ? envelopeOf(r) : null;
+    const s = e && e.data && e.data.states;
+    return s && typeof s === 'object' ? s : null;
+  }
+
   function viewStatus(r) {
     const rt = r.runtime || {}, mem = r.memory || {}, oom = r.oom || {}, tx = r.tx || {}, uci = r.uci || {};
     const tot = num(mem.total_kb), av = num(mem.available_kb);
+    const states = envStates(r);
     return {
       contract: r.contract, contract_max: r.contract_max,
       capabilities: viewCaps(r.capabilities), wire_capabilities: clone(r.capabilities) || null,
-      running: rt.state === '运行中', runtime_state: rt.state || '未知',
+      running: states && typeof states.runtime === 'string' ? states.runtime === 'running' : rt.state === '运行中',
+      runtime_state: rt.state || '未知',
       uptime_s: num(rt.uptime_seconds) || 0,
       mem_total_mib: tot == null ? null : Math.round(tot / 1024),
       mem_free_mib: av == null ? null : Math.round(av / 1024),
@@ -489,5 +508,5 @@
   }
 
   g.HomeNetApi = { ApiError, createApiClient, createRpcTransport,
-    _adapter: { viewCaps, viewStatus, viewIntent, wireIntent, viaRisks, viewAudit, viewTask, viewNezha, wireDeploy } };
+    _adapter: { viewCaps, viewStatus, viewIntent, wireIntent, viaRisks, viewAudit, viewTask, viewNezha, wireDeploy, envelopeOf, envStates } };
 })(typeof window !== 'undefined' ? window : globalThis);

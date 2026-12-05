@@ -88,6 +88,11 @@ function contracts(dir) {
       if (!set[file]) throw new Error('unknown contract ' + file);
       return validate(set, file, set[file], v, '$');
     },
+    // validate v against a schema node resolved inside file (e.g. {$ref: '#/$defs/x'})
+    checkNode(file, node, v) {
+      if (!set[file]) throw new Error('unknown contract ' + file);
+      return validate(set, file, node, v, '$');
+    },
     // the declared property schema at a dotted path ("runtime.state",
     // "findings[].code"), following $ref; null when undeclared.
     declared(file, dotted) {

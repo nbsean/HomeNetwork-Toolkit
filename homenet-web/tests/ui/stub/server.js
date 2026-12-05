@@ -22,7 +22,7 @@ const NOW = '2026-01-01T00:00:00Z';
 const GEN = 'g4-20260101T000000Z-0000000a';
 const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
-  probe_scope: true, vps_cleanup: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
+  envelope_v3: true, probe_scope: true, vps_cleanup: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 
 let scn, sessions, tasks, seq, counts, rev, intentDoc, appliedRev, expireAgain = '';
 
@@ -203,7 +203,32 @@ function rpcCall(sid, obj, method, params) {
   if (obj !== 'homenet') return { result: [4] };
   if (expireAgain && method === expireAgain) { expireAgain = ''; sessions.delete(sid); return DENIED; }
   const r = homenet(method, params || {});
+  if (r) withEnvelope(r);
   return r ? { result: [0, r] } : { result: [3] };
+}
+
+/* §20 envelope, mirroring the Go derivation in internal/surface/rpcd_ro_envelope.go
+   (scn.envelope: 'v1' default | 'off' = old backend | 'bad' = malformed). */
+const STATE_CODE = { '未知': 'unknown', '已配置': 'configured', '未配置': 'not_configured', '已加载': 'loaded', '未加载': 'not_loaded',
+  '运行中': 'running', '失败': 'failed', '未运行': 'stopped' };
+const DETAIL_CODE = { 'another task is active': 'task_busy', stale_generation: 'stale_generation' }; // 'qa' stays unmapped
+function withEnvelope(r) {
+  if (!('ok' in r) || scn.envelope === 'off') return;
+  if (scn.envelope === 'bad') { r.envelope = { v: 9, ok: 'yes' }; return; }
+  const e = { v: 1, ok: r.ok !== false, code: 'ok' };
+  if (r.ok === false) {
+    e.code = r.code || r.error;
+    const dc = DETAIL_CODE[r.detail] || DETAIL_CODE[r.reason] || (Array.isArray(r.errors) && r.errors[0] && r.errors[0].code);
+    if (dc) e.detail_code = dc;
+    if (Array.isArray(r.errors) && r.errors[0] && r.errors[0].path) e.path = r.errors[0].path;
+  } else if (r.method === 'status') {
+    const pick = (o, k) => STATE_CODE[(r[o] || {})[k]];
+    const st = { config: pick('config', 'state'), config_loaded: STATE_CODE[r.config.loaded_state || '未知'], runtime: pick('runtime', 'state'),
+      memory: pick('memory', 'state'), oom: pick('oom', 'state'), tx: pick('tx', 'state') };
+    if (Object.values(st).every(Boolean)) e.data = { states: st };
+  }
+  if (scn.envelope === 'flip' && e.data) e.data.states.runtime = e.data.states.runtime === 'running' ? 'stopped' : 'running';
+  r.envelope = e;
 }
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };

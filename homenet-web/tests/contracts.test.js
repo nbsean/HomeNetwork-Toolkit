@@ -74,6 +74,21 @@ async function call(method, params) {
   return j.result[1];
 }
 const seen = new Set();
+let envChecked = 0;
+// strict envelope check, by method (contracts/envelope.schema.json $defs)
+function envDef(method, body) {
+  if (body.ok === false) return 'plain_envelope';
+  return method === 'status' ? 'status_envelope' : method === 'audit' ? 'audit_envelope' : 'plain_envelope';
+}
+function checkEnvelope(method, body) {
+  if (!('envelope' in body)) return;
+  const e = body.envelope;
+  const msg = C.checkNode('envelope.schema.json', { $ref: '#/$defs/' + envDef(method, body) }, e);
+  assert.strictEqual(msg, '', method + ' envelope');
+  assert.strictEqual(e.ok, body.ok !== false, method + ' envelope.ok');
+  assert.strictEqual(e.code, body.ok === false ? (body.code || body.error) : 'ok', method + ' envelope.code');
+  envChecked++;
+}
 async function checked(method, params) {
   const body = await call(method, params);
   const sch = schemaFor(method, body);
@@ -81,6 +96,7 @@ async function checked(method, params) {
     assert.strictEqual(C.check(sch, body), '', method + ' vs ' + sch);
     seen.add(sch);
   }
+  checkEnvelope(method, body);
   return body;
 }
 
@@ -167,7 +183,8 @@ const READS = {
   'status.schema.json': ['contract', 'contract_max', 'capabilities', 'runtime.state', 'runtime.uptime_seconds', 'memory.total_kb',
     'memory.available_kb', 'oom.count', 'tx.pending_present', 'tx.generation_id', 'uci.core_type'],
   'intent_get.schema.json': ['intent', 'revision', 'enums', 'contract_max'],
-  'audit_v4.schema.json': ['mode', 'generation_id', 'pass', 'intent_drift', 'summary', 'findings[].code', 'findings[].severity', 'findings[].path'],
+  'audit_v4.schema.json': ['mode', 'generation_id', 'pass', 'intent_drift', 'summary', 'summary.fail', 'summary.warn', 'findings[].code',
+    'findings[].severity', 'findings[].path'],
   'render_report.schema.json': ['generation_id', 'can_apply', 'diff', 'findings[].code', 'findings[].severity'],
   'task_status.schema.json': ['task_id', 'action', 'state', 'log_tail', 'deadline_seconds', 'result_code', 'reason', 'generation_id', 'result',
     'attribution.egress_chain', 'attribution.providers[].name', 'attribution.providers[].status', 'attribution.restored_snapshot'],
@@ -180,6 +197,121 @@ test('api.js: every wire field the adapter reads is declared in the contract', (
     for (const f of fields) assert.ok(C.declared(file, f), file + ': ' + f + ' is read by api.js but not declared');
   }
   for (const f of ['runtime.uptime_seconds', 'memory.total_kb', 'oom.count']) assert.ok(SRC.includes(f.split('.')[1]), f);
+});
+
+/* READS is enforced, not curated: wireReads() derives the wire fields from the
+   adapter source. Heuristic (documented): inside each adapter function, the
+   reply parameter is VAR; a read is `VAR.key` (or `VAR && VAR.key`), and one
+   level of nesting through a local alias `const a = VAR.key || {}` makes
+   `a.sub` a read of `key.sub`. Arrays read with `VAR.key.map(x => x.sub)` or
+   `(VAR.key || []).map/filter(x => ... x.sub ...)` give `key[].sub`.
+   JS members (map, filter, length, some, slice, join ...) are ignored. */
+const ADAPTERS = [
+  // [schema, function header regex, reply variable]
+  ['status.schema.json', /function viewStatus\(r\) \{/, 'r'],
+  ['audit_v4.schema.json', /function viewAudit\(r\) \{/, 'r'],
+  ['task_status.schema.json', /function viewTask\(t, startedAt\) \{/, 't'],
+  ['capabilities.schema.json', /function viewCaps\(c\) \{/, 'c'],
+  ['intent_get.schema.json', /async function getIntent\(\) \{/, 'ig'],
+  ['render_report.schema.json', /render_report: \(r\) => \{/, 'r'],
+  ['error.schema.json', /if \(data\.ok === false\) \{/, 'data']
+];
+const JS_MEMBERS = new Set(['map', 'filter', 'some', 'length', 'slice', 'join', 'forEach', 'includes', 'replace', 'push', 'find', 'sort']);
+// fields read only to choose between legacy and §20 paths or held opaquely (declared via $ref elsewhere)
+const READ_ALLOW = { 'status.schema.json': ['envelope', 'ok'], 'error.schema.json': ['envelope'] };
+
+function block(src, header) {
+  const m = header.exec(src);
+  if (!m) return null;
+  let i = m.index + m[0].length, depth = 1;
+  for (; i < src.length && depth > 0; i++) { if (src[i] === '{') depth++; else if (src[i] === '}') depth--; }
+  return src.slice(m.index, i);
+}
+function wireReads(src) {
+  const out = {};
+  for (const [file, header, v] of ADAPTERS) {
+    const body = block(src, header);
+    assert.ok(body, 'adapter not found: ' + header);
+    const reads = new Set();
+    const top = new RegExp('\\b' + v + '\\.([a-z_][a-z0-9_]*)', 'g');
+    for (const m of body.matchAll(top)) if (!JS_MEMBERS.has(m[1])) reads.add(m[1]);
+    // aliases: `const a = VAR.key || {}` (also `, a = ...` in one declaration).
+    // The alias stands for the key of the LAST `VAR.key` on its right-hand side
+    // (up to `,` `;` or end of line): `at = (t.result && t.result.attribution) || t.attribution` -> attribution.
+    const alias = new RegExp('(?:const|let|,)\\s*([a-z][a-zA-Z0-9]*)\\s*=\\s*([^,;\\n]*\\b' + v + '\\.[a-z_][^,;\\n]*)', 'g');
+    const aliases = {};
+    for (const m of body.matchAll(alias)) {
+      const keys = Array.from(m[2].matchAll(new RegExp('\\b' + v + '\\.([a-z_][a-z0-9_]*)', 'g')), (x) => x[1]);
+      if (keys.length) aliases[m[1]] = keys[keys.length - 1];
+    }
+    for (const [a, key] of Object.entries(aliases)) {
+      for (const s of body.matchAll(new RegExp('\\b' + a + '\\.([a-z_][a-z0-9_]*)', 'g'))) if (!JS_MEMBERS.has(s[1])) reads.add(key + '.' + s[1]);
+    }
+    // arrays: VAR.key.map(x => x.sub) / (VAR.key || []).map(x => ... x.sub), also through an alias
+    const roots = [[v, '']].concat(Object.entries(aliases).map(([a, key]) => [a, key + '.']));
+    for (const [name, prefix] of roots) {
+      const arr = new RegExp('\\b' + name + '\\.([a-z_][a-z0-9_]*)(?:\\s*\\|\\|\\s*\\[\\]\\))?\\.(?:map|filter|some|forEach)\\((\\w+)\\s*=>([^;]*)', 'g');
+      for (const m of body.matchAll(arr)) {
+        for (const s of m[3].matchAll(new RegExp('\\b' + m[2] + '\\.([a-z_][a-z0-9_]*)', 'g'))) if (!JS_MEMBERS.has(s[1])) reads.add(prefix + m[1] + '[].' + s[1]);
+      }
+    }
+    out[file] = reads;
+  }
+  return out;
+}
+
+// uncovered -> every derived read that READS / READ_ALLOW does not list or the
+// contract does not declare. A read is listed when it is in READS exactly, or
+// when it is only a path prefix (an alias root such as `runtime` from
+// `rt = r.runtime`, or the array `attribution.providers`) of a listed
+// sub-read; an object listed opaquely never covers new sub-reads.
+function uncovered(derived) {
+  const bad = [];
+  for (const [file, reads] of Object.entries(derived)) {
+    const listed = (READS[file] || []).concat(READ_ALLOW[file] || []);
+    for (const r of reads) {
+      const isRoot = listed.some((l) => l.startsWith(r + '.') || l.startsWith(r + '[]'));
+      if (!listed.includes(r) && !isRoot) bad.push(file + ': api.js reads ' + r + ' but READS does not list it');
+      else if (!C.declared(file, r) && !(READ_ALLOW[file] || []).includes(r)) bad.push(file + ': ' + r + ' is read by api.js but not declared');
+    }
+  }
+  return bad;
+}
+
+test('api.js: READS covers every wire read derived from the adapter source (enforced)', () => {
+  const derived = wireReads(SRC);
+  assert.deepStrictEqual(uncovered(derived), []);
+  assert.ok(derived['status.schema.json'].has('runtime.state') && derived['task_status.schema.json'].has('state'), 'derivation found nothing');
+});
+
+test('api.js: the READS derivation catches a planted new read', () => {
+  const planted = SRC.replace('const rt = r.runtime || {},', 'const rt = r.runtime || {}, zz = rt.pid,');
+  assert.notStrictEqual(planted, SRC, 'plant anchor moved');
+  const bad = uncovered(wireReads(planted));
+  assert.ok(bad.some((m) => m.includes('reads runtime.pid')), 'planted read not caught: ' + JSON.stringify(bad));
+});
+
+test('api.js: §20 envelope use is gated and falls back to the legacy fields', async () => {
+  const A = loadApi()._adapter;
+  await reset();
+  const on = await checked('status');
+  assert.strictEqual(on.capabilities.envelope_v3, true);
+  assert.strictEqual(A.envStates(on).runtime, 'running');
+  assert.strictEqual(A.viewStatus(on).running, true);
+  await reset({ envelope: 'flip' }); // envelope says stopped while the legacy field says running: the envelope wins when gated
+  assert.strictEqual(A.viewStatus(await call('status')).running, false);
+  await reset({ envelope: 'off' }); // old backend: no envelope
+  const off = await checked('status');
+  assert.ok(!('envelope' in off));
+  assert.strictEqual(A.envStates(off), null);
+  assert.strictEqual(A.viewStatus(off).running, true);
+  await reset({ envelope: 'bad' }); // malformed envelope: ignored
+  const bad = await call('status');
+  assert.strictEqual(A.envelopeOf(bad), null);
+  assert.strictEqual(A.viewStatus(bad).running, true);
+  await reset({ envelope: 'flip', caps: false }); // envelope present but not announced: ignored
+  assert.strictEqual(A.viewStatus(await call('status')).running, true);
+  assert.ok(envChecked > 10, 'few envelopes validated: ' + envChecked);
 });
 
 test('api.js: the task-state view covers the contract state set', () => {
