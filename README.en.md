@@ -73,6 +73,7 @@ This table lists only features merged into `dev`. "Since" is the first `homenet`
 | LuCI 1 / LuCI 2 support | JS views on LuCI 2; a Lua controller with `.htm` pages on LuCI 1. v1.2.0 menu pages: runtime overview, security audit & snapshots, HomeNet console | Shipped (luci-app-homenet 1.0.0-18) |
 | Standalone console `homenet-web` | The full console moves out of LuCI into its own package: a LAN-only dedicated uhttpd (port set in `/etc/config/homenet_web`, default 8090) with its own rpcd ACL, independent of LuCI | Shipped (homenet-web 1.0.0-2; 1.0.0-6 in v1.4.2) |
 | Console in LuCI | LuCI 2: Services -> HomeNet shows the full homenet-web console (same login session, no port jump); LuCI 1: one status card with the standalone console switch, port and an Open console button | Released (v1.5.0, luci-app-homenet 1.0.0-23) |
+| Adopt an existing configuration, hot reload (v1.6.0) | Read-only preview of the proxy plugin configuration the router runs, item by item (subscriptions, rule sets, rules, groups, self-hosted nodes behind a front-end dialer); after confirmation a backup, then migration to v4 that undoes itself on failure, with a one-step restore. Afterwards, changes to subscriptions, nodes, groups or rules reload through the core controller without restarting the proxy plugin or dnsmasq; changes that need a restart require a maintenance-window confirmation | Released (v1.6.0, homenet 1.0.0-35) |
 | Console configuration parity (v1.4.0) | `homenet-web` adds general settings (IPv6 switch, geodata loading, process matching, default probe interval, rule profile), remote-access LAN ranges and access point add / edit / delete (certificate, public endpoint and inbound credential are write-only), node panel settings (panel address and read-only token write-only, server allowlist) and a credential list (unreferenced credentials can be deleted); no backend change | Shipped (homenet-web 1.0.0-4) |
 | Chinese / English interface (v1.4.0) | Topbar selector 中文 / English, default from the browser language, nothing stored; user data and technical fields stay as is | Shipped (homenet-web 1.0.0-4) |
 | Unified result envelope (v1.4.0) | Every ubus reply carries an additive `envelope` (`code` / `detail_code` / state machine codes) announced by `capabilities.envelope_v3`; legacy fields and `contract: 2` unchanged; contract in [contracts/](contracts/README.md) | Shipped (homenet 1.0.0-33) |
@@ -119,12 +120,12 @@ Copy the downloaded IPKs (or, if you built them yourself, the files from `./ipk`
 
 ```sh
 opkg update            # needed to resolve the bash dependency from the feed
-opkg install ./homenet_1.0.0-34_aarch64_cortex-a53.ipk \
-  ./homenet-web_1.0.0-7_all.ipk \
-  ./luci-app-homenet_1.0.0-23_all.ipk
+opkg install ./homenet_1.0.0-35_aarch64_cortex-a53.ipk \
+  ./homenet-web_1.0.0-8_all.ipk \
+  ./luci-app-homenet_1.0.0-24_all.ipk
 ```
 
-Pick `homenet_1.0.0-34_<arch>.ipk` for your router (`aarch64_cortex-a53` / `aarch64_cortex-a53_neon-vfpv4` / `aarch64_generic` / `x86_64`; check `opkg print-architecture` on the router). After installation, `luci-app-homenet` clears the LuCI caches and reloads rpcd.
+Pick `homenet_1.0.0-35_<arch>.ipk` for your router (`aarch64_cortex-a53` / `aarch64_cortex-a53_neon-vfpv4` / `aarch64_generic` / `x86_64`; check `opkg print-architecture` on the router). After installation, `luci-app-homenet` clears the LuCI caches and reloads rpcd.
 
 - `homenet`: the backend (required).
 - `homenet-web`: the full console (recommended). Open `http://<router LAN address>:8090/` in a browser; see [docs/homenet-web.md](docs/homenet-web.md) for the port and the on/off switch.
