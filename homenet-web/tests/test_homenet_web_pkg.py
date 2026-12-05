@@ -59,7 +59,9 @@ EXPECTED_PAYLOAD = {
     "usr/share/rpcd/acl.d/homenet-web.json": "0644",
     **{"usr/share/homenet/www/" + f: "0644" for f in SPA_FILES},
 }
-SIZE_TARGET = 256 * 1024
+# Source bytes (readable, with comments). The shipped (stripped) bytes are
+# held to 256 KiB by test_strip_www.py and build-ipk.sh (v1.5.0 D2).
+SIZE_TARGET = 320 * 1024
 SIZE_CAP = 384 * 1024
 
 REQUIRE_NODE = os.environ.get("REQUIRE_NODE") == "1"
@@ -146,8 +148,9 @@ class TestHomenetWebPackage(unittest.TestCase):
         self.assertEqual(installed, set(EXPECTED_PAYLOAD), "Makefile install list differs from build-ipk.sh")
         self.assertIn("$(INSTALL_BIN) ./root/etc/init.d/homenet-web", mk)
         self.assertIn("$(INSTALL_CONF) ./root/etc/config/homenet_web", mk)
-        for f in SPA_FILES:
-            self.assertIn("./www/" + f + " $(1)/usr/share/homenet/www/" + f, mk)
+        for f in SPA_FILES:  # v1.5.0: js / css installed from the stripped PKG_BUILD_DIR copy
+            src = "./www/" if f == "index.html" else "$(PKG_BUILD_DIR)/www/"
+            self.assertIn(src + f + " $(1)/usr/share/homenet/www/" + f, mk)
 
     def test_maintainer_scripts_identical(self) -> None:
         mk, sh = _read(MAKEFILE), _read(BUILD)
@@ -364,7 +367,13 @@ class TestHomenetWebPackage(unittest.TestCase):
                         payload[rel] = format(m.mode & 0o777, "04o")
                         body = data.extractfile(m).read()
                         if rel.startswith("usr/share/homenet/www/"):
-                            self.assertEqual(body, open(os.path.join(WWW, os.path.basename(rel)), "rb").read(), rel)
+                            src = os.path.join(WWW, os.path.basename(rel))
+                            if rel.endswith((".js", ".css")):  # v1.5.0: shipped = strip-www.awk output
+                                want = subprocess.run(["awk", "-v", "mode=" + rel.rsplit(".", 1)[1], "-v", "rel=www/" + os.path.basename(rel),
+                                                       "-f", os.path.join(PKG, "strip-www.awk"), src], capture_output=True, check=True).stdout
+                            else:
+                                want = open(src, "rb").read()
+                            self.assertEqual(body, want, rel)
                             self.assertNotRegex(body.decode(), r"createMockTransport|mock=1")
                     else:
                         self.assertTrue(m.isdir(), rel)

@@ -50,6 +50,15 @@ define Build/Compile
 	# Pure script + static file package: nothing to compile.
 endef
 
+# v1.5.0: www/ *.js and *.css are stripped by the build-time helper
+# ./strip-www.awk (the same file build-ipk.sh runs, never installed) into
+# PKG_BUILD_DIR/www/ and installed from there; a guard failure stops the
+# build. $(1)=js|css $(2)=file under www/.
+define HomeNetWebStrip
+	mkdir -p $(PKG_BUILD_DIR)/www
+	awk -v mode=$(1) -v rel=www/$(2) -f ./strip-www.awk ./www/$(2) > $(PKG_BUILD_DIR)/www/$(2)
+endef
+
 define Package/homenet-web/install
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./root/etc/config/homenet_web $(1)/etc/config/homenet_web
@@ -61,12 +70,18 @@ define Package/homenet-web/install
 	$(INSTALL_DATA) ./root/usr/share/rpcd/acl.d/homenet-web.json $(1)/usr/share/rpcd/acl.d/homenet-web.json
 	$(INSTALL_DIR) $(1)/usr/share/homenet/www
 	$(INSTALL_DATA) ./www/index.html $(1)/usr/share/homenet/www/index.html
-	$(INSTALL_DATA) ./www/app.css $(1)/usr/share/homenet/www/app.css
-	$(INSTALL_DATA) ./www/app.js $(1)/usr/share/homenet/www/app.js
-	$(INSTALL_DATA) ./www/api.js $(1)/usr/share/homenet/www/api.js
-	$(INSTALL_DATA) ./www/qr.js $(1)/usr/share/homenet/www/qr.js
-	$(INSTALL_DATA) ./www/lang.js $(1)/usr/share/homenet/www/lang.js
-	$(INSTALL_DATA) ./www/lang-en.js $(1)/usr/share/homenet/www/lang-en.js
+	$(call HomeNetWebStrip,css,app.css)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/app.css $(1)/usr/share/homenet/www/app.css
+	$(call HomeNetWebStrip,js,app.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/app.js $(1)/usr/share/homenet/www/app.js
+	$(call HomeNetWebStrip,js,api.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/api.js $(1)/usr/share/homenet/www/api.js
+	$(call HomeNetWebStrip,js,qr.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/qr.js $(1)/usr/share/homenet/www/qr.js
+	$(call HomeNetWebStrip,js,lang.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/lang.js $(1)/usr/share/homenet/www/lang.js
+	$(call HomeNetWebStrip,js,lang-en.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/lang-en.js $(1)/usr/share/homenet/www/lang-en.js
 endef
 
 # postinst/postrm must stay byte-identical (after $$ -> $) to the scripts

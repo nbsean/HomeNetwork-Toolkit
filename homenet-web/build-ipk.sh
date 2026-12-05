@@ -8,9 +8,11 @@
 # a gzip-compressed tar containing debian-binary, control.tar.gz and
 # data.tar.gz, which is the layout opkg accepts on all supported releases.
 #
-# The SPA sources in www/ are shipped as is: they hold only the real /ubus
-# transport (the test mock lives in homenet-web/tests/ and is never staged);
-# the build refuses a payload that mentions a mock transport.
+# The SPA sources in www/ hold only the real /ubus transport (the test mock
+# lives in homenet-web/tests/ and is never staged); the build refuses a
+# payload that mentions a mock transport. v1.5.0: www/ *.js and *.css are
+# stripped of comments and blank text at staging time (strip-www.awk, the
+# same helper the SDK Makefile runs); the git sources stay readable.
 #
 # Usage: sh build-ipk.sh [OUTPUT_DIR]
 
@@ -94,7 +96,11 @@ printf '%s\n' "$MANIFEST" | while IFS=' ' read -r mode rel srcrel; do
 	dst="$data_dir/$rel"
 	[ -f "$src" ] || die "missing payload: $srcrel"
 	mkdir -p "$(dirname -- "$dst")" || die "cannot create $rel"
-	cp "$src" "$dst" || die "cannot copy $rel"
+	case "$srcrel" in
+	www/*.js) awk -v mode=js -v rel="$srcrel" -f "$script_dir/strip-www.awk" "$src" > "$dst" || die "strip guard rejected $srcrel (git source left untouched)" ;;
+	www/*.css) awk -v mode=css -v rel="$srcrel" -f "$script_dir/strip-www.awk" "$src" > "$dst" || die "strip guard rejected $srcrel (git source left untouched)" ;;
+	*) cp "$src" "$dst" || die "cannot copy $rel" ;;
+	esac
 	chmod "$mode" "$dst" || die "cannot chmod $rel"
 done
 
@@ -106,6 +112,11 @@ expected=$(printf '%s\n' "$MANIFEST" | awk 'NF { print $2 }' | LC_ALL=C sort)
 if grep -l -i -E 'createMockTransport|mock=1|hn-mock' "$data_dir/usr/share/homenet/www/"* >/dev/null 2>&1; then
 	die "mock transport found in the shipped www/ payload"
 fi
+
+# D2 (v1.5.0): the 256 KiB cap applies to the shipped (stripped) www/ bytes.
+www_bytes=$(cat "$data_dir/usr/share/homenet/www/"* | wc -c | tr -d ' ')
+[ "$www_bytes" -le 262144 ] || die "shipped www/ is $www_bytes B (cap 262144)"
+printf '[build-ipk] shipped www/ %s B (cap 262144)\n' "$www_bytes"
 
 installed_size=$(du -sk "$data_dir" | awk '{ print $1 }')
 
