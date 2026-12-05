@@ -71,7 +71,7 @@ This table lists only features merged into `dev`. "Since" is the first `homenet`
 | Smart rewrite tolerance | When OpenClash Smart is enabled, it rewrites rendered `url-test` / `load-balance` groups to `smart`. The v4 runtime drift check tolerates exactly this rewrite and nothing else (PR #14) | Shipped · 1.0.0-12 |
 | DNS follows landing groups | The compiler derives `nameserver-policy` in rule order, adding `#<landing group>` to the remote DoH servers so DNS uses the same exit as the traffic. It emits `respect-rules: false`, and domestic and direct-first targets use domestic DoH. The runtime DNS section is included in the drift check (PR #16) | Shipped · 1.0.0-13 |
 | LuCI 1 / LuCI 2 support | JS views on LuCI 2; a Lua controller with `.htm` pages on LuCI 1. v1.2.0 menu pages: runtime overview, security audit & snapshots, HomeNet console | Shipped (luci-app-homenet 1.0.0-18) |
-| Standalone console `homenet-web` | The full console moves out of LuCI into its own package: a LAN-only dedicated uhttpd (port set in `/etc/config/homenet_web`, default 8090) with its own rpcd ACL, independent of LuCI | Shipped (homenet-web 1.0.0-2; 1.0.0-4 in v1.4.0) |
+| Standalone console `homenet-web` | The full console moves out of LuCI into its own package: a LAN-only dedicated uhttpd (port set in `/etc/config/homenet_web`, default 8090) with its own rpcd ACL, independent of LuCI | Shipped (homenet-web 1.0.0-2; 1.0.0-6 in v1.4.2) |
 | LuCI status card and console launcher | `luci-app-homenet` becomes a read-only status card (runtime state, current generation, v3/v4 mode, audit fail/warn counts) plus an "打开 HomeNet 控制台" (open HomeNet console) button linking to the `homenet-web` port on the current router address; without `homenet-web` it shows an install hint and the basic status | Shipped (luci-app-homenet 1.0.0-21; 1.0.0-22 in v1.4.0) |
 | Console configuration parity (v1.4.0) | `homenet-web` adds general settings (IPv6 switch, geodata loading, process matching, default probe interval, rule profile), remote-access LAN ranges and access point add / edit / delete (certificate, public endpoint and inbound credential are write-only), node panel settings (panel address and read-only token write-only, server allowlist) and a credential list (unreferenced credentials can be deleted); no backend change | Shipped (homenet-web 1.0.0-4) |
 | Chinese / English interface (v1.4.0) | Topbar selector 中文 / English, default from the browser language, nothing stored; user data and technical fields stay as is | Shipped (homenet-web 1.0.0-4) |
@@ -115,12 +115,12 @@ Building the IPKs requires GNU tar (busybox tar fails with an explicit error). S
 
 ### 2. Install
 
-Copy the downloaded IPKs (or, if you built them yourself, the files from `./ipk`) to the router. For the current release, v1.4.1, install the backend, the standalone console and the LuCI status card together (recommended):
+Copy the downloaded IPKs (or, if you built them yourself, the files from `./ipk`) to the router. For the current release, v1.4.2, install the backend, the standalone console and the LuCI status card together (recommended):
 
 ```sh
 opkg update            # needed to resolve the bash dependency from the feed
 opkg install ./homenet_1.0.0-33_aarch64_cortex-a53.ipk \
-  ./homenet-web_1.0.0-5_all.ipk \
+  ./homenet-web_1.0.0-6_all.ipk \
   ./luci-app-homenet_1.0.0-22_all.ipk
 ```
 
@@ -218,7 +218,7 @@ Boundary: the READMEs and `docs/` are never packaged into any IPK. Only the file
 - `main` is the reviewed mainline and `dev` is the development branch. Send every change as a PR to `dev`; do not push directly to `main` or `dev`.
 - Make sure CI is green before merging (Go tests, Python/JS tests, the OpenWrt rootfs install test and the secret scans).
 - Text files are UTF-8 without BOM, with LF line endings.
-- See [CHANGELOG.md](CHANGELOG.md) for the history and the known issues of the current release (v1.4.1), and [docs/ROADMAP.md](docs/ROADMAP.md) for the roadmap.
+- See [CHANGELOG.md](CHANGELOG.md) for the history and the known issues of the current release (v1.4.2), and [docs/ROADMAP.md](docs/ROADMAP.md) for the roadmap.
 
 ## License
 
