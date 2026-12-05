@@ -15,7 +15,8 @@
 // directory, so the console's #/ links stay inside the framed document.
 // Without homenet-web the link is dangling and an install hint is shown.
 
-var DIR = L.resource('homenet-web/');
+// L.resource() keeps only path parts matching LuCI's segment pattern (no trailing slash)
+var DIR = L.resource('homenet-web') + '/';
 var INSTALL_CMD = 'opkg install ./homenet-web_*_all.ipk';
 
 return view.extend({

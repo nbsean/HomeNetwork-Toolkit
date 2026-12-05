@@ -18,7 +18,8 @@ function load(fetchImpl) {
 	const doc = createDocument();
 	const fetches = [];
 	globalThis.document = doc;
-	globalThis.L = { resource: (p) => '/luci-static/resources/' + p, env: { sessionid: 'S'.repeat(32) } };
+	/* LuCI L.path(): parts not matching the segment pattern (e.g. with a trailing slash) are dropped */
+	globalThis.L = { resource: (...ps) => { const u = ['/luci-static/resources']; ps.forEach((x) => { if (/^(?:[a-zA-Z0-9_.%,;-]+\/)*[a-zA-Z0-9_.%,;-]+$/.test(x)) u.push('/', x); }); if (u.length === 1) u.push('/'); return u.join(''); }, env: { sessionid: 'S'.repeat(32) } };
 	globalThis.fetch = (u, init) => { fetches.push({ u, init }); return fetchImpl(u, init); };
 	globalThis.E = function (tag, attrs, kids) {
 		const n = doc.createElement(tag);

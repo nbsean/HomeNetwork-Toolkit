@@ -852,7 +852,7 @@ class TestLuciAppHomenet(unittest.TestCase):
         # v1.5.0 PR L: LuCI 2 frames the same-origin homenet-web files (no
         # port, no second login); install hint when the link is dangling.
         js = _read(CONSOLE_JS)
-        self.assertIn("L.resource('homenet-web/')", js)
+        self.assertIn("L.resource('homenet-web') + '/'", js)
         self.assertIn("frame.srcdoc = doc", js)
         self.assertIn("E('iframe'", js)
         self.assertIn("opkg install ./homenet-web_*_all.ipk", js)

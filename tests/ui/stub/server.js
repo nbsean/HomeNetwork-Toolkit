@@ -114,11 +114,19 @@ const BASE_CSS = [
 	'[data-theme="bootstrap"] body{background:#f5f5f5;color:#404040;font-family:"Helvetica Neue",Helvetica,Arial,sans-serif}'
 ].join('\n');
 
+/* LuCI 2 luci.js path(): parts not matching the segment pattern (e.g. a trailing slash) are dropped */
+function LUCI_RESOURCE() {
+	var u = ['/luci-static/resources'];
+	for (var i = 0; i < arguments.length; i++) if (/^(?:[a-zA-Z0-9_.%,;-]+\/)*[a-zA-Z0-9_.%,;-]+$/.test(arguments[i])) u.push('/', arguments[i]);
+	if (u.length === 1) u.push('/');
+	return u.join('');
+}
+
 function luci2Page(url) {
 	return '<!doctype html>\n<html lang="zh-CN" data-theme="' + theme(url) + '"><head><meta charset="utf-8">' +
 		'<meta name="viewport" content="width=device-width, initial-scale=1">' +
 		'<title>QA host (LuCI 2)</title><link rel="icon" href="data:,"><style>' + BASE_CSS + '</style>' +
-		'<script>window.L = { env: { sessionid: ' + JSON.stringify(SID) + ', ubuspath: "/ubus/" }, resource: function (p) { return "/luci-static/resources/" + p; } };</script>' +
+		'<script>window.L = { env: { sessionid: ' + JSON.stringify(SID) + ', ubuspath: "/ubus/" }, resource: ' + LUCI_RESOURCE.toString() + ' }; /* LuCI L.path() semantics */</script>' +
 		'</head><body><header>LuCI</header><main id="maincontent">\n' +
 		'<div id="view"><p>loading</p></div>\n<script src="/__qa/luci2-stub.js"></script>\n</main></body></html>\n';
 }
