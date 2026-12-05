@@ -964,3 +964,4 @@ a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visibl
 .card-title.sub-head { font-size: 14px; margin: 16px 0 4px; padding-top: 14px; border-top: 1px solid var(--border); }
 .check-stack { display: flex; flex-direction: column; gap: 8px; }
 .btn.ghost:disabled { background: transparent; border-color: transparent; }
+@media (min-width: 640px) { .card-head > div:first-child { flex: 1 1 0; min-width: 0; } }

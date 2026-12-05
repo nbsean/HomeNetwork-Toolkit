@@ -28,6 +28,7 @@ const SID = '0a1b2c3d4e5f60718293a4b5c6d7e8f9';
 function defaults() {
 	return {
 		web: 'present',   // 'present' | 'absent' (homenet-web not installed: dangling link -> 404)
+		frameDenyHtml: false, // v1.5.0: GL-style web server adding X-Frame-Options: DENY to every .html
 		session: 'valid'  // 'valid' | 'expired' (every call -32002)
 	};
 }
@@ -113,11 +114,19 @@ const BASE_CSS = [
 	'[data-theme="bootstrap"] body{background:#f5f5f5;color:#404040;font-family:"Helvetica Neue",Helvetica,Arial,sans-serif}'
 ].join('\n');
 
+/* LuCI 2 luci.js path(): parts not matching the segment pattern (e.g. a trailing slash) are dropped */
+function LUCI_RESOURCE() {
+	var u = ['/luci-static/resources'];
+	for (var i = 0; i < arguments.length; i++) if (/^(?:[a-zA-Z0-9_.%,;-]+\/)*[a-zA-Z0-9_.%,;-]+$/.test(arguments[i])) u.push('/', arguments[i]);
+	if (u.length === 1) u.push('/');
+	return u.join('');
+}
+
 function luci2Page(url) {
 	return '<!doctype html>\n<html lang="zh-CN" data-theme="' + theme(url) + '"><head><meta charset="utf-8">' +
 		'<meta name="viewport" content="width=device-width, initial-scale=1">' +
 		'<title>QA host (LuCI 2)</title><link rel="icon" href="data:,"><style>' + BASE_CSS + '</style>' +
-		'<script>window.L = { env: { sessionid: ' + JSON.stringify(SID) + ', ubuspath: "/ubus/" }, resource: function (p) { return "/luci-static/resources/" + p; } };</script>' +
+		'<script>window.L = { env: { sessionid: ' + JSON.stringify(SID) + ', ubuspath: "/ubus/" }, resource: ' + LUCI_RESOURCE.toString() + ' }; /* LuCI L.path() semantics */</script>' +
 		'</head><body><header>LuCI</header><main id="maincontent">\n' +
 		'<div id="view"><p>loading</p></div>\n<script src="/__qa/luci2-stub.js"></script>\n</main></body></html>\n';
 }
@@ -130,7 +139,9 @@ function serveFile(req, res, base, rel) {
 		return send(res, 404, 'text/plain', 'not found');
 	fs.readFile(file, (err, data) => {
 		if (err) return send(res, 404, 'text/plain', 'not found');
-		res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+		const h = { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' };
+		if (scn.frameDenyHtml && path.extname(file) === '.html') h['X-Frame-Options'] = 'DENY';
+		res.writeHead(200, h);
 		res.end(req.method === 'HEAD' ? undefined : data);
 	});
 }
