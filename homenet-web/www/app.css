@@ -975,4 +975,9 @@ a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visibl
 .list-tools .input { flex: 1 1 220px; width: auto; }
 .list-tools .select { width: auto; }
 .item-row.muted { opacity: .55; }
-@media (max-width: 720px) { .flow-row { grid-template-columns: 1fr; } .flow-chain { justify-content: flex-start; max-width: none; } }
+@media (max-width: 720px) {
+  .flow-row { grid-template-columns: 1fr; }
+  .flow-chain { flex-direction: column; align-items: flex-start; max-width: none; gap: 2px; }
+  .flow-arrow { transform: rotate(90deg); padding-left: 14px; }
+  .tech-details dd { margin-bottom: 8px; color: var(--text); }
+}

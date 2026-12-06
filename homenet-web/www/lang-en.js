@@ -4,9 +4,10 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "拒绝类规则集排在国内直连之后": "Put REJECT rule sets after the China direct rules",
     "内容类型按链接自动判断": "the content type is inferred from the link",
     "去向可写英文代号或中文名称": "the target can be its code or Chinese name",
-    "按去向加入下方规则顺序": "joined to the rule order below by target",
+    "按去向加入下方规则顺序": "each one is placed in the rule order below by its target",
     "+ 添加规则集": "+ Add rule set",
     ": 去向不正确": ": invalid target",
     ": 缺少 https 链接": ": missing https link",
@@ -65,7 +66,6 @@
     "界面不回显": "never shown again",
     "直连优先": "Direct first",
     "私密链接": "Private link",
-    "类规则集排在国内直连之后": "rule sets go after the China direct rules",
     "经独立服务": "Through the standalone service",
     "经路由器管理接口": "Through the router admin interface",
     "编辑规则集": "Edit rule set",

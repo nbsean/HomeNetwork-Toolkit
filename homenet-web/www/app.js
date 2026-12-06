@@ -420,7 +420,7 @@
     const rows = [
       ['HomeNet 版本', st.version || '未知'],
       ['代理内核', st.device ? st.device.replace(/^内核 /, '') : '未知'],
-      ['控制台连接', api.transportKind === 'ubus' ? '经路由器管理接口（同一登录会话）' : '经独立服务'],
+      ['控制台连接', routeB() ? '经独立服务' : '经路由器管理接口' + (HOST ? '（同一登录会话）' : '')],
       ['接口版本', st.contract >= 3 ? '与后端匹配' : '需要升级后端'],
       ['当前生效版本', S.generation || '尚未生成'],
       ['地理数据上次更新', l ? fmtAt(l.at) + (l.reason ? ' · 未完成' : ' · 成功') : '尚未运行']
@@ -1040,7 +1040,7 @@
       '<div class="field"><label class="field-label" for="rsBatch">每行一个规则集</label><textarea class="input mono" id="rsBatch" rows="8" spellcheck="false" placeholder="https://…/reject.list,REJECT&#10;https://…/ai.list,AI,ai_list"></textarea>' +
         '<div class="field-hint">格式：链接,去向[,标识]；去向可写英文代号或中文名称，内容类型按链接自动判断</div>' +
         '<div class="field-err" id="rsBatchE" style="display:none;"></div></div>' +
-      '<label class="check-pill block"><input type="checkbox" id="rsBatchLate"><span>拒绝（REJECT）类规则集排在国内直连之后</span></label>',
+      '<label class="check-pill block"><input type="checkbox" id="rsBatchLate"><span>拒绝类规则集排在国内直连之后</span></label>',
       '<button type="button" class="btn ghost" data-close>取消</button><button type="button" class="btn primary" id="rsBatchSave">导入到草稿</button>',
       () => {
         $('rsBatchSave').addEventListener('click', async () => {
