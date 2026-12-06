@@ -1,26 +1,27 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Safe OpenWrt installer/upgrader for HomeNetwork-Toolkit IPKs.
+# - Auto-resolves the latest published release tag by default (or accepts --version)
 # - Detects router architecture via `opkg print-architecture`
 # - Downloads release IPKs + sha256sums and verifies every checksum before install
 # - Never passes --force-* flags to opkg
 # Usage:
-#   sh install-openwrt.sh [--version v2.1.3] [--no-luci] [--dry-run]
+#   sh install-openwrt.sh [--version latest|v2.1.3] [--no-luci] [--dry-run]
 set -eu
 
 REPO="nbsean/HomeNetwork-Toolkit"
-TAG="v2.1.3"
+TAG="latest"
 WITH_LUCI=1
 DRY_RUN=0
 
 usage() {
   cat <<'EOF'
-Usage: sh install-openwrt.sh [--version vX.Y.Z] [--no-luci] [--dry-run]
+Usage: sh install-openwrt.sh [--version latest|vX.Y.Z] [--no-luci] [--dry-run]
 
 Options:
-  --version TAG   Release tag to install (default: v2.1.3)
+  --version TAG   Release tag to install (default: latest)
   --no-luci       Install homenet + homenet-web only (skip luci-app-homenet)
-  --dry-run       Print detected architecture, URLs, and opkg command only
+  --dry-run       Print resolved tag, architecture, URLs, and opkg command only
   -h, --help      Show this help message
 EOF
 }
@@ -28,7 +29,7 @@ EOF
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. v2.1.3)" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v2.1.3)" >&2; exit 2; }
       TAG="$2"
       shift 2
       ;;
@@ -51,6 +52,26 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+
+resolve_latest_tag() {
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "ERROR: curl is required to resolve the latest release tag (or pass --version vX.Y.Z)" >&2
+    exit 1
+  fi
+  loc="$(curl -fsSI --retry 2 --connect-timeout 15 "https://github.com/${REPO}/releases/latest" \
+    | tr -d '\r' \
+    | awk 'tolower($1) == "location:" { print $2; exit }')"
+  resolved="${loc##*/}"
+  if [ -z "$resolved" ] || [ "$resolved" = "latest" ]; then
+    echo "ERROR: failed to resolve latest release tag from GitHub redirect" >&2
+    exit 1
+  fi
+  printf '%s\n' "$resolved"
+}
+
+if [ "$TAG" = "latest" ]; then
+  TAG="$(resolve_latest_tag)"
+fi
 
 case "$TAG" in
   v[0-9]*.[0-9]*.[0-9]*) VER="${TAG#v}" ;;
