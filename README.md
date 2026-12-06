@@ -62,7 +62,7 @@
 | 项 | 要求 |
 |---|---|
 | OpenWrt | 21.02 / 23.05 / 24.10（CI 在 OpenWrt 23.05.5 x86_64 rootfs 中完成真实安装测试） |
-| 支持架构 | `aarch64_cortex-a53` · `aarch64_cortex-a53_neon-vfpv4`（IPQ53xx / 部分 GL.iNet）· `aarch64_generic` · `x86_64`（不提供 armv7 / mipsel） |
+| 架构（`homenet`） | `aarch64_cortex-a53` · `aarch64_cortex-a53_neon-vfpv4`（IPQ53xx / 部分 GL.iNet）· `aarch64_generic` · `x86_64`（不提供 armv7 / mipsel） |
 | OpenClash & Mihomo | 必需。`/etc/openclash` 与 `/etc/openclash/core/clash_meta`（最低 `v1.19.2`，Trojan 入站需 `v1.19.3`，AnyTLS 需 `v1.19.34`） |
 | 系统工具 | 需已安装 `curl`（用于探活与 Nezha 调用）；**不需要** Python、Node.js、Ruby 或 bash |
 
