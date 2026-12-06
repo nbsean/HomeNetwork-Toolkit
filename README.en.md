@@ -113,19 +113,19 @@ sh luci-app-homenet/build-ipk.sh ./ipk
 sh homenet-web/build-ipk.sh ./ipk
 ```
 
-Building the IPKs requires GNU tar (busybox tar fails with an explicit error). Set `SOURCE_DATE_EPOCH` for reproducible builds (it defaults to the last commit time).
+Building the IPKs requires GNU tar (busybox tar fails with an explicit error). Set `SOURCE_DATE_EPOCH` for reproducible builds (it defaults to the last commit time). Releases are built by `scripts/release-build.sh` offline in the pinned `golang:1.24.13-bookworm` image (`.github/workflows/release.yml`; a draft release is created only when two builds are byte-identical); rebuilding any release with the same script reproduces its assets byte for byte.
 
 ### 2. Install
 
 Copy the downloaded IPKs (or, if you built them yourself, the files from `./ipk`) to the router. For the current release, v2.1.0, install the backend, the standalone console and the LuCI status card together (recommended):
 
 ```sh
-opkg install ./homenet_2.1.1-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_2.1.1-1_all.ipk \
-  ./luci-app-homenet_2.1.1-1_all.ipk
+opkg install ./homenet_2.1.2-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_2.1.2-1_all.ipk \
+  ./luci-app-homenet_2.1.2-1_all.ipk
 ```
 
-Pick `homenet_2.1.1-1_<arch>.ipk` for your router (`aarch64_cortex-a53` / `aarch64_cortex-a53_neon-vfpv4` / `aarch64_generic` / `x86_64`; check `opkg print-architecture` on the router). After installation, `luci-app-homenet` clears the LuCI caches and reloads rpcd.
+Pick `homenet_2.1.2-1_<arch>.ipk` for your router (`aarch64_cortex-a53` / `aarch64_cortex-a53_neon-vfpv4` / `aarch64_generic` / `x86_64`; check `opkg print-architecture` on the router). After installation, `luci-app-homenet` clears the LuCI caches and reloads rpcd.
 
 - `homenet`: the backend (required).
 - `homenet-web`: the full console (recommended). Open `http://<router LAN address>:8090/` in a browser; see [docs/homenet-web.md](docs/homenet-web.md) for the port and the on/off switch.

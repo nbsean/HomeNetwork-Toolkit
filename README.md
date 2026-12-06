@@ -113,19 +113,19 @@ sh luci-app-homenet/build-ipk.sh ./ipk
 sh homenet-web/build-ipk.sh ./ipk
 ```
 
-构建 IPK 需要 GNU tar（busybox tar 会直接报错退出）；设置 `SOURCE_DATE_EPOCH` 可得到可复现的构建结果（未设置时取最后一次提交的时间）。
+构建 IPK 需要 GNU tar（busybox tar 会直接报错退出）；设置 `SOURCE_DATE_EPOCH` 可得到可复现的构建结果（未设置时取最后一次提交的时间）。正式版本由 `scripts/release-build.sh` 在固定版本的 `golang:1.24.13-bookworm` 镜像中离线构建（`.github/workflows/release.yml`，两次构建逐字节一致才生成草稿发布）；用同一脚本重建任一版本，结果与发布文件逐字节相同。
 
 ### 2. 安装
 
 把下载的 IPK（或自行构建时 `./ipk` 中的文件）复制到路由器。当前正式版本 v2.1.0 推荐同时安装后端、独立控制台和 LuCI 状态卡片：
 
 ```sh
-opkg install ./homenet_2.1.1-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_2.1.1-1_all.ipk \
-  ./luci-app-homenet_2.1.1-1_all.ipk
+opkg install ./homenet_2.1.2-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_2.1.2-1_all.ipk \
+  ./luci-app-homenet_2.1.2-1_all.ipk
 ```
 
-`homenet` 按路由器架构选择 `homenet_2.1.1-1_<arch>.ipk`（`aarch64_cortex-a53` / `aarch64_cortex-a53_neon-vfpv4` / `aarch64_generic` / `x86_64`，以路由器 `opkg print-architecture` 的输出为准）。`luci-app-homenet` 安装后会清理 LuCI 缓存并重载 rpcd。
+`homenet` 按路由器架构选择 `homenet_2.1.2-1_<arch>.ipk`（`aarch64_cortex-a53` / `aarch64_cortex-a53_neon-vfpv4` / `aarch64_generic` / `x86_64`，以路由器 `opkg print-architecture` 的输出为准）。`luci-app-homenet` 安装后会清理 LuCI 缓存并重载 rpcd。
 
 - `homenet`：后端（必需）。
 - `homenet-web`：完整控制台（推荐），浏览器打开 `http://<路由器 LAN 地址>:8090/`；端口与开关见 [docs/homenet-web.md](docs/homenet-web.md)。
