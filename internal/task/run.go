@@ -50,6 +50,8 @@ var windDown = map[string]time.Duration{
 	// v1.6.0 PR D: adoption writes live state like apply.
 	"adopt":         windDownCap,
 	"adopt_restore": windDownCap,
+	// v2.0.0: the core replaces its data files itself; nothing to wind down.
+	"data_refresh": 0,
 }
 
 // progressEvery is how often a running task file is refreshed with log_tail.

@@ -40,6 +40,7 @@ func cmdDoctor(c *cli, args []string) int {
 	doctorDNS(c, env)
 	doctorNodes(ctx, c, env)
 	doctorRules(c, env)
+	refreshDoctorLine(c)
 	doctorNetwork(ctx, c, offline)
 	doctorSecurity(c)
 	c.log("体检完成。")

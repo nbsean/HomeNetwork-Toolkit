@@ -176,7 +176,7 @@ test('mock transport: wire-shaped audit_v4, error codes and capability names', a
 // getIntent, viewAudit, READ.render_report, viewTask, rpc error mapping).
 const READS = {
   'status.schema.json': ['contract', 'contract_max', 'capabilities', 'runtime.state', 'runtime.uptime_seconds', 'memory.total_kb',
-    'memory.available_kb', 'oom.count', 'tx.pending_present', 'tx.generation_id', 'uci.core_type'],
+    'memory.available_kb', 'oom.count', 'tx.pending_present', 'tx.generation_id', 'uci.core_type', 'data_refresh'],
   'intent_get.schema.json': ['intent', 'revision', 'enums', 'contract_max'],
   'audit_v4.schema.json': ['mode', 'generation_id', 'pass', 'intent_drift', 'summary', 'summary.fail', 'summary.warn', 'findings[].code',
     'findings[].severity', 'findings[].path'],

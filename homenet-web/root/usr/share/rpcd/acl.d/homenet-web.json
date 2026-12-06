@@ -28,7 +28,8 @@
 			"ubus": {
 				"homenet": [
 					"task_start_probe",
-					"task_start_nezha_pull"
+					"task_start_nezha_pull",
+					"task_start_data_refresh"
 				]
 			}
 		}

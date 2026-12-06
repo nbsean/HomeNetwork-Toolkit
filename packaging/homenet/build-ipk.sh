@@ -139,9 +139,30 @@ Description: HomeNetwork Toolkit Go single binary (rpcd backend + CLI) and share
 EOF
 } > "$ctrl_dir/control"
 
+# postinst/prerm (v2.0.0): the weekly data refresh line (enabled by default;
+# an explicit `homenet cron remove` leaves a marker that keeps it off).
+# Keep identical to the Makefile defines.
+cat > "$ctrl_dir/postinst" <<'EOF'
+#!/bin/sh
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+[ -e /etc/homenet/data-refresh-off ] || /usr/bin/homenet cron install >/dev/null 2>&1
+exit 0
+EOF
+chmod 0755 "$ctrl_dir/postinst"
+
+cat > "$ctrl_dir/prerm" <<'EOF'
+#!/bin/sh
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+[ "$1" = upgrade ] && exit 0
+sed -i '/# homenet-data-refresh$/d' /etc/crontabs/root 2>/dev/null
+/etc/init.d/cron reload >/dev/null 2>&1
+exit 0
+EOF
+chmod 0755 "$ctrl_dir/prerm"
+
 printf '2.0\n' > "$work_dir/debian-binary"
 
-pack "$work_dir/control.tar.gz" "$ctrl_dir" ./control || die "control.tar.gz failed"
+pack "$work_dir/control.tar.gz" "$ctrl_dir" ./control ./postinst ./prerm || die "control.tar.gz failed"
 pack "$work_dir/data.tar.gz" "$data_dir" ./usr ./lib || die "data.tar.gz failed"
 
 mkdir -p "$out_dir" || die "cannot create output directory"

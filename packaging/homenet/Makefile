@@ -75,4 +75,20 @@ define Package/homenet/install
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/THIRD_PARTY_NOTICES.md $(1)/usr/share/doc/homenet/THIRD_PARTY_NOTICES.md
 endef
 
+define Package/homenet/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+[ -e /etc/homenet/data-refresh-off ] || /usr/bin/homenet cron install >/dev/null 2>&1
+exit 0
+endef
+
+define Package/homenet/prerm
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+[ "$$1" = upgrade ] && exit 0
+sed -i '/# homenet-data-refresh$$/d' /etc/crontabs/root 2>/dev/null
+/etc/init.d/cron reload >/dev/null 2>&1
+exit 0
+endef
+
 $(eval $(call BuildPackage,homenet))

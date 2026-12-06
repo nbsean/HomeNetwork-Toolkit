@@ -74,6 +74,18 @@ func resolveTaskAction(action string, params map[string]string) (task.Action, bo
 		}), true
 	case "adopt", "adopt_restore": // v1.6.0 PR D (confirm "" = restore)
 		return adoptAction(params["confirm"]), true
+	case "data_refresh": // v2.0.0
+		return func(ctx context.Context, log io.Writer) task.Result {
+			e := newTaskEngine(log)
+			defer e.Close()
+			code, st := e.DataRefresh(ctx)
+			res := task.Result{ExitCode: code, ResultCode: "DATA_REFRESH_OK", Reason: st.Reason}
+			if code != txn.ExitOK {
+				res.ResultCode = "DATA_REFRESH_FAILED"
+			}
+			res.Data = map[string]any{"geo": st.Geo, "lgbm": st.LGBM, "pid_same": st.PIDSame}
+			return res
+		}, true
 	case "rollback":
 		snap := params["snapshot"]
 		if snap != "" && !platform.RollbackSnapshotNameOK(snap) {

@@ -9,7 +9,7 @@
     },
     "diag": {
       "acl_mode": "write",
-      "methods": ["task_start_probe", "task_start_nezha_pull"]
+      "methods": ["task_start_probe", "task_start_nezha_pull", "task_start_data_refresh"]
     },
     "admin": {
       "acl_mode": "write",

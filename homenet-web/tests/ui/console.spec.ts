@@ -1494,3 +1494,32 @@ test('v2.0.0 onboarding + adoption preview in English at 390 px have no overflow
   await expect(eco.locator('.flow-chip')).toHaveText(['家庭设备', '低成本前置', 'QA 中转池', '目标网站']);
   for (const chip of await page.locator('.flow-chain .flow-chip').allInnerTexts()) expect(chip.trim()).not.toBe('');
 });
+
+test('v2.0.0 data refresh card: status line, failure reason, run now starts the task', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('#refreshState')).toHaveText('尚未运行');
+  await expect(page.locator('#refreshLast')).toContainText('每周自动更新：已开启');
+  await page.click('#btnRefreshNow');
+  await expect.poll(async () => (await state(page)).counts.task_start_data_refresh || 0).toBe(1);
+  await page.click('#btnLogout');
+  await reset(page, { caps: true, refreshFail: true });
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('#refreshState')).toHaveText('上次失败');
+  await expect(page.locator('#refreshLast')).toContainText('下载失败（可能没有可用的出口）');
+});
+
+test('v2.0.0 general settings: LightGBM toggle is stored only when on', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent: Array<{ m: string; p: any }> = [];
+  page.on('request', (r) => { if (r.url().endsWith('/ubus') && r.postData()) { const b = JSON.parse(r.postData()!); sent.push({ m: b.params[2], p: b.params[3] }); } });
+  await login(page, { hash: '#/routes' });
+  await page.click('#btnGeneral');
+  const lg = page.getByRole('checkbox', { name: 'Smart 组使用 LightGBM 模型' });
+  await expect(lg).not.toBeChecked();
+  await lg.evaluate((el) => (el as HTMLInputElement).click());
+  await page.click('#genSave');
+  await page.click('#btnValidateApply');
+  await expect.poll(() => sent.some((x) => x.m === 'intent_set')).toBe(true);
+  expect(sent.find((x) => x.m === 'intent_set')!.p.intent.general.smart_lightgbm).toBe(true);
+});

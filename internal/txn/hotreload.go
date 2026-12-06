@@ -164,7 +164,15 @@ func (e *Engine) ctlProviders(ctx context.Context, cfg string) int {
 
 // ctlCall returns the HTTP status of one controller call.
 func (e *Engine) ctlCall(ctx context.Context, cfg, method, path, data string) string {
-	out := e.ctlRaw(ctx, cfg, method, path, data)
+	return statusOf(e.ctlRawT(ctx, cfg, method, path, data, 20))
+}
+
+// ctlCallT is ctlCall without a body and with a curl --max-time of sec.
+func (e *Engine) ctlCallT(ctx context.Context, cfg, method, path string, sec int) string {
+	return statusOf(e.ctlRawT(ctx, cfg, method, path, "", sec))
+}
+
+func statusOf(out string) string {
 	if i := strings.LastIndexByte(out, '\n'); i >= 0 {
 		return out[i+1:]
 	}
@@ -181,6 +189,10 @@ func (e *Engine) ctlBody(ctx context.Context, cfg, path string) string {
 }
 
 func (e *Engine) ctlRaw(ctx context.Context, cfg, method, path, data string) string {
+	return e.ctlRawT(ctx, cfg, method, path, data, 20)
+}
+
+func (e *Engine) ctlRawT(ctx context.Context, cfg, method, path, data string, sec int) string {
 	if e.Ctl != nil { // test seam: "<body>\n<status>"
 		return e.Ctl(method, path, data)
 	}
@@ -196,7 +208,7 @@ func (e *Engine) ctlRaw(ctx context.Context, cfg, method, path, data string) str
 	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
 		host = "[" + host + "]"
 	}
-	args := []string{"-q", "-s", "--connect-timeout", "3", "--max-time", "20", "--noproxy", "*", "-X", method,
+	args := []string{"-q", "-s", "--connect-timeout", "3", "--max-time", strconv.Itoa(sec), "--noproxy", "*", "-X", method,
 		"--header", "@-", "--write-out", "\n%{http_code}"}
 	if data != "" {
 		args = append(args, "-H", "Content-Type: application/json", "--data-raw", data)

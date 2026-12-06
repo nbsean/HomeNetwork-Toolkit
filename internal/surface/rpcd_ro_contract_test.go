@@ -18,7 +18,8 @@ func TestContractScalarAndCapabilities(t *testing.T) {
 	want["ca_fingerprint_protocols"] = []any{"anytls", "vless-ws-tls"} // B3: never hysteria2 / vless-reality
 	want["smart_toggle"] = true
 	want["web_config"] = true                     // v1.5.0 PR L: console entry
-	want["adopt"], want["rule_sets"] = true, true // v1.6.0 PR C                                        // v1.5.0 PR A: general.smart_core
+	want["adopt"], want["rule_sets"] = true, true
+	want["data_refresh"], want["smart_lightgbm"] = true, true // v2.0.0 // v1.6.0 PR C                                        // v1.5.0 PR A: general.smart_core
 	var st map[string]any
 	if err := json.Unmarshal(statusCapabilities(), &st); err != nil || !reflect.DeepEqual(st, want) {
 		t.Fatalf("status.capabilities %s", statusCapabilities())

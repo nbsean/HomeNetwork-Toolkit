@@ -26,6 +26,8 @@
     "web_config": { "type": "boolean", "description": "v1.5.0: web_config / web_config_set manage the homenet-web console instance (enable + port)" },
     "adopt": { "type": "boolean", "description": "v1.6.0: adopt_preview returns the redacted adoption report of the active OpenClash configuration" },
     "rule_sets": { "type": "boolean", "description": "v1.6.0: intent rule_sets[] and RULE-SET / business-group custom rule targets" },
+    "data_refresh": { "type": "boolean", "description": "v2.0.0: task_start_data_refresh and status.data_refresh (GeoIP / GeoSite / LightGBM through the controller)" },
+    "smart_lightgbm": { "type": "boolean", "description": "v2.0.0: intent general.smart_lightgbm (uselightgbm on Smart groups of a Smart core)" },
     "vps_protocols": { "type": "array", "items": { "type": "string" } }
   },
   "additionalProperties": true
