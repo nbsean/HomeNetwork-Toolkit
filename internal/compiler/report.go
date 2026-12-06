@@ -126,7 +126,7 @@ func Report(p Paths, taskID string) map[string]any {
 			return map[string]any{"ok": false, "code": "E_NOT_FOUND"}
 		}
 		if gen != cur.GenerationID {
-			return map[string]any{"ok": false, "code": "E_STALE", "reason": "stale_generation"}
+			return map[string]any{"ok": false, "code": "E_STALE", "detail_code": "stale_generation"}
 		}
 	}
 	before, _ := Applied(p.Staging)

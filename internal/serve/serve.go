@@ -265,7 +265,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			b = []byte(`{"ok":false,"error":"E_UNAVAILABLE","code":"E_UNAVAILABLE"}`)
+			b = []byte(`{"ok":false,"code":"E_UNAVAILABLE","envelope":{"v":1,"ok":false,"code":"E_UNAVAILABLE"}}`)
 		}
 		w.Write([]byte("event: status\ndata: "))
 		w.Write(b)
@@ -291,7 +291,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 func (s *Server) StreamCount() int32 { return s.streams.Load() }
 
 func fail(w http.ResponseWriter, status int, code string) {
-	writeJSON(w, status, map[string]any{"ok": false, "error": code, "code": code,
+	writeJSON(w, status, map[string]any{"ok": false, "code": code,
 		"envelope": map[string]any{"v": 1, "ok": false, "code": code}})
 }
 

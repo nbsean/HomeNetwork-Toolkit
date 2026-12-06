@@ -222,8 +222,8 @@ class TestHomenetWebPackage(unittest.TestCase):
             self.assertEqual(set(entry[mode]) - {"ubus"}, set(extras.get(group, {})) - {"ubus"}, group)
         self.assertEqual(acl["homenet-web"]["read"]["ubus"]["session"], ["access", "destroy"])
         methods = [m for rule in spec["groups"].values() for m in rule["methods"]]
-        self.assertEqual(len(methods), 28)  # v1.5.0 PR L: + web_config, web_config_set; v1.6.0 PR C: + adopt_preview; PR D: + task_start_adopt(_restore)
-        self.assertEqual(len(set(methods)), 28)
+        self.assertEqual(len(methods), 27)  # v2.0.0: the v3 audit method is removed
+        self.assertEqual(len(set(methods)), 27)
 
     # ---------------------------------------------------------------- UCI / init vs contracts/uci-homenet_web.json
     def test_uci_and_init_match_config_contract(self) -> None:
@@ -296,7 +296,7 @@ class TestHomenetWebPackage(unittest.TestCase):
 
     def test_spa_gating_and_copy(self) -> None:
         app = _read(os.path.join(WWW, "app.js"))
-        self.assertIn("S.status.contract_max >= 3", app)
+        self.assertIn("S.status.contract >= 3", app)  # contract 3 gate (never an equality)
         self.assertIn("探测间隔下限 600 秒", app)
         self.assertIn("url-test 容差 100", app)
         for s in ("lazy: true", "timeout 5000 ms", "max-failed-times 5"):

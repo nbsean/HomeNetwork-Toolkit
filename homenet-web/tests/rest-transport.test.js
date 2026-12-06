@@ -41,7 +41,7 @@ function stream(chunks) {
 test('rest: login checks the token with status; token only in the Authorization header', async () => {
   const Api = load();
   const f = fakeFetch((url, init) => (init.headers && init.headers.Authorization === 'Bearer ' + TOKEN
-    ? { json: { ok: true, method: 'status' } } : { status: 401, json: { ok: false, error: 'E_AUTH' } }));
+    ? { json: { ok: true, method: 'status', envelope: { v: 1, ok: true, code: 'ok' } } } : { status: 401, json: { ok: false, code: 'E_AUTH', envelope: { v: 1, ok: false, code: 'E_AUTH' } } }));
   const t = Api.createRestTransport({ fetch: f });
   await assert.rejects(t.login('', 'short'), (e) => e.code === 'E_AUTH');
   assert.strictEqual(f.calls.length, 0, 'a short token is refused locally');
@@ -62,9 +62,9 @@ test('rest: a 401 mid-session drops the token and maps to E_AUTH; business error
   const Api = load();
   let deny = false;
   const f = fakeFetch((url) => {
-    if (deny) return { status: 401, json: { ok: false, error: 'E_AUTH', code: 'E_AUTH' } };
-    if (url.endsWith('/task_start_sync')) return { json: { ok: false, error: 'E_BUSY', detail: 'another task is active', envelope: { v: 1, ok: false, code: 'E_BUSY', detail_code: 'task_busy' } } };
-    return { json: { ok: true } };
+    if (deny) return { status: 401, json: { ok: false, code: 'E_AUTH', envelope: { v: 1, ok: false, code: 'E_AUTH' } } };
+    if (url.endsWith('/task_start_sync')) return { json: { ok: false, code: 'E_BUSY', detail_code: 'task_busy', envelope: { v: 1, ok: false, code: 'E_BUSY', detail_code: 'task_busy' } } };
+    return { json: { ok: true, envelope: { v: 1, ok: true, code: 'ok' } } };
   });
   const t = Api.createRestTransport({ fetch: f });
   await t.login('', TOKEN);
@@ -79,7 +79,7 @@ test('rest: SSE events split across chunks are parsed in order and stop at a ter
   const ev = (state) => 'event: status\ndata: {"ok":true,"task_id":"t-1","action":"sync","state":"' + state + '","log_tail":[]}\n\n';
   const all = ev('running') + ev('running') + ev('succeeded');
   const chunks = [all.slice(0, 17), all.slice(17, 120), all.slice(120)];
-  const f = fakeFetch((url) => (url.includes('/events') ? { chunks } : { json: { ok: true } }));
+  const f = fakeFetch((url) => (url.includes('/events') ? { chunks } : { json: { ok: true, envelope: { v: 1, ok: true, code: 'ok' } } }));
   const t = Api.createRestTransport({ fetch: f });
   await t.login('', TOKEN);
   const seen = await new Promise((resolve) => {

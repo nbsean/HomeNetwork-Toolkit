@@ -4,6 +4,7 @@ package surface
 
 import (
 	"bytes"
+	"encoding/json"
 
 	"os"
 	"os/exec"
@@ -195,6 +196,33 @@ func TestCLISignalBeforeTransactionExits130(t *testing.T) {
 		}
 		if time.Since(start) > 5*time.Second {
 			t.Fatalf("%v: exit took %v", sig, time.Since(start))
+		}
+	}
+}
+
+// Contract 3: every CLI JSON document carries the envelope (success and
+// failure), never the removed error / detail keys.
+func TestCLIJSONEnvelope(t *testing.T) {
+	b := newCLIBox(t)
+	bad := filepath.Join(b.root, "bad.json")
+	os.WriteFile(bad, []byte("{not json"), 0o600)
+	for _, args := range [][]string{{"intent", "show"}, {"secret", "list"}, {"intent", "validate", "--file", bad}, {"adopt", "preview", "--config", "/nonexistent"}} {
+		o, _, _ := cliRun(t, b.env, args...)
+		var m map[string]any
+		if err := json.Unmarshal([]byte(o), &m); err != nil {
+			t.Fatalf("%q: not JSON: %q", args, o)
+		}
+		env, ok := m["envelope"].(map[string]any)
+		if !ok || env["v"] != float64(1) || env["ok"] != m["ok"] {
+			t.Fatalf("%q: envelope %v (ok %v)", args, m["envelope"], m["ok"])
+		}
+		if m["ok"] == false && env["code"] != m["code"] {
+			t.Fatalf("%q: envelope code %v, body %v", args, env["code"], m["code"])
+		}
+		for _, k := range []string{"error", "detail"} {
+			if _, has := m[k]; has {
+				t.Fatalf("%q: removed key %q present", args, k)
+			}
 		}
 	}
 }

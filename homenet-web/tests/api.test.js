@@ -39,6 +39,12 @@ function fakeUbus(handler) {
 }
 
 const OK = (data) => ({ result: [0, data] });
+/* a homenet reply: contract 3 adds the envelope derived from the body */
+const H = (data) => {
+  const e = { v: 1, ok: data.ok !== false, code: data.ok === false ? data.code : 'ok' };
+  if (data.ok === false && data.detail_code) e.detail_code = data.detail_code;
+  return OK(Object.assign({}, data, { envelope: e }));
+};
 const DENIED = { error: { code: -32002, message: 'Access denied' } };
 
 test('shipped api.js has no mock transport and no storage', () => {
@@ -53,7 +59,7 @@ test('login keeps the session in memory and logout destroys it', async () => {
   const u = fakeUbus((sid, obj, m, p) => {
     if (obj === 'session' && m === 'login') return p.password === 'pw' ? OK({ ubus_rpc_session: 'S1', expires: 300 }) : { result: [6] };
     if (obj === 'session' && m === 'destroy') return OK({});
-    if (obj === 'homenet' && m === 'status') return sid === 'S1' ? OK({ ok: true, contract: 2, contract_max: 3, capabilities: { acme: true } }) : DENIED;
+    if (obj === 'homenet' && m === 'status') return sid === 'S1' ? H({ ok: true, contract: 3, contract_max: 3, capabilities: { acme: true } }) : DENIED;
     return { result: [3] };
   });
   const t = Api.createRpcTransport({ fetch: u.fetch });
@@ -82,7 +88,7 @@ test('-32002 with a dead session asks for re-login and retries exactly once', as
   const u = fakeUbus((sid, obj, m) => {
     if (obj === 'session' && m === 'login') { valid = valid === 'S1' && statusCalls ? 'S2' : valid; return OK({ ubus_rpc_session: valid }); }
     if (obj === 'session' && m === 'access') return sid === valid ? OK({ access: false }) : DENIED;
-    if (m === 'status') { statusCalls++; return sid === valid ? OK({ ok: true, contract: 2 }) : DENIED; }
+    if (m === 'status') { statusCalls++; return sid === valid ? H({ ok: true, contract: 3 }) : DENIED; }
     return { result: [3] };
   });
   const t = Api.createRpcTransport({ fetch: u.fetch });
@@ -92,7 +98,7 @@ test('-32002 with a dead session asks for re-login and retries exactly once', as
   valid = 'EXPIRED';
   statusCalls = 1;
   const st = await api.getStatus();
-  assert.strictEqual(st.contract, 2);
+  assert.strictEqual(st.contract, 3);
   assert.strictEqual(prompts, 1);
   assert.strictEqual(statusCalls, 3); // first (denied) + retry, counter started at 1
 });
@@ -117,8 +123,8 @@ test('business errors map to ApiError codes', async () => {
   const Api = load();
   const u = fakeUbus((sid, obj, m) => {
     if (obj === 'session') return OK({ ubus_rpc_session: 'S1' });
-    if (m === 'task_start_probe') return OK({ ok: false, error: 'E_RATE_LIMIT', detail: 'cooldown', retry_after_s: 41.2 });
-    if (m === 'intent_set') return OK({ ok: false, error: 'E_VALIDATION', errors: [{ path: 'general.health_interval_s', code: 'range' }] });
+    if (m === 'task_start_probe') return H({ ok: false, code: 'E_RATE_LIMIT', retry_after_s: 41.2 });
+    if (m === 'intent_set') return H({ ok: false, code: 'E_VALIDATION', errors: [{ path: 'general.health_interval_s', code: 'range' }] });
     return { result: [3] };
   });
   const api = Api.createApiClient(Api.createRpcTransport({ fetch: u.fetch }), {});
@@ -126,6 +132,20 @@ test('business errors map to ApiError codes', async () => {
   await assert.rejects(api.startTask('task_start_probe', { scope: 'all' }), (e) => e.code === 'E_RATE_LIMIT' && e.retry_after_s === 42);
   await assert.rejects(api.query('task_start_cleanup_missing'), (e) => e.code === 'E_NOT_FOUND');
   await assert.rejects(api.startTask('status'), (e) => e.code === 'E_INVALID_PARAM');
+});
+
+test('contract 3: a reply without a valid envelope is E_MALFORMED (no legacy fallback)', async () => {
+  const Api = load();
+  const u = fakeUbus((sid, obj, m) => {
+    if (obj === 'session') return OK({ ubus_rpc_session: 'S1' });
+    if (m === 'status') return OK({ ok: true, contract: 3 });                                  // no envelope
+    if (m === 'intent_get') return OK({ ok: false, error: 'E_BUSY', detail: 'another task is active' }); // contract-2 shape
+    return { result: [3] };
+  });
+  const api = Api.createApiClient(Api.createRpcTransport({ fetch: u.fetch }), {});
+  await api.login('root', 'pw');
+  await assert.rejects(api.getStatus(), (e) => e.code === 'E_MALFORMED');
+  await assert.rejects(api.query('intent_get'), (e) => e.code === 'E_MALFORMED');
 });
 
 test('adapter: capabilities, deploy and the intent round trip', () => {
@@ -213,7 +233,7 @@ test('v1.5.0 embedded transport: host session read per call, host ubus path, log
   const Api = load();
   let host = 'H1';
   const u = fakeUbus((sid, obj, m) => {
-    if (obj === 'homenet' && m === 'status') return sid === host && sid ? OK({ ok: true, contract: 2, contract_max: 3 }) : DENIED;
+    if (obj === 'homenet' && m === 'status') return sid === host && sid ? H({ ok: true, contract: 3, contract_max: 3 }) : DENIED;
     if (obj === 'session' && m === 'access') return DENIED;
     if (obj === 'session' && m === 'destroy') return OK({});
     return { result: [3] };
@@ -268,7 +288,7 @@ test('v2.0.0 fresh setup: createIntent writes revision 0 with one standard subsc
   let sent = null;
   const u = fakeUbus((sid, obj, m, params) => {
     if (obj === 'session') return OK({ ubus_rpc_session: 'S1' });
-    if (m === 'intent_set') { sent = params; return OK({ ok: true, revision: 1 }); }
+    if (m === 'intent_set') { sent = params; return H({ ok: true, revision: 1 }); }
     return { result: [3] };
   });
   const api = Api.createApiClient(Api.createRpcTransport({ fetch: u.fetch }), {});

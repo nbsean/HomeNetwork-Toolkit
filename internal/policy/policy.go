@@ -1,33 +1,11 @@
-// Package policy is the single source of truth for the strategy-audit names,
-// expected filters, UCI value enums and JSON schema constants. Everything else
-// must read these values from here rather than redefining them.
+// Package policy holds the snapshot / restore engine, the bounded YAML entry,
+// the runtime endpoint parser and the shared status constants (UCI value
+// enums, transaction phases, warning ids).
 package policy
 
 const (
 	SchemaVersion = 1
 	Source        = "ubus:homenet"
-
-	// PoolDirect / PoolRelay are the full config group names (emoji) used for
-	// exact matching in the audit parser; the JSON object keys are the ASCII
-	// names below (see Key*).
-	PoolDirect = "🛡️ 自建直连"
-	PoolRelay  = "🛡️ 自建中转"
-
-	GroupPayPal = "💳 跨区支付（PayPal）"
-	GroupRisk   = "🔒 高风险定制"
-	GroupAI     = "🤖 AI 服务"
-
-	ExpectDirectFilter = `^([A-Z]{2}-)?Self-Direct-`
-	ExpectRelayFilter  = `^([A-Z]{2}-)?Self-Relay-`
-
-	// ASCII JSON keys emitted for pools and sensitive groups (jshn normalises
-	// equal-length CJK keys to the same shell variable name, so keys are ASCII
-	// and the full group name travels in a `name` field).
-	KeyDirect = "direct"
-	KeyRelay  = "relay"
-	KeyPayPal = "paypal"
-	KeyRisk   = "risk"
-	KeyAI     = "ai"
 
 	MaxSnapshotsDefault = 50
 )

@@ -95,7 +95,7 @@ func TestTaskStartApplyGenerationEntryStale(t *testing.T) {
 func (b *cfgBox) wantStale(in string) {
 	b.t.Helper()
 	m, _, rc := b.call("task_start_apply", in)
-	if rc != 0 || m["ok"] != false || m["error"] != "E_STALE" || m["detail"] != "stale_generation" {
-		b.t.Fatalf("want E_STALE stale_generation, got ok=%v error=%v", m["ok"], m["error"])
+	if rc != 0 || m["ok"] != false || m["code"] != "E_STALE" || m["detail_code"] != "stale_generation" {
+		b.t.Fatalf("want E_STALE stale_generation, got ok=%v error=%v", m["ok"], m["code"])
 	}
 }

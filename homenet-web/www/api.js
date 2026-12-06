@@ -96,19 +96,7 @@
       if (r[0] === 6) throw new ApiError('E_DENIED', 'permission denied', { ref: method });
       if (r[0] !== 0) throw new ApiError('E_TRANSPORT', 'ubus status ' + r[0], { ubus_status: r[0] });
       const data = r[1] || {};
-      if (data.ok === false) {
-        const code = (typeof data.error === 'string' && data.error) || (typeof data.code === 'string' && data.code) || 'E_UNKNOWN';
-        const errs = Array.isArray(data.errors) ? data.errors.filter(e => e && typeof e.path === 'string') : [];
-        const env = envelopeOf(data);
-        throw new ApiError(code, typeof data.detail === 'string' ? data.detail : code, {
-          detail_code: env && env.code === code && typeof env.detail_code === 'string' ? env.detail_code : undefined,
-          path: errs.length ? errs[0].path : undefined, errors: errs,
-          retry_after_s: typeof data.retry_after_s === 'number' ? Math.ceil(data.retry_after_s) : undefined,
-          reason: typeof data.reason === 'string' ? data.reason : undefined,
-          in_use_by: Array.isArray(data.in_use_by) ? data.in_use_by : undefined
-        });
-      }
-      return data;
+      return checkReply(data);
     }
 
     return {
@@ -152,19 +140,7 @@
       } catch (e) { throw new ApiError('E_TRANSPORT', 'network error'); }
       if (res.status === 401) { token = null; throw new ApiError('E_AUTH', 'token rejected'); }
       if (!data || typeof data !== 'object') throw new ApiError('E_MALFORMED', 'malformed reply');
-      if (data.ok === false) {
-        const code = (typeof data.error === 'string' && data.error) || (typeof data.code === 'string' && data.code) || 'E_UNKNOWN';
-        const errs = Array.isArray(data.errors) ? data.errors.filter(e => e && typeof e.path === 'string') : [];
-        const env = envelopeOf(data);
-        throw new ApiError(code, typeof data.detail === 'string' ? data.detail : code, {
-          detail_code: env && env.code === code && typeof env.detail_code === 'string' ? env.detail_code : undefined,
-          path: errs.length ? errs[0].path : undefined, errors: errs,
-          retry_after_s: typeof data.retry_after_s === 'number' ? Math.ceil(data.retry_after_s) : undefined,
-          reason: typeof data.reason === 'string' ? data.reason : undefined,
-          in_use_by: Array.isArray(data.in_use_by) ? data.in_use_by : undefined
-        });
-      }
-      return data;
+      return checkReply(data);
     }
 
     /* SSE read over fetch: the browser's built-in SSE client cannot send an Authorization header */
@@ -191,7 +167,7 @@
               const line = ev.split('\n').find(l => l.indexOf('data: ') === 0);
               if (!line || stopped) continue;
               const r = JSON.parse(line.slice(6));
-              if (r.ok === false) throw new ApiError(r.error || r.code || 'E_UNKNOWN', 'task_status failed');
+              if (r.ok === false) throw new ApiError(r.code || 'E_UNKNOWN', 'task_status failed');
               const s = viewTask(r, t0);
               if (s.state !== 'running') stopped = true;
               onUpdate(s, null);
@@ -257,30 +233,37 @@
 
   function num(x) { const n = parseInt(x, 10); return isFinite(n) ? n : null; }
 
-  /* §20 envelope (contracts/envelope.schema.json): used only when the reply
-     itself announces capabilities.envelope_v3 === true (status) or when
-     the error reply carries a well-formed envelope; anything else -> null and
-     the legacy fields are read. */
+  /* contract 3 envelope (contracts/envelope.schema.json): mandatory on every
+     reply; a reply without a well-formed envelope that agrees with `ok` is
+     malformed. */
   function envelopeOf(r) {
     const e = r && r.envelope;
     if (!e || typeof e !== 'object' || e.v !== 1 || typeof e.ok !== 'boolean' || typeof e.code !== 'string') return null;
     return e.ok === (r.ok !== false) ? e : null;
   }
-  function envStates(r) {
-    const e = r && r.capabilities && r.capabilities.envelope_v3 === true ? envelopeOf(r) : null;
-    const s = e && e.data && e.data.states;
-    return s && typeof s === 'object' ? s : null;
+  /* one reply -> data, or an ApiError from code / detail_code / errors */
+  function checkReply(data) {
+    const env = envelopeOf(data);
+    if (!env) throw new ApiError('E_MALFORMED', 'reply without a contract 3 envelope');
+    if (data.ok !== false) return data;
+    const code = typeof data.code === 'string' && data.code ? data.code : env.code;
+    const errs = Array.isArray(data.errors) ? data.errors.filter(e => e && typeof e.path === 'string') : [];
+    throw new ApiError(code, typeof env.detail_code === 'string' ? env.detail_code : code, {
+      detail_code: typeof env.detail_code === 'string' ? env.detail_code : undefined,
+      path: errs.length ? errs[0].path : undefined, errors: errs,
+      retry_after_s: typeof data.retry_after_s === 'number' ? Math.ceil(data.retry_after_s) : undefined,
+      in_use_by: Array.isArray(data.in_use_by) ? data.in_use_by : undefined
+    });
   }
 
   function viewStatus(r) {
     const rt = r.runtime || {}, mem = r.memory || {}, oom = r.oom || {}, tx = r.tx || {}, uci = r.uci || {};
     const tot = num(mem.total_kb), av = num(mem.available_kb);
-    const states = envStates(r);
     return {
       contract: r.contract, contract_max: r.contract_max,
       capabilities: viewCaps(r.capabilities), wire_capabilities: clone(r.capabilities) || null,
-      running: states && typeof states.runtime === 'string' ? states.runtime === 'running' : rt.state === '运行中',
-      runtime_state: rt.state || '未知',
+      running: rt.state === 'running',
+      runtime_state: typeof rt.state === 'string' ? rt.state : 'unknown',
       uptime_s: num(rt.uptime_seconds) || 0,
       mem_total_mib: tot == null ? null : Math.round(tot / 1024),
       mem_free_mib: av == null ? null : Math.round(av / 1024),
@@ -720,5 +703,5 @@
   }
 
   g.HomeNetApi = { ApiError, createApiClient, createRpcTransport, createRestTransport, detectRoute, listenerView,
-    _adapter: { viewCaps, viewStatus, viewIntent, wireIntent, viaRisks, viewAudit, viewTask, viewNezha, wireDeploy, envelopeOf, envStates } };
+    _adapter: { viewCaps, viewStatus, viewIntent, wireIntent, viaRisks, viewAudit, viewTask, viewNezha, wireDeploy, envelopeOf, checkReply } };
 })(typeof window !== 'undefined' ? window : globalThis);

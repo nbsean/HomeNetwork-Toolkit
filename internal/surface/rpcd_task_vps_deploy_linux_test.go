@@ -270,14 +270,14 @@ func TestVPSDeployRejectsInvalidParamsInjectionAndUnknownKeys(t *testing.T) {
 	}
 	for _, e := range inval {
 		m, raw, rc := b.call("task_start_vps_deploy", js(t, vdParams(e)))
-		if rc != 0 || m["ok"] != false || m["error"] != "E_INVALID_PARAM" {
-			t.Fatalf("keys %s: %v", paramKeys(js(t, vdParams(e))), m["error"])
+		if rc != 0 || m["ok"] != false || m["code"] != "E_INVALID_PARAM" {
+			t.Fatalf("keys %s: %v", paramKeys(js(t, vdParams(e))), m["code"])
 		}
 		noPAT(t, "invalid reply", raw)
 	}
 	for _, raw := range []string{"", "null", "[1]", "{} {}", `{"deploy_pat":"` + vdCanaryPAT + `"`} {
-		if m, _, _ := b.call("task_start_vps_deploy", raw); m["error"] != "E_INVALID_PARAM" {
-			t.Fatalf("raw input accepted: %v", m["error"])
+		if m, _, _ := b.call("task_start_vps_deploy", raw); m["code"] != "E_INVALID_PARAM" {
+			t.Fatalf("raw input accepted: %v", m["code"])
 		}
 	}
 	inj := []string{"a;b.com", "a|b.com", "$(id).com", "`id`.com", "a b.com", "a\nb.com", "a'b.com"}
@@ -289,8 +289,8 @@ func TestVPSDeployRejectsInvalidParamsInjectionAndUnknownKeys(t *testing.T) {
 			}
 			m, raw, _ := b.call("task_start_vps_deploy", js(t, vdParams(map[string]any{f: val})))
 			errs, _ := m["errors"].([]any)
-			if m["error"] != "E_VALIDATION" || len(errs) != 1 || errs[0].(map[string]any)["path"] != f || strings.Contains(raw, "b.com") {
-				t.Fatalf("%s injection: %v %v", f, m["error"], errs)
+			if m["code"] != "E_VALIDATION" || len(errs) != 1 || errs[0].(map[string]any)["path"] != f || strings.Contains(raw, "b.com") {
+				t.Fatalf("%s injection: %v %v", f, m["code"], errs)
 			}
 			noPAT(t, "validation reply", raw)
 		}
@@ -299,8 +299,8 @@ func TestVPSDeployRejectsInvalidParamsInjectionAndUnknownKeys(t *testing.T) {
 		"region": {"region": "XX"}, "deploy_pat": {"deploy_pat": "nzp_short"}} {
 		m, raw, _ := b.call("task_start_vps_deploy", js(t, vdParams(e)))
 		errs, _ := m["errors"].([]any)
-		if m["error"] != "E_VALIDATION" || len(errs) != 1 || errs[0].(map[string]any)["path"] != field {
-			t.Fatalf("%s: %v %v", field, m["error"], errs)
+		if m["code"] != "E_VALIDATION" || len(errs) != 1 || errs[0].(map[string]any)["path"] != field {
+			t.Fatalf("%s: %v %v", field, m["code"], errs)
 		}
 		noPAT(t, "validation reply", raw)
 	}
@@ -315,8 +315,8 @@ func TestVPSDeployRejectsInvalidParamsInjectionAndUnknownKeys(t *testing.T) {
 func TestVPSDeployBusyAndPendingTxRefused(t *testing.T) {
 	b := nzBox(t)
 	os.WriteFile(filepath.Join(b.bdir, "tx-state.json"), []byte("{}\n"), 0o600)
-	if m, raw, _ := b.call("task_start_vps_deploy", js(t, vdParams(nil))); m["error"] != "E_PENDING_TX" {
-		t.Fatalf("pending tx: %v", m["error"])
+	if m, raw, _ := b.call("task_start_vps_deploy", js(t, vdParams(nil))); m["code"] != "E_PENDING_TX" {
+		t.Fatalf("pending tx: %v", m["code"])
 	} else {
 		noPAT(t, "pending reply", raw)
 	}

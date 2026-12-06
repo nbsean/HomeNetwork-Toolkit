@@ -44,7 +44,7 @@ func Main(args []string) int {
 
 func rpcdMain(args []string) int {
 	if len(args) == 0 {
-		return emitError("", "E_USAGE", "usage: homenet list|call <method>")
+		return emitError("", "E_USAGE", "usage")
 	}
 	switch args[0] {
 	case "list":
@@ -73,11 +73,11 @@ func rpcdMain(args []string) int {
 		return writeJSON(sig)
 	case "call":
 		if len(args) < 2 {
-			return emitError("", "E_USAGE", "usage: homenet call <method>")
+			return emitError("", "E_USAGE", "usage")
 		}
 		method := args[1]
 		switch {
-		case method == "status" || method == "audit" || method == "snapshots":
+		case method == "status" || method == "snapshots":
 			drainStdin()
 			return callMethod(method)
 		case method == "task_status":
@@ -91,10 +91,10 @@ func rpcdMain(args []string) int {
 		case isCfgMethod(method):
 			return callCfg(method)
 		default:
-			return emitError(method, "E_USAGE", "unsupported method")
+			return emitError(method, "E_USAGE", "unsupported_method")
 		}
 	default:
-		return emitError(args[0], "E_USAGE", "usage: homenet list|call <method>")
+		return emitError(args[0], "E_USAGE", "usage")
 	}
 }
 
@@ -121,14 +121,12 @@ func callMethod(method string) int {
 	switch method {
 	case "status":
 		body = runtime.Status(cfg)
-	case "audit":
-		body = runtime.Audit(cfg)
 	case "snapshots":
 		body, errCode = runtime.Snapshots(cfg)
 	}
 
 	if errCode != "" {
-		emitError(method, errCode, "snapshot directory unavailable")
+		emitError(method, errCode, "snapshot_dir_unavailable")
 		return 0
 	}
 
@@ -148,13 +146,15 @@ func callMethod(method string) int {
 	return writeJSON(out)
 }
 
-func emitError(method, code, detail string) int {
+// emitError writes a contract 3 failure: code + an ASCII detail_code (the
+// envelope repeats both).
+func emitError(method, code, detailCode string) int {
 	writeJSON(map[string]any{
 		"ok":             false,
 		"schema_version": policy.SchemaVersion,
 		"method":         redact.StripCRLF(redact.Redact(method)),
-		"error":          code,
-		"detail":         redact.StripCRLF(redact.Redact(detail)),
+		"code":           code,
+		"detail_code":    detailCode,
 	})
 	return 1
 }
@@ -164,7 +164,7 @@ func emitError(method, code, detail string) int {
 //
 //go:noinline
 func writeJSON(v map[string]any) int {
-	addEnvelope(v) // §20 additive envelope (rpcd_ro_envelope.go); no-op without "ok"
+	addEnvelope(v) // contract 3 mandatory envelope (rpcd_ro_envelope.go); no-op without "ok"
 	b, err := json.Marshal(v)
 	if err != nil {
 		return 1

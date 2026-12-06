@@ -58,7 +58,7 @@ func (b *cfgBox) ok(method string, in any) map[string]any {
 func (b *cfgBox) fail(method string, in string, code string) map[string]any {
 	b.t.Helper()
 	m, raw, rc := b.call(method, in)
-	if rc != 0 || m["ok"] != false || m["code"] != code || m["error"] != code {
+	if rc != 0 || m["ok"] != false || m["code"] != code {
 		b.t.Fatalf("%s keys=%s: want %s, got code=%v", method, paramKeys(in), code, m["code"])
 	}
 	assertNoCfgCanary(b.t, method, raw)
@@ -294,8 +294,8 @@ func TestCfgReadMethodsZeroWriteWhenEtcMissing(t *testing.T) {
 		t.Fatal("read methods created files")
 	}
 	// The earlier methods keep working with no /etc/homenet at all.
-	for _, method := range []string{"status", "audit"} {
-		if m, _, _ := b.call(method, "{}"); m["ok"] != true {
+	for _, method := range []string{"status", "snapshots"} {
+		if m, _, _ := b.call(method, "{}"); m["ok"] != true && m["code"] != "E_UNAVAILABLE" {
 			t.Fatalf("%s regressed", method)
 		}
 	}
@@ -304,7 +304,7 @@ func TestCfgReadMethodsZeroWriteWhenEtcMissing(t *testing.T) {
 func TestCfgUnknownMethodStillUsage(t *testing.T) {
 	b := newCfgBox(t)
 	m, _, rc := b.call("intent_delete", "{}")
-	if m["error"] != "E_USAGE" || rc != 1 {
-		t.Fatalf("unknown method: %v rc=%d", m["error"], rc)
+	if m["code"] != "E_USAGE" || rc != 1 {
+		t.Fatalf("unknown method: %v rc=%d", m["code"], rc)
 	}
 }

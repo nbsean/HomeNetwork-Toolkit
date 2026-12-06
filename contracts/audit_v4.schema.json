@@ -11,7 +11,7 @@
     "envelope": { "$ref": "envelope.schema.json#/$defs/plain_envelope" },
     "ok": { "const": true },
     "method": { "const": "audit_v4" },
-    "mode": { "enum": ["v3", "v4", "invalid"] },
+    "mode": { "enum": ["unmanaged", "v4", "invalid"] },
     "pass": { "type": "boolean" },
     "intent_drift": { "type": "boolean" },
     "generation_id": { "type": ["string", "null"] },

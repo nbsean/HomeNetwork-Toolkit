@@ -42,15 +42,15 @@ function reset(over) {
 }
 
 const ENV = (method, body) => Object.assign({ ok: true, method: method, envelope: { v: 1, ok: true, code: 'ok' } }, body);
-const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['vless-ws-tls'], envelope_v3: true, network_preset: true,
+const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['vless-ws-tls'], network_preset: true,
 	probe_scope: true, smart_toggle: true, vps_cleanup: true, web_config: true, vps_protocols: ['hysteria2', 'vless-reality'] };
 
 function homenet(method) {
 	switch (method) {
 	case 'status':
-		return ENV('status', { contract: 2, contract_max: 3, capabilities: CAPS, running: true, schema_version: 1,
-			config: { state: '已配置', loaded_state: '已加载' }, runtime: { state: '运行中', pid: 4242 }, memory: { state: '已加载' },
-			oom: { state: '已加载', count: '0' }, tx: { state: '已加载', phase: 'committed', generation_id: 'g4-20260101T000000Z-0000000a' }, warnings: [] });
+		return ENV('status', { contract: 3, contract_max: 3, capabilities: CAPS, running: true, schema_version: 1,
+			config: { state: 'configured', loaded_state: 'loaded' }, runtime: { state: 'running', pid: 4242 }, memory: { state: 'loaded' },
+			oom: { state: 'loaded', count: '0' }, tx: { state: 'loaded', phase: 'committed', generation_id: 'g4-20260101T000000Z-0000000a' }, warnings: [] });
 	case 'intent_get':
 		return ENV('intent_get', { present: true, valid: true, revision: 3, capabilities: CAPS, enums: {}, secrets_meta: [], errors: [],
 			intent: { schema_version: 1, revision: 3, airports: [{ id: 's1', role: 'standard', priority: 1, subscription_ref: 'sub_a' }],

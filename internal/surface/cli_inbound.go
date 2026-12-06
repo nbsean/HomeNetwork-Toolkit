@@ -48,6 +48,7 @@ func inboundFlags(args []string) (map[string]string, []string, bool) {
 // cliGuardEmit prints one guarded document; the exempt path is the same
 // as the rpcd method's.
 func cliGuardEmit(c *cli, method string, body map[string]any, rc int) int {
+	addEnvelope(body) // contract 3: CLI JSON carries the same envelope
 	out, ok := guardMethod(method, body)
 	if !ok {
 		c.err("输出未通过脱敏校验，已拒绝打印")

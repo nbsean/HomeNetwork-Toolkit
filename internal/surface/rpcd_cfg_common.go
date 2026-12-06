@@ -194,7 +194,7 @@ func kindOK(k paramKind, v any) bool {
 //
 //go:noinline
 func cfgErr(code string, errs ...vault.FieldError) map[string]any {
-	out := map[string]any{"ok": false, "code": code, "error": code}
+	out := map[string]any{"ok": false, "code": code}
 	if code == codeValidation {
 		if errs == nil {
 			errs = []vault.FieldError{}
@@ -224,7 +224,7 @@ func emitCfg(method string, body map[string]any) int {
 	}
 	out, ok := guardMethod(method, body)
 	if !ok {
-		out = map[string]any{"ok": false, "code": codeInternal, "error": codeInternal, "method": method}
+		out = map[string]any{"ok": false, "code": codeInternal, "method": method}
 	}
 	writeJSON(out)
 	return 0

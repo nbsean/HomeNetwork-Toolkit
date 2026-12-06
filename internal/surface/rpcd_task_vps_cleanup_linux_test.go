@@ -67,14 +67,14 @@ func TestVPSCleanupRejections(t *testing.T) {
 	fork := forkTrap(b)
 	for _, e := range []map[string]any{{"confirm": nil}, {"confirm": " 7"}, {"confirm": "07"}, {"confirm": "7 "}, {"confirm": "8"}, {"confirm": "+7"}, {"confirm": ""}} {
 		m, raw, _ := b.call("task_start_vps_cleanup", js(t, vcParams(e)))
-		if m["ok"] != false || m["error"] != "E_CONFIRM" {
-			t.Fatalf("confirm %v: %v", e["confirm"], m["error"])
+		if m["ok"] != false || m["code"] != "E_CONFIRM" {
+			t.Fatalf("confirm %v: %v", e["confirm"], m["code"])
 		}
 		noPAT(t, "confirm reply", raw)
 	}
 	for _, e := range []map[string]any{{"x": 1}, {"confirm": 7}, {"vps_id": "7"}, {"mode": nil}, {"deploy_pat": nil}, {"ubus_rpc_session": 1}, {"sni": ""}} {
-		if m, _, _ := b.call("task_start_vps_cleanup", js(t, vcParams(e))); m["error"] != "E_INVALID_PARAM" {
-			t.Fatalf("keys %s: %v", paramKeys(js(t, vcParams(e))), m["error"])
+		if m, _, _ := b.call("task_start_vps_cleanup", js(t, vcParams(e))); m["code"] != "E_INVALID_PARAM" {
+			t.Fatalf("keys %s: %v", paramKeys(js(t, vcParams(e))), m["code"])
 		}
 	}
 	for field, e := range map[string]map[string]any{
@@ -82,19 +82,19 @@ func TestVPSCleanupRejections(t *testing.T) {
 	} {
 		m, raw, _ := b.call("task_start_vps_cleanup", js(t, vcParams(e)))
 		errs, _ := m["errors"].([]any)
-		if m["error"] != "E_VALIDATION" || len(errs) != 1 || errs[0].(map[string]any)["path"] != field || strings.Contains(raw, "purge") {
-			t.Fatalf("%s: %v %v", field, m["error"], errs)
+		if m["code"] != "E_VALIDATION" || len(errs) != 1 || errs[0].(map[string]any)["path"] != field || strings.Contains(raw, "purge") {
+			t.Fatalf("%s: %v %v", field, m["code"], errs)
 		}
 	}
 	for _, e := range []map[string]any{{"protocol": nil}, {"mode": "uninstall"}} { // remove w/o protocol; uninstall with one
 		m, _, _ := b.call("task_start_vps_cleanup", js(t, vcParams(e)))
 		errs, _ := m["errors"].([]any)
-		if m["error"] != "E_VALIDATION" || len(errs) != 1 || errs[0].(map[string]any)["path"] != "protocol" {
-			t.Fatalf("%v: %v", e, m["error"])
+		if m["code"] != "E_VALIDATION" || len(errs) != 1 || errs[0].(map[string]any)["path"] != "protocol" {
+			t.Fatalf("%v: %v", e, m["code"])
 		}
 	}
-	if m, _, _ := b.call("task_start_vps_cleanup", js(t, vcParams(map[string]any{"vps_id": 8, "confirm": "8"}))); m["error"] != "E_NOT_FOUND" {
-		t.Fatalf("unlisted vps: %v", m["error"])
+	if m, _, _ := b.call("task_start_vps_cleanup", js(t, vcParams(map[string]any{"vps_id": 8, "confirm": "8"}))); m["code"] != "E_NOT_FOUND" {
+		t.Fatalf("unlisted vps: %v", m["code"])
 	}
 	if _, err := os.Stat(b.run); !os.IsNotExist(err) {
 		t.Fatal("rejected cleanup touched the run dir")

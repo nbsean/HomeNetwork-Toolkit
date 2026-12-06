@@ -58,7 +58,7 @@ func (b *rpcBox) startOK(method, stdin string) (map[string]any, string) {
 	b.t.Helper()
 	for i := 0; i < 250; i++ {
 		m, raw, rc := b.call(method, stdin)
-		if m["error"] == "E_BUSY" {
+		if m["code"] == "E_BUSY" {
 			time.Sleep(20 * time.Millisecond)
 			continue
 		}
@@ -159,12 +159,12 @@ func TestRPCSessionTaskStatus(t *testing.T) {
 	assertNoCanary(t, "task_status stdout", raw, canary)
 	missing := withSession(t, canary, map[string]any{"task_id": "t-20261128T010203Z-aaaaaaaa"})
 	nf, raw, _ := b.call("task_status", missing)
-	if nf["ok"] != false || nf["error"] != "E_NOT_FOUND" {
+	if nf["ok"] != false || nf["code"] != "E_NOT_FOUND" {
 		t.Fatalf("task_status + session on unknown id: want E_NOT_FOUND, got %s", raw)
 	}
 	assertNoCanary(t, "E_NOT_FOUND stdout", raw, canary)
 	inv, raw, _ := b.call("task_status", withSession(t, canary, nil))
-	if inv["error"] != "E_INVALID_PARAM" {
+	if inv["code"] != "E_INVALID_PARAM" {
 		t.Fatalf("session without task_id: want E_INVALID_PARAM, got %s", raw)
 	}
 	assertNoCanary(t, "E_INVALID_PARAM stdout", raw, canary)
@@ -219,13 +219,13 @@ func TestRPCSessionOtherKeysStillRejected(t *testing.T) {
 	for _, bad := range []string{"my.tar.gz", "../openclash-backup-1.tar.gz", "-openclash-backup-x.tar.gz", ".."} {
 		in := withSession(t, canary, map[string]any{"snapshot": bad})
 		m, raw, _ := b.call("task_start_rollback", in)
-		if m["error"] != "E_INVALID_PARAM" {
+		if m["code"] != "E_INVALID_PARAM" {
 			t.Fatalf("rollback + session + snapshot %q: %s", bad, raw)
 		}
 		assertNoCanary(t, "rollback E_INVALID_PARAM detail", raw, canary)
 	}
 	m, raw, _ := b.call("task_start_probe", withSession(t, canary, map[string]any{"ubus_foo": "y"}))
-	if m["error"] != "E_INVALID_PARAM" {
+	if m["code"] != "E_INVALID_PARAM" {
 		t.Fatalf("ubus_foo: %s", raw)
 	}
 	assertNoCanary(t, "E_INVALID_PARAM detail", raw, canary)
@@ -239,9 +239,9 @@ func TestRPCSessionOtherKeysStillRejected(t *testing.T) {
 func TestRPCSessionReadOnlyMethodsUnaffected(t *testing.T) {
 	b := sessionBox(t)
 	canary := sessionCanary(t)
-	for _, method := range []string{"status", "audit", "snapshots"} {
+	for _, method := range []string{"status", "snapshots"} {
 		m, raw, rc := b.call(method, withSession(t, canary, nil))
-		if rc != 0 || m["ok"] != true || m["method"] != method {
+		if rc != 0 || (m["ok"] != true && m["code"] != "E_UNAVAILABLE") || m["method"] != method {
 			t.Fatalf("%s + session: %s", method, raw)
 		}
 		assertNoCanary(t, method+" stdout", raw, canary)

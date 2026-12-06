@@ -39,7 +39,7 @@ var taskStartActions = map[string]string{
 // rpcdSignatures is the G3 `list` output (§2.2): 8 methods.
 func rpcdSignatures() map[string]any {
 	return map[string]any{
-		"status": map[string]any{}, "audit": map[string]any{}, "snapshots": map[string]any{},
+		"status": map[string]any{}, "snapshots": map[string]any{},
 		// B4: optional scope/groups (B1: groups may also be a string array).
 		// The declared ubus type stays "string" (frozen v2 list type). It is
 		// advisory: rpcd's exec plugin (plugin.c rpc_plugin_parse_signature)
@@ -116,7 +116,7 @@ func readBoundedStdin() []byte {
 func callTaskStart(method string) int {
 	params, ok := readParams()
 	if !ok {
-		return emitBusiness(method, "E_INVALID_PARAM", "parameters must be empty, {} or null")
+		return emitBusiness(method, "E_INVALID_PARAM", "invalid_params")
 	}
 	stripRPCSession(params)
 	action := taskStartActions[method]
@@ -134,26 +134,26 @@ func callTaskStart(method string) int {
 	}
 	cfg := platform.LoadPaths()
 	if action != "rollback" && (exists(cfg.TXState) || exists(cfg.Pending)) {
-		return emitBusiness(method, "E_PENDING_TX", "an unfinished transaction exists; only task_start_rollback is allowed")
+		return emitBusiness(method, "E_PENDING_TX", "pending_tx")
 	}
 	probe := action == "probe"
 	if left := probeCooldown(params, cfg.EnvCheckCache, time.Now()); probe && left > 0 {
 		return writeJSON(map[string]any{"ok": false, "schema_version": policy.SchemaVersion, "method": method,
-			"error": "E_RATE_LIMIT", "code": "E_RATE_LIMIT", "retry_after_s": left})
+			"code": "E_RATE_LIMIT", "retry_after_s": left})
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return emitBusiness(method, "E_INTERNAL", "cannot resolve own executable")
+		return emitBusiness(method, "E_INTERNAL", "self_exe_unresolved")
 	}
 	if action == "adopt" && params["confirm"] == "" && !taskBusy() { // v1.6.0 PR D (busy wins, like every start)
-		return emitBusiness(method, "E_INVALID_PARAM", "confirm is required")
+		return emitBusiness(method, "E_INVALID_PARAM", "confirm_required")
 	}
 	rec, err := task.Start(task.StartSpec{Dir: platform.TaskRunDir(), Action: action, Params: params, Exe: exe, Env: os.Environ()})
 	switch {
 	case errors.Is(err, task.ErrBusy):
-		return emitBusiness(method, "E_BUSY", "another task is active")
+		return emitBusiness(method, "E_BUSY", "task_busy")
 	case err != nil:
-		return emitBusiness(method, "E_INTERNAL", "task start failed")
+		return emitBusiness(method, "E_INTERNAL", "task_start_failed")
 	}
 	if probe { // B1: only an accepted task starts the scope's cooldown
 		probeCooldownStamp(params, cfg.EnvCheckCache, time.Now())
@@ -170,33 +170,33 @@ func checkStartParams(action string, p map[string]string) string {
 	for k, v := range p {
 		if action == "probe" && (k == "scope" || k == "groups") { // B4
 			if !probeScopeOK(p) {
-				return "invalid scope or groups"
+				return "invalid_scope_or_groups"
 			}
 			continue
 		}
 		if action == "adopt" && k == "confirm" { // v1.6.0 PR D: 12 lowercase hex
 			if len(v) != 12 || strings.Trim(v, "0123456789abcdef") != "" {
-				return "invalid confirm"
+				return "invalid_confirm"
 			}
 			continue
 		}
 		if action == "apply" && k == "confirm_window" { // v1.6.0 PR H
 			if v != "1" {
-				return "invalid confirm_window"
+				return "invalid_confirm_window"
 			}
 			continue
 		}
 		if action == "apply" && k == "generation_id" {
 			if !compiler.ValidGenerationID(v) {
-				return "invalid generation_id"
+				return "invalid_generation_id"
 			}
 			continue
 		}
 		if action != "rollback" || k != "snapshot" {
-			return "unknown parameter"
+			return "unknown_param"
 		}
 		if !platform.RollbackSnapshotNameOK(v) {
-			return "invalid snapshot name"
+			return "invalid_snapshot_name"
 		}
 	}
 	return ""
@@ -224,14 +224,14 @@ func callTaskStatus() int {
 	stripRPCSession(params) // nil-safe when !ok
 	id, has := params["task_id"]
 	if !ok || !has || len(params) != 1 || !task.ValidID(id) {
-		return emitBusiness(method, "E_INVALID_PARAM", "task_id is required and must match the task id format")
+		return emitBusiness(method, "E_INVALID_PARAM", "task_id_invalid")
 	}
 	st, err := task.Get(platform.TaskRunDir(), id)
 	switch {
 	case errors.Is(err, task.ErrNotFound):
-		return emitBusiness(method, "E_NOT_FOUND", "task not found")
+		return emitBusiness(method, "E_NOT_FOUND", "task_not_found")
 	case err != nil:
-		return emitBusiness(method, "E_INTERNAL", "task file unreadable")
+		return emitBusiness(method, "E_INTERNAL", "task_file_unreadable")
 	}
 	return writeJSON(statusBody(st))
 }
@@ -284,7 +284,7 @@ func checkGenerationEntry(action string, p map[string]string) (string, string) {
 	}
 	md := compiler.DetectMode(platform.EtcDir())
 	if md.Kind == compiler.ModeInvalid {
-		return "E_VALIDATION", "intent.json invalid"
+		return "E_VALIDATION", "intent_invalid"
 	}
 	stage := compiler.StagingDir(platform.LoadCLIEnv().StagingDir)
 	if !md.V4() || compiler.CheckGeneration(stage, gen) != nil {

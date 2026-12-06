@@ -7,7 +7,6 @@ package runtime
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"time"
 
@@ -125,52 +124,44 @@ func (w statusWarnings) array() []any {
 
 func configObject(cfg platform.Config, auditCfg, pid string, hasPid bool) map[string]any {
 	ocPresent := isDir(cfg.OpenClashDir)
-	secrets := filepath.Join(cfg.OpenClashDir, "sec_providers", "secrets.yaml")
-	secretsPresent := isRegular(secrets)
-	secretsMode := ""
-	if fi, err := os.Stat(secrets); err == nil {
-		secretsMode = modeString(fi)
-	}
-	cfgState := "未知"
+	cfgState := "unknown"
 	if isRegular(auditCfg) {
-		cfgState = "已配置"
+		cfgState = "configured"
 	} else if ocPresent {
-		cfgState = "未配置"
+		cfgState = "not_configured"
 	}
-	loadedState := "未知"
+	loadedState := "unknown"
 	if hasPid && cfg.CoreConfigMatch(pid, auditCfg) {
-		loadedState = "已加载"
+		loadedState = "loaded"
 	} else if hasPid {
-		loadedState = "未知"
+		loadedState = "unknown"
 	} else if ocPresent {
-		loadedState = "未加载"
+		loadedState = "not_loaded"
 	}
 	return map[string]any{
-		"openclash_dir":   clean(cfg.OpenClashDir),
-		"present":         ocPresent,
-		"state":           cfgState,
-		"config_path":     strOrNull(clean(auditCfg)),
-		"loaded_config":   clean(cfg.LoadedConfig),
-		"loaded_state":    loadedState,
-		"secrets_present": secretsPresent,
-		"secrets_mode":    strOrNull(clean(secretsMode)),
-		"source":          "uci+filesystem+proc",
+		"openclash_dir": clean(cfg.OpenClashDir),
+		"present":       ocPresent,
+		"state":         cfgState,
+		"config_path":   strOrNull(clean(auditCfg)),
+		"loaded_config": clean(cfg.LoadedConfig),
+		"loaded_state":  loadedState,
+		"source":        "uci+filesystem+proc",
 	}
 }
 
 func runtimeObject(cfg platform.Config, pid string, hasPid bool) map[string]any {
 	enable := cfg.UCIGet("enable")
-	runtimeState := "未知"
+	runtimeState := "unknown"
 	age := ""
 	if hasPid {
-		runtimeState = "运行中"
+		runtimeState = "running"
 		if a, ok := cfg.ProcessAge(pid); ok {
 			age = a
 		}
 	} else if enable == "1" {
-		runtimeState = "失败"
+		runtimeState = "failed"
 	} else if enable != "" {
-		runtimeState = "未运行"
+		runtimeState = "stopped"
 	}
 	return map[string]any{
 		"state":          runtimeState,
@@ -182,9 +173,9 @@ func runtimeObject(cfg platform.Config, pid string, hasPid bool) map[string]any 
 
 func memoryObject(cfg platform.Config, w *statusWarnings) map[string]any {
 	memTotal, memAvail, memOK := cfg.Meminfo()
-	memState := "未知"
+	memState := "unknown"
 	if memOK {
-		memState = "已加载"
+		memState = "loaded"
 	} else {
 		w.add("meminfo_unavailable")
 	}
@@ -198,11 +189,11 @@ func memoryObject(cfg platform.Config, w *statusWarnings) map[string]any {
 
 func oomObject(cfg platform.Config, w *statusWarnings) map[string]any {
 	oomCount := ""
-	oomState := "未知"
+	oomState := "unknown"
 	if commandExists("dmesg") {
 		if n, ok := cfg.OOMCount(); ok {
 			oomCount = n
-			oomState = "已加载"
+			oomState = "loaded"
 		}
 	}
 	if oomCount == "" {
@@ -228,14 +219,14 @@ func uciObject(cfg platform.Config) map[string]any {
 func txObject(cfg platform.Config, w *statusWarnings) map[string]any {
 	txPresent := isRegular(cfg.TXState)
 	pendingPresent := exists(cfg.Pending)
-	txState := "未知"
+	txState := "unknown"
 	phase, generation, updated := "", "", ""
 	if txPresent {
 		phase = txSafe(cfg, "phase")
 		generation = txSafe(cfg, "generation_id")
 		updated = txSafe(cfg, "updated_at_utc")
 		if phase != "" || generation != "" {
-			txState = "已加载"
+			txState = "loaded"
 		} else {
 			w.add("tx_state_unreadable")
 		}

@@ -122,7 +122,7 @@ func cliVPSDeploy(c *cli, req nezha.DeployRequest) int {
 	body := map[string]any{"result_code": out.ResultCode, "reason": nullable(out.Reason), "stage": out.Stage, "vps_id": req.VPSID}
 	if out.ResultCode == nezha.DeployFailed {
 		body["ok"] = false
-		body["code"] = out.ResultCode
+		body["code"] = codeInternal // result_code carries the deploy outcome
 	}
 	return cliNezhaEmit(c, "vps_deploy", body)
 }

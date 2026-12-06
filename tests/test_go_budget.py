@@ -184,14 +184,14 @@ class TestGoNegativeExamples(unittest.TestCase):
             _proc(base, oc, cfg_path="/etc/other.yaml")
             env = _env(base, oc, bu)
             status, _ = _json_call(env, "status")
-            self.assertEqual(status["config"]["loaded_state"], "未知")
+            self.assertEqual(status["config"]["loaded_state"], "unknown")
 
     def test_06_no_core_enable1_runtime_failed(self):
         with tempfile.TemporaryDirectory() as base:
             oc, bu = _tree(base)
             env = _env(base, oc, bu, {"enable": "1"})
             status, _ = _json_call(env, "status")
-            self.assertEqual(status["runtime"]["state"], "失败")
+            self.assertEqual(status["runtime"]["state"], "failed")
 
     def test_07_missing_uci_dmesg_meminfo_unknown_warnings(self):
         with tempfile.TemporaryDirectory() as base:
@@ -200,7 +200,7 @@ class TestGoNegativeExamples(unittest.TestCase):
             os.remove(os.path.join(base, "fakebin", "dmesg"))
             os.remove(os.path.join(base, "meminfo.txt"))
             status, _ = _json_call(env, "status")
-            self.assertEqual(status["memory"]["state"], "未知")
+            self.assertEqual(status["memory"]["state"], "unknown")
             self.assertIn("meminfo_unavailable", status["warnings"])
             self.assertIn("dmesg_unavailable", status["warnings"])
 
@@ -211,7 +211,7 @@ class TestGoNegativeExamples(unittest.TestCase):
             env["HOMENET_SNAPSHOT_DIR"] = os.path.join(base, "nope")
             snap, _ = _json_call(env, "snapshots")
             self.assertFalse(snap["ok"])
-            self.assertEqual(snap["error"], "E_UNAVAILABLE")
+            self.assertEqual(snap["code"], "E_UNAVAILABLE")
 
     def test_09_permission_000_snapshot_listed(self):
         with tempfile.TemporaryDirectory() as base:
@@ -220,14 +220,6 @@ class TestGoNegativeExamples(unittest.TestCase):
             env = _env(base, oc, bu)
             snap, _ = _json_call(env, "snapshots")
             self.assertEqual(snap["total"], 1)
-
-    def test_10_audit_never_touches_snapshot_dir(self):
-        with tempfile.TemporaryDirectory() as base:
-            oc, bu = _tree(base)
-            env = _env(base, oc, bu)
-            env["HOMENET_SNAPSHOT_DIR"] = os.path.join(base, "nope")
-            audit, _ = _json_call(env, "audit")
-            self.assertTrue(audit["ok"])
 
     def test_11_zero_writes_mtime_unchanged(self):
         with tempfile.TemporaryDirectory() as base:
@@ -239,7 +231,6 @@ class TestGoNegativeExamples(unittest.TestCase):
                     p = os.path.join(root, f)
                     before[p] = os.stat(p).st_mtime_ns
             _json_call(env, "status")
-            _json_call(env, "audit")
             _json_call(env, "snapshots")
             for p, mt in before.items():
                 self.assertEqual(os.stat(p).st_mtime_ns, mt, f"{p} was written")
@@ -250,7 +241,7 @@ class TestGoNegativeExamples(unittest.TestCase):
             oc, bu = _tree(base)
             env = _env(base, oc, bu)
             _write(os.path.join(bu, "tx-state.json"), json.dumps({"note": canary}) + "\n", 0o600)
-            for method in ("status", "audit", "snapshots"):
+            for method in ("status", "snapshots"):
                 proc = _run(env, "{}", "call", method)
                 self._assert_no_canary(method + " stdout/stderr", proc.stdout + proc.stderr, canary)
 

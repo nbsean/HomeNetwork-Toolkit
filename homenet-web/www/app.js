@@ -2,8 +2,8 @@
 /* ==========================================================================
    HomeNet web console · app.js (homenet-web, views only)
    Views talk exclusively to `api` (HomeNetApi.createApiClient). They contain
-   no wire / RPC details. Every v1.3 control is gated on contract_max >= 3
-   plus status.capabilities, never on the scalar contract number.
+   no wire / RPC details. The backend must speak contract 3; every optional
+   control is gated on status.capabilities.
    ========================================================================== */
 (function () {
   'use strict';
@@ -119,11 +119,10 @@
     mixed: 'Mixed（带认证）', socks: 'SOCKS5（带认证）'
   };
 
-  /* capability helpers — the ONLY gate for v1.3 controls: the backend must
-     announce contract_max >= 3 AND list the feature in capabilities. The
-     scalar `contract` is never compared. */
-  function v13() { return !!(S.status && typeof S.status.contract_max === 'number' && S.status.contract_max >= 3); }
-  function caps() { return (v13() && S.status.capabilities) || null; }
+  /* capability helpers: the backend speaks contract 3 and lists each
+     optional feature in capabilities. */
+  function contract3() { return !!(S.status && typeof S.status.contract === 'number' && S.status.contract >= 3); }
+  function caps() { return (contract3() && S.status.capabilities) || null; }
   function hasCap(k) { const c = caps(); return !!(c && c[k]); }
   function capList(k) { const c = caps(); return (c && Array.isArray(c[k])) ? c[k] : []; }
 
@@ -424,7 +423,7 @@
         '<dt>contract</dt><dd class="mono">' + esc(st.contract == null ? '—' : st.contract) + '</dd>' +
         '<dt>contract_max</dt><dd class="mono">' + esc(st.contract_max == null ? '—' : st.contract_max) + '</dd>' +
         '<dt>capabilities</dt><dd class="mono">' + esc(capText) + '</dd>' +
-        '<dt>v1.3 功能</dt><dd>' + (v13() && c ? '已启用（按 capabilities 逐项开放）' : '未启用：后端未声明 contract_max ≥ 3 与 capabilities') + '</dd>' +
+
         '<dt>传输</dt><dd class="mono">' + esc(api.transportKind) + ' · /ubus</dd>' +
       '</dl></details>';
   }
@@ -607,7 +606,7 @@
         attributionCard() +
         '<section class="metrics-grid">' +
           '<div class="metric-card"><span class="metric-label">运行状态</span>' +
-            '<div class="metric-val"><span class="dot ' + (st.running ? 'green' : 'red') + '"></span>' + esc(st.running ? '运行中' : (st.runtime_state || '未运行')) + '</div>' +
+            '<div class="metric-val"><span class="dot ' + (st.running ? 'green' : 'red') + '"></span>' + esc(st.running ? '运行中' : (st.runtime_state === 'failed' ? '启动失败' : st.runtime_state === 'stopped' ? '未运行' : '未知')) + '</div>' +
             '<span class="metric-meta">' + esc(st.device ? st.device + ' · ' : '') + (st.running ? '已运行 ' + Math.floor(st.uptime_s / 86400) + ' 天 ' + Math.floor(st.uptime_s % 86400 / 3600) + ' 小时' : '代理内核未运行') + '</span>' + '</div>' +
           '<div class="metric-card"><span class="metric-label">路由器内存</span>' +
             '<div class="metric-val">' + (memKnown ? st.mem_free_mib + ' / ' + st.mem_total_mib + ' MiB 可用' : '未知') + '</div>' +
@@ -1931,7 +1930,7 @@
     $('viewHost').innerHTML =
       '<div class="stack">' +
         (!c
-          ? '<div class="notice" id="noCapsNotice"><span>当前路由器后端未声明 v1.3 能力（contract_max ≥ 3 与 capabilities）：CDN 部署、VPS 清理、证书续期、CA 指纹与网络预设入口已隐藏。</span></div>'
+          ? '<div class="notice" id="noCapsNotice"><span>路由器上的 homenet 软件包版本过旧（需要接口版本 3）：请先升级 homenet，部署、清理、证书续期、CA 指纹与网络预设入口已隐藏。</span></div>'
           : '') +
 
         nezhaCard() +

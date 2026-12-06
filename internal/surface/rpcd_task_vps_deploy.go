@@ -99,20 +99,20 @@ func callVPSTask(method string) int {
 	defer clear(raw)
 	if len(raw) > maxCfgInput {
 		drainStdin()
-		return emitBusiness(method, codeInvalidParam, "invalid parameters")
+		return emitBusiness(method, codeInvalidParam, "invalid_params")
 	}
 	req, pat, field, ok := parseVPSTask(method, raw)
 	defer clear(pat)
 	switch {
 	case !ok:
-		return emitBusiness(method, codeInvalidParam, "invalid parameters")
+		return emitBusiness(method, codeInvalidParam, "invalid_params")
 	case field == codeConfirm:
-		return emitBusiness(method, codeConfirm, "confirm must equal the vps_id")
+		return emitBusiness(method, codeConfirm, "confirm_mismatch")
 	case field != "":
 		return emitVPSFieldError(method, field, vault.CodePattern)
 	}
 	if field := vpsDeployWhitelisted(req.VPSID); field == "vps_id" && req.Mode != "" {
-		return emitBusiness(method, codeNotFound, "vps_id is not whitelisted")
+		return emitBusiness(method, codeNotFound, "vps_not_whitelisted")
 	} else if field != "" {
 		return emitVPSFieldError(method, field, vault.CodeEnum)
 	}
@@ -120,20 +120,20 @@ func callVPSTask(method string) int {
 		return emitVPSFieldError(method, "host", vault.CodeEnum)
 	}
 	if vpsDeployPendingTx() {
-		return emitBusiness(method, codePendingTx, "an unfinished transaction exists; only task_start_rollback is allowed")
+		return emitBusiness(method, codePendingTx, "pending_tx")
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return emitBusiness(method, codeInternal, "cannot resolve own executable")
+		return emitBusiness(method, codeInternal, "self_exe_unresolved")
 	}
 	action := vpsActionOf(req.Mode)
 	rec, err := task.Start(task.StartSpec{Dir: platform.TaskRunDir(), Action: action, Params: req.Params(),
 		Exe: exe, Env: os.Environ(), Secret: pat})
 	switch {
 	case errors.Is(err, task.ErrBusy):
-		return emitBusiness(method, codeBusy, "another task is active")
+		return emitBusiness(method, codeBusy, "task_busy")
 	case err != nil:
-		return emitBusiness(method, codeInternal, "task start failed")
+		return emitBusiness(method, codeInternal, "task_start_failed")
 	}
 	return writeJSON(map[string]any{
 		"ok": true, "schema_version": policy.SchemaVersion, "method": method,
@@ -294,6 +294,6 @@ func emitVPSValidation(path, code string) int {
 func emitVPSFieldError(method, path, code string) int {
 	return writeJSON(map[string]any{
 		"ok": false, "schema_version": policy.SchemaVersion, "method": method,
-		"error": codeValidation, "code": codeValidation, "errors": []vault.FieldError{{Path: path, Code: code}},
+		"code": codeValidation, "errors": []vault.FieldError{{Path: path, Code: code}},
 	})
 }

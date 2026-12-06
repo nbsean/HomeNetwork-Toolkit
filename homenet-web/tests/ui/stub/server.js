@@ -22,7 +22,7 @@ const NOW = '2026-01-01T00:00:00Z';
 const GEN = 'g4-20260101T000000Z-0000000a';
 const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
-  envelope_v3: true, probe_scope: true, smart_toggle: true, vps_cleanup: true, web_config: true, adopt: true, rule_sets: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
+  probe_scope: true, smart_toggle: true, vps_cleanup: true, web_config: true, adopt: true, rule_sets: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 // intent_get enums: the backend's closed value tables (subset used by the console forms)
 const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: ['memconservative', 'standard'],
   rule_profile: ['standard', 'no_adblock', 'minimal'], listener_modes: ['local', 'public'],
@@ -70,7 +70,7 @@ function reset(over) {
   expireAgain = '';
   extraSecrets = {}; deleted = {};
   // audit: live (saved vs applied revision) | pass | fail | failwarn | compile | livefail | error | malformed | v3
-  scn = Object.assign({ contract_max: 3, caps: true, taskPolls: 2, renewReason: 'action_busy', audit: 'live', applied: true, pendingTx: false, pins: false }, over || {});
+  scn = Object.assign({ contract: 3, contract_max: 3, caps: true, taskPolls: 2, renewReason: 'action_busy', audit: 'live', applied: true, pendingTx: false, pins: false }, over || {});
   sessions = new Set();
   webCfg = {}; lastAdoptConfirm = ''; lastApplyParams = null;
   /* v1.5.0 PR L: a LuCI 2 host page session (the embedded console uses it, no login) */
@@ -87,14 +87,14 @@ function reset(over) {
 reset();
 
 const env = (method, extra) => Object.assign({ ok: true, schema_version: 1, method: method, source: 'qa', collected_at: NOW }, extra);
-const biz = (method, code, extra) => Object.assign({ ok: false, schema_version: 1, method: method, error: code, detail: 'qa' }, extra || {});
+const biz = (method, code, extra) => Object.assign({ ok: false, schema_version: 1, method: method, code: code }, extra || {});
 
 function statusBody() {
   const s = env('status', {
-    config: { present: true, state: '已配置' }, runtime: { state: '运行中', pid: '1234', uptime_seconds: '93600', source: 'proc' },
-    memory: { state: '已加载', total_kb: '262144', available_kb: '131072', source: '/proc/meminfo' },
-    oom: { state: '已加载', count: '0', source: 'dmesg' }, uci: { core_type: 'Meta' },
-    tx: { state_present: !!scn.pendingTx, pending_present: !!scn.pendingTx, state: '未知', phase: null, generation_id: GEN }, warnings: [], contract: 2
+    config: { present: true, state: 'configured', loaded_state: 'loaded' }, runtime: { state: 'running', pid: '1234', uptime_seconds: '93600', source: 'proc' },
+    memory: { state: 'loaded', total_kb: '262144', available_kb: '131072', source: '/proc/meminfo' },
+    oom: { state: 'loaded', count: '0', source: 'dmesg' }, uci: { core_type: 'Meta' },
+    tx: { state_present: !!scn.pendingTx, pending_present: !!scn.pendingTx, state: 'unknown', phase: null, generation_id: GEN }, warnings: [], contract: scn.contract
   });
   if (scn.contract_max) s.contract_max = scn.contract_max;
   if (scn.caps) s.capabilities = JSON.parse(JSON.stringify(CAPS));
@@ -204,7 +204,7 @@ function homenet(method, p) {
   switch (method) {
     case 'status': return statusBody();
     case 'intent_get': {
-      const r = env('intent_get', { present: !!intentDoc, valid: !!intentDoc, revision: rev, intent: intentDoc ? JSON.parse(JSON.stringify(intentDoc)) : null, errors: [], enums: JSON.parse(JSON.stringify(ENUMS)), secrets_meta: [], contract: 2 });
+      const r = env('intent_get', { present: !!intentDoc, valid: !!intentDoc, revision: rev, intent: intentDoc ? JSON.parse(JSON.stringify(intentDoc)) : null, errors: [], enums: JSON.parse(JSON.stringify(ENUMS)), secrets_meta: [], contract: scn.contract });
       if (scn.contract_max) r.contract_max = scn.contract_max;
       // the static capabilities tables are always present (contracts/intent_get.schema.json);
       // the Contract v3 feature keys only with caps
@@ -297,27 +297,18 @@ function rpcCall(sid, obj, method, params) {
   return r ? { result: [0, r] } : { result: [3] };
 }
 
-/* §20 envelope per contracts/envelope.schema.json, derived from the reply like the backend does
-   (scn.envelope: 'v1' default | 'off' = old backend | 'bad' = malformed | 'flip' = disagreeing state). */
-const STATE_CODE = { '未知': 'unknown', '已配置': 'configured', '未配置': 'not_configured', '已加载': 'loaded', '未加载': 'not_loaded',
-  '运行中': 'running', '失败': 'failed', '未运行': 'stopped' };
-const DETAIL_CODE = { 'another task is active': 'task_busy', stale_generation: 'stale_generation' }; // 'qa' stays unmapped
+/* contract 3 envelope per contracts/envelope.schema.json, derived from the reply like the backend does
+   (scn.envelope: 'v1' default | 'bad' = malformed). */
 function withEnvelope(r) {
-  if (!('ok' in r) || scn.envelope === 'off') return;
+  if (!('ok' in r)) return;
   if (scn.envelope === 'bad') { r.envelope = { v: 9, ok: 'yes' }; return; }
   const e = { v: 1, ok: r.ok !== false, code: 'ok' };
   if (r.ok === false) {
-    e.code = r.code || r.error;
-    const dc = DETAIL_CODE[r.detail] || DETAIL_CODE[r.reason] || (Array.isArray(r.errors) && r.errors[0] && r.errors[0].code);
+    e.code = r.code;
+    const dc = r.detail_code || (Array.isArray(r.errors) && r.errors[0] && r.errors[0].code);
     if (dc) e.detail_code = dc;
     if (Array.isArray(r.errors) && r.errors[0] && r.errors[0].path) e.path = r.errors[0].path;
-  } else if (r.method === 'status') {
-    const pick = (o, k) => STATE_CODE[(r[o] || {})[k]];
-    const st = { config: pick('config', 'state'), config_loaded: STATE_CODE[r.config.loaded_state || '未知'], runtime: pick('runtime', 'state'),
-      memory: pick('memory', 'state'), oom: pick('oom', 'state'), tx: pick('tx', 'state') };
-    if (Object.values(st).every(Boolean)) e.data = { states: st };
   }
-  if (scn.envelope === 'flip' && e.data) e.data.states.runtime = e.data.states.runtime === 'running' ? 'stopped' : 'running';
   r.envelope = e;
 }
 
@@ -344,7 +335,7 @@ http.createServer(async (req, res) => {
   if (scn.routeB && url.pathname.indexOf('/api/v1/') === 0) {
     if (req.headers.authorization !== 'Bearer ' + ROUTE_B_TOKEN) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ ok: false, error: 'E_AUTH', code: 'E_AUTH', envelope: { v: 1, ok: false, code: 'E_AUTH' } }));
+      return res.end(JSON.stringify({ ok: false, code: 'E_AUTH', envelope: { v: 1, ok: false, code: 'E_AUTH' } }));
     }
     counts.rest = (counts.rest || 0) + 1;
     const m = url.pathname.match(/^\/api\/v1\/call\/([a-z0-9_]+)$/);

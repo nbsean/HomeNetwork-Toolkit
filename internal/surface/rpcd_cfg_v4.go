@@ -25,9 +25,5 @@ func runAuditV4(_ map[string]any) map[string]any {
 
 func runRenderReport(p map[string]any) map[string]any {
 	id, _ := p["task_id"].(string)
-	body := compiler.Report(compiler.DefaultPaths(), id)
-	if c, ok := body["code"].(string); ok {
-		body["error"] = c
-	}
-	return body
+	return compiler.Report(compiler.DefaultPaths(), id)
 }
