@@ -52,6 +52,8 @@ var windDown = map[string]time.Duration{
 	"adopt_restore": windDownCap,
 	// v2.0.0: the core replaces its data files itself; nothing to wind down.
 	"data_refresh": 0,
+	// v2.1.3: the core replaces the provider's nodes itself; nothing to wind down.
+	"sub_update": 0,
 }
 
 // progressEvery is how often a running task file is refreshed with log_tail.

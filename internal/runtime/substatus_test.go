@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package runtime
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+// v2.1.3: sub_* providers only; counts, times and subscription numbers;
+// never a node name, a server or a URL.
+func TestParseSubStatus(t *testing.T) {
+	body := `{"providers":{
+	  "default":{"proxies":[{"name":"DIRECT","alive":true}]},
+	  "self-host-hk":{"proxies":[{"name":"HK-Self-Direct-a","alive":true}],"vehicleType":"File"},
+	  "sub_b":{"vehicleType":"HTTP","updatedAt":"2026-12-06T12:09:03Z","subscriptionInfo":{"Upload":0,"Download":51109654500,"Total":268435456000,"Expire":1798473599},
+	    "proxies":[{"name":"node-secret-name-1","alive":true,"server":"203.0.113.9"},{"name":"n2","alive":false}]},
+	  "sub_a":{"vehicleType":"HTTP","updatedAt":"0001-01-01T00:00:00Z","proxies":[]}
+	}}`
+	subs, ok := ParseSubStatus(body)
+	if !ok || len(subs) != 2 {
+		t.Fatalf("subs %v %v", subs, ok)
+	}
+	a, b := subs[0], subs[1]
+	if a.ID != "a" || a.Nodes != 0 || a.UpdatedAt != "" || a.Total != -1 || a.Expire != -1 {
+		t.Fatalf("a %+v", a)
+	}
+	if b.ID != "b" || b.Nodes != 2 || b.Alive != 1 || b.UpdatedAt != "2026-12-06T12:09:03Z" ||
+		b.Upload != 0 || b.Download != 51109654500 || b.Total != 268435456000 || b.Expire != 1798473599 {
+		t.Fatalf("b %+v", b)
+	}
+	out, _ := json.Marshal(subs)
+	for _, bad := range []string{"node-secret-name-1", "203.0.113.9", "n2", "self-host", "DIRECT"} {
+		if strings.Contains(string(out), bad) {
+			t.Fatalf("leaked %q: %s", bad, out)
+		}
+	}
+	if _, ok := ParseSubStatus("not json"); ok {
+		t.Fatal("bad body accepted")
+	}
+}

@@ -5,11 +5,11 @@
   "groups": {
     "read": {
       "acl_mode": "read",
-      "methods": ["status", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status", "web_config", "adopt_preview"]
+      "methods": ["status", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status", "web_config", "adopt_preview", "sub_status"]
     },
     "diag": {
       "acl_mode": "write",
-      "methods": ["task_start_probe", "task_start_nezha_pull", "task_start_data_refresh"]
+      "methods": ["task_start_probe", "task_start_nezha_pull", "task_start_data_refresh", "task_start_sub_update"]
     },
     "admin": {
       "acl_mode": "write",

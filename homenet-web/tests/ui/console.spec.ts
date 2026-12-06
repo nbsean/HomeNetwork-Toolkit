@@ -1668,3 +1668,36 @@ test('v2.1.3 while an apply runs, the bottom bar is locked (no second check-and-
   expect(starts.filter((m) => m === 'task_start_apply')).toHaveLength(1);
   await expect(page.locator('#dirtyBarHost')).toBeEmpty(); /* applied: no pending changes left */
 });
+
+test('v2.1.3 subscription status per row (nodes, update time, traffic, expiry warnings) and 立即更新 through a task', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent: Array<{ m: string; p: Record<string, unknown> }> = [];
+  page.on('request', (r: Request) => {
+    if (!r.url().endsWith('/ubus')) return;
+    const b = JSON.parse(r.postData() || '{}');
+    if (b.params?.[1] === 'homenet') sent.push({ m: b.params[2], p: b.params[3] });
+  });
+  await login(page, { hash: '#/routes' });
+  await expect(page.locator('#subSt_s1')).toContainText('节点 90（在线 80）');
+  await expect(page.locator('#subSt_s1')).toContainText('已用 12.2 GB / 1000 GB');
+  await expect(page.locator('#subSt_s1 .pill')).toHaveCount(0);
+  await expect(page.locator('#subSt_s2')).toContainText('天后到期');
+  await expect(page.locator('#subSt_s2')).toContainText('流量即将用完');
+  await page.click('.btn-sub-update[data-id="s1"]');
+  await expect(page.locator('.btn-sub-update[data-id="s2"]')).toBeDisabled();
+  await expect(page.locator('.task-banner.ok')).toBeVisible();
+  await expect(page.locator('#subSt_s1')).toContainText('节点 92（在线 85）');
+  const start = sent.filter((x) => x.m === 'task_start_sub_update');
+  expect(start).toHaveLength(1);
+  expect(start[0].p).toEqual({ sub: 's1' });
+  expect(sent.some((x) => x.m === 'intent_set')).toBe(false); /* nothing saved: no draft change */
+});
+
+test('v2.1.3 subscription status unavailable / update failure keep the console usable', async ({ page }) => {
+  await reset(page, { caps: true, subStatus: 'down', subUpdateFail: true });
+  await login(page, { hash: '#/routes' });
+  await expect(page.locator('#subSt_s1')).toContainText('状态暂不可读');
+  await page.click('.btn-sub-update[data-id="s1"]');
+  await expect(page.locator('.task-banner.fail')).toBeVisible();
+  await expect(page.locator('#toastHost')).toContainText('订阅更新失败');
+});

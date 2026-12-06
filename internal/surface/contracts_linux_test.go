@@ -352,7 +352,7 @@ func TestContractsACLGroupsMatchRegisteredMethods(t *testing.T) {
 			seen[m.(string)] = g
 		}
 	}
-	if len(seen) != len(list) || len(seen) != 28 { // v2.0.0: - audit, + task_start_data_refresh
+	if len(seen) != len(list) || len(seen) != 30 { // v2.1.3: + sub_status, task_start_sub_update  // v2.0.0: - audit, + task_start_data_refresh
 		t.Fatalf("acl-groups %d methods, backend lists %d", len(seen), len(list))
 	}
 	for m := range list {

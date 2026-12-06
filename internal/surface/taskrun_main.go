@@ -86,6 +86,22 @@ func resolveTaskAction(action string, params map[string]string) (task.Action, bo
 			res.Data = map[string]any{"geo": st.Geo, "lgbm": st.LGBM, "pid_same": st.PIDSame}
 			return res
 		}, true
+	case "sub_update": // v2.1.3
+		sub := params["sub"]
+		return func(ctx context.Context, log io.Writer) task.Result {
+			e := newTaskEngine(log)
+			defer e.Close()
+			code, st := e.SubUpdate(ctx, sub)
+			res := task.Result{ExitCode: code, ResultCode: "SUB_UPDATE_OK", Reason: st.Reason}
+			if code != txn.ExitOK {
+				res.ResultCode = "SUB_UPDATE_FAILED"
+			}
+			res.Data = map[string]any{"sub": st.Sub, "result": st.Result, "pid_same": st.PIDSame}
+			if st.After != nil {
+				res.Data["nodes"], res.Data["alive"] = st.After.Nodes, st.After.Alive
+			}
+			return res
+		}, true
 	case "rollback":
 		snap := params["snapshot"]
 		if snap != "" && !platform.RollbackSnapshotNameOK(snap) {

@@ -22,7 +22,7 @@ const NOW = '2026-01-01T00:00:00Z';
 const GEN = 'g4-20260101T000000Z-0000000a';
 const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
-  probe_scope: true, smart_toggle: true, vps_cleanup: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
+  probe_scope: true, smart_toggle: true, vps_cleanup: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, sub_update: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 // intent_get enums: the backend's closed value tables (subset used by the console forms)
 const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: ['memconservative', 'standard'],
   rule_profile: ['standard', 'no_adblock', 'minimal'], listener_modes: ['local', 'public'],
@@ -79,6 +79,7 @@ function reset(over) {
   if (scn.hostSession) sessions.add(scn.hostSession);
   tasks = {};
   seq = 0;
+  lastSubUpdate = null; subUpdated = {};
   counts = {};
   rev = 1;
   intentDoc = fixtureIntent();
@@ -161,6 +162,18 @@ function newTask(action, extra) {
   return { ok: true, schema_version: 1, task_id: id, action: action, state: 'queued', accepted_at: NOW };
 }
 
+/* v2.1.3: what the core reports per subscription (synthetic; counts / times / numbers only) */
+var lastSubUpdate = null, subUpdated = {}; // reset in reset()
+function subStatus() {
+  if (scn.subStatus === 'down') return { available: false, reason: 'controller_unreachable', subs: [], at: NOW };
+  const day = 86400, now = Math.floor(Date.parse('2026-12-06T14:05:00Z') / 1000), G = 1073741824;
+  return { available: true, at: NOW, subs: [
+    { id: 's1', nodes: subUpdated.s1 ? 92 : 90, alive: subUpdated.s1 ? 85 : 80, updated_at: subUpdated.s1 || '2026-12-06T14:02:15Z',
+      upload: 432785225, download: 12630609039, total: 1000 * G, expire: now + 120 * day },
+    { id: 's2', nodes: 117, alive: 114, updated_at: '2026-12-05T12:09:03Z', upload: 0, download: 236 * G, total: 250 * G, expire: now + 5 * day }
+  ] };
+}
+
 function taskStatus(p) {
   const t = tasks[p.task_id];
   if (!t) return biz('task_status', 'E_NOT_FOUND');
@@ -175,6 +188,10 @@ function taskStatus(p) {
   if (t.action === 'apply' && scn.applyRecoveryFailed) /* v1.5.0 PR A: settled-health reason of a failed recovery */
     return env('task_status', Object.assign(base, { state: 'recovery_failed', exit_code: 3, result_code: 'RESTORE_FAILED', reason: scn.applyRecoveryFailed }));
   if (t.action === 'apply') appliedRev = t.rev;
+  if (t.action === 'sub_update') {
+    if (scn.subUpdateFail) return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'SUB_UPDATE_FAILED', reason: 'download_failed' }));
+    subUpdated[t.sub] = '2026-12-06T14:06:30Z';
+  }
   return env('task_status', Object.assign(base, { state: 'succeeded', exit_code: 0, result_code: 'OK', reason: null,
     generation_id: t.action === 'sync' || t.action === 'apply' ? GEN : null }));
 }
@@ -236,6 +253,10 @@ function homenet(method, p) {
       return env(method, { secret: { ref: p.ref, type: p.type, configured: true, host_masked: null, fingerprint: '9f8e7d6c5b4a3921', updated_at: NOW, in_use_by: [] } });
     case 'task_start_nezha_pull': return newTask('nezha_pull');
     case 'task_start_data_refresh': return newTask('data_refresh'); /* v2.0.0 */
+    case 'task_start_sub_update': /* v2.1.3: one subscription re-fetched through the controller */
+      if (!/^[a-z][a-z0-9_]{0,15}$/.test(String(p.sub || ''))) return biz('task_start_sub_update', 'E_INVALID_PARAM');
+      lastSubUpdate = p.sub; return newTask('sub_update', { sub: p.sub });
+    case 'sub_status': return env('sub_status', subStatus()); /* v2.1.3 */
     case 'inbound_export':
       if (p.listener_id !== 'l1') return biz(method, 'E_NOT_FOUND');
       return env(method, { export_bundle: { uri: 'hnqa://export/qa-fixture-not-a-real-key@192.0.2.1:24443#l1',

@@ -22,7 +22,8 @@
 					"render_report",
 					"nezha_status",
 					"web_config",
-					"adopt_preview"
+					"adopt_preview",
+					"sub_status"
 				]
 			}
 		}
@@ -34,7 +35,8 @@
 				"homenet": [
 					"task_start_probe",
 					"task_start_nezha_pull",
-					"task_start_data_refresh"
+					"task_start_data_refresh",
+					"task_start_sub_update"
 				]
 			}
 		}
