@@ -4,6 +4,9 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "不会从其他 IP 出去": "traffic never leaves from another IP",
+    "全部落地池": "All landing pools",
+    "期间该服务暂时无法访问": "the service is unavailable until a pool recovers",
     "下载、大流量等成本优先的流量": "downloads and other bulk traffic where cost comes first",
     "不指定": "Not set",
     "保证日常上网不中断": "so everyday browsing keeps working",
@@ -34,11 +37,9 @@
     "按顺序故障切换": "failover in order",
     "改走代理出口": "Fall back to the proxy exit",
     "服务不中断": "the service keeps working",
-    "服务暂时打不开": "the service is unavailable meanwhile",
     "未指定": "Not set",
     "未选择落地池时「直接拒绝」会拒绝全部这类流量": "With no landing pool selected, \"Refuse\" blocks all of this traffic",
     "直接拒绝": "Refuse",
-    "绝不从非预期的 IP 出去": "never leaves from an unexpected IP",
     "落地池全部失效时": "When all landing pools fail",
     "请至少选择一个落地池": "select at least one landing pool",
     "拒绝类规则集排在国内直连之后": "Put REJECT rule sets after the China direct rules",
