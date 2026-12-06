@@ -662,7 +662,7 @@ test('B1 general: IPv6 off -> on is the only change written; untouched keys roun
   const doc = await saveAndCapture(page);
   expect(doc.general).toEqual({ default_landing_pool: 'p1', low_cost_pool: 'p2', ipv6: true, geodata_loader: 'memconservative', health_interval_s: 300 });
   // sections the console does not edit are preserved exactly
-  expect(doc.sensitive).toEqual({});
+  expect(doc.sensitive).toEqual({ ai: { pools: ['p2'], fail_closed: false, fallback: 'PROXY' }, hq_ip: { pools: ['p2'], fail_closed: true, fallback: 'REJECT' } }); /* untouched: stub value as is */
   expect(doc.nezha).toEqual({ enabled: true, panel_ref: 'nz_panel', pat_ref: 'nz_pat', vps_whitelist: [7, 8] });
   expect(doc.inbound.listeners.map((l: any) => l.id)).toEqual(['l1', 'l2']);
 });
@@ -1608,4 +1608,27 @@ test('v2.1.0 relay via: auto failover is the default; auto + region writes {regi
   await page.selectOption('#nodeViaRegion', 'JP');
   await page.click('#nodeSave');
   await expect(page.locator('#viewHost')).toContainText('多订阅故障切换');
+});
+
+test('v2.1.1 AI / high-quality IP split: shown per group, edited, written with the matching fallback; bound pool not deletable', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await expect(page.locator('#sens_ai')).toContainText('失效改走代理');
+  await expect(page.locator('#sens_ai')).toContainText('QA 中转池');
+  await expect(page.locator('#sens_hq_ip')).toContainText('失效即拒绝');
+  await expect(page.locator('.btn-del-pool[data-id="p2"]')).toBeDisabled();
+  await page.click('.btn-edit-sens[data-k="ai"]');
+  await page.uncheck('#sensP_p2');
+  await page.check('#sensReject');
+  await page.click('#sensSave');
+  await expect(page.locator('#sensE')).toContainText('至少选择一个落地池');
+  await page.check('#sensP_p1');
+  await page.check('#sensP_p2');
+  await page.click('#sensSave');
+  await expect(page.locator('#sens_ai')).toContainText('失效即拒绝');
+  await saveAll(page, sent);
+  const doc = intentOf(sent);
+  expect(doc.sensitive.ai).toEqual({ pools: ['p1', 'p2'], fail_closed: true, fallback: 'REJECT' });
+  expect(doc.sensitive.hq_ip).toEqual({ pools: ['p2'], fail_closed: true, fallback: 'REJECT' });
 });

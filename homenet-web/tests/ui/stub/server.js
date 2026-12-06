@@ -50,7 +50,7 @@ function fixtureIntent() {
     ],
     self_pools: [{ id: 'p1', members: ['n1'], strategy: 'fallback', label: 'QA 直连池' }, { id: 'p2', members: ['n2'], strategy: 'fallback', label: 'QA 中转池' }],
     general: { default_landing_pool: 'p1', low_cost_pool: 'p2', ipv6: false, geodata_loader: 'memconservative', health_interval_s: 300 },
-    sensitive: {}, custom_rules: [], tunnels: [],
+    sensitive: { ai: { pools: ['p2'], fail_closed: false, fallback: 'PROXY' }, hq_ip: { pools: ['p2'], fail_closed: true, fallback: 'REJECT' } }, custom_rules: [], tunnels: [],
     inbound: { enabled: true, lan_allow: ['192.0.2.0/24'], listeners: [
       { id: 'l1', mode: 'public', protocol: 'ss2022', listen: '0.0.0.0', port: 24443, route_mode: 'split_isolated', cred_ref: 'in_l1' },
       { id: 'l2', mode: 'local', protocol: 'mixed', listen: '192.0.2.1', port: 7892, route_mode: 'split_isolated' }

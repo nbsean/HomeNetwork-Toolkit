@@ -328,3 +328,20 @@ test('v2.1.0 adapter: rule sets round-trip (inline url or vault ref) and relay v
   assert.deepStrictEqual(JSON.parse(JSON.stringify(w.self_nodes[0].via)), { region: 'HK' });
   assert.strictEqual(JSON.stringify(w.rule_sets), JSON.stringify(raw.rule_sets), 'untouched rule sets keep the raw document');
 });
+
+test('v2.1.1 adapter: AI / high-quality IP split view and write-back (fail_closed pairs with REJECT, relaxed with PROXY)', () => {
+  const A = load()._adapter;
+  const raw = { schema_version: 1, airports: [{ id: 's1', role: 'standard', priority: 1, subscription_ref: 'u1' }],
+    self_nodes: [{ id: 'a', region: 'US', node_ref: 'r', mode: 'direct', via: null }], self_pools: [{ id: 'p1', members: ['a'] }, { id: 'p2', members: ['a'] }],
+    general: {}, sensitive: { ai: { pools: ['p1'], fail_closed: false, fallback: 'PROXY' }, hq_ip: { pools: ['p1'], fail_closed: false, fallback: 'PROXY' } } };
+  const v = A.viewIntent(raw, []);
+  assert.strictEqual(JSON.stringify(v.sensitive), JSON.stringify({ ai: { pools: ['p1'], fail_closed: false }, hq_ip: { pools: ['p1'], fail_closed: false } }));
+  assert.strictEqual(JSON.stringify(A.wireIntent(JSON.parse(JSON.stringify(v)), raw, v).sensitive), JSON.stringify(raw.sensitive), 'untouched: raw kept');
+  const e = JSON.parse(JSON.stringify(v));
+  e.sensitive.ai.fail_closed = true; e.sensitive.ai.pools = ['p1', 'p2'];
+  const w = JSON.parse(JSON.stringify(A.wireIntent(e, raw, v)));
+  assert.deepStrictEqual(w.sensitive.ai, { pools: ['p1', 'p2'], fail_closed: true, fallback: 'REJECT' });
+  assert.deepStrictEqual(w.sensitive.hq_ip, { pools: ['p1'], fail_closed: false, fallback: 'PROXY' }, 'only the edited group changes');
+  const none = A.viewIntent({ schema_version: 1, airports: [], self_nodes: [], self_pools: [], general: {} }, []);
+  assert.strictEqual(JSON.stringify(none.sensitive), JSON.stringify({ ai: { pools: [], fail_closed: true }, hq_ip: { pools: [], fail_closed: true } }), 'absent = backend default (fail closed)');
+});
