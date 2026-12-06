@@ -39,10 +39,9 @@ func Audit(p Paths) map[string]any {
 	md := DetectMode(p.Etc)
 	body := map[string]any{"ok": true, "mode": md.Kind, "pass": false, "intent_drift": false, "generation_id": nil}
 	switch md.Kind {
-	case ModeV3:
-		body["pass"] = true
-		body["findings"] = []Finding{}
-		body["summary"] = map[string]any{"fail": 0, "warn": 0, "info": 0}
+	case ModeUnmanaged:
+		fs := []Finding{{Code: "unmanaged", Severity: sevInfo, Path: "intent"}}
+		body["findings"], body["summary"] = fs, summarize(fs)
 		return body
 	case ModeInvalid:
 		fs := modeFindings(md)

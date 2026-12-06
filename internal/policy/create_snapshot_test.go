@@ -48,7 +48,7 @@ func snapshotArgs(root string) (ocDir, cfg, landing, hr, rule, secrets string) {
 func TestCreateSnapshotWritesManifestAndDigest(t *testing.T) {
 	root, backupDir := snapshotRootFixture(t)
 	ocDir, cfg, landing, hr, rule, secrets := snapshotArgs(root)
-	res := cmdCreateSnapshot(backupDir, root, ocDir, 0, cfg, landing, hr, rule, secrets, root)
+	res := cmdCreateSnapshot(backupDir, root, ocDir, 0, root, cfg, landing, hr, rule, secrets)
 	if res.Code != 0 {
 		t.Fatalf("create-snapshot = (%d, %q)", res.Code, res.ErrText)
 	}
@@ -138,7 +138,7 @@ func TestCreateSnapshotRejectsUnsafeTargets(t *testing.T) {
 			t.Fatal(err)
 		}
 		ocDir, _, landing, hr, rule, secrets := snapshotArgs(root)
-		res := cmdCreateSnapshot(backupDir, root, ocDir, 0, outside, landing, hr, rule, secrets, root)
+		res := cmdCreateSnapshot(backupDir, root, ocDir, 0, root, outside, landing, hr, rule, secrets)
 		if res.Code != 1 || !strings.Contains(res.ErrText, "受管路径不在快照白名单根目录内") {
 			t.Fatalf("got (%d, %q)", res.Code, res.ErrText)
 		}
@@ -150,7 +150,7 @@ func TestCreateSnapshotRejectsUnsafeTargets(t *testing.T) {
 			t.Fatal(err)
 		}
 		ocDir, cfg, landing, hr, rule, secrets := snapshotArgs(root)
-		res := cmdCreateSnapshot(backupDir, root, ocDir, 0, cache, landing, hr, rule, secrets, root)
+		res := cmdCreateSnapshot(backupDir, root, ocDir, 0, root, cache, landing, hr, rule, secrets)
 		_ = cfg
 		if res.Code != 1 || !strings.Contains(res.ErrText, "拒绝包含运行时半成品/缓存作为受管目标") {
 			t.Fatalf("got (%d, %q)", res.Code, res.ErrText)
@@ -160,7 +160,7 @@ func TestCreateSnapshotRejectsUnsafeTargets(t *testing.T) {
 		root, backupDir := snapshotRootFixture(t)
 		ocDir, _, landing, hr, rule, secrets := snapshotArgs(root)
 		dirTarget := filepath.Join(root, "etc", "openclash", "config")
-		res := cmdCreateSnapshot(backupDir, root, ocDir, 0, dirTarget, landing, hr, rule, secrets, root)
+		res := cmdCreateSnapshot(backupDir, root, ocDir, 0, root, dirTarget, landing, hr, rule, secrets)
 		if res.Code != 1 || !strings.Contains(res.ErrText, "受管目标类型不支持") {
 			t.Fatalf("got (%d, %q)", res.Code, res.ErrText)
 		}
@@ -172,7 +172,7 @@ func TestCreateSnapshotRejectsUnsafeTargets(t *testing.T) {
 		if err := os.MkdirAll(root, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		res := cmdCreateSnapshot(backupDir, root, filepath.Join(root, "etc/openclash"), 0, "", "", "", "", "", root)
+		res := cmdCreateSnapshot(backupDir, root, filepath.Join(root, "etc/openclash"), 0, root, "", "", "", "", "")
 		if res.Code != 1 || !strings.Contains(res.ErrText, "未找到任何可归档的现存受管目标") {
 			t.Fatalf("got (%d, %q)", res.Code, res.ErrText)
 		}
@@ -182,11 +182,11 @@ func TestCreateSnapshotRejectsUnsafeTargets(t *testing.T) {
 func TestCreateSnapshotDeduplicatesAndIsUnique(t *testing.T) {
 	root, backupDir := snapshotRootFixture(t)
 	ocDir, cfg, landing, hr, rule, secrets := snapshotArgs(root)
-	first := cmdCreateSnapshot(backupDir, root, ocDir, 0, cfg, cfg, hr, rule, secrets, root)
+	first := cmdCreateSnapshot(backupDir, root, ocDir, 0, root, cfg, cfg, hr, rule, secrets)
 	if first.Code != 0 {
 		t.Fatalf("first = (%d, %q)", first.Code, first.ErrText)
 	}
-	second := cmdCreateSnapshot(backupDir, root, ocDir, 0, cfg, landing, hr, rule, secrets, root)
+	second := cmdCreateSnapshot(backupDir, root, ocDir, 0, root, cfg, landing, hr, rule, secrets)
 	if second.Code != 0 {
 		t.Fatalf("second = (%d, %q)", second.Code, second.ErrText)
 	}

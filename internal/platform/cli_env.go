@@ -12,7 +12,6 @@ import (
 // deliberately absent: it is never derived from the environment.
 type CLIEnv struct {
 	OpenClashDir, SecDir, RuleDir, ConfigDir, BackupDir   string
-	SecretsFile, LandingFile, HighRiskFile, TargetCfg     string
 	StagingDir, CoreBin, CacheDB                          string
 	KeepSnapshots, MinFreeMiB, ProbeAttempts              int
 	ProbeURL, NodeProbeRetries, ProbeCurlBin              string
@@ -25,9 +24,7 @@ type CLIEnv struct {
 	RuntimeProcCmd, RuntimeProcRoot                       string
 	RecoveryHealthAttempts, RecoveryHealthInterval        string // raw
 	ProbeDatapathVerify                                   bool
-	MainTpl                                               string
-	MemWarnMB, SecretsTpl                                 string // raw (doctor prints MEM_WARN_MB verbatim)
-	SSHBin, VPSPullKey                                    string // pull-vps: ${SSH_BIN:-ssh}, ${VPS_PULL_KEY:-$SEC_DIR/vps_pull.key}
+	MemWarnMB                                             string // raw (doctor prints MEM_WARN_MB verbatim)
 	EnvCheckCache                                         string // HOMENET_ENVCHECK_CACHE (doctor --env / sync refresh)
 }
 
@@ -47,12 +44,6 @@ const (
 	HostSysModule        = "/sys/module"
 	HostLibModules       = "/lib/modules"
 )
-
-// mainTplDefault implements the §1.3 lookup order: MAIN_TPL >
-// $HOMENET_SHARE_DIR/openclash/... > /usr/share/homenet/openclash/...
-func mainTplDefault() string {
-	return envDefault("MAIN_TPL", filepath.Join(ShareDir(), "openclash", "OpenClash-v3.1.2-Final.example.yaml"))
-}
 
 // ShareDir is $HOMENET_SHARE_DIR, else /usr/share/homenet (blueprint §1.3).
 func ShareDir() string { return envDefault("HOMENET_SHARE_DIR", DefaultShareDir) }
@@ -80,16 +71,12 @@ func LoadCLIEnv() CLIEnv {
 	cfgDir := envDefault("CONFIG_DIR", filepath.Join(oc, "config"))
 	e := CLIEnv{
 		OpenClashDir: oc, SecDir: sec,
-		RuleDir:      envDefault("RULE_DIR", filepath.Join(oc, "rule_provider")),
-		ConfigDir:    cfgDir,
-		BackupDir:    envDefault("BACKUP_DIR", "/root/openclash_backups"),
-		SecretsFile:  envDefault("SECRETS_FILE", filepath.Join(sec, "secrets.yaml")),
-		LandingFile:  envDefault("LANDING_FILE", filepath.Join(sec, "landing_nodes.yaml")),
-		HighRiskFile: envDefault("HIGH_RISK_FILE", filepath.Join(sec, "high_risk_custom.yaml")),
-		TargetCfg:    envDefault("TARGET_CFG", filepath.Join(cfgDir, "OpenClash-v3.1.2-Final.yaml")),
-		StagingDir:   envDefault("STAGING_DIR", filepath.Join(sec, ".staging")),
-		CoreBin:      envDefault("CORE_BIN", filepath.Join(oc, "core", "clash_meta")),
-		CacheDB:      envDefault("CACHE_DB", filepath.Join(oc, "cache.db")),
+		RuleDir:    envDefault("RULE_DIR", filepath.Join(oc, "rule_provider")),
+		ConfigDir:  cfgDir,
+		BackupDir:  envDefault("BACKUP_DIR", "/root/openclash_backups"),
+		StagingDir: envDefault("STAGING_DIR", filepath.Join(sec, ".staging")),
+		CoreBin:    envDefault("CORE_BIN", filepath.Join(oc, "core", "clash_meta")),
+		CacheDB:    envDefault("CACHE_DB", filepath.Join(oc, "cache.db")),
 
 		KeepSnapshots: envInt("KEEP_SNAPSHOTS", 2), MinFreeMiB: envInt("MIN_FREE_MIB", 8),
 		ProbeAttempts: envInt("PROBE_ATTEMPTS", 3),
@@ -111,11 +98,7 @@ func LoadCLIEnv() CLIEnv {
 		RecoveryHealthAttempts: os.Getenv("RECOVERY_HEALTH_ATTEMPTS"),
 		RecoveryHealthInterval: os.Getenv("RECOVERY_HEALTH_INTERVAL"),
 		ProbeDatapathVerify:    os.Getenv("PROBE_DATAPATH_VERIFY") == "1",
-		MainTpl:                mainTplDefault(),
 		MemWarnMB:              envDefault("MEM_WARN_MB", "24"),
-		SecretsTpl:             envDefault("SECRETS_TPL", filepath.Join(ShareDir(), "openclash", "secrets.example.yaml")),
-		SSHBin:                 envDefault("SSH_BIN", "ssh"),
-		VPSPullKey:             envDefault("VPS_PULL_KEY", filepath.Join(sec, "vps_pull.key")),
 		EnvCheckCache:          envDefault("HOMENET_ENVCHECK_CACHE", DefaultEnvCheckCache),
 	}
 	return e

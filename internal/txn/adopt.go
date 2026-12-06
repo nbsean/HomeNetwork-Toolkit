@@ -125,7 +125,7 @@ func (e *Engine) Adopt(ctx context.Context, req AdoptReq) int {
 // seedAdoptedCaches copies each adopted airport's source provider cache to
 // proxy_provider/sub_<id>.yaml (timestamps kept, so the core refetches a
 // stale cache at once and keeps a fresh one): the first v4 start has nodes
-// without a cold download. Same validation as the v3 seed; only paths
+// without a cold download. Same cache validation as the LKG restore; only paths
 // inside the OpenClash directory; a valid v4 cache is never overwritten.
 // Best effort: returns the number seeded.
 func (e *Engine) seedAdoptedCaches(seeds map[string]string) int {
@@ -237,10 +237,13 @@ func (e *Engine) adoptUndo(ctx context.Context, req AdoptReq, backup string) {
 	e.Log("已撤销接管写入（备份保留: " + filepath.Base(backup) + "）")
 }
 
-// invariantViolation re-reads the GL invariants (decision 7).
+// invariantViolation re-reads the invariants after the cutover:
+// router_self_proxy is never written (it must keep its value from before
+// the adoption), enable_redirect_dns is a managed key (2), the dnsmasq
+// servers are untouched.
 func (e *Engine) invariantViolation(ctx context.Context, in compiler.AdoptInput) string {
 	switch {
-	case e.uciGet(ctx, "openclash.config.router_self_proxy") != "0":
+	case e.uciGet(ctx, "openclash.config.router_self_proxy") != in.UCI["router_self_proxy"]:
 		return "router_self_proxy"
 	case e.uciGet(ctx, "openclash.config.enable_redirect_dns") != "2":
 		return "enable_redirect_dns"

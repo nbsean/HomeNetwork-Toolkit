@@ -6,7 +6,7 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 )
 
-// attributeFailure (B2): before a failed v4 apply is rolled back, log the
+// attributeFailure (B2): before a failed apply is rolled back, log the
 // configured default egress (Proxies members, or 无订阅 for the pure
 // self-hosted mode). The live selection and the per-subscription node
 // counts were already logged by the v4 probe from the loopback controller

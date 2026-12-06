@@ -10,8 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"time"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/runtime"
 )
@@ -23,7 +24,7 @@ func TestApplyHappyPathCommits(t *testing.T) {
 	if code := e.Apply(context.Background()); code != 0 {
 		t.Fatalf("apply: %d\n%s", code, s.text())
 	}
-	if !strings.Contains(shaFile(t, b.liveCfg), "NEW_CFG") || isFile(filepath.Join(b.bdir, "pending")) || !isFile(filepath.Join(b.bdir, "last")) {
+	if !b.published() || isFile(filepath.Join(b.bdir, "pending")) || !isFile(filepath.Join(b.bdir, "last")) {
 		t.Fatalf("commit state wrong:\n%s", s.text())
 	}
 	for _, want := range []string{"已锁定 25 项受管 openclash.config UCI 策略并完成单次 commit openclash", "APPLIED: 事务上线与真实双路探活全部通过！"} {
@@ -235,7 +236,7 @@ func TestApplyDaemonizingInitStartCommits(t *testing.T) {
 	if string(initLog) != "stop\nstart\n" || strings.Contains(s.text(), "触发回滚") || strings.Contains(s.text(), "APPLY_FAILED_RESTORED") {
 		t.Fatalf("recovery must not run: init log %q\n%s", initLog, s.text())
 	}
-	if !strings.Contains(shaFile(t, b.liveCfg), "NEW_CFG") || isFile(filepath.Join(b.bdir, "pending")) {
+	if !b.published() || isFile(filepath.Join(b.bdir, "pending")) {
 		t.Fatal("live config must be the new generation, pending cleared")
 	}
 }

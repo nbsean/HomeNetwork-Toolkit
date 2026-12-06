@@ -6,20 +6,17 @@ import (
 	"testing"
 )
 
-// FW2 F3: readyOnce counts sub_* providers in v4 and airport_* in v3.
-func TestReadyOnceV4SubProvidersAndV3Unchanged(t *testing.T) {
+// FW2 F3: readyOnce counts the sub_* providers only.
+func TestReadyOnceSubProviders(t *testing.T) {
 	for _, tc := range []struct {
-		name, body       string
-		v4, want, noSubs bool
+		name, body   string
+		want, noSubs bool
 	}{
-		{"v4 sub nodes", `{"providers":{"sub_a":{"proxies":[1,2]},"default":{"proxies":[]}}}`, true, true, false},
-		{"v4 sub empty", `{"providers":{"sub_a":{"proxies":[]},"airport_primary":{"proxies":[1]}}}`, true, false, false},
-		{"v4 no sub", `{"providers":{"default":{"proxies":[1]}}}`, true, false, false},
-		{"v3 airport nodes", `{"providers":{"airport_primary":{"proxies":[1]}}}`, false, true, false},
-		{"v3 ignores sub", `{"providers":{"sub_a":{"proxies":[1,2]}}}`, false, false, false},
-		{"v3 airport empty", `{"providers":{"airport_primary":{"proxies":[]}}}`, false, false, false},
+		{"sub nodes", `{"providers":{"sub_a":{"proxies":[1,2]},"default":{"proxies":[]}}}`, true, false},
+		{"sub empty", `{"providers":{"sub_a":{"proxies":[]},"other":{"proxies":[1]}}}`, false, false},
+		{"no sub", `{"providers":{"default":{"proxies":[1]}}}`, false, false},
 		// B2: a pure self-hosted intent has no sub_* provider to wait for.
-		{"v4 self-hosted", `{"providers":{"default":{"proxies":[]}}}`, true, true, true},
+		{"self-hosted", `{"providers":{"default":{"proxies":[]}}}`, true, true},
 	} {
 		f := newProbeFixture(t, loopbackCfg)
 		body := tc.body
@@ -29,7 +26,7 @@ func TestReadyOnceV4SubProvidersAndV3Unchanged(t *testing.T) {
 			}
 			return healthyCurl(args, stdin)
 		}
-		f.env.V4, f.env.NoSubs = tc.v4, tc.noSubs
+		f.env.NoSubs = tc.noSubs
 		r := &probeRun{p: f.env, ctx: context.Background()}
 		if !r.curlQuiet() {
 			t.Fatal("curl stub")

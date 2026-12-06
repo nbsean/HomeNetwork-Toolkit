@@ -4,13 +4,8 @@ name: Validate G2 final gates
 # branch protection and the repo has no rulesets). If it is ever made
 # required, drop the paths filter and gate the job on an in-workflow
 # `git diff --name-only` change check instead; a path-skipped required check
-# stays pending and blocks the merge. tests/** is narrowed to the files
-# scripts/g2-final-gates.sh runs (gate 2: tests/engine_parity.py; gate 3:
-# the FILES list) and tests/helpers/**; backup/, .gitattributes and
-# .gitignore are read by those tests. Those tests also read
-# .github/workflows/validate.yml and every **/*.py; those are not filtered here,
-# and validate.yml (no path filter) runs every tests/test_*.py on every push and
-# pull request.
+# stays pending and blocks the merge. validate.yml (no path filter) runs
+# every tests/test_*.py on every push and pull request.
 on:
   pull_request:
     paths:
@@ -24,17 +19,6 @@ on:
       - 'packaging/**'
       - 'luci-app-homenet/**'
       - 'scripts/**'
-      - 'tests/engine_parity.py'
-      - 'tests/test_anytls_support.py'
-      - 'tests/test_openclash_policy.py'
-      - 'tests/test_hardening_blind_spots.py'
-      - 'tests/test_gist_landing_mode.py'
-      - 'tests/test_owrt_compat_fixes.py'
-      - 'tests/test_p1_runtime.py'
-      - 'tests/test_pull_vps.py'
-      - 'tests/test_router_fusion.py'
-      - 'tests/test_selfhost_failclosed.py'
-      - 'tests/test_transaction_atomicity.py'
       - 'tests/helpers/**'
       - '.gitattributes'
       - '.gitignore'
@@ -53,17 +37,6 @@ on:
       - 'packaging/**'
       - 'luci-app-homenet/**'
       - 'scripts/**'
-      - 'tests/engine_parity.py'
-      - 'tests/test_anytls_support.py'
-      - 'tests/test_openclash_policy.py'
-      - 'tests/test_hardening_blind_spots.py'
-      - 'tests/test_gist_landing_mode.py'
-      - 'tests/test_owrt_compat_fixes.py'
-      - 'tests/test_p1_runtime.py'
-      - 'tests/test_pull_vps.py'
-      - 'tests/test_router_fusion.py'
-      - 'tests/test_selfhost_failclosed.py'
-      - 'tests/test_transaction_atomicity.py'
       - 'tests/helpers/**'
       - '.gitattributes'
       - '.gitignore'

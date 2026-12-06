@@ -29,6 +29,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _impl  # noqa: E402
+from helpers import v4_fixture  # noqa: E402
 
 GO = _impl.impl() == "go"
 BIN = _impl.go_binary()
@@ -110,7 +111,9 @@ class Box:
             "HOMENET_TX_STATE": os.path.join(self.bdir, "tx-state.json"),
             "HOMENET_PENDING": os.path.join(self.bdir, "pending"),
             "NETWORK_INIT": os.path.join(self.bin, "absent"), "OPENCLASH_INIT": os.path.join(self.bin, "absent"),
-            "SECRETS_FILE": os.path.join(self.oc, "sec_providers", "secrets.yaml"),
+            "HOMENET_ETC": os.path.join(base, "etc", "homenet"),
+            "HOMENET_SHARE_DIR": os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "CORE_BIN": os.path.join(self.bin, "core"),
         })
 
     def call(self, method: str, stdin: str = "{}", env: dict | None = None) -> tuple[dict, subprocess.CompletedProcess]:
@@ -149,15 +152,14 @@ class Box:
         d = os.path.join(self.run, "tasks")
         return sorted(os.listdir(d)) if os.path.isdir(d) else []
 
-    def gist_secrets(self, name: str, url: str, extra: str = "") -> None:
-        _w(self.env["SECRETS_FILE"], extra + "gist:\n  rules:\n"
-           f"    - name: \"{name}\"\n      raw_url: \"{url}\"\n")
+    def managed(self, sub_url: str = "https://sub.example.invalid/x") -> None:
+        v4_fixture.write_minimal_intent(BIN, self.env, sub_url)
 
 
 def sleeping_task(tc: unittest.TestCase, box: Box) -> str:
-    """A sync whose rule fetch (curl stub) blocks: the runner stays running."""
-    box.gist_secrets("a.yaml", "https://raw.githubusercontent.com/o/r/main/a.yaml")
-    _w(os.path.join(box.bin, "curl"), "#!/bin/sh\nsleep 50\n", 0o755)
+    """A sync whose core version probe (core stub) blocks: the runner stays running."""
+    box.managed()
+    _w(os.path.join(box.bin, "core"), "#!/bin/sh\nsleep 50\n", 0o755)
     m, _ = box.call("task_start_sync", "")
     tc.assertTrue(m["ok"], m)
     return m["task_id"]
@@ -223,12 +225,10 @@ class TestTaskRpcdNegatives(unittest.TestCase):
     def test_n8_canary_zero_hits_in_task_file_and_log_tail(self) -> None:
         with _tmpdir() as base:
             box = Box(base)
-            # The rule name reaches the sync log line; the PAT sits in gist.token.
-            box.gist_secrets(f"token={CANARY}.yaml", "https://raw.githubusercontent.com/o/r/main/fail.yaml",
-                             extra=f'controller_secret: "{CANARY}"\n')
-            with open(box.env["SECRETS_FILE"], "a", encoding="utf-8") as fh:
-                fh.write(f'  token: "{CANARY_PAT}"\n')
-            _w(os.path.join(box.bin, "curl"), f"#!/bin/sh\necho 'password: {CANARY}' >&2\nexit 22\n", 0o755)
+            # The subscription URL carries both canaries; the core stub prints
+            # one on stderr and fails, so the sync fails with output to redact.
+            box.managed(f"https://sub.example.invalid/x?token={CANARY}&pat={CANARY_PAT}")
+            _w(os.path.join(box.bin, "core"), f"#!/bin/sh\necho 'password: {CANARY}' >&2\nexit 22\n", 0o755)
             m, _ = box.call("task_start_sync", "")
             self.assertTrue(m["ok"], m)
             st = box.wait(m["task_id"], final)
@@ -246,8 +246,8 @@ class TestTaskRpcdNegatives(unittest.TestCase):
     def test_n8_rpcd_stdout_eof_not_held_by_runner(self) -> None:
         with _tmpdir() as base:
             box = Box(base)
-            box.gist_secrets("a.yaml", "https://raw.githubusercontent.com/o/r/main/a.yaml")
-            _w(os.path.join(box.bin, "curl"), "#!/bin/sh\nsleep 50\n", 0o755)
+            box.managed()
+            _w(os.path.join(box.bin, "core"), "#!/bin/sh\nsleep 50\n", 0o755)
             t0 = time.time()
             p = subprocess.Popen([BIN, "__rpcd", "call", "task_start_sync"], stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=box.env)

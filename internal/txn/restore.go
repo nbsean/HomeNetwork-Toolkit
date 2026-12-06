@@ -80,7 +80,7 @@ func (e *Engine) checkRestoredConfig(ctx context.Context) bool {
 		e.Warn("恢复后主配置仍含 <INPUT_...> 占位符: " + cfg)
 		return false
 	}
-	if isExecutable(e.Env.CoreBin) && !e.corePrecheck(ctx, cfg, e.Env.LandingFile, e.Env.HighRiskFile) {
+	if isExecutable(e.Env.CoreBin) && !e.corePrecheck(ctx, cfg) {
 		e.Warn("恢复后内核静态配置校验失败")
 		return false
 	}

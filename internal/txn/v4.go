@@ -4,19 +4,17 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strconv"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/runtime"
 )
 
-// v4 branch of sync/apply (ruling A3). Entered only when the mode decision
-// says so; every v3 code path stays byte-for-byte as before. An invalid
-// intent.json refuses sync and apply with exit 1 and never falls back to
-// v3.
+// v4 sync/apply. A router without an intent (unmanaged) or with an invalid
+// one refuses sync and apply with exit 1 and zero side effects.
 
-// v4State is the bound v4 transaction (nil on the v3 path).
+// v4State is the bound v4 transaction (nil until sync / preflight bind it;
+// rollback and restore run without one).
 type v4State struct {
 	mode   compiler.Mode
 	staged compiler.Staged
@@ -43,19 +41,19 @@ func (e *Engine) v4Staging() string { return compiler.StagingDir(e.Env.StagingDi
 func (e *Engine) v4Target() string { return compiler.ConfigPath(e.Env.ConfigDir) }
 
 // modeGate returns the mode and, when the command must stop here, its exit
-// code (ok=false). v3 continues only when no generation id was requested.
+// code (ok=false): only a valid v4 intent continues.
 func (e *Engine) modeGate(cmd string) (compiler.Mode, bool, int) {
 	md := compiler.DetectMode(e.etcDir())
 	switch md.Kind {
 	case compiler.ModeInvalid:
-		e.Err(cmd + " 已拒绝：intent.json 存在但无效（" + errPaths(md) + "），不会回退 v3，请先修正意图配置")
+		e.Err(cmd + " 已拒绝：intent.json 存在但无效（" + errPaths(md) + "），请先修正意图配置")
 		return md, false, ExitErr
-	case compiler.ModeV3:
+	case compiler.ModeUnmanaged:
 		if cmd == "apply" && e.GenerationID != "" {
 			e.Stale = true
-			e.Err("E_STALE: stale_generation（当前为 v3 模式，不存在 v4 代际）")
-			return md, false, ExitErr
 		}
+		e.Err(cmd + " 已拒绝：本路由器尚未由 HomeNet 管理（没有 intent.json）。请先在控制台接管现有配置或新建配置")
+		return md, false, ExitErr
 	}
 	return md, true, 0
 }
@@ -104,7 +102,7 @@ func (e *Engine) syncV4(ctx context.Context, md compiler.Mode) int {
 	cfg := filepath.Join(e.v4Staging(), "generations", man.GenerationID, compiler.ConfigName)
 	e.v4 = &v4State{mode: md, target: e.v4Target()} // precheck links sub_* caches
 	if isExecutable(e.Env.CoreBin) {
-		if !e.corePrecheck(ctx, cfg, "", "") {
+		if !e.corePrecheck(ctx, cfg) {
 			compiler.Discard(e.v4Staging(), man)
 			return e.fail("内核静态预检未通过，已丢弃 v4 代际 " + man.GenerationID)
 		}
@@ -157,16 +155,12 @@ func (e *Engine) promoteV4() bool {
 	return true
 }
 
-// uciValue is the A10 hook: v4 points config_path at HomeNet-v4.yaml and
-// derives ipv6_enable / ipv6_dns from intent.general.ipv6. PR-DNS R2:
-// enable_respect_rules is 0 in v4 (OpenClash yml_change.sh:556 rewrites
-// dns.respect-rules from it; the v4 config publishes false); v3 keeps 1 and
-// a rollback restores the UCI snapshot. The managed key set is unchanged
-// (25) and nothing outside openclash.config is written.
-func (e *Engine) uciValue(key, v3 string) string {
-	if e.v4 == nil {
-		return v3
-	}
+// uciValue: config_path points at HomeNet-v4.yaml, ipv6_enable / ipv6_dns
+// derive from intent.general.ipv6 and enable_respect_rules is 0 (OpenClash
+// rewrites dns.respect-rules from it; the v4 config publishes false). The
+// managed key set is fixed (25); nothing outside openclash.config is
+// written.
+func (e *Engine) uciValue(key, def string) string {
 	switch key {
 	case "config_path":
 		return e.v4.target
@@ -175,16 +169,13 @@ func (e *Engine) uciValue(key, v3 string) string {
 	case "enable_respect_rules":
 		return "0"
 	}
-	return v3
+	return def
 }
 
-// smartUCI (v1.5.0 PR A Tier 1) are the three OpenClash Smart keys a v4
-// intent with general.smart_core sets together; nil when unset (the router
-// settings stay untouched) and outside v4. Binaries are never changed.
+// smartUCI are the three OpenClash Smart keys an intent with
+// general.smart_core sets together; nil when unset (the router settings
+// stay untouched). Binaries are never changed.
 func (e *Engine) smartUCI() [][2]string {
-	if e.v4 == nil {
-		return nil
-	}
 	switch compiler.SmartSetting(e.v4.mode) {
 	case "on":
 		return [][2]string{{"smart_enable", "1"}, {"auto_smart_switch", "1"}, {"core_type", "Smart"}}
@@ -199,17 +190,8 @@ func (e *Engine) v4Commit() {
 	_ = compiler.MarkApplied(e.v4Staging(), e.v4.staged)
 }
 
-// lkgGlob is the provider cache pattern the LKG backup handles.
-func (e *Engine) lkgGlob() string {
-	if e.v4 != nil {
-		return "sub_*.yaml"
-	}
-	return "airport_*.yaml"
-}
-
-// v4Verify is the runtime policy check of the v4 branch.
-// smartOK is the v3 smart gate (runtime.PolicyEnv.SmartAllowed); the
-// compiler never reads UCI itself.
+// v4Verify is the runtime policy check. smartOK is the Smart gate
+// (runtime.PolicyEnv.SmartAllowed); the compiler never reads UCI itself.
 func (e *Engine) v4Verify(runtimeCfg string, smartOK bool) bool {
 	if _, err := os.Stat(runtimeCfg); err != nil {
 		e.Warn("RUNTIME_POLICY_DRIFT: 运行态配置不可读（偏离字段: runtime_config_unreadable）")
@@ -222,25 +204,11 @@ func (e *Engine) v4Verify(runtimeCfg string, smartOK bool) bool {
 	return true
 }
 
-// liveCfg is the config the core runs: the v4 target in v4 mode.
-func (e *Engine) liveCfg() string {
-	if e.v4 != nil {
-		return e.v4.target
-	}
-	return e.Env.TargetCfg
-}
+// liveCfg is the config the core runs: HomeNet-v4.yaml in the config dir.
+func (e *Engine) liveCfg() string { return e.v4Target() }
 
-func (e *Engine) lkgSavedLine(saved int, lkg string) string {
-	if e.v4 != nil {
-		return "已备份 " + strconv.Itoa(saved) + " 份有效订阅缓存至 LKG 目录: " + lkg + " (chmod 600)"
-	}
-	// v3 log line pinned byte for byte by TestV3LKGLogLineUnchanged (neutral
-	// wording since v1.4 P1 F09); the v4 line above is shorter.
-	return "已备份 " + strconv.Itoa(saved) + " 份有效上游订阅缓存至 LKG 目录: " + lkg + " (chmod 600)"
-}
-
-// v4VerifyPolicy keeps the runtime identity checks of the v3 verifier and
-// replaces its v3 template drift comparison by the v4 structural check.
+// v4VerifyPolicy: the runtime identity checks plus the v4 structural check
+// of the running copy against the published config.
 func (e *Engine) v4VerifyPolicy(ctx context.Context, rendered string, exp runtime.CoreIdentity) bool {
 	p := e.ProbeEnv(true)
 	rt, tok := runtime.Locate(ctx, p.Locate, true, "")

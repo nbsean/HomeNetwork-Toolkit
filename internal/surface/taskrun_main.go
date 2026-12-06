@@ -6,6 +6,7 @@ import (
 	"io"
 	"runtime/debug"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/task"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/txn"
@@ -147,7 +148,7 @@ func probeAction(ctx context.Context, log io.Writer, groups []string) task.Resul
 	e := newTaskEngine(log)
 	p := e.ProbeEnv(false)
 	p.Groups = groups // B4: nil = v1 direct/relay checks
-	if _, ok := p.ProbeConnectivity(ctx, e.Env.TargetCfg); !ok {
+	if _, ok := p.ProbeConnectivity(ctx, compiler.ConfigPath(e.Env.ConfigDir)); !ok {
 		return task.Result{ExitCode: 1, ResultCode: "PROBE_FAILED"}
 	}
 	return task.Result{ExitCode: 0, ResultCode: "PROBE_OK"}

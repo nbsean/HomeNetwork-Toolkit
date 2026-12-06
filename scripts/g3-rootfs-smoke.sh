@@ -2,11 +2,11 @@
 # PR-G3 S3-5c: run inside an OpenWrt rootfs chroot after
 # `opkg install homenet_*.ipk`. Exercises the installed /usr/bin/homenet with
 # its default /usr/share/homenet layout (no HOMENET_SHARE_DIR, no MAIN_TPL):
-# the three exec-legacy routes via /bin/bash and a packaged-template render.
+# the three exec-legacy routes via /bin/bash and a packaged v4 compile.
 set -eu
 
 export OPENCLASH_DIR=/tmp/g3oc SEC_DIR=/tmp/g3oc/sec_providers BACKUP_DIR=/tmp/g3bk
-unset HOMENET_SHARE_DIR MAIN_TPL SECRETS_TPL HOMENET_SENSITIVE_LIST HOMENET_GO_BIN 2>/dev/null || true
+unset HOMENET_SHARE_DIR HOMENET_GO_BIN 2>/dev/null || true
 mkdir -p "$SEC_DIR" "$OPENCLASH_DIR/config" "$BACKUP_DIR"
 chmod 700 "$SEC_DIR"
 
@@ -30,27 +30,11 @@ fi
 cat /tmp/g3-verify.txt
 grep -q '\[safe-restore\]\[ERR\]' /tmp/g3-verify.txt
 
-echo "== homenet sync --dry-run from /usr/share/homenet"
-# assembled at run time so the repo UUID-literal scan stays clean
-U1=11111111; U2=2222; U3=4333; U4=8444; U5=555555555555
-U="${U1}-${U2}-${U3}-${U4}-${U5}"
-PUB=$(printf 'A%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43)
-cat > "$SEC_DIR/secrets.yaml" <<EOF
-controller_secret: "G3RootfsStrongSecret123456"
-controller_bind: "127.0.0.1:9090"
-proxy_bind: "127.0.0.1"
-subscriptions:
-  primary: "https://primary.example.invalid/sub"
-vps_nodes:
-  - name: "LAX"
-    region: "US"
-    server: "198.51.100.13"
-    port: "443"
-    uuid: "$U"
-    sni: "www.microsoft.com"
-    public_key: "$PUB"
-    short_id: "01234567"
-EOF
-chmod 600 "$SEC_DIR/secrets.yaml"
-SECRETS_FILE="$SEC_DIR/secrets.yaml" homenet sync --dry-run
-echo "G3 ROOTFS IPK SMOKE PASSED"
+echo "== homenet sync --dry-run from /usr/share/homenet (v4 intent through rpcd)"
+export HOMENET_ETC=/tmp/g3etc CORE_BIN=/tmp/g3oc/no-core
+printf '%s' '{"ref":"sub_a","type":"url","value":"https://sub.example.invalid/x"}' | homenet __rpcd call secret_set | grep -q '"ok":true'
+printf '%s' '{"ref":"node_a","type":"node","fields":{"protocol":"anytls","server":"203.0.113.9","port":"443","password":"G3RootfsPw"}}' | homenet __rpcd call secret_set | grep -q '"ok":true'
+printf '%s' '{"base_revision":0,"intent":{"schema_version":1,"airports":[{"id":"s1","role":"standard","priority":1,"subscription_ref":"sub_a"}],"self_nodes":[{"id":"n1","region":"HK","node_ref":"node_a","mode":"direct","via":null}]}}' | homenet __rpcd call intent_set | grep -q '"ok":true'
+homenet sync --dry-run > /tmp/g3-sync.txt 2>&1 || { cat /tmp/g3-sync.txt; exit 1; }
+cat /tmp/g3-sync.txt
+grep -q 'I-5 复验通过' /tmp/g3-sync.txtecho "G3 ROOTFS IPK SMOKE PASSED"

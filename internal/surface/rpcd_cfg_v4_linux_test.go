@@ -32,8 +32,8 @@ func filesUnder(t *testing.T, dir string) string {
 func TestAuditV4ModesAndNoCredentialEcho(t *testing.T) {
 	b := newCfgBox(t)
 	m := b.ok("audit_v4", nil)
-	if m["mode"] != "v3" || m["pass"] != true || m["generation_id"] != nil {
-		t.Fatalf("v3 audit: mode=%v pass=%v", m["mode"], m["pass"])
+	if m["mode"] != "unmanaged" || m["pass"] != false || m["generation_id"] != nil {
+		t.Fatalf("unmanaged audit: mode=%v pass=%v", m["mode"], m["pass"])
 	}
 	b.writeIntent()
 	before := filesUnder(t, b.root)

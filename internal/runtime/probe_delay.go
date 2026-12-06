@@ -46,18 +46,10 @@ func delayValid(body string) string {
 	return "0"
 }
 
-func (r *probeRun) useProvider(apCode string, hasLanding bool) bool {
-	if apCode == "200" {
-		return hasLanding
-	}
-	return nonEmptyFile(r.p.LandingFile)
-}
-
-// nodes runs the direct/relay delay checks with provider healthcheck and
-// the 404 fallback to /proxies/<node>/delay.
-func (r *probeRun) nodes(apCode, apBody string, hasLanding bool) {
-	direct, relay := r.pickNodes(apCode, apBody)
-	useProv := r.useProvider(apCode, hasLanding)
+// nodes runs the direct/relay delay checks of the first self node of each
+// role (inline proxies: /proxies/<node>/delay).
+func (r *probeRun) nodes(_ string) {
+	direct, relay := r.pickNodes()
 	retries := nodeRetries(r.p.NodeRetries)
 	encURL := policy.URLQuote(r.p.ProbeURL)
 	for _, role := range []string{"direct", "relay"} {
@@ -65,16 +57,11 @@ func (r *probeRun) nodes(apCode, apBody string, hasLanding bool) {
 		if role == "relay" {
 			node = relay
 		}
-		if node == "" && r.p.V4 {
-			r.p.Log("NOT_RUN " + role + ": 意图未定义该角色的自建节点（v4）")
-			continue
-		}
 		if node == "" {
-			r.p.Warn("FAIL " + role + ": 配置中缺少 " + role + " 角色落地节点")
-			r.allOK = false
+			r.p.Log("NOT_RUN " + role + ": 意图未定义该角色的自建节点")
 			continue
 		}
-		r.nodeDelay(role, node, encURL, useProv, retries)
+		r.nodeDelay(role, node, encURL, retries)
 	}
 }
 
@@ -90,25 +77,17 @@ func (r *probeRun) activeGroups() {
 			r.p.Log("NOT_RUN active (" + g + "): 无当前选择")
 			continue
 		}
-		r.nodeDelay("active "+g, now, policy.URLQuote(r.p.ProbeURL), false, 1)
+		r.nodeDelay("active "+g, now, policy.URLQuote(r.p.ProbeURL), 1)
 	}
 }
 
-func (r *probeRun) nodeDelay(role, node, encURL string, useProv bool, retries int) {
+func (r *probeRun) nodeDelay(role, node, encURL string, retries int) {
 	enc := policy.URLQuote(node)
 	q := "?url=" + encURL + "&timeout=5000&expected=204"
 	delayURL := "http://" + r.ctrlBind + "/proxies/" + enc + "/delay" + q
 	code, ok := "", "0"
 	for attempt := 1; attempt <= retries; attempt++ {
-		url := delayURL
-		if useProv {
-			url = "http://" + r.ctrlBind + "/providers/proxies/landing_nodes/" + enc + "/healthcheck" + q
-		}
-		c, body := r.ctrlGet(url)
-		if useProv && c == "404" {
-			r.p.Warn(role + " (" + node + "): provider healthcheck 返回 404，自动回退至 /proxies/" + enc + "/delay")
-			c, body = r.ctrlGet(delayURL)
-		}
+		c, body := r.ctrlGet(delayURL)
 		code, ok = c, delayValid(body)
 		if code == "200" && ok == "1" {
 			r.p.Log("PASS " + role + " (" + node + ")")

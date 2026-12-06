@@ -81,85 +81,6 @@ func WritePrivateTempText(targetPath, content, suffix string) (string, error) {
 	return tmpPath, nil
 }
 
-// copyToPrivateTemp mirrors _copy_to_private_temp.
-func copyToPrivateTemp(srcPath, targetPath, suffix string) (string, error) {
-	tmpPath, dst, err := createPrivateTempFD(targetPath, suffix)
-	if err != nil {
-		return "", err
-	}
-	cleanup := func() {
-		dst.Close()
-		fsRemove(tmpPath)
-	}
-	src, err := fsOpen(srcPath)
-	if err != nil {
-		cleanup()
-		return "", err
-	}
-	defer src.Close()
-	if _, err := io.Copy(dst, src); err != nil {
-		cleanup()
-		return "", err
-	}
-	if err := fsSync(dst); err != nil {
-		cleanup()
-		return "", err
-	}
-	if err := dst.Close(); err != nil {
-		fsRemove(tmpPath)
-		return "", err
-	}
-	return tmpPath, nil
-}
-
-// AtomicDualWrite mirrors _atomic_dual_write: both 0600 temp files land first,
-// then both renames; a failed second rename rolls the first one back.
-func AtomicDualWrite(pathA, contentA, pathB, contentB string) error {
-	var tmpA, tmpB, bakA string
-	hadA := fileIsFile(pathA)
-	removeIfExists := func(p string) {
-		if p != "" {
-			fsRemove(p)
-		}
-	}
-	defer func() {
-		removeIfExists(tmpA)
-		removeIfExists(tmpB)
-		removeIfExists(bakA)
-	}()
-
-	var err error
-	tmpA, err = WritePrivateTempText(pathA, contentA, "tmp")
-	if err != nil {
-		return err
-	}
-	tmpB, err = WritePrivateTempText(pathB, contentB, "tmp")
-	if err != nil {
-		return err
-	}
-	if hadA {
-		bakA, err = copyToPrivateTemp(pathA, pathA, "txbak")
-		if err != nil {
-			return err
-		}
-	}
-	if err := fsRename(tmpA, pathA); err != nil {
-		return err
-	}
-	tmpA = ""
-	if err := fsRename(tmpB, pathB); err != nil {
-		if hadA && bakA != "" && fileIsFile(bakA) {
-			_ = fsRename(bakA, pathA)
-			bakA = ""
-		} else if !hadA {
-			_ = fsRemove(pathA)
-		}
-		return err
-	}
-	tmpB = ""
-	return nil
-}
-
 // AtomicWriteText mirrors _atomic_write_text.
 func AtomicWriteText(path, text string, mode os.FileMode) error {
 	if err := ensureParent(path); err != nil {
@@ -201,10 +122,4 @@ func SHA256File(path string) (string, error) {
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-// SHA256Bytes mirrors _sha256_bytes.
-func SHA256Bytes(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
 }

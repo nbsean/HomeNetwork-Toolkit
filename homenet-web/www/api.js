@@ -652,6 +652,19 @@
       getStatus: () => invoke('status').then(viewStatus),
       getIntent: getIntent,
       viaRisks: (view) => (rawDoc ? viaRisks(view, rawDoc, origView) : []),
+      /* v2.0.0 fresh setup: the first intent of an unmanaged router (base
+         revision 0; the referenced credentials are stored first). */
+      createIntent: async (sub) => {
+        const ap = { id: sub.id, role: 'standard', priority: 1, subscription_ref: sub.ref };
+        if (sub.label && sub.label !== sub.id) ap.label = sub.label.slice(0, 32);
+        const doc = { schema_version: 1 };
+        doc[SUB_KEY] = [ap];
+        const r = await invoke('intent_set', { base_revision: 0, intent: doc });
+        if (typeof r.revision === 'number') revision = r.revision;
+        rawDoc = clone(doc);
+        origView = viewIntent(rawDoc, secretsCache);
+        return r;
+      },
       setIntent: async (view) => {
         if (!rawDoc) throw new ApiError('E_CONFLICT', 'intent not loaded');
         const doc = wireIntent(view, rawDoc, origView);

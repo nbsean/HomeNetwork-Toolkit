@@ -80,14 +80,14 @@ func TestPrecheckDirIsRegistered(t *testing.T) {
 	tmp := t.TempDir()
 	setTempRoot(t, tmp)
 	e := &Engine{}
-	dir, err := e.precheckDir("", "")
+	dir, err := e.precheckDir()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if filepath.Dir(dir) != filepath.Clean(tmp) || registered(e) != 1 {
 		t.Fatalf("dir=%q registered=%d", dir, registered(e))
 	}
-	for _, sub := range []string{"sec_providers", "rule_provider"} {
+	for _, sub := range []string{"proxy_provider", "rule_provider"} {
 		if st, err := os.Stat(filepath.Join(dir, sub)); err != nil || !st.IsDir() {
 			t.Fatalf("%s missing: %v", sub, err)
 		}

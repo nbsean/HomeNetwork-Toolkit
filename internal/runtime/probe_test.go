@@ -63,15 +63,11 @@ func newProbeFixture(t *testing.T, cfgYAML string) *probeFixture {
 	os.WriteFile(filepath.Join(oc, "config", "a.yaml"), []byte(cfgYAML), 0o600)
 	curl := filepath.Join(t.TempDir(), "curl")
 	os.WriteFile(curl, []byte("#!/bin/sh\nexit 1\n"), 0o755)
-	landing := filepath.Join(oc, "landing.yaml")
-	os.WriteFile(landing, []byte("proxies:\n  - name: \"US-Self-Direct-LAX\"\n  - name: \"US-Self-Relay-LAX\"\n    dialer-proxy: x\n"), 0o600)
 	fr := &fakeRunner{h: map[string]func([]string, string) (string, int){}}
 	sink := &logSink{}
 	env := ProbeEnv{
 		Locate:       LocateEnv{OpenClashDir: oc, RuntimeActiveCfg: "config/a.yaml"},
 		Run:          fr,
-		LandingFile:  landing,
-		SecretsFile:  filepath.Join(oc, "nope.yaml"),
 		ProbeURL:     "https://www.gstatic.com/generate_204",
 		ProbeCurlBin: curl,
 		Attempts:     1,
@@ -92,7 +88,8 @@ func newProbeFixture(t *testing.T, cfgYAML string) *probeFixture {
 	return &probeFixture{env, fr, sink, oc}
 }
 
-const loopbackCfg = "external-controller: 127.0.0.1:9090\nmixed-port: 7890\nsecret: " + probeSecret + "\n"
+const loopbackCfg = "external-controller: 127.0.0.1:9090\nmixed-port: 7890\nsecret: " + probeSecret + "\n" +
+	"proxies:\n  - name: \"US-Self-Direct-LAX\"\n  - name: \"US-Self-Relay-LAX\"\n    dialer-proxy: x\n"
 
 func lastURL(args []string) string { return args[len(args)-1] }
 
@@ -104,7 +101,7 @@ func healthyCurl(args []string, stdin string) (string, int) {
 	case strings.HasPrefix(u, "https://"):
 		return "\n204", 0
 	case strings.HasSuffix(u, "/providers/proxies"):
-		return `{"providers":{"airport_primary":{"proxies":[1,2]},"landing_nodes":{"proxies":[]}}}` + "\n200", 0
+		return `{"providers":{"sub_a":{"proxies":[1,2]}}}` + "\n200", 0
 	case strings.Contains(u, "/healthcheck") || strings.Contains(u, "/delay"):
 		return `{"delay":42}` + "\n200", 0
 	}
@@ -119,7 +116,7 @@ func TestProbeOnceHappyPathAndCredentialsOnStdin(t *testing.T) {
 	}
 	for _, want := range []string{
 		"[homenet] PASS controller", "[homenet] PASS mixed-port/egress", "[homenet] PASS DNS",
-		"[homenet] PASS airport-providers (airport_primary=2, total=2)",
+		"[homenet] PASS subscription-providers (providers=1, total=2)",
 		"[homenet] PASS direct (US-Self-Direct-LAX)", "[homenet] PASS relay (US-Self-Relay-LAX)",
 	} {
 		if !f.sink.has(want) {
@@ -164,7 +161,7 @@ func TestProbeProxyAuthViaCurlConfigStdin(t *testing.T) {
 	}
 }
 
-func TestProbeProvider404FallbackAndRetries(t *testing.T) {
+func TestProbeNodeDelayRetries(t *testing.T) {
 	f := newProbeFixture(t, loopbackCfg)
 	delayCalls := 0
 	f.run.h["curl"] = func(args []string, stdin string) (string, int) {
@@ -183,11 +180,7 @@ func TestProbeProvider404FallbackAndRetries(t *testing.T) {
 		t.Fatal("delay 0 must fail")
 	}
 	if delayCalls != 6 {
-		t.Fatalf("NODE_PROBE_RETRIES=3 x 2 roles => 6 delay fallbacks, got %d", delayCalls)
-	}
-	want := "[homenet][WARN] direct (US-Self-Direct-LAX): provider healthcheck 返回 404，自动回退至 /proxies/US-Self-Direct-LAX/delay"
-	if !f.sink.has(want) {
-		t.Fatalf("missing %q", want)
+		t.Fatalf("NODE_PROBE_RETRIES=3 x 2 roles => 6 delay calls, got %d", delayCalls)
 	}
 	if !f.sink.has("[homenet][WARN] FAIL relay (US-Self-Relay-LAX): HTTP=200 delay_valid=0") {
 		t.Fatalf("missing relay FAIL line:\n%s", strings.Join(f.sink.lines, "\n"))

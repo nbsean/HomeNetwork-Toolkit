@@ -185,7 +185,7 @@ test('adapter: audit view fails closed and keeps drift fields (A1/A2)', () => {
   assert.strictEqual(a.not_applied, true);
   assert.strictEqual(a.mode, 'v4');
   assert.strictEqual(A.viewAudit({ ok: true }).error, 'E_MALFORMED');
-  assert.strictEqual(A.viewAudit({ mode: 'v3', pass: true, findings: [] }).summary.fail, 0);
+  assert.strictEqual(A.viewAudit({ mode: 'unmanaged', pass: false, findings: [{ code: 'unmanaged', severity: 'info', path: 'intent' }] }).mode, 'unmanaged');
 });
 
 test('adapter: task status, failure reason and restored apply', () => {
@@ -261,4 +261,26 @@ test('adapter: a relay pool reached by front role carries viaRole (v1.6.0 adopti
     self_pools: [{ id: 'land', members: ['a', 'b'] }, { id: 'land_low', members: ['c'] }, { id: 'mix', members: ['a', 'c'] }, { id: 'up', members: ['d'] }], general: {} };
   const v = A.viewIntent(raw, []);
   assert.deepStrictEqual(v.self_pools.map((p) => [p.id, p.via, p.viaRole || '']), [['land', '', 'standard'], ['land_low', '', 'low_cost'], ['mix', '', ''], ['up', 's1', '']]);
+});
+
+test('v2.0.0 fresh setup: createIntent writes revision 0 with one standard subscription', async () => {
+  const Api = load();
+  let sent = null;
+  const u = fakeUbus((sid, obj, m, params) => {
+    if (obj === 'session') return OK({ ubus_rpc_session: 'S1' });
+    if (m === 'intent_set') { sent = params; return OK({ ok: true, revision: 1 }); }
+    return { result: [3] };
+  });
+  const api = Api.createApiClient(Api.createRpcTransport({ fetch: u.fetch }), {});
+  await api.login('root', 'pw');
+  const r = await api.createIntent({ id: 'sub_a', ref: 'sub_a_url', label: 'Home' });
+  assert.strictEqual(r.revision, 1);
+  assert.strictEqual(sent.base_revision, 0);
+  assert.strictEqual(sent.intent.schema_version, 1);
+  const subs = Object.keys(sent.intent).filter(k => k !== 'schema_version');
+  assert.strictEqual(subs.length, 1);
+  const list = sent.intent[subs[0]];
+  assert.strictEqual(list.length, 1);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(list[0])), { id: 'sub_a', role: 'standard', priority: 1, subscription_ref: 'sub_a_url', label: 'Home' });
+  assert.ok(!JSON.stringify(sent).includes('https://'), 'the URL never travels with the intent');
 });

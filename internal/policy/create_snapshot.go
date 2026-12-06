@@ -13,7 +13,7 @@ import (
 )
 
 // create-snapshot: 1:1 port of cmd_create_snapshot. Only the managed whitelist
-// (etc/config/openclash plus the five explicit managed targets) is archived;
+// (etc/config/openclash plus the given targets: the live v4 config) is archived;
 // the archive is registered only after a full --require-manifest dry-run of
 // safe-restore succeeds on the temporary archive.
 
@@ -58,7 +58,7 @@ func (p snapshotPaths) cleanupTemps() {
 	}
 }
 
-func cmdCreateSnapshot(backupDir, snapRoot, openclashDir string, minFreeMiB int, targetCfg, landingFile, highRiskFile, ruleSymlink, secretsFile, restoreRoot string) Result {
+func cmdCreateSnapshot(backupDir, snapRoot, openclashDir string, minFreeMiB int, restoreRoot string, managed ...string) Result {
 	j := &snapshotJob{minFreeMiB: minFreeMiB}
 	if err := os.MkdirAll(backupDir, 0o700); err != nil {
 		return j.failf("[create-snapshot][ERR] 创建快照失败: %v", err)
@@ -75,7 +75,7 @@ func cmdCreateSnapshot(backupDir, snapRoot, openclashDir string, minFreeMiB int,
 		}
 	}
 	rawCandidates := []string{filepath.Join(j.realSnapRoot, "etc", "config", "openclash")}
-	for _, p := range []string{targetCfg, landingFile, highRiskFile, ruleSymlink, secretsFile} {
+	for _, p := range managed {
 		if p != "" {
 			rawCandidates = append(rawCandidates, p)
 		}

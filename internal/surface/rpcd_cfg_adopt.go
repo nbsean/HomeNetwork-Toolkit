@@ -80,7 +80,51 @@ func readAdoptInput(cfgPath string) (compiler.AdoptInput, string) {
 	}
 	in.Running = runningCopy(cfgPath)
 	in.ProviderFiles = providerFiles(b, in.Running)
+	in.Subscriptions = subscribeEntries()
 	return in, ""
+}
+
+// subscribeEntries reads the enabled OpenClash subscription entries
+// (openclash.@config_subscribe[*]: name -> address). Values stay in memory;
+// the adoption report only carries hashes.
+func subscribeEntries() map[string]string {
+	out, _, code, err := platform.ExecRunner{}.Run(context.Background(), "uci", []string{"-q", "show", "openclash"}, nil)
+	if err != nil || code != 0 {
+		return nil
+	}
+	type ent struct{ name, addr, enabled string }
+	secs := map[string]*ent{}
+	for _, l := range strings.Split(string(out), "\n") {
+		k, v, ok := strings.Cut(strings.TrimPrefix(l, "openclash."), "=")
+		if !ok {
+			continue
+		}
+		v = strings.Trim(v, "'")
+		sec, opt, hasOpt := strings.Cut(k, ".")
+		if !hasOpt {
+			if v == "config_subscribe" {
+				secs[sec] = &ent{enabled: "1"}
+			}
+			continue
+		}
+		if e := secs[sec]; e != nil {
+			switch opt {
+			case "name":
+				e.name = v
+			case "address":
+				e.addr = v
+			case "enabled":
+				e.enabled = v
+			}
+		}
+	}
+	m := map[string]string{}
+	for _, e := range secs {
+		if e.enabled != "0" && e.name != "" && e.addr != "" {
+			m[e.name] = e.addr
+		}
+	}
+	return m
 }
 
 func countCodeLines(path string) int {

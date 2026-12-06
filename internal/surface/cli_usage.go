@@ -1,19 +1,30 @@
 package surface
 
-// cliUsage is the bash usage() heredoc (homenet:102-120), byte for byte.
+// cliUsage is the `homenet help` text (v2.0.0: one section, v4 only).
 const cliUsage = `HomeNetwork-Toolkit 统一运维入口 (homenet)
 
 用法:
-  ./homenet                                进入交互式菜单
-  ./homenet <子命令> [参数] [--dry-run]    子命令直通模式
+  homenet                                  进入交互式菜单
+  homenet <子命令> [参数] [--dry-run]      子命令直通模式
 
-五大核心命令:
-  init [--non-interactive] [--dry-run]     初始化 sec_providers(700) 与软链目录，从模板生成或增量补全 secrets.yaml(600)
-  sync [--dry-run]                         拉取 Gist/私库高风险规则并校验 -> 渲染 landing_nodes 与主配置 -> 内核 -t 预检
-  apply [--dry-run]                        备份 /etc/config 与 /etc/openclash 至 /root/openclash_backups/ -> 清 cache.db -> 切换 UCI 并探活（失败自动回滚）
-  doctor [--dry-run]                       一键只读体检（内存/OOM、fw3/fw4 WAN 侧端口边界、Fake-IP/DNS、双模节点与 .mrs 规则集）
-  rollback [backup_file] [--dry-run]       恢复最近（或指定）快照并重载网络与 OpenClash
-  pull-vps <user@host> --node <名> [选项]  通过受限 SSH 拉取 VPS /etc/sing-box/client-params.json 并原子回填 secrets.yaml
+开始使用（在控制台中操作更方便：LuCI「服务 → HomeNet」或独立控制台）:
+  adopt inspect|preview                    只读预览如何接管路由器上现有的 OpenClash 配置
+  adopt apply --confirm <确认码>           备份后接管（失败自动撤销）
+  adopt restore                            恢复接管前的原配置
+
+日常命令:
+  sync [--dry-run]                         编译意图 -> 结构校验 -> 内核 -t 预检 -> 暂存代际（不改现网）
+  apply [--generation <id>] [--window]     备份 -> 发布 -> 探活（失败自动回滚）；需要重启的改动须 --window 确认维护窗口
+  rollback [快照文件] [--dry-run]          恢复最近（或指定）快照并重载 OpenClash
+  doctor [--env]                           一键只读体检（内存 / OOM / 端口与防火墙 / DNS / 节点 / 规则集）
+  probe [配置]                             对生效配置执行一次探活
+
+配置与凭据:
+  intent show | validate                   意图文件查看与校验
+  secret list                              凭据库（只显示脱敏元数据）
+  inbound rotate|export ...                入站回连密钥轮换与导出
+  nezha status | pull | import            Nezha 只读拉取节点导出并手动导入
+  vps deploy ...                           经 Nezha 一键部署节点（部署 PAT 只从标准输入读取）
 
 辅助选项:
   --dry-run                                预演模式（仅校验与打印变更计划，不写入现网目录）

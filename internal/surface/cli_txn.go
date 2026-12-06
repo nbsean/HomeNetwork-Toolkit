@@ -62,19 +62,7 @@ func cmdRollback(c *cli, args []string) int {
 func cmdProbe(c *cli, args []string) int {
 	e := c.newEngine()
 	p := e.ProbeEnv(false)
-	if _, ok := p.ProbeConnectivity(context.Background(), argOr(args, 0, e.Env.TargetCfg)); !ok {
-		return 1
-	}
-	return 0
-}
-
-// cmdTestVerifyPolicy is the hidden `__test_verify_policy [cfg]`
-// (homenet:3248-3250): _HOMENET_IN_APPLY=1, no probe-locked identity.
-func cmdTestVerifyPolicy(c *cli, args []string) int {
-	e := c.newEngine()
-	p := e.ProbeEnv(true)
-	v := runtime.PolicyEnv{Probe: p, OpenClashDir: e.Env.OpenClashDir, SecDir: e.Env.SecDir, RuntimeCoreSmart: e.Env.RuntimeCoreSmart}
-	if !v.VerifyRuntimePolicy(context.Background(), argOr(args, 0, e.Env.TargetCfg), runtime.CoreIdentity{}) {
+	if _, ok := p.ProbeConnectivity(context.Background(), argOr(args, 0, compiler.ConfigPath(e.Env.ConfigDir))); !ok {
 		return 1
 	}
 	return 0

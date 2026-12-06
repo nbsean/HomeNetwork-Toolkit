@@ -16,10 +16,10 @@ import (
 // a blocker; AI / HQ stay pinned to the self-hosted landing.
 
 const (
-	shIP1   = "203.0.113.71"
-	shIP2   = "203.0.113.72"
-	shIP3   = "203.0.113.73"
-	shPath  = "/canary-path"
+	shIP1  = "203.0.113.71"
+	shIP2  = "203.0.113.72"
+	shIP3  = "203.0.113.73"
+	shPath = "/canary-path"
 )
 
 // synthetic uuids built at run time (no uuid literal in the source)

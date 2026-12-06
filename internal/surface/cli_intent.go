@@ -2,22 +2,16 @@ package surface
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
-	"os"
-	"sort"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
-	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
-// v4 configuration CLI: `homenet intent show|validate|import-v3` and
-// `homenet secret list`. Output is JSON through the redacting CLI writer;
-// show / validate / list never write. import-v3 holds .cfg.lock and writes
-// secrets.yaml before intent.json. Helpers here are plain functions (this
-// file declares no methods on types from other files).
+// Configuration CLI: `homenet intent show|validate` and `homenet secret
+// list`. Output is JSON through the redacting CLI writer; nothing here
+// writes. Helpers are plain functions (this file declares no methods on
+// types from other files).
 
 func cmdIntent(c *cli, args []string) int {
 	sub := argOr(args, 0, "")
@@ -29,11 +23,6 @@ func cmdIntent(c *cli, args []string) int {
 		return cliIntentShow(c)
 	case "validate":
 		return cliIntentValidate(c, args[1:])
-	case "import-v3":
-		if len(args) != 1 {
-			return cliIntentUsage(c)
-		}
-		return cliIntentImport(c, c.flags.dryRun)
 	}
 	return cliIntentUsage(c)
 }
@@ -51,7 +40,7 @@ func cmdSecret(c *cli, args []string) int {
 }
 
 func cliIntentUsage(c *cli) int {
-	c.err("用法: homenet intent show | intent validate [--file <路径>] | intent import-v3 [--dry-run]")
+	c.err("用法: homenet intent show | intent validate [--file <路径>]")
 	return 1
 }
 
@@ -116,112 +105,4 @@ func cliIntentValidate(c *cli, args []string) int {
 		rc = 1
 	}
 	return cliIntentEmit(c, map[string]any{"ok": valid, "valid": valid, "errors": capErrors(res.Errors)}, rc)
-}
-
-// cliIntentV3Input reads the existing v3 secrets file with the strict v3
-// parser and keeps only what import-v3 moves.
-func cliIntentV3Input() (intent.V3Input, error) {
-	env := platform.LoadCLIEnv()
-	s, err := policy.ParseSecretsYAML(env.SecretsFile)
-	if err != nil {
-		return intent.V3Input{}, errors.New("v3 secrets 无法解析")
-	}
-	in := intent.V3Input{Primary: s.SubPrimary, PersonalDomains: s.PersonalDomains, Present: map[string]bool{
-		"gist.token": s.GistToken != "", "gist.raw_url": s.GistRawURL != "", "gist.rules": len(s.GistRules) > 0,
-		"gist_landing_url": s.GistLandingURL != "", "high_risk_domains": len(s.HighRiskDomains) > 0,
-		"controller_secret": s.ControllerSecret != "", "controller_bind": s.ControllerBind != "", "proxy_bind": s.ProxyBind != "",
-	}}
-	for _, b := range s.SubBackups {
-		in.Backups = append(in.Backups, intent.V3Backup{Name: b["name"], URL: b["url"]})
-	}
-	for _, n := range s.VPSNodes {
-		m := map[string]string{}
-		for k, v := range n {
-			m[k] = fmt.Sprint(v)
-		}
-		in.Nodes = append(in.Nodes, m)
-	}
-	return in, nil
-}
-
-func cliIntentImport(c *cli, dryRun bool) int {
-	in, err := cliIntentV3Input()
-	if err != nil {
-		c.err("无法读取现有 v3 配置（文件缺失或格式不符），未写入任何文件")
-		return 1
-	}
-	im := intent.ImportV3(in)
-	report := cliIntentReport(in, im, dryRun)
-	if len(im.Errors) > 0 || dryRun {
-		rc := 0
-		if len(im.Errors) > 0 {
-			rc = 1
-		}
-		report["ok"] = rc == 0
-		return cliIntentEmit(c, report, rc)
-	}
-	res := withCfgLock(func(dir string) map[string]any { return cliIntentCommit(dir, im) })
-	if res["ok"] == false {
-		res["plan"], res["retained_in_v3"] = report["plan"], report["retained_in_v3"]
-		return cliIntentEmit(c, res, 1)
-	}
-	for k, v := range res {
-		report[k] = v
-	}
-	report["ok"] = true
-	return cliIntentEmit(c, report, 0)
-}
-
-// cliIntentCommit refuses to overwrite an existing v4 configuration, then
-// writes secrets.yaml first and intent.json second.
-func cliIntentCommit(dir string, im intent.Import) map[string]any {
-	for _, p := range []string{vault.Path(dir), intent.Path(dir)} {
-		if ok, err := platform.RegularFileExists(p); ok || err != nil {
-			return cfgErr(codeConflict)
-		}
-	}
-	tx := &cfgTx{dir: dir, st: vault.New()}
-	now := nowStamp()
-	for _, nc := range im.Creds {
-		if err := tx.st.Put(nc.Ref, nc.Cred, now); err != nil {
-			return cfgErr(codeInternal)
-		}
-	}
-	res := intent.Validate(im.Doc, tx.st)
-	if len(res.Errors) > 0 {
-		return cfgValidation(res.Errors)
-	}
-	if e := tx.save(); e != nil {
-		return e
-	}
-	if err := intent.Save(dir, res.Doc, 1); err != nil {
-		_ = os.Remove(vault.Path(dir))
-		return cfgErr(codeInternal)
-	}
-	return map[string]any{"revision": 1}
-}
-
-// cliIntentReport lists the plan (reference names and types only) and the
-// v3 fields that stay in v3.
-func cliIntentReport(in intent.V3Input, im intent.Import, dryRun bool) map[string]any {
-	creds := []any{}
-	for _, nc := range im.Creds {
-		creds = append(creds, map[string]any{"ref": nc.Ref, "type": nc.Cred.Type})
-	}
-	retained := []string{}
-	for _, k := range intent.RetainedV3 {
-		if in.Present[k] {
-			retained = append(retained, k)
-		}
-	}
-	sort.Strings(retained)
-	airports, _ := im.Doc["airports"].([]any)
-	nodes, _ := im.Doc["self_nodes"].([]any)
-	return map[string]any{
-		"dry_run": dryRun,
-		"plan": map[string]any{"airports": len(airports), "self_nodes": len(nodes),
-			"personal_ref": im.Doc["personal_ref"] != nil, "credentials": creds},
-		"retained_in_v3": retained,
-		"errors":         capErrors(im.Errors),
-	}
 }

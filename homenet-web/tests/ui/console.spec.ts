@@ -333,15 +333,11 @@ test('A2 drift: save + sync without apply, then reload shows "尚未生效", not
   await expect(page.locator('#driftRun .dot')).toHaveClass(/amber/);
 });
 
-test('A2 drift: never applied, v3 mode, in sync and pending transaction', async ({ page }) => {
+test('A2 drift: never applied, in sync and pending transaction', async ({ page }) => {
   await reset(page, { applied: false });
   await login(page);
   await expect(page.locator('#driftRun')).toHaveText('已保存，尚未生效');
   await expect(page.locator('#driftDraft')).toHaveText('草稿与已保存一致');
-  await page.click('#btnLogout');
-  await reset(page, { audit: 'v3' });
-  await login(page);
-  await expect(page.locator('#driftRun')).toHaveText('运行中为 v3 配置（未启用 v4）');
   await page.click('#btnLogout');
   await reset(page, { pendingTx: true });
   await login(page);
@@ -1393,24 +1389,52 @@ test('v1.5.0 F: every compiler and audit code has zh copy and an en translation'
 });
 
 /* ---------------------------------------------------------------- v1.6.0 PR G: adoption preview / sign-off / window */
-test('v1.6.0 G: no adoption entry once the router is on v4, or without the capability', async ({ page }) => {
+test('v2.0.0 onboarding: a managed router never shows the onboarding or an adoption card', async ({ page }) => {
   await reset(page, { caps: true });
   await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('#onboarding')).toHaveCount(0);
   await expect(page.locator('#cardAdopt')).toHaveCount(0);
 });
 
-test('v1.6.0 G: no adoption entry without the adopt capability', async ({ page }) => {
-  await reset(page, { caps: true, v3: true, noAdopt: true });
-  await login(page, { hash: '#/maintenance' });
-  await expect(page.locator('#viewHost .stack')).toBeVisible();
-  await expect(page.locator('#cardAdopt')).toHaveCount(0);
+test('v2.0.0 onboarding: an unmanaged router offers adopt and create, on every page', async ({ page }) => {
+  await reset(page, { caps: true, unmanaged: true });
+  for (const hash of ['#/overview', '#/routes', '#/maintenance']) {
+    await login(page, { hash });
+    await expect(page.locator('#onboarding')).toBeVisible();
+    await expect(page.locator('#btnOnbAdopt')).toBeEnabled();
+    await expect(page.locator('#btnOnbFresh')).toBeEnabled();
+    await page.click('#btnLogout');
+  }
 });
 
-test('v1.6.0 G: adoption preview shows hashes only; every sign-off + window gates the start', async ({ page }) => {
-  await reset(page, { caps: true, v3: true });
-  await login(page, { hash: '#/maintenance' });
-  await expect(page.locator('#cardAdopt')).toBeVisible();
-  await page.click('#btnAdopt');
+test('v2.0.0 onboarding: without the adopt capability only create stays enabled', async ({ page }) => {
+  await reset(page, { caps: true, unmanaged: true, noAdopt: true });
+  await login(page);
+  await expect(page.locator('#btnOnbAdopt')).toBeDisabled();
+  await expect(page.locator('#btnOnbFresh')).toBeEnabled();
+});
+
+test('v2.0.0 onboarding: create stores the link write-only, writes revision 1, opens check-and-apply', async ({ page }) => {
+  await reset(page, { caps: true, unmanaged: true });
+  await login(page);
+  await page.click('#btnOnbFresh');
+  await page.fill('#inpFreshUrl', 'http://not-https.invalid/x');
+  await page.click('#freshSave');
+  await expect(page.locator('#freshErr')).toBeVisible();
+  await page.fill('#inpFreshUrl', 'https://sub.example.invalid/api?token=QA-FRESH-CANARY');
+  await page.click('#freshSave');
+  await expect(page.locator('#onboarding')).toHaveCount(0);
+  await expect(page.locator('#modalHost .modal-card')).toContainText('检查并生效');
+  expect(await page.content()).not.toContain('QA-FRESH-CANARY');
+  const st = (await (await page.request.get('/__ctl/state')).json()) as { counts: Record<string, number> };
+  expect(st.counts.intent_set).toBeGreaterThanOrEqual(1);                 // revision 1, then the precheck save of the apply flow
+  expect(st.counts.secret_set).toBe(1);
+});
+
+test('v2.0.0 onboarding: adoption preview shows hashes only; every sign-off + window gates the start', async ({ page }) => {
+  await reset(page, { caps: true, unmanaged: true });
+  await login(page);
+  await page.click('#btnOnbAdopt');
   const modal = page.locator('#modalHost .modal-card');
   await expect(modal).toBeVisible();
   const text = await modal.innerText();
@@ -1432,17 +1456,16 @@ test('v1.6.0 G: adoption preview shows hashes only; every sign-off + window gate
   await expect.poll(async () => (await (await page.request.get('/__ctl/state')).json()).adoptConfirm).toBe('a1b2c3d4e5f6');
 });
 
-test('v1.6.0 G: a blocker keeps the adoption disabled', async ({ page }) => {
-  await reset(page, { caps: true, v3: true, adoptBlocker: true });
-  await login(page, { hash: '#/maintenance' });
-  await page.click('#btnAdopt');
+test('v2.0.0 onboarding: a blocker keeps the adoption disabled', async ({ page }) => {
+  await reset(page, { caps: true, unmanaged: true, adoptBlocker: true });
+  await login(page);
+  await page.click('#btnOnbAdopt');
   await expect(page.locator('#adoptBlockers')).toBeVisible();
   for (const el of await page.locator('.adopt-sign input').all()) await el.check();
   await page.check('#adoptWin');
   await expect(page.locator('#adoptGo')).toBeDisabled();
   expect((await state(page)).counts.adopt || 0).toBe(0);
 });
-
 test('v1.6.0 G: apply sends confirm_window only when ticked', async ({ page }) => {
   await reset(page, { caps: true });
   await login(page, { hash: '#/routes' });
@@ -1456,18 +1479,19 @@ test('v1.6.0 G: apply sends confirm_window only when ticked', async ({ page }) =
   await expect.poll(async () => (await (await page.request.get('/__ctl/state')).json()).lastApply).toMatchObject({ confirm_window: '1' });
 });
 
-test('v1.6.0 G: adoption preview in English at 390 px has no overflow', async ({ page }) => {
+test('v2.0.0 onboarding + adoption preview in English at 390 px have no overflow', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await reset(page, { caps: true, v3: true });
-  await login(page, { hash: '#/maintenance' });
+  await reset(page, { caps: true, unmanaged: true });
+  await login(page);
   await page.selectOption('#selLang', 'en');
-  await expect(page.locator('#cardAdopt')).toContainText('Adopt the existing configuration');
-  await page.click('#btnAdopt');
-  await expect(page.locator('#modalHost .modal-card')).toContainText('Confirm each item');
-  const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  await expect(page.locator('#onboarding')).toContainText('Welcome to HomeNet');
+  let over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(over).toBeLessThanOrEqual(0);
-});
-test('overview flow: a relay pool reached by front role shows the role, never an empty hop (v1.6.0)', async ({ page }) => {
+  await page.click('#btnOnbAdopt');
+  await expect(page.locator('#modalHost .modal-card')).toContainText('Confirm each item');
+  over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(over).toBeLessThanOrEqual(0);
+});test('overview flow: a relay pool reached by front role shows the role, never an empty hop (v1.6.0)', async ({ page }) => {
   await reset(page, { roleVia: true });
   await login(page);
   const eco = page.locator('.flow-chain').nth(1);

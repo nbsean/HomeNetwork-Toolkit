@@ -45,7 +45,7 @@ func TestTB_SafeRestore_NetworkReloadPredicate(t *testing.T) {
 	}
 
 	// 1) regular snapshot: dry-run stdout empty; real restore NETWORK_RELOAD=0
-	res := cmdCreateSnapshot(bdir, srcRoot, filepath.Join(srcRoot, "etc", "openclash"), 1, cfg, land, hr, link, sec, rroot)
+	res := cmdCreateSnapshot(bdir, srcRoot, filepath.Join(srcRoot, "etc", "openclash"), 1, rroot, cfg, land, hr, link, sec)
 	if res.Code != 0 {
 		t.Fatalf("std snapshot = (%d, %q)", res.Code, res.ErrText)
 	}
@@ -121,11 +121,11 @@ func TestTB_SafeRestore_RefuseEscapingSymlink(t *testing.T) {
 	}
 	srcFile := filepath.Join(srcOC, "sec_providers", "landing_nodes.yaml")
 	tbWrite(t, srcFile, "proxies: []\n", 0o600)
-	res := cmdCreateSnapshot(bdir, filepath.Join(tmp, "src"), srcOC, 1,
+	res := cmdCreateSnapshot(bdir, filepath.Join(tmp, "src"), srcOC, 1, rroot,
 		filepath.Join(srcOC, "config", "a.yaml"), srcFile,
 		filepath.Join(srcOC, "sec_providers", "high_risk.yaml"),
 		filepath.Join(srcOC, "rule_provider", "high_risk.yaml"),
-		filepath.Join(srcOC, "sec_providers", "secrets.yaml"), rroot)
+		filepath.Join(srcOC, "sec_providers", "secrets.yaml"))
 	if res.Code != 0 {
 		t.Fatalf("create-snapshot = (%d, %q)", res.Code, res.ErrText)
 	}

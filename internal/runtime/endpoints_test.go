@@ -43,14 +43,12 @@ func TestResolveEndpointsLoopbackAndErrors(t *testing.T) {
 	}
 }
 
-func TestResolveEndpointsWildcardAndSecretsFallback(t *testing.T) {
+func TestResolveEndpointsWildcardSecret(t *testing.T) {
 	ctx := context.Background()
-	sec := filepath.Join(t.TempDir(), "secrets.yaml")
-	os.WriteFile(sec, []byte("controller_secret: \"from-secrets-file\"\n"), 0o600)
-	p := ProbeEnv{Run: &fakeRunner{}, SecretsFile: sec, Look: func(string) string { return "" }}
+	p := ProbeEnv{Run: &fakeRunner{}, Look: func(string) string { return "" }}
 	ep, e := p.ResolveEndpoints(ctx, writeCfg(t, "external-controller: 127.0.0.1:9090\nmixed-port: 7890\n"))
-	if e != "" || ep.Secret != "from-secrets-file" {
-		t.Fatalf("secrets fallback: %+v %q", ep, e)
+	if e != "" || ep.Secret != "" {
+		t.Fatalf("no secret in the config means no secret: %+v %q", ep, e)
 	}
 	ep, e = p.ResolveEndpoints(ctx, writeCfg(t, "external-controller: 0.0.0.0:9090\nmixed-port: 7890\nsecret: yaml-secret-1\n"))
 	if e != "" || !ep.CtrlWildcard || ep.CtrlConnectHost != "127.0.0.1" || ep.Secret != "yaml-secret-1" {

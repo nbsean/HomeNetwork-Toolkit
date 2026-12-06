@@ -11,7 +11,6 @@ import (
 // node counts from a fake controller (no network); names only.
 func TestProbeV4FailureAttribution(t *testing.T) {
 	f := newProbeFixture(t, loopbackCfg)
-	f.env.V4 = true
 	f.run.h["curl"] = func(args []string, stdin string) (string, int) {
 		u := lastURL(args)
 		switch {
@@ -58,37 +57,25 @@ func TestProbeV4FailureAttribution(t *testing.T) {
 	}
 }
 
-// A passing v4 pass and any v3 pass log no attribution; a looping or
-// unreachable controller stays bounded.
+// A passing pass logs no attribution; a looping or unreachable controller
+// stays bounded.
 func TestProbeAttributionQuietAndBounded(t *testing.T) {
-	for _, v4 := range []bool{false, true} {
+	{
 		f := newProbeFixture(t, loopbackCfg)
-		f.env.V4 = v4
-		if v4 {
-			f.run.h["curl"] = func(args []string, stdin string) (string, int) {
-				if strings.HasSuffix(lastURL(args), "/providers/proxies") {
-					return `{"providers":{"sub_a":{"proxies":[1]}}}` + "\n200", 0
-				}
-				return healthyCurl(args, stdin)
+		f.run.h["curl"] = func(args []string, stdin string) (string, int) {
+			if strings.HasSuffix(lastURL(args), "/providers/proxies") {
+				return `{"providers":{"sub_a":{"proxies":[1]}}}` + "\n200", 0
 			}
-		} else {
-			f.env.Attempts = 1
-			f.run.h["curl"] = func(args []string, stdin string) (string, int) {
-				if strings.HasPrefix(lastURL(args), "https://") {
-					return "\n000", 0
-				}
-				return healthyCurl(args, stdin)
-			}
+			return healthyCurl(args, stdin)
 		}
 		f.env.ProbeOnce(context.Background(), "")
 		for _, l := range f.sink.lines {
 			if strings.Contains(l, "失败归因") {
-				t.Fatalf("v4=%v: unexpected %q", v4, l)
+				t.Fatalf("unexpected %q", l)
 			}
 		}
 	}
 	f := newProbeFixture(t, loopbackCfg)
-	f.env.V4 = true
 	n := 0
 	f.run.h["curl"] = func(args []string, stdin string) (string, int) {
 		u := lastURL(args)
@@ -111,7 +98,7 @@ func TestProbeAttributionQuietAndBounded(t *testing.T) {
 // the attribution.
 func TestProbeAttributionLastAttemptOnly(t *testing.T) {
 	f := newProbeFixture(t, loopbackCfg)
-	f.env.V4, f.env.Attempts = true, 3
+	f.env.Attempts = 3
 	f.run.h["curl"] = func(args []string, stdin string) (string, int) {
 		u := lastURL(args)
 		switch {

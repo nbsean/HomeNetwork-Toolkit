@@ -67,7 +67,7 @@ func TestCompileRefusesIncludeAllInSkeleton(t *testing.T) {
 }
 
 func TestCompileRefusesNonV4Mode(t *testing.T) {
-	if _, err := Compile(Mode{Kind: ModeV3}, skeleton(t)); err != ErrInvalidIntent {
+	if _, err := Compile(Mode{Kind: ModeUnmanaged}, skeleton(t)); err != ErrInvalidIntent {
 		t.Fatal(err)
 	}
 	if _, err := Compile(Mode{Kind: ModeInvalid}, skeleton(t)); err != ErrInvalidIntent {

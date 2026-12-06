@@ -8,8 +8,8 @@
 # staged verbatim from the repository under share/ (same relative layout as
 # /usr/share/homenet). This package verifies the binary sha256 and installs:
 #   /usr/bin/homenet (0755)
-#   /usr/share/homenet/openclash/*.example.yaml, domestic-sensitive-direct.list,
-#     HomeNet-v4.skeleton.yaml (v4 compiler data file, never embedded)
+#   /usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml (compiler data file,
+#     never embedded)
 #   /usr/share/homenet/{backup/backup-manager.sh,security/security-audit.sh,
 #     network/net-diag.sh} (0755): the permanent exec-legacy routes
 #     (`homenet backup|audit|diag` exec /bin/bash on them), hence +bash.
@@ -51,8 +51,8 @@ endef
 
 define Package/homenet/description
  Statically-linked Go single binary implementing the homenet ubus backend
- and CLI, plus the OpenClash templates and the domestic-sensitive list it
- renders from and the bash exec-legacy scripts (/usr/share/homenet).
+ and CLI, plus the compiler skeleton and the bash exec-legacy scripts
+ (/usr/share/homenet).
 endef
 
 define Build/Prepare
@@ -75,12 +75,6 @@ define Package/homenet/install
 	$(INSTALL_DIR) $(1)/usr/share/homenet/network
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/share/network/net-diag.sh $(1)/usr/share/homenet/network/net-diag.sh
 	$(INSTALL_DIR) $(1)/usr/share/homenet/openclash
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/openclash/OpenClash-v3.1.2-Final.example.yaml $(1)/usr/share/homenet/openclash/OpenClash-v3.1.2-Final.example.yaml
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/openclash/gist-self-host.example.yaml $(1)/usr/share/homenet/openclash/gist-self-host.example.yaml
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/openclash/high_risk_custom.example.yaml $(1)/usr/share/homenet/openclash/high_risk_custom.example.yaml
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/openclash/landing_nodes.example.yaml $(1)/usr/share/homenet/openclash/landing_nodes.example.yaml
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/openclash/secrets.example.yaml $(1)/usr/share/homenet/openclash/secrets.example.yaml
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/openclash/domestic-sensitive-direct.list $(1)/usr/share/homenet/openclash/domestic-sensitive-direct.list
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/openclash/HomeNet-v4.skeleton.yaml $(1)/usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml
 	$(INSTALL_DIR) $(1)/usr/share/homenet/vps
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/share/vps/deploy-node.sh $(1)/usr/share/homenet/vps/deploy-node.sh

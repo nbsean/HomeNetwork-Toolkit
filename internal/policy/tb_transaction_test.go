@@ -261,7 +261,7 @@ func tbNewEngineFixture(t *testing.T) *tbEngineFixture {
 
 func (f *tbEngineFixture) create(t *testing.T, minMiB int) Result {
 	t.Helper()
-	return cmdCreateSnapshot(f.bdir, f.srcRoot, f.srcOC, minMiB, f.cfg, f.land, f.hr, f.link, f.sec, f.rroot)
+	return cmdCreateSnapshot(f.bdir, f.srcRoot, f.srcOC, minMiB, f.rroot, f.cfg, f.land, f.hr, f.link, f.sec)
 }
 
 func (f *tbEngineFixture) restore(t *testing.T, arch string, dry bool) (string, string, int) {
@@ -326,54 +326,6 @@ func TestTB_SafeRestore_RejectsCacheDBAndCorruptTar(t *testing.T) {
 	_, stderr, code := safeRestoreOutcome(bdir, corrupt, rroot, false, true)
 	if code != 1 || !(strings.Contains(stderr, "无法打开归档") || strings.Contains(stderr, "读取归档成员失败")) {
 		t.Fatalf("corrupt tar = (%d, %q)", code, stderr)
-	}
-}
-
-// 3) test_staging_binding_detects_missing_tampered_unexpected_and_secrets_drift
-func TestTB_StagingBinding_TamperAndSecretsDrift(t *testing.T) {
-	tmp := t.TempDir()
-	secF := filepath.Join(tmp, "secrets.yaml")
-	tplF := filepath.Join(tmp, "tpl.yaml")
-	cfgT := filepath.Join(tmp, "live", "config.yaml")
-	landT := filepath.Join(tmp, "live", "landing.yaml")
-	hrT := filepath.Join(tmp, "live", "high_risk.yaml")
-	linkT := filepath.Join(tmp, "live", "rules", "high_risk.yaml")
-	stDir := filepath.Join(tmp, ".staging")
-	genID := "gen-20260101-000001-100-abcd1234"
-	gdir := filepath.Join(stDir, "generations", genID)
-	if err := os.MkdirAll(gdir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	tbWrite(t, secF, "controller_secret: \"SynthSecret123456\"\n", 0o600)
-	tbWrite(t, tplF, "mixed-port: 7890\n", 0o600)
-	tbWrite(t, filepath.Join(gdir, "config.yaml"), "mixed-port: 7890\n", 0o600)
-	tbWrite(t, filepath.Join(gdir, "landing.yaml"), "proxies: []\n", 0o600)
-
-	if res := cmdStagingPublish(stDir, genID, secF, tplF, cfgT, landT, hrT, linkT); res.Code != 0 {
-		t.Fatalf("staging-publish = (%d, %q)", res.Code, res.ErrText)
-	}
-	if res := cmdStagingVerify(stDir, secF, cfgT, landT, hrT, linkT); res.Code != 0 {
-		t.Fatalf("staging-verify clean = (%d, %q)", res.Code, res.ErrText)
-	}
-	extraHR := filepath.Join(gdir, "high_risk.yaml")
-	tbWrite(t, extraHR, "payload:\n  - DOMAIN,stale.invalid\n", 0o600)
-	if res := cmdStagingVerify(stDir, secF, cfgT, landT, hrT, linkT); res.Code != 1 {
-		t.Fatalf("unexpected absent artifact must fail verify: (%d, %q)", res.Code, res.ErrText)
-	}
-	os.Remove(extraHR)
-	if res := cmdStagingVerify(stDir, secF, cfgT, landT, hrT, linkT); res.Code != 0 {
-		t.Fatalf("verify after cleanup = (%d, %q)", res.Code, res.ErrText)
-	}
-	fh, err := os.OpenFile(secF, os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fh.WriteString("# modified\n"); err != nil {
-		t.Fatal(err)
-	}
-	fh.Close()
-	if res := cmdStagingVerify(stDir, secF, cfgT, landT, hrT, linkT); res.Code != 1 {
-		t.Fatalf("secrets drift must fail verify: (%d, %q)", res.Code, res.ErrText)
 	}
 }
 
@@ -578,14 +530,14 @@ func TestTB_CreateSnapshot_WhitelistExactMembers(t *testing.T) {
 	// Rejection checks: outside whitelist + directory target.
 	outside := filepath.Join(t.TempDir(), "outside.yaml")
 	tbWrite(t, outside, "x", 0o600)
-	if res := cmdCreateSnapshot(f.bdir, f.srcRoot, f.srcOC, 1, outside, f.land, f.hr, f.link, f.sec, f.rroot); res.Code != 1 {
+	if res := cmdCreateSnapshot(f.bdir, f.srcRoot, f.srcOC, 1, f.rroot, outside, f.land, f.hr, f.link, f.sec); res.Code != 1 {
 		t.Fatalf("outside target must be rejected: (%d, %q)", res.Code, res.ErrText)
 	}
 	dirCfg := filepath.Join(f.srcOC, "config", "dir_as_cfg")
 	if err := os.MkdirAll(dirCfg, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if res := cmdCreateSnapshot(f.bdir, f.srcRoot, f.srcOC, 1, dirCfg, f.land, f.hr, f.link, f.sec, f.rroot); res.Code != 1 {
+	if res := cmdCreateSnapshot(f.bdir, f.srcRoot, f.srcOC, 1, f.rroot, dirCfg, f.land, f.hr, f.link, f.sec); res.Code != 1 {
 		t.Fatalf("directory target must be rejected: (%d, %q)", res.Code, res.ErrText)
 	}
 

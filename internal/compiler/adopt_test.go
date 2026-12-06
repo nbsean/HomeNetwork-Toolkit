@@ -260,13 +260,27 @@ func TestAdoptReportNeverLeaks(t *testing.T) {
 	}
 }
 
-func TestAdoptBlocksInvariants(t *testing.T) {
+// v2.0.0: the stock OpenClash values are not blockers. enable_redirect_dns
+// is a managed key (the cutover writes 2, shown in uci_diff);
+// router_self_proxy is never written and is reported as a sign-off item.
+func TestAdoptInvariantsAreSignoffNotBlockers(t *testing.T) {
 	in := adoptInputFixture()
 	in.UCI["router_self_proxy"] = "1"
 	in.UCI["enable_redirect_dns"] = "1"
 	ad := Adopt(in)
-	if ad.Report["blockers"] != float64(3) {
+	if ad.Report["blockers"] != float64(1) { // only the fixture self-hosted cache blocker
 		t.Fatalf("blockers = %v drops %v", ad.Report["blockers"], ad.Report["drops"])
+	}
+	if !strings.Contains(strings.Join(toStrings(ad.Report["signoff"]), ","), "router_self_proxy_kept") {
+		t.Fatalf("signoff = %v", ad.Report["signoff"])
+	}
+	found := false
+	for _, d := range ad.Report["uci_diff"].([]any) {
+		m := d.(map[string]any)
+		found = found || (m["key"] == "enable_redirect_dns" && m["to"] == "2")
+	}
+	if !found {
+		t.Fatalf("uci_diff must set enable_redirect_dns=2: %v", ad.Report["uci_diff"])
 	}
 }
 

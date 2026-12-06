@@ -113,10 +113,10 @@ if grep -l -i -E 'createMockTransport|mock=1|hn-mock' "$data_dir/usr/share/homen
 	die "mock transport found in the shipped www/ payload"
 fi
 
-# D2 (v1.5.0): the 256 KiB cap applies to the shipped (stripped) www/ bytes.
+# D2 (v1.5.0; 280 KiB since v2.0.0): the cap applies to the shipped (stripped) www/ bytes.
 www_bytes=$(cat "$data_dir/usr/share/homenet/www/"* | wc -c | tr -d ' ')
-[ "$www_bytes" -le 262144 ] || die "shipped www/ is $www_bytes B (cap 262144)"
-printf '[build-ipk] shipped www/ %s B (cap 262144)\n' "$www_bytes"
+[ "$www_bytes" -le 286720 ] || die "shipped www/ is $www_bytes B (cap 286720)"
+printf '[build-ipk] shipped www/ %s B (cap 286720)\n' "$www_bytes"
 
 installed_size=$(du -sk "$data_dir" | awk '{ print $1 }')
 

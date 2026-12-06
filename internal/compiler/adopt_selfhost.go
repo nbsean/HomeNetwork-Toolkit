@@ -43,12 +43,12 @@ type adPool struct {
 
 // shState collects the adopted self-hosted nodes across providers.
 type shState struct {
-	refs  map[string]string // identity -> vault ref
-	nodes []adSelfNode
-	seen  map[string]bool // identity|role
-	n     map[string]int  // region -> count
-	from  map[string]string // standard self_node id -> provider name
-	sensPool string          // the pool AI / HQ are pinned to
+	refs     map[string]string // identity -> vault ref
+	nodes    []adSelfNode
+	seen     map[string]bool   // identity|role
+	n        map[string]int    // region -> count
+	from     map[string]string // standard self_node id -> provider name
+	sensPool string            // the pool AI / HQ are pinned to
 }
 
 var reCost = regexp.MustCompile(`(?i)成本|low|cost`)

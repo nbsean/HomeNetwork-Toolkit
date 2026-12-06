@@ -15,13 +15,9 @@ import (
 
 // R-1 PR-DNS (R2, R6) in the transaction. Synthetic values only.
 
-// R2: v4 writes enable_respect_rules=0, v3 keeps 1, 25 managed keys.
-func TestUCIValueRespectRulesV4OffV3On(t *testing.T) {
-	e := &Engine{}
-	if got := e.uciValue("enable_respect_rules", "1"); got != "1" {
-		t.Fatalf("v3 enable_respect_rules = %q, want 1", got)
-	}
-	e.v4 = &v4State{target: "/tmp/x"}
+// R2: enable_respect_rules is always 0, 25 managed keys.
+func TestUCIValueRespectRulesOff(t *testing.T) {
+	e := &Engine{v4: &v4State{target: "/tmp/x"}}
 	if got := e.uciValue("enable_respect_rules", "1"); got != "0" {
 		t.Fatalf("v4 enable_respect_rules = %q, want 0", got)
 	}

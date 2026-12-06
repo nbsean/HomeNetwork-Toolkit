@@ -16,10 +16,6 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/redact"
 )
 
-func nowUTC() string {
-	return time.Now().UTC().Format("2006-01-02T15:04:05Z")
-}
-
 func clean(s string) string { return redact.StripCRLF(s) }
 
 func redacted(s string) string { return redact.StripCRLF(redact.Redact(s)) }

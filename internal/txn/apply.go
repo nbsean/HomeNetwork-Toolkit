@@ -7,7 +7,6 @@ import (
 	"strconv"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
-	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 )
 
 // Apply ports cmd_apply (homenet:2520-2707). Phase order is the bash one:
@@ -39,7 +38,7 @@ func (e *Engine) Apply(ctx context.Context) int {
 		e.tx.genID = gen
 		return e.hotApply(ctx, h)
 	}
-	if e.v4 != nil && e.windowRequired() && !e.WindowConfirmed {
+	if e.windowRequired() && !e.WindowConfirmed {
 		e.RecoveryReason = ReasonWindowRequired
 		return e.fail("此改动需要重启 OpenClash（会短暂中断全屋 DNS），请在维护窗口确认后再生效（未做任何修改）")
 	}
@@ -113,26 +112,12 @@ func (e *Engine) phaseCleanCache(ctx context.Context) bool {
 
 func (e *Engine) phasePromote(ctx context.Context) bool {
 	e.writeState("PROMOTING", "")
-	if e.v4 != nil {
-		return e.promoteV4()
-	}
-	res := policy.StagingPromote(e.Env.StagingDir, e.Env.SecretsFile, e.Env.TargetCfg, e.Env.LandingFile, e.Env.HighRiskFile, e.ruleLink())
-	out, errText, code := res.OutText, res.ErrText, res.Code
-	e.passthrough([]byte(out), []byte(errText))
-	if code != 0 {
-		e.Warn("代际 " + e.tx.genID + " 原子发布失败，触发回滚")
-		return false
-	}
-	e.Log("已从代际 " + e.tx.genID + " 原子发布配置至现网路径")
-	return true
+	return e.promoteV4()
 }
 
 func (e *Engine) phaseStart(ctx context.Context) bool {
 	e.writeState("STARTING", "")
 	e.restoreLKGIfBroken()
-	// v4 seed: after stop (v3 caches quiescent) and after the LKG restore
-	// (a v4 LKG copy of the same sub_* wins), before the core first loads.
-	e.seedV4Caches()
 	if !e.runInit(ctx, e.Env.OpenClashInit, "start") {
 		e.Warn("启动 OpenClash 失败，触发回滚")
 		return false
@@ -186,11 +171,7 @@ func (e *Engine) commit() int {
 	e.tx.mu.Lock()
 	e.tx.active = false
 	e.tx.mu.Unlock()
-	if e.v4 != nil {
-		e.v4Commit()
-	} else if e.tx.genID != "" {
-		_ = policy.StagingCleanup(e.Env.StagingDir, e.tx.genID)
-	}
+	e.v4Commit()
 	e.prune(e.Env.KeepSnapshots)
 	e.Log("APPLIED: 事务上线与真实双路探活全部通过！")
 	return e.commitExit()
@@ -233,7 +214,7 @@ func (e *Engine) phaseUCI(ctx context.Context) bool {
 	if out, _, code, err := e.Run.Run(ctx, "uci", []string{"-q", "get", "openclash.config.dashboard_password"}, nil); err == nil && code == 0 {
 		dpw = trimOut(out)
 	}
-	ok := e.uci(ctx, nil, "set", "openclash.config.config_path="+e.uciValue("config_path", e.Env.TargetCfg))
+	ok := e.uci(ctx, nil, "set", "openclash.config.config_path="+e.v4.target)
 	for _, kv := range uciManagedKeys {
 		ok = ok && e.uci(ctx, nil, "set", "openclash.config."+kv[0]+"="+e.uciValue(kv[0], kv[1]))
 	}
@@ -263,22 +244,11 @@ func (e *Engine) phaseUCI(ctx context.Context) bool {
 	return true
 }
 
-// dashboardPassword ports homenet 2621-2642: only an empty/"0" value is
-// initialised from secrets.yaml (via `uci batch` stdin, never argv).
-func (e *Engine) dashboardPassword(ctx context.Context, existing string) bool {
+// dashboardPassword keeps an existing dashboard password; the compiled v4
+// config carries its own controller secret, so nothing is initialised here.
+func (e *Engine) dashboardPassword(_ context.Context, existing string) bool {
 	if existing != "" && existing != "0" {
 		e.Log("保留设备现有 UCI dashboard_password（未覆盖）")
-		return true
 	}
-	if !isFile(e.Env.SecretsFile) {
-		return true
-	}
-	sec := policy.ControllerSecret(e.Env.SecretsFile)
-	if sec != "" && !e.uci(ctx, []byte("set openclash.config.dashboard_password="+sec+"\n"), "batch") {
-		e.uciRevert(ctx)
-		e.Warn("初始化 UCI dashboard_password 失败，触发回滚")
-		return false
-	}
-	e.Log("检测到未配置 UCI dashboard_password，已静默初始化（与 secrets.yaml 一致）")
 	return true
 }

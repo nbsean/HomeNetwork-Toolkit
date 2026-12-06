@@ -388,7 +388,9 @@ var fieldSpecs = map[string]map[string]fieldRule{
 		"path":    {false, ValidWSPath, CodePattern},
 		"host":    {false, ValidDomain, CodePattern},
 		"tls":     {false, func(s string) bool { return s == "true" || s == "false" }, CodePattern},
-		"cipher":  {false, func(s string) bool { return s == "auto" || s == "aes-128-gcm" || s == "chacha20-poly1305" || s == "none" }, CodeEnum}},
+		"cipher": {false, func(s string) bool {
+			return s == "auto" || s == "aes-128-gcm" || s == "chacha20-poly1305" || s == "none"
+		}, CodeEnum}},
 	TypeEndpoint: {"host": {true, ValidHost, CodePattern}, "external_port": {false, validPort, CodeRange}},
 	TypePEMPair:  {"cert": {true, isCert, CodePattern}, "key": {true, isKey, CodePattern}},
 }

@@ -19,8 +19,6 @@ func (e *Engine) ProbeEnv(inApply bool) runtime.ProbeEnv {
 			ProbeServiceSet:  e.Env.ProbeServiceCmd != "",
 		},
 		Run:             e.Run,
-		SecretsFile:     e.Env.SecretsFile,
-		LandingFile:     e.Env.LandingFile,
 		ProbeURL:        e.Env.ProbeURL,
 		ProbeCurlBin:    e.Env.ProbeCurlBin,
 		ProbeServiceCmd: e.Env.ProbeServiceCmd,
@@ -28,7 +26,6 @@ func (e *Engine) ProbeEnv(inApply bool) runtime.ProbeEnv {
 		Attempts:        e.Env.ProbeAttempts,
 		DatapathVerify:  e.Env.ProbeDatapathVerify,
 		InApply:         inApply,
-		V4:              e.v4 != nil,
 		NoSubs:          e.v4 != nil && len(e.v4Airports()) == 0,
 		Log:             e.Log,
 		Warn:            e.Warn,
@@ -56,9 +53,6 @@ func (e *Engine) v4Airports() []any {
 func (e *Engine) probePhase(ctx context.Context) int {
 	p := e.ProbeEnv(true)
 	cfg := e.liveCfg()
-	if e.v4 != nil {
-		p.LandingFile = ""
-	}
 	p.WaitReady(ctx, cfg, e.Env.ApplySettleSecs, e.Env.ApplyReadyTimeout)
 	probe := e.Probe
 	if probe == nil {
@@ -72,12 +66,8 @@ func (e *Engine) probePhase(ctx context.Context) int {
 		return probeFailed
 	}
 	verify := e.Verify
-	if verify == nil && e.v4 != nil {
-		verify = e.v4VerifyPolicy
-	}
 	if verify == nil {
-		v := runtime.PolicyEnv{Probe: p, OpenClashDir: e.Env.OpenClashDir, SecDir: e.Env.SecDir, RuntimeCoreSmart: e.Env.RuntimeCoreSmart}
-		verify = v.VerifyRuntimePolicy
+		verify = e.v4VerifyPolicy
 	}
 	if !verify(ctx, cfg, id) {
 		return policyFailed

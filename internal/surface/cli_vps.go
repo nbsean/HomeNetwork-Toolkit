@@ -18,19 +18,6 @@ import (
 // form of task_start_vps_deploy under the same 300 s ceiling. The one-time
 // deploy PAT is read from stdin only (one line); there is no flag for it.
 
-// cliUsageV4 is printed by `homenet help v4`. It is a separate section:
-// cliUsage stays the frozen bash usage text, byte for byte.
-const cliUsageV4 = `v4 子命令（help v4）:
-  intent show | validate | import [--dry-run]       v4 意图文件查看、校验与 v3 导入
-  secret ...                                        v4 凭据库（只显示脱敏元数据）
-  inbound rotate | export ...                       入站回连密钥轮换与导出
-  nezha status | pull | import --vps <id> [--node <名>...]
-                                                    Nezha 只读拉取节点导出并手动导入（不 sync/apply）
-  nezha export --vps <id> [--node <名>...]          打印已缓存导出中 Hysteria2 节点的分享链接（pinSHA256）
-  vps deploy [--protocol vless-reality|hysteria2|vless-ws-tls] --vps-id <id> --port <端口> [--sni <域名> --dest <主机:端口> | --host <域名> --path </路径> --transport ws|xhttp] --node-name <名> --region <区域> [--auto-import]
-                                                    经 Nezha 一键部署 VLESS-Reality / Hysteria2 / VLESS-WS-TLS（CDN）节点；一次性部署 PAT 只从标准输入读取
-`
-
 func cmdVPS(c *cli, args []string) int {
 	if len(args) >= 1 && args[0] == "deploy" {
 		if req, ok := vpsDeployFlags(args[1:]); ok {

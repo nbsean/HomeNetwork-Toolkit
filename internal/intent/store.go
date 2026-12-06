@@ -226,3 +226,9 @@ func Migrate(dir string, doc map[string]any, from int) (map[string]any, error) {
 	}
 	return doc, nil
 }
+
+// NewCred is one credential an adoption creates (stored before the intent).
+type NewCred struct {
+	Ref  string
+	Cred vault.Cred
+}

@@ -56,30 +56,13 @@ func writeV4(t *testing.T, etc string, doc map[string]any, rev int) {
 	}
 }
 
-// v4box is the v3 sandbox plus $HOMENET_ETC, the share dir and a logging
-// uci stub.
-type v4box struct {
-	*box
-	etc, uciLog string
-}
+// v4box is the bare sandbox (no intent yet, no staged generation): the
+// tests write their own intent and sync.
+type v4box struct{ *box }
 
-func newV4Box(t *testing.T) *v4box {
-	b := &v4box{box: newBox(t)}
-	b.etc = filepath.Join(b.root, "etc", "homenet")
-	b.uciLog = filepath.Join(b.root, "uci.log")
-	repo, _ := filepath.Abs(filepath.Join("..", ".."))
-	t.Setenv("HOMENET_SHARE_DIR", repo)
-	writeExec(t, filepath.Join(b.bin, "uci"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '"+b.uciLog+"'\n[ \"$1\" = \"-q\" ] && { echo 0; exit 0; }\nexit 0\n")
-	return b
-}
+func newV4Box(t *testing.T) *v4box { return &v4box{box: newBareBox(t)} }
 
-func (b *v4box) engine(probeOK bool) (*Engine, *sink) {
-	e, s := b.box.engine(probeOK)
-	e.EtcDir = b.etc
-	return e, s
-}
-
-func (b *v4box) v4Target() string { return filepath.Join(filepath.Dir(b.liveCfg), compiler.ConfigName) }
+func (b *v4box) v4Target() string { return b.liveCfg }
 
 // snapshot of every side-effect surface: backups, live files, init log,
 // uci log, v4 target.
@@ -139,7 +122,7 @@ func TestV4InvalidIntentRefusesSyncAndApplyZeroWrites(t *testing.T) {
 			e, s := b.engine(true)
 			code := run(e)
 			e.Close()
-			if code != ExitErr || !strings.Contains(s.text(), "不会回退 v3") {
+			if code != ExitErr || !strings.Contains(s.text(), "请先修正意图配置") {
 				t.Fatalf("%s: want exit 1 fail-closed, got %d\n%s", name, code, s.text())
 			}
 		}
@@ -227,16 +210,32 @@ func TestV4ApplyCommitsUCIDerivationNoFirewall(t *testing.T) {
 // compilerManagedSets is config_path + the 24 switches (A10: unchanged).
 func compilerManagedSets() int { return UCIManagedKeyCount() }
 
-func TestV3ModeApplyWithGenerationIsStale(t *testing.T) {
+// v2.0.0: a router without intent.json is unmanaged; sync and apply refuse
+// with exit 1 and zero side effects (apply with a generation is E_STALE).
+func TestUnmanagedRefusesSyncAndApplyZeroWrites(t *testing.T) {
 	b := newV4Box(t)
 	before := b.effects()
-	e, s := b.engine(true)
-	e.GenerationID = "g4-20000101T000000Z-00000000"
-	if code := e.Apply(context.Background()); code != ExitErr || !e.Stale {
-		t.Fatalf("v3 mode with generation_id must be E_STALE: %d\n%s", code, s.text())
+	for _, gen := range []string{"", "g4-20000101T000000Z-00000000"} {
+		for name, run := range map[string]func(*Engine) int{
+			"sync":  func(e *Engine) int { return e.Sync(context.Background()) },
+			"apply": func(e *Engine) int { return e.Apply(context.Background()) },
+		} {
+			e, s := b.engine(true)
+			e.GenerationID = gen
+			code := run(e)
+			e.Close()
+			if code != ExitErr || !strings.Contains(s.text(), "尚未由 HomeNet 管理") {
+				t.Fatalf("%s gen=%q: want exit 1 unmanaged refusal, got %d\n%s", name, gen, code, s.text())
+			}
+			if name == "apply" && e.Stale != (gen != "") {
+				t.Fatalf("apply gen=%q stale=%v", gen, e.Stale)
+			}
+		}
 	}
-	e.Close()
 	if b.effects() != before {
 		t.Fatal("zero side effects expected")
+	}
+	if _, err := os.Stat(compiler.StagingDir(b.staging)); err == nil {
+		t.Fatal("no staging may be created for an unmanaged router")
 	}
 }

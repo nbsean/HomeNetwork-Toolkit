@@ -10,7 +10,7 @@ import (
 )
 
 func TestModeDetectionTriState(t *testing.T) {
-	if md := DetectMode(t.TempDir()); md.Kind != ModeV3 {
+	if md := DetectMode(t.TempDir()); md.Kind != ModeUnmanaged {
 		t.Fatalf("absent intent must be v3, got %s", md.Kind)
 	}
 	if md := mustV4(t, fixtureDoc()); md.IntentSHA256 == "" || md.SecretsSHA256 == "" {
