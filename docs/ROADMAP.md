@@ -25,8 +25,8 @@
    - 多用户节点管理 UUID 增删改查与原子重载（`xray/xray-users.py`）；
    - `US-Self-` / `AP-Self-` 命名体系与链式中转自动适配；
    - OpenClash 完整单文件 YAML 导出（`./homenet export`）；
-   - 统一配置备份管理与恢复（`backup/backup-manager.sh`）；
-   - 安全基线只读审计与网络故障诊断闭环（`security/security-audit.sh`、`network/net-diag.sh`）。
+   - 统一配置备份管理与恢复（v2.0.0 起为 `homenet backup`）；
+   - 安全基线只读审计与网络故障诊断闭环（v2.0.0 起并入 `homenet doctor`）。
 
 ## 实机验证
 

@@ -58,20 +58,19 @@
 
 ```sh
 # 直接 handler 调用
-for m in status audit snapshots; do
+for m in status snapshots; do
   echo "== $m =="
   time ( echo '{}' | /usr/libexec/rpcd/homenet call "$m" >/dev/null )
 done
 
 # 经 ubus CLI（真实 rpcd 路径）
 time ubus call homenet status  '{}'
-time ubus call homenet audit   '{}'
 time ubus call homenet snapshots '{}'
 ```
 
 ## 布局
 
-- `/usr/libexec/rpcd/homenet` — 安装时创建的软链，指向 `/usr/bin/homenet`（Go rpcd 后端：只读 status/audit/snapshots 与 P2 task_* 方法），仓库内不再有 sh handler。
+- `/usr/libexec/rpcd/homenet` — 安装时创建的软链，指向 `/usr/bin/homenet`（Go rpcd 后端：只读 status / snapshots / audit_v4 等与 task_* 方法；契约 3，每个回复带 envelope），仓库内不再有 sh handler。
 - `root/usr/share/rpcd/acl.d/luci-app-homenet.json` — ACL（read / diag / admin 三组；read 组含 `homenet_web` UCI 只读与 `session.access`）。
 - `root/usr/share/luci/menu.d/luci-app-homenet.json` — 菜单（服务 → HomeNet，单一入口）。
 - `htdocs/luci-static/resources/view/homenet/console.js` — LuCI 2 内嵌控制台视图。

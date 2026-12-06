@@ -8,17 +8,17 @@ cd "$ROOT"
 TMP="${RUNNER_TEMP:-$(mktemp -d)}"
 mkdir -p "$TMP"
 
-# T-C V2-3: plan A size gate (hard limit 5.5 MiB = 5767168 B, trigger #1
-# warning line 5.25 MiB = 5505024 B, warning only), built with the same
-# -trimpath -buildvcs=false flags as SIZE_BASE and the IPK binaries.
-echo "== gate 1: stripped dual-arch build, plan A limit 5.5 MiB (trigger #1 warning 5.25 MiB)"
+# v2.0.0 size gate (hard limit 5.25 MiB = 5505024 B, warning line 5324984 B =
+# v2.0.0 amd64 + 48 KiB), built with the same -trimpath -buildvcs=false flags
+# as the IPK binaries.
+echo "== gate 1: stripped dual-arch build, v2.0.0 limit 5.25 MiB (warning 5324984 B)"
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ./homenet-amd64 ./cmd/homenet
 CGO_ENABLED=0 GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ./homenet-arm64 ./cmd/homenet
 for bin in ./homenet-amd64 ./homenet-arm64; do
   sz=$(stat -c%s "$bin")
   echo "$bin stripped size: $sz bytes"
-  [ "$sz" -le 5767168 ] || { echo "FAIL: $bin exceeds the plan A hard limit 5767168 B (5.5 MiB)"; exit 1; }
-  [ "$sz" -le 5505024 ] || echo "::warning::WARN: $bin stripped $sz B exceeds trigger #1 line 5505024 B"
+  [ "$sz" -le 5505024 ] || { echo "FAIL: $bin exceeds the v2.0.0 hard limit 5505024 B (5.25 MiB)"; exit 1; }
+  [ "$sz" -le 5324984 ] || echo "::warning::WARN: $bin stripped $sz B exceeds the v2.0.0 warn line 5324984 B"
 done
 
 echo "== gate 4: mihomo -t v1.19.2 and v1.19.34 on the rendered config"
