@@ -277,6 +277,7 @@
       oom_count: num(oom.count) || 0,
       pending_tx: !!tx.pending_present, generation_id: tx.generation_id || '',
       data_refresh: viewRefresh(r.data_refresh),
+      version: typeof r.homenet_version === 'string' ? r.homenet_version : '',
       device: uci.core_type ? '内核 ' + uci.core_type : '',
       last_probe: null
     };
@@ -291,6 +292,8 @@
       raw: clone(l)
     };
   }
+
+  function hostOfURL(u) { const m = /^https:\/\/([^\/?#:]+)/.exec(u || ''); return m ? m[1] : ''; }
 
   /* the intent view: pools carry mode / via derived from their member nodes */
   function viewIntent(doc, secrets) {
@@ -309,7 +312,7 @@
       const v = { id: p.id, label: p.label || p.id, mode: mode, nodes: (p.members || []).slice(), strategy: p.strategy };
       if (mode === 'relay') v.via = vias[0] || '';
       /* v1.6.0: all members relay by one front role (adopted pools) -> show the role, not an empty upstream */
-      if (mode === 'relay' && !vias.length && roles.length === 1 && roles[0]) v.viaRole = roles[0];
+      if (mode === 'relay' && !vias.length && roles.length === 1 && roles[0]) { v.viaRole = roles[0]; v.via = 'role:' + roles[0]; }
       return v;
     });
     const ib = d.inbound || { enabled: false, lan_allow: [], listeners: [] };
@@ -318,6 +321,9 @@
       self_nodes: nodes.map(n => ({ id: n.id, region: n.region, mode: n.mode, label: n.label || n.id, via: viewVia(n.via) })),
       self_pools: pools,
       custom_rules: clone(d.custom_rules || []),
+      /* v2.1.0: custom rule sets (public url inline, or a vault ref for private links) */
+      rule_sets: (d.rule_sets || []).map(s => ({ id: s.id, label: s.label || '', behavior: s.behavior, format: s.format, url: s.url || '', url_ref: s.url_ref || '',
+        interval_s: s.interval_s || 0, host: s.url ? hostOfURL(s.url) : hostOf(s.url_ref) })),
       inbound: {
         enabled: !!ib.enabled, lan_allow: (ib.lan_allow || []).slice(),
         listeners: (ib.listeners || []).map(l => listenerView(l, hostOf))
@@ -347,6 +353,7 @@
     if (!o) return null;
     const v = {};
     if (o.role) { v.role = o.role; return v; }
+    if (o.region && !o.upstream) { v.region = o.region; return v; } /* v2.1.0: cross-subscription region failover */
     if (o.upstream) v[VIA_SUB_KEY] = o.upstream;
     if (o.region) v.region = o.region;
     return v;
@@ -376,6 +383,13 @@
         if (p.mode === 'relay' && p.via) { n.via = nextVia(n, p.via); n.mode = 'relay'; } else { n.mode = 'direct'; n.via = null; }
       });
     });
+    /* v2.1.0: rule sets are written only when edited (the view keeps url or url_ref) */
+    if (view.rule_sets && origView && JSON.stringify(view.rule_sets) !== JSON.stringify(origView.rule_sets)) {
+      d.rule_sets = view.rule_sets.map(s => { const x = { id: s.id, behavior: s.behavior, format: s.format };
+        if (s.url_ref) x.url_ref = s.url_ref; else x.url = s.url;
+        if (s.interval_s) x.interval_s = s.interval_s; if (s.label) x.label = s.label; return x; });
+      if (!d.rule_sets.length) delete d.rule_sets;
+    }
     /* v1.5.0 F: custom rules (ordered) are written only when edited */
     if (view.custom_rules && origView && JSON.stringify(view.custom_rules) !== JSON.stringify(origView.custom_rules)) d.custom_rules = clone(view.custom_rules);
     /* v1.5.0 E: node edits (mode / via / region / label) override the pool-level change of the same node */
@@ -433,6 +447,7 @@
      upstream by role and is mutually exclusive with an explicit upstream
      (intent schema), so an explicit pick replaces it (reported by viaRisks). */
   function nextVia(n, upstream) {
+    if (upstream.indexOf('role:') === 0) return { role: upstream.slice(5) }; /* v2.1.0: auto failover front */
     const v = (n.mode === 'relay' && n.via && typeof n.via === 'object') ? clone(n.via) : {};
     delete v.role;
     v[VIA_SUB_KEY] = upstream;

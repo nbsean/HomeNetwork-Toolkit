@@ -193,8 +193,12 @@ test('topbar shows runtime status; protocol metadata only in technical details',
   const det = page.locator('#techDetails');
   await expect(det).not.toHaveAttribute('open', '');
   await det.locator('summary').click();
-  await expect(det).toContainText('contract_max');
-  await expect(det).toContainText('vps_protocols');
+  /* v2.1.0: plain words, no protocol jargon */
+  await expect(det).toContainText('HomeNet 版本');
+  await expect(det).toContainText('2.1.0-1');
+  await expect(det).toContainText('与后端匹配');
+  await expect(det).not.toContainText('contract');
+  await expect(det).not.toContainText('vps_protocols');
 });
 
 test('ACME status comes from capabilities + node export + renew task result', async ({ page }) => {
@@ -395,7 +399,7 @@ test('A3 via: an upstream change keeps both pinned relay regions; the region war
   expect(nodes.n1).toMatchObject({ mode: 'direct', via: null });
 });
 
-test('A3 via: direct -> relay without a prior via writes only the upstream', async ({ page }) => {
+test('A3 via: direct -> relay without a prior via writes the auto front (v2.1.0 default; pinning stays optional)', async ({ page }) => {
   const sent = homenetCalls(page);
   await login(page, { hash: '#/routes' });
   await page.locator('.sel-mode').first().selectOption('relay');
@@ -403,8 +407,8 @@ test('A3 via: direct -> relay without a prior via writes only the upstream', asy
   await expect(page.locator('#viaRisk')).toHaveCount(0);
   await expect(page.locator('#vaApplyNow')).toBeVisible();
   const n1 = (sent.find((x) => x.m === 'intent_set')!.p.intent.self_nodes as any[]).find((n) => n.id === 'n1');
-  expect(n1).toMatchObject({ mode: 'relay', via: { airport: 's1' } });
-  expect(Object.keys(n1.via)).toEqual(['airport']);
+  expect(n1).toMatchObject({ mode: 'relay', via: { role: 'standard' } });
+  expect(Object.keys(n1.via)).toEqual(['role']);
 });
 
 test('CA fingerprint: write-only ca_sha256 on anytls / vless-ws-tls, hidden for hysteria2 / reality', async ({ page }) => {
@@ -1522,4 +1526,86 @@ test('v2.0.0 general settings: LightGBM toggle is stored only when on', async ({
   await page.click('#btnValidateApply');
   await expect.poll(() => sent.some((x) => x.m === 'intent_set')).toBe(true);
   expect(sent.find((x) => x.m === 'intent_set')!.p.intent.general.smart_lightgbm).toBe(true);
+});
+
+/* ---------------------------------------------------------------- v2.1.0 */
+test('v2.1.0 runtime card shows the HomeNet version', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page);
+  await expect(page.locator('#hnVersion')).toHaveText('HomeNet 2.1.0-1');
+});
+
+test('v2.1.0 rule sets: add (public inline, private to vault), batch import, delete removes its rule', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await page.click('#btnRsAdd');
+  await page.fill('#rsUrl', 'https://rules.example.invalid/List/non_ip/ai.conf');
+  await expect(page.locator('#rsId')).toHaveValue('ai');
+  await expect(page.locator('#rsPriv')).not.toBeChecked();
+  await page.selectOption('#rsTarget', 'AI');
+  await page.click('#rsSave');
+  await page.click('#btnRsBatch');
+  await page.fill('#rsBatch', 'https://rules.example.invalid/List/domainset/reject.conf,REJECT\nhttps://rules.example.invalid/api/v1/client/subscribe?token=abc,下载,dl_priv\nnot a line');
+  await page.click('#rsBatchSave');
+  await expect(page.locator('#rsBatchE')).toContainText('缺少 https 链接');
+  await page.fill('#rsBatch', 'https://rules.example.invalid/List/domainset/reject.conf,REJECT\nhttps://rules.example.invalid/sub/abc,成本优化出口,dl_priv');
+  await page.check('#rsBatchLate');
+  await page.click('#rsBatchSave');
+  await expect(page.locator('#cardRuleSets .item-row')).toHaveCount(3);
+  await expect(page.locator('#cardRuleSets')).toContainText('私密链接');
+  expect(sent.filter((x) => x.m === 'secret_set').map((x) => x.p.ref)).toEqual(['rs_dl_priv']);
+  await saveAll(page, sent);
+  const doc = intentOf(sent);
+  expect(doc.rule_sets).toEqual([
+    { id: 'ai', behavior: 'classical', format: 'text', url: 'https://rules.example.invalid/List/non_ip/ai.conf' },
+    { id: 'reject', behavior: 'domain', format: 'text', url: 'https://rules.example.invalid/List/domainset/reject.conf' },
+    { id: 'dl_priv', behavior: 'classical', format: 'text', url_ref: 'rs_dl_priv' }]);
+  expect(doc.custom_rules).toEqual([{ type: 'RULE-SET', value: 'ai', target: 'AI' }, { type: 'RULE-SET', value: 'reject', target: 'REJECT', late: true },
+    { type: 'RULE-SET', value: 'dl_priv', target: 'LOW_COST' }]);
+  expect(JSON.stringify(doc)).not.toContain('token=');
+});
+
+test('v2.1.0 long rule list: collapsed over 12, search and target filter, disable / late flags', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  for (let i = 0; i < 14; i++) {
+    await page.click('#btnAddRule');
+    await page.fill('#ruleValue', 'r' + i + '.example.invalid');
+    await page.selectOption('#ruleTarget', i % 2 ? 'REJECT' : 'DIRECT');
+    if (i === 3) { await page.check('#ruleOff'); await page.check('#ruleLate'); }
+    await page.click('#ruleSave');
+  }
+  await expect(page.locator('#cardRules .rule-row')).toHaveCount(12);
+  await expect(page.locator('#btnRulesMore')).toContainText('14');
+  await page.fill('#ruleQ', 'r1');
+  await expect(page.locator('#cardRules .rule-row')).toHaveCount(5); /* r1, r10..r13 */
+  await page.fill('#ruleQ', '');
+  await page.selectOption('#ruleT', 'REJECT');
+  await expect(page.locator('#cardRules .rule-row')).toHaveCount(7);
+  await page.selectOption('#ruleT', '');
+  await page.click('#btnRulesMore');
+  await expect(page.locator('#cardRules .rule-row')).toHaveCount(14);
+  await expect(page.locator('#cardRules .rule-row').nth(3)).toContainText('已停用');
+  await saveAll(page, sent);
+  expect(intentOf(sent).custom_rules[3]).toEqual({ type: 'DOMAIN-SUFFIX', value: 'r3.example.invalid', target: 'REJECT', late: true, disabled: true });
+});
+
+test('v2.1.0 relay via: auto failover is the default; auto + region writes {region}; fixed keeps one subscription', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await page.click('.btn-edit-node[data-id="n2"]');
+  await expect(page.locator('#nodeVia')).toHaveValue('s1');
+  await page.selectOption('#nodeVia', 'role:standard');
+  await page.click('#nodeSave');
+  await saveAll(page, sent);
+  expect(intentOf(sent).self_nodes[1].via).toEqual({ role: 'standard' });
+  await page.click('#modalCloseBtn');
+  await page.click('.btn-edit-node[data-id="n2"]');
+  await expect(page.locator('#nodeVia')).toHaveValue('role:standard');
+  await page.selectOption('#nodeViaRegion', 'JP');
+  await page.click('#nodeSave');
+  await expect(page.locator('#viewHost')).toContainText('多订阅故障切换');
 });

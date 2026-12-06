@@ -106,6 +106,8 @@ local flashes = {
 }
 local okstate = s and s.ok and type(s.runtime) == "table"
 local runtime = okstate and s.runtime or {}
+-- v2.1.0: installed homenet package version (status.homenet_version)
+local hn_version = okstate and type(s.homenet_version) == "string" and s.homenet_version ~= "" and s.homenet_version or nil
 %>
 <style>
 #hn-card{--bg:#f3f5f9;--surface:#fff;--border:#e3e8f0;--text:#111827;--text-2:#374151;--text-3:#546173;--accent:#3451c7;--accent-hover:#2a43a8;--green:#15803d;--green-soft:rgba(22,163,74,.10);--amber:#b45309;--amber-soft:rgba(217,119,6,.10);--red:#b91c1c;--red-soft:rgba(220,38,38,.09);--input-bg:#fff;--switch-off:#cbd5e1;--on-accent:#fff;
@@ -172,6 +174,7 @@ font-family:system-ui,-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft 
 		<% if okstate then %>
 		<dt><%:当前代际%></dt><dd><code><%=util.pcdata(generation or "尚未生成")%></code></dd>
 		<dt><%:配置模式%></dt><dd><%=util.pcdata(mode)%></dd>
+		<% if hn_version then %><dt><%:HomeNet 版本%></dt><dd id="hn-version"><%=util.pcdata(hn_version)%></dd><% end %>
 		<% end %>
 		<% if a_ok then %>
 		<dt><%:安全审计%></dt><dd><%:失败%> <strong><%=util.pcdata(v(a.summary.fail))%></strong> · <%:告警%> <strong><%=util.pcdata(v(a.summary.warn))%></strong></dd>

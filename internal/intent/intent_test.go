@@ -235,7 +235,6 @@ func TestValidateRejectsConflictingCombinations(t *testing.T) {
 		{func(m map[string]any) { sec(sec(m, "sensitive"), "ai")["fallback"] = "PROXY" }, "sensitive.ai.fallback", vault.CodeConflict},
 		{func(m map[string]any) { sec(sec(m, "sensitive"), "ai")["fallback"] = "DIRECT" }, "sensitive.ai.fallback", vault.CodeEnum},
 		{func(m map[string]any) { sec(m, "sensitive")["ai"] = "DIRECT" }, "sensitive.ai", vault.CodeType},
-		{func(m map[string]any) { sec(m, "general")["find_process_mode"] = "off" }, "custom_rules[3].type", vault.CodeConflict},
 		{func(m map[string]any) { item(m, "custom_rules", 0)["no_resolve"] = true }, "custom_rules[0].no_resolve", vault.CodeConflict},
 		{func(m map[string]any) { item(m, "custom_rules", 0)["type"] = "MATCH" }, "custom_rules[0].type", vault.CodeEnum},
 		{func(m map[string]any) { item(m, "custom_rules", 0)["type"] = "AND" }, "custom_rules[0].type", vault.CodeEnum},

@@ -136,6 +136,16 @@ func planRegions(doc map[string]any) []string {
 	return out
 }
 
+// regionFailover (v2.1.0) is the dialer of a {region} relay: the cross-
+// subscription <R>-主备 fallback with N>=2 subscriptions, the single
+// subscription's region group with N=1.
+func (p *plan) regionFailover(region string) string {
+	if len(p.subs) == 1 {
+		return regionGroup(region, p.subs[0].id)
+	}
+	return regionTable[regionRow(region)].flag + " " + region + backupSuffix
+}
+
 func regionGroup(region, id string) string {
 	return regionTable[regionRow(region)].flag + " " + region + "-" + id
 }
@@ -150,6 +160,8 @@ func (p *plan) selfNode(m map[string]any) selfNode {
 			n.dialer = gLow
 		case asStr(via["role"]) != "":
 			n.dialer = gStd
+		case asStr(via["region"]) != "" && asStr(via["airport"]) == "":
+			n.dialer = p.regionFailover(asStr(via["region"])) // v2.1.0
 		case asStr(via["region"]) != "":
 			n.dialer = regionGroup(asStr(via["region"]), asStr(via["airport"]))
 		default:
@@ -321,6 +333,7 @@ func (p *plan) businessGroups(m *model) {
 	}
 	sel(gChina, "DIRECT", gProxies)
 	sel(gNoMatch, gProxies, "DIRECT")
+	m.addGroup(group{name: gDownload, typ: "fallback", proxies: []string{gProxies, "DIRECT"}})
 }
 
 // DefaultEgress is the configured member list of Proxies for a valid v4
@@ -343,10 +356,18 @@ func (p *plan) expectOf() expect {
 // list (already resolved from the vault, "" when none). quicReject is
 // always first.
 func (p *plan) rules(doc map[string]any, personal string) []taggedRule {
-	out := []taggedRule{{segCustom, quicReject}}
+	out := []taggedRule{{segCustom, quicReject}, {segCustom, innerDownload}}
 	add := func(seg uint8, s string) { out = append(out, taggedRule{seg, s}) }
+	var late []string // v2.1.0: custom rules placed after C3-C6 (C8 slot)
 	for _, r := range asList(doc["custom_rules"]) {
-		add(segCustom, customRule(asMap(r)))
+		m := asMap(r)
+		switch {
+		case m["disabled"] == true:
+		case m["late"] == true:
+			late = append(late, customRule(m))
+		default:
+			add(segCustom, customRule(m))
+		}
 	}
 	for _, t := range asList(doc["tunnels"]) {
 		for _, c := range asList(asMap(t)["cidrs"]) {
@@ -367,6 +388,12 @@ func (p *plan) rules(doc map[string]any, personal string) []taggedRule {
 				add(segPersonal, personalRule(d))
 			}
 			personal = ""
+		}
+		if r.seg >= segAdblock && late != nil {
+			for _, s := range late {
+				add(segAdblock, s)
+			}
+			late = nil
 		}
 		add(r.seg, r.text)
 	}

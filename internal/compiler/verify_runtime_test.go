@@ -181,7 +181,7 @@ func TestVerifyRuntimeFW3SingleURLTestSmartPasses(t *testing.T) {
 	for _, g := range newPlan(md.Intent.Doc).build().groups {
 		types[g.typ]++
 	}
-	if len(types) != 3 || types["url-test"] != 1 || types["fallback"] != 8 || types["select"] != 6 {
+	if len(types) != 3 || types["url-test"] != 1 || types["fallback"] != 9 || types["select"] != 6 { // v2.1.0: + the download group
 		t.Fatalf("fixture shape: %v", types)
 	}
 	run := retype(t, text, "✈️ S-a", "url-test", "smart")

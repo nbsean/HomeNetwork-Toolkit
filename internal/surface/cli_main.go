@@ -38,6 +38,7 @@ var cliRoutes = [...]cliRoute{
 	{"backup", modeNative, cmdBackup},
 	{"refresh", modeNative, cmdRefresh}, // v2.0.0 data refresh
 	{"cron", modeNative, cmdCron},
+	{"tidy", modeNative, cmdTidy}, // v2.1.0 rule cleanup (CLI only)
 	{"help", modeNative, cmdHelp},
 	{"-h", modeNative, cmdHelp},
 	{"--help", modeNative, cmdHelp},

@@ -286,10 +286,46 @@ func guardOutput(body map[string]any) (map[string]any, bool) {
 	}
 	v, err := intent.DecodeJSON(b)
 	m, isObj := v.(map[string]any)
-	if err != nil || !isObj || !redactIdentity(m) {
+	if err != nil || !isObj || !redactIdentity(withoutPublicSets(m)) {
 		return nil, false
 	}
 	return m, true
+}
+
+// withoutPublicSets (v2.1.0) is a shallow view of body whose intent.rule_sets
+// entries drop a url that intent.PublicRuleSetURL accepts: the only URL an
+// output may carry, and only at that path. Every other string is unchanged.
+func withoutPublicSets(m map[string]any) map[string]any {
+	doc, _ := m["intent"].(map[string]any)
+	sets, _ := doc["rule_sets"].([]any)
+	if len(sets) == 0 {
+		return m
+	}
+	cp := make([]any, len(sets))
+	for i, x := range sets {
+		e, _ := x.(map[string]any)
+		if u, ok := e["url"].(string); ok && intent.PublicRuleSetURL(u) {
+			c := map[string]any{}
+			for k, v := range e {
+				if k != "url" {
+					c[k] = v
+				}
+			}
+			x = c
+		}
+		cp[i] = x
+	}
+	d := map[string]any{}
+	for k, v := range doc {
+		d[k] = v
+	}
+	d["rule_sets"] = cp
+	o := map[string]any{}
+	for k, v := range m {
+		o[k] = v
+	}
+	o["intent"] = d
+	return o
 }
 
 func redactIdentity(v any) bool {

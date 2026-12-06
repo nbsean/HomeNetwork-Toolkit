@@ -22,6 +22,13 @@ const (
 	gStream     = "海外流媒体"
 	gChina      = "中国"
 	gNoMatch    = "NO-MATCH"
+	// gDownload (v2.1.0) carries every download the core makes itself
+	// (rule sets, GeoIP / GeoSite / ASN, the LightGBM model): through the
+	// proxies while they work, DIRECT when none does (dead nodes, cold start).
+	gDownload = "⬇️ 下载回退"
+	// downloadInterval: the download group probes eagerly (lazy false) so a
+	// dead proxy is seen before the first download, at a cheap fixed pace.
+	downloadInterval = "120"
 
 	subGroupPrefix  = "✈️ S-"
 	selfGroupPrefix = "🛡️ 自建"
@@ -120,6 +127,11 @@ type staticRule struct {
 // is counted in C1. Outbound transports (hysteria2 UDP) are dialled
 // by the core itself and never matched by rules.
 const quicReject = "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"
+
+// innerDownload (v2.1.0) follows rule 0: connections the core opens itself
+// (resource downloads; Mihomo metadata type INNER) use gDownload. Client
+// traffic never has that type. Counted in C1 like quicReject.
+const innerDownload = "IN-TYPE,INNER," + gDownload
 
 // staticRules are the fixed segments (C3, C5-C10) in order. C1, C2 and C4
 // are generated from intent.json and the vault.

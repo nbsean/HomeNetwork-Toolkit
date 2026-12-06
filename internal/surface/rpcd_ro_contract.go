@@ -31,7 +31,7 @@ const (
 func contractCapsFields() string {
 	return `"acme":true,"ca_fingerprint":true,` +
 		`"ca_fingerprint_protocols":["` + strings.Join(vault.CAPinProtocols(), `","`) + `"],` +
-		`"network_preset":true,"probe_scope":true,"smart_toggle":true,"vps_cleanup":true,"web_config":true,"adopt":true,"rule_sets":true,"data_refresh":true,"smart_lightgbm":true,` +
+		`"network_preset":true,"probe_scope":true,"smart_toggle":true,"vps_cleanup":true,"web_config":true,"adopt":true,"rule_sets":true,"data_refresh":true,"smart_lightgbm":true,"rule_sets_inline":true,"via_auto":true,` +
 		`"vps_protocols":["` + strings.Join(nezha.DeployProtocols(), `","`) + `"]`
 }
 

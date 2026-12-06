@@ -268,6 +268,7 @@ func Status(cfg platform.Config) map[string]any {
 		"warnings":     w.array(),
 		"env":          EnvSummary(cfg.EnvCheckCache, time.Now()),
 		"data_refresh": dataRefreshObject(), // v2.0.0
+		"homenet_version": PackageVersion(), // v2.1.0
 	}
 }
 

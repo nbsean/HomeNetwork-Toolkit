@@ -205,7 +205,8 @@ type adRuleSet struct {
 	ID       string `json:"id"`
 	Behavior string `json:"behavior"`
 	Format   string `json:"format"`
-	Ref      string `json:"url_ref"`
+	Ref      string `json:"url_ref,omitempty"`
+	URL      string `json:"url,omitempty"` // v2.1.0: public sets stay inline
 	Interval int    `json:"interval_s,omitempty"`
 }
 
@@ -481,9 +482,11 @@ func (a *adoptCtx) ruleSets() ([]adRuleSet, map[string]string) {
 				a.drop("rule_set:"+name, "rule_set", DropSignoff, "unsupported_provider", 1)
 			default:
 				id := uniqueAdoptID(name, "rs", used, 29)
-				ref := "rs_" + id
-				a.creds = append(a.creds, intent.NewCred{Ref: ref, Cred: vault.Cred{Type: vault.TypeURL, Value: url}})
-				s := adRuleSet{ID: id, Behavior: row.Behavior, Format: row.Format, Ref: ref}
+				s := adRuleSet{ID: id, Behavior: row.Behavior, Format: row.Format, URL: url}
+				if !intent.PublicRuleSetURL(url) { // v2.1.0: only private / tokenized sets go to the vault
+					s.URL, s.Ref = "", "rs_"+id
+					a.creds = append(a.creds, intent.NewCred{Ref: s.Ref, Cred: vault.Cred{Type: vault.TypeURL, Value: url}})
+				}
 				if row.Interval >= 3600 && row.Interval <= 604800 {
 					s.Interval = row.Interval
 				}

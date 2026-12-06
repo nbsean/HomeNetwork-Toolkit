@@ -88,3 +88,36 @@ func TestCustomRuleSetsAbsentKeepsText(t *testing.T) {
 		t.Fatal("no custom provider expected")
 	}
 }
+
+// v2.1.0: an inline (public) rule set URL is emitted as is; disabled custom
+// rules are not emitted; late ones land after the built-in domestic tiers
+// (C3-C6) and before C9; PROCESS-NAME with find_process_mode off is a warning.
+func TestRuleSetInlineLateDisabled(t *testing.T) {
+	d := ruleSetDoc()
+	item := func(k string, i int) map[string]any { return d[k].([]any)[i].(map[string]any) }
+	delete(item("rule_sets", 1), "url_ref")
+	item("rule_sets", 1)["url"] = "https://" + rsCanaryHost + "/inline/apple.list"
+	item("custom_rules", 1)["late"] = true
+	item("custom_rules", 2)["disabled"] = true
+	d["custom_rules"] = append(d["custom_rules"].([]any), map[string]any{"type": "PROCESS-NAME", "value": "agent-x", "target": "DIRECT"})
+	d["general"].(map[string]any)["find_process_mode"] = "off"
+	v := mustCompile(t, ruleSetMode(t, d))
+	text := string(v.text)
+	if !strings.Contains(text, `url: "https://`+rsCanaryHost+`/inline/apple.list"`) {
+		t.Fatal("inline url not emitted")
+	}
+	if strings.Contains(text, "cn.example") {
+		t.Fatal("disabled rule emitted")
+	}
+	late, cn, bili := strings.Index(text, "RULE-SET,u-apple_cdn,"), strings.Index(text, "RULE-SET,cn_domain,"), strings.Index(text, "RULE-SET,bilibili_domain,")
+	if late < 0 || !(bili < late && late < cn) {
+		t.Fatalf("late rule position: late=%d bilibili=%d cn=%d", late, bili, cn)
+	}
+	warn := false
+	for _, f := range v.Findings() {
+		warn = warn || f.Code == "process_mode_off" && f.Severity == sevWarn
+	}
+	if !warn {
+		t.Fatalf("process_mode_off warning missing: %v", v.Findings())
+	}
+}

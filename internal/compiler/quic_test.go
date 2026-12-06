@@ -55,8 +55,8 @@ func TestCompileQUICRejectIsRuleZero(t *testing.T) {
 				t.Fatalf("%s: %s at %d", profile, lan, i)
 			}
 		}
-		if v.Stats().Rules["ops_custom"] != 3 {
-			t.Fatalf("%s: stats ops_custom = %d, want 2 custom + quicReject", profile, v.Stats().Rules["ops_custom"])
+		if v.Stats().Rules["ops_custom"] != 4 { // v2.1.0: + the inner download rule
+			t.Fatalf("%s: stats ops_custom = %d, want 2 custom + quicReject + innerDownload", profile, v.Stats().Rules["ops_custom"])
 		}
 	}
 }

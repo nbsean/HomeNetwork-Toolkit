@@ -23,7 +23,7 @@ func TestNetworkPresetWeakFloorAndTolerance(t *testing.T) {
 		eff := max(health, 600)
 		urlTest := 0
 		for _, b := range groupBlocks(t, text) {
-			if strings.Contains(b, "\n    type: select\n") {
+			if strings.Contains(b, "\n    type: select\n") || isDownloadBlock(b) {
 				continue
 			}
 			name, _, _ := strings.Cut(b, "\n")

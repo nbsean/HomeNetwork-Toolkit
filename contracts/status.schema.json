@@ -77,6 +77,7 @@
       "additionalProperties": true
     },
     "env": { "type": "object" },
+    "homenet_version": { "type": "string", "description": "v2.1.0: installed homenet package version (\"\" when unknown)" },
     "data_refresh": {
       "type": "object",
       "required": ["scheduled", "last"],

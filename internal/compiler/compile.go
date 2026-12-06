@@ -76,6 +76,7 @@ func CompileEnv(md Mode, skeleton []byte, env Env) (Validated, error) {
 	m.pruneRegionGroups() // B1: after rules + sub-rules, before every check
 	exp := p.expectOf()
 	fs := append(checkModel(m, exp, ""), checkRuleOrder(rules)...)
+	fs = append(fs, processModeOff(doc)...)
 	if hasFail(fs) {
 		return Validated{}, &CompileError{fs}
 	}
@@ -200,4 +201,18 @@ func recheckDNS(text []byte, exp expect, want []string, subs map[string][]string
 		}
 	}
 	return fs
+}
+
+// processModeOff (v2.1.0) warns when an enabled PROCESS-NAME rule cannot
+// match because general.find_process_mode is off (non-blocking).
+func processModeOff(doc map[string]any) []Finding {
+	if asStr(asMap(doc["general"])["find_process_mode"]) != "off" {
+		return nil
+	}
+	for i, r := range asList(doc["custom_rules"]) {
+		if m := asMap(r); m["type"] == "PROCESS-NAME" && m["disabled"] != true {
+			return []Finding{{"process_mode_off", sevWarn, "custom_rules[" + itoa(i) + "].type"}}
+		}
+	}
+	return nil
 }

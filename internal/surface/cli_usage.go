@@ -20,6 +20,7 @@ const cliUsage = `HomeNetwork-Toolkit 统一运维入口 (homenet)
   backup list | verify <快照> | prune [--keep N]   快照列表 / 校验 / 清理
   refresh                                  立即经控制器更新 GeoIP / GeoSite（Smart 内核且开启 LightGBM 时含模型）
   cron install | remove | status           每周数据更新任务（默认安装）
+  tidy [--json] [--apply]                  预览（或执行）自定义规则整理：公开规则集链接移出凭据库、删除重复规则
   probe [配置]                             对生效配置执行一次探活
 
 配置与凭据:

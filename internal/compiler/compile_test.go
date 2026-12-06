@@ -32,7 +32,7 @@ func TestCompileTwoSubscriptionsGroupsAndProviders(t *testing.T) {
 			t.Errorf("unreferenced region group %s must be pruned", gone)
 		}
 	}
-	if strings.Count(text, "lazy: false") != 0 || strings.Contains(text, "include-all") {
+	if strings.Count(text, "lazy: false") != 1 || strings.Contains(text, "include-all") { // v2.1.0: only the download group
 		t.Fatal("every provider and group must be lazy, no include-all")
 	}
 	// Global fallback weight: standard (a) before low_cost (b).

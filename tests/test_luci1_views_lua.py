@@ -120,7 +120,7 @@ local ENV_OK = { v = 1, ok = true, code = "ok" }
 local DATA = {
 	status = { ok = true, envelope = ENV_OK, contract = 3, config = { state = "configured", loaded_state = "loaded" },
 		runtime = { state = "running", pid = 4242 }, memory = {}, oom = { count = 0 },
-		uci = {}, tx = { state = "unknown", generation_id = "TXGEN_MARK" } },
+		uci = {}, tx = { state = "unknown", generation_id = "TXGEN_MARK" }, homenet_version = "9.8.7-6" },
 	audit_v4 = { ok = true, envelope = ENV_OK, mode = "v4", generation_id = "GEN_MARK",
 		summary = { fail = 2, warn = 3, info = 0 }, findings = {} },
 }
@@ -350,7 +350,7 @@ class TestLuci1ViewsLua(unittest.TestCase):
         # T-C v1.3 S2-C: the overview card shows runtime state, generation,
         # mode and the audit_v4 fail/warn counts (CFG_STATE_MARK and the PID
         # left with the old overview tables).
-        marks = {OVERVIEW_HTM: ["运行中", "GEN_MARK", "由 HomeNet 管理", "<strong>2</strong>", "<strong>3</strong>", NO_WEB_TEXT]}
+        marks = {OVERVIEW_HTM: ["运行中", "GEN_MARK", "由 HomeNet 管理", "<strong>2</strong>", "<strong>3</strong>", NO_WEB_TEXT, "9.8.7-6"]}  # v2.1.0: + version
         for view in VIEWS:
             with self.subTest(view=os.path.basename(view)):
                 res = self._render(view, "authorized")

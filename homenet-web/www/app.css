@@ -364,10 +364,9 @@ button, input, select, textarea { font-family: inherit; font-size: 13.5px; color
 
 /* 流量走向图 */
 .flow-row {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
   gap: 10px 16px;
   padding: 13px 0;
   border-top: 1px solid var(--border);
@@ -380,7 +379,9 @@ button, input, select, textarea { font-family: inherit; font-size: 13.5px; color
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
+  max-width: 62vw;
 }
 .flow-chip {
   padding: 4px 10px;
@@ -969,3 +970,14 @@ a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visibl
 @media (min-width: 640px) { .card-head > div:first-child { flex: 1 1 0; min-width: 0; } }
 /* v1.6.0 G: short identifiers / pill + value cells never break */
 .nowrap { white-space: nowrap; }
+/* v2.1.0: long lists */
+.list-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.list-tools .input { flex: 1 1 220px; width: auto; }
+.list-tools .select { width: auto; }
+.item-row.muted { opacity: .55; }
+@media (max-width: 720px) {
+  .flow-row { grid-template-columns: 1fr; }
+  .flow-chain { flex-direction: column; align-items: flex-start; max-width: none; gap: 2px; }
+  .flow-arrow { transform: rotate(90deg); padding-left: 14px; }
+  .tech-details dd { margin-bottom: 8px; color: var(--text); }
+}
