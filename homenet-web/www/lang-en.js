@@ -4,6 +4,8 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "正在生效": "Applying",
+    "请等待完成…": "please wait until it finishes…",
     "不会从其他 IP 出去": "traffic never exits through another IP",
     "全部落地池": "All landing pools",
     "期间该服务暂时无法访问": "the service stays unavailable until a pool recovers",

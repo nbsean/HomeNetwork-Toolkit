@@ -477,7 +477,7 @@
       if (S.taskUnsub) S.taskUnsub();
       S.activeTask = { title: title, method: method, phase: '已提交', percent: 6, state: 'running',
         elapsed: 0, timeout: 0, logs: [], logExpanded: false, result: null };
-      renderTaskBanner();
+      renderTaskBanner(); renderDirtyBar();
       S.taskUnsub = api.subscribeTask(r.task_id, (snap, err) => {
         if (err) { showError(err); return; }
         const t = S.activeTask; if (!t) return;
@@ -492,7 +492,7 @@
           if (opts.onDone) opts.onDone(snap);
           refreshAfterTask();
         }
-        renderTaskBanner();
+        renderTaskBanner(); renderDirtyBar();
         if (opts.onUpdate) opts.onUpdate(snap);
       });
       return r;
@@ -527,21 +527,24 @@
   function taskRunning() { return !!(S.activeTask && S.activeTask.state === 'running'); }
 
   /* ---------------------------------------------------------------- 8. dirty bar (template component) */
+  /* v2.1.3: while a task runs (or an apply is being submitted) the bar stays visible but locked: a second
+     check-and-apply or a discard during an apply would race the running transaction */
   function renderDirtyBar() {
     const host = $('dirtyBarHost');
     const n = dirtyCount();
-    if (n <= 0 || !api.isAuthed()) { host.innerHTML = ''; return; }
+    const busy = !!S.submitting || (taskRunning() && S.activeTask.method === 'task_start_apply');
+    if ((n <= 0 && !busy) || !api.isAuthed()) { host.innerHTML = ''; return; }
     const spof = relaySpof(S.draft);
     host.innerHTML =
       '<div class="dirty-bar">' +
         '<div class="dirty-bar-inner">' +
           '<div style="display:flex;align-items:center;gap:8px;min-width:0;">' +
             '<span class="dot amber"></span>' +
-            '<span>有 <strong>' + n + '</strong> 项修改未生效' + (spof ? ' · <span style="color:var(--amber);">含 relay_spof 告警</span>' : '') + '</span>' +
+            '<span>' + (busy ? '正在生效，请等待完成…' : '有 <strong>' + n + '</strong> 项修改未生效' + (spof ? ' · <span style="color:var(--amber);">含 relay_spof 告警</span>' : '')) + '</span>' +
           '</div>' +
           '<div class="dirty-actions">' +
-            '<button type="button" class="btn sm" id="btnDiscardDraft">放弃修改</button>' +
-            '<button type="button" class="btn primary sm" id="btnValidateApply">检查并生效</button>' +
+            '<button type="button" class="btn sm" id="btnDiscardDraft"' + (busy ? ' disabled' : '') + '>放弃修改</button>' +
+            '<button type="button" class="btn primary sm" id="btnValidateApply"' + (busy ? ' disabled' : '') + '>检查并生效</button>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -714,7 +717,9 @@
         const params = cand ? { generation_id: cand } : {};
         if (S.window && hasCap('adopt')) params.confirm_window = '1';
         applying = true;
+        S.submitting = true;
         closeModal();
+        renderDirtyBar();
         runTask('应用策略代际 ' + cand + '（task_start_apply）', 'task_start_apply', params, {
           onDone: (snap) => {
             if (snap.result && snap.result.code === 'APPLY_FAILED_RESTORED') {
@@ -731,7 +736,7 @@
               else toast('应用未成功：' + (snap.result_code || snap.state) + (snap.reason ? ' · ' + reasonText(snap.reason) : ''));
             }
           }
-        }).catch(showError);
+        }).catch(showError).then(() => { S.submitting = false; renderDirtyBar(); }); /* the running task keeps the bar locked from here */
       });
     }
 

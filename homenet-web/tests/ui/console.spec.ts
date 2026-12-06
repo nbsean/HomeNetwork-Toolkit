@@ -1644,3 +1644,27 @@ test('v2.1.1 landing pools by use: four rows, per-use edit, refuse / proxy writt
   expect(doc.general.default_landing_pool).toBe('p2');
   expect(doc.general.low_cost_pool).toBeNull();
 });
+
+test('v2.1.3 while an apply runs, the bottom bar is locked (no second check-and-apply, no discard)', async ({ page }) => {
+  await reset(page, { caps: true, taskPolls: 6 });
+  const starts: string[] = [];
+  page.on('request', (r: Request) => {
+    if (!r.url().endsWith('/ubus')) return;
+    const b = JSON.parse(r.postData() || '{}');
+    if (b.params?.[1] === 'homenet' && String(b.params[2]).startsWith('task_start_')) starts.push(b.params[2]);
+  });
+  await login(page, { hash: '#/routes' });
+  await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
+  await page.click('#btnValidateApply');
+  await page.check('#chkSpofAck');
+  await page.click('#vaApplyNow');
+  await expect(page.locator('#modalHost')).toBeEmpty();
+  await expect(page.locator('#btnValidateApply')).toBeDisabled();
+  await expect(page.locator('#btnDiscardDraft')).toBeDisabled();
+  await expect(page.locator('#dirtyBarHost')).toContainText('正在生效');
+  await page.locator('#btnValidateApply').click({ force: true });
+  await expect(page.locator('#modalHost')).toBeEmpty();
+  await expect(page.locator('.task-banner.ok')).toBeVisible();
+  expect(starts.filter((m) => m === 'task_start_apply')).toHaveLength(1);
+  await expect(page.locator('#dirtyBarHost')).toBeEmpty(); /* applied: no pending changes left */
+});
