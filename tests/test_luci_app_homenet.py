@@ -39,7 +39,6 @@ CONSOLE_JS = os.path.join(APP_DIR, "htdocs", "luci-static", "resources", "view",
 CONTROLLER_LUA = os.path.join(APP_DIR, "root", "usr", "lib", "lua", "luci", "controller", "homenet.lua")
 OVERVIEW_HTM = os.path.join(APP_DIR, "root", "usr", "lib", "lua", "luci", "view", "homenet", "overview.htm")
 README = os.path.join(APP_DIR, "README.md")
-TEMPLATE = os.path.join(REPO_ROOT, "openclash", "OpenClash-v3.1.2-Final.example.yaml")
 
 ALL_SOURCES = [
     MAKEFILE,
@@ -909,23 +908,6 @@ class TestLuciAppHomenet(unittest.TestCase):
             self.assertEqual(status["tx"]["source"], base + "/txstate.json")
             self.assertNotIn("\t", raw)
             self.assertNotIn("\x01", raw)
-
-    def test_protected_pool_template_contract(self) -> None:
-        # Read-only guard: the two protected pools stay fallback + REJECT +
-        # use: landing_nodes. Never modifies the template.
-        tpl = _read(TEMPLATE)
-        for pool_name in (RELAY_POOL, DIRECT_POOL):
-            marker = f'- name: "{pool_name}"'
-            self.assertIn(marker, tpl, pool_name)
-            start = tpl.index(marker)
-            nxt = tpl.find("- name:", start + 1)
-            block = tpl[start:nxt if nxt != -1 else len(tpl)]
-            self.assertIn("type: fallback", block, pool_name)
-            self.assertIn("use:", block, pool_name)
-            self.assertIn("- landing_nodes", block, pool_name)
-            self.assertIn("proxies:", block, pool_name)
-            self.assertIn("- REJECT", block, pool_name)
-            self.assertNotIn("- DIRECT", block, pool_name)
 
     def test_sources_are_pure_lf(self) -> None:
         for path in ALL_SOURCES:

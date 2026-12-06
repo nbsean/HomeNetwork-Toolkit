@@ -329,13 +329,7 @@ func TestSafeRestoreRestoresAndRemovesManagedAbsent(t *testing.T) {
 		}
 	}
 	ruleLink := filepath.Join(target, "rule_provider", "high_risk_custom.yaml")
-	created := cmdCreateSnapshot(backupDir, root, target, 0,
-		filepath.Join(target, "config", "openclash.yaml"),
-		filepath.Join(target, "landing_nodes.yaml"),
-		filepath.Join(target, "high_risk_custom.yaml"),
-		ruleLink,
-		filepath.Join(target, "secrets.yaml"),
-		root)
+	created := cmdCreateSnapshot(backupDir, root, target, 0, root, filepath.Join(target, "config", "openclash.yaml"), filepath.Join(target, "landing_nodes.yaml"), filepath.Join(target, "high_risk_custom.yaml"), ruleLink, filepath.Join(target, "secrets.yaml"))
 	if created.Code != 0 {
 		t.Fatalf("create-snapshot failed: %q", created.ErrText)
 	}

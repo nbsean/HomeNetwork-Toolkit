@@ -114,7 +114,7 @@ func TestTC_CorePrecheckEnvLowMemoryKnobs(t *testing.T) {
 	e, s := b.engine(true)
 	defer e.Close()
 	e.Env.CoreBin = core
-	if !e.corePrecheck(context.Background(), b.liveCfg, b.liveLand, filepath.Join(b.sec, "high_risk_custom.yaml")) {
+	if !e.corePrecheck(context.Background(), b.liveCfg) {
 		t.Fatalf("precheck failed:\n%s", s.text())
 	}
 	raw, err := os.ReadFile(dump)

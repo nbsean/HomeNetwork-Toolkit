@@ -27,13 +27,14 @@ func TestCLISignalCleansPrecheckTemp(t *testing.T) {
 	}{{syscall.SIGINT, "INT", 130}, {syscall.SIGTERM, "TERM", 143}} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := newCLIBox(t)
+			b.writeIntent(t)
 			tmp := t.TempDir()
 			pidFile := filepath.Join(b.root, "core.pid")
 			core := filepath.Join(b.root, "core-stub")
 			// sleep 53, not 30: internal/txn TestSyncWhileApplyHoldsLockExit1
 			// runs `pkill -f "sleep 30"` while packages test in parallel and
 			// would kill this stub early (same latent flake as T-FLAKE-1).
-			os.WriteFile(core, []byte("#!/bin/sh\necho $$ > '"+pidFile+"'\nexec sleep 53\n"), 0o755)
+			os.WriteFile(core, []byte("#!/bin/sh\n[ \"$1\" = -v ] && { echo \"Mihomo Meta v1.19.34 linux amd64\"; exit 0; }\necho $$ > '"+pidFile+"'\nexec sleep 53\n"), 0o755)
 			t.Cleanup(func() { killPidFile(pidFile) })
 			cmd := exec.Command(os.Args[0], "sync")
 			cmd.Env = append(append(os.Environ(), "SURFACE_TEST_AS_HOMENET=1"), b.env...)

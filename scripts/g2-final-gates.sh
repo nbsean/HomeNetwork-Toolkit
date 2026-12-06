@@ -21,64 +21,7 @@ for bin in ./homenet-amd64 ./homenet-arm64; do
   [ "$sz" -le 5505024 ] || echo "::warning::WARN: $bin stripped $sz B exceeds trigger #1 line 5505024 B"
 done
 
-echo "== gate 2: Go vs the frozen 102-case golden corpus (byte identical)"
-# PR-G4 C5: the live python-vs-binary dual run is gone (the binary keeps only
-# 3 __engine subcommands; python is deleted in the next commit).
-# PR-G4 (ruling C4-a.2): the same 102 cases against the python output frozen
-# in internal/policy/testdata/engine-golden.json, both through policy.RunEngine
-# (policy test binary) and through the real binary's __engine.
-go test -c -o "$TMP/policy.test" ./internal/policy
-python3 tests/engine_parity.py --go-test-binary "$TMP/policy.test" --workdir "$TMP/parity-golden" \
-  --golden internal/policy/testdata/engine-golden.json
-# PR-G4 C5 (ruling C4-e): the binary's __engine keeps only safe-restore /
-# create-snapshot / check-space; those cases run through the real binary and
-# the other frozen cases through the policy test dispatcher (102 in total).
-python3 tests/engine_parity.py --go-binary "$ROOT/homenet-amd64" --go-test-binary "$TMP/policy.test" \
-  --workdir "$TMP/parity-golden-bin" --golden internal/policy/testdata/engine-golden.json
-
-echo "== gate 3: former importlib files + test_transaction_atomicity.py against the Go binary"
-# PR-G4 C5: the python engine is gone, so the HOMENET_ENGINE=python|go dual
-# run collapses to one run; T-A tests drive the Go binary through
-# tests/helpers/homenet_bin.py and no case is excluded.
-FILES="tests/test_anytls_support.py tests/test_openclash_policy.py tests/test_hardening_blind_spots.py tests/test_gist_landing_mode.py tests/test_owrt_compat_fixes.py tests/test_p1_runtime.py tests/test_pull_vps.py tests/test_router_fusion.py tests/test_selfhost_failclosed.py tests/test_transaction_atomicity.py"
-mkdir -p "$TMP/dual"
-for f in $FILES; do
-  echo "--- $f"
-  HOMENET_GO_BINARY="$ROOT/homenet-amd64" python3 "$f" > "$TMP/dual/go-$(basename "$f").log" 2>&1 \
-    || { echo "FAIL: $f"; tail -n 80 "$TMP/dual/go-$(basename "$f").log"; exit 1; }
-  tail -n 3 "$TMP/dual/go-$(basename "$f").log"
-done
-
 echo "== gate 4: mihomo -t v1.19.2 and v1.19.34 on the rendered config"
-FIX="$TMP/mihomo"
-mkdir -p "$FIX/sec_providers" "$FIX/config"
-U1=11111111; U2=2222; U3=4333; U4=8444; U5=555555555555
-SECRETS="$FIX/sec_providers/secrets.yaml"
-{
-  echo 'controller_secret: "G2FinalStrongSecret123456"'
-  echo 'controller_bind: "127.0.0.1:9090"'
-  echo 'proxy_bind: "127.0.0.1"'
-  echo 'subscriptions:'
-  echo '  primary: "https://primary.example.invalid/sub"'
-  echo 'vps_nodes:'
-  echo '  - name: "LAX"'
-  echo '    region: "US"'
-  echo '    server: "198.51.100.10"'
-  echo '    port: "443"'
-  echo "    uuid: \"${U1}-${U2}-${U3}-${U4}-${U5}\""
-  echo '    sni: "www.microsoft.com"'
-  echo "    public_key: \"$(printf 'A%.0s' $(seq 1 43))\""
-  echo '    short_id: "01234567"'
-} > "$SECRETS"
-chmod 600 "$SECRETS"
-CFG="$FIX/config/rendered.yaml"
-# PR-G4 C5: Go render source (real sync in this private OPENCLASH_DIR).
-OPENCLASH_DIR="$FIX" SECRETS_FILE="$SECRETS" BACKUP_DIR="$FIX/backups" CORE_BIN="$FIX/no-core" \
-  MAIN_TPL="$ROOT/openclash/OpenClash-v3.1.2-Final.example.yaml" "$ROOT/homenet-amd64" sync
-GEN=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["generation_id"])' "$FIX/sec_providers/.staging/active-generation.json")
-cp "$FIX/sec_providers/.staging/generations/$GEN/OpenClash-v3.1.2-Final.yaml" "$CFG"
-cp "$FIX/sec_providers/.staging/generations/$GEN/landing_nodes.yaml" "$FIX/sec_providers/landing_nodes.yaml"
-test -s "$CFG"
 for ver in v1.19.2 v1.19.34; do
   bin="$TMP/mihomo-$ver"
   curl -fsSL --retry 3 -o "$bin.gz" \
@@ -87,8 +30,6 @@ for ver in v1.19.2 v1.19.34; do
   chmod 755 "$bin"
   "$bin" -v
 done
-# The rendered.yaml -t runs below, once the synthetic geodata exists, so it
-# is offline even if the template gains a GEOIP / GEOSITE rule (review P2).
 # PR-V2-3: v4 compiler output on both cores (synthetic fixtures written by
 # internal/compiler TestWriteCoreCheckFixtures). v1.19.2 has no trojan /
 # anytls inbound and no anytls outbound: those configs must be refused by
@@ -118,24 +59,13 @@ done
 # 'true' / yes / on, any case or indentation), so the synthetic geoip.metadb
 # is the GeoIP database each -t opens.
 GDRE="^[[:space:]]*[\"']?geodata-mode[\"']?[[:space:]]*:[[:space:]]*[\"']?(true|yes|on)[\"']?[[:space:]]*(#.*)?$"
-if grep -Eil "$GDRE" "$V4FIX"/cfg/*.yaml "$CFG"; then echo "FAIL: a config enables geodata-mode"; exit 1; fi
+if grep -Eil "$GDRE" "$V4FIX"/cfg/*.yaml; then echo "FAIL: a config enables geodata-mode"; exit 1; fi
 # self-check of the pattern on its own spellings (positive and negative)
 for v in 'geodata-mode: true' 'geodata-mode: "true"' "geodata-mode: 'true'" 'geodata-mode: yes' 'geodata-mode: On' '  "geodata-mode": TRUE'; do
   printf '%s\n' "$v" | grep -Eiq "$GDRE" || { echo "FAIL: geodata-mode guard misses: $v"; exit 1; }
 done
 for v in 'geodata-mode: false' 'geodata-mode: "false"' '# geodata-mode: true' 'geodata-mode-x: true'; do
   if printf '%s\n' "$v" | grep -Eiq "$GDRE"; then echo "FAIL: geodata-mode guard false positive: $v"; exit 1; fi
-done
-# rendered.yaml -t on both cores with the same synthetic databases in its -d
-# home: nothing is fetched and the databases stay byte-identical.
-cp "$V4FIX/GeoSite.dat" "$V4FIX/geoip.metadb" "$FIX/"
-RSUMS=$(cd "$FIX" && sha256sum GeoSite.dat geoip.metadb)
-for ver in v1.19.2 v1.19.34; do
-  "$TMP/mihomo-$ver" -t -d "$FIX" -f "$CFG" > "$FIX/t-$ver.log" 2>&1 || { tail -n 15 "$FIX/t-$ver.log"; echo "FAIL: mihomo $ver -t rendered.yaml"; exit 1; }
-  tail -n 2 "$FIX/t-$ver.log"
-  # HY2-F1: no -t of this gate may fetch anything (see dlguard below).
-  if grep -Eiq 'download' "$FIX/t-$ver.log"; then tail -n 15 "$FIX/t-$ver.log"; echo "FAIL: mihomo $ver -t rendered.yaml attempted a download"; exit 1; fi
-  [ "$(cd "$FIX" && sha256sum GeoSite.dat geoip.metadb)" = "$RSUMS" ] || { echo "FAIL: synthetic geodata changed during -t rendered.yaml"; exit 1; }
 done
 grep -q '^  - "GEOSITE,paypal@cn,DIRECT"$' "$V4FIX/cfg/v4-plain-base.yaml" \
   || { echo "FAIL: v4-plain-base.yaml lost its GEOSITE rule"; exit 1; }
@@ -217,38 +147,20 @@ for cfg in v4-plain.yaml v4-plain-base.yaml v4-selfhosted-base.yaml v4-wstls-bas
   v4t v1.19.34 "$cfg"
 done
 
-echo "== gate 5: native Go sync --dry-run maxrss <= 48 MiB"
+echo "== gate 5: native Go sync --dry-run maxrss <= 48 MiB (v4 intent)"
 SFIX="$TMP/sync"
-mkdir -p "$SFIX/oc/sec_providers" "$SFIX/oc/config" "$SFIX/backups"
-SSECRETS="$SFIX/oc/sec_providers/secrets.yaml"
-{
-  echo 'controller_secret: "G2FinalStrongSecret123456"'
-  echo 'controller_bind: "127.0.0.1:9090"'
-  echo 'proxy_bind: "127.0.0.1"'
-  echo 'subscriptions:'
-  echo '  primary: "https://primary.example.invalid/sub"'
-  echo 'vps_nodes:'
-  echo '  - name: "LAX"'
-  echo '    region: "US"'
-  echo '    server: "198.51.100.11"'
-  echo '    port: "443"'
-  echo "    uuid: \"${U1}-${U2}-${U3}-${U4}-${U5}\""
-  echo '    sni: "www.microsoft.com"'
-  echo "    public_key: \"$(printf 'A%.0s' $(seq 1 43))\""
-  echo '    short_id: "01234567"'
-} > "$SSECRETS"
-chmod 600 "$SSECRETS"
-export OPENCLASH_DIR="$SFIX/oc" BACKUP_DIR="$SFIX/backups"
-export MAIN_TPL="$ROOT/openclash/OpenClash-v3.1.2-Final.example.yaml"
-export SECRETS_FILE="$SSECRETS" HOMENET_SHARE_DIR="$ROOT"
-# PR-G4 C5: the bash homenet + HOMENET_ENGINE=go seam is gone; the native
-# binary is measured directly.
+mkdir -p "$SFIX/oc/config" "$SFIX/backups" "$SFIX/etc"
+export OPENCLASH_DIR="$SFIX/oc" BACKUP_DIR="$SFIX/backups" HOMENET_ETC="$SFIX/etc" HOMENET_SHARE_DIR="$ROOT" CORE_BIN="$SFIX/no-core"
+printf '%s' '{"ref":"sub_a","type":"url","value":"https://sub.example.invalid/x"}' | "$ROOT/homenet-amd64" __rpcd call secret_set | grep -q '"ok":true' || { echo "FAIL: fixture secret"; exit 1; }
+printf '%s' '{"ref":"node_a","type":"node","fields":{"protocol":"anytls","server":"203.0.113.9","port":"443","password":"G2SynthPw"}}' | "$ROOT/homenet-amd64" __rpcd call secret_set | grep -q '"ok":true' || { echo "FAIL: fixture node"; exit 1; }
+printf '%s' '{"base_revision":0,"intent":{"schema_version":1,"airports":[{"id":"s1","role":"standard","priority":1,"subscription_ref":"sub_a"}],"self_nodes":[{"id":"n1","region":"HK","node_ref":"node_a","mode":"direct","via":null}]}}' | "$ROOT/homenet-amd64" __rpcd call intent_set | grep -q '"ok":true' || { echo "FAIL: fixture intent"; exit 1; }
 /usr/bin/time -f '%M' -o "$SFIX/rss.txt" "$ROOT/homenet-amd64" sync --dry-run > "$SFIX/out.txt" 2> "$SFIX/err.txt" \
-  || { echo "FAIL: sync --dry-run"; cat "$SFIX/err.txt"; exit 1; }
+  || { echo "FAIL: sync --dry-run"; cat "$SFIX/out.txt" "$SFIX/err.txt"; exit 1; }
+grep -q 'I-5 复验通过' "$SFIX/out.txt" || { echo "FAIL: v4 compile not reached"; cat "$SFIX/out.txt"; exit 1; }
 maxrss=$(tail -n 1 "$SFIX/rss.txt")
 echo "sync --dry-run maxrss = ${maxrss} KB"
 [ "$maxrss" -le 49152 ] || { echo "FAIL: maxrss ${maxrss} KB > 48 MiB"; exit 1; }
-
+unset OPENCLASH_DIR BACKUP_DIR HOMENET_ETC HOMENET_SHARE_DIR CORE_BIN
 echo "== gate 6: IPKs - homenet per arch <=2.5 MiB (packaging/homenet/build-ipk.sh), luci-app-homenet builds"
 WORK="$TMP/ipk"
 mkdir -p "$WORK"

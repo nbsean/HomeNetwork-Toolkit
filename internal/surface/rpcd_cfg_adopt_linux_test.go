@@ -86,11 +86,14 @@ func TestAdoptPreviewReadOnlyAndRedacted(t *testing.T) {
 	}
 }
 
-func TestAdoptPreviewBlocksSelfProxy(t *testing.T) {
+// v2.0.0: router_self_proxy=1 (the stock OpenClash value) is kept and
+// signed off, never a blocker.
+func TestAdoptPreviewSelfProxySignoff(t *testing.T) {
 	a := newAdoptBox(t, "1")
 	rep := a.ok("adopt_preview", map[string]any{})["report"].(map[string]any)
-	if rep["blockers"] != float64(1) || rep["invariants"].(map[string]any)["router_self_proxy_ok"] != false {
-		t.Fatalf("router_self_proxy=1 must block: %v", rep["drops"])
+	so, _ := json.Marshal(rep["signoff"])
+	if rep["blockers"] != float64(0) || rep["invariants"].(map[string]any)["router_self_proxy_ok"] != false || !strings.Contains(string(so), "router_self_proxy_kept") {
+		t.Fatalf("router_self_proxy=1 must be a sign-off: blockers=%v signoff=%s", rep["blockers"], so)
 	}
 }
 
@@ -149,7 +152,7 @@ func TestAdoptPreviewReadsSelfHostedCache(t *testing.T) {
 	os.WriteFile(src, []byte(cfg), 0o600)
 	os.WriteFile(filepath.Join(a.ocDir, "main.yaml"), []byte(cfg), 0o600)
 	os.MkdirAll(filepath.Join(a.ocDir, "proxy_provider"), 0o700)
-	os.WriteFile(filepath.Join(a.ocDir, "proxy_provider", "self.yaml"), []byte("proxies:\n  - {name: \"US 01\", type: vmess, server: 198.51.100.99, port: 18080, uuid: " + strings.Join([]string{"11111111", "2222", "4333", "8444", "555555555555"}, "-") + ", alterId: 0, cipher: auto, network: http, http-opts: {method: GET, path: [\"/secret-path\"]}}\n"), 0o600)
+	os.WriteFile(filepath.Join(a.ocDir, "proxy_provider", "self.yaml"), []byte("proxies:\n  - {name: \"US 01\", type: vmess, server: 198.51.100.99, port: 18080, uuid: "+strings.Join([]string{"11111111", "2222", "4333", "8444", "555555555555"}, "-")+", alterId: 0, cipher: auto, network: http, http-opts: {method: GET, path: [\"/secret-path\"]}}\n"), 0o600)
 	rep := a.ok("adopt_preview", map[string]any{})["report"].(map[string]any)
 	b, _ := json.Marshal(rep)
 	if rep["blockers"] != float64(0) || strings.Contains(string(b), "198.51.100.99") || strings.Contains(string(b), "secret-path") || strings.Contains(string(b), "11111111") {

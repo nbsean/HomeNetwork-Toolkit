@@ -14,7 +14,7 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 )
 
-// v4 staging lives in <staging>/v4 (a directory the v3 staging cleanup
+// v4 staging lives in <staging>/v4 (a directory the old staging cleanup
 // never touches):
 //
 //	v4/active.json                      manifest of the generation awaiting apply

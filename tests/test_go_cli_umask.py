@@ -26,25 +26,8 @@ import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.environ.get("HOMENET_GO_BINARY") or os.environ.get("HOMENET_GO_BIN") or ""
-TPL = os.path.join(REPO, "openclash", "OpenClash-v3.1.2-Final.example.yaml")
-UUID = "-".join(["11111111", "2222", "4333", "8444", "555555555555"])
-
-SECRETS = (
-    'controller_secret: "UmaskSyntheticCtrl987654"\n'
-    'controller_bind: "127.0.0.1:9090"\n'
-    'proxy_bind: "127.0.0.1"\n'
-    "subscriptions:\n"
-    '  primary: "https://example.invalid/sub"\n'
-    "vps_nodes:\n"
-    '  - name: "LAX"\n'
-    '    region: "US"\n'
-    '    server: "us.example.invalid"\n'
-    '    port: "443"\n'
-    f'    uuid: "{UUID}"\n'
-    '    sni: "www.microsoft.com"\n'
-    f'    public_key: "{"M" * 43}"\n'
-    '    short_id: "01234567"\n'
-)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from helpers import v4_fixture  # noqa: E402
 
 
 def mode(p: str) -> int:
@@ -76,17 +59,16 @@ class TestGoBinaryUmask(unittest.TestCase):
         for d in (self.sec, self.cfg_dir, os.path.join(self.oc, "rule_provider"), os.path.join(t, "etc", "config"), self.bin):
             os.makedirs(d, exist_ok=True)
         os.chmod(self.sec, 0o700)
-        w(os.path.join(self.sec, "secrets.yaml"), SECRETS, 0o600)
-        self.live_cfg = os.path.join(self.cfg_dir, "OpenClash-v3.1.2-Final.yaml")
+        self.live_cfg = os.path.join(self.cfg_dir, "HomeNet-v4.yaml")
         w(self.live_cfg, "mixed-port: 7890\n# OLD\n", 0o600)
-        w(os.path.join(self.sec, "landing_nodes.yaml"), "proxies: []\n", 0o600)
         w(os.path.join(t, "etc", "config", "openclash"), "config openclash 'config'\n", 0o600)
         w(os.path.join(self.bin, "uci"), "#!/bin/sh\n[ \"$1\" = -q ] && { echo 0; exit 0; }\nexit 0\n", 0o755)
         w(os.path.join(self.bin, "openclash-init"), "#!/bin/sh\nexit 0\n", 0o755)
         self.env = dict(os.environ)
         self.env.update({
             "PATH": self.bin + os.pathsep + os.environ.get("PATH", ""),
-            "OPENCLASH_DIR": self.oc, "BACKUP_DIR": self.bdir, "MAIN_TPL": TPL,
+            "OPENCLASH_DIR": self.oc, "BACKUP_DIR": self.bdir, "HOMENET_ETC": os.path.join(t, "etc", "homenet"),
+            "HOMENET_SHARE_DIR": REPO,
             "CORE_BIN": os.path.join(self.bin, "absent-core"),
             "OPENCLASH_INIT": os.path.join(self.bin, "openclash-init"),
             "NETWORK_INIT": os.path.join(self.bin, "absent-network"),
@@ -98,6 +80,7 @@ class TestGoBinaryUmask(unittest.TestCase):
             "HOMENET_OPENCLASH_DIR": self.oc,
         })
         self.env.pop("HOMENET_IMPL", None)
+        v4_fixture.write_minimal_intent(BIN, self.env)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -117,13 +100,12 @@ class TestGoBinaryUmask(unittest.TestCase):
     def test_sync_generation_is_private_under_umask_022(self):
         p = self.go("sync")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        staging = os.path.join(self.sec, ".staging")
+        staging = os.path.join(self.sec, ".staging", "v4")
         self.assert_private_tree(staging)
         gens = os.listdir(os.path.join(staging, "generations"))
         self.assertEqual(len(gens), 1, gens)
         for name in os.listdir(os.path.join(staging, "generations", gens[0])):
             self.assertEqual(mode(os.path.join(staging, "generations", gens[0], name)), 0o600, name)
-        self.assertEqual(mode(os.path.join(staging, "active-generation.json")), 0o600)
 
     def test_apply_state_files_are_private_under_umask_022(self):
         self.assertEqual(self.go("sync").returncode, 0)
@@ -146,7 +128,7 @@ class TestGoBinaryUmask(unittest.TestCase):
         self.assertEqual(self.go("sync").returncode, 0)
         # Successful apply: probe seam via a stub curl answering every call.
         w(os.path.join(self.bin, "curl"), "#!/bin/sh\ncat >/dev/null\nlast=\"\"\nfor a; do last=\"$a\"; done\n"
-          "case \"$last\" in *generate_204) printf '\\n204' ;; *providers/proxies) printf '{\"providers\":{\"airport_primary\":{\"proxies\":[1]}}}\\n200' ;;"
+          "case \"$last\" in *generate_204) printf '\\n204' ;; *providers/proxies) printf '{\"providers\":{\"sub_s1\":{\"proxies\":[1]}}}\\n200' ;;"
           " *delay*|*healthcheck*) printf '{\"delay\":5}\\n200' ;; *) printf '{}\\n200' ;; esac\n", 0o755)
         w(os.path.join(self.bin, "nslookup"), "#!/bin/sh\nexit 0\n", 0o755)
         self.env["PROBE_URL"] = "http://203.0.113.1/generate_204"

@@ -90,8 +90,6 @@ jobs:
           sudo cp tests/_impl.py /tmp/rootfs/root/HomeNetwork-Toolkit/tests/
           sudo cp -r tests/helpers /tmp/rootfs/root/HomeNetwork-Toolkit/tests/
           sudo install -m 0755 ./homenet-amd64 /tmp/rootfs/usr/bin/homenet
-          sudo mkdir -p /tmp/rootfs/root/HomeNetwork-Toolkit/openclash
-          sudo cp openclash/OpenClash-v3.1.2-Final.example.yaml /tmp/rootfs/root/HomeNetwork-Toolkit/openclash/
           sudo chroot /tmp/rootfs /bin/sh -c '
             set -eu
             cd /root/HomeNetwork-Toolkit

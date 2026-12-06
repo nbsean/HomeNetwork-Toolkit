@@ -95,8 +95,8 @@ func TestAdoptRefusesBeforeAnyWrite(t *testing.T) {
 		fn           func(e *Engine, r *AdoptReq)
 	}{
 		{"stale confirm", "stale_preview", func(_ *Engine, r *AdoptReq) { r.Confirm = "000000000000" }},
-		{"blocker", "blockers", func(_ *Engine, r *AdoptReq) {
-			r.Input.UCI["router_self_proxy"] = "1"
+		{"blocker", "blockers", func(_ *Engine, r *AdoptReq) { // no usable upstream (http:// provider only)
+			r.Input.Config = []byte(strings.Replace(adoptSrc, "https://adopt-txn.invalid/s", "http://adopt-txn.invalid/s", 1))
 			r.Confirm = compiler.Adopt(r.Input).Report["confirm"].(string)
 		}},
 		{"already v4", "already_v4", func(e *Engine, _ *AdoptReq) {

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 )
@@ -31,9 +32,6 @@ func cmdDoctor(c *cli, args []string) int {
 	doctorDNS(c, env)
 	doctorNodes(ctx, c, env)
 	doctorRules(c, env)
-	if st, err := os.Stat(env.SecDir); err == nil && st.IsDir() {
-		c.log("[隔离权限] " + env.SecDir + " 权限: " + statModeA(env.SecDir) + "（推荐 700）")
-	}
 	c.log("体检完成。")
 	return 0
 }
@@ -51,21 +49,6 @@ func textLines(s string) []string {
 		return nil
 	}
 	return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
-}
-
-// grepCount is `grep -c <fixed>`; "" when the file is unreadable.
-func grepCount(path, fixed string) string {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	n := 0
-	for _, l := range textLines(string(b)) {
-		if strings.Contains(l, fixed) {
-			n++
-		}
-	}
-	return strconv.Itoa(n)
 }
 
 func atoiOr0(s string) int {
@@ -130,17 +113,25 @@ func orUnset(s string) string {
 	return s
 }
 
-// doctorListen ports step 2 (homenet:2791-2830): inspect-ports natively,
-// returning the port alternation used by the firewall check.
+// doctorListen: the listen boundary of the live config (controller /
+// mixed-port bind, secret strength), returning the port alternation used
+// by the firewall check.
 func doctorListen(c *cli, env platform.CLIEnv) string {
 	ports := "9090|7890|7892|7895|7874"
-	if !regularFile(env.TargetCfg) {
+	live := compiler.ConfigPath(env.ConfigDir)
+	if !regularFile(live) {
 		return ports
 	}
-	info := policy.InspectPorts(env.TargetCfg)
-	set := map[int]bool{9090: true, 7890: true, 7892: true, 7895: true}
-	for _, p := range info.Ports {
-		set[p] = true
+	ep, tok := policy.ResolveEndpoints(live)
+	if tok != "" {
+		c.warn("[监听边界] 无法解析生效配置（" + tok + "）")
+		return ports
+	}
+	set := map[int]bool{9090: true, 7890: true, 7892: true, 7895: true, 7874: true}
+	for _, p := range []int{ep.CtrlPort, ep.MixedPort} {
+		if p > 0 {
+			set[p] = true
+		}
 	}
 	var ps []int
 	for p := range set {
@@ -151,49 +142,22 @@ func doctorListen(c *cli, env platform.CLIEnv) string {
 	for i, p := range ps {
 		strs[i] = strconv.Itoa(p)
 	}
-	ports = strings.Join(strs, "|")
-	// bash `read -r` trims IFS whitespace around each value.
-	ec, px, dns := strings.Trim(info.ExternalController, " \t"), strings.Trim(info.BindAddress, " \t"), strings.Trim(info.DNSListen, " \t")
-	c.log("[监听边界] external-controller=" + orUnset(ec) + " | bind-address=" + orUnset(px) + " | dns.listen=" + orUnset(dns))
-	if strings.HasPrefix(ec, "0.0.0.0") || strings.HasPrefix(ec, "*") || strings.HasPrefix(ec, "[::]") {
-		c.warn("管理 API 绑定了通配地址（" + ec + "），存在暴露风险！请改绑 127.0.0.1 或显式可信 LAN IP。")
+	c.log("[监听边界] external-controller=" + orUnset(ep.CtrlCfg) + " | bind-address=" + orUnset(ep.MixedBindCfg))
+	if ep.CtrlWildcard {
+		c.warn("管理 API 绑定了通配地址（" + ep.CtrlCfg + "），存在暴露风险！请改绑 127.0.0.1 或显式可信 LAN IP。")
 	}
-	if px == "0.0.0.0" || px == "*" {
-		c.warn("代理监听绑定了通配地址（" + px + "），建议绑定本机或显式可信 LAN IP。")
+	if ep.MixedCls == "wildcard" {
+		c.warn("代理监听绑定了通配地址（" + ep.MixedBindCfg + "），建议绑定本机或显式可信 LAN IP。")
 	}
-	if !info.SecretSet || info.SecretLen < 16 {
+	if len(ep.Secret) < 16 {
 		c.warn("控制面板 secret 未设置或长度不足 16 位，请配置强随机密钥！")
 	}
-	return ports
-}
-
-// statModeA is `stat -c '%a'` (lstat) or "unknown".
-func statModeA(p string) string {
-	st, err := os.Lstat(p)
-	if err != nil {
-		return "unknown"
-	}
-	return octalMode(st.Mode())
-}
-
-// octalMode is the `%a` rendering: permission bits plus setuid/setgid/sticky.
-func octalMode(m os.FileMode) string {
-	v := uint64(m.Perm())
-	if m&os.ModeSetuid != 0 {
-		v |= 0o4000
-	}
-	if m&os.ModeSetgid != 0 {
-		v |= 0o2000
-	}
-	if m&os.ModeSticky != 0 {
-		v |= 0o1000
-	}
-	return strconv.FormatUint(v, 8)
+	return strings.Join(strs, "|")
 }
 
 var nameserverRe = regexp.MustCompile(`^[[:space:]]*nameserver`)
 
-// doctorDNS ports step 4 (homenet:2836-2846).
+// doctorDNS: resolver lines and the fake-ip mode of the live config.
 func doctorDNS(c *cli, env platform.CLIEnv) {
 	c.log("[DNS / Fake-IP] 检查本地解析与配置状态：")
 	if b, err := os.ReadFile("/etc/resolv.conf"); err == nil {
@@ -203,29 +167,38 @@ func doctorDNS(c *cli, env platform.CLIEnv) {
 			}
 		}
 	}
-	if !regularFile(env.TargetCfg) {
-		c.log("  目标配置尚未渲染（" + env.TargetCfg + "）。")
+	live := compiler.ConfigPath(env.ConfigDir)
+	if !regularFile(live) {
+		c.log("  生效配置尚未生成（" + live + "）。")
 		return
 	}
-	if b, err := os.ReadFile(env.TargetCfg); err == nil && strings.Contains(string(b), "enhanced-mode: fake-ip") {
-		c.log("  目标配置已启用 Fake-IP 模式。")
+	if b, err := os.ReadFile(live); err == nil && strings.Contains(string(b), "enhanced-mode: fake-ip") {
+		c.log("  生效配置已启用 Fake-IP 模式。")
 	}
 }
 
-// doctorNodes ports step 5a (pgrep + landing node counts).
-func doctorNodes(ctx context.Context, c *cli, env platform.CLIEnv) {
+// doctorNodes: core process and the self node counts of the intent.
+func doctorNodes(ctx context.Context, c *cli, _ platform.CLIEnv) {
 	if _, ok := toolRun(ctx, "pgrep", "-fa", "clash_meta|mihomo|/etc/openclash/clash"); ok {
-		c.log("[内核与节点] clash_meta/mihomo 运行中。")
+		c.log("[内核与节点] 代理内核运行中。")
 	} else {
-		c.log("[内核与节点] 未检测到运行中的 clash_meta/mihomo 进程。")
+		c.log("[内核与节点] 未检测到运行中的代理内核进程。")
 	}
-	if !regularFile(env.LandingFile) {
-		c.log("[双模节点] 尚未生成 " + env.LandingFile + "。")
+	md := compiler.DetectMode(platform.EtcDir())
+	if !md.V4() {
+		c.log("[自建节点] 本路由器尚未由 HomeNet 管理（" + md.Kind + "）。")
 		return
 	}
-	lf := env.LandingFile
-	c.log("[双模节点] Direct=" + grepCount(lf, "Self-Direct-") + ", Relay=" + grepCount(lf, "Self-Relay-") +
-		", x25519mlkem768=" + grepCount(lf, "support-x25519mlkem768: true") + "（来源: " + lf + "）")
+	direct, relay := 0, 0
+	nodes, _ := md.Intent.Doc["self_nodes"].([]any)
+	for _, n := range nodes {
+		if m, _ := n.(map[string]any); m["mode"] == "relay" {
+			relay++
+		} else {
+			direct++
+		}
+	}
+	c.log("[自建节点] Direct=" + strconv.Itoa(direct) + ", Relay=" + strconv.Itoa(relay))
 }
 
 // doctorRules ports step 5b (find -maxdepth 1 -name '*.mrs' -size +0c).
@@ -245,13 +218,10 @@ func doctorRules(c *cli, env platform.CLIEnv) {
 			}
 		}
 	}
-	c.log("[规则集] " + env.RuleDir + " 已加载非空 .mrs 规则集: " + strconv.Itoa(n) + " / 20")
-	link := filepath.Join(env.RuleDir, "high_risk_custom.yaml")
-	lst, lerr := os.Lstat(link)
-	st, serr := os.Stat(link)
-	if lerr == nil && lst.Mode()&os.ModeSymlink != 0 && serr == nil && st.Size() > 0 {
-		c.log("[规则集] high_risk_custom.yaml 软链正常且非空。")
-	} else {
-		c.log("[规则集] high_risk_custom.yaml 尚未就绪或为空。")
-	}
+	c.log("[规则集] " + env.RuleDir + " 非空 .mrs 规则集: " + strconv.Itoa(n))
+}
+
+func regularFile(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.Mode().IsRegular()
 }

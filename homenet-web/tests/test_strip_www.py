@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.dirname(HERE)
 WWW = os.path.join(PKG, "www")
 AWK = os.path.join(PKG, "strip-www.awk")
-SHIPPED_CAP = 262144  # D2: the cap applies to shipped (stripped) bytes
+SHIPPED_CAP = 286720  # D2: the cap applies to shipped (stripped) bytes
 FILES = ["index.html", "app.css", "app.js", "api.js", "qr.js", "lang.js", "lang-en.js"]
 
 

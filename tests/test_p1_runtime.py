@@ -28,10 +28,15 @@ def write_text(path, content):
 
 
 class TestP101P105P106AndSingbox(unittest.TestCase):
-    def test_apply_preflight_blocks_non_openwrt(self):
-        p = subprocess.run([HOMENET_BIN, "apply"], capture_output=True, text=True)
-        self.assertNotEqual(p.returncode, 0)
-        self.assertIn("preflight", p.stderr + p.stdout)
+    def test_apply_refused_on_unmanaged_router(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = os.environ.copy()
+            env["HOMENET_ETC"] = os.path.join(tmp, "etc")
+            env["BACKUP_DIR"] = os.path.join(tmp, "bak")
+            p = subprocess.run([HOMENET_BIN, "apply"], env=env, capture_output=True, text=True)
+            self.assertEqual(p.returncode, 1)
+            self.assertIn("尚未由 HomeNet 管理", p.stderr + p.stdout)
+            self.assertFalse(os.path.exists(os.path.join(tmp, "bak", "pending")))
 
     def test_doctor_reports_unknown_when_fw_unreadable(self):
         with tempfile.TemporaryDirectory() as tmp:

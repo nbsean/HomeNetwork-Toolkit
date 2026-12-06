@@ -51,16 +51,16 @@ func (p ProbeEnv) ProbeOnce(ctx context.Context, explicitCfg string) (CoreIdenti
 		p.Warn("NOT_RUN relay: controller unavailable")
 		return CoreIdentity{}, false
 	}
-	apCode, apBody, hasLanding := r.airportProviders()
+	apCode, apBody := r.subProviders()
 	if p.DatapathVerify {
 		r.datapath()
 	}
 	if p.Groups != nil {
 		r.activeGroups()
 	} else {
-		r.nodes(apCode, apBody, hasLanding)
+		r.nodes(apCode)
 	}
-	if p.V4 && !r.allOK && !p.quietAttrib {
+	if !r.allOK && !p.quietAttrib {
 		r.attribute(apBody) // B2
 	}
 	cur := func() (CoreIdentity, string) { return Locate(ctx, p.Locate, p.InApply, "") }

@@ -167,7 +167,6 @@
     const mismatch = (f) => ({ cls: 'red', text: '运行配置与已生效版本不一致（' + f.id + '）' });
     let run, lf;
     if (!a || a.error) run = { cls: 'red', text: '运行状态未知：审计不可用' };
-    else if (a.mode === 'v3') run = { cls: 'amber', text: '运行中为 v3 配置（未启用 v4）' };
     else if (a.mode === 'invalid') run = { cls: 'red', text: '已保存的策略无效，未生效' };
     else if (a.not_applied || !a.generation_id) run = { cls: 'amber', text: '已保存，尚未生效' };
     else if ((lf = liveFail(a, 'config'))) run = mismatch(lf);
@@ -1213,7 +1212,7 @@
           ? '<div class="notice amber" style="margin-bottom:10px;"><span><strong>relay_spof：</strong>全部中转池经由同一个上游订阅，该订阅故障会同时中断所有中转线路。</span></div>' +
             '<label class="check-pill block" style="margin-bottom:12px;"><input type="checkbox" id="chkSpofAck"' + (ack ? ' checked' : '') + '><span>我已知晓 relay_spof 单点风险，仍然应用</span></label>'
           : '') +
-        '<div class="notice red"><span><strong>断网提醒：</strong>应用将重启代理内核，全屋网络会中断约 <strong>26–38 秒</strong>。若健康检查失败，将自动恢复到 <span class="mono">' + esc(S.generation) + '</span>（额外中断约 13–19 秒）。期间请勿关闭此页面或断电。</span></div>' +
+        '<div class="notice red"><span><strong>断网提醒：</strong>应用将重启代理内核，全屋网络会中断约 <strong>26–38 秒</strong>。若健康检查失败，将自动恢复到 <span class="mono">' + esc(S.generation || '应用前的配置') + '</span>（额外中断约 13–19 秒）。期间请勿关闭此页面或断电。</span></div>' +
         (hasCap('adopt') ? '<div class="field-hint" style="margin-top:8px;">只改订阅、节点、策略组或规则时，路由器会尝试不重启直接重新加载（不中断网络）；其余改动按上述方式重启。</div>' +
           '<label class="check-pill block" id="winWrap" style="margin-top:10px;"><input type="checkbox" id="chkWindow"' + (S.window ? ' checked' : '') + '><span>需要重启时，我确认现在是维护窗口</span></label>' : '');
       $('modalFoot').innerHTML = '<button type="button" class="btn" id="vaCancel2">取消</button>' +
@@ -1850,9 +1849,10 @@
     malformed: '规则格式无法识别',
     recreate_after_cutover: '接管后在「外部回连」中重新创建',
     self_hosted_groups: '只包含自建节点的策略组',
-    router_self_proxy_not_0: '路由器自身流量走代理（router_self_proxy 必须为 0）',
-    redirect_dns_not_2: 'DNS 重定向方式不是 2',
-    no_upstream: '没有可迁移的上游订阅',
+    router_self_proxy_kept: '路由器自身流量走代理的设置保持不变（接管不修改 router_self_proxy）',
+    inline_proxies_no_subscription: '配置中的节点是展开后的内联节点，且代理插件中没有同名的订阅：请先在代理插件中添加该订阅，或改用「新建配置」',
+    subscription_entry: '来自代理插件的订阅设置',
+    no_upstream: '没有可迁移的上游订阅（可改用「新建配置」）',
     too_many_rules: '自定义规则超过上限',
     sensitive_not_isolated: 'AI / 高质量 IP 分流不再固定到自建落地，改为跟随代理组',
     custom_overwrite_disabled: '自定义覆写脚本将停用（已备份）',
@@ -1860,13 +1860,6 @@
   };
   function adoptCode(c) { return ADOPT_CODE_ZH[c] || c; }
   function adoptPill(st) { const p = ADOPT_ST[st] || ['', st]; return '<span class="pill' + (p[0] ? ' ' + p[0] : '') + '">' + esc(p[1]) + '</span>'; }
-
-  function adoptCard() {
-    if (!hasCap('adopt') || (S.audit && S.audit.mode === 'v4')) return '';
-    return '<section class="card" id="cardAdopt"><div class="card-head"><div><h2 class="card-title">接管现有配置</h2>' +
-        '<div class="card-sub">读取路由器上代理插件正在使用的配置，逐项列出迁移到本工具后的对应关系；预览不修改任何设置</div></div>' +
-        '<div class="item-actions"><button type="button" class="btn sm" id="btnAdopt">预览接管</button></div></div></section>';
-  }
 
   function adoptTable(head, rows) {
     return '<div class="table-wrap" style="margin-bottom:12px;"><table class="clean-table"><thead><tr>' + head.map(h => '<th>' + esc(h) + '</th>').join('') +
@@ -1887,9 +1880,9 @@
         : '<div class="notice green" style="margin-bottom:12px;"><span>没有阻断项 · 确认码 <span class="mono">' + esc(rep.confirm) + '</span></span></div>') +
       '<div class="card-sub" style="margin-bottom:6px;">关键开关</div>' +
       adoptTable(['开关', '当前值', '要求'], [
-        '<tr><td class="mono">router_self_proxy</td><td class="mono">' + esc(inv.router_self_proxy) + '</td><td class="nowrap">' + adoptPill(inv.router_self_proxy_ok ? 'ok' : 'bad') + ' 0</td></tr>',
-        '<tr><td class="mono">enable_redirect_dns</td><td class="mono">' + esc(inv.enable_redirect_dns) + '</td><td class="nowrap">' + adoptPill(inv.enable_redirect_dns_ok ? 'ok' : 'bad') + ' 2</td></tr>',
-        '<tr><td>IPv6</td><td>' + (inv.ipv6 ? '开启' : '关闭') + '</td><td>保持开启</td></tr>']) +
+        '<tr><td class="mono">router_self_proxy</td><td class="mono">' + esc(inv.router_self_proxy || '—') + '</td><td>保持不变</td></tr>',
+        '<tr><td class="mono">enable_redirect_dns</td><td class="mono">' + esc(inv.enable_redirect_dns || '—') + '</td><td class="nowrap">' + (inv.enable_redirect_dns_ok ? adoptPill('ok') : '接管后设为') + ' 2</td></tr>',
+        '<tr><td>IPv6</td><td>' + (inv.ipv6 ? '开启' : '关闭') + '</td><td>保持不变</td></tr>']) +
       '<div class="card-sub" style="margin-bottom:6px;">上游订阅（' + (rep.subscriptions || []).length + '）</div>' +
       adoptTable(['名称', '来源', '处理'], (rep.subscriptions || []).map(s => '<tr><td class="nowrap">' + esc(s.name) + '</td><td class="mono">' + esc(s.src) + '</td><td>' + adoptPill(s.status) +
         (s.role ? ' ' + esc(ROLE_ZH[s.role] || s.role) : '') + (s.reason ? ' · ' + esc(adoptCode(s.reason)) : '') + '</td></tr>')) +
@@ -1985,7 +1978,6 @@
               '<div class="item-meta">' + esc(s.at) + '</div></div>' +
               '<div class="item-actions"><button type="button" class="btn sm btn-rb" data-id="' + esc(s.id) + '">回滚到此</button></div></div>').join('') + '</div>' +
         '</section>' +
-        adoptCard() +
         webCard() +
         secretsCard() +
         techDetails() +
@@ -2000,7 +1992,6 @@
     document.querySelectorAll('.btn-rb').forEach(b => b.addEventListener('click', () => openRollback(b.dataset.id)));
     $('btnNezhaCfg').addEventListener('click', openNezhaCfg);
     const wc = $('btnWebCfg'); if (wc) wc.addEventListener('click', openWebCfg);
-    const ad = $('btnAdopt'); if (ad) ad.addEventListener('click', openAdopt);
     document.querySelectorAll('.btn-sdel').forEach(b => b.addEventListener('click', () => openSecretDelete(b.dataset.ref)));
   }
 
@@ -2130,6 +2121,65 @@
       });
   }
 
+  /* ---------------------------------------------------------------- 17b. onboarding (v2.0.0)
+     A router without an intent (audit mode "unmanaged") shows two ways in:
+     adopt the proxy plugin configuration it already runs (adopt_preview ->
+     task_start_adopt), or create a fresh configuration from a subscription
+     link (secret_set -> intent_set rev 0 -> the normal check-and-apply flow).
+     Never a dead end: both stay available until one of them succeeds. */
+  function unmanaged() { return !!(S.audit && S.audit.mode === 'unmanaged'); }
+
+  function renderOnboarding() {
+    const adoptOn = hasCap('adopt');
+    $('viewHost').innerHTML =
+      '<div class="stack" id="onboarding">' +
+        '<section class="card"><div class="card-head"><div><h2 class="card-title">欢迎使用 HomeNet</h2>' +
+          '<div class="card-sub">本路由器尚未由 HomeNet 管理。选择一种方式开始；在你确认生效之前，路由器上的代理设置不会被修改。</div></div></div>' +
+          '<div class="grid-2">' +
+            '<div class="onboard-opt" id="optAdopt"><h3 class="card-title">接管现有配置</h3>' +
+              '<div class="card-sub">已经在用代理插件（订阅或手写配置）？先只读预览每一项如何迁移，确认后一键接管；失败自动恢复原配置，也可随时还原。</div>' +
+              '<div class="btn-row"><button type="button" class="btn primary" id="btnOnbAdopt"' + (adoptOn ? '' : ' disabled') + '>预览接管</button></div></div>' +
+            '<div class="onboard-opt" id="optFresh"><h3 class="card-title">新建配置</h3>' +
+              '<div class="card-sub">还没有可用的配置？填入订阅链接即可开始，自建节点、分流规则和外部回连之后都可以在控制台中添加。</div>' +
+              '<div class="btn-row"><button type="button" class="btn" id="btnOnbFresh">新建配置</button></div></div>' +
+          '</div>' +
+        '</section>' +
+        webCard() +
+        techDetails() +
+      '</div>';
+    const a = $('btnOnbAdopt'); if (a) a.addEventListener('click', openAdopt);
+    $('btnOnbFresh').addEventListener('click', openFreshSetup);
+    const wc = $('btnWebCfg'); if (wc) wc.addEventListener('click', openWebCfg);
+  }
+
+  function openFreshSetup() {
+    openModal('新建配置',
+      '<div class="field"><label class="field-label" for="inpFreshLabel">订阅显示名称</label><input class="input" id="inpFreshLabel" value="订阅 A" maxlength="32"></div>' +
+      '<div class="field"><label class="field-label" for="inpFreshUrl">订阅链接（只写，保存后不回显）</label><input class="input" id="inpFreshUrl" type="password" placeholder="https://…" autocomplete="off">' +
+        '<div class="field-hint">链接只保存在路由器的凭据库中；界面只显示主机名掩码与指纹前缀。</div><div class="field-err" id="freshErr" style="display:none;"></div></div>' +
+      '<div class="field-hint">保存后进入「检查并生效」：先在沙箱中预检，确认后才会应用到路由器（首次应用会重启代理插件，全屋网络中断约 30 秒）。</div>',
+      '<button type="button" class="btn ghost" data-close>取消</button><button type="button" class="btn primary" id="freshSave">保存并检查</button>',
+      () => {
+        $('freshSave').addEventListener('click', async () => {
+          const url = $('inpFreshUrl').value.trim();
+          const err = $('freshErr');
+          if (!/^https:\/\/[a-z0-9.-]+/i.test(url)) { err.style.display = 'block'; err.textContent = '请输入以 https 开头的订阅链接'; return; }
+          const btn = $('freshSave'); btn.disabled = true;
+          try {
+            await api.mutate('secret_set', { ref: 'sub_a_url', type: 'url', value: url });
+            $('inpFreshUrl').value = '';
+            await api.createIntent({ id: 'sub_a', ref: 'sub_a_url', label: $('inpFreshLabel').value.trim() });
+            closeModal();
+            S.draft = null;
+            await refreshAfterTask();
+            S.route = 'overview';
+            toast('已保存新配置，请检查并生效');
+            if (!unmanaged()) openApplyModal();
+          } catch (e) { btn.disabled = false; err.style.display = 'block'; err.textContent = errText(e); }
+        });
+      });
+  }
+
   /* ---------------------------------------------------------------- 18. router + render */
   const ROUTES = { overview: renderOverview, routes: renderRoutes, inbound: renderInbound, maintenance: renderMaintenance };
 
@@ -2141,6 +2191,7 @@
       return;
     }
     if (!S.draft) S.draft = clone(S.saved);
+    if (unmanaged()) { renderOnboarding(); renderDirtyBar(); renderBrand(); return; }
     (ROUTES[S.route] || renderOverview)();
     renderDirtyBar();
     renderBrand();

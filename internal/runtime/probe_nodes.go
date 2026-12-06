@@ -97,42 +97,6 @@ func decodeJSONObject(body string) (map[string]any, bool) {
 	return m, ok
 }
 
-// providerSummary is the subscription-providers python one-liner: (ok, primary,
-// total, hasLanding).
-func providerSummary(body string) (bool, int, int, bool) {
-	root, ok := decodeJSONObject(body)
-	if !ok {
-		return false, 0, 0, false
-	}
-	provs, ok := root["providers"].(map[string]any)
-	if !ok {
-		if n, fine := pyLen(root["providers"]); !fine || n != 0 {
-			return false, 0, 0, false
-		}
-		provs = map[string]any{}
-	}
-	_, hasLand := provs["landing_nodes"]
-	primary, total, any := 0, 0, false
-	for k, v := range provs {
-		if !strings.HasPrefix(k, "airport_") {
-			continue
-		}
-		any = true
-		n, fine := proxiesLen(v)
-		if !fine {
-			return false, 0, 0, false
-		}
-		total += n
-		if k == "airport_primary" {
-			primary = n
-		}
-	}
-	if !any {
-		return false, 0, 0, hasLand
-	}
-	return total > 0, primary, total, hasLand
-}
-
 func proxiesLen(v any) (int, bool) {
 	m, ok := v.(map[string]any)
 	if !ok {
@@ -142,30 +106,6 @@ func proxiesLen(v any) (int, bool) {
 		return 0, true
 	}
 	return pyLen(m["proxies"])
-}
-
-func (r *probeRun) airportProviders() (string, string, bool) {
-	if r.p.V4 {
-		return r.subProviders()
-	}
-	code, body := r.ctrlGet("http://" + r.ctrlBind + "/providers/proxies")
-	if code != "200" {
-		r.p.Warn("FAIL airport-providers: HTTP=" + orZeros(code))
-		r.allOK = false
-		return code, body, false
-	}
-	ok, primary, total, hasLand := providerSummary(body)
-	ps, ts := strconv.Itoa(primary), strconv.Itoa(total)
-	if ok {
-		r.p.Log("PASS airport-providers (airport_primary=" + ps + ", total=" + ts + ")")
-		if primary == 0 {
-			r.p.Warn("airport_primary 节点数为 0，当前已降级使用备用订阅源（total=" + ts + "）")
-		}
-	} else {
-		r.p.Warn("FAIL airport-providers: 上游订阅加载节点数为 0（airport_primary=" + ps + ", total=" + ts + "，杜绝 COMPATIBLE 假阳性）")
-		r.allOK = false
-	}
-	return code, body, hasLand
 }
 
 func (r *probeRun) datapath() {
@@ -190,79 +130,44 @@ func nonEmptyFile(p string) bool {
 	return err == nil && st.Size() > 0
 }
 
-// pickNodes selects the first direct and relay landing node: the landing file
-// (or active config) first, then the controller's landing_nodes provider.
-func (r *probeRun) pickNodes(apCode, apBody string) (string, string) {
-	src := r.p.LandingFile
-	if !nonEmptyFile(src) {
-		src = r.cfg
-	}
+// pickNodes selects the first direct and relay self node from the inline
+// proxies of the running config (<REGION>-Self-Direct-<id> /
+// <REGION>-Self-Relay-<id>); names only.
+func (r *probeRun) pickNodes() (string, string) {
 	direct, relay := "", ""
-	take := func(role, name string) {
-		if role == "direct" && direct == "" {
-			direct = name
-		}
-		if role == "relay" && relay == "" {
-			relay = name
-		}
+	root, err := policy.ParseBoundedYAML(readCapped(r.cfg), policy.MaxRuntimePolicyBytes, policy.MaxYAMLAliases)
+	if err != nil || root == nil || root.Kind != policy.YMap {
+		return "", ""
 	}
-	for _, n := range policy.ListNodes(src) {
-		take(n.Role, n.Name)
-	}
-	if (direct == "" || relay == "") && apCode == "200" && apBody != "" {
-		for _, n := range providerLandingNodes(apBody) {
-			take(n.Role, n.Name)
+	for i, k := range root.Keys {
+		if k != "proxies" || root.Vals[i].Kind != policy.YSeq {
+			continue
+		}
+		for _, it := range root.Vals[i].Items {
+			if it.Kind != policy.YMap {
+				continue
+			}
+			for j, kk := range it.Keys {
+				if kk != "name" || it.Vals[j].Kind != policy.YScalar {
+					continue
+				}
+				n := strings.TrimSpace(it.Vals[j].Value)
+				switch {
+				case direct == "" && strings.Contains(n, "-Self-Direct-"):
+					direct = n
+				case relay == "" && strings.Contains(n, "-Self-Relay-"):
+					relay = n
+				}
+			}
 		}
 	}
 	return direct, relay
 }
 
-func providerLandingNodes(body string) []policy.LandingNode {
-	root, ok := decodeJSONObject(body)
-	if !ok {
+func readCapped(path string) []byte {
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) > policy.MaxRuntimePolicyBytes {
 		return nil
 	}
-	provs, _ := root["providers"].(map[string]any)
-	ln, _ := provs["landing_nodes"].(map[string]any)
-	plist, _ := ln["proxies"].([]any)
-	var out []policy.LandingNode
-	for _, raw := range plist {
-		p, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		name := strings.TrimSpace(pyTruthyStr(p["name"]))
-		if name == "" {
-			continue
-		}
-		role := "direct"
-		if pyTruthy(p["dialer-proxy"]) || pyTruthy(p["dialerProxy"]) || strings.Contains(strings.ToLower(name), "relay") {
-			role = "relay"
-		}
-		out = append(out, policy.LandingNode{Role: role, Name: name})
-	}
-	return out
-}
-
-// pyTruthy mirrors bool(x) for decoded JSON: containers/strings by length,
-// true and non-zero numbers are truthy (pyLen reports those as !ok).
-func pyTruthy(v any) bool {
-	n, ok := pyLen(v)
-	return !ok || n > 0
-}
-
-// pyTruthyStr mirrors str(x or "").
-func pyTruthyStr(v any) string {
-	if !pyTruthy(v) {
-		return ""
-	}
-	switch x := v.(type) {
-	case string:
-		return x
-	case json.Number:
-		return x.String()
-	case bool:
-		return "True"
-	}
-	return ""
+	return b
 }

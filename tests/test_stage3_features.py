@@ -51,59 +51,6 @@ class TestStage3Features(unittest.TestCase):
             self.assertEqual(p_st.returncode, 0, p_st.stderr)
             self.assertIn("剩余天数", p_st.stdout)
 
-    def test_us_ap_naming_relay_adaptation_and_full_export(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            sec = os.path.join(tmp, "secrets.yaml")
-            out_full = os.path.join(tmp, "exported.yaml")
-            with open(sec, "w", encoding="utf-8") as f:
-                f.write(f"""
-controller_secret: "SyntheticStrongSecret987654"
-controller_bind: "127.0.0.1:9090"
-proxy_bind: "127.0.0.1"
-subscriptions:
-  primary: "https://example.invalid/sub"
-vps_nodes:
-  - name: "LAX"
-    region: "US"
-    server: "us.example.invalid"
-    port: "443"
-    uuid: "{SYNTH_UUID_A}"
-    sni: "sni.example.invalid"
-    public_key: "{SYNTH_PUBKEY}"
-    short_id: "01234567"
-  - name: "TYO"
-    region: "AP"
-    server: "ap.example.invalid"
-    port: "8443"
-    uuid: "{SYNTH_UUID_B}"
-    sni: "sni.example.invalid"
-    public_key: "{SYNTH_PUBKEY}"
-    short_id: "89abcdef"
-    relay_group: "🇭🇰 香港节点"
-personal_domains:
-  - "ddns.example.invalid"
-""")
-            os.chmod(sec, 0o600)
-            # PR-G4 C5 (ruling C4-f 3b): Go CLI `homenet export <out>` replaces
-            # `python3 secrets-engine.py export-full` (no rules file either way).
-            env = dict(os.environ, SECRETS_FILE=sec, MAIN_TPL=MAIN_TPL, OPENCLASH_DIR=os.path.join(tmp, "oc"),
-                       HIGH_RISK_FILE=os.path.join(tmp, "absent-high-risk.yaml"))
-            p = subprocess.run(
-                [HOMENET, "export", out_full],
-                capture_output=True, text=True, env=env,
-            )
-            self.assertEqual(p.returncode, 0, p.stderr)
-            with open(out_full, "r", encoding="utf-8") as f:
-                exported = f.read()
-            self.assertIn("US-Self-Direct-LAX", exported)
-            self.assertIn("US-Self-Relay-LAX", exported)
-            self.assertIn("AP-Self-Direct-TYO", exported)
-            self.assertIn("AP-Self-Relay-TYO", exported)
-            self.assertIn('dialer-proxy: "🚀 机场跳板"', exported)
-            self.assertIn('dialer-proxy: "🇭🇰 香港节点"', exported)
-            self.assertIn("support-x25519mlkem768: true", exported)
-            self.assertNotIn("<INPUT_", exported)
-
     def test_backup_prune_security_audit_and_net_diag(self):
         with tempfile.TemporaryDirectory() as tmp:
             bdir = os.path.join(tmp, "baks")

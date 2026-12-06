@@ -97,7 +97,7 @@ jobs:
           test -x /tmp/rootfs/bin/bash
           test -x /tmp/rootfs/usr/bin/homenet
           for f in backup/backup-manager.sh security/security-audit.sh network/net-diag.sh \
-                   openclash/domestic-sensitive-direct.list openclash/OpenClash-v3.1.2-Final.example.yaml; do
+                   openclash/HomeNet-v4.skeleton.yaml; do
             test -f "/tmp/rootfs/usr/share/homenet/$f"
             a=$(sha256sum "/tmp/rootfs/usr/share/homenet/$f" | awk '{print $1}')
             b=$(sha256sum "$f" | awk '{print $1}')

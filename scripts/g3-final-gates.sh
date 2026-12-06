@@ -116,50 +116,34 @@ build_and_check x86_64 "$TMP/homenet-amd64"
 build_and_check aarch64_generic "$TMP/homenet-arm64"
 build_and_check aarch64_cortex-a53_neon-vfpv4 "$TMP/homenet-arm64" # v1.4.1: OpenWrt 23.05 IPQ53xx (e.g. some GL.iNet models)
 
-echo "== gate 4: installed x86_64 payload renders from the /usr/share/homenet layout (native sync --dry-run, no MAIN_TPL)"
+echo "== gate 4: installed x86_64 payload compiles a v4 intent from the /usr/share/homenet layout (sync --dry-run)"
 IROOT="$TMP/ipk-x86_64/x/root"
 SFIX="$TMP/sync-share"
-mkdir -p "$SFIX/oc/sec_providers" "$SFIX/oc/config" "$SFIX/backups"
-U1=11111111; U2=2222; U3=4333; U4=8444; U5=555555555555
-{
-  echo 'controller_secret: "G3FinalStrongSecret123456"'
-  echo 'controller_bind: "127.0.0.1:9090"'
-  echo 'proxy_bind: "127.0.0.1"'
-  echo 'subscriptions:'
-  echo '  primary: "https://primary.example.invalid/sub"'
-  echo 'vps_nodes:'
-  echo '  - name: "LAX"'
-  echo '    region: "US"'
-  echo '    server: "198.51.100.12"'
-  echo '    port: "443"'
-  echo "    uuid: \"${U1}-${U2}-${U3}-${U4}-${U5}\""
-  echo '    sni: "www.microsoft.com"'
-  echo "    public_key: \"$(printf 'A%.0s' $(seq 1 43))\""
-  echo '    short_id: "01234567"'
-} > "$SFIX/oc/sec_providers/secrets.yaml"
-chmod 600 "$SFIX/oc/sec_providers/secrets.yaml"
-env -u MAIN_TPL -u SECRETS_TPL -u HOMENET_SENSITIVE_LIST \
-  HOMENET_SHARE_DIR="$IROOT/usr/share/homenet" OPENCLASH_DIR="$SFIX/oc" BACKUP_DIR="$SFIX/backups" \
-  SECRETS_FILE="$SFIX/oc/sec_providers/secrets.yaml" \
-  "$IROOT/usr/bin/homenet" sync --dry-run > "$SFIX/out.txt" 2> "$SFIX/err.txt" \
+mkdir -p "$SFIX/oc/config" "$SFIX/backups" "$SFIX/etc"
+fixture_env() {
+  env HOMENET_SHARE_DIR="$IROOT/usr/share/homenet" OPENCLASH_DIR="$SFIX/oc" BACKUP_DIR="$SFIX/backups" \
+    HOMENET_ETC="$SFIX/etc" CORE_BIN="$SFIX/no-core" "$@"
+}
+printf '%s' '{"ref":"sub_a","type":"url","value":"https://sub.example.invalid/x"}' | fixture_env "$IROOT/usr/bin/homenet" __rpcd call secret_set | grep -q '"ok":true' || { echo "FAIL: fixture secret"; exit 1; }
+printf '%s' '{"ref":"node_a","type":"node","fields":{"protocol":"anytls","server":"203.0.113.9","port":"443","password":"G3SynthPw"}}' | fixture_env "$IROOT/usr/bin/homenet" __rpcd call secret_set | grep -q '"ok":true' || { echo "FAIL: fixture node"; exit 1; }
+printf '%s' '{"base_revision":0,"intent":{"schema_version":1,"airports":[{"id":"s1","role":"standard","priority":1,"subscription_ref":"sub_a"}],"self_nodes":[{"id":"n1","region":"HK","node_ref":"node_a","mode":"direct","via":null}]}}' | fixture_env "$IROOT/usr/bin/homenet" __rpcd call intent_set | grep -q '"ok":true' || { echo "FAIL: fixture intent"; exit 1; }
+fixture_env "$IROOT/usr/bin/homenet" sync --dry-run > "$SFIX/out.txt" 2> "$SFIX/err.txt" \
   || { echo "FAIL: packaged sync --dry-run"; cat "$SFIX/out.txt" "$SFIX/err.txt"; exit 1; }
 cat "$SFIX/out.txt"
-# negative control: without the packaged list the same render must fail
-mv "$IROOT/usr/share/homenet/openclash/domestic-sensitive-direct.list" "$SFIX/list.away"
-if env -u MAIN_TPL -u SECRETS_TPL -u HOMENET_SENSITIVE_LIST \
-  HOMENET_SHARE_DIR="$IROOT/usr/share/homenet" OPENCLASH_DIR="$SFIX/oc" BACKUP_DIR="$SFIX/backups" \
-  SECRETS_FILE="$SFIX/oc/sec_providers/secrets.yaml" \
-  "$IROOT/usr/bin/homenet" sync --dry-run > "$SFIX/out-neg.txt" 2>&1; then
-  if [ -f /etc/openclash/domestic-sensitive-direct.list ]; then
-    echo "note: /etc/openclash fallback list present on runner; negative control not conclusive"
-  else
-    echo "FAIL: sync --dry-run passed without the packaged domestic-sensitive list"; cat "$SFIX/out-neg.txt"; exit 1
-  fi
-else
-  echo "negative control OK: render fails without the packaged list"
+# negative control: without the packaged skeleton the compile must fail
+mv "$IROOT/usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml" "$SFIX/skel.away"
+if fixture_env "$IROOT/usr/bin/homenet" sync --dry-run > "$SFIX/out-neg.txt" 2>&1; then
+  echo "FAIL: sync --dry-run passed without the packaged skeleton"; cat "$SFIX/out-neg.txt"; exit 1
 fi
-mv "$SFIX/list.away" "$IROOT/usr/share/homenet/openclash/domestic-sensitive-direct.list"
-
+echo "negative control OK: compile fails without the packaged skeleton"
+mv "$SFIX/skel.away" "$IROOT/usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml"
+# an unmanaged router (no intent) is refused, never a fallback
+mkdir -p "$SFIX/etc-empty"
+if env HOMENET_SHARE_DIR="$IROOT/usr/share/homenet" OPENCLASH_DIR="$SFIX/oc" BACKUP_DIR="$SFIX/backups" HOMENET_ETC="$SFIX/etc-empty" \
+  "$IROOT/usr/bin/homenet" sync --dry-run > "$SFIX/out-un.txt" 2>&1; then
+  echo "FAIL: sync passed on an unmanaged router"; cat "$SFIX/out-un.txt"; exit 1
+fi
+grep -q '尚未由 HomeNet 管理' "$SFIX/out-un.txt" || { echo "FAIL: unmanaged refusal text"; cat "$SFIX/out-un.txt"; exit 1; }
 echo "== gate 5: exec-legacy lookup paths (internal/surface) == installed locations; no secrets-engine.py"
 # Go builds filepath.Join(platform.ShareDir(), rel) for every
 # legacyScript("<rel>", ...) route; ShareDir() defaults to /usr/share/homenet.
@@ -224,12 +208,9 @@ VFIX="$TMP/verify"
 SR="$VFIX/src"; SOC="$SR/etc/openclash"
 mkdir -p "$VFIX/backups" "$VFIX/rroot" "$SR/etc/config" "$SOC/config" "$SOC/sec_providers"
 echo "config openclash 'config'" > "$SR/etc/config/openclash"
-echo "mixed-port: 7890" > "$SOC/config/OpenClash-v3.1.2-Final.yaml"
-echo "proxies: []" > "$SOC/sec_providers/landing_nodes.yaml"
-"$IROOT/usr/bin/homenet" __engine create-snapshot "$VFIX/backups" "$SR" "$SOC" 1 \
-  "$SOC/config/OpenClash-v3.1.2-Final.yaml" "$SOC/sec_providers/landing_nodes.yaml" \
-  "$SOC/sec_providers/high_risk_custom.yaml" "$SOC/rule_provider/high_risk_custom.yaml" \
-  "$SOC/sec_providers/secrets.yaml" "$VFIX/rroot" > "$VFIX/snap.out" 2> "$VFIX/snap.err" \
+echo "mixed-port: 7890" > "$SOC/config/HomeNet-v4.yaml"
+"$IROOT/usr/bin/homenet" __engine create-snapshot "$VFIX/backups" "$SR" "$SOC" 1 "$VFIX/rroot" \
+  "$SOC/config/HomeNet-v4.yaml" > "$VFIX/snap.out" 2> "$VFIX/snap.err" \
   || { cat "$VFIX/snap.err"; echo "FAIL: create-snapshot fixture"; exit 1; }
 snap=$(tail -n 1 "$VFIX/snap.out")
 [ -f "$snap" ] || { cat "$VFIX/snap.out" "$VFIX/snap.err"; echo "FAIL: could not create verify fixture snapshot"; exit 1; }
@@ -264,23 +245,11 @@ cat "$VFIX/m.txt"
 echo "backup verify: Go engine pass / tamper reject / missing-binary fail-closed OK"
 
 echo "== gate 8: native CLI sync --dry-run maxrss <= 48 MiB (blueprint §1.3)"
-# PR-G4 C5: the bash homenet and its S3-1 seam are removed; only the Go
-# binary is measured.
-RFIX="$TMP/rss"
-mkdir -p "$RFIX/oc/sec_providers" "$RFIX/oc/config" "$RFIX/backups"
-cp "$SFIX/oc/sec_providers/secrets.yaml" "$RFIX/oc/sec_providers/secrets.yaml"
-chmod 600 "$RFIX/oc/sec_providers/secrets.yaml"
-rss_run() {
-  label="$1"; shift
-  env -u HOMENET_ENGINE -u HOMENET_SENSITIVE_LIST OPENCLASH_DIR="$RFIX/oc" BACKUP_DIR="$RFIX/backups" \
-    MAIN_TPL="$ROOT/openclash/OpenClash-v3.1.2-Final.example.yaml" \
-    SECRETS_FILE="$RFIX/oc/sec_providers/secrets.yaml" \
-    /usr/bin/time -f '%M' -o "$RFIX/rss-$label.txt" "$@" sync --dry-run > "$RFIX/out-$label.txt" 2> "$RFIX/err-$label.txt" \
-    || { echo "FAIL: $label sync --dry-run"; cat "$RFIX/out-$label.txt" "$RFIX/err-$label.txt"; exit 1; }
-  grep -q '渲染校验通过' "$RFIX/out-$label.txt" || { echo "FAIL: $label render not reached"; cat "$RFIX/out-$label.txt"; exit 1; }
-  rss=$(tail -n 1 "$RFIX/rss-$label.txt")
-  echo "$label sync --dry-run maxrss = ${rss} KB ($(awk -v s="$rss" 'BEGIN{printf "%.2f", s/1024}') MiB)"
-  [ "$rss" -le 49152 ] || { echo "FAIL: $label maxrss ${rss} KB > 48 MiB"; exit 1; }
-}
-HOMENET_GO_BIN='' rss_run native-go "$TMP/homenet-amd64"
+/usr/bin/time -f '%M' -o "$SFIX/rss.txt" env HOMENET_SHARE_DIR="$ROOT" OPENCLASH_DIR="$SFIX/oc" BACKUP_DIR="$SFIX/backups" \
+  HOMENET_ETC="$SFIX/etc" CORE_BIN="$SFIX/no-core" "$TMP/homenet-amd64" sync --dry-run > "$SFIX/out-rss.txt" 2>&1 \
+  || { echo "FAIL: sync --dry-run"; cat "$SFIX/out-rss.txt"; exit 1; }
+grep -q 'I-5 复验通过' "$SFIX/out-rss.txt" || { echo "FAIL: v4 compile not reached"; cat "$SFIX/out-rss.txt"; exit 1; }
+rss=$(tail -n 1 "$SFIX/rss.txt")
+echo "native-go sync --dry-run maxrss = ${rss} KB ($(awk -v s="$rss" 'BEGIN{printf "%.2f", s/1024}') MiB)"
+[ "$rss" -le 49152 ] || { echo "FAIL: maxrss ${rss} KB > 48 MiB"; exit 1; }
 echo "ALL G3 FINAL GATES PASSED"

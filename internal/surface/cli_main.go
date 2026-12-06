@@ -27,16 +27,12 @@ type cliRoute struct {
 // order of the bash dispatcher (homenet:3239-3263).
 var cliRoutes = [...]cliRoute{
 	{"menu", modeNative, cmdMenu},
-	{"init", modeNative, cmdInit},
 	{"sync", modeNative, cmdSync},
 	{"apply", modeNative, cmdApply},
 	{"doctor", modeNative, cmdDoctor},
 	{"rollback", modeNative, cmdRollback},
-	{"pull-vps", modeNative, cmdPullVPS},
 	{"probe", modeNative, cmdProbe},
-	{"__test_verify_policy", modeNative, cmdTestVerifyPolicy},
 	{"__test_locate_cfg", modeNative, cmdTestLocateCfg},
-	{"export", modeNative, cmdExport},
 	{"intent", modeNative, cmdIntent},
 	{"secret", modeNative, cmdSecret},
 	{"adopt", modeNative, cmdAdopt}, // v1.6.0 PR C
@@ -110,11 +106,7 @@ func cliMain(args []string) int {
 	return r.run(c, rest)
 }
 
-func cmdHelp(c *cli, args []string) int {
-	if len(args) == 1 && args[0] == "v4" { // T-C V2-5: separate section, cliUsage bytes unchanged
-		c.stdout(cliUsageV4)
-		return 0
-	}
+func cmdHelp(c *cli, _ []string) int {
 	c.stdout(cliUsage)
 	return 0
 }

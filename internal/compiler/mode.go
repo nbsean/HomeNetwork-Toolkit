@@ -30,12 +30,12 @@ const SkeletonName = "HomeNet-v4.skeleton.yaml"
 
 // Mode kinds (ruling A3, fail-closed).
 const (
-	ModeV3      = "v3"      // intent.json absent: the v3 paths run unchanged
-	ModeV4      = "v4"      // intent.json present and valid
-	ModeInvalid = "invalid" // present but unreadable, invalid or newer schema
+	ModeUnmanaged = "unmanaged" // intent.json absent: not managed by HomeNet yet (adopt or create)
+	ModeV4        = "v4"        // intent.json present and valid
+	ModeInvalid   = "invalid"   // present but unreadable, invalid or newer schema
 )
 
-// Mode is the result of the v3/v4 decision.
+// Mode is the result of the mode decision.
 type Mode struct {
 	Kind          string
 	Intent        intent.Loaded
@@ -52,14 +52,14 @@ func (m Mode) V4() bool { return m.Kind == ModeV4 }
 var ErrInvalidIntent = errors.New("intent.json invalid")
 
 // DetectMode decides the mode from dir ($HOMENET_ETC) with zero writes.
-// A missing intent.json is v3 whatever else is in dir. Anything else that
+// A missing intent.json is unmanaged whatever else is in dir. Anything else that
 // is not a fully valid intent (corrupt JSON, schema errors, schema_version
 // above this build, an unreadable vault) is ModeInvalid: callers must
-// refuse to run sync/apply and must never fall back to v3.
+// refuse to run sync/apply.
 func DetectMode(dir string) Mode {
 	ok, err := platform.RegularFileExists(intent.Path(dir))
 	if err == nil && !ok {
-		return Mode{Kind: ModeV3}
+		return Mode{Kind: ModeUnmanaged}
 	}
 	bad := func(path, code string) Mode {
 		return Mode{Kind: ModeInvalid, Errors: vault.ValidationErrors{{Path: path, Code: code}}}
@@ -78,7 +78,7 @@ func DetectMode(dir string) Mode {
 	case err != nil:
 		return bad("intent", vault.CodeType)
 	case !l.Present:
-		return Mode{Kind: ModeV3}
+		return Mode{Kind: ModeUnmanaged}
 	case !l.Valid:
 		return Mode{Kind: ModeInvalid, Intent: l, Errors: l.Errors}
 	}

@@ -17,8 +17,6 @@ import (
 type ProbeEnv struct {
 	Locate          LocateEnv
 	Run             platform.Runner
-	SecretsFile     string
-	LandingFile     string
 	ProbeURL        string
 	ProbeCurlBin    string
 	ProbeServiceCmd string // CLI only (blueprint §2.1.4); empty in rpcd/task
@@ -26,8 +24,7 @@ type ProbeEnv struct {
 	Attempts        int    // PROBE_ATTEMPTS
 	DatapathVerify  bool
 	InApply         bool
-	V4              bool   // T-C V2-2: v4 mode (sub_* providers, HomeNet-v4.yaml)
-	NoSubs          bool   // B2: v4 intent with 0 `airports` (pure self-hosted)
+	NoSubs          bool   // B2: intent with 0 `airports` (pure self-hosted)
 	BindV6OnlyPath  string // default /proc/sys/net/ipv6/bindv6only
 	Log, Warn       func(string)
 	Sleep           func(seconds int)
@@ -70,9 +67,6 @@ func (p ProbeEnv) ResolveEndpoints(ctx context.Context, cfg string) (policy.Endp
 		if e := p.localityError(ctx, ep); e != "" {
 			return policy.Endpoints{}, e
 		}
-	}
-	if ep.Secret == "" && !ep.CtrlWildcard && isRegular(p.SecretsFile) {
-		ep.Secret = policy.ControllerSecret(p.SecretsFile)
 	}
 	if ep.ProxyAuth == "" {
 		ep.ProxyAuth = p.uciProxyAuth(ctx)

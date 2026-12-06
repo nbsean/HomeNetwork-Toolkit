@@ -48,7 +48,7 @@ type Engine struct {
 	Probe        func(ctx context.Context, cfg string) (runtime.CoreIdentity, bool)
 	Verify       func(ctx context.Context, rendered string, exp runtime.CoreIdentity) bool
 	Sleep        func(ctx context.Context, seconds int)
-	CorePrecheck func(ctx context.Context, cfg, landing, highRisk string) bool
+	CorePrecheck func(ctx context.Context, cfg string) bool
 	Signals      chan os.Signal
 	// RoutedSignals: the caller (native CLI) installed the only Notify and
 	// forwards every signal to TakeSignal; beginTx registers nothing.

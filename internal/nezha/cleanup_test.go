@@ -10,7 +10,9 @@ import (
 // B4: task_start_vps_cleanup core (closed request, fixed template, parsed
 // result) against the synthetic deploy panel.
 
-func cl(mode, proto string) DeployRequest { return DeployRequest{VPSID: 7, Mode: mode, Protocol: proto} }
+func cl(mode, proto string) DeployRequest {
+	return DeployRequest{VPSID: 7, Mode: mode, Protocol: proto}
+}
 
 func runCleanup(t *testing.T, r DeployRequest, dp *deployPanel) (DeployOutcome, []byte) {
 	t.Helper()
@@ -156,7 +158,7 @@ func TestHy2CustomSNIMirrorsScriptRule(t *testing.T) {
 func TestDeploySNIChangedFromScriptOutput(t *testing.T) {
 	for out, want := range map[string]bool{
 		"homenet-deploy: hysteria2 certificate name changed by --sni: replaced by a new hysteria2 certificate (name from --sni) and auth created\n": true,
-		"homenet-deploy: new hysteria2 certificate (random neutral name) and auth created\n":                                                      false,
+		"homenet-deploy: new hysteria2 certificate (random neutral name) and auth created\n":                                                        false,
 		"homenet-deploy: service unchanged\n": false,
 	} {
 		dp := goodDeployPanel()

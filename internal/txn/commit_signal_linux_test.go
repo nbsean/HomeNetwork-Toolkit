@@ -62,7 +62,7 @@ func TestCommitWindowSignalExitCode(t *testing.T) {
 					t.Fatalf("recovery path ran (%q)\n%s", bad, s.text())
 				}
 			}
-			if !strings.Contains(shaFile(t, b.liveCfg), "NEW_CFG") || !strings.Contains(shaFile(t, b.liveLand), "NEW_LAND") {
+			if !b.published() {
 				t.Fatal("live config must be the new generation")
 			}
 		})

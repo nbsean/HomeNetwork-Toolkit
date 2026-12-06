@@ -4,7 +4,6 @@ package surface
 
 import (
 	"bytes"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,83 +25,52 @@ func cliRun(t *testing.T, env []string, args ...string) (string, string, int) {
 	return o.String(), e.String(), cmd.ProcessState.ExitCode()
 }
 
-// bashRun returns the bash reference homenet result (CLI golden sample):
-// frozen under testdata/bash-golden, live only while recording (PR-G4).
-func bashRun(t *testing.T, g *bashGolden, env []string, args ...string) (string, string, int) {
-	t.Helper()
-	return g.run(fmt.Sprintf("%q", args), func() (string, string, int) {
-		p, _ := filepath.Abs(filepath.Join("..", "..", "homenet"))
-		cmd := exec.Command(p, args...)
-		cmd.Env = append(os.Environ(), env...)
-		var o, e bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &o, &e
-		_ = cmd.Run()
-		return o.String(), e.String(), cmd.ProcessState.ExitCode()
-	})
-}
-
-// goRun is cliRun with the golden placeholders applied, so it compares
-// against the frozen bash bytes.
-func goRun(t *testing.T, g *bashGolden, env []string, args ...string) (string, string, int) {
-	t.Helper()
-	o, e, c := cliRun(t, env, args...)
-	return g.norm(o), g.norm(e), c
-}
-
-func sameAsBash(t *testing.T, g *bashGolden, env []string, args ...string) {
-	t.Helper()
-	bo, be, bc := bashRun(t, g, env, args...)
-	gso, gse, gc := goRun(t, g, env, args...)
-	if bo != gso || be != gse || bc != gc {
-		t.Errorf("%q differs from bash:\nbash rc=%d out=%q err=%q\ngo   rc=%d out=%q err=%q", args, bc, bo, be, gc, gso, gse)
+// TestCLIHelpAndUnknown: the help aliases, global flags in any position and
+// the unknown-subcommand error.
+func TestCLIHelpAndUnknown(t *testing.T) {
+	for _, args := range [][]string{{"help"}, {"-h"}, {"--help"}, {"--dry-run", "help"}, {"help", "--non-interactive", "--dry-run"}} {
+		if o, e, c := cliRun(t, nil, args...); c != 0 || o != cliUsage || e != "" {
+			t.Fatalf("%q: rc=%d out=%q err=%q", args, c, o, e)
+		}
+	}
+	for _, args := range [][]string{{"bogus"}, {"--dry-run", "bogus", "x"}, {"Help"}, {"init"}, {"export"}, {"pull-vps"}} {
+		o, e, c := cliRun(t, nil, args...)
+		name := args[0]
+		if name == "--dry-run" {
+			name = args[1]
+		}
+		if c != 1 || o != "" || e != "[homenet][ERR] 未知子命令: "+name+"（运行 ./homenet help 查看用法）\n" {
+			t.Fatalf("%q: rc=%d out=%q err=%q", args, c, o, e)
+		}
+	}
+	if _, e, c := cliRun(t, nil, "__engine", "merge-init"); c != 1 || !strings.Contains(e, "usage: homenet __engine <safe-restore|create-snapshot>") {
+		t.Fatalf("removed engine subcommand: rc=%d err=%q", c, e)
+	}
+	for _, gone := range []string{" init ", " export ", "pull-vps", "import-v3", "secrets.yaml", "landing_nodes"} {
+		if strings.Contains(cliUsage, gone) {
+			t.Fatalf("help still mentions %q", gone)
+		}
 	}
 }
 
-// TestCLIHelpAndUnknownMatchBash: usage text, the help aliases, global flags
-// in any position and the unknown-subcommand error are byte-identical to
-// bash (homenet:101-121, 3229-3236, 3262-3263).
-func TestCLIHelpAndUnknownMatchBash(t *testing.T) {
-	g := newBashGolden(t)
-	for _, args := range [][]string{
-		{"help"}, {"-h"}, {"--help"}, {"--dry-run", "help"}, {"help", "--non-interactive", "--dry-run"},
-		{"bogus"}, {"--dry-run", "bogus", "x"}, {"Help"}, {"--non-interactive", "--version"},
-	} {
-		sameAsBash(t, g, nil, args...)
-	}
-	if o, _, c := cliRun(t, nil, "help"); c != 0 || o != cliUsage {
-		t.Fatalf("help: rc=%d %q", c, o)
-	}
-}
-
-// TestCLILocateCfgMatchesBash pins the __test_locate_cfg output format
-// (homenet:3251-3257) against bash on the env-driven seams.
-func TestCLILocateCfgMatchesBash(t *testing.T) {
+// TestCLILocateCfg pins the __test_locate_cfg output format on the
+// env-driven seams.
+func TestCLILocateCfg(t *testing.T) {
 	oc := t.TempDir()
 	os.MkdirAll(filepath.Join(oc, "config"), 0o700)
 	cfg := filepath.Join(oc, "config", "a.yaml")
 	os.WriteFile(cfg, []byte("mixed-port: 7890\n"), 0o600)
 	outside := filepath.Join(t.TempDir(), "b.yaml")
 	os.WriteFile(outside, []byte("mixed-port: 7890\n"), 0o600)
-	os.Symlink(cfg, filepath.Join(oc, "config", "link.yaml"))
-	g := newBashGolden(t, oc, filepath.Dir(outside))
 	base := []string{"OPENCLASH_DIR=" + oc}
-	cases := []struct {
-		env  []string
-		args []string
-	}{
-		{[]string{"RUNTIME_ACTIVE_CFG=" + cfg}, nil},
-		{[]string{"RUNTIME_ACTIVE_CFG=config/a.yaml"}, []string{"0"}},
-		{[]string{"RUNTIME_ACTIVE_CFG=" + outside}, nil},
-		{[]string{"RUNTIME_ACTIVE_CFG=" + filepath.Join(oc, "config", "link.yaml")}, nil},
-		{[]string{"RUNTIME_PROC_CMD=true", "PROBE_SERVICE_CMD=true"}, []string{"0", cfg}},
-		{[]string{"RUNTIME_PROC_CMD=true", "PROBE_SERVICE_CMD=true"}, []string{"1", cfg}},
-		{[]string{"RUNTIME_PROC_CMD=printf '%s\\n' '/x/clash -f " + cfg + "'"}, nil},
+	o, _, c := cliRun(t, append(base, "RUNTIME_ACTIVE_CFG="+cfg), "__test_locate_cfg")
+	if c != 0 || !strings.HasSuffix(o, "\tcfg="+cfg+"\n") || !strings.HasPrefix(o, "pid=") {
+		t.Fatalf("inside: rc=%d %q", c, o)
 	}
-	for _, tc := range cases {
-		sameAsBash(t, g, append(append([]string{}, base...), tc.env...), append([]string{"__test_locate_cfg"}, tc.args...)...)
+	if _, e, c := cliRun(t, append(base, "RUNTIME_ACTIVE_CFG="+outside), "__test_locate_cfg"); c != 1 || !strings.HasPrefix(e, "err=") {
+		t.Fatalf("outside must be refused: rc=%d %q", c, e)
 	}
 }
-
 func shareWith(t *testing.T, rel string) string {
 	t.Helper()
 	share := t.TempDir()

@@ -8,8 +8,8 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 )
 
-// v4 probe branch (T-C V2-2): providers are sub_<id>; there is no
-// landing_nodes provider, self nodes are inline proxies of HomeNet-v4.yaml.
+// Probe pieces: providers are sub_<id>; self nodes are inline proxies of
+// HomeNet-v4.yaml named <REGION>-Self-Direct-<id> / <REGION>-Self-Relay-<id>.
 
 // subSummary counts the nodes of the sub_* providers (ok when any > 0).
 func subSummary(body string) (bool, int, int) {
@@ -33,16 +33,16 @@ func subSummary(body string) (bool, int, int) {
 	return total > 0, n, total
 }
 
-func (r *probeRun) subProviders() (string, string, bool) {
+func (r *probeRun) subProviders() (string, string) {
 	code, body := r.ctrlGet("http://" + r.ctrlBind + "/providers/proxies")
 	if code != "200" {
 		r.p.Warn("FAIL subscription-providers: HTTP=" + orZeros(code))
 		r.allOK = false
-		return code, body, false
+		return code, body
 	}
 	if r.p.NoSubs {
 		r.p.Log("NOT_RUN subscription-providers: 意图未定义订阅（纯自建）")
-		return code, body, false
+		return code, body
 	}
 	ok, n, total := subSummary(body)
 	line := "subscription-providers (providers=" + strconv.Itoa(n) + ", total=" + strconv.Itoa(total) + ")"
@@ -52,7 +52,7 @@ func (r *probeRun) subProviders() (string, string, bool) {
 		r.p.Warn("FAIL " + line + "：订阅节点数为 0")
 		r.allOK = false
 	}
-	return code, body, false
+	return code, body
 }
 
 // attribute (B2) runs after a failed v4 probe pass: the live Proxies

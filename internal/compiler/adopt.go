@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/netip"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,6 +34,10 @@ type AdoptInput struct {
 	// ProviderFiles (v1.6.0 PR V): cached provider files of the
 	// self-hosted providers, by provider name (read on the router).
 	ProviderFiles map[string][]byte
+	// Subscriptions (v2.0.0): OpenClash subscription entries (config name ->
+	// subscribe URL, from UCI config_subscribe). A config whose nodes were
+	// expanded inline adopts the entry named like the config file.
+	Subscriptions map[string]string
 }
 
 // AdoptHooks are the router-side counts adoption reports (D5).
@@ -182,6 +187,11 @@ func businessTarget(name string) string {
 const adoptBuiltin = "|IP-CIDR,10.0.0.0/8,DIRECT|IP-CIDR,172.16.0.0/12,DIRECT|IP-CIDR,192.168.0.0/16,DIRECT|IP-CIDR,127.0.0.0/8,DIRECT" +
 	"|IP-CIDR,169.254.0.0/16,DIRECT|IP-CIDR,100.64.0.0/10,DIRECT|GEOSITE,cn,CHINA|GEOIP,CN,CHINA|"
 
+// adoptBuiltinDirect: source rules whose DIRECT target the compiled config
+// already covers (LAN segments and the China segment, whose group defaults
+// to DIRECT); values lower-cased.
+const adoptBuiltinDirect = "|GEOSITE,cn|GEOIP,cn|GEOIP,lan|GEOSITE,private|GEOIP,private|DOMAIN-SUFFIX,lan|DOMAIN-SUFFIX,local|"
+
 // Typed intent fragments (compact code; decoded into the intent map once).
 type adAirport struct {
 	ID       string `json:"id"`
@@ -207,10 +217,10 @@ type adCustom struct {
 }
 
 type adDoc struct {
-	Schema   int         `json:"schema_version"`
-	Airports []adAirport `json:"airports"`
-	RuleSets []adRuleSet `json:"rule_sets,omitempty"`
-	Custom   []adCustom  `json:"custom_rules"`
+	Schema   int          `json:"schema_version"`
+	Airports []adAirport  `json:"airports"`
+	RuleSets []adRuleSet  `json:"rule_sets,omitempty"`
+	Custom   []adCustom   `json:"custom_rules"`
 	Nodes    []adSelfNode `json:"self_nodes"`
 	Pools    []adPool     `json:"self_pools"`
 	General  struct {
@@ -271,7 +281,8 @@ func Adopt(in AdoptInput) Adoption {
 	d.Custom, findProc = a.rules(ids)
 	a.groupMap()
 	a.listeners()
-	d.General.IPv6 = true // decision 7: IPv6 kept across cutover
+	ipv6 := in.UCI["ipv6_enable"] == "1" // v2.0.0: IPv6 kept as the router has it
+	d.General.IPv6 = ipv6
 	if findProc {
 		d.General.FindProc, a.rep.General.FindProc = "strict", "strict"
 	}
@@ -290,7 +301,11 @@ func Adopt(in AdoptInput) Adoption {
 		sig = append(sig, "sensitive_not_isolated")
 	}
 	if len(airports) == 0 {
-		a.drop("airports", "subscription", DropBlocker, "no_upstream", 0)
+		code := "no_upstream"
+		if px, _ := seqOrEmpty(get(root, "proxies")); len(px) > 0 {
+			code = "inline_proxies_no_subscription" // nodes expanded inline, no subscription entry to adopt
+		}
+		a.drop("airports", "subscription", DropBlocker, code, 0)
 	}
 	if len(custom) > intent.MaxRules {
 		a.drop("custom_rules", "rule", DropBlocker, "too_many_rules", len(custom))
@@ -302,12 +317,9 @@ func Adopt(in AdoptInput) Adoption {
 	u, h := in.UCI, in.Hooks
 	r.Invariants.RouterSelfProxy, r.Invariants.RedirectDNS = u["router_self_proxy"], u["enable_redirect_dns"]
 	r.Invariants.RouterSelfProxyOK, r.Invariants.RedirectDNSOK = u["router_self_proxy"] == "0", u["enable_redirect_dns"] == "2"
-	r.Invariants.DnsmasqServers, r.Invariants.IPv6 = h.DnsmasqServers, true
+	r.Invariants.DnsmasqServers, r.Invariants.IPv6 = h.DnsmasqServers, ipv6
 	if !r.Invariants.RouterSelfProxyOK {
-		a.drop("router_self_proxy", "invariant", DropBlocker, "router_self_proxy_not_0", 1)
-	}
-	if !r.Invariants.RedirectDNSOK {
-		a.drop("enable_redirect_dns", "invariant", DropBlocker, "redirect_dns_not_2", 1)
+		sig = append(sig, "router_self_proxy_kept") // never written by the cutover
 	}
 	r.Hooks.Overwrite, r.Hooks.DNS, r.Hooks.CustomDNS, r.Hooks.Action = h.OverwriteLines, h.DNSServers, u["enable_custom_dns"], "disable_after_backup"
 	if h.OverwriteLines > 0 {
@@ -320,7 +332,7 @@ func Adopt(in AdoptInput) Adoption {
 		want := kv[1]
 		switch kv[0] {
 		case "ipv6_enable", "ipv6_dns":
-			want = "1"
+			want = map[bool]string{true: "1", false: "0"}[ipv6]
 		case "enable_respect_rules":
 			want = "0"
 		}
@@ -328,7 +340,7 @@ func Adopt(in AdoptInput) Adoption {
 			r.UCIDiff = append(r.UCIDiff, adUCI{kv[0], u[kv[0]], want})
 		}
 	}
-	r.OK, r.General.IPv6, r.General.SmartCore = true, true, "keep"
+	r.OK, r.General.IPv6, r.General.SmartCore = true, ipv6, "keep"
 	r.Counts.RuleSets, r.Counts.CustomRules, r.Counts.Airports = len(ruleSets), len(custom), len(airports)
 	sort.Strings(sig)
 	r.Signoff = sig
@@ -365,7 +377,7 @@ func (a *adoptCtx) subscriptions() []adAirport {
 	airports := []adAirport{}
 	pp := get(a.root, "proxy-providers")
 	if pp == nil || pp.Kind != policy.YMap {
-		return airports
+		return a.subscriptionEntry(airports)
 	}
 	first := a.firstProvider()
 	names := []string{}
@@ -406,7 +418,25 @@ func (a *adoptCtx) subscriptions() []adAirport {
 		}
 		a.rep.Subscriptions = append(a.rep.Subscriptions, row)
 	}
+	if len(airports) == 0 {
+		return a.subscriptionEntry(airports)
+	}
 	return airports
+}
+
+// subscriptionEntry (v2.0.0): a config without an http proxy provider (the
+// OpenClash subscription download expands the nodes inline) adopts the
+// OpenClash subscription entry whose name is the config file name.
+func (a *adoptCtx) subscriptionEntry(airports []adAirport) []adAirport {
+	name := strings.TrimSuffix(strings.TrimSuffix(path.Base(a.in.UCI["config_path"]), ".yaml"), ".yml")
+	url := a.in.Subscriptions[name]
+	if name == "" || name == "." || !strings.HasPrefix(url, "https://") || strings.ContainsAny(url, " \t\r\n|") {
+		return airports
+	}
+	id := uniqueAdoptID(name, "sub", a.used, 16)
+	a.creds = append(a.creds, intent.NewCred{Ref: id + "_url", Cred: vault.Cred{Type: vault.TypeURL, Value: url}})
+	a.rep.Subscriptions = append(a.rep.Subscriptions, adSub{Name: name, Src: srcHash(url), Status: "carry", Reason: "subscription_entry", ID: id, Role: "standard", Priority: 1})
+	return append(airports, adAirport{id, "standard", 1, id + "_url", truncLabel(name)})
 }
 
 // firstProvider is the provider behind the first provider-scoped group.
@@ -510,7 +540,7 @@ func (a *adoptCtx) rules(ids map[string]string) ([]adCustom, bool) {
 		switch {
 		case typ == "RULE-SET" && val == "":
 			row.Reason = "rule_set_dropped"
-		case strings.Contains(adoptBuiltin, "|"+typ+","+f[1]+","+tgt+"|"):
+		case strings.Contains(adoptBuiltin, "|"+typ+","+f[1]+","+tgt+"|") || tgt == "DIRECT" && strings.Contains(adoptBuiltinDirect, "|"+typ+","+strings.ToLower(f[1])+"|"):
 			row.V4, row.Status = tgt, "builtin"
 		case tgt == "":
 			row.Reason = "unmapped_target"
@@ -544,7 +574,54 @@ func (a *adoptCtx) mapTarget(name string) (string, bool) {
 	if a.groups[name] == nil || (a.reachesSelf(name, map[string]bool{}) && (a.sh == nil || a.selfBlocked())) {
 		return "", false
 	}
-	return "PROXY", true
+	return a.groupMeaning(name), true
+}
+
+// groupKeywords map common community group names (ACL4SSR / subconverter
+// style, English and Chinese) to business targets; first match wins.
+var groupKeywords = [...][2]string{{"奈飞", "NETFLIX"}, {"netflix", "NETFLIX"}, {"油管", "YOUTUBE"}, {"youtube", "YOUTUBE"},
+	{"流媒体", "STREAM"}, {"stream", "STREAM"}, {"openai", "AI"}, {"chatgpt", "AI"}, {"人工智能", "AI"}}
+
+// groupMeaning classifies a source group used as a rule target: a business
+// keyword in its name, else the default member of a select group (DIRECT /
+// REJECT, or a group defaulting to one), else a 直连 / 拦截 name, else PROXY.
+func (a *adoptCtx) groupMeaning(name string) string {
+	low := strings.ToLower(name)
+	for _, k := range groupKeywords {
+		if strings.Contains(low, k[0]) {
+			return k[1]
+		}
+	}
+	if t := a.defaultMember(name, 0); t != "" {
+		return t
+	}
+	switch {
+	case strings.Contains(name, "直连") || strings.Contains(low, "direct"):
+		return "DIRECT"
+	case strings.Contains(name, "拦截") || strings.Contains(name, "广告") || strings.Contains(low, "reject") || strings.Contains(low, "adblock"):
+		return "REJECT"
+	}
+	return "PROXY"
+}
+
+// defaultMember follows the first member of a select group (bounded depth) and
+// returns DIRECT / REJECT when that is where it lands.
+func (a *adoptCtx) defaultMember(name string, depth int) string {
+	g := a.groups[name]
+	if g == nil || depth > 4 || scalar(get(g, "type")) != "select" {
+		return ""
+	}
+	px, _ := strList(get(g, "proxies"))
+	if len(px) == 0 {
+		return ""
+	}
+	switch px[0] {
+	case "DIRECT":
+		return "DIRECT"
+	case "REJECT", "REJECT-DROP":
+		return "REJECT"
+	}
+	return a.defaultMember(px[0], depth+1)
 }
 
 // reachesSelf reports a group that (transitively) uses a self-hosted provider.
@@ -630,7 +707,9 @@ func codeWord(name, code string) bool {
 	return false
 }
 
-func isAlnum(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' }
+func isAlnum(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
 
 func regionZH(code string) string {
 	const t = "HK香港|TW台湾|JP日本|SG新加坡|US美国|KR韩国|GB英国|DE德国"

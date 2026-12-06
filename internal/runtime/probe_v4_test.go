@@ -11,7 +11,7 @@ import (
 func TestProbeV4SelfHostedSkipsSubscriptionProviders(t *testing.T) {
 	for _, noSubs := range []bool{false, true} {
 		f := newProbeFixture(t, loopbackCfg)
-		f.env.V4, f.env.NoSubs = true, noSubs
+		f.env.NoSubs = noSubs
 		f.run.h["curl"] = func(args []string, stdin string) (string, int) {
 			if strings.HasSuffix(lastURL(args), "/providers/proxies") {
 				return `{"providers":{"default":{"proxies":[]}}}` + "\n200", 0

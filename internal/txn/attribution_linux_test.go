@@ -44,10 +44,4 @@ func TestV4ApplyFailureAttribution(t *testing.T) {
 		t.Fatalf("success path: %d\n%s", code, s.text())
 	}
 	e.Close()
-	v3 := newBox(t)
-	e, s = v3.engine(false)
-	if code := e.Apply(context.Background()); code != ExitRestored || strings.Contains(s.text(), "失败归因") {
-		t.Fatalf("v3 path: %d\n%s", code, s.text())
-	}
-	e.Close()
 }

@@ -74,12 +74,10 @@ func TestTC_OwrtCompatSourceInvariants(t *testing.T) {
 	if !strings.Contains(probe, `"pgrep", []string{"-fa", "clash_meta|mihomo|/etc/openclash/clash"}`) {
 		t.Error("internal/runtime/probe.go: pgrep -fa 'clash_meta|mihomo|/etc/openclash/clash' missing")
 	}
-	// doctor counts by the Self-Direct- / Self-Relay- prefixes (grep -c).
+	// doctor counts the self nodes from the intent (mode relay / direct).
 	doctor := readRepoFile(t, "internal/surface/cli_doctor.go")
-	for _, want := range []string{`grepCount(lf, "Self-Direct-")`, `grepCount(lf, "Self-Relay-")`} {
-		if !strings.Contains(doctor, want) {
-			t.Errorf("internal/surface/cli_doctor.go: %s missing", want)
-		}
+	if !strings.Contains(doctor, `md.Intent.Doc["self_nodes"]`) {
+		t.Error("internal/surface/cli_doctor.go: self node count from the intent missing")
 	}
 	// Equivalent of assertNotIn("Self-Direct-Reality"/"Self-Relay-Reality"):
 	// the doctor/CLI never counts or matches the legacy full names; only the

@@ -65,7 +65,7 @@ case "$h" in *"Authorization: Bearer SynthCtrlSecret123456"*) printf '{"version"
 func (s *settleBox) engine() (*Engine, *sink) {
 	s.write()
 	k := &sink{}
-	e := &Engine{Env: platform.CLIEnv{RestoreRoot: "/", OpenClashDir: filepath.Dir(s.cfg), SecretsFile: filepath.Join(s.bin, "absent"),
+	e := &Engine{Env: platform.CLIEnv{RestoreRoot: "/", OpenClashDir: filepath.Dir(s.cfg),
 		RecoveryHealthAttempts: "2", RecoveryHealthInterval: "0"},
 		Run: platform.ExecRunner{}, Log: k.add("[homenet] "), Warn: k.add("[homenet][WARN] "), Err: k.add("[homenet][ERR] "),
 		Sleep: func(context.Context, int) {},

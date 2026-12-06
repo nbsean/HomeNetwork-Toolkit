@@ -493,6 +493,8 @@ button, input, select, textarea { font-family: inherit; font-size: 13.5px; color
 .field-hint { font-size: 12px; color: var(--text-3); margin-top: 4px; }
 .field-err { font-size: 12px; color: var(--red); margin-top: 4px; font-weight: 500; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.onboard-opt { border: 1px solid var(--border); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; }
+.onboard-opt .btn-row { margin-top: auto; padding-top: 12px; }
 
 /* 开关 */
 .switch {

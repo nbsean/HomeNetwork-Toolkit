@@ -393,10 +393,6 @@ func rawJSONIsObject(raw json.RawMessage) bool {
 	return len(trimmed) > 0 && trimmed[0] == '{'
 }
 
-func rawJSONIsNull(raw json.RawMessage) bool {
-	return string(bytes.TrimSpace(raw)) == "null"
-}
-
 // hostHasStatvfs mirrors Python's `hasattr(os, "statvfs")`: the engine targets
 // OpenWrt/Linux, where platform.Statfs is implemented.
 func hostHasStatvfs() bool {

@@ -43,9 +43,9 @@ func (b *box) environ() []string {
 	e := b.env()
 	kv := map[string]string{
 		"OPENCLASH_DIR": e.OpenClashDir, "SEC_DIR": e.SecDir, "RULE_DIR": e.RuleDir, "CONFIG_DIR": e.ConfigDir,
-		"BACKUP_DIR": e.BackupDir, "SECRETS_FILE": e.SecretsFile, "LANDING_FILE": e.LandingFile,
-		"HIGH_RISK_FILE": e.HighRiskFile, "TARGET_CFG": e.TargetCfg, "STAGING_DIR": e.StagingDir,
-		"CORE_BIN": e.CoreBin, "CACHE_DB": e.CacheDB, "MIN_FREE_MIB": "0", "PROBE_ATTEMPTS": "1",
+		"BACKUP_DIR": e.BackupDir, "STAGING_DIR": e.StagingDir, "HOMENET_ETC": b.etc,
+		"HOMENET_SHARE_DIR": os.Getenv("HOMENET_SHARE_DIR"),
+		"CORE_BIN":          e.CoreBin, "CACHE_DB": e.CacheDB, "MIN_FREE_MIB": "0", "PROBE_ATTEMPTS": "1",
 		"OPENCLASH_INIT": e.OpenClashInit, "NETWORK_INIT": e.NetworkInit, "RESTORE_ROOT": e.RestoreRoot,
 		"SNAPSHOT_ROOT": e.SnapshotRoot, "APPLY_ALLOW_NONROOT": "1", "APPLY_SETTLE_SECS": "0",
 		"PROBE_SERVICE_CMD": "true", "RUNTIME_ACTIVE_CFG": e.RuntimeActiveCfg,

@@ -6,7 +6,6 @@ package platform
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -427,35 +426,4 @@ var ErrFetchTooLarge = errors.New("fetch exceeds size limit")
 type FetchResult struct {
 	FinalURL string
 	HTTPCode int
-}
-
-func FetchURLToFile(curlConfig, bodyPath string) (FetchResult, error) {
-	cmd := exec.Command("curl",
-		"-sS", "-L",
-		"--proto", "=https", "--proto-redir", "=https",
-		"--max-redirs", "5",
-		"--max-filesize", "5242881",
-		"--connect-timeout", "15",
-		"-K", "-",
-		"-o", bodyPath,
-		"-w", "%{http_code}\\n%{url_effective}\\n",
-	)
-	cmd.Stdin = strings.NewReader(curlConfig)
-	stdout, err := cmd.Output()
-	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && ee.ExitCode() == 63 {
-			return FetchResult{}, ErrFetchTooLarge
-		}
-		return FetchResult{}, fmt.Errorf("%s", err.Error())
-	}
-	lines := strings.Split(strings.TrimSpace(string(stdout)), "\n")
-	res := FetchResult{}
-	if len(lines) > 0 {
-		res.HTTPCode, _ = strconv.Atoi(strings.TrimSpace(lines[0]))
-	}
-	if len(lines) > 1 {
-		res.FinalURL = strings.TrimSpace(lines[1])
-	}
-	return res, nil
 }

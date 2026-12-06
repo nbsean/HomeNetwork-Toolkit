@@ -117,12 +117,12 @@ jobs:
           if [ -n "$tsv" ]; then echo "$tsv"; echo "a tsv-mapped policy test was skipped"; exit 1; fi
           echo "evidence OK"
 
-      - name: staging-promote strict checks on tmpfs (C4-b, no false positive; SKIP is a failure)
+      - name: snapshot + safe-restore on tmpfs (no false positive; SKIP is a failure)
         run: |
           set -o pipefail
           findmnt -t tmpfs /dev/shm || findmnt -t tmpfs /tmp
-          go test -count=1 -v -run '^TestStagingPromote_(NormalPathOnTmpfs|NormalPathAfterStrictChecks)$' ./internal/policy/ | tee /tmp/promote-tmpfs.log
-          grep -q -- '--- PASS: TestStagingPromote_NormalPathOnTmpfs' /tmp/promote-tmpfs.log || { echo "tmpfs promote test did not PASS"; exit 1; }
+          go test -count=1 -v -run '^TestSnapshotRestore_RoundTripOnTmpfs$' ./internal/policy/ | tee /tmp/restore-tmpfs.log
+          grep -q -- '--- PASS: TestSnapshotRestore_RoundTripOnTmpfs' /tmp/restore-tmpfs.log || { echo "tmpfs snapshot/restore test did not PASS"; exit 1; }
 
       - name: go test -race (fault seams; cgo only for the race detector, release builds stay CGO_ENABLED=0)
         # -timeout 20m: internal/surface alone ran ~600 s under -race (default 10m cap).

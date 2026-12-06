@@ -10,23 +10,19 @@ import (
 )
 
 const menuText = "\n============================================\n" +
-	"  HomeNetwork-Toolkit 声明式运维入口 (homenet)\n" +
+	"  HomeNetwork-Toolkit 运维入口 (homenet)\n" +
 	"============================================\n" +
-	"1) init     初始化 sec_providers(700) 与增量补全 secrets.yaml\n" +
-	"2) sync     拉取私有规则 -> 渲染配置 -> 内核 -t 预检\n" +
-	"3) apply    /root/ 备份 -> 清缓存 -> 切配置并自动探活回滚\n" +
-	"4) doctor   一键只读体检（内存/OOM/防火墙/DNS/节点/规则集）\n" +
-	"5) rollback 恢复最近快照并重载网络与 OpenClash\n" +
-	"6) export   导出真·单文件可移植 OpenClash YAML（零本地 file provider）\n" +
-	"7) backup   备份列表 / 校验 / 清理（backup-manager.sh）\n" +
-	"8) audit    跨节点安全基线只读审计（security-audit.sh）\n" +
-	"9) diag     底层网络与双栈防泄漏诊断\n" +
+	"1) sync     编译意图并暂存代际（不改现网）\n" +
+	"2) apply    备份 -> 发布 -> 探活（失败自动回滚）\n" +
+	"3) doctor   一键只读体检\n" +
+	"4) rollback 恢复最近快照并重载 OpenClash\n" +
+	"5) adopt    预览如何接管现有 OpenClash 配置（只读）\n" +
+	"6) backup   快照列表\n" +
 	"0) 退出\n"
 
-// menuChoices maps a menu answer to the subcommand argv (homenet:3221-3229).
+// menuChoices maps a menu answer to the subcommand argv.
 var menuChoices = map[string][]string{
-	"1": {"init"}, "2": {"sync"}, "3": {"apply"}, "4": {"doctor"}, "5": {"rollback"},
-	"6": {"export"}, "7": {"backup", "list"}, "8": {"audit"}, "9": {"diag"},
+	"1": {"sync"}, "2": {"apply"}, "3": {"doctor"}, "4": {"rollback"}, "5": {"adopt", "preview"}, "6": {"backup", "list"},
 }
 
 // menuSelf is the image re-executed for a menu item (bash "$0"); a package
@@ -41,7 +37,7 @@ func cmdMenu(c *cli, _ []string) int {
 	last := 0
 	for {
 		c.stdout(menuText)
-		c.prompt("请选择 [0-9]: ")
+		c.prompt("请选择 [0-6]: ")
 		ch, ok := c.stdin.readLine()
 		if !ok || ch == "0" {
 			return last
@@ -50,7 +46,7 @@ func cmdMenu(c *cli, _ []string) int {
 		if argv, known := menuChoices[ch]; known {
 			rc = runMenuCmd(c, argv)
 		} else {
-			c.stdout("无效选项，请输入 0-9\n")
+			c.stdout("无效选项，请输入 0-6\n")
 			rc = 1
 		}
 		if rc != 0 {

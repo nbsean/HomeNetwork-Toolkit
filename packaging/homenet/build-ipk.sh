@@ -35,12 +35,6 @@ MANIFEST="
 0755 usr/share/homenet/backup/backup-manager.sh backup/backup-manager.sh
 0755 usr/share/homenet/security/security-audit.sh security/security-audit.sh
 0755 usr/share/homenet/network/net-diag.sh network/net-diag.sh
-0644 usr/share/homenet/openclash/OpenClash-v3.1.2-Final.example.yaml openclash/OpenClash-v3.1.2-Final.example.yaml
-0644 usr/share/homenet/openclash/gist-self-host.example.yaml openclash/gist-self-host.example.yaml
-0644 usr/share/homenet/openclash/high_risk_custom.example.yaml openclash/high_risk_custom.example.yaml
-0644 usr/share/homenet/openclash/landing_nodes.example.yaml openclash/landing_nodes.example.yaml
-0644 usr/share/homenet/openclash/secrets.example.yaml openclash/secrets.example.yaml
-0644 usr/share/homenet/openclash/domestic-sensitive-direct.list openclash/domestic-sensitive-direct.list
 0644 usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml openclash/HomeNet-v4.skeleton.yaml
 0755 usr/share/homenet/vps/deploy-node.sh vps/deploy-node.sh
 0755 usr/share/homenet/vps/acme-renew.sh vps/acme-renew.sh

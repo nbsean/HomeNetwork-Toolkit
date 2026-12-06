@@ -90,18 +90,16 @@ jobs:
           pip install --no-cache-dir "PyYAML==${PYYAML_VERSION}"
           python3 -m unittest discover -s tests -p 'test_*.py' -v
 
-      - name: Validate YAML templates structure
+      - name: Validate the compiler skeleton YAML
         run: |
           python3 - <<'PY'
-          import glob, yaml
-          for path in sorted(glob.glob("openclash/*.example.yaml")):
-              with open(path, "r", encoding="utf-8") as f:
-                  text = f.read().replace(": <INPUT_VPS_PORT>", ': "443"')
-              doc = yaml.safe_load(text)
-              assert isinstance(doc, dict), f"Invalid YAML root in {path}"
-              print(f"YAML_OK: {path}")
+          import yaml
+          path = "openclash/HomeNet-v4.skeleton.yaml"
+          with open(path, "r", encoding="utf-8") as f:
+              doc = yaml.safe_load(f)
+          assert isinstance(doc, dict), f"Invalid YAML root in {path}"
+          print(f"YAML_OK: {path}")
           PY
-
       - name: Check sensitive filenames
         run: |
           if git ls-files \
@@ -130,122 +128,33 @@ jobs:
             exit 1
           fi
 
-      - name: Synthetic config render & core validation (Mihomo / Xray / sing-box)
+      - name: Synthetic v4 compile & core validation (Mihomo / Xray / sing-box)
         run: |
           WORK=$(mktemp -d)
-          mkdir -p "$WORK/sec_providers" "$WORK/rule_provider" "$WORK/config"
-          chmod 700 "$WORK/sec_providers"
+          mkdir -p "$WORK/oc/config" "$WORK/etc" "$WORK/bin"
           SYNTH_UUID=$(python3 -c 'import uuid; print(uuid.uuid4())')
-          SYNTH_PUB=$(python3 -c 'print("A"*43)')
-          cat <<EOF > "$WORK/sec_providers/secrets.yaml"
-          controller_secret: "CiSyntheticStrongSecret123456"
-          controller_bind: "127.0.0.1:9090"
-          proxy_bind: "127.0.0.1"
-          subscriptions:
-            primary: "https://example.invalid/sub"
-          vps_nodes:
-            - name: "LAX"
-              region: "US"
-              server: "us.example.invalid"
-              port: "443"
-              uuid: "$SYNTH_UUID"
-              sni: "www.microsoft.com"
-              public_key: "$SYNTH_PUB"
-              short_id: "01234567"
-          personal_domains:
-            - "ddns.example.invalid"
-          high_risk_domains:
-            - "DOMAIN-SUFFIX,risk.example.invalid"
-          EOF
-          chmod 600 "$WORK/sec_providers/secrets.yaml"
-          # PR-G4 C5: Go render source (python engine removed). A real
-          # homenet sync publishes a staging generation in this private
-          # OPENCLASH_DIR; its merged rules / landing / rendered config are
-          # copied to the paths the checks below use, then homenet export.
-          go_render() {
-            oc="$1"
-            OPENCLASH_DIR="$oc" SECRETS_FILE="$oc/sec_providers/secrets.yaml" BACKUP_DIR="$oc/backups" \
-              CORE_BIN="$oc/no-core" MAIN_TPL="$PWD/openclash/OpenClash-v3.1.2-Final.example.yaml" \
-              "$HOMENET_GO_BINARY" sync
-            gen=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["generation_id"])' "$oc/sec_providers/.staging/active-generation.json")
-            gdir="$oc/sec_providers/.staging/generations/$gen"
-            install -m 600 "$gdir/high_risk_custom.yaml" "$oc/sec_providers/high_risk_custom.yaml"
-            install -m 600 "$gdir/landing_nodes.yaml" "$oc/sec_providers/landing_nodes.yaml"
-            install -m 600 "$gdir/OpenClash-v3.1.2-Final.yaml" "$2"
-          }
-          go_render "$WORK" "$WORK/config/rendered.yaml"
-          ln -sfn "$WORK/sec_providers/high_risk_custom.yaml" "$WORK/rule_provider/high_risk_custom.yaml"
-          OPENCLASH_DIR="$WORK" SECRETS_FILE="$WORK/sec_providers/secrets.yaml" BACKUP_DIR="$WORK/backups" \
-            MAIN_TPL="$PWD/openclash/OpenClash-v3.1.2-Final.example.yaml" \
-            "$HOMENET_GO_BINARY" export "$WORK/config/exported.yaml"
-
-          # 验证渲染后的 YAML 结构合法
-          python3 - "$WORK/config/rendered.yaml" "$WORK/config/exported.yaml" "$WORK/sec_providers/landing_nodes.yaml" <<'PY'
-          import sys, yaml
-          for p in sys.argv[1:]:
-              with open(p, "r", encoding="utf-8") as f:
-                  d = yaml.safe_load(f)
-              assert isinstance(d, dict), f"Rendered YAML invalid: {p}"
-              print(f"RENDERED_YAML_OK: {p}")
-          PY
-
-          # 下载固定版本 Mihomo 二进制并对渲染配置 + 全新隔离空目录的独立单文件导出执行 -t -f 静态预检
-          mkdir -p "$WORK/bin"
-          cat <<'EOF' > "$WORK/sec_providers/airport_primary.yaml"
+          export OPENCLASH_DIR="$WORK/oc" BACKUP_DIR="$WORK/backups" HOMENET_ETC="$WORK/etc" HOMENET_SHARE_DIR="$PWD"
+          # A managed router from scratch (the console's "create fresh
+          # configuration" path): credentials and intent through rpcd, then
+          # a real sync stages the compiled generation.
+          printf '%s' '{"ref":"sub_a","type":"url","value":"https://example.invalid/sub"}' | "$HOMENET_GO_BINARY" __rpcd call secret_set | grep -q '"ok":true'
+          printf '%s' "{\"ref\":\"node_a\",\"type\":\"node\",\"fields\":{\"protocol\":\"vless-reality\",\"server\":\"198.51.100.20\",\"port\":\"443\",\"uuid\":\"$SYNTH_UUID\",\"public_key\":\"$(python3 -c 'print("A"*43)')\",\"short_id\":\"01234567\",\"sni\":\"www.microsoft.com\"}}" | "$HOMENET_GO_BINARY" __rpcd call secret_set | grep -q '"ok":true'
+          printf '%s' '{"base_revision":0,"intent":{"schema_version":1,"airports":[{"id":"s1","role":"standard","priority":1,"subscription_ref":"sub_a"}],"self_nodes":[{"id":"lax","region":"US","node_ref":"node_a","mode":"direct","via":null}]}}' | "$HOMENET_GO_BINARY" __rpcd call intent_set | grep -q '"ok":true'
+          CORE_BIN="$WORK/no-core" "$HOMENET_GO_BINARY" sync
+          gen=$(ls "$WORK/oc/sec_providers/.staging/v4/generations")
+          cfg="$WORK/oc/sec_providers/.staging/v4/generations/$gen/HomeNet-v4.yaml"
+          python3 -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1], encoding="utf-8")); assert isinstance(d, dict); print("COMPILED_YAML_OK")' "$cfg"
+          mkdir -p "$WORK/oc/proxy_provider"
+          cat <<'EOF' > "$WORK/oc/proxy_provider/sub_s1.yaml"
           proxies:
             - { name: "HK-Dummy", type: socks5, server: 127.0.0.1, port: 1081 }
-            - { name: "SG-Dummy", type: socks5, server: 127.0.0.1, port: 1082 }
             - { name: "US-Dummy", type: socks5, server: 127.0.0.1, port: 1083 }
-            - { name: "JP-Dummy", type: socks5, server: 127.0.0.1, port: 1084 }
           EOF
-          chmod 600 "$WORK/sec_providers/airport_primary.yaml"
           curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-amd64-${MIHOMO_VERSION}.gz" -o "$WORK/mihomo.gz"
           gunzip -c "$WORK/mihomo.gz" > "$WORK/bin/mihomo"
           chmod +x "$WORK/bin/mihomo"
           "$WORK/bin/mihomo" -v
-          "$WORK/bin/mihomo" -d "$WORK" -t -f "$WORK/config/rendered.yaml"
-
-          # 真·单文件可移植性验证：仅将 exported.yaml 拷入全新空目录（无 landing_nodes.yaml 与 high_risk_custom.yaml）
-          EMPTY_WORK=$(mktemp -d)
-          mkdir -p "$EMPTY_WORK/sec_providers"
-          cp "$WORK/config/exported.yaml" "$EMPTY_WORK/standalone.yaml"
-          cp "$WORK/sec_providers/airport_primary.yaml" "$EMPTY_WORK/sec_providers/airport_primary.yaml"
-          "$WORK/bin/mihomo" -d "$EMPTY_WORK" -t -f "$EMPTY_WORK/standalone.yaml"
-          rm -rf "$EMPTY_WORK"
-
-          # 1 主 1 备多订阅主备切换合成配置 Mihomo -t -f 校验
-          MULTI_WORK=$(mktemp -d)
-          mkdir -p "$MULTI_WORK/sec_providers" "$MULTI_WORK/rule_provider" "$MULTI_WORK/config"
-          chmod 700 "$MULTI_WORK/sec_providers"
-          cat <<EOF > "$MULTI_WORK/sec_providers/secrets.yaml"
-          controller_secret: "CiMultiSubStrongSecret123456"
-          controller_bind: "127.0.0.1:9090"
-          proxy_bind: "127.0.0.1"
-          subscriptions:
-            primary: "https://example.invalid/primary"
-            backups:
-              - name: "bak1"
-                url: "https://example.invalid/bak1"
-          vps_nodes:
-            - name: "LAX"
-              region: "US"
-              server: "us.example.invalid"
-              port: "443"
-              uuid: "$SYNTH_UUID"
-              sni: "www.microsoft.com"
-              public_key: "$SYNTH_PUB"
-              short_id: "01234567"
-          high_risk_domains:
-            - "DOMAIN-SUFFIX,risk.example.invalid"
-          EOF
-          chmod 600 "$MULTI_WORK/sec_providers/secrets.yaml"
-          cp "$WORK/sec_providers/airport_primary.yaml" "$MULTI_WORK/sec_providers/airport_primary.yaml"
-          cp "$WORK/sec_providers/airport_primary.yaml" "$MULTI_WORK/sec_providers/airport_bak1.yaml"
-          go_render "$MULTI_WORK" "$MULTI_WORK/config/multi.yaml"
-          ln -sfn "$MULTI_WORK/sec_providers/high_risk_custom.yaml" "$MULTI_WORK/rule_provider/high_risk_custom.yaml"
-          "$WORK/bin/mihomo" -d "$MULTI_WORK" -t -f "$MULTI_WORK/config/multi.yaml"
-          rm -rf "$MULTI_WORK"
-
+          "$WORK/bin/mihomo" -d "$WORK/oc" -t -f "$cfg"
           # 下载固定版本 Xray & sing-box 验证服务端配置结构
           curl -fsSL "https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/Xray-linux-64.zip" -o "$WORK/xray.zip"
           unzip -q "$WORK/xray.zip" xray -d "$WORK/bin"

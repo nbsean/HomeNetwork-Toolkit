@@ -115,29 +115,6 @@ func RunInherit(ctx context.Context, name string, args []string) (int, error) {
 	}
 }
 
-// RunStdinInherit is bash `out=$(cmd args...)`: stdin is inherited from
-// this process (like the bash child), stdout and stderr are captured. Used
-// for the pull-vps ssh/dbclient fetch; nothing is passed via argv beyond
-// what bash passes.
-func RunStdinInherit(ctx context.Context, name string, args []string) ([]byte, []byte, int, error) {
-	var out, errb bytes.Buffer
-	cmd := newCmd(name, args, nil, "", os.Stdin, &out, &errb)
-	if err := cmd.Start(); err != nil {
-		return nil, nil, -1, err
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case err := <-done:
-		code, err := exitStatus(cmd, err)
-		return out.Bytes(), errb.Bytes(), code, err
-	case <-ctx.Done():
-		_ = cmd.Process.Kill()
-		<-done
-		return out.Bytes(), errb.Bytes(), -1, ctx.Err()
-	}
-}
-
 // RunForeground runs name in the foreground with stdin, stdout and stderr
 // all inherited (bash running "$0" ... as a simple command; the menu). The
 // exit code of a signal-killed child is 128+signo like bash `$?`.

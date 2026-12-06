@@ -81,6 +81,8 @@ function reset(over) {
   rev = 1;
   intentDoc = fixtureIntent();
   appliedRev = scn.applied ? rev : 0;
+  /* v2.0.0: an unmanaged router (no intent.json yet) */
+  if (scn.unmanaged) { rev = 0; intentDoc = null; appliedRev = 0; }
 }
 reset();
 
@@ -105,7 +107,7 @@ function secrets() {
   return [m('sub_main', 'url', 'q***.invalid'), m('sub_spare', 'url', 'r***.invalid'), m('node_n1', 'node', null), m('node_n2', 'node', null),
     m('nz_panel', 'url', 'p***.invalid'), m('nz_pat', 'token', null), m('in_l1', 'inbound_cred', null), m('old_unused', 'token', null)]
     .concat(scn.pins ? [m('node_n3', 'node', null)] : []).concat(Object.keys(extraSecrets).map(r => m(r, extraSecrets[r], null)))
-    .filter(s => !deleted[s.ref]).map(s => Object.assign(s, { in_use_by: JSON.stringify(intentDoc).includes('"' + s.ref + '"') ? ['intent'] : [] }));
+    .filter(s => !deleted[s.ref] && (intentDoc || extraSecrets[s.ref])).map(s => Object.assign(s, { in_use_by: JSON.stringify(intentDoc || {}).includes('"' + s.ref + '"') ? ['intent'] : [] }));
 }
 
 function nezhaStatus() {
@@ -178,13 +180,14 @@ function audit() {
   const body = (findings, extra) => {
     const sum = { fail: 0, warn: 0, info: 0 };
     findings.forEach((x) => { sum[x.severity]++; });
-    return env('audit_v4', Object.assign({ mode: scn.v3 ? 'v3' : 'v4', pass: !sum.fail, intent_drift: false, generation_id: GEN, findings: findings, summary: sum }, extra || {}));
+    return env('audit_v4', Object.assign({ mode: 'v4', pass: !sum.fail, intent_drift: false, generation_id: GEN, findings: findings, summary: sum }, extra || {}));
   };
   if (Array.isArray(scn.auditFindings)) return body(scn.auditFindings); /* v1.5.0 F: arbitrary findings */
+  if (!intentDoc) return env('audit_v4', { mode: 'unmanaged', pass: false, intent_drift: false, generation_id: null,
+    findings: [f('unmanaged', 'info', 'intent')], summary: { fail: 0, warn: 0, info: 1 } });
   switch (scn.audit) {
     case 'error': return biz('audit_v4', 'E_INTERNAL');
     case 'malformed': return env('audit_v4', { mode: 'v4' });
-    case 'v3': return env('audit_v4', { mode: 'v3', pass: true, intent_drift: false, generation_id: null, findings: [], summary: { fail: 0, warn: 0, info: 0 } });
     case 'pass': return body([f('core_version', 'info', 'core')]);
     case 'fail': return body([f('config_drift', 'fail', 'config')]);
     case 'compile': return body([f('compile', 'fail', 'config')]);
@@ -201,7 +204,7 @@ function homenet(method, p) {
   switch (method) {
     case 'status': return statusBody();
     case 'intent_get': {
-      const r = env('intent_get', { present: true, valid: true, revision: rev, intent: JSON.parse(JSON.stringify(intentDoc)), errors: [], enums: JSON.parse(JSON.stringify(ENUMS)), secrets_meta: [], contract: 2 });
+      const r = env('intent_get', { present: !!intentDoc, valid: !!intentDoc, revision: rev, intent: intentDoc ? JSON.parse(JSON.stringify(intentDoc)) : null, errors: [], enums: JSON.parse(JSON.stringify(ENUMS)), secrets_meta: [], contract: 2 });
       if (scn.contract_max) r.contract_max = scn.contract_max;
       // the static capabilities tables are always present (contracts/intent_get.schema.json);
       // the Contract v3 feature keys only with caps
@@ -240,7 +243,7 @@ function homenet(method, p) {
         one_time_client: { protocol: p.protocol, password: 'QA-ONE-TIME-CANARY-0001' } });
     }
     case 'secret_delete': {
-      const used = JSON.stringify(intentDoc).includes('"' + p.ref + '"');
+      const used = JSON.stringify(intentDoc || {}).includes('"' + p.ref + '"');
       if (used) return biz(method, 'E_IN_USE', { code: 'E_IN_USE', in_use_by: ['intent'] });
       deleted[p.ref] = true;
       return env(method, { ref: p.ref, deleted: true });

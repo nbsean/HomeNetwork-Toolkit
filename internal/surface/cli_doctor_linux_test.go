@@ -11,33 +11,14 @@ import (
 	"testing"
 )
 
-// memLineRe masks the live /proc/meminfo numbers, which drift between the
-// bash and the Go run; the line shape and the MEM_WARN_MB echo still count.
-var memLineRe = regexp.MustCompile(`总量 \d+ MiB / 可用 \d+ MiB`)
-
-// dnsBlockRe (PR-G4 C6, T-C) folds the run of "  nameserver ..." lines that
-// doctor copies from the host /etc/resolv.conf right after the
-// "[DNS / Fake-IP]" header into one placeholder line: the frozen golden holds
-// the recording runner's resolver list, whose length and values differ per
-// runner. Every other line is still compared byte for byte; the copied lines
-// themselves are pinned against the live host file by assertDoctorNameservers.
-var dnsBlockRe = regexp.MustCompile(`(?m)^(\[homenet\] \[DNS / Fake-IP\] [^\n]*\n)(?:  nameserver[^\n]*\n)+`)
-
-func foldDNS(s string) string {
-	return dnsBlockRe.ReplaceAllString(s, "${1}  nameserver <HOST_RESOLV_CONF>\n")
-}
-
-func doctorSame(t *testing.T, g *bashGolden, env []string, label string) string {
+func doctorRun(t *testing.T, env []string, label string) string {
 	t.Helper()
-	bo, be, bc := bashRun(t, g, env, "doctor")
-	gso, gse, gc := goRun(t, g, env, "doctor")
-	assertDoctorNameservers(t, gso, label)
-	bo, gso = foldDNS(memLineRe.ReplaceAllString(bo, "M")), foldDNS(memLineRe.ReplaceAllString(gso, "M"))
-	be, gse = memLineRe.ReplaceAllString(be, "M"), memLineRe.ReplaceAllString(gse, "M")
-	if bo != gso || be != gse || bc != gc {
-		t.Errorf("%s: doctor differs from bash:\nbash rc=%d out=%q err=%q\ngo   rc=%d out=%q err=%q", label, bc, bo, be, gc, gso, gse)
+	o, e, c := cliRun(t, env, "doctor")
+	if c != 0 {
+		t.Fatalf("%s: doctor rc=%d\n%s%s", label, c, o, e)
 	}
-	return gso + gse
+	assertDoctorNameservers(t, o, label)
+	return o + e
 }
 
 // assertDoctorNameservers: the Go DNS section lists exactly the host
@@ -75,31 +56,30 @@ func stub(t *testing.T, dir, name, body string) {
 	}
 }
 
-// TestCLIDoctorMatchesBash: cmd_doctor (homenet:2764-2884) byte-identical
-// to bash over stubbed dmesg/pgrep/nft/iptables: unrendered tree, rendered
-// config with wildcard binds + weak secret, nft hits / no hits / unreadable,
-// iptables (nft absent from the stub dir and shadowed), landing counts,
-// .mrs counting, high-risk symlink and MEM_WARN_MB.
-func TestCLIDoctorMatchesBash(t *testing.T) {
+// TestCLIDoctor: doctor over stubbed dmesg/pgrep/nft/iptables: an empty
+// tree, the live HomeNet-v4.yaml with wildcard binds and a weak secret,
+// nft hits / no hits / unreadable, iptables (nft absent), .mrs counting
+// and MEM_WARN_MB. Always exit 0.
+func TestCLIDoctor(t *testing.T) {
 	b := newCLIBox(t)
-	g := newBashGolden(t, b.root)
 	bin := filepath.Join(b.root, "bin")
 	os.MkdirAll(bin, 0o700)
 	stub(t, bin, "dmesg", "printf 'ok\\nOut of memory: Killed process 1\\noom-killer x\\n'\n")
 	stub(t, bin, "pgrep", "exit 1\n")
 	stub(t, bin, "nft", "exit 1\n")
 	env := append(append([]string{}, b.env...), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "MEM_WARN_MB=999999")
-	doctorSame(t, g, env, "empty tree, nft unreadable")
+	out := doctorRun(t, env, "empty tree, nft unreadable")
+	for _, want := range []string{"[OOM] dmesg 检测到 2 条", "[UNKNOWN] 无法读取 nftables 规则集", "生效配置尚未生成", "尚未由 HomeNet 管理", "可用内存偏低"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("empty tree: missing %q in:\n%s", want, out)
+		}
+	}
 
-	cfg := filepath.Join(b.cfgDir, "OpenClash-v3.1.2-Final.yaml")
+	cfg := filepath.Join(b.cfgDir, "HomeNet-v4.yaml")
 	os.WriteFile(cfg, []byte("mixed-port: 7899\nexternal-controller: 0.0.0.0:9091\nbind-address: \"*\"\nsecret: short\n"+
 		"dns:\n  listen: 0.0.0.0:7874\n  enhanced-mode: fake-ip\n"), 0o600)
-	os.WriteFile(filepath.Join(b.sec, "landing_nodes.yaml"),
-		[]byte("- name: Self-Direct-A\n  support-x25519mlkem768: true\n- name: Self-Relay-B\n- name: Self-Direct-C\n"), 0o600)
 	os.WriteFile(filepath.Join(b.rule, "a.mrs"), []byte("x"), 0o600)
 	os.WriteFile(filepath.Join(b.rule, "empty.mrs"), nil, 0o600)
-	os.WriteFile(filepath.Join(b.sec, "high_risk_custom.yaml"), []byte("payload: []\n"), 0o600)
-	os.Symlink("../sec_providers/high_risk_custom.yaml", filepath.Join(b.rule, "high_risk_custom.yaml"))
 	stub(t, bin, "pgrep", "exit 0\n")
 	stub(t, bin, "nft", `cat <<'EOF'
 table inet fw4 {
@@ -115,28 +95,33 @@ table inet fw4 {
 }
 EOF
 `)
-	out := doctorSame(t, g, env, "rendered, nft hits")
-	for _, want := range []string{"[OOM] dmesg 检测到 2 条", "[监听边界] external-controller=0.0.0.0:9091 | bind-address=* | dns.listen=0.0.0.0:7874",
-		"Direct=2, Relay=1, x25519mlkem768=1", "非空 .mrs 规则集: 1 / 20", "软链正常且非空", "[WARN] 发现放行敏感端口"} {
+	out = doctorRun(t, env, "rendered, nft hits")
+	for _, want := range []string{"[监听边界] external-controller=0.0.0.0:9091 | bind-address=*", "管理 API 绑定了通配地址",
+		"控制面板 secret 未设置或长度不足 16 位", "生效配置已启用 Fake-IP 模式", "非空 .mrs 规则集: 1", "[WARN] 发现放行敏感端口", "代理内核运行中"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
 	}
 	stub(t, bin, "nft", "printf 'table inet fw4 {\\n chain input { policy drop;\\n tcp dport 22 accept\\n }\\n}\\n'\n")
-	doctorSame(t, g, env, "nft no hits")
+	if out := doctorRun(t, env, "nft no hits"); !strings.Contains(out, "[PASS] 已深度检查 nftables") {
+		t.Errorf("nft no hits:\n%s", out)
+	}
 
-	// iptables branch: the test itself removes nft from PATH (stub deleted,
-	// every host PATH dir holding an nft dropped), so it runs on every host,
-	// with or without nft, instead of only where the host lacks nft.
+	// iptables branch: nft removed from PATH (stub deleted, every host PATH
+	// dir holding an nft dropped).
 	os.Remove(filepath.Join(bin, "nft"))
 	stub(t, bin, "iptables", "printf -- '-P INPUT DROP\\n-P FORWARD DROP\\n-A INPUT -p tcp -m tcp --dport 9091 -j ACCEPT\\n-A INPUT -p tcp --dport 22 -j ACCEPT\\n'\n")
 	noNFT := append(append([]string{}, b.env...), "PATH="+bin+string(os.PathListSeparator)+pathWithout(os.Getenv("PATH"), "nft"), "MEM_WARN_MB=999999")
 	if p := lookIn(noNFT, "nft"); p != "" {
 		t.Fatalf("nft still on the iptables-case PATH: %s", p)
 	}
-	doctorSame(t, g, noNFT, "iptables hits")
+	if out := doctorRun(t, noNFT, "iptables hits"); !strings.Contains(out, "发现放行敏感端口 (") || !strings.Contains(out, "iptables 规则") {
+		t.Errorf("iptables hits:\n%s", out)
+	}
 	stub(t, bin, "iptables", "exit 4\n")
-	doctorSame(t, g, noNFT, "iptables unreadable")
+	if out := doctorRun(t, noNFT, "iptables unreadable"); !strings.Contains(out, "无法读取 iptables 规则集") {
+		t.Errorf("iptables unreadable:\n%s", out)
+	}
 }
 
 // lookIn returns the first PATH entry of env (last PATH= wins) that holds
