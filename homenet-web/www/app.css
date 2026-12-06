@@ -981,3 +981,5 @@ a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visibl
   .flow-arrow { transform: rotate(90deg); padding-left: 14px; }
   .tech-details dd { margin-bottom: 8px; color: var(--text); }
 }
+.item-actions .select { max-width: 100%; min-width: 0; }
+@media (max-width: 720px) { .item-actions .sel-via { width: 100% !important; } }
