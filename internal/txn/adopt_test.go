@@ -159,3 +159,30 @@ func TestAdoptExtraUCIOnlyWhileAdopting(t *testing.T) {
 		}
 	}
 }
+
+// v2.0.0 (rehearsal finding): a stock router in redirect mode 1 keeps a
+// dnsmasq upstream pointing at the core; the cutover to mode 2 makes
+// OpenClash drop it. That is not a violation; with mode 2 already in place
+// any dnsmasq change still is.
+func TestAdoptInvariantDnsmasqOnlyWhenAlreadyMode2(t *testing.T) {
+	for _, tc := range []struct {
+		before, now string
+		servers     int
+		want        string
+	}{
+		{"1", "", 1, ""},
+		{"2", "", 1, "dnsmasq_server"},
+		{"2", "a#1", 1, ""},
+	} {
+		e, rec, _ := adoptEngine(t)
+		rec.vals["openclash.config.router_self_proxy"] = "1"
+		rec.vals["openclash.config.enable_redirect_dns"] = "2"
+		if tc.now != "" {
+			rec.vals["dhcp.@dnsmasq[0].server"] = tc.now
+		}
+		in := compiler.AdoptInput{UCI: map[string]string{"router_self_proxy": "1", "enable_redirect_dns": tc.before}, Hooks: compiler.AdoptHooks{DnsmasqServers: tc.servers}}
+		if got := e.invariantViolation(context.Background(), in); got != tc.want {
+			t.Fatalf("before=%s now=%q: got %q want %q", tc.before, tc.now, got, tc.want)
+		}
+	}
+}

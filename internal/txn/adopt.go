@@ -239,15 +239,19 @@ func (e *Engine) adoptUndo(ctx context.Context, req AdoptReq, backup string) {
 
 // invariantViolation re-reads the invariants after the cutover:
 // router_self_proxy is never written (it must keep its value from before
-// the adoption), enable_redirect_dns is a managed key (2), the dnsmasq
-// servers are untouched.
+// the adoption), enable_redirect_dns is a managed key (2), and on a router
+// already in redirect mode 2 the dnsmasq servers are untouched.
 func (e *Engine) invariantViolation(ctx context.Context, in compiler.AdoptInput) string {
 	switch {
 	case e.uciGet(ctx, "openclash.config.router_self_proxy") != in.UCI["router_self_proxy"]:
 		return "router_self_proxy"
 	case e.uciGet(ctx, "openclash.config.enable_redirect_dns") != "2":
 		return "enable_redirect_dns"
-	case len(strings.Fields(e.uciGet(ctx, "dhcp.@dnsmasq[0].server"))) != in.Hooks.DnsmasqServers:
+	case in.UCI["enable_redirect_dns"] == "2" && len(strings.Fields(e.uciGet(ctx, "dhcp.@dnsmasq[0].server"))) != in.Hooks.DnsmasqServers:
+		// with redirect mode 2 already in place the cutover must leave the
+		// dnsmasq upstreams alone; moving from mode 1 (dnsmasq forwards to the
+		// core) to 2 (firewall redirect) is OpenClash's own dnsmasq change,
+		// so the count is not compared then (v2.0.0, rehearsal finding).
 		return "dnsmasq_server"
 	}
 	return ""
