@@ -7,9 +7,15 @@ name: Release build
 #    automatically).
 #  - workflow_dispatch: dry run of any tag; with `compare` the result is
 #    compared byte for byte with the assets already published for that tag.
+#  - pull_request touching the release build: dry run of the latest published
+#    release with compare (proves the workflow still reproduces it).
 on:
   push:
     tags: ['v*']
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'scripts/release-build.sh'
   workflow_dispatch:
     inputs:
       tag:
@@ -42,9 +48,11 @@ jobs:
         id: ref
         env:
           IN_TAG: ${{ github.event.inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
           tag="${IN_TAG:-$GITHUB_REF_NAME}"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then tag=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName); fi
           case "$tag" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "not a release tag: $tag" >&2; exit 1 ;; esac
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
@@ -54,12 +62,24 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      # a pull request validates ITS build script against the published tag
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          path: pr
+          persist-credentials: false
+      - name: Use the pull request's build script
+        if: github.event_name == 'pull_request'
+        run: echo "PR_SCRIPT=1" >> "$GITHUB_ENV"
+
       - name: Source archive and timestamp of the tagged commit
         run: |
           set -eu
           git rev-parse HEAD > "$RUNNER_TEMP/commit"
           git log -1 --format=%ct HEAD > "$RUNNER_TEMP/sde"
           git archive --format=tar -o "$RUNNER_TEMP/src.tar" HEAD
+          # the tag's own script (a tag older than the script falls back to the checked-out branch's copy in pr/)
+          if [ "${PR_SCRIPT:-}" = 1 ]; then cp pr/scripts/release-build.sh "$RUNNER_TEMP/release-build.sh"; else cp scripts/release-build.sh "$RUNNER_TEMP/release-build.sh"; fi
           echo "commit $(cat "$RUNNER_TEMP/commit") sde $(cat "$RUNNER_TEMP/sde")"
 
       - name: Fill the module cache (only network step)
@@ -76,7 +96,7 @@ jobs:
           for n in A B; do
             mkdir -p "$RUNNER_TEMP/$n/out"
             docker run --rm --network none -v "$RUNNER_TEMP:/w" -v "$RUNNER_TEMP/gomod:/gomod:ro" -e GOMODCACHE=/gomod "$IMAGE" \
-              sh -c "mkdir -p /build/src && tar -xf /w/src.tar -C /build/src && sh /build/src/scripts/release-build.sh /build/src /w/$n/out $(cat "$RUNNER_TEMP/sde")"
+              sh -c "mkdir -p /build/src && tar -xf /w/src.tar -C /build/src && sh /w/release-build.sh /build/src /w/$n/out $(cat "$RUNNER_TEMP/sde")"
           done
 
       - name: A == B
@@ -93,7 +113,7 @@ jobs:
           grep -q 'all modules verified' A/out/mod-verify.txt
 
       - name: Compare with the published release
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.compare == 'true'
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.event.inputs.compare == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.ref.outputs.tag }}

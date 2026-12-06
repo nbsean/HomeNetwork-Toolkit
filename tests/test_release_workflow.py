@@ -29,6 +29,7 @@ class TestReleaseWorkflow(unittest.TestCase):
     def test_two_builds_must_match(self) -> None:
         self.assertRegex(self.wf, r"for n in A B")
         self.assertIn('cmp "A/out/$f" "B/out/$f"', self.wf)
+        self.assertIn('cmp "pub/$f" "A/out/$f"', self.wf)
 
     def test_never_publishes(self) -> None:
         creates = re.findall(r"gh release create[^\n]*", self.wf)
