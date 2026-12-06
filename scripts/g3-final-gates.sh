@@ -87,7 +87,12 @@ build_and_check() {
   tar -xzf "$x/outer/data.tar.gz" -C "$x/root"
   cat "$x/ctrl/control"
   grep -qx "Architecture: $pkgarch" "$x/ctrl/control" || { echo "FAIL: $pkgarch control Architecture"; exit 1; }
-  grep -qx "Depends: $sh_dep" "$x/ctrl/control" || { echo "FAIL: $pkgarch control Depends"; exit 1; }
+  if [ -n "$sh_dep" ]; then
+    grep -qx "Depends: $sh_dep" "$x/ctrl/control" || { echo "FAIL: $pkgarch control Depends"; exit 1; }
+  else
+    ! grep -q '^Depends:' "$x/ctrl/control" || { echo "FAIL: $pkgarch control must not declare Depends"; exit 1; }
+  fi
+  ! grep -qi 'bash' "$x/ctrl/control" || { echo "FAIL: $pkgarch depends on bash"; exit 1; }
   got=$(cd "$x/root" && find . \( -type f -o -type l \) | sed 's#^\./##' | LC_ALL=C sort)
   want=$(awk '{print $2}' "$TMP/manifest.txt" | LC_ALL=C sort)
   [ "$got" = "$want" ] || { echo "FAIL: $pkgarch payload differs from MANIFEST"; echo "$got"; exit 1; }
@@ -144,106 +149,35 @@ if env HOMENET_SHARE_DIR="$IROOT/usr/share/homenet" OPENCLASH_DIR="$SFIX/oc" BAC
   echo "FAIL: sync passed on an unmanaged router"; cat "$SFIX/out-un.txt"; exit 1
 fi
 grep -q '尚未由 HomeNet 管理' "$SFIX/out-un.txt" || { echo "FAIL: unmanaged refusal text"; cat "$SFIX/out-un.txt"; exit 1; }
-echo "== gate 5: exec-legacy lookup paths (internal/surface) == installed locations; no secrets-engine.py"
-# Go builds filepath.Join(platform.ShareDir(), rel) for every
-# legacyScript("<rel>", ...) route; ShareDir() defaults to /usr/share/homenet.
-grep -q 'const DefaultShareDir = "/usr/share/homenet"' internal/platform/cli_env.go \
-  || { echo "FAIL: platform.DefaultShareDir is not /usr/share/homenet"; exit 1; }
-grep -o 'legacyScript("[^"]*"' internal/surface/cli_main.go | sed 's/^legacyScript("//; s/"$//' | LC_ALL=C sort > "$TMP/legacy-go.txt"
-awk '$2 ~ /\.sh$/ && $3 !~ /^vps\// {print $3}' "$TMP/manifest.txt" | LC_ALL=C sort > "$TMP/legacy-pkg.txt" # T-C V2-5: vps/ deploy script checked below
-echo "Go exec-legacy rel paths:"; cat "$TMP/legacy-go.txt"
-[ "$(wc -l < "$TMP/legacy-go.txt")" -eq 3 ] || { echo "FAIL: expected exactly 3 exec-legacy routes"; exit 1; }
-diff -u "$TMP/legacy-go.txt" "$TMP/legacy-pkg.txt" || { echo "FAIL: packaged scripts differ from Go exec-legacy routes"; exit 1; }
-while read -r rel; do
-  [ -f "$IROOT/$SHARE_PREFIX$rel" ] || { echo "FAIL: /$SHARE_PREFIX$rel not installed"; exit 1; }
-  echo "lookup <share>/$rel == installed /$SHARE_PREFIX$rel OK"
-done < "$TMP/legacy-go.txt"
-# T-C V2-5 / v1.3 B3c: the VPS scripts excluded above are still checked:
-# exactly the two vps/ entries (deploy-node.sh, acme-renew.sh), 0755,
-# sha256 == repository original, and never an exec-legacy route (they only
-# travel to a VPS: fs.write for the deploy script, the operator for acme).
-awk '$3 ~ /^vps\// {print $1, $2, $3}' "$TMP/manifest.txt" > "$TMP/vps-pkg.txt"
-printf '%s\n' "0755 ${SHARE_PREFIX}vps/deploy-node.sh vps/deploy-node.sh" "0755 ${SHARE_PREFIX}vps/acme-renew.sh vps/acme-renew.sh" > "$TMP/vps-want.txt"
-diff -u "$TMP/vps-want.txt" "$TMP/vps-pkg.txt" || { echo "FAIL: vps/ MANIFEST entries must be exactly 0755 ${SHARE_PREFIX}vps/{deploy-node.sh,acme-renew.sh}"; exit 1; }
+echo "== gate 5: no router-side shell script except the two VPS scripts; no /bin/bash reference in the binary"
+awk '$2 ~ /\.sh$/ {print $1, $2, $3}' "$TMP/manifest.txt" > "$TMP/sh-pkg.txt"
+printf '%s\n' "0755 ${SHARE_PREFIX}vps/deploy-node.sh vps/deploy-node.sh" "0755 ${SHARE_PREFIX}vps/acme-renew.sh vps/acme-renew.sh" > "$TMP/sh-want.txt"
+diff -u "$TMP/sh-want.txt" "$TMP/sh-pkg.txt" || { echo "FAIL: the only packaged scripts must be the two VPS scripts"; exit 1; }
 for vs in deploy-node.sh acme-renew.sh; do
   VPS_INST="$IROOT/${SHARE_PREFIX}vps/$vs"
   [ -f "$VPS_INST" ] || { echo "FAIL: $VPS_INST not installed"; exit 1; }
   [ "$(stat -c '%a' "$VPS_INST")" = "755" ] || { echo "FAIL: $VPS_INST mode is not 0755"; exit 1; }
   a=$(sha256sum "$VPS_INST" | awk '{print $1}'); b=$(sha256sum "vps/$vs" | awk '{print $1}')
   [ "$a" = "$b" ] || { echo "FAIL: $VPS_INST sha256 differs from vps/$vs"; exit 1; }
-  echo "$a  /${SHARE_PREFIX}vps/$vs  mode=755  SHA256_MATCH (VPS script, not an exec-legacy route)"
+  echo "$a  /${SHARE_PREFIX}vps/$vs  mode=755  SHA256_MATCH (VPS script, never run on the router)"
 done
-if grep -q 'vps/' "$TMP/legacy-go.txt"; then echo "FAIL: the VPS deploy script must not be an exec-legacy route"; exit 1; fi
-if find "$TMP"/ipk-*/x/root -name 'secrets-engine.py' | grep -q .; then
-  echo "FAIL: secrets-engine.py must not be packaged"; exit 1
-fi
-if grep -q 'python3 "\$ENGINE"' "$IROOT/usr/share/homenet/backup/backup-manager.sh"; then
-  echo "FAIL: packaged backup-manager.sh still calls python3 secrets-engine.py"; exit 1
-fi
-grep -q '__engine safe-restore "\$BACKUP_DIR" "\$arch" / --dry-run' "$IROOT/usr/share/homenet/backup/backup-manager.sh" \
-  || { echo "FAIL: packaged backup-manager.sh verify does not use Go __engine"; exit 1; }
-echo "secrets-engine.py not packaged; backup-manager.sh verify uses Go __engine"
+if grep -q '/bin/bash' "$TMP/homenet-amd64"; then echo "FAIL: the binary references /bin/bash"; exit 1; fi
+echo "no router-side shell scripts; binary has no /bin/bash reference"
 
-echo "== gate 6: installed homenet runs the packaged exec-legacy scripts via /bin/bash"
-LFIX="$TMP/legacy"
-mkdir -p "$LFIX/oc/sec_providers" "$LFIX/backups"
-chmod 700 "$LFIX/oc/sec_providers"
-legacy_env() {
-  env -u HOMENET_GO_BIN HOMENET_SHARE_DIR="$IROOT/usr/share/homenet" \
-    OPENCLASH_DIR="$LFIX/oc" SEC_DIR="$LFIX/oc/sec_providers" BACKUP_DIR="$LFIX/backups" \
-    CERT_BASE_DIR="$LFIX/certs" "$@"
-}
-legacy_env "$IROOT/usr/bin/homenet" audit > "$LFIX/audit.txt" 2>&1 || { cat "$LFIX/audit.txt"; echo "FAIL: homenet audit"; exit 1; }
-grep -q '\[sec-audit\] 审计结束' "$LFIX/audit.txt" || { cat "$LFIX/audit.txt"; echo "FAIL: audit output"; exit 1; }
-legacy_env "$IROOT/usr/bin/homenet" diag --offline > "$LFIX/diag.txt" 2>&1 || { cat "$LFIX/diag.txt"; echo "FAIL: homenet diag --offline"; exit 1; }
-grep -q '\[net-diag\] \[3/3\] 已启用 --offline' "$LFIX/diag.txt" || { cat "$LFIX/diag.txt"; echo "FAIL: diag output"; exit 1; }
-legacy_env "$IROOT/usr/bin/homenet" backup list > "$LFIX/list.txt" 2>&1 || { cat "$LFIX/list.txt"; echo "FAIL: homenet backup list"; exit 1; }
+echo "== gate 6: installed homenet runs backup / doctor natively (no bash on PATH)"
+LFIX="$TMP/native"
+mkdir -p "$LFIX/oc" "$LFIX/backups" "$LFIX/nobash"
+for t in env cat ls; do ln -sf "$(command -v "$t")" "$LFIX/nobash/$t"; done
+PATH="$LFIX/nobash" OPENCLASH_DIR="$LFIX/oc" BACKUP_DIR="$LFIX/backups" HOMENET_ETC="$LFIX/etc" \
+  "$IROOT/usr/bin/homenet" backup list > "$LFIX/list.txt" 2>&1 || { cat "$LFIX/list.txt"; echo "FAIL: homenet backup list"; exit 1; }
 grep -q '\[backup-mgr\]' "$LFIX/list.txt" || { cat "$LFIX/list.txt"; echo "FAIL: backup list output"; exit 1; }
-echo "audit / diag --offline / backup list OK via installed exec-legacy"
-
-echo "== gate 7: backup verify through the Go engine (installed layout)"
-# Snapshot made by the Go engine itself (policy create-snapshot), so verify
-# exercises a real manifest-bearing archive.
-VFIX="$TMP/verify"
-SR="$VFIX/src"; SOC="$SR/etc/openclash"
-mkdir -p "$VFIX/backups" "$VFIX/rroot" "$SR/etc/config" "$SOC/config" "$SOC/sec_providers"
-echo "config openclash 'config'" > "$SR/etc/config/openclash"
-echo "mixed-port: 7890" > "$SOC/config/HomeNet-v4.yaml"
-"$IROOT/usr/bin/homenet" __engine create-snapshot "$VFIX/backups" "$SR" "$SOC" 1 "$VFIX/rroot" \
-  "$SOC/config/HomeNet-v4.yaml" > "$VFIX/snap.out" 2> "$VFIX/snap.err" \
-  || { cat "$VFIX/snap.err"; echo "FAIL: create-snapshot fixture"; exit 1; }
-snap=$(tail -n 1 "$VFIX/snap.out")
-[ -f "$snap" ] || { cat "$VFIX/snap.out" "$VFIX/snap.err"; echo "FAIL: could not create verify fixture snapshot"; exit 1; }
-# a) HOMENET_GO_BIN points at the packaged binary (the runner has no
-#    /usr/bin/homenet; the default path is exercised in the rootfs job);
-#    PATH contains no python3, so only the Go engine can answer.
-NOPY="$VFIX/nopy"; mkdir -p "$NOPY"
-for t in bash env dirname basename cat tr ls; do ln -sf "$(command -v "$t")" "$NOPY/$t"; done
-PATH="$NOPY" BACKUP_DIR="$VFIX/backups" HOMENET_GO_BIN="$IROOT/usr/bin/homenet" \
-  "$NOPY/bash" "$IROOT/usr/share/homenet/backup/backup-manager.sh" verify "$snap" > "$VFIX/v.txt" 2>&1 \
-  || { cat "$VFIX/v.txt"; echo "FAIL: backup verify via Go engine"; exit 1; }
-cat "$VFIX/v.txt"
-grep -q '\[dry-run\] SHA256 与安全审查通过' "$VFIX/v.txt" || { echo "FAIL: verify output"; exit 1; }
-# b) tampered archive: Go engine rejects, exit != 0
-cp "$snap" "$VFIX/backups/tampered.tar.gz"; cp "$snap.sha256" "$VFIX/backups/tampered.tar.gz.sha256"
-printf 'x' >> "$VFIX/backups/tampered.tar.gz"
-if PATH="$NOPY" BACKUP_DIR="$VFIX/backups" HOMENET_GO_BIN="$IROOT/usr/bin/homenet" \
-  "$NOPY/bash" "$IROOT/usr/share/homenet/backup/backup-manager.sh" verify "$VFIX/backups/tampered.tar.gz" > "$VFIX/t.txt" 2>&1; then
-  cat "$VFIX/t.txt"; echo "FAIL: tampered archive accepted"; exit 1
-fi
-cat "$VFIX/t.txt"
-grep -q '\[safe-restore\]\[ERR\]' "$VFIX/t.txt" || { echo "FAIL: tampered archive not rejected by the Go engine"; exit 1; }
-# c) no Go binary: error, exit 1, no python fallback
-set +e
-PATH="$NOPY" BACKUP_DIR="$VFIX/backups" HOMENET_GO_BIN="$VFIX/missing-homenet" \
-  "$NOPY/bash" "$IROOT/usr/share/homenet/backup/backup-manager.sh" verify "$snap" > "$VFIX/m.txt" 2>&1
-rc=$?
-set -e
-cat "$VFIX/m.txt"
-[ "$rc" -eq 1 ] && grep -q '\[backup-mgr\]\[ERR\] verify 需要 Go 引擎' "$VFIX/m.txt" \
-  || { echo "FAIL: missing Go binary must exit 1 with [backup-mgr][ERR] (rc=$rc)"; exit 1; }
-echo "backup verify: Go engine pass / tamper reject / missing-binary fail-closed OK"
-
+PATH="$LFIX/nobash" OPENCLASH_DIR="$LFIX/oc" BACKUP_DIR="$LFIX/backups" HOMENET_ETC="$LFIX/etc" \
+  "$IROOT/usr/bin/homenet" doctor --offline > "$LFIX/doctor.txt" 2>&1 || { cat "$LFIX/doctor.txt"; echo "FAIL: homenet doctor --offline"; exit 1; }
+grep -q '\[安全\]' "$LFIX/doctor.txt" && grep -q -- '--offline' "$LFIX/doctor.txt" || { cat "$LFIX/doctor.txt"; echo "FAIL: doctor sections"; exit 1; }
+for gone in diag audit; do
+  if "$IROOT/usr/bin/homenet" "$gone" > /dev/null 2>&1; then echo "FAIL: homenet $gone must be gone"; exit 1; fi
+done
+echo "backup list / doctor --offline OK natively; diag / audit removed"
 echo "== gate 8: native CLI sync --dry-run maxrss <= 48 MiB (blueprint §1.3)"
 /usr/bin/time -f '%M' -o "$SFIX/rss.txt" env HOMENET_SHARE_DIR="$ROOT" OPENCLASH_DIR="$SFIX/oc" BACKUP_DIR="$SFIX/backups" \
   HOMENET_ETC="$SFIX/etc" CORE_BIN="$SFIX/no-core" "$TMP/homenet-amd64" sync --dry-run > "$SFIX/out-rss.txt" 2>&1 \
