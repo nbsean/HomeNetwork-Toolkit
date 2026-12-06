@@ -182,7 +182,7 @@
   /* relay_spof mirror of audit_v4 (client hint only; the server is authoritative) */
   function relaySpof(it) {
     const relays = it.self_pools.filter(p => p.mode === 'relay');
-    if (!relays.length) return false;
+    if (!relays.length || relays.some(p => /^role:/.test(p.via))) return false; /* v2.1.0: a role front fails over across subscriptions */
     const vias = {};
     relays.forEach(p => { vias[p.via] = 1; });
     return Object.keys(vias).length === 1;
@@ -414,18 +414,19 @@
     pill.innerHTML = '<span class="dot ' + b.dot + '"></span>' + esc(b.text);
   }
 
+  /* v2.1.0: plain-language details (versions, where the console talks to, last refresh) */
   function techDetails() {
-    const st = S.status || {};
-    const c = st.wire_capabilities;
-    const capText = c ? Object.keys(c).sort().map(k => k + ': ' + (Array.isArray(c[k]) ? c[k].join(', ') : String(c[k]))).join(' · ') : '未声明';
-    return '<details class="card tech-details" id="techDetails"><summary>技术详情</summary>' +
-      '<dl>' +
-        '<dt>contract</dt><dd class="mono">' + esc(st.contract == null ? '—' : st.contract) + '</dd>' +
-        '<dt>contract_max</dt><dd class="mono">' + esc(st.contract_max == null ? '—' : st.contract_max) + '</dd>' +
-        '<dt>capabilities</dt><dd class="mono">' + esc(capText) + '</dd>' +
-
-        '<dt>传输</dt><dd class="mono">' + esc(api.transportKind) + ' · /ubus</dd>' +
-      '</dl></details>';
+    const st = S.status || {}, r = st.data_refresh, l = r && r.last;
+    const rows = [
+      ['HomeNet 版本', st.version || '未知'],
+      ['代理内核', st.device ? st.device.replace(/^内核 /, '') : '未知'],
+      ['控制台连接', api.transportKind === 'ubus' ? '经路由器管理接口（同一登录会话）' : '经独立服务'],
+      ['接口版本', st.contract >= 3 ? '与后端匹配' : '需要升级后端'],
+      ['当前生效版本', S.generation || '尚未生成'],
+      ['地理数据上次更新', l ? fmtAt(l.at) + (l.reason ? ' · 未完成' : ' · 成功') : '尚未运行']
+    ];
+    return '<details class="card tech-details" id="techDetails"><summary>技术详情</summary><dl>' +
+      rows.map(x => '<dt>' + esc(x[0]) + '</dt><dd>' + esc(x[1]) + '</dd>').join('') + '</dl></details>';
   }
 
   /* ---------------------------------------------------------------- 6. data loading */
@@ -607,7 +608,8 @@
         '<section class="metrics-grid">' +
           '<div class="metric-card"><span class="metric-label">运行状态</span>' +
             '<div class="metric-val"><span class="dot ' + (st.running ? 'green' : 'red') + '"></span>' + esc(st.running ? '运行中' : (st.runtime_state === 'failed' ? '启动失败' : st.runtime_state === 'stopped' ? '未运行' : '未知')) + '</div>' +
-            '<span class="metric-meta">' + esc(st.device ? st.device + ' · ' : '') + (st.running ? '已运行 ' + Math.floor(st.uptime_s / 86400) + ' 天 ' + Math.floor(st.uptime_s % 86400 / 3600) + ' 小时' : '代理内核未运行') + '</span>' + '</div>' +
+            '<span class="metric-meta">' + esc(st.device ? st.device + ' · ' : '') + (st.running ? '已运行 ' + Math.floor(st.uptime_s / 86400) + ' 天 ' + Math.floor(st.uptime_s % 86400 / 3600) + ' 小时' : '代理内核未运行') + '</span>' +
+            (st.version ? '<span class="metric-meta" id="hnVersion">HomeNet ' + esc(st.version) + '</span>' : '') + '</div>' +
           '<div class="metric-card"><span class="metric-label">路由器内存</span>' +
             '<div class="metric-val">' + (memKnown ? st.mem_free_mib + ' / ' + st.mem_total_mib + ' MiB 可用' : '未知') + '</div>' +
             '<div class="bar-track"><div class="bar-fill" style="width:' + memPct + '%;"></div></div>' +
@@ -832,8 +834,7 @@
           '</div>' +
           (spof
             ? '<div class="notice amber" style="margin-bottom:14px;"><span><strong>relay_spof 单点风险：</strong>所有「经中转」的落地池都经由同一个上游订阅（' +
-                esc((d.subs.find(a => a.id === d.self_pools.find(p => p.mode === 'relay').via) || { label: '?' }).label) +
-                '）。该订阅故障时所有中转线路会同时中断。应用前需要在确认弹窗中勾选知晓。</span></div>'
+                esc((d.subs.find(a => a.id === d.self_pools.find(p => p.mode === 'relay').via) || { label: '?' }).label) + '）。该订阅故障时所有中转线路会同时中断；建议把中转方式改为「自动」（多订阅故障切换）。应用前需要在确认弹窗中勾选知晓。</span></div>'
             : '') +
           '<div class="row-list">' + d.self_pools.map((p, i) =>
             '<div class="item-row"><div class="item-main"><div class="item-title"><span>' + esc(p.label) + '</span>' +
@@ -846,7 +847,7 @@
                 '<select class="select sel-mode" data-idx="' + i + '" style="width:auto;"><option value="direct"' + (p.mode === 'direct' ? ' selected' : '') + '>直连</option>' +
                   '<option value="relay"' + (p.mode === 'relay' ? ' selected' : '') + (pureSelf ? ' disabled' : '') + '>经中转</option></select>' +
                 (p.mode === 'relay'
-                  ? '<select class="select sel-via" data-idx="' + i + '" style="width:auto;">' + d.subs.map(a => '<option value="' + esc(a.id) + '"' + (p.via === a.id ? ' selected' : '') + '>经 ' + esc(a.label) + '</option>').join('') + '</select>'
+                  ? '<select class="select sel-via" data-idx="' + i + '" style="width:auto;">' + viaOptions(d).map(o => '<option value="' + esc(o[0]) + '"' + (p.via === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>'
                   : '') +
               '</div></div>').join('') + '</div>' +
           '<h3 class="card-title sub-head">自建节点（' + d.self_nodes.length + '）</h3>' +
@@ -857,6 +858,7 @@
               '<div class="item-meta">' + (n.mode === 'relay' && n.via ? nodeViaText(d, n.via) : '直接连接') + '</div></div>' +
               '<div class="item-actions"><button type="button" class="btn ghost sm btn-edit-node" data-id="' + esc(n.id) + '">编辑</button></div></div>').join('') + '</div>' +
         '</section>' +
+        (hasCap('rule_sets_inline') ? ruleSetsCard(d) : '') +
         rulesCard(d) +
       '</div>';
 
@@ -870,6 +872,11 @@
     document.querySelectorAll('.btn-edit-node').forEach(b => b.addEventListener('click', () => openNode(b.dataset.id)));
     document.querySelectorAll('.btn-edit-ap').forEach(b => b.addEventListener('click', () => openEditSub(Number(b.dataset.idx))));
     $('btnAddRule').addEventListener('click', () => openRule(-1));
+    const rq = $('ruleQ'), rt = $('ruleT'), rm = $('btnRulesMore');
+    if (rq) rq.addEventListener('input', () => { RF.q = rq.value; const p = rq.selectionStart; render(); const n = $('ruleQ'); if (n) { n.focus(); n.setSelectionRange(p, p); } });
+    if (rt) rt.addEventListener('change', () => { RF.t = rt.value; render(); });
+    if (rm) rm.addEventListener('click', () => { RF.open = true; render(); });
+    if (hasCap('rule_sets_inline')) wireRuleSets(d);
     document.querySelectorAll('.btn-edit-rule').forEach(b => b.addEventListener('click', () => openRule(Number(b.dataset.idx))));
     document.querySelectorAll('.btn-del-rule').forEach(b => b.addEventListener('click', () => { d.custom_rules.splice(Number(b.dataset.idx), 1); render(); }));
     document.querySelectorAll('.btn-rule-up').forEach(b => b.addEventListener('click', () => {
@@ -892,7 +899,7 @@
     document.querySelectorAll('.btn-del-ap').forEach(b => b.addEventListener('click', () => {
       const ap = d.subs[Number(b.dataset.idx)];
       d.subs.splice(Number(b.dataset.idx), 1);
-      d.self_pools.forEach(p => { if (p.mode === 'relay' && p.via === ap.id) { if (d.subs.length) p.via = d.subs[0].id; else { p.mode = 'direct'; delete p.via; } } });
+      d.self_pools.forEach(p => { if (p.mode === 'relay' && p.via === ap.id) { if (d.subs.length) p.via = hasCap('via_auto') ? 'role:standard' : d.subs[0].id; else { p.mode = 'direct'; delete p.via; } } });
       if (d.sub_primary === ap.id) d.sub_primary = d.subs.length ? d.subs[0].id : '';
       render();
     }));
@@ -901,7 +908,7 @@
     document.querySelectorAll('.sel-mode').forEach(s => s.addEventListener('change', () => {
       const p = d.self_pools[Number(s.dataset.idx)];
       p.mode = s.value;
-      if (p.mode === 'relay') p.via = p.via || (d.subs[0] && d.subs[0].id); else delete p.via;
+      if (p.mode === 'relay') p.via = p.via || (hasCap('via_auto') ? 'role:standard' : d.subs[0] && d.subs[0].id); else delete p.via;
       render();
     }));
     document.querySelectorAll('.sel-via').forEach(s => s.addEventListener('change', () => { d.self_pools[Number(s.dataset.idx)].via = s.value; render(); }));
@@ -911,9 +918,15 @@
   const RULE_TYPE_ZH = { DOMAIN: '完整域名', 'DOMAIN-SUFFIX': '域名后缀', 'DOMAIN-KEYWORD': '域名关键词', 'IP-CIDR': 'IPv4 网段', 'IP-CIDR6': 'IPv6 网段',
     GEOSITE: '地理站点分类', GEOIP: '地理 IP 分类', 'DST-PORT': '目标端口', 'PROCESS-NAME': '进程名' };
   const RULE_IP = { 'IP-CIDR': 1, 'IP-CIDR6': 1, GEOIP: 1 };
+  const TARGET_ZH = { DIRECT: '直连', REJECT: '拒绝', PROXY: '代理（默认出口）', LOW_COST: '成本优化出口', DIRECT_FIRST: '直连优先', CHINA: '国内',
+    AI: 'AI 专用', HQ_IP: '高质量 IP', STREAM: '海外流媒体', NETFLIX: 'Netflix', YOUTUBE: 'YouTube' };
   function ruleTargetText(d, t) {
     if (t.indexOf('pool:') === 0) { const p = d.self_pools.find(x => x.id === t.slice(5)); return '落地池 ' + (p ? p.label : t.slice(5)); }
-    return { DIRECT: '直连', REJECT: '拒绝', PROXY: '代理（默认出口）', LOW_COST: '成本优化出口' }[t] || t;
+    return TARGET_ZH[t] || t;
+  }
+  function ruleTargets(d) {
+    const g = ((S.enums && S.enums.rule_targets) || ['DIRECT', 'REJECT', 'PROXY', 'LOW_COST']).filter(t => t !== 'pool:<id>');
+    return g.concat(d.self_pools.map(p => 'pool:' + p.id));
   }
   /* client-side check mirrors the backend closed rules; intent_set / sync stay authoritative */
   function ruleValueErr(type, v) {
@@ -933,33 +946,168 @@
     }
     return '类型不受支持';
   }
+  /* ---------------------------------------------------------------- v2.1.0: custom rule sets
+     A rule set is a remote list (one provider). Using it = a RULE-SET custom rule (target + position in the
+     single rule list). Public links stay in the intent; links that look private (token / key / subscription
+     path) go to the vault automatically, or when the user ticks 私密链接. */
+  const RS_BEH = { domain: '域名列表', ipcidr: 'IP 网段列表', classical: '混合规则' };
+  function rsPrivate(u) { return /[?&;](token|key|auth|sig|secret|pass|uuid|sub|flag|clash|target)\w*=|\/(link|sub|subscribe|api\/v1\/client)\/|\/[\w-]{32,}/i.test(u.replace(/^https:\/\/[^\/]+/, '')); }
+  function rsGuess(u) {
+    const p = u.toLowerCase().replace(/[?#].*$/, '');
+    const fmt = /\.mrs$/.test(p) ? 'mrs' : /\.ya?ml$/.test(p) ? 'yaml' : 'text';
+    const beh = /non_ip/.test(p) ? 'classical' : /(\/|_)(ip|ipcidr|cidr)(\/|\.)|geoip/.test(p) ? 'ipcidr' : /domainset|geosite|_domain\.|\/domain\//.test(p) ? 'domain' : 'classical';
+    return { format: fmt, behavior: beh };
+  }
+  function rsTarget(d, id) { const r = (d.custom_rules || []).find(x => x.type === 'RULE-SET' && x.value === id); return r ? r.target : ''; }
+  function ruleSetsCard(d) {
+    const ss = d.rule_sets || [];
+    return '<section class="card" id="cardRuleSets"><div class="card-head"><div><h2 class="card-title">自定义规则集（' + ss.length + '/64）</h2>' +
+        '<div class="card-sub">远程规则列表，按去向加入下方规则顺序；含令牌的私密链接保存在凭据库</div></div>' +
+        '<div class="item-actions"><button type="button" class="btn sm" id="btnRsBatch">批量导入</button><button type="button" class="btn sm" id="btnRsAdd"' + (ss.length >= 64 ? ' disabled' : '') + '>+ 添加规则集</button></div></div>' +
+      (ss.length ? '' : '<div class="card-sub">尚无自定义规则集。</div>') +
+      '<div class="row-list">' + ss.map((s, i) => { const t = rsTarget(d, s.id), r = (d.custom_rules || []).find(x => x.type === 'RULE-SET' && x.value === s.id);
+        return '<div class="item-row' + (r && r.disabled ? ' muted' : '') + '"><div class="item-main"><div class="item-title"><span>' + esc(s.label || s.id) + '</span>' +
+            '<span class="pill">' + esc(RS_BEH[s.behavior] || s.behavior) + '</span>' + (s.url_ref ? '<span class="pill amber">私密链接</span>' : '') +
+            (r && r.disabled ? '<span class="pill">已停用</span>' : '') + '</div>' +
+          '<div class="item-meta">' + esc(s.host || '—') + ' · ' + esc(s.format) + ' → ' + esc(t ? ruleTargetText(d, t) : '未使用') + '</div></div>' +
+          '<div class="item-actions"><button type="button" class="btn ghost sm btn-rs-edit" data-idx="' + i + '">编辑</button>' +
+            '<button type="button" class="btn ghost danger-text sm btn-rs-del" data-idx="' + i + '">删除</button></div></div>'; }).join('') + '</div></section>';
+  }
+  function wireRuleSets(d) {
+    $('btnRsAdd').addEventListener('click', () => openRuleSet(-1));
+    $('btnRsBatch').addEventListener('click', openRuleSetBatch);
+    document.querySelectorAll('.btn-rs-edit').forEach(b => b.addEventListener('click', () => openRuleSet(Number(b.dataset.idx))));
+    document.querySelectorAll('.btn-rs-del').forEach(b => b.addEventListener('click', () => {
+      const s = d.rule_sets[Number(b.dataset.idx)];
+      d.rule_sets.splice(Number(b.dataset.idx), 1);
+      d.custom_rules = (d.custom_rules || []).filter(r => !(r.type === 'RULE-SET' && r.value === s.id));
+      render();
+    }));
+  }
+  /* saves one set: a public URL inline, a private one via secret_set (ref rs_<id>) */
+  async function putRuleSet(d, i, id, url, beh, fmt, target, label, priv, late) {
+    const cur = i >= 0 ? d.rule_sets[i] : null;
+    const s = { id: id, label: label, behavior: beh, format: fmt, url: '', url_ref: '', interval_s: cur ? cur.interval_s : 0, host: '' };
+    if (url) {
+      if (priv) { await api.mutate('secret_set', { ref: 'rs_' + id, type: 'url', value: url }); s.url_ref = 'rs_' + id; }
+      else s.url = url;
+      s.host = (/^https:\/\/([^\/?#:]+)/.exec(url) || [])[1] || '';
+    } else if (cur) { s.url = cur.url; s.url_ref = cur.url_ref; s.host = cur.host; }
+    if (cur) d.rule_sets[i] = s; else d.rule_sets.push(s);
+    d.custom_rules = d.custom_rules || [];
+    const r = d.custom_rules.find(x => x.type === 'RULE-SET' && x.value === id);
+    if (r) { r.target = target; if (late) r.late = true; else delete r.late; }
+    else { const n = { type: 'RULE-SET', value: id, target: target }; if (late) n.late = true; if (beh === 'ipcidr') n.no_resolve = true; d.custom_rules.push(n); }
+  }
+  function openRuleSet(i) {
+    const d = S.draft;
+    d.rule_sets = d.rule_sets || [];
+    const cur = i >= 0 ? d.rule_sets[i] : null;
+    const r = cur ? (d.custom_rules || []).find(x => x.type === 'RULE-SET' && x.value === cur.id) : null;
+    const opt = (id, list, v, text) => '<select class="select" id="' + id + '">' + list.map(x => '<option value="' + esc(x) + '"' + (x === v ? ' selected' : '') + '>' + esc(text(x)) + '</option>').join('') + '</select>';
+    openModal(cur ? '编辑规则集' : '添加规则集',
+      '<div class="field"><label class="field-label" for="rsUrl">链接' + (cur ? '（留空则保持现有链接）' : '') + '</label><input class="input mono" id="rsUrl" placeholder="https://…" spellcheck="false" autocomplete="off">' +
+        '<div class="field-err" id="rsUrlE" style="display:none;"></div></div>' +
+      '<label class="check-pill block"><input type="checkbox" id="rsPriv"' + (cur && cur.url_ref ? ' checked' : '') + '><span>私密链接（保存在凭据库，界面不回显）</span></label>' +
+      '<div class="field"><label class="field-label" for="rsId">标识</label><input class="input mono" id="rsId" value="' + esc(cur ? cur.id : '') + '"' + (cur ? ' disabled' : '') + ' spellcheck="false">' +
+        '<div class="field-hint">小写字母开头，可含数字和下划线</div><div class="field-err" id="rsIdE" style="display:none;"></div></div>' +
+      '<div class="field"><label class="field-label" for="rsLabel">显示名称（可选）</label><input class="input" id="rsLabel" value="' + esc(cur ? cur.label : '') + '" maxlength="32"></div>' +
+      '<div class="field"><label class="field-label" for="rsBeh">内容类型</label>' + opt('rsBeh', (S.enums && S.enums.rule_set_behaviors) || ['domain', 'ipcidr', 'classical'], cur ? cur.behavior : 'classical', x => (RS_BEH[x] || x) + ' · ' + x) + '</div>' +
+      '<div class="field"><label class="field-label" for="rsFmt">文件格式</label>' + opt('rsFmt', (S.enums && S.enums.rule_set_formats) || ['text', 'yaml', 'mrs'], cur ? cur.format : 'text', x => x) + '</div>' +
+      '<div class="field"><label class="field-label" for="rsTarget">去向</label>' + opt('rsTarget', ruleTargets(d), r ? r.target : 'PROXY', x => ruleTargetText(d, x)) + '</div>' +
+      '<label class="check-pill block"><input type="checkbox" id="rsLate"' + (r && r.late ? ' checked' : '') + '><span>排在国内直连之后（广告拦截等大列表建议勾选）</span></label>',
+      '<button type="button" class="btn ghost" data-close>取消</button><button type="button" class="btn primary" id="rsSave">保存到草稿</button>',
+      () => {
+        $('rsUrl').addEventListener('input', () => { const u = $('rsUrl').value.trim(); if (!u) return; const g = rsGuess(u);
+          $('rsBeh').value = g.behavior; $('rsFmt').value = g.format; $('rsPriv').checked = rsPrivate(u);
+          if (!cur && !$('rsId').value) $('rsId').value = (u.replace(/[?#].*$/, '').split('/').pop() || '').toLowerCase().replace(/\.[a-z]+$/, '').replace(/[^a-z0-9]+/g, '_').replace(/^[^a-z]+/, '').slice(0, 32); });
+        $('rsSave').addEventListener('click', async () => {
+          const u = $('rsUrl').value.trim(), id = cur ? cur.id : $('rsId').value.trim();
+          let ok = fieldErr('rsUrl', !u && !cur ? '请输入链接' : (u && !/^https:\/\/[a-z0-9.-]+/i.test(u) ? '请输入以 https 开头的链接' : ''));
+          ok = fieldErr('rsId', !/^[a-z][a-z0-9_]{0,31}$/.test(id) ? '格式不正确' : (!cur && d.rule_sets.some(s => s.id === id) ? '该标识已存在' : '')) && ok;
+          if (!ok) return;
+          const priv = $('rsPriv').checked || (u && rsPrivate(u));
+          try { await putRuleSet(d, i, id, u, $('rsBeh').value, $('rsFmt').value, $('rsTarget').value, $('rsLabel').value.trim(), priv, $('rsLate').checked); closeModal(); render(); }
+          catch (e) { showError(e); }
+        });
+      });
+  }
+  /* batch: one per line, "链接,去向[,标识]" or "标识,链接,去向" (the target may be its Chinese name); type / format guessed */
+  function openRuleSetBatch() {
+    const d = S.draft;
+    d.rule_sets = d.rule_sets || [];
+    openModal('批量导入规则集',
+      '<div class="field"><label class="field-label" for="rsBatch">每行一个规则集</label><textarea class="input mono" id="rsBatch" rows="8" spellcheck="false" placeholder="https://…/reject.list,REJECT&#10;https://…/ai.list,AI,ai_list"></textarea>' +
+        '<div class="field-hint">格式：链接,去向[,标识]；去向可写英文代号或中文名称，内容类型按链接自动判断</div>' +
+        '<div class="field-err" id="rsBatchE" style="display:none;"></div></div>' +
+      '<label class="check-pill block"><input type="checkbox" id="rsBatchLate"><span>拒绝（REJECT）类规则集排在国内直连之后</span></label>',
+      '<button type="button" class="btn ghost" data-close>取消</button><button type="button" class="btn primary" id="rsBatchSave">导入到草稿</button>',
+      () => {
+        $('rsBatchSave').addEventListener('click', async () => {
+          const tgs = ruleTargets(d), byText = {}; tgs.forEach(t => { byText[t.toLowerCase()] = t; byText[ruleTargetText(d, t).toLowerCase()] = t; });
+          const rows = [], errs = [];
+          $('rsBatch').value.split(/\r?\n/).forEach((ln, k) => {
+            ln = ln.trim(); if (!ln || ln[0] === '#') return;
+            const f = ln.split(',').map(x => x.trim());
+            const ui = f.findIndex(x => x.toLowerCase().indexOf('https:') === 0);
+            if (ui < 0) { errs.push((k + 1) + ': 缺少 https 链接'); return; }
+            const u = f[ui], rest = f.filter((x, j) => j !== ui);
+            const tg = rest.map(x => byText[x.toLowerCase()]).find(Boolean);
+            if (!tg) { errs.push((k + 1) + ': 去向不正确'); return; }
+            let id = rest.find(x => /^[a-z][a-z0-9_]{0,31}$/.test(x) && !byText[x.toLowerCase()]) || (u.replace(/[?#].*$/, '').split('/').pop() || 'set').toLowerCase().replace(/\.[a-z]+$/, '').replace(/[^a-z0-9]+/g, '_').replace(/^[^a-z]+/, '').slice(0, 32) || 'set';
+            let n = 2; const base = id; while (d.rule_sets.some(s => s.id === id) || rows.some(r => r.id === id)) id = (base.slice(0, 29) + '_' + n++);
+            rows.push({ id: id, url: u, target: tg });
+          });
+          if (!fieldErr('rsBatch', errs.length ? errs.slice(0, 4).join('；') : (!rows.length ? '没有可导入的行' : (d.rule_sets.length + rows.length > 64 ? '超过 64 个规则集上限' : '')))) return;
+          try {
+            for (const r of rows) { const g = rsGuess(r.url); await putRuleSet(d, -1, r.id, r.url, g.behavior, g.format, r.target, '', rsPrivate(r.url), $('rsBatchLate').checked && r.target === 'REJECT'); }
+            closeModal(); toast('已导入 ' + rows.length + ' 个规则集到草稿'); render();
+          } catch (e) { showError(e); }
+        });
+      });
+  }
+
+  /* v2.1.0: long lists: search + target filter; lists over 12 rows start collapsed */
+  const RF = { q: '', t: '', open: false };
+  function ruleMatch(d, r) {
+    const q = RF.q.trim().toLowerCase();
+    return (!RF.t || r.target === RF.t) && (!q || (r.value + ' ' + r.type + ' ' + ruleTargetText(d, r.target)).toLowerCase().indexOf(q) >= 0);
+  }
   function rulesCard(d) {
     const rs = d.custom_rules || [];
+    const shown = rs.map((r, i) => [r, i]).filter(x => ruleMatch(d, x[0]));
+    const collapsed = rs.length > 12 && !RF.open && !RF.q && !RF.t;
+    const tgs = []; rs.forEach(r => { if (tgs.indexOf(r.target) < 0) tgs.push(r.target); });
     return '<section class="card" id="cardRules"><div class="card-head"><div><h2 class="card-title">自定义规则（' + rs.length + '/256）</h2>' +
-        '<div class="card-sub">按顺序匹配，先匹配者生效；位于内置分流规则之前</div></div>' +
+        '<div class="card-sub">按顺序匹配，先匹配者生效；默认位于内置分流规则之前</div></div>' +
         '<div class="item-actions"><button type="button" class="btn sm" id="btnAddRule"' + (rs.length >= 256 ? ' disabled' : '') + '>+ 添加规则</button></div></div>' +
       (rs.length ? '' : '<div class="card-sub">尚无自定义规则。</div>') +
-      '<div class="row-list">' + rs.map((r, i) =>
-        '<div class="item-row rule-row"><div class="item-main"><div class="item-title"><span class="pill">' + (i + 1) + '</span><span class="mono">' + esc(r.value) + '</span></div>' +
+      (rs.length > 6 ? '<div class="list-tools"><input class="input" id="ruleQ" type="search" placeholder="搜索域名、类型或去向" value="' + esc(RF.q) + '">' +
+        '<select class="select" id="ruleT" aria-label="按去向筛选"><option value="">全部去向</option>' + tgs.map(t => '<option value="' + esc(t) + '"' + (RF.t === t ? ' selected' : '') + '>' + esc(ruleTargetText(d, t)) + '</option>').join('') + '</select>' +
+        '<span class="card-sub" id="ruleCount">显示 ' + (collapsed ? Math.min(12, shown.length) : shown.length) + ' / ' + rs.length + '</span></div>' : '') +
+      '<div class="row-list">' + (collapsed ? shown.slice(0, 12) : shown).map(x => { const r = x[0], i = x[1];
+        return '<div class="item-row rule-row' + (r.disabled ? ' muted' : '') + '"><div class="item-main"><div class="item-title"><span class="pill">' + (i + 1) + '</span><span class="mono">' + esc(r.value) + '</span>' +
+            (r.disabled ? '<span class="pill">已停用</span>' : '') + (r.late ? '<span class="pill accent">排在国内直连之后</span>' : '') + '</div>' +
           '<div class="item-meta">' + esc(RULE_TYPE_ZH[r.type] || r.type) + ' → ' + esc(ruleTargetText(d, r.target)) + (r.no_resolve ? ' · 不解析域名' : '') + '</div></div>' +
           '<div class="item-actions">' +
             '<button type="button" class="btn ghost sm btn-rule-up" data-idx="' + i + '" aria-label="上移"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
             '<button type="button" class="btn ghost sm btn-rule-down" data-idx="' + i + '" aria-label="下移"' + (i === rs.length - 1 ? ' disabled' : '') + '>↓</button>' +
             '<button type="button" class="btn ghost sm btn-edit-rule" data-idx="' + i + '">编辑</button>' +
-            '<button type="button" class="btn ghost danger-text sm btn-del-rule" data-idx="' + i + '">删除</button></div></div>').join('') + '</div></section>';
+            '<button type="button" class="btn ghost danger-text sm btn-del-rule" data-idx="' + i + '">删除</button></div></div>'; }).join('') + '</div>' +
+      (collapsed ? '<button type="button" class="btn ghost sm" id="btnRulesMore">展开全部 ' + rs.length + ' 条</button>' : '') + '</section>';
   }
   function openRule(i) {
     const d = S.draft;
     d.custom_rules = d.custom_rules || [];
     const cur = i >= 0 ? d.custom_rules[i] : null;
     const types = (S.enums && S.enums.rule_types) || Object.keys(RULE_TYPE_ZH);
-    const targets = ['DIRECT', 'REJECT', 'PROXY', 'LOW_COST'].concat(d.self_pools.map(p => 'pool:' + p.id));
+    const targets = ruleTargets(d);
     const procOff = (d.general.find_process_mode || 'off') === 'off';
     const draw = () => {
       const t = $('ruleType').value;
       $('ruleNoResolve').disabled = !RULE_IP[t];
       if (!RULE_IP[t]) $('ruleNoResolve').checked = false;
-      fieldErr('ruleType', t === 'PROCESS-NAME' && procOff ? '进程名规则需要先在常规设置中开启「按进程匹配」' : '');
+      fieldErr('ruleType', t === 'PROCESS-NAME' && procOff ? '提示：「按进程匹配」已关闭，此规则不会生效（可在常规设置中开启）' : '');
     };
     openModal(cur ? '编辑规则' : '添加规则',
       '<div class="field"><label class="field-label" for="ruleType">匹配类型</label><select class="select" id="ruleType">' + types.map(t =>
@@ -969,7 +1117,9 @@
         '<div class="field-err" id="ruleValueE" style="display:none;"></div></div>' +
       '<div class="field"><label class="field-label" for="ruleTarget">去向</label><select class="select" id="ruleTarget">' + targets.map(t =>
         '<option value="' + esc(t) + '"' + ((cur ? cur.target : 'DIRECT') === t ? ' selected' : '') + '>' + esc(ruleTargetText(d, t)) + '</option>').join('') + '</select></div>' +
-      '<label class="check-pill block"><input type="checkbox" id="ruleNoResolve"' + (cur && cur.no_resolve ? ' checked' : '') + '><span>不解析域名（仅 IP 类规则）</span></label>',
+      '<label class="check-pill block"><input type="checkbox" id="ruleNoResolve"' + (cur && cur.no_resolve ? ' checked' : '') + '><span>不解析域名（仅 IP 类规则）</span></label>' +
+      (hasCap('rule_sets_inline') ? '<label class="check-pill block"><input type="checkbox" id="ruleLate"' + (cur && cur.late ? ' checked' : '') + '><span>排在国内直连之后（适合广告拦截等大列表）</span></label>' +
+        '<label class="check-pill block"><input type="checkbox" id="ruleOff"' + (cur && cur.disabled ? ' checked' : '') + '><span>暂时停用（保留在列表中）</span></label>' : ''),
       '<button type="button" class="btn ghost" data-close>取消</button><button type="button" class="btn primary" id="ruleSave">保存到草稿</button>',
       () => {
         draw();
@@ -979,11 +1129,12 @@
           let v = $('ruleValue').value.trim();
           if (t === 'DOMAIN' || t === 'DOMAIN-SUFFIX') v = v.toLowerCase();
           let ok = fieldErr('ruleValue', ruleValueErr(t, v));
-          ok = fieldErr('ruleType', t === 'PROCESS-NAME' && procOff ? '进程名规则需要先在常规设置中开启「按进程匹配」' : '') && ok;
           if (!ok) return;
           if (t === 'IP-CIDR') { const [a, n] = v.split('/'); const m = n === '0' ? 0 : (~0 << (32 - +n)) >>> 0; const ip = a.split('.').reduce((x, o) => (x << 8) + +o, 0) >>> 0; const net = (ip & m) >>> 0; v = [24, 16, 8, 0].map(s => (net >>> s) & 255).join('.') + '/' + n; }
           const r = { type: t, value: v, target: $('ruleTarget').value };
           if (RULE_IP[t] && $('ruleNoResolve').checked) r.no_resolve = true;
+          if ($('ruleLate') && $('ruleLate').checked) r.late = true;
+          if ($('ruleOff') && $('ruleOff').checked) r.disabled = true;
           if (cur) d.custom_rules[i] = r; else d.custom_rules.push(r);
           closeModal(); render();
         });
@@ -993,8 +1144,14 @@
   /* ---------------------------------------------------------------- v1.5.0 E: pool / node / subscription editors */
   const STRAT_ZH = { fallback: '故障切换', 'url-test': '自动选最快', 'load-balance': '负载均衡' };
   function poolInUse(d, id) { return d.general.default_landing_pool === id || d.general.low_cost_pool === id; }
+  /* v2.1.0: relay choices, failover first: [value, text] */
+  function viaOptions(d) {
+    const o = [['role:standard', '自动 · 标准前置（多订阅故障切换）'], ['role:low_cost', '自动 · 低成本前置（多订阅故障切换）']];
+    return (hasCap('via_auto') ? o : []).concat(d.subs.map(a => [a.id, '固定 · 经 ' + a.label]));
+  }
   function nodeViaText(d, via) {
-    if (via.role) return '经中转 · 按角色：' + (ROLE_ZH[via.role] || via.role);
+    if (via.role) return '经中转 · 自动：' + (ROLE_ZH[via.role] || via.role);
+    if (via.region && !via.upstream) return '经中转 · 自动：' + (REGION_ZH[via.region] || via.region) + '地区（多订阅故障切换）';
     const ap = d.subs.find(a => a.id === via.upstream);
     return '经中转 · ' + esc(ap ? ap.label : via.upstream) + (via.region ? ' · ' + esc(REGION_ZH[via.region] || via.region) : '');
   }
@@ -1034,6 +1191,7 @@
     if (!n) return;
     const regions = (S.enums && S.enums.regions) || Object.keys(REGION_ZH);
     const via = n.via || {};
+    const curVia = via.role ? 'role:' + via.role : (via.upstream || (via.region ? 'role:standard' : (hasCap('via_auto') ? 'role:standard' : (d.subs[0] && d.subs[0].id) || '')));
     const draw = () => { const relay = $('nodeMode').value === 'relay'; $('nodeVia').disabled = !relay || !d.subs.length; $('nodeViaRegion').disabled = !relay || !d.subs.length; };
     openModal('编辑自建节点',
       '<div class="field"><label class="field-label" for="nodeLabel">显示名称</label><input class="input" id="nodeLabel" value="' + esc(n.label !== n.id ? n.label : '') + '" maxlength="32"></div>' +
@@ -1043,9 +1201,9 @@
         '<option value="direct"' + (n.mode === 'direct' ? ' selected' : '') + '>直连</option>' +
         '<option value="relay"' + (n.mode === 'relay' ? ' selected' : '') + (d.subs.length ? '' : ' disabled') + '>经中转</option></select>' +
         (d.subs.length ? '' : '<div class="field-hint">未配置上游订阅，只能直连</div>') + '</div>' +
-      '<div class="field"><label class="field-label" for="nodeVia">中转上游</label><select class="select" id="nodeVia">' + d.subs.map(a =>
-        '<option value="' + esc(a.id) + '"' + (via.upstream === a.id ? ' selected' : '') + '>' + esc(a.label) + '</option>').join('') + '</select>' +
-        (via.role ? '<div class="field-hint">当前按角色选择上游（' + esc(ROLE_ZH[via.role] || via.role) + '）；保存后改为指定上游</div>' : '') + '</div>' +
+      '<div class="field"><label class="field-label" for="nodeVia">中转上游</label><select class="select" id="nodeVia">' + viaOptions(d).map(o =>
+        '<option value="' + esc(o[0]) + '"' + (curVia === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>' +
+        '<div class="field-hint">「自动」在当前订阅失效时切换到其他订阅；「固定」只经指定订阅（该订阅故障时此节点不可用）</div></div>' +
       '<div class="field"><label class="field-label" for="nodeViaRegion">中转地区（可选）</label><select class="select" id="nodeViaRegion"><option value="">不限</option>' + regions.map(r =>
         '<option value="' + esc(r) + '"' + (via.region === r ? ' selected' : '') + '>' + esc((REGION_ZH[r] || r) + ' · ' + r) + '</option>').join('') + '</select></div>',
       '<button type="button" class="btn ghost" data-close>取消</button><button type="button" class="btn primary" id="nodeSave">保存到草稿</button>',
@@ -1059,9 +1217,10 @@
           n.region = $('nodeRegion').value;
           n.mode = relay ? 'relay' : 'direct';
           if (relay) {
-            const v = { upstream: $('nodeVia').value };
-            if ($('nodeViaRegion').value) v.region = $('nodeViaRegion').value;
-            n.via = (via.role && n.mode === 'relay' && orig === JSON.stringify([n.mode, n.region, n.label, n.via])) ? via : v;
+            const sel = $('nodeVia').value, reg = $('nodeViaRegion').value;
+            /* v2.1.0: auto + region = cross-subscription region failover; auto alone = the role front; fixed = one subscription */
+            const v = sel.indexOf('role:') === 0 ? (reg && hasCap('via_auto') ? { region: reg } : { role: sel.slice(5) }) : (reg ? { upstream: sel, region: reg } : { upstream: sel });
+            n.via = v;
           } else n.via = null;
           closeModal(); render();
         });
@@ -1105,7 +1264,7 @@
     const id = 'sub_' + String.fromCharCode(97 + k);
     const ref = id + '_url';
     openModal('添加上游订阅',
-      '<div class="field"><label class="field-label" for="inpApLabel">显示名称</label><input class="input" id="inpApLabel" value="订阅 ' + String.fromCharCode(65 + n) + '"></div>' +
+      '<div class="field"><label class="field-label" for="inpApLabel">显示名称</label><input class="input" id="inpApLabel" placeholder="例如：备用订阅" maxlength="32"></div>' +
       '<div class="field"><label class="field-label" for="inpApUrl">订阅链接（只写，保存后不回显）</label><input class="input" id="inpApUrl" type="password" placeholder="以 https 开头的订阅链接（sub.example.invalid）" autocomplete="off">' +
         '<div class="field-hint">保存时经 secret_set 写入路由器；界面只显示主机名掩码与指纹前缀。</div><div class="field-err" id="apErr" style="display:none;"></div></div>',
       '<button type="button" class="btn" id="apCancel">取消</button><button type="button" class="btn primary" id="apSave">保存到草稿</button>',
@@ -1213,7 +1372,7 @@
           ? '<div class="notice amber" style="margin-bottom:10px;"><span><strong>relay_spof：</strong>全部中转池经由同一个上游订阅，该订阅故障会同时中断所有中转线路。</span></div>' +
             '<label class="check-pill block" style="margin-bottom:12px;"><input type="checkbox" id="chkSpofAck"' + (ack ? ' checked' : '') + '><span>我已知晓 relay_spof 单点风险，仍然应用</span></label>'
           : '') +
-        '<div class="notice red"><span><strong>断网提醒：</strong>应用将重启代理内核，全屋网络会中断约 <strong>26–38 秒</strong>。若健康检查失败，将自动恢复到 <span class="mono">' + esc(S.generation || '应用前的配置') + '</span>（额外中断约 13–19 秒）。期间请勿关闭此页面或断电。</span></div>' +
+        '<div class="notice red"><span><strong>断网提醒：</strong>应用将重启代理内核，全屋网络会中断约 <strong>10–40 秒</strong>（视路由器性能与订阅数量）。若健康检查失败，将自动恢复到 <span class="mono">' + esc(S.generation || '应用前的配置') + '</span>（额外中断约 10–20 秒）。期间请勿关闭此页面或断电。</span></div>' +
         (hasCap('adopt') ? '<div class="field-hint" style="margin-top:8px;">只改订阅、节点、策略组或规则时，路由器会尝试不重启直接重新加载（不中断网络）；其余改动按上述方式重启。</div>' +
           '<label class="check-pill block" id="winWrap" style="margin-top:10px;"><input type="checkbox" id="chkWindow"' + (S.window ? ' checked' : '') + '><span>需要重启时，我确认现在是维护窗口</span></label>' : '');
       $('modalFoot').innerHTML = '<button type="button" class="btn" id="vaCancel2">取消</button>' +
@@ -1920,7 +2079,7 @@
       '</details>' +
       (signs.length ? '<div class="card-sub" style="margin-bottom:6px;">逐项确认（' + signs.length + '）</div>' + signs.map((s, i) =>
         '<label class="check-pill block adopt-sign" style="margin-bottom:6px;"><input type="checkbox" data-k="' + esc(s.key) + '" id="adoptSign' + i + '"><span>' + esc(s.text) + '</span></label>').join('') : '') +
-      '<label class="check-pill block danger-sel" id="adoptWinWrap" style="margin:10px 0 0;"><input type="checkbox" id="adoptWin"><span>我确认现在是维护窗口：接管会重启代理插件，全屋 DNS 与网络会中断约 30 秒；失败会自动恢复原配置</span></label>';
+      '<label class="check-pill block danger-sel" id="adoptWinWrap" style="margin:10px 0 0;"><input type="checkbox" id="adoptWin"><span>我确认现在是维护窗口：接管会重启代理插件，全屋 DNS 与网络会中断约 10–40 秒；失败会自动恢复原配置</span></label>';
     openModal('接管现有配置 · 预览', body,
       '<button type="button" class="btn ghost" data-close>取消</button><button type="button" class="btn primary" id="adoptGo" disabled>确认接管</button>',
       () => {
@@ -2180,10 +2339,10 @@
 
   function openFreshSetup() {
     openModal('新建配置',
-      '<div class="field"><label class="field-label" for="inpFreshLabel">订阅显示名称</label><input class="input" id="inpFreshLabel" value="订阅 A" maxlength="32"></div>' +
+      '<div class="field"><label class="field-label" for="inpFreshLabel">订阅显示名称</label><input class="input" id="inpFreshLabel" placeholder="例如：家用订阅" maxlength="32"></div>' +
       '<div class="field"><label class="field-label" for="inpFreshUrl">订阅链接（只写，保存后不回显）</label><input class="input" id="inpFreshUrl" type="password" placeholder="https://…" autocomplete="off">' +
         '<div class="field-hint">链接只保存在路由器的凭据库中；界面只显示主机名掩码与指纹前缀。</div><div class="field-err" id="freshErr" style="display:none;"></div></div>' +
-      '<div class="field-hint">保存后进入「检查并生效」：先在沙箱中预检，确认后才会应用到路由器（首次应用会重启代理插件，全屋网络中断约 30 秒）。</div>',
+      '<div class="field-hint">保存后进入「检查并生效」：先在沙箱中预检，确认后才会应用到路由器（首次应用会重启代理插件，全屋网络中断约 10–40 秒）。</div>',
       '<button type="button" class="btn ghost" data-close>取消</button><button type="button" class="btn primary" id="freshSave">保存并检查</button>',
       () => {
         $('freshSave').addEventListener('click', async () => {
@@ -2194,7 +2353,7 @@
           try {
             await api.mutate('secret_set', { ref: 'sub_a_url', type: 'url', value: url });
             $('inpFreshUrl').value = '';
-            await api.createIntent({ id: 'sub_a', ref: 'sub_a_url', label: $('inpFreshLabel').value.trim() });
+            await api.createIntent({ id: 'sub_a', ref: 'sub_a_url', label: $('inpFreshLabel').value.trim() || 'Home' });
             closeModal();
             S.draft = null;
             await refreshAfterTask();

@@ -48,7 +48,7 @@ HomeNetwork-Toolkit is a declarative operations toolkit for OpenClash (Mihomo co
 | rpcd ubus plugin | Object `homenet`. Read methods include `status`, `snapshots`, `intent_get`, `secret_list`, `audit_v4`, `render_report` and `nezha_status`. Write methods are either asynchronous `task_start_*` tasks or locked configuration writes. rpcd ACLs control access. |
 | `luci-app-homenet` | Two shells, one for LuCI 1 and one for LuCI 2. If `rpc.js` is present, the system is treated as LuCI 2 and the JS views render the pages. Otherwise the Lua controller registers the same pages. Both shells call the same ubus methods under the same ACL. From 1.0.0-20 on (1.0.0-22 in the v1.4.0 release) it only contains the status card, the security audit & snapshots page and a launcher for `homenet-web`. |
 | `homenet-web` (since v1.3.0, recommended) | The standalone full console: a dedicated uhttpd instance bound only to LAN addresses (port 8090 by default) serving an offline single-page app that calls rpcd through same-origin `/ubus`. It does not depend on LuCI. See [docs/homenet-web.md](docs/homenet-web.md). |
-| Interface contract | Contract 3 (v2.0.0): every ubus reply and CLI JSON document carries `envelope` (`code` / `detail_code`), states are ASCII codes and failures carry machine codes only; see [contracts/](contracts/README.md). The three packages upgrade together (the frontends depend on `homenet (>= 2.0.0)`). |
+| Interface contract | Contract 3 (v2.0.0): every ubus reply and CLI JSON document carries `envelope` (`code` / `detail_code`), states are ASCII codes and failures carry machine codes only; see [contracts/](contracts/README.md). The three packages upgrade together (the frontends depend on `homenet (>= 2.1.0)`). |
 | Managed or not | Decided by `/etc/homenet/intent.json` (directory overridable with `HOMENET_ETC`). **Absent**: unmanaged; sync / apply refuse without writing anything, and the console offers "Adopt existing configuration" and "Create configuration". **Present and valid**: the intent compiler. **Present but invalid**: sync / apply refuse. |
 
 ## Feature matrix
@@ -78,6 +78,7 @@ This table lists only features merged into `dev`. "Since" is the first `homenet`
 | Chinese / English interface (v1.4.0) | Topbar selector 中文 / English, default from the browser language, nothing stored; user data and technical fields stay as is | Shipped (homenet-web 1.0.0-4) |
 | Out-of-the-box adopt and create (v2.0.0) | Ordinary OpenClash setups (one subscription, PROXY / Auto / Fallback or ACL4SSR groups, no self-hosted nodes) adopt without false blockers: the stock `router_self_proxy` is kept (signed off item by item), `enable_redirect_dns` is set to 2, IPv6 follows the router, community groups map by meaning, LAN / China DIRECT rules count as built in, and configs with expanded nodes use the plugin's subscription of the same name. Without any configuration, enter a subscription link in the console to create one | Shipped · 2.0.0-1 |
 | Geo data and model updates (v2.0.0) | Weekly (on by default) GeoIP / GeoSite update through the core controller, plus the LightGBM model on a Smart core with `general.smart_lightgbm`; the core does not restart and the network stays up, a failure keeps the files and is not retried in a loop; "Update now" in the console | Shipped · 2.0.0-1 |
+| Rule sets and failover (v2.1.0) | A "Custom rule sets" card with add, batch import, disable and placement (after the China direct rules); public links are stored as is, private ones in the credential store; `homenet tidy` previews and removes the duplicates an adoption brought in. Relay nodes default to "Auto · standard front", which switches subscriptions when one fails; downloads the core makes itself (rule sets, geo data, model) go direct when every proxy is down, so a cold start no longer leaves empty rule sets | Shipped · 2.1.0-1 |
 | Standalone `homenet-serve` (v1.4.0, optional) | Runs without uhttpd / rpcd: REST + SSE + one in-memory token, loopback by default, forwards to `homenet __rpcd call`; not in any IPK, published as Release assets | Shipped (Release assets) || Read-only checks and helper scripts | `homenet doctor` checks memory/OOM, fw3/fw4 WAN port boundaries, Fake-IP/DNS and more. `homenet backup` / `audit` / `diag` run the bundled bash scripts | Shipped · 1.0.0-4 |
 | Environment check | `homenet doctor --env` (with core `-t` capability probes, skipped below 48 MiB of available memory) and the end of every `sync` run a read-only check of OpenClash, the core version and capabilities, dependencies, firewall, space and memory, cached in `/tmp/homenet/envcheck.json`. `status` only reads that cache and returns it as `env`; the LuCI overview shows a runtime environment card | Shipped · 1.0.0-15 |
 
@@ -88,7 +89,7 @@ This table lists only features merged into `dev`. "Since" is the first `homenet`
 | OpenWrt | The package definitions target 21.02, 23.05 and 24.10. CI installs the packages for real in an OpenWrt 23.05.5 x86_64 rootfs |
 | Architectures (`homenet`) | `aarch64_cortex-a53`, `aarch64_cortex-a53_neon-vfpv4` (OpenWrt 23.05 IPQ53xx devices, e.g. some GL.iNet models), `aarch64_generic`, `x86_64` (built by CI). No armv7 or mipsel builds |
 | Architecture (`luci-app-homenet`) | `all` |
-| IPK dependencies | `homenet`: none (no bash); `luci-app-homenet`: `luci-base`, `rpcd`, `homenet (>= 2.0.0)`; `homenet-web`: `uhttpd`, `uhttpd-mod-ubus`, `rpcd`, `homenet (>= 2.0.0)` |
+| IPK dependencies | `homenet`: none (no bash); `luci-app-homenet`: `luci-base`, `rpcd`, `homenet (>= 2.1.0)`; `homenet-web`: `uhttpd`, `uhttpd-mod-ubus`, `rpcd`, `homenet (>= 2.1.0)` |
 | OpenClash | Required. Default path `/etc/openclash`, service script `/etc/init.d/openclash` |
 | Mihomo (Meta) core | Required. Default path `/etc/openclash/core/clash_meta`. Minimum version v1.19.2; some protocols need newer cores (for example, AnyTLS needs v1.19.34 and a Trojan inbound needs v1.19.3). `sync` refuses to compile if the core is too old |
 | curl | Used by the probe and by Nezha calls. It is not in the IPK `Depends` list, so it must already be installed on the system |
@@ -116,15 +117,15 @@ Building the IPKs requires GNU tar (busybox tar fails with an explicit error). S
 
 ### 2. Install
 
-Copy the downloaded IPKs (or, if you built them yourself, the files from `./ipk`) to the router. For the current release, v2.0.0, install the backend, the standalone console and the LuCI status card together (recommended):
+Copy the downloaded IPKs (or, if you built them yourself, the files from `./ipk`) to the router. For the current release, v2.1.0, install the backend, the standalone console and the LuCI status card together (recommended):
 
 ```sh
-opkg install ./homenet_2.0.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_2.0.0-1_all.ipk \
-  ./luci-app-homenet_2.0.0-1_all.ipk
+opkg install ./homenet_2.1.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_2.1.0-1_all.ipk \
+  ./luci-app-homenet_2.1.0-1_all.ipk
 ```
 
-Pick `homenet_2.0.0-1_<arch>.ipk` for your router (`aarch64_cortex-a53` / `aarch64_cortex-a53_neon-vfpv4` / `aarch64_generic` / `x86_64`; check `opkg print-architecture` on the router). After installation, `luci-app-homenet` clears the LuCI caches and reloads rpcd.
+Pick `homenet_2.1.0-1_<arch>.ipk` for your router (`aarch64_cortex-a53` / `aarch64_cortex-a53_neon-vfpv4` / `aarch64_generic` / `x86_64`; check `opkg print-architecture` on the router). After installation, `luci-app-homenet` clears the LuCI caches and reloads rpcd.
 
 - `homenet`: the backend (required).
 - `homenet-web`: the full console (recommended). Open `http://<router LAN address>:8090/` in a browser; see [docs/homenet-web.md](docs/homenet-web.md) for the port and the on/off switch.

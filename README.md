@@ -48,7 +48,7 @@ HomeNetwork-Toolkit 是一套面向 OpenWrt 家庭路由器的声明式运维工
 | rpcd ubus 插件 | 对象名 `homenet`。只读方法有 `status`、`snapshots`、`intent_get`、`secret_list`、`audit_v4`、`render_report`、`nezha_status` 等；写方法以 `task_start_*` 异步任务或带锁的配置写入实现，访问权限由 rpcd ACL 控制。 |
 | `luci-app-homenet` | LuCI 1 / LuCI 2 双外壳。检测到 `rpc.js` 时视为 LuCI 2，由 JS 视图渲染；否则由 Lua 控制器注册同名页面。两套外壳调用同一组 ubus 方法，执行同一份 ACL。自 1.0.0-20 起（v1.4.0 发布版为 1.0.0-22）只含状态卡片、安全审计与快照页，以及打开 `homenet-web` 的入口。 |
 | `homenet-web`（v1.3.0 起，推荐） | 独立的完整控制台：专用 uhttpd 实例只监听 LAN 地址（默认端口 8090），提供离线单页应用，经同源 `/ubus` 调用 rpcd，不依赖 LuCI。见 [docs/homenet-web.md](docs/homenet-web.md)。 |
-| 接口契约 | 契约 3（v2.0.0）：每个 ubus 回复与 CLI JSON 都带 `envelope`（`code` / `detail_code`），状态值为 ASCII 码，失败只给机器码；契约见 [contracts/](contracts/README.md)。三个软件包一起升级（前端依赖 `homenet (>= 2.0.0)`）。 |
+| 接口契约 | 契约 3（v2.0.0）：每个 ubus 回复与 CLI JSON 都带 `envelope`（`code` / `detail_code`），状态值为 ASCII 码，失败只给机器码；契约见 [contracts/](contracts/README.md)。三个软件包一起升级（前端依赖 `homenet (>= 2.1.0)`）。 |
 | 是否由本工具管理 | 判定依据是 `/etc/homenet/intent.json`（可用 `HOMENET_ETC` 覆盖目录）。**不存在**时为「未接管」：sync / apply 拒绝执行且不写任何文件，控制台提供「接管现有配置」与「新建配置」两个入口；**存在且有效**时走意图编译器；**存在但无效**时拒绝执行。 |
 
 ## 功能矩阵
@@ -78,6 +78,7 @@ HomeNetwork-Toolkit 是一套面向 OpenWrt 家庭路由器的声明式运维工
 | 中英双语界面（v1.4.0） | 顶栏选择中文 / English，默认跟随浏览器语言，不写入任何存储；用户数据与技术字段保持原样 | 已发布（homenet-web 1.0.0-4） |
 | 开箱即用的接管与新建（v2.0.0） | 普通 OpenClash 用户（一个上游订阅、PROXY / Auto / Fallback 或 ACL4SSR 策略组、没有自建节点）接管时不再有误报的阻断项：插件默认的 `router_self_proxy` 保持不变（逐项确认），`enable_redirect_dns` 由本工具设为 2，IPv6 跟随路由器，社区策略组按含义映射，局域网 / 中国直连规则视为内置，节点已展开的配置使用插件中同名的订阅；还没有配置时，在控制台填入订阅链接即可新建 | 已发布 · 2.0.0-1 |
 | 地理数据与模型更新（v2.0.0） | 每周（默认开启）经内核控制器更新 GeoIP / GeoSite，Smart 内核且开启 `general.smart_lightgbm` 时同时更新 LightGBM 模型；内核不重启、网络不中断，失败保留现有文件且不反复重试；控制台可「立即更新」 | 已发布 · 2.0.0-1 |
+| 规则集管理与故障切换（v2.1.0） | 「自定义规则集」卡片支持添加、批量导入、停用与排序位置（排在国内直连之后）；公开链接直接保存，私密链接保存在凭据库；`homenet tidy` 预览并清理接管带来的重复规则。中转节点默认经「自动 · 标准前置」，任一订阅失效时切换到其他订阅；内核自身的下载（规则集、地理数据、模型）在代理全部失效时自动直连，冷启动不再出现空规则集 | 已发布 · 2.1.0-1 |
 | 独立服务模式 `homenet-serve`（v1.4.0，可选） | 不经 uhttpd / rpcd 的独立程序：REST + SSE + 单个内存令牌，默认只监听 127.0.0.1，转发到 `homenet __rpcd call`；不在任何 IPK 中，随 Release 单独发布 | 已发布（Release 附件） || 只读体检与辅助脚本 | `homenet doctor`（内存/OOM、fw3/fw4 WAN 端口边界、Fake-IP/DNS 等）；`homenet backup` / `audit` / `diag` 调用随包安装的 bash 脚本 | 已发布 · 1.0.0-4 |
 | 运行环境检测 | `homenet doctor --env`（含内核 `-t` 能力探测，可用内存低于 48 MiB 时跳过）和每次 `sync` 结束时，只读检测 OpenClash、内核版本与能力、依赖、防火墙、空间与内存，结果缓存到 `/tmp/homenet/envcheck.json`。`status` 只读取该缓存并以 `env` 字段返回，LuCI 概览显示“运行环境”卡片 | 已发布 · 1.0.0-15 |
 
@@ -88,7 +89,7 @@ HomeNetwork-Toolkit 是一套面向 OpenWrt 家庭路由器的声明式运维工
 | OpenWrt | 包定义面向 21.02、23.05、24.10。CI 在 OpenWrt 23.05.5 x86_64 rootfs 中完成真实安装测试 |
 | 架构（`homenet`） | `aarch64_cortex-a53`、`aarch64_cortex-a53_neon-vfpv4`（OpenWrt 23.05 的 IPQ53xx 机型，如部分 GL.iNet 型号）、`aarch64_generic`、`x86_64`（由 CI 构建）。不提供 armv7 / mipsel 版本 |
 | 架构（`luci-app-homenet`） | `all` |
-| IPK 依赖 | `homenet`：无（不需要 bash）；`luci-app-homenet`：`luci-base`、`rpcd`、`homenet (>= 2.0.0)`；`homenet-web`：`uhttpd`、`uhttpd-mod-ubus`、`rpcd`、`homenet (>= 2.0.0)` |
+| IPK 依赖 | `homenet`：无（不需要 bash）；`luci-app-homenet`：`luci-base`、`rpcd`、`homenet (>= 2.1.0)`；`homenet-web`：`uhttpd`、`uhttpd-mod-ubus`、`rpcd`、`homenet (>= 2.1.0)` |
 | OpenClash | 必需。默认路径为 `/etc/openclash`，服务脚本为 `/etc/init.d/openclash` |
 | Mihomo（Meta）内核 | 必需。默认路径为 `/etc/openclash/core/clash_meta`，最低版本 v1.19.2；部分协议要求更高（例如 AnyTLS 需 v1.19.34，Trojan 入站需 v1.19.3）。`sync` 时内核版本不足会拒绝编译 |
 | curl | 探活与 Nezha 调用会用到；它不在 IPK 的 `Depends` 中，需要系统里已经装有 |
@@ -116,15 +117,15 @@ sh homenet-web/build-ipk.sh ./ipk
 
 ### 2. 安装
 
-把下载的 IPK（或自行构建时 `./ipk` 中的文件）复制到路由器。当前正式版本 v2.0.0 推荐同时安装后端、独立控制台和 LuCI 状态卡片：
+把下载的 IPK（或自行构建时 `./ipk` 中的文件）复制到路由器。当前正式版本 v2.1.0 推荐同时安装后端、独立控制台和 LuCI 状态卡片：
 
 ```sh
-opkg install ./homenet_2.0.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_2.0.0-1_all.ipk \
-  ./luci-app-homenet_2.0.0-1_all.ipk
+opkg install ./homenet_2.1.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_2.1.0-1_all.ipk \
+  ./luci-app-homenet_2.1.0-1_all.ipk
 ```
 
-`homenet` 按路由器架构选择 `homenet_2.0.0-1_<arch>.ipk`（`aarch64_cortex-a53` / `aarch64_cortex-a53_neon-vfpv4` / `aarch64_generic` / `x86_64`，以路由器 `opkg print-architecture` 的输出为准）。`luci-app-homenet` 安装后会清理 LuCI 缓存并重载 rpcd。
+`homenet` 按路由器架构选择 `homenet_2.1.0-1_<arch>.ipk`（`aarch64_cortex-a53` / `aarch64_cortex-a53_neon-vfpv4` / `aarch64_generic` / `x86_64`，以路由器 `opkg print-architecture` 的输出为准）。`luci-app-homenet` 安装后会清理 LuCI 缓存并重载 rpcd。
 
 - `homenet`：后端（必需）。
 - `homenet-web`：完整控制台（推荐），浏览器打开 `http://<路由器 LAN 地址>:8090/`；端口与开关见 [docs/homenet-web.md](docs/homenet-web.md)。

@@ -280,7 +280,7 @@ test('adapter: a relay pool reached by front role carries viaRole (v1.6.0 adopti
       { id: 'd', region: 'JP', node_ref: 'r3', mode: 'relay', via: { airport: 's1' } }],
     self_pools: [{ id: 'land', members: ['a', 'b'] }, { id: 'land_low', members: ['c'] }, { id: 'mix', members: ['a', 'c'] }, { id: 'up', members: ['d'] }], general: {} };
   const v = A.viewIntent(raw, []);
-  assert.deepStrictEqual(v.self_pools.map((p) => [p.id, p.via, p.viaRole || '']), [['land', '', 'standard'], ['land_low', '', 'low_cost'], ['mix', '', ''], ['up', 's1', '']]);
+  assert.deepStrictEqual(v.self_pools.map((p) => [p.id, p.via, p.viaRole || '']), [['land', 'role:standard', 'standard'], ['land_low', 'role:low_cost', 'low_cost'], ['mix', '', ''], ['up', 's1', '']]);
 });
 
 test('v2.0.0 fresh setup: createIntent writes revision 0 with one standard subscription', async () => {
@@ -303,4 +303,28 @@ test('v2.0.0 fresh setup: createIntent writes revision 0 with one standard subsc
   assert.strictEqual(list.length, 1);
   assert.deepStrictEqual(JSON.parse(JSON.stringify(list[0])), { id: 'sub_a', role: 'standard', priority: 1, subscription_ref: 'sub_a_url', label: 'Home' });
   assert.ok(!JSON.stringify(sent).includes('https://'), 'the URL never travels with the intent');
+});
+
+test('v2.1.0 adapter: rule sets round-trip (inline url or vault ref) and relay via auto / region', () => {
+  const A = load()._adapter;
+  const raw = { schema_version: 1, airports: [{ id: 's1', role: 'standard', priority: 1, subscription_ref: 'u1' }, { id: 's2', role: 'low_cost', priority: 2, subscription_ref: 'u2' }],
+    self_nodes: [{ id: 'a', region: 'HK', node_ref: 'r', mode: 'relay', via: { airport: 's1' } }],
+    self_pools: [{ id: 'land', members: ['a'] }], general: {},
+    rule_sets: [{ id: 'ads', behavior: 'domain', format: 'text', url: 'https://rules.example.invalid/ads.txt' }, { id: 'priv', behavior: 'classical', format: 'yaml', url_ref: 'rs_priv' }],
+    custom_rules: [{ type: 'RULE-SET', value: 'ads', target: 'REJECT', late: true }] };
+  const v = A.viewIntent(raw, [{ ref: 'rs_priv', host_masked: 'p***.invalid' }]);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(v.rule_sets.map((s) => [s.id, s.host, !!s.url, s.url_ref]))), [['ads', 'rules.example.invalid', true, ''], ['priv', 'p***.invalid', false, 'rs_priv']]);
+  const orig = A.viewIntent(raw, []);
+  const nv = JSON.parse(JSON.stringify(orig));
+  nv.rule_sets.push({ id: 'dl', label: '', behavior: 'classical', format: 'text', url: 'https://rules.example.invalid/dl.list', url_ref: '', interval_s: 0, host: '' });
+  nv.self_pools[0].via = 'role:standard';
+  let w = A.wireIntent(nv, raw, orig);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(w.rule_sets[2])), { id: 'dl', behavior: 'classical', format: 'text', url: 'https://rules.example.invalid/dl.list' });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(w.rule_sets[1])), { id: 'priv', behavior: 'classical', format: 'yaml', url_ref: 'rs_priv' });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(w.self_nodes[0].via)), { role: 'standard' });
+  const nv2 = JSON.parse(JSON.stringify(orig));
+  nv2.self_nodes[0].via = { region: 'HK' };
+  w = A.wireIntent(nv2, raw, orig);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(w.self_nodes[0].via)), { region: 'HK' });
+  assert.strictEqual(JSON.stringify(w.rule_sets), JSON.stringify(raw.rule_sets), 'untouched rule sets keep the raw document');
 });
