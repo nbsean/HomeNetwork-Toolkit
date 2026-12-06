@@ -85,6 +85,8 @@ var deadlines = map[string]time.Duration{
 	"adopt_restore": 240 * time.Second,
 	// v2.0.0: two controller downloads of up to 140 s each.
 	"data_refresh": 330 * time.Second,
+	// v2.1.3: one controller download of up to 90 s.
+	"sub_update": 150 * time.Second,
 }
 
 // Deadline returns the ceiling for an action label.

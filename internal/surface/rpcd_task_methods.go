@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -36,6 +37,8 @@ var taskStartActions = map[string]string{
 	"task_start_adopt_restore": "adopt_restore",
 	// v2.0.0: diag; GeoIP / GeoSite (+ LightGBM) refresh through the controller
 	"task_start_data_refresh": "data_refresh",
+	// v2.1.3: diag; one subscription provider re-fetched through the controller
+	"task_start_sub_update": "sub_update",
 }
 
 // rpcdSignatures is the G3 `list` output (§2.2): 8 methods.
@@ -58,7 +61,8 @@ func rpcdSignatures() map[string]any {
 		"task_start_nezha_pull":    map[string]any{},                    // T-C V2-4
 		"task_start_adopt":         map[string]any{"confirm": "string"}, // v1.6.0 PR D
 		"task_start_adopt_restore": map[string]any{},
-		"task_start_data_refresh":  map[string]any{}, // v2.0.0
+		"task_start_data_refresh":  map[string]any{},                // v2.0.0
+		"task_start_sub_update":    map[string]any{"sub": "string"}, // v2.1.3
 	}
 }
 
@@ -151,6 +155,9 @@ func callTaskStart(method string) int {
 	if action == "adopt" && params["confirm"] == "" && !taskBusy() { // v1.6.0 PR D (busy wins, like every start)
 		return emitBusiness(method, "E_INVALID_PARAM", "confirm_required")
 	}
+	if action == "sub_update" && params["sub"] == "" && !taskBusy() { // v2.1.3 (busy wins, like adopt)
+		return emitBusiness(method, "E_INVALID_PARAM", "sub_required")
+	}
 	rec, err := task.Start(task.StartSpec{Dir: platform.TaskRunDir(), Action: action, Params: params, Exe: exe, Env: os.Environ()})
 	switch {
 	case errors.Is(err, task.ErrBusy):
@@ -189,6 +196,12 @@ func checkStartParams(action string, p map[string]string) string {
 			}
 			continue
 		}
+		if action == "sub_update" && k == "sub" { // v2.1.3: the intent airport id grammar
+			if !reSubParam.MatchString(v) {
+				return "invalid_sub"
+			}
+			continue
+		}
 		if action == "apply" && k == "generation_id" {
 			if !compiler.ValidGenerationID(v) {
 				return "invalid_generation_id"
@@ -204,6 +217,9 @@ func checkStartParams(action string, p map[string]string) string {
 	}
 	return ""
 }
+
+// reSubParam is the intent airport id grammar (v2.1.3 task_start_sub_update).
+var reSubParam = regexp.MustCompile(`^[a-z][a-z0-9_]{0,15}$`)
 
 // taskBusy reports a held task lock (probe only; released at once).
 func taskBusy() bool {

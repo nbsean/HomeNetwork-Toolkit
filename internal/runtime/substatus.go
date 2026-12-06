@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package runtime
+
+import (
+	"encoding/json"
+	"sort"
+	"strings"
+)
+
+// v2.1.3 subscription status: what the running core reports for every
+// upstream subscription provider (sub_<id>) on GET /providers/proxies.
+// Counts, times and the provider's own subscription header numbers only:
+// never a node name, a server address or a URL.
+
+// SubStatus is one sub_<id> provider.
+type SubStatus struct {
+	ID        string `json:"id"`         // the intent airport id (provider name without "sub_")
+	Nodes     int    `json:"nodes"`      // proxies in the provider
+	Alive     int    `json:"alive"`      // proxies whose last health check succeeded
+	UpdatedAt string `json:"updated_at"` // RFC 3339 (core clock), "" when never fetched
+	Upload    int64  `json:"upload"`     // bytes; -1 = not reported
+	Download  int64  `json:"download"`
+	Total     int64  `json:"total"`
+	Expire    int64  `json:"expire"` // unix seconds; 0 = no expiry, -1 = not reported
+}
+
+// ParseSubStatus reads the /providers/proxies body. ok is false when the
+// body is not the expected JSON object.
+func ParseSubStatus(body string) ([]SubStatus, bool) {
+	root, ok := decodeJSONObject(body)
+	if !ok {
+		return nil, false
+	}
+	provs, _ := root["providers"].(map[string]any)
+	out := []SubStatus{}
+	for k, v := range provs {
+		if !strings.HasPrefix(k, "sub_") {
+			continue
+		}
+		m, _ := v.(map[string]any)
+		s := SubStatus{ID: strings.TrimPrefix(k, "sub_"), Upload: -1, Download: -1, Total: -1, Expire: -1}
+		ps, _ := m["proxies"].([]any)
+		s.Nodes = len(ps)
+		for _, p := range ps {
+			pm, _ := p.(map[string]any)
+			if a, _ := pm["alive"].(bool); a {
+				s.Alive++
+			}
+		}
+		if u, _ := m["updatedAt"].(string); u != "" && !strings.HasPrefix(u, "0001-") {
+			s.UpdatedAt = u
+		}
+		if si, _ := m["subscriptionInfo"].(map[string]any); si != nil {
+			s.Upload, s.Download, s.Total, s.Expire = num(si["Upload"]), num(si["Download"]), num(si["Total"]), num(si["Expire"])
+		}
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, true
+}
+
+// num reads a json.Number (decodeJSONObject uses UseNumber); -1 = absent or invalid.
+func num(x any) int64 {
+	n, ok := x.(json.Number)
+	if !ok {
+		return -1
+	}
+	v, err := n.Int64()
+	if err != nil {
+		f, ferr := n.Float64()
+		if ferr != nil {
+			return -1
+		}
+		v = int64(f)
+	}
+	if v < 0 {
+		return -1
+	}
+	return v
+}

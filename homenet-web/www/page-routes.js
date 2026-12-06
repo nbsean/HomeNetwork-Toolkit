@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const H = window.HomeNetUI;
-  const { $, PRESETS, REGION_ZH, ROLE_ZH, S, capList, closeModal, esc, fieldHtml, formRead, hasCap, openModal, relaySpof, render, secretOf, showError, toast } = H;
+  const { $, PRESETS, REGION_ZH, ROLE_ZH, S, capList, closeModal, esc, fieldHtml, fmtAt, fmtBytes, fmtDay, formRead, hasCap, openModal, relaySpof, render, runTask, secretOf, showError, toast } = H;
 
   /* ---------------------------------------------------------------- 10. PAGE routes */
   /* v4 defaults that apply to every preset (compiler constants, not preset-specific) */
@@ -64,6 +64,44 @@
       });
   }
 
+  /* ---------------------------------------------------------------- v2.1.3: subscription status + manual update
+     What the running core reports per subscription (sub_status): nodes / online, last update, traffic and
+     expiry when the provider sends them. 立即更新 re-fetches one subscription through the core controller
+     (task_start_sub_update): no restart, the current nodes stay if the fetch fails. The core also refreshes
+     every subscription on its own every 24 h. */
+  const SUB_WARN_DAYS = 7, SUB_WARN_LEFT = 0.1;
+  function subBusy() { return !!(S.activeTask && S.activeTask.state === 'running'); }
+  function subLine(id) {
+    if (!hasCap('sub_update')) return '';
+    const st = S.subStatus;
+    if (!st) return '';
+    if (!st.available) return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '"><span class="pill">状态暂不可读</span> 代理内核未运行或控制器不可达</div>';
+    const s = (st.subs || []).find(x => x.id === id);
+    if (!s) return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '"><span class="pill amber">尚未生效</span> 保存并生效后才会拉取这个订阅</div>';
+    const pills = [], parts = [];
+    parts.push('节点 ' + s.nodes + '（在线 ' + s.alive + '）');
+    parts.push(s.updated_at ? '更新于 ' + fmtAt(s.updated_at) : '尚未拉取成功');
+    if (s.total > 0) {
+      const used = Math.max(0, (s.upload > 0 ? s.upload : 0) + (s.download > 0 ? s.download : 0)), left = Math.max(0, s.total - used);
+      parts.push('已用 ' + fmtBytes(used) + ' / ' + fmtBytes(s.total));
+      if (left / s.total <= SUB_WARN_LEFT) pills.push(['amber', '流量即将用完']);
+    }
+    if (s.expire > 0) {
+      const days = Math.floor((s.expire * 1000 - Date.now()) / 86400000);
+      parts.push('到期 ' + fmtDay(s.expire));
+      if (days < 0) pills.push(['red', '已过期']);
+      else if (days <= SUB_WARN_DAYS) pills.push(['amber', days + ' 天后到期']);
+    }
+    if (s.nodes === 0) pills.push(['red', '没有节点']);
+    return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '">' + pills.map(p => '<span class="pill ' + p[0] + '">' + esc(p[1]) + '</span> ').join('') + esc(parts.join(' · ')) + '</div>';
+  }
+  function subUpdate(id) {
+    const ap = S.draft.subs.find(a => a.id === id) || { label: id };
+    runTask('更新订阅 ' + ap.label, 'task_start_sub_update', { sub: id }, {
+      onDone: (snap) => { toast(snap.state === 'ok' ? '订阅已更新：' + ap.label : '订阅更新失败，现有节点保持不变：' + ap.label); }
+    }).catch(showError);
+  }
+
   function renderRoutes() {
     const d = S.draft;
     const pureSelf = d.subs.length === 0;
@@ -106,8 +144,10 @@
                   '<span class="pill">' + esc(ROLE_ZH[ap.role] || ap.role) + ' · 优先级 ' + esc(ap.priority) + '</span>' +
                   (d.sub_primary === ap.id ? '<span class="pill accent">主订阅</span>' : '') + '</div>' +
                   '<div class="item-meta">' + (sec.configured ? '已配置' + (sec.host_masked ? ' · ' + esc(sec.host_masked) : '') + (sec.fp ? ' · #' + esc(sec.fp) : '') : '<span style="color:var(--red);">未配置订阅链接</span>') +
-                  (ap.regions.length ? ' · 地区：' + esc(ap.regions.map(r => REGION_ZH[r] || r).join('/')) : '') + '</div></div>' +
-                  '<div class="item-actions"><button type="button" class="btn ghost sm btn-edit-ap" data-idx="' + i + '">编辑</button>' +
+                  (ap.regions.length ? ' · 地区：' + esc(ap.regions.map(r => REGION_ZH[r] || r).join('/')) : '') + '</div>' +
+                  subLine(ap.id) + '</div>' +
+                  '<div class="item-actions">' + (hasCap('sub_update') ? '<button type="button" class="btn ghost sm btn-sub-update" data-id="' + esc(ap.id) + '"' + (subBusy() ? ' disabled' : '') + '>立即更新</button>' : '') +
+                  '<button type="button" class="btn ghost sm btn-edit-ap" data-idx="' + i + '">编辑</button>' +
                   '<button type="button" class="btn ghost danger-text sm btn-del-ap" data-idx="' + i + '">删除</button></div></div>';
               }).join('') + '</div>') +
         '</section>' +
@@ -158,6 +198,7 @@
     document.querySelectorAll('.btn-edit-node').forEach(b => b.addEventListener('click', () => openNode(b.dataset.id)));
     document.querySelectorAll('.btn-edit-use').forEach(b => b.addEventListener('click', () => openUse(b.dataset.k)));
     document.querySelectorAll('.btn-edit-ap').forEach(b => b.addEventListener('click', () => openEditSub(Number(b.dataset.idx))));
+    document.querySelectorAll('.btn-sub-update').forEach(b => b.addEventListener('click', () => subUpdate(b.dataset.id)));
     $('btnAddRule').addEventListener('click', () => openRule(-1));
     const rq = $('ruleQ'), rt = $('ruleT'), rm = $('btnRulesMore');
     if (rq) rq.addEventListener('input', () => { RF.q = rq.value; const p = rq.selectionStart; render(); const n = $('ruleQ'); if (n) { n.focus(); n.setSelectionRange(p, p); } });

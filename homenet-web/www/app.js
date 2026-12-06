@@ -386,7 +386,7 @@
     try { await api.logout(); } catch (_) { /* ignore */ }
     if (S.taskUnsub) { S.taskUnsub(); S.taskUnsub = null; }
     S.status = null; S.saved = null; S.draft = null; S.activeTask = null; S.audit = null; S.auditOpen = false;
-    closeModal(); renderTaskBanner(); renderDirtyBar(); renderSession();
+    closeModal(); renderTaskBanner(); renderDirtyBar(); lockTaskButtons(); renderSession();
     $('viewHost').innerHTML = '';
     openLogin(false);
   }
@@ -459,6 +459,7 @@
     S.secrets = sl.items || [];
     S.nezha = nz;
     S.web = hasCap('web_config') ? await soft(api.query('web_config'), null) : null;
+    S.subStatus = hasCap('sub_update') ? await soft(api.query('sub_status'), null) : null; /* v2.1.3 */
   }
   async function refreshAfterTask() {
     try {
@@ -477,7 +478,7 @@
       if (S.taskUnsub) S.taskUnsub();
       S.activeTask = { title: title, method: method, phase: '已提交', percent: 6, state: 'running',
         elapsed: 0, timeout: 0, logs: [], logExpanded: false, result: null };
-      renderTaskBanner(); renderDirtyBar();
+      renderTaskBanner(); renderDirtyBar(); lockTaskButtons();
       S.taskUnsub = api.subscribeTask(r.task_id, (snap, err) => {
         if (err) { showError(err); return; }
         const t = S.activeTask; if (!t) return;
@@ -492,7 +493,7 @@
           if (opts.onDone) opts.onDone(snap);
           refreshAfterTask();
         }
-        renderTaskBanner(); renderDirtyBar();
+        renderTaskBanner(); renderDirtyBar(); lockTaskButtons();
         if (opts.onUpdate) opts.onUpdate(snap);
       });
       return r;
@@ -525,6 +526,8 @@
     if (d) d.addEventListener('click', () => { S.activeTask = null; renderTaskBanner(); });
   }
   function taskRunning() { return !!(S.activeTask && S.activeTask.state === 'running'); }
+  /* v2.1.3: buttons that start a task are locked while one runs (the page itself is not re-rendered) */
+  function lockTaskButtons() { const on = taskRunning(); document.querySelectorAll('.btn-sub-update').forEach(b => { b.disabled = on; }); }
 
   /* ---------------------------------------------------------------- 8. dirty bar (template component) */
   /* v2.1.3: while a task runs (or an apply is being submitted) the bar stays visible but locked: a second
@@ -768,12 +771,24 @@
       });
   }
 
+  /* v2.1.3: byte counts and dates for the subscription status line */
+  function fmtBytes(n) {
+    if (!(n >= 0)) return '—';
+    const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return (n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)) + ' ' + u[i];
+  }
+  function fmtDay(sec) {
+    const d = new Date(sec * 1000), z = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + z(d.getMonth() + 1) + '-' + z(d.getDate());
+  }
+
   /* ---------------------------------------------------------------- v2.1.2: shared namespace for the page files
      (page-*.js, loaded after this file). api / transport are getters: routeB() replaces them. */
   const H = window.HomeNetUI = window.HomeNetUI || {};
   Object.defineProperty(H, 'api', { get: () => api });
   Object.defineProperty(H, 'transport', { get: () => transport });
-  Object.assign(H, { $, Api, PRESETS, PROTO_ZH, REGION_ZH, ROLE_ZH, S, auditState, capList, caps, clone, closeModal, copyText, driftLines, errNotice, errText, esc, fieldHtml, fieldRead, findingText, fmtAt, formRead, freeRef, hasCap, openApplyModal, openAttribution, openModal, reasonText, refreshAfterTask, relaySpof, render, runTask, secretOf, showError, taskRunning, techDetails, toast });
+  Object.assign(H, { fmtBytes, fmtDay, $, Api, PRESETS, PROTO_ZH, REGION_ZH, ROLE_ZH, S, auditState, capList, caps, clone, closeModal, copyText, driftLines, errNotice, errText, esc, fieldHtml, fieldRead, findingText, fmtAt, formRead, freeRef, hasCap, openApplyModal, openAttribution, openModal, reasonText, refreshAfterTask, relaySpof, render, runTask, secretOf, showError, taskRunning, techDetails, toast });
 
   /* ---------------------------------------------------------------- 18. router + render */
   const ROUTES = { overview: () => H.renderOverview(), routes: () => H.renderRoutes(), inbound: () => H.renderInbound(), maintenance: () => H.renderMaintenance() };
