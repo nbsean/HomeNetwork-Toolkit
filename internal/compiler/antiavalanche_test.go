@@ -96,6 +96,12 @@ func TestLazyOnEveryNonSelectGroupAndProviderHealthCheck(t *testing.T) {
 				continue
 			}
 			nonSelect++
+			if isDownloadBlock(b) { // v2.1.0: probed eagerly (lazy false) by design
+				if !strings.Contains(b, "\n    lazy: false\n") {
+					t.Fatalf("%s: download group must not be lazy: %s", name, b)
+				}
+				continue
+			}
 			if strings.Count(b, "\n    lazy: true\n") != 1 {
 				t.Fatalf("%s: non-select group without lazy: true: %s", name, b)
 			}
@@ -186,7 +192,7 @@ func TestRenderedGroupIntervalsStaggered(t *testing.T) {
 		}
 		distinct := map[string]bool{}
 		for _, b := range groupBlocks(t, text) {
-			if strings.Contains(b, "\n    type: select\n") {
+			if strings.Contains(b, "\n    type: select\n") || isDownloadBlock(b) {
 				continue
 			}
 			name, _, _ := strings.Cut(b, "\n")
@@ -207,3 +213,6 @@ func TestRenderedGroupIntervalsStaggered(t *testing.T) {
 		}
 	}
 }
+
+// isDownloadBlock: the v2.1.0 download group (fixed interval, lazy false).
+func isDownloadBlock(b string) bool { return strings.HasPrefix(b, `"`+gDownload+`"`) }

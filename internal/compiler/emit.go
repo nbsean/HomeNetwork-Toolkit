@@ -311,6 +311,14 @@ func (e *emitter) groups(m *model, p *plan) {
 				e.line(6, "- "+q(x))
 			}
 		}
+		if g.name == gDownload { // v2.1.0: probed from start (no traffic is needed to find a dead proxy)
+			e.kv(4, "url", q(probeURL))
+			e.kv(4, "interval", downloadInterval)
+			e.kv(4, "lazy", "false")
+			e.kv(4, "timeout", groupTimeoutMS)
+			e.kv(4, "max-failed-times", groupMaxFailed)
+			continue
+		}
 		if g.typ != "select" {
 			e.kv(4, "url", q(probeURL))
 			e.kv(4, "interval", strconv.Itoa(staggered(p.health, g.name)))

@@ -26,6 +26,9 @@ const (
 	// (rule sets, GeoIP / GeoSite / ASN, the LightGBM model): through the
 	// proxies while they work, DIRECT when none does (dead nodes, cold start).
 	gDownload = "⬇️ 下载回退"
+	// downloadInterval: the download group probes eagerly (lazy false) so a
+	// dead proxy is seen before the first download, at a cheap fixed pace.
+	downloadInterval = "120"
 
 	subGroupPrefix  = "✈️ S-"
 	selfGroupPrefix = "🛡️ 自建"

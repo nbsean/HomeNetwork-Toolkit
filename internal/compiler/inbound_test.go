@@ -94,7 +94,7 @@ func TestCompileWithoutListenersIsByteIdentical(t *testing.T) {
 	// v2.1.0: + the download group and the inner download rule; with both
 	// removed (withoutV21) the text still hashes to the v2.0.0 pins (prev).
 	prev := []string{"22beecd7da38a91c79f70386e3e5c25b84d4b9e26e396d3a89e7513e1eeb5017", "55ef2e25e2b0dea4404eaebf0321de2a6bd344f36928d0decf374e5dd8e02d62"}
-	want := []string{"8ab8c63d5bf7af2b1d584ca456963b8b5839c2174335a2b4871f9598a890e04d", "64feb45d79353c5f261672d9b4e40c132ca20ce70753272f48ad3287b9098e18"}
+	want := []string{"3808ad7e09cb5d6ad6771f80977b4ab0d215749993dd92c5b115f8bfd32a4077", "f02a98e1cfe7d990a04d1bfa6490962a1551c33cd7db03b421114722900349ab"}
 	norm := []string{"7bd9c8be6ccb9090705fc5f2504261127818a58e044150d377fa5038605adb6e", "4d5bd1397698b5a96c0c7f492638927e6c9d44745a921724ad0e0a24ccb12287"}
 	for i, mod := range []func(map[string]any){
 		func(map[string]any) {},
