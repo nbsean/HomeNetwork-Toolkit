@@ -1,0 +1,149 @@
+name: Release build
+
+# Reproducible release build of a tag, twice, offline, in the pinned toolchain
+# image; both builds must be byte-identical.
+#  - push of a v* tag: build, then create a DRAFT release with the assets and
+#    sha256sums (a maintainer reviews and publishes it; nothing is published
+#    automatically).
+#  - workflow_dispatch: dry run of any tag; with `compare` the result is
+#    compared byte for byte with the assets already published for that tag.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to build (e.g. v2.1.1)'
+        required: true
+      compare:
+        description: 'Compare with the published release assets of the tag'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  # golang:1.24.13-bookworm, pinned by digest (the image the releases were built with)
+  IMAGE: golang@sha256:1a6d4452c65dea36aac2e2d606b01b4a029ec90cc1ae53890540ce6173ea77ac
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      tag: ${{ steps.ref.outputs.tag }}
+    steps:
+      - name: Resolve tag
+        id: ref
+        env:
+          IN_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -eu
+          tag="${IN_TAG:-$GITHUB_REF_NAME}"
+          case "$tag" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "not a release tag: $tag" >&2; exit 1 ;; esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.ref.outputs.tag }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Source archive and timestamp of the tagged commit
+        run: |
+          set -eu
+          git rev-parse HEAD > "$RUNNER_TEMP/commit"
+          git log -1 --format=%ct HEAD > "$RUNNER_TEMP/sde"
+          git archive --format=tar -o "$RUNNER_TEMP/src.tar" HEAD
+          echo "commit $(cat "$RUNNER_TEMP/commit") sde $(cat "$RUNNER_TEMP/sde")"
+
+      - name: Fill the module cache (only network step)
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/gomod" "$RUNNER_TEMP/s"
+          tar -xf "$RUNNER_TEMP/src.tar" -C "$RUNNER_TEMP/s"
+          docker run --rm -v "$RUNNER_TEMP/s:/src:ro" -v "$RUNNER_TEMP/gomod:/gomod" -e GOMODCACHE=/gomod -e GOFLAGS=-mod=readonly \
+            -w /src "$IMAGE" go mod download -x 2>&1 | tail -n 3
+
+      - name: Build A and B offline
+        run: |
+          set -eu
+          for n in A B; do
+            mkdir -p "$RUNNER_TEMP/$n/out"
+            docker run --rm --network none -v "$RUNNER_TEMP:/w" -v "$RUNNER_TEMP/gomod:/gomod:ro" -e GOMODCACHE=/gomod "$IMAGE" \
+              sh -c "mkdir -p /build/src && tar -xf /w/src.tar -C /build/src && sh /build/src/scripts/release-build.sh /build/src /w/$n/out $(cat "$RUNNER_TEMP/sde")"
+          done
+
+      - name: A == B
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          n=0
+          for f in $(cd A/out && ls); do
+            cmp "A/out/$f" "B/out/$f" || { echo "FAIL: $f differs between builds" >&2; exit 1; }
+            n=$((n + 1))
+          done
+          echo "REPRODUCIBLE: $n files identical"
+          cat A/out/sha256sums
+          grep -q 'all modules verified' A/out/mod-verify.txt
+
+      - name: Compare with the published release
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.compare == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ref.outputs.tag }}
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/pub"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/pub"
+          cd "$RUNNER_TEMP"
+          n=0
+          for f in $(cd pub && ls); do
+            cmp "pub/$f" "A/out/$f" || { echo "FAIL: published $f differs from the rebuild" >&2; exit 1; }
+            n=$((n + 1))
+          done
+          echo "MATCHES_PUBLISHED: $n assets identical to the published $TAG release"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ steps.ref.outputs.tag }}
+          path: |
+            ${{ runner.temp }}/A/out/*.ipk
+            ${{ runner.temp }}/A/out/homenet-serve_linux_*
+            ${{ runner.temp }}/A/out/LICENSE
+            ${{ runner.temp }}/A/out/THIRD_PARTY_NOTICES.md
+            ${{ runner.temp }}/A/out/sha256sums
+            ${{ runner.temp }}/A/out/*.txt
+          retention-days: 14
+
+  draft:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ needs.build.outputs.tag }}
+          path: out
+      - name: Draft release (not published)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -eu
+          cd out
+          sha256sum -c sha256sums
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $TAG already exists; leaving it untouched" >&2
+            exit 0
+          fi
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" \
+            --notes "Draft created by the release workflow (reproducible A == B build). Add the release notes, review the assets, then publish." \
+            *.ipk homenet-serve_linux_* LICENSE THIRD_PARTY_NOTICES.md sha256sums
