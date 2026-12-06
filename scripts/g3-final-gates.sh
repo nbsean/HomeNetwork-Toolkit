@@ -251,4 +251,5 @@ echo "== gate 8: native CLI sync --dry-run maxrss <= 48 MiB (blueprint §1.3)"
 grep -q 'I-5 复验通过' "$SFIX/out-rss.txt" || { echo "FAIL: v4 compile not reached"; cat "$SFIX/out-rss.txt"; exit 1; }
 rss=$(tail -n 1 "$SFIX/rss.txt")
 echo "native-go sync --dry-run maxrss = ${rss} KB ($(awk -v s="$rss" 'BEGIN{printf "%.2f", s/1024}') MiB)"
-[ "$rss" -le 49152 ] || { echo "FAIL: maxrss ${rss} KB > 48 MiB"; exit 1; }echo "ALL G3 FINAL GATES PASSED"
+[ "$rss" -le 49152 ] || { echo "FAIL: maxrss ${rss} KB > 48 MiB"; exit 1; }
+echo "ALL G3 FINAL GATES PASSED"
