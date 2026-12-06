@@ -36,6 +36,8 @@ var cliRoutes = [...]cliRoute{
 	{"nezha", modeNative, cmdNezha},
 	{"vps", modeNative, cmdVPS}, // T-C V2-5
 	{"backup", modeNative, cmdBackup},
+	{"refresh", modeNative, cmdRefresh}, // v2.0.0 data refresh
+	{"cron", modeNative, cmdCron},
 	{"help", modeNative, cmdHelp},
 	{"-h", modeNative, cmdHelp},
 	{"--help", modeNative, cmdHelp},

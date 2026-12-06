@@ -42,6 +42,13 @@ func CoreVersion(ctx context.Context, run platform.Runner, bin string) string {
 	return v
 }
 
+// CoreSmart (v2.0.0) is the Smart flavor of `<core> -v`: "yes" Smart / Oix
+// build, "no" another build, "" when -v failed.
+func CoreSmart(ctx context.Context, run platform.Runner, bin string) string {
+	_, s := coreVersionSmart(ctx, run, bin)
+	return s
+}
+
 // coreVersionSmart is CoreVersion plus the Smart flavor of the same `-v`
 // ("yes" Smart / Oix build, "no" any other build, "" when -v failed), the
 // test OpenClash's init uses before it downloads a Smart core.

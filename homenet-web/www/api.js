@@ -256,6 +256,13 @@
     });
   }
 
+  /* v2.0.0: status.data_refresh -> { scheduled, last: { at, geo, lgbm, reason } | null } */
+  function viewRefresh(d) {
+    if (!d || typeof d !== 'object') return null;
+    const l = d.last && typeof d.last === 'object' ? d.last : null;
+    return { scheduled: d.scheduled === true, last: l ? { at: String(l.at || ''), geo: l.geo || 'skipped', lgbm: l.lgbm || 'skipped', reason: l.reason || '' } : null };
+  }
+
   function viewStatus(r) {
     const rt = r.runtime || {}, mem = r.memory || {}, oom = r.oom || {}, tx = r.tx || {}, uci = r.uci || {};
     const tot = num(mem.total_kb), av = num(mem.available_kb);
@@ -269,6 +276,7 @@
       mem_free_mib: av == null ? null : Math.round(av / 1024),
       oom_count: num(oom.count) || 0,
       pending_tx: !!tx.pending_present, generation_id: tx.generation_id || '',
+      data_refresh: viewRefresh(r.data_refresh),
       device: uci.core_type ? '内核 ' + uci.core_type : '',
       last_probe: null
     };

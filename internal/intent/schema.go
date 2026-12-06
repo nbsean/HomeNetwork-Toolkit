@@ -186,6 +186,9 @@ var generalSchema = schema{fields: []field{
 	// v1.5.0 PR A Tier 1: optional unified Smart toggle; absent = keep the
 	// router's OpenClash settings (no stored default, byte-identical).
 	{key: "smart_core", k: kEnum, enum: SmartCoreValues},
+	// v2.0.0: optional LightGBM weight prediction on Smart groups (absent =
+	// false, no stored default). Refused with smart_core "off".
+	{key: "smart_lightgbm", k: kBool},
 }, post: postGeneral}
 
 var sensitiveGroupSchema = schema{fields: []field{

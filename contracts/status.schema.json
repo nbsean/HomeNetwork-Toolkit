@@ -77,6 +77,25 @@
       "additionalProperties": true
     },
     "env": { "type": "object" },
+    "data_refresh": {
+      "type": "object",
+      "required": ["scheduled", "last"],
+      "properties": {
+        "scheduled": { "type": "boolean" },
+        "last": {
+          "type": ["object", "null"],
+          "properties": {
+            "at": { "type": "string" },
+            "geo": { "enum": ["ok", "failed", "skipped"] },
+            "lgbm": { "enum": ["ok", "failed", "skipped"] },
+            "pid_same": { "type": "boolean" },
+            "reason": { "enum": ["unmanaged", "busy", "core_not_running", "controller_unreachable", "download_failed"] }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
     "warnings": { "type": "array", "items": { "type": "string" } }
   },
   "additionalProperties": true

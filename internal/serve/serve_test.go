@@ -338,7 +338,7 @@ func TestEmbeddedACLEqualsContract(t *testing.T) {
 		t.Fatal("cmd/homenet-serve/acl-groups.json must equal contracts/acl-groups.json")
 	}
 	m, err := MethodsFromACL(a)
-	if err != nil || len(m) != 27 || !m["status"] || !m["task_start_acme_renew"] {
+	if err != nil || len(m) != 28 || !m["status"] || !m["task_start_acme_renew"] {
 		t.Fatalf("methods %d %v", len(m), err)
 	}
 	if Redact("x "+tok+" y", tok) != "x <token> y" {

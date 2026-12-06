@@ -226,3 +226,43 @@ func TestCLIJSONEnvelope(t *testing.T) {
 		}
 	}
 }
+
+// v2.0.0: the weekly data refresh line is homenet-owned (marker), installed
+// once with a stable time, other lines untouched; remove leaves an opt-out
+// marker; doctor reports it.
+func TestCLICronInstallRemove(t *testing.T) {
+	b := newCLIBox(t)
+	tab := filepath.Join(b.root, "crontabs", "root")
+	os.MkdirAll(filepath.Dir(tab), 0o755)
+	os.WriteFile(tab, []byte("0 2 * * * echo other\n"), 0o600)
+	env := append(append([]string{}, b.env...), "HOMENET_CRONTAB="+tab)
+	for i := 0; i < 2; i++ {
+		if _, e, c := cliRun(t, env, "cron", "install"); c != 0 {
+			t.Fatalf("install %d: rc=%d %q", i, c, e)
+		}
+	}
+	got, _ := os.ReadFile(tab)
+	lines := strings.Split(strings.TrimSpace(string(got)), "\n")
+	if len(lines) != 2 || lines[0] != "0 2 * * * echo other" || !strings.HasSuffix(lines[1], " * * 0 /usr/bin/homenet refresh >/dev/null 2>&1 # homenet-data-refresh") {
+		t.Fatalf("crontab after install:\n%s", got)
+	}
+	if o, e, _ := cliRun(t, env, "cron", "status"); !strings.Contains(o+e, "已安装") {
+		t.Fatalf("status: %q", o+e)
+	}
+	if o, e, _ := cliRun(t, env, "doctor", "--offline"); !strings.Contains(o+e, "[数据更新] 尚未运行 · 每周任务已安装") {
+		t.Fatalf("doctor: %q", o+e)
+	}
+	if _, e, c := cliRun(t, env, "cron", "remove"); c != 0 {
+		t.Fatalf("remove: rc=%d %q", c, e)
+	}
+	got, _ = os.ReadFile(tab)
+	if string(got) != "0 2 * * * echo other\n" {
+		t.Fatalf("crontab after remove: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(b.etc, "data-refresh-off")); err != nil {
+		t.Fatalf("opt-out marker missing: %v", err)
+	}
+	if _, _, c := cliRun(t, env, "cron", "bogus"); c != 1 {
+		t.Fatalf("usage rc=%d", c)
+	}
+}

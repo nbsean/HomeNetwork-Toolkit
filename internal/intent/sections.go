@@ -80,10 +80,13 @@ func postAirport(v *validator, p string, _, out map[string]any) {
 	}
 }
 
-func postGeneral(v *validator, _ string, _, out map[string]any) {
+func postGeneral(v *validator, p string, _, out map[string]any) {
 	fpm, _ := out["find_process_mode"].(string)
 	v.findProcess = fpm != "off"
 	v.minimal = out["rule_profile"] == "minimal" // v1.6.0 PR C: no stream groups
+	if out["smart_lightgbm"] == true && out["smart_core"] == "off" {
+		v.add(join(p, "smart_lightgbm"), vault.CodeConflict)
+	}
 }
 
 // postNode: via is null for direct; {`airport`}, {`airport`, `region`} or {`role`}

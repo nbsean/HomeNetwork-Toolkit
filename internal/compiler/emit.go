@@ -328,6 +328,12 @@ func (e *emitter) groups(m *model, p *plan) {
 		}
 		if g.typ == "url-test" {
 			e.kv(4, "tolerance", orDefault(p.tolerance, urlTestTolerance))
+			// v2.0.0: OpenClash's Smart switch turns url-test groups into smart
+			// groups (so does the hot-reload overlay); uselightgbm is a smart
+			// group option, ignored by other group types.
+			if p.lgbm {
+				e.kv(4, "uselightgbm", "true")
+			}
 		}
 	}
 }

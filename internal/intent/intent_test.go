@@ -455,3 +455,26 @@ func TestGeneralSmartCore(t *testing.T) {
 		t.Fatalf("absent smart_core must stay absent: %v", r.Doc["general"])
 	}
 }
+
+// v2.0.0: general.smart_lightgbm is an optional bool (absent stays absent),
+// refused together with smart_core "off".
+func TestGeneralSmartLightGBM(t *testing.T) {
+	for _, v := range []any{true, false} {
+		if r := mutate(t, func(m map[string]any) { sec(m, "general")["smart_lightgbm"] = v }); len(r.Errors) != 0 {
+			t.Fatalf("%v rejected: %v", v, r.Errors)
+		}
+	}
+	for _, v := range []any{"true", 1, nil} {
+		if r := mutate(t, func(m map[string]any) { sec(m, "general")["smart_lightgbm"] = v }); len(r.Errors) == 0 {
+			t.Fatalf("%v accepted", v)
+		}
+	}
+	r := mutate(t, func(m map[string]any) { g := sec(m, "general"); g["smart_lightgbm"] = true; g["smart_core"] = "off" })
+	if len(r.Errors) != 1 || r.Errors[0].Path != "general.smart_lightgbm" || r.Errors[0].Code != "conflict" {
+		t.Fatalf("lightgbm with smart_core off: %v", r.Errors)
+	}
+	r = mutate(t, func(m map[string]any) {})
+	if g, _ := r.Doc["general"].(map[string]any); g == nil || g["smart_lightgbm"] != nil {
+		t.Fatalf("absent smart_lightgbm must stay absent: %v", r.Doc["general"])
+	}
+}

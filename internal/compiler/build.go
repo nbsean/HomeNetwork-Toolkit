@@ -31,6 +31,7 @@ type plan struct {
 	profile   string
 	health    int
 	tolerance string // url-test tolerance ("" = urlTestTolerance)
+	lgbm      bool   // v2.0.0: general.smart_lightgbm on a detected Smart core
 }
 
 // v1.6.0 byte budget: kept out of line (called from many sites; inlining

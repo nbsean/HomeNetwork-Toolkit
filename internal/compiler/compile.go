@@ -64,6 +64,7 @@ func CompileEnv(md Mode, skeleton []byte, env Env) (Validated, error) {
 	}
 	doc := md.Intent.Doc
 	p := newPlan(doc)
+	p.lgbm = p.general["smart_lightgbm"] == true && env.CoreSmart == "yes"
 	m := p.build()
 	m.customSets = customSetBehaviors(doc)
 	rules := p.rules(doc, personalList(doc, md.Vault))

@@ -738,9 +738,11 @@
       { k: 'health_interval_s', label: '默认探测间隔（秒）', t: 'int', min: 60, max: 3600 },
       { k: 'rule_profile', label: '规则档位', t: 'enum', opts: e.rule_profile || ['standard', 'no_adblock', 'minimal'], text: txt }
     ].concat(hasCap('smart_toggle') ? [{ k: 'smart_core', label: 'Smart 内核模式', t: 'enum', opts: ['', 'on', 'off'], text: txt,
-      hint: '开启或关闭时同时设置插件的 Smart 开关、自动切换与内核类型；不会下载或更换内核文件。与已安装内核不符时预检会拒绝' }] : []);
+      hint: '开启或关闭时同时设置插件的 Smart 开关、自动切换与内核类型；不会下载或更换内核文件。与已安装内核不符时预检会拒绝' }] : [])
+      .concat(hasCap('smart_lightgbm') ? [{ k: 'smart_lightgbm', label: 'Smart 组使用 LightGBM 模型', t: 'bool',
+        hint: '仅在 Smart 内核上生效：Smart 策略组按模型预测的权重选择节点，每周更新任务会同时更新模型；切换只需热重载，不中断网络' }] : []);
   }
-  const GEN_DEF = { ipv6: true, geodata_loader: 'memconservative', find_process_mode: 'off', health_interval_s: 300, rule_profile: 'standard', smart_core: '' };
+  const GEN_DEF = { ipv6: true, geodata_loader: 'memconservative', find_process_mode: 'off', health_interval_s: 300, rule_profile: 'standard', smart_core: '', smart_lightgbm: false };
   function generalValue(g, k) { return g[k] === undefined ? GEN_DEF[k] : g[k]; }
 
   function generalCard() {
@@ -764,7 +766,7 @@
           /* only keys that differ from the effective value are written, so an untouched form never changes the saved document */
           Object.keys(v).forEach(k => {
             if (v[k] === generalValue(g, k)) return;
-            if (k === 'smart_core' && v[k] === '') delete g[k]; else g[k] = v[k]; /* "" = keep: never stored */
+            if ((k === 'smart_core' && v[k] === '') || (k === 'smart_lightgbm' && v[k] === false)) delete g[k]; else g[k] = v[k]; /* defaults are never stored */
           });
           closeModal(); render();
         });
@@ -1795,6 +1797,27 @@
     const host = /:/.test(h) && !/^\[/.test(h) ? '[' + h + ']' : h;
     return 'http://' + host + ':' + port + '/';
   }
+  /* v2.0.0: weekly GeoIP / GeoSite (+ LightGBM) refresh through the core controller */
+  const REFRESH_ZH = { ok: '已更新', failed: '失败', skipped: '跳过' };
+  const REFRESH_REASON_ZH = { core_not_running: '代理内核未运行', controller_unreachable: '控制器不可达', download_failed: '下载失败（可能没有可用的出口）', busy: '有其他事务正在运行', unmanaged: '未接管' };
+  function fmtAt(iso) {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    const z = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + z(d.getMonth() + 1) + '-' + z(d.getDate()) + ' ' + z(d.getHours()) + ':' + z(d.getMinutes());
+  }
+  function refreshCard() {
+    const d = S.status && S.status.data_refresh;
+    if (!hasCap('data_refresh') || !d) return '';
+    const l = d.last, bad = l && l.reason && l.reason !== 'unmanaged';
+    return '<section class="card" id="cardRefresh"><div class="card-head"><div><div class="card-title-row"><h2 class="card-title">地理数据与模型更新</h2>' +
+        '<span class="pill ' + (bad ? 'amber' : l ? 'green' : '') + '" id="refreshState">' + (bad ? '上次失败' : l ? '正常' : '尚未运行') + '</span></div>' +
+        '<div class="card-sub">经代理内核控制器更新 GeoIP / GeoSite（Smart 内核且开启 LightGBM 时含模型），内核不重启、网络不中断；失败时保留现有文件，不会反复重试</div>' +
+        '<div class="card-sub" id="refreshLast">' + (l ? '上次 ' + esc(fmtAt(l.at)) + ' · GeoIP/GeoSite ' + esc(REFRESH_ZH[l.geo] || l.geo) + ' · LightGBM ' + esc(REFRESH_ZH[l.lgbm] || l.lgbm) +
+          (bad ? ' · ' + esc(REFRESH_REASON_ZH[l.reason] || l.reason) : '') : '尚无记录') + ' · 每周自动更新：' + (d.scheduled ? '已开启' : '未开启') + '</div></div>' +
+        '<div class="item-actions"><button type="button" class="btn sm" id="btnRefreshNow">立即更新</button></div></div></section>';
+  }
+
   function webCard() {
     const w = S.web;
     if (!w) return '';
@@ -1977,6 +2000,7 @@
               '<div class="item-meta">' + esc(s.at) + '</div></div>' +
               '<div class="item-actions"><button type="button" class="btn sm btn-rb" data-id="' + esc(s.id) + '">回滚到此</button></div></div>').join('') + '</div>' +
         '</section>' +
+        refreshCard() +
         webCard() +
         secretsCard() +
         techDetails() +
@@ -1991,6 +2015,9 @@
     document.querySelectorAll('.btn-rb').forEach(b => b.addEventListener('click', () => openRollback(b.dataset.id)));
     $('btnNezhaCfg').addEventListener('click', openNezhaCfg);
     const wc = $('btnWebCfg'); if (wc) wc.addEventListener('click', openWebCfg);
+    const rn = $('btnRefreshNow'); if (rn) rn.addEventListener('click', () => runTask('更新地理数据与模型', 'task_start_data_refresh', {}, {
+      onDone: (snap) => toast(snap.state === 'succeeded' || snap.result_code === 'DATA_REFRESH_OK' ? '地理数据已更新' : '更新未完成，现有文件保持不变' + (snap.reason ? '：' + (REFRESH_REASON_ZH[snap.reason] || snap.reason) : ''))
+    }).catch(showError));
     document.querySelectorAll('.btn-sdel').forEach(b => b.addEventListener('click', () => openSecretDelete(b.dataset.ref)));
   }
 

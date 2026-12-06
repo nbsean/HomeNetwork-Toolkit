@@ -34,6 +34,8 @@ var taskStartActions = map[string]string{
 	// v1.6.0 PR D: admin; adoption apply (confirm = the preview hash) / restore
 	"task_start_adopt":         "adopt",
 	"task_start_adopt_restore": "adopt_restore",
+	// v2.0.0: diag; GeoIP / GeoSite (+ LightGBM) refresh through the controller
+	"task_start_data_refresh": "data_refresh",
 }
 
 // rpcdSignatures is the G3 `list` output (§2.2): 8 methods.
@@ -56,6 +58,7 @@ func rpcdSignatures() map[string]any {
 		"task_start_nezha_pull":    map[string]any{},                    // T-C V2-4
 		"task_start_adopt":         map[string]any{"confirm": "string"}, // v1.6.0 PR D
 		"task_start_adopt_restore": map[string]any{},
+		"task_start_data_refresh":  map[string]any{}, // v2.0.0
 	}
 }
 
