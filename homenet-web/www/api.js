@@ -321,6 +321,9 @@
       self_nodes: nodes.map(n => ({ id: n.id, region: n.region, mode: n.mode, label: n.label || n.id, via: viewVia(n.via) })),
       self_pools: pools,
       custom_rules: clone(d.custom_rules || []),
+      /* v2.1.1: AI / high-quality IP split: bound pools and what happens when they all fail */
+      sensitive: ['ai', 'hq_ip'].reduce((o, k) => { const s = (d.sensitive && d.sensitive[k]) || {};
+        o[k] = { pools: (s.pools || []).slice(), fail_closed: s.fail_closed !== false }; return o; }, {}),
       /* v2.1.0: custom rule sets (public url inline, or a vault ref for private links) */
       rule_sets: (d.rule_sets || []).map(s => ({ id: s.id, label: s.label || '', behavior: s.behavior, format: s.format, url: s.url || '', url_ref: s.url_ref || '',
         interval_s: s.interval_s || 0, host: s.url ? hostOfURL(s.url) : hostOf(s.url_ref) })),
@@ -389,6 +392,15 @@
         if (s.url_ref) x.url_ref = s.url_ref; else x.url = s.url;
         if (s.interval_s) x.interval_s = s.interval_s; if (s.label) x.label = s.label; return x; });
       if (!d.rule_sets.length) delete d.rule_sets;
+    }
+    /* v2.1.1: the AI / high-quality IP split is written only when edited */
+    if (view.sensitive && origView && JSON.stringify(view.sensitive) !== JSON.stringify(origView.sensitive)) {
+      d.sensitive = Object.assign({}, rawDoc.sensitive || {});
+      ['ai', 'hq_ip'].forEach(k => { const v = view.sensitive[k], o = origView.sensitive[k];
+        if (JSON.stringify(v) === JSON.stringify(o)) return;
+        const x = Object.assign({}, d.sensitive[k] || {}); x.pools = v.pools.slice();
+        if (v.fail_closed) { x.fail_closed = true; x.fallback = 'REJECT'; } else { x.fail_closed = false; x.fallback = 'PROXY'; }
+        d.sensitive[k] = x; });
     }
     /* v1.5.0 F: custom rules (ordered) are written only when edited */
     if (view.custom_rules && origView && JSON.stringify(view.custom_rules) !== JSON.stringify(origView.custom_rules)) d.custom_rules = clone(view.custom_rules);
