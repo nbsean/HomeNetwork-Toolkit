@@ -77,6 +77,9 @@ opkg install ./homenet_2.1.3-1_aarch64_cortex-a53.ipk \
   ./luci-app-homenet_2.1.3-1_all.ipk
 ```
 
+> [!TIP]
+> 不确定选哪个架构包？可使用 [scripts/install-openwrt.sh](scripts/install-openwrt.sh) 自动匹配 `opkg print-architecture` 并强制校验 `sha256sums`（支持 `--dry-run` 预演，且从不传递 `--force-*` 参数）。
+
 - **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件），无额外 IPK 依赖。
 - **`homenet-web`**（推荐）：独立完整控制台，安装后浏览器打开 `http://<路由器 LAN 地址>:8090/`（配置见 [docs/homenet-web.md](docs/homenet-web.md)）。
 - **`luci-app-homenet`**（可选）：LuCI 2 内嵌完整控制台、LuCI 1 提供状态卡片与控制台入口；安装后自动清 LuCI 缓存并重载 `rpcd`。

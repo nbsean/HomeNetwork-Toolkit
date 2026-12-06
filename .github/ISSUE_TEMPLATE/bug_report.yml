@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: "Bug Report / 问题反馈"
+description: "Report a bug in homenet, homenet-web, or luci-app-homenet / 反馈故障或异常行为"
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **隐私提醒 / Privacy Notice**：请勿粘贴任何真实订阅链接、公网 IP、UUID、私钥、面板密码或 PAT；提交前请先脱敏。如发现安全漏洞，请勿公开提交 Issue，按 [SECURITY.md](../../SECURITY.md) 私下报告。
+  - type: input
+    id: openwrt
+    attributes:
+      label: "OpenWrt 版本 / OpenWrt Version"
+      placeholder: "e.g. OpenWrt 23.05.5 / 24.10.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: arch
+    attributes:
+      label: "路由器架构 / Router Architecture (opkg print-architecture)"
+      options:
+        - aarch64_cortex-a53
+        - aarch64_cortex-a53_neon-vfpv4
+        - aarch64_generic
+        - x86_64
+        - Other / 其他
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: "软件包与内核版本 / Package & Core Versions"
+      description: "homenet / homenet-web / luci-app-homenet 及 Mihomo 内核版本"
+      placeholder: "e.g. homenet 2.1.3-1, homenet-web 2.1.3-1, mihomo v1.19.x"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: "问题描述与复现步骤 / Description & Steps to Reproduce"
+      placeholder: "请简述操作步骤、预期行为和实际表现"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "homenet doctor 输出（可选，请确认已脱敏）/ Sanitized Diagnostics"
+      render: shell
+      placeholder: "粘贴 homenet doctor --offline 输出或相关错误码"

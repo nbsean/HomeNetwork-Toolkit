@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: "Feature Request / 功能建议"
+description: "Suggest an enhancement or new capability / 提出改进建议或新需求"
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: "使用场景与痛点 / Use Case & Problem"
+      placeholder: "你在什么路由器/网络环境下遇到了什么不方便的地方？"
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "期望方案 / Proposed Solution"
+      placeholder: "希望工具如何支持？（注意：本项目不替代代理内核，也不修改防火墙规则）"
+    validations:
+      required: true

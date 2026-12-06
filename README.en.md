@@ -77,6 +77,9 @@ opkg install ./homenet_2.1.3-1_aarch64_cortex-a53.ipk \
   ./luci-app-homenet_2.1.3-1_all.ipk
 ```
 
+> [!TIP]
+> Unsure which architecture package to pick? Use [scripts/install-openwrt.sh](scripts/install-openwrt.sh) to auto-detect via `opkg print-architecture`, enforce `sha256sums` verification, and install without `--force-*` flags (supports `--dry-run`).
+
 - **`homenet`** (required): static Go single binary (CLI + rpcd ubus backend), zero extra IPK dependencies.
 - **`homenet-web`** (recommended): standalone full console at `http://<router LAN IP>:8090/` (see [docs/homenet-web.md](docs/homenet-web.md)).
 - **`luci-app-homenet`** (optional): embedded full console on LuCI 2, status card + launcher on LuCI 1; clears LuCI caches and reloads `rpcd` automatically.

@@ -164,6 +164,61 @@ jobs:
             echo "release $TAG already exists; leaving it untouched" >&2
             exit 0
           fi
+          VER="${TAG#v}"
+          cat <<EOF > "$RUNNER_TEMP/release-notes.md"
+          ## HomeNetwork-Toolkit ${TAG}
+
+          包含软件包：\`homenet\` \`${VER}-1\`、\`homenet-web\` \`${VER}-1\`、\`luci-app-homenet\` \`${VER}-1\`。请使用同一条 \`opkg install\` 命令同步升级三件套。
+
+          ### ✨ 本次更新
+
+          - （在此补充本版本变更要点）
+
+          <details>
+          <summary>English Release Notes</summary>
+
+          - (Add English release notes here.)
+
+          </details>
+
+          ---
+
+          ### 📦 安装与架构选包
+
+          先在路由器执行 \`opkg print-architecture\` 确认架构，再下载对应 \`homenet\` 包与两个 \`all\` 包：
+
+          | 架构后缀 | 适用设备参考 |
+          |---|---|
+          | \`aarch64_cortex-a53\` | 常见 ARM64 路由器（MT7981 / MT7986 / RPi 等） |
+          | \`aarch64_cortex-a53_neon-vfpv4\` | OpenWrt 23.05 的 IPQ53xx 机型（部分 GL.iNet 型号） |
+          | \`aarch64_generic\` | 通用 ARM64 OpenWrt 固件 |
+          | \`x86_64\` | x86 软路由 / 虚拟机 |
+
+          \`\`\`sh
+          opkg install ./homenet_${VER}-1_<arch>.ipk \\
+            ./homenet-web_${VER}-1_all.ipk \\
+            ./luci-app-homenet_${VER}-1_all.ipk
+          \`\`\`
+
+          > [!WARNING]
+          > 请勿在 \`opkg install\` 中添加任何 \`--force-*\` 参数。
+
+          ---
+
+          ### 🔐 校验与可复现构建
+
+          \`\`\`sh
+          sha256sum -c sha256sums
+          \`\`\`
+
+          Draft created by the reproducible release workflow (two offline builds, byte-identical A == B). Review the assets and release notes before publishing.
+
+          ### 📄 许可与源码声明 / License & Corresponding Source
+
+          - 本版本以 **GPL-3.0-or-later** 协议分发，完整许可文本见本页附件 \`LICENSE\`（亦随 \`homenet\` 包安装至 \`/usr/share/doc/homenet/\`）。
+          - 预编译二进制静态链接的第三方组件（Go 标准库 \`BSD-3-Clause\`、\`go.yaml.in/yaml/v3\` \`MIT AND Apache-2.0\`）许可与声明原文见本页附件 \`THIRD_PARTY_NOTICES.md\`。
+          - 对应源代码（Corresponding Source）及可复现构建脚本（\`scripts/release-build.sh\`）即本页提供的 \`Source code\` 压缩包与 Tag \`${TAG}\`。
+          EOF
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" \
-            --notes "Draft created by the release workflow (reproducible A == B build). Add the release notes, review the assets, then publish." \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
             *.ipk homenet-serve_linux_* LICENSE THIRD_PARTY_NOTICES.md sha256sums
