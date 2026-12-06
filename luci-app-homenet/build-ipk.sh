@@ -12,8 +12,8 @@
 set -eu
 
 PKG_NAME=luci-app-homenet
-PKG_VERSION=1.0.0
-PKG_RELEASE=24
+PKG_VERSION=2.0.0
+PKG_RELEASE=1
 PKG_ARCH=all
 
 # "<mode> <destination path> [<symlink target>]"; www/ paths come from htdocs/,
@@ -118,7 +118,7 @@ installed_size=$(du -sk "$data_dir" | awk '{ print $1 }')
 cat > "$ctrl_dir/control" <<EOF
 Package: $PKG_NAME
 Version: $PKG_VERSION-$PKG_RELEASE
-Depends: luci-base, rpcd, homenet
+Depends: luci-base, rpcd, homenet (>= 2.0.0)
 Source: luci-app-homenet
 License: GPL-3.0-or-later
 Section: luci

@@ -45,10 +45,10 @@ jobs:
         run: |
           sh homenet-web/build-ipk.sh "$RUNNER_TEMP/a"
           sh homenet-web/build-ipk.sh "$RUNNER_TEMP/b"
-          cmp "$RUNNER_TEMP/a/homenet-web_1.0.0-8_all.ipk" "$RUNNER_TEMP/b/homenet-web_1.0.0-8_all.ipk"
+          cmp "$RUNNER_TEMP/a/homenet-web_2.0.0-1_all.ipk" "$RUNNER_TEMP/b/homenet-web_2.0.0-1_all.ipk"
           www=$(cat homenet-web/www/* | wc -c)
-          ipk=$(wc -c < "$RUNNER_TEMP/a/homenet-web_1.0.0-8_all.ipk")
-          echo "www/ uncompressed: $www B (target 262144, cap 393216); IPK: $ipk B"
+          ipk=$(wc -c < "$RUNNER_TEMP/a/homenet-web_2.0.0-1_all.ipk")
+          echo "www/ uncompressed: $www B (shipped cap 286720); IPK: $ipk B"
           test "$www" -le 393216
 
       - name: Init-script harness (dash, bash, busybox ash)

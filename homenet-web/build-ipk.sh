@@ -19,8 +19,8 @@
 set -eu
 
 PKG_NAME=homenet-web
-PKG_VERSION=1.0.0
-PKG_RELEASE=8
+PKG_VERSION=2.0.0
+PKG_RELEASE=1
 PKG_ARCH=all
 
 # "<mode> <destination path> <source path under the package dir>"; keep
@@ -123,7 +123,7 @@ installed_size=$(du -sk "$data_dir" | awk '{ print $1 }')
 cat > "$ctrl_dir/control" <<EOF
 Package: $PKG_NAME
 Version: $PKG_VERSION-$PKG_RELEASE
-Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet
+Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 2.0.0)
 Source: homenet-web
 License: GPL-3.0-or-later
 Section: net

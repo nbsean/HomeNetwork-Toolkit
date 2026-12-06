@@ -1,5 +1,34 @@
 # 更新记录
 
+## 2.0.0
+
+包版本：`homenet` 2.0.0-1，`homenet-web` 2.0.0-1，`luci-app-homenet` 2.0.0-1（三个包一起升级；两个前端依赖 `homenet (>= 2.0.0)`）。v1.0–v1.6 是内部开发里程碑，2.0.0 是第一个正式基线，不再保留早期开发版本的兼容层。
+
+### homenet
+
+- 移除 v3 模板运行时：v3 渲染 / 暂存 / 严格凭据读取 / Gist 规则源、`init` / `export` / `pull-vps` / `intent import-v3` 命令全部移除。没有 `/etc/homenet/intent.json` 的路由器为「未接管」：`sync` / `apply` 直接拒绝（退出码 1），不写任何文件。快照改为保存 UCI `openclash` 与生效的 `HomeNet-v4.yaml`，旧快照仍可恢复。
+- 接管适配普通 OpenClash 配置：插件默认的 `router_self_proxy`（1）与 `enable_redirect_dns`（1）不再是阻断项——前者保持不变并作为需确认项，后者是受管键（接管时设为 2）；IPv6 跟随路由器当前设置；ACL4SSR / PROXY / Auto / Fallback 等社区策略组按含义映射（默认成员为 DIRECT / REJECT 的选择组、名称含 直连 / 拦截 / Netflix / YouTube / 流媒体 / AI 等）；局域网与中国直连规则视为内置；节点已展开、没有订阅提供者的配置会使用插件中同名的订阅设置，找不到时给出明确的阻断原因。
+- 体检合并：`homenet doctor` 新增「网络」（默认路由、接口 MTU、TCP 443 连通性，`--offline` 跳过）、「安全」（配置目录与 TLS 私钥权限、SSH 密码登录）与「数据更新」三部分；独立的 `diag` / `audit` 命令移除。
+- 快照管理原生化：`homenet backup list | verify <快照> | prune [--keep N]` 由 Go 实现（输出与保护规则不变）。路由器上不再运行任何 shell 脚本，`homenet` 包不再依赖 bash。
+- 契约 3：`contract` 与 `contract_max` 均为 3；每个 ubus 回复与 CLI JSON 都带 `envelope`；失败只给 `code` / `detail_code`（不再有 `error` / `detail` / `reason` 文本）；状态值为 ASCII 码（`running` / `stopped` / `loaded` …）。v3 的 `audit` 方法移除；新增诊断组方法 `task_start_data_refresh`（方法数 28）。
+- 地理数据与模型更新：经运行中内核的控制器更新 GeoIP / GeoSite（`POST /configs/geo`），Smart 内核且开启 `general.smart_lightgbm` 时同时更新 LightGBM 模型（`POST /upgrade/lgbm`）；内核进程不变、不重启代理插件；没有可用出口时记录原因并保留现有文件，不反复重试。`homenet refresh` 立即执行；`homenet cron install | remove | status` 管理每周任务（默认安装，周日 03:00–05:59 之间、每台路由器固定的时间；显式移除后升级也不会重新安装）。
+- 新意图字段 `general.smart_lightgbm`（可选，默认关闭；与 `smart_core: "off"` 冲突）：只在检测到 Smart 内核时为自动选择组写入 `uselightgbm: true`；切换属于热重载。
+- 体积：amd64 5,275,832 B（v1.6.0 为 5,746,872 B），arm64 4,980,920 B；硬上限降为 5.25 MiB，告警线 5,324,984 B。
+
+### homenet-web
+
+- 未接管的路由器打开控制台时显示欢迎页，提供「接管现有配置」（预览 → 逐项确认 → 接管）与「新建配置」（填入订阅链接 → 检查并生效）两个入口，任何页面都不会停在空白状态。
+- 只接受契约 3 回复：缺少有效 `envelope` 的回复按格式错误处理，不再读取旧字段。
+- 「维护与同步」新增「地理数据与模型更新」卡片（上次结果、失败原因、每周任务状态、立即更新）；常规设置新增「Smart 组使用 LightGBM 模型」开关。
+
+### luci-app-homenet
+
+- LuCI 1 状态卡片读取 ASCII 状态码；后端版本不匹配时提示一起升级三个软件包，不再读取旧格式数据。LuCI 2 内嵌控制台随 homenet-web 更新。
+
+### 已知问题
+
+- 接管时需要重启代理插件与 dnsmasq 一次（约 2–3 秒解析中断）；之后只改订阅、节点、策略组、规则或 LightGBM 开关时走热重载。
+- 接管会停用插件的自定义 DNS 服务器与覆写脚本（备份后），并且不迁移入站监听器；需要时在本工具中重新创建。
 ## 1.6.0（2026-12-05）
 
 包版本：`homenet` 1.0.0-35，`homenet-web` 1.0.0-8，`luci-app-homenet` 1.0.0-24。
