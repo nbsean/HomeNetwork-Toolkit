@@ -1,5 +1,16 @@
 # 更新记录
 
+## 2.1.1
+
+包版本：`homenet` 2.1.1-1，`homenet-web` 2.1.1-1，`luci-app-homenet` 2.1.1-1（依赖仍为 `homenet (>= 2.1.0)`）。
+
+### homenet
+
+- 内置规则集改从 jsDelivr 镜像下载（`fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta`，与原 GitHub 地址逐字节相同）。国内网络通常无法直连 GitHub raw 地址，所有代理节点失效时，下载回退组切到直连也拉不到规则集；镜像可以直连。规则集地址的变化只涉及受管部分，生效为热重载。
+
+### homenet-web
+
+- 打包时对 JS 逐行压缩（去掉行内注释与不影响语义的空白，字符串与正则原样保留，换行不变），安装后的网页文件约减少 19 KB，为后续功能留出空间；测试逐个文件验证压缩前后的词法记号与换行完全一致。
 ## 2.1.0（2026-12-06）
 
 包版本：`homenet` 2.1.0-1，`homenet-web` 2.1.0-1，`luci-app-homenet` 2.1.0-1（前端依赖 `homenet (>= 2.1.0)`）。

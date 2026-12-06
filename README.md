@@ -120,12 +120,12 @@ sh homenet-web/build-ipk.sh ./ipk
 把下载的 IPK（或自行构建时 `./ipk` 中的文件）复制到路由器。当前正式版本 v2.1.0 推荐同时安装后端、独立控制台和 LuCI 状态卡片：
 
 ```sh
-opkg install ./homenet_2.1.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_2.1.0-1_all.ipk \
-  ./luci-app-homenet_2.1.0-1_all.ipk
+opkg install ./homenet_2.1.1-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_2.1.1-1_all.ipk \
+  ./luci-app-homenet_2.1.1-1_all.ipk
 ```
 
-`homenet` 按路由器架构选择 `homenet_2.1.0-1_<arch>.ipk`（`aarch64_cortex-a53` / `aarch64_cortex-a53_neon-vfpv4` / `aarch64_generic` / `x86_64`，以路由器 `opkg print-architecture` 的输出为准）。`luci-app-homenet` 安装后会清理 LuCI 缓存并重载 rpcd。
+`homenet` 按路由器架构选择 `homenet_2.1.1-1_<arch>.ipk`（`aarch64_cortex-a53` / `aarch64_cortex-a53_neon-vfpv4` / `aarch64_generic` / `x86_64`，以路由器 `opkg print-architecture` 的输出为准）。`luci-app-homenet` 安装后会清理 LuCI 缓存并重载 rpcd。
 
 - `homenet`：后端（必需）。
 - `homenet-web`：完整控制台（推荐），浏览器打开 `http://<路由器 LAN 地址>:8090/`；端口与开关见 [docs/homenet-web.md](docs/homenet-web.md)。

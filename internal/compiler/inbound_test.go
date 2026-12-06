@@ -91,10 +91,11 @@ func TestCompileWithoutListenersIsByteIdentical(t *testing.T) {
 	// v1.6.0: + `proxy: DIRECT` per subscription provider (cold-start fix);
 	// with that line removed the text still hashes to the previous pins
 	// a09ded20... / dcf28d17....
-	// v2.1.0: + the download group and the inner download rule; with both
-	// removed (withoutV21) the text still hashes to the v2.0.0 pins (prev).
+	// v2.1.0: + the download group and the inner download rule; v2.1.1: the
+	// rule set host is the jsDelivr mirror. With both reverted (withoutV21)
+	// the text still hashes to the v2.0.0 pins (prev).
 	prev := []string{"22beecd7da38a91c79f70386e3e5c25b84d4b9e26e396d3a89e7513e1eeb5017", "55ef2e25e2b0dea4404eaebf0321de2a6bd344f36928d0decf374e5dd8e02d62"}
-	want := []string{"3808ad7e09cb5d6ad6771f80977b4ab0d215749993dd92c5b115f8bfd32a4077", "f02a98e1cfe7d990a04d1bfa6490962a1551c33cd7db03b421114722900349ab"}
+	want := []string{"e03bfa4bd3274bc19a4e6a6843bc589344407fb907fd6369c30ccf1ed7c19949", "f622912c1413d657dd80415489dab1df8f61b45bf46fbbc69b4e4b80cf4552fa"}
 	norm := []string{"7bd9c8be6ccb9090705fc5f2504261127818a58e044150d377fa5038605adb6e", "4d5bd1397698b5a96c0c7f492638927e6c9d44745a921724ad0e0a24ccb12287"}
 	for i, mod := range []func(map[string]any){
 		func(map[string]any) {},
@@ -249,9 +250,11 @@ func TestAuditWithListenersNeedsNoRouterAddrs(t *testing.T) {
 	}
 }
 
-// withoutV21 removes the v2.1.0 download group and inner rule (the only
-// v2.1.0 change to a listener-free compile).
+// withoutV21 removes the v2.1.0 download group and inner rule and restores
+// the pre-v2.1.1 rule set host (the only v2.1.x changes to a listener-free
+// compile).
 func withoutV21(s string) string {
+	s = strings.ReplaceAll(s, ruleProviderBase, "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/")
 	s = strings.Replace(s, "  - \"IN-TYPE,INNER,"+gDownload+"\"\n", "", 1)
 	i := strings.Index(s, "  - name: \""+gDownload+"\"\n")
 	if i < 0 {

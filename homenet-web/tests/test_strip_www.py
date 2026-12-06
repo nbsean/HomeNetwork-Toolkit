@@ -58,9 +58,11 @@ class TestStripWWW(unittest.TestCase):
         self.assertLess(total, raw - 20000, f"strip saved only {raw - total} B")
 
     def test_only_comments_and_blanks_removed(self) -> None:
+        # css: whitespace-split tokens unchanged (js is compacted inside lines,
+        # see test_js_tokens_and_line_breaks_unchanged)
         for f in FILES:
             m = mode_of(f)
-            if m is None:
+            if m != "css":
                 continue
             with open(os.path.join(WWW, f), encoding="utf-8") as fh:
                 src = fh.read()
@@ -82,6 +84,45 @@ class TestStripWWW(unittest.TestCase):
                 r = subprocess.run(["node", "--check", p], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, f + ": " + r.stderr)
 
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_js_tokens_and_line_breaks_unchanged(self) -> None:
+        """v2.1.1: the js compaction keeps every token and every line break
+        before a token (ASI) exactly; scripts/check-luci-strip.js --pair."""
+        checker = os.path.join(os.path.dirname(PKG), "scripts", "check-luci-strip.js")
+        with tempfile.TemporaryDirectory() as d:
+            for f in FILES:
+                if mode_of(f) != "js":
+                    continue
+                rc, out, err = strip(os.path.join(WWW, f), "js")
+                self.assertEqual(rc, 0, err)
+                p = os.path.join(d, f)
+                with open(p, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(out)
+                r = subprocess.run(["node", checker, "--pair", os.path.join(WWW, f), p], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, f + ": " + r.stderr)
+
+    def test_js_compaction_edge_cases(self) -> None:
+        cases = {
+            "a = b + +c;": "a=b+ +c;",
+            "a = b - -c;": "a=b- -c;",
+            "x = i++ + 1;": "x=i++ +1;",
+            "var s = 'a  b' + \"c // d\";": "var s='a  b'+\"c // d\";",
+            "r = /a b\\/[/ ]c/g.test(s) ? 1 : 2;": "r=/a b\\/[/ ]c/g.test(s)?1:2;",
+            "return /x/.test(y);": "return/x/.test(y);",
+            "q = a / b / c;": "q=a/b/c;",
+            "z = (a) / 2; // tail": "z=(a)/2;",
+            "f(1 /* note */, 2);": "f(1,2);",
+            "if (a < !b) x = 1 .toString();": "if(a< !b)x=1 .toString();",
+            "const 名 = typeof 值 === 'x';": "const 名=typeof 值==='x';",
+        }
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "x.js")
+            with open(p, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write("// x\n" + "\n".join(cases) + "\n")
+            rc, out, err = strip(p, "js")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(out.splitlines()[1:], list(cases.values()))
+
     def test_guards_fail_closed(self) -> None:
         bad = {
             "template": ("js", "// x\nconst a = `b`;\n"),
@@ -90,6 +131,8 @@ class TestStripWWW(unittest.TestCase):
             "unterminated": ("js", "// x\n/* never closed\n"),
             "shared line": ("css", "/* x */\n/* a */ b { c: d; }\n"),
             "cr": ("js", "// x\nconst a = 1;\r\n"),
+            "open regex": ("js", "// x\nconst a = /b[/;\n"),
+            "open string": ("js", "// x\nconst a = 'b;\n"),
         }
         with tempfile.TemporaryDirectory() as d:
             for name, (m, body) in bad.items():
