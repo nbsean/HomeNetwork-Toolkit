@@ -829,7 +829,7 @@
             '<div class="card-sub">目标网站看到的最终出口 · 每个池可设为直连或经上游订阅中转</div></div>' +
             '<div class="item-actions"><button type="button" class="btn sm" id="btnAddPool"' + (d.self_pools.length >= 16 || !d.self_nodes.length ? ' disabled' : '') + '>+ 添加落地池</button></div></div>' +
           usesBlock(d) +
-          '<h3 class="card-title sub-head">落地池（' + d.self_pools.length + '）</h3>' +
+          '<h3 class="card-title sub-head">全部落地池（' + d.self_pools.length + '）</h3>' +
           (spof
             ? '<div class="notice amber" style="margin-bottom:14px;"><span><strong>relay_spof 单点风险：</strong>所有「经中转」的落地池都经由同一个上游订阅（' +
                 esc((d.subs.find(a => a.id === d.self_pools.find(p => p.mode === 'relay').via) || { label: '?' }).label) + '）。该订阅故障时所有中转线路会同时中断；建议把中转方式改为「自动」（多订阅故障切换）。应用前需要在确认弹窗中勾选知晓。</span></div>'
@@ -967,7 +967,7 @@
         return '<div class="item-row' + (r && r.disabled ? ' muted' : '') + '"><div class="item-main"><div class="item-title"><span>' + esc(s.label || s.id) + '</span>' +
             '<span class="pill">' + esc(RS_BEH[s.behavior] || s.behavior) + '</span>' + (s.url_ref ? '<span class="pill amber">私密链接</span>' : '') +
             (r && r.disabled ? '<span class="pill">已停用</span>' : '') + '</div>' +
-          '<div class="item-meta">' + esc(s.host || '—') + ' · ' + esc(s.format) + ' → ' + esc(t ? ruleTargetText(d, t) : '未使用') + '</div></div>' +
+          '<div class="item-meta">' + esc(s.host || '—') + ' · ' + esc(s.format) + ' ⟶ ' + esc(t ? ruleTargetText(d, t) : '未使用') + '</div></div>' +
           '<div class="item-actions"><button type="button" class="btn ghost sm btn-rs-edit" data-idx="' + i + '">编辑</button>' +
             '<button type="button" class="btn ghost danger-text sm btn-rs-del" data-idx="' + i + '">删除</button></div></div>'; }).join('') + '</div></section>';
   }
@@ -1086,7 +1086,7 @@
       '<div class="row-list">' + (collapsed ? shown.slice(0, 12) : shown).map(x => { const r = x[0], i = x[1];
         return '<div class="item-row rule-row' + (r.disabled ? ' muted' : '') + '"><div class="item-main"><div class="item-title"><span class="pill">' + (i + 1) + '</span><span class="mono">' + esc(r.value) + '</span>' +
             (r.disabled ? '<span class="pill">已停用</span>' : '') + (r.late ? '<span class="pill accent">排在国内直连之后</span>' : '') + '</div>' +
-          '<div class="item-meta">' + esc(RULE_TYPE_ZH[r.type] || r.type) + ' → ' + esc(ruleTargetText(d, r.target)) + (r.no_resolve ? ' · 不解析域名' : '') + '</div></div>' +
+          '<div class="item-meta">' + esc(RULE_TYPE_ZH[r.type] || r.type) + ' ⟶ ' + esc(ruleTargetText(d, r.target)) + (r.no_resolve ? ' · 不解析域名' : '') + '</div></div>' +
           '<div class="item-actions">' +
             '<button type="button" class="btn ghost sm btn-rule-up" data-idx="' + i + '" aria-label="上移"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
             '<button type="button" class="btn ghost sm btn-rule-down" data-idx="' + i + '" aria-label="下移"' + (i === rs.length - 1 ? ' disabled' : '') + '>↓</button>' +
@@ -1184,7 +1184,7 @@
           d.self_pools.map(p => '<option value="' + esc(p.id) + '"' + (cur[0] === p.id ? ' selected' : '') + '>' + esc(p.label) + '</option>').join('') + '</select></div>';
     const fail = multi
       ? '<div class="field"><span class="field-label">落地池全部失效时</span>' +
-          '<label class="check-pill block"><input type="radio" name="useMode" id="useReject"' + (d.sensitive[k].fail_closed ? ' checked' : '') + '><span>直接拒绝（推荐：绝不从非预期的 IP 出去，服务暂时打不开）</span></label>' +
+          '<label class="check-pill block"><input type="radio" name="useMode" id="useReject"' + (d.sensitive[k].fail_closed ? ' checked' : '') + '><span>直接拒绝（推荐：不会从其他 IP 出去，期间该服务暂时无法访问）</span></label>' +
           '<label class="check-pill block"><input type="radio" name="useMode" id="useProxy"' + (d.sensitive[k].fail_closed ? '' : ' checked') + '><span>改走代理出口（服务不中断，但出口 IP 会变化）</span></label></div>'
       : '<div class="field"><span class="field-label">落地池失效时</span><div class="card-sub">' +
           (k === 'def' ? '自动改走上游订阅，保证日常上网不中断' : '自动改走日常默认') + '</div></div>';
@@ -1207,7 +1207,7 @@
   }
   /* v2.1.0: relay choices, failover first: [value, text] */
   function viaOptions(d) {
-    const o = [['role:standard', '自动 · 标准前置（多订阅故障切换）'], ['role:low_cost', '自动 · 低成本前置（多订阅故障切换）']];
+    const o = [['role:standard', '自动 · 标准前置'], ['role:low_cost', '自动 · 低成本前置']];
     return (hasCap('via_auto') ? o : []).concat(d.subs.map(a => [a.id, '固定 · ' + a.label]));
   }
   function nodeViaText(d, via) {

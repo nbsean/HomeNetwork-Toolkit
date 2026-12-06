@@ -13,8 +13,10 @@
   'use strict';
   const CJK = /[\u3400-\u9fff]/;
   /* clause delimiters -> English punctuation */
-  const DELIM = /(\s·\s|：|；|。|，|（|）)/;
-  const DELIM_ONLY = /^(\s·\s|：|；|。|，|（|）)$/;
+  /* v2.1.1: ' ⟶ ' marks a rule / rule set target: a neutral delimiter, each side translates on its own
+     (menu paths such as 「网络 → 防火墙」 keep the plain arrow and translate as one sentence) */
+  const DELIM = /(\s·\s|\s⟶\s|：|；|。|，|（|）)/;
+  const DELIM_ONLY = /^(\s·\s|\s⟶\s|：|；|。|，|（|）)$/;
   const DELIM_EN = { '：': ': ', '；': '; ', '。': '. ', '，': ', ', '（': ' (', '）': ')' };
   const NUM_HEAD = /^([0-9][0-9.,\-–/]*\s*)(.+)$/;
   const NUM_TAIL = /^(.+?)(\s+[0-9][0-9.,\-–/]*)$/;

@@ -55,3 +55,10 @@ test('tr(): exact segments only, numbers kept, user data untouched', () => {
 test('v1.5.0: a dash placeholder at a segment edge does not block the translation', () => {
   assert.strictEqual(I.tr('最近拉取 —'), 'Last pull —');
 });
+
+test('v2.1.1: a rule / rule set target after " ⟶ " translates on its own; menu paths with "→" stay one sentence', () => {
+  assert.strictEqual(I.tr('ruleset.example.invalid · text ⟶ 海外流媒体'), 'ruleset.example.invalid · text ⟶ ' + EN['海外流媒体']);
+  assert.strictEqual(I.tr('域名后缀 ⟶ 国内'), EN['域名后缀'] + ' ⟶ ' + EN['国内']);
+  const k = '可在「维护与同步 → 凭据」中清理';
+  assert.ok(EN[k] && I.tr(k).indexOf('Maintenance') >= 0, 'menu path translated as a whole');
+});
