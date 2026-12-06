@@ -293,23 +293,18 @@ class TestLuciAppHomenet(unittest.TestCase):
         if mode is not None:
             os.chmod(path, mode)
 
-    def _audit(self, env: dict[str, str]) -> dict:
-        audit, _raw = self._json_call(env, "audit")
-        self.assertTrue(audit["ok"], audit)
-        return audit
-
     # ------------------------------------------------------------------- tests
     def test_json_manifests_acl_and_menu_contract(self) -> None:
         acl = json.loads(_read(ACL_JSON))
-        self.assertEqual(set(acl.keys()), set(({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status", "web_config", "adopt_preview")), "luci-app-homenet-diag": ("write", ("task_start_probe", "task_start_nezha_pull")), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete", "inbound_rotate", "inbound_export", "nezha_import", "task_start_vps_deploy", "task_start_vps_cleanup", "task_start_acme_renew", "web_config_set", "task_start_adopt", "task_start_adopt_restore"))})))  # T-C G3: exactly 3 groups (read / diag / admin)  # T-C V2-1: + intent_get/secret_list (read), intent_set/secret_set/secret_delete (admin)  # T-C V2-2: + audit_v4/render_report (read)  # T-C V2-3: + inbound_rotate/inbound_export (admin)  # T-C V2-4: + nezha_status (read), task_start_nezha_pull (diag), nezha_import (admin)  # T-C V2-5: + task_start_vps_deploy (admin)  # B4: + task_start_vps_cleanup (admin)  # v1.3 B3b: + task_start_acme_renew (admin)
+        self.assertEqual(set(acl.keys()), set(({"luci-app-homenet": ("read", ("status", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status", "web_config", "adopt_preview")), "luci-app-homenet-diag": ("write", ("task_start_probe", "task_start_nezha_pull")), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete", "inbound_rotate", "inbound_export", "nezha_import", "task_start_vps_deploy", "task_start_vps_cleanup", "task_start_acme_renew", "web_config_set", "task_start_adopt", "task_start_adopt_restore"))})))  # T-C G3: exactly 3 groups (read / diag / admin)  # T-C V2-1: + intent_get/secret_list (read), intent_set/secret_set/secret_delete (admin)  # T-C V2-2: + audit_v4/render_report (read)  # T-C V2-3: + inbound_rotate/inbound_export (admin)  # T-C V2-4: + nezha_status (read), task_start_nezha_pull (diag), nezha_import (admin)  # T-C V2-5: + task_start_vps_deploy (admin)  # B4: + task_start_vps_cleanup (admin)  # v1.3 B3b: + task_start_acme_renew (admin)
         group = acl["luci-app-homenet"]
         self.assertEqual(set(group.keys()), {"description", "read"})
         self.assertEqual(set(group["read"].keys()), {"ubus", "uci"})  # T-C v1.3 S2-C: + homenet_web UCI read (launcher port)
         self.assertEqual(group["read"]["uci"], ["homenet_web"])
         self.assertEqual(group["read"]["ubus"]["uci"], ["get"])
-        self.assertEqual({name: (set(acl[name][spec[0]]["ubus"].keys()) - ({"uci", "session"} if name == "luci-app-homenet" else set()), sorted(acl[name][spec[0]]["ubus"]["homenet"])) for name, spec in ({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status", "web_config", "adopt_preview")), "luci-app-homenet-diag": ("write", ("task_start_probe", "task_start_nezha_pull")), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete", "inbound_rotate", "inbound_export", "nezha_import", "task_start_vps_deploy", "task_start_vps_cleanup", "task_start_acme_renew", "web_config_set", "task_start_adopt", "task_start_adopt_restore"))}).items()}, {name: ({"homenet"}, sorted(spec[1])) for name, spec in ({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status", "web_config", "adopt_preview")), "luci-app-homenet-diag": ("write", ("task_start_probe", "task_start_nezha_pull")), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete", "inbound_rotate", "inbound_export", "nezha_import", "task_start_vps_deploy", "task_start_vps_cleanup", "task_start_acme_renew", "web_config_set", "task_start_adopt", "task_start_adopt_restore"))}).items()})  # T-C G3: per group ubus objects == {homenet} and exact method set; each method in exactly one group  # T-C V2-1: + intent_get/secret_list (read), intent_set/secret_set/secret_delete (admin)  # T-C V2-2: + audit_v4/render_report (read)  # T-C V2-3: + inbound_rotate/inbound_export (admin)  # T-C V2-4: + nezha_status (read), task_start_nezha_pull (diag), nezha_import (admin)  # T-C V2-5: + task_start_vps_deploy (admin)  # B4: + task_start_vps_cleanup (admin)  # v1.3 B3b: + task_start_acme_renew (admin)
+        self.assertEqual({name: (set(acl[name][spec[0]]["ubus"].keys()) - ({"uci", "session"} if name == "luci-app-homenet" else set()), sorted(acl[name][spec[0]]["ubus"]["homenet"])) for name, spec in ({"luci-app-homenet": ("read", ("status", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status", "web_config", "adopt_preview")), "luci-app-homenet-diag": ("write", ("task_start_probe", "task_start_nezha_pull")), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete", "inbound_rotate", "inbound_export", "nezha_import", "task_start_vps_deploy", "task_start_vps_cleanup", "task_start_acme_renew", "web_config_set", "task_start_adopt", "task_start_adopt_restore"))}).items()}, {name: ({"homenet"}, sorted(spec[1])) for name, spec in ({"luci-app-homenet": ("read", ("status", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status", "web_config", "adopt_preview")), "luci-app-homenet-diag": ("write", ("task_start_probe", "task_start_nezha_pull")), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete", "inbound_rotate", "inbound_export", "nezha_import", "task_start_vps_deploy", "task_start_vps_cleanup", "task_start_acme_renew", "web_config_set", "task_start_adopt", "task_start_adopt_restore"))}).items()})  # T-C G3: per group ubus objects == {homenet} and exact method set; each method in exactly one group  # T-C V2-1: + intent_get/secret_list (read), intent_set/secret_set/secret_delete (admin)  # T-C V2-2: + audit_v4/render_report (read)  # T-C V2-3: + inbound_rotate/inbound_export (admin)  # T-C V2-4: + nezha_status (read), task_start_nezha_pull (diag), nezha_import (admin)  # T-C V2-5: + task_start_vps_deploy (admin)  # B4: + task_start_vps_cleanup (admin)  # v1.3 B3b: + task_start_acme_renew (admin)
         raw_acl = _read(ACL_JSON).lower()
-        self.assertTrue(not any(m.startswith("task_start_") for m in group["read"]["ubus"]["homenet"]) and "write" not in group and all(set(acl[n].keys()) == {"description", "write"} for n in ({"luci-app-homenet": ("read", ("status", "audit", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status", "web_config", "adopt_preview")), "luci-app-homenet-diag": ("write", ("task_start_probe", "task_start_nezha_pull")), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete", "inbound_rotate", "inbound_export", "nezha_import", "task_start_vps_deploy", "task_start_vps_cleanup", "task_start_acme_renew", "web_config_set", "task_start_adopt", "task_start_adopt_restore"))}) if n != "luci-app-homenet"))  # T-C G3: read group has no task_start_* and no write; write only in diag/admin  # T-C V2-1: + intent_get/secret_list (read), intent_set/secret_set/secret_delete (admin)  # T-C V2-2: + audit_v4/render_report (read)  # T-C V2-3: + inbound_rotate/inbound_export (admin)  # T-C V2-4: + nezha_status (read), task_start_nezha_pull (diag), nezha_import (admin)  # T-C V2-5: + task_start_vps_deploy (admin)  # B4: + task_start_vps_cleanup (admin)  # v1.3 B3b: + task_start_acme_renew (admin)
+        self.assertTrue(not any(m.startswith("task_start_") for m in group["read"]["ubus"]["homenet"]) and "write" not in group and all(set(acl[n].keys()) == {"description", "write"} for n in ({"luci-app-homenet": ("read", ("status", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status", "web_config", "adopt_preview")), "luci-app-homenet-diag": ("write", ("task_start_probe", "task_start_nezha_pull")), "luci-app-homenet-admin": ("write", ("task_start_sync", "task_start_apply", "task_start_rollback", "intent_set", "secret_set", "secret_delete", "inbound_rotate", "inbound_export", "nezha_import", "task_start_vps_deploy", "task_start_vps_cleanup", "task_start_acme_renew", "web_config_set", "task_start_adopt", "task_start_adopt_restore"))}) if n != "luci-app-homenet"))  # T-C G3: read group has no task_start_* and no write; write only in diag/admin  # T-C V2-1: + intent_get/secret_list (read), intent_set/secret_set/secret_delete (admin)  # T-C V2-2: + audit_v4/render_report (read)  # T-C V2-3: + inbound_rotate/inbound_export (admin)  # T-C V2-4: + nezha_status (read), task_start_nezha_pull (diag), nezha_import (admin)  # T-C V2-5: + task_start_vps_deploy (admin)  # B4: + task_start_vps_cleanup (admin)  # v1.3 B3b: + task_start_acme_renew (admin)
         self.assertNotIn('"file"', raw_acl)
 
         menu = json.loads(_read(MENU_JSON))
@@ -329,7 +324,7 @@ class TestLuciAppHomenet(unittest.TestCase):
             listed = self._call(env, "", "list")
             self.assertEqual(listed.returncode, 0, listed.stderr)
             payload = json.loads(listed.stdout)
-            self.assertEqual(payload, {"status": {}, "audit": {}, "snapshots": {}, "task_start_probe": {"scope": "string", "groups": "string"}, "task_start_sync": {}, "task_start_apply": {"generation_id": "string", "confirm_window": "string"}, "task_start_rollback": {"snapshot": "string"}, "task_status": {"task_id": "string"}, "intent_get": {}, "secret_list": {}, "intent_set": {"base_revision": 0, "intent": {}}, "secret_set": {"ref": "string", "type": "string", "value": "string", "fields": {}}, "secret_delete": {"ref": "string"}, "audit_v4": {}, "render_report": {"task_id": "string"}, "inbound_rotate": {"ref": "string", "protocol": "string", "ss_cipher": "string"}, "inbound_export": {"listener_id": "string", "endpoint_override": {}}, "nezha_status": {}, "task_start_nezha_pull": {}, "nezha_import": {"vps_id": 0, "nodes": []}, "task_start_vps_deploy": {"vps_id": 0, "protocol": "string", "port": 0, "sni": "string", "dest": "string", "host": "string", "path": "string", "transport": "string", "node_name": "string", "region": "string", "auto_import": True, "deploy_pat": "string"}, "task_start_vps_cleanup": {"vps_id": 0, "mode": "string", "protocol": "string", "confirm": "string", "deploy_pat": "string"}, "task_start_acme_renew": {"vps_id": 0, "host": "string", "force": True, "deploy_pat": "string"}, "web_config": {}, "web_config_set": {"enabled": True, "port": 0}, "adopt_preview": {}, "task_start_adopt": {"confirm": "string"}, "task_start_adopt_restore": {}})  # T-C G4: go only (sh handler removed); exact 8 methods + signatures  # T-C V2-1: + 5 v4 configuration methods  # T-C V2-2: + audit_v4/render_report; task_start_apply optional generation_id  # T-C V2-3: + inbound_rotate/inbound_export (admin)  # T-C V2-4: + nezha_status (read), task_start_nezha_pull (diag), nezha_import (admin)  # T-C V2-5: + task_start_vps_deploy (admin)  # B4: + task_start_vps_cleanup (admin)  # T-C v1.3 B2: task_start_vps_deploy += optional host/path/transport (vless-ws-tls)  # v1.3 B3b: + task_start_acme_renew (admin)  # v1.5.0 PR L: + web_config (read), web_config_set (admin)
+            self.assertEqual(payload, {"status": {}, "snapshots": {}, "task_start_probe": {"scope": "string", "groups": "string"}, "task_start_sync": {}, "task_start_apply": {"generation_id": "string", "confirm_window": "string"}, "task_start_rollback": {"snapshot": "string"}, "task_status": {"task_id": "string"}, "intent_get": {}, "secret_list": {}, "intent_set": {"base_revision": 0, "intent": {}}, "secret_set": {"ref": "string", "type": "string", "value": "string", "fields": {}}, "secret_delete": {"ref": "string"}, "audit_v4": {}, "render_report": {"task_id": "string"}, "inbound_rotate": {"ref": "string", "protocol": "string", "ss_cipher": "string"}, "inbound_export": {"listener_id": "string", "endpoint_override": {}}, "nezha_status": {}, "task_start_nezha_pull": {}, "nezha_import": {"vps_id": 0, "nodes": []}, "task_start_vps_deploy": {"vps_id": 0, "protocol": "string", "port": 0, "sni": "string", "dest": "string", "host": "string", "path": "string", "transport": "string", "node_name": "string", "region": "string", "auto_import": True, "deploy_pat": "string"}, "task_start_vps_cleanup": {"vps_id": 0, "mode": "string", "protocol": "string", "confirm": "string", "deploy_pat": "string"}, "task_start_acme_renew": {"vps_id": 0, "host": "string", "force": True, "deploy_pat": "string"}, "web_config": {}, "web_config_set": {"enabled": True, "port": 0}, "adopt_preview": {}, "task_start_adopt": {"confirm": "string"}, "task_start_adopt_restore": {}})  # T-C G4: go only (sh handler removed); exact 8 methods + signatures  # T-C V2-1: + 5 v4 configuration methods  # T-C V2-2: + audit_v4/render_report; task_start_apply optional generation_id  # T-C V2-3: + inbound_rotate/inbound_export (admin)  # T-C V2-4: + nezha_status (read), task_start_nezha_pull (diag), nezha_import (admin)  # T-C V2-5: + task_start_vps_deploy (admin)  # B4: + task_start_vps_cleanup (admin)  # T-C v1.3 B2: task_start_vps_deploy += optional host/path/transport (vless-ws-tls)  # v1.3 B3b: + task_start_acme_renew (admin)  # v1.5.0 PR L: + web_config (read), web_config_set (admin)
             for method in payload.values():
                 self.assertIn(method, ({}, {"snapshot": "string"}, {"task_id": "string"}, {"base_revision": 0, "intent": {}}, {"ref": "string", "type": "string", "value": "string", "fields": {}}, {"ref": "string"}, {"generation_id": "string", "confirm_window": "string"}, {"ref": "string", "protocol": "string", "ss_cipher": "string"}, {"listener_id": "string", "endpoint_override": {}}, {"vps_id": 0, "nodes": []}, {"vps_id": 0, "protocol": "string", "port": 0, "sni": "string", "dest": "string", "host": "string", "path": "string", "transport": "string", "node_name": "string", "region": "string", "auto_import": True, "deploy_pat": "string"}, {"vps_id": 0, "mode": "string", "protocol": "string", "confirm": "string", "deploy_pat": "string"}, {"vps_id": 0, "host": "string", "force": True, "deploy_pat": "string"}, {"scope": "string", "groups": "string"}, {"enabled": True, "port": 0}, {"confirm": "string"}))  # T-C G4: go only {} / rollback snapshot / status task_id  # T-C V2-1: + 3 v4 signature shapes  # T-C V2-2: + apply generation_id shape (render_report reuses task_id)  # T-C V2-4: + nezha_import shape  # T-C V2-5: + task_start_vps_deploy shape  # T-C v1.3 B2: deploy shape += host/path/transport  # v1.3 B3b: + acme renew shape
 
@@ -338,17 +333,15 @@ class TestLuciAppHomenet(unittest.TestCase):
             self.assertEqual(status["schema_version"], 1)
             self.assertEqual(status["source"], "ubus:homenet")
             self.assertRegex(status["collected_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
-            self.assertEqual(status["config"]["state"], "已配置")
+            self.assertEqual(status["config"]["state"], "configured")
             # No runtime core evidence -> configured but NOT loaded.
-            self.assertEqual(status["config"]["loaded_state"], "未加载")
-            self.assertTrue(status["config"]["secrets_present"])
-            self.assertEqual(status["config"]["secrets_mode"], "600")
-            self.assertEqual(status["runtime"]["state"], "失败")
+            self.assertEqual(status["config"]["loaded_state"], "not_loaded")
+            self.assertEqual(status["runtime"]["state"], "failed")
             self.assertIsNone(status["runtime"]["pid"])
-            self.assertEqual(status["memory"]["state"], "已加载")
+            self.assertEqual(status["memory"]["state"], "loaded")
             self.assertEqual(status["memory"]["total_kb"], "1000")
             self.assertEqual(status["memory"]["available_kb"], "400")
-            self.assertEqual(status["oom"]["state"], "已加载")
+            self.assertEqual(status["oom"]["state"], "loaded")
             self.assertEqual(status["oom"]["count"], "1")
             self.assertEqual(status["uci"]["enable"], "1")
             self.assertEqual(status["uci"]["smart_enable"], "1")
@@ -358,7 +351,7 @@ class TestLuciAppHomenet(unittest.TestCase):
             self.assertFalse(status["tx"]["state_present"])
             self.assertFalse(status["tx"]["pending_present"])
             self.assertFalse(status["tx"]["history_proven"])
-            self.assertEqual(status["tx"]["state"], "未知")
+            self.assertEqual(status["tx"]["state"], "unknown")
             self.assertIsInstance(status["warnings"], list)
 
             for leaked in (
@@ -398,152 +391,6 @@ class TestLuciAppHomenet(unittest.TestCase):
                 for key in ("enable", "smart_enable", "core_type", "operation_mode", "mixed_port"):
                     if key in expected:
                         self.assertEqual(status["uci"][key], expected[key], f"{key} for {values}")
-
-    def test_audit_pools_isolation_and_snapshot_summary(self) -> None:
-        self._require_sh()
-        with tempfile.TemporaryDirectory() as base:
-            openclash, backups = self._tree(base)
-            env = self._env(base, openclash, backups)
-            self._snapshot(backups, "openclash-backup-20260101-000000-1-aaaaaaaa.tar.gz", b"latest")
-
-            audit, raw = self._json_call(env, "audit")
-            self.assertTrue(audit["ok"])
-            pools = audit["pools"]
-            direct = pools["direct"]
-            relay = pools["relay"]
-            self.assertEqual(direct["name"], DIRECT_POOL)
-            self.assertEqual(relay["name"], RELAY_POOL)
-            self.assertEqual(direct["type"], "fallback")
-            self.assertEqual(relay["type"], "fallback")
-            self.assertEqual(direct["filter"], "expected")
-            self.assertEqual(relay["filter"], "expected")
-            self.assertEqual(direct["state"], "已配置")
-            self.assertNotIn("Self-Direct", raw)  # raw filter regex must not leak
-            self.assertNotIn("Self-Relay", raw)
-            sensitive = audit["sensitive_groups"]
-            self.assertEqual(sensitive["paypal"]["name"], PAYPAL_GROUP)
-            self.assertEqual(sensitive["risk"]["name"], RISK_GROUP)
-            self.assertEqual(sensitive["ai"]["name"], AI_GROUP)
-            self.assertIs(sensitive["paypal"]["isolated"], True)
-            self.assertIs(sensitive["risk"]["isolated"], True)
-            self.assertIs(sensitive["ai"]["isolated"], True)
-            self.assertEqual(audit["rule_sets"]["in_config"], 2)
-            self.assertEqual(audit["rule_sets"]["on_disk"], 2)
-            self.assertEqual(audit["rule_sets"]["state"], "已配置")
-            self.assertEqual(audit["ports"]["mixed_port"], "7893")
-            self.assertEqual(audit["ports"]["listening"], "未知")
-            # audit no longer enumerates snapshots.
-            self.assertNotIn("snapshots", audit)
-
-            finding_status = {f["id"]: f["status"] for f in audit["findings"]}
-            self.assertEqual(finding_status["self_host_pools"], "pass")
-            self.assertEqual(finding_status["sensitive_paypal"], "pass")
-            self.assertEqual(finding_status["sensitive_risk"], "pass")
-            self.assertEqual(finding_status["sensitive_ai"], "pass")
-            self.assertEqual(finding_status["rule_sets"], "warn")  # configured but not loaded
-            self.assertEqual(finding_status["runtime"], "warn")    # core not running
-            self.assertNotIn("snapshots", finding_status)
-            self.assertEqual(audit["summary"]["fail"], 0)
-            self.assertEqual(audit["summary"]["pass"], 4)
-            self.assertEqual(audit["summary"]["warn"], 2)
-            for leaked in ("INJECTED_SECRET_VALUE", "INJECTED_TOKEN", "INJECTED_PASSWORD"):
-                self.assertNotIn(leaked, raw)
-
-            # snapshots is a separate single-enumeration call.
-            snap, _ = self._json_call(env, "snapshots")
-            self.assertTrue(snap["ok"])
-            self.assertEqual(snap["total"], 1)
-            self.assertGreater(snap["latest_epoch"], 0)
-            self.assertIsNotNone(snap["latest_mtime"])
-            self.assertEqual(len(snap["snapshots"]), 1)
-            self.assertEqual(snap["snapshots"][0]["name"], "openclash-backup-20260101-000000-1-aaaaaaaa.tar.gz")
-
-    def test_sensitive_group_isolation_matrix(self) -> None:
-        self._require_sh()
-
-        def make(block: str) -> str:
-            return _build_config(block)
-
-        legal = (
-            f'  - name: "{PAYPAL_GROUP}"\n'
-            "    type: select\n"
-            "    proxies:\n"
-            f'      - "{DIRECT_POOL}"\n'
-            "      - REJECT\n"
-        )
-        # A decoy whose name contains the target as a substring, placed first.
-        substring_decoy = (
-            '  - name: "跨区支付"\n'
-            "    type: select\n"
-            "    proxies:\n"
-            "      - DIRECT\n"
-        ) + legal
-        extra_exit = (
-            f'  - name: "{PAYPAL_GROUP}"\n'
-            "    type: select\n"
-            "    proxies:\n"
-            f'      - "{DIRECT_POOL}"\n'
-            '      - "🌐 默认代理"\n'
-            "      - REJECT\n"
-        )
-        dynamic_use = (
-            f'  - name: "{PAYPAL_GROUP}"\n'
-            "    type: select\n"
-            "    use:\n"
-            "      - airport_primary\n"
-            "    proxies:\n"
-            f'      - "{DIRECT_POOL}"\n'
-            "      - REJECT\n"
-        )
-        inline_use_list = (
-            f'  - name: "{PAYPAL_GROUP}"\n'
-            "    type: select\n"
-            "    use: [airport_primary]\n"
-            "    proxies:\n"
-            f'      - "{DIRECT_POOL}"\n'
-            "      - REJECT\n"
-        )
-        inline_use_scalar = (
-            f'  - name: "{PAYPAL_GROUP}"\n'
-            "    type: select\n"
-            "    use: airport_primary\n"
-            "    proxies:\n"
-            f'      - "{DIRECT_POOL}"\n'
-            "      - REJECT\n"
-        )
-        missing = ""  # no PayPal group at all
-
-        with tempfile.TemporaryDirectory() as base:
-            openclash, backups = self._tree(base)
-            cases = [
-                ("legal", legal, True),
-                ("substring_decoy", substring_decoy, True),
-                ("extra_exit", extra_exit, False),
-                ("dynamic_use", dynamic_use, False),
-                ("inline_use_list", inline_use_list, False),
-                ("inline_use_scalar", inline_use_scalar, False),
-                ("missing", missing, None),
-            ]
-            for name, block, expected in cases:
-                cfg = make(block)
-                _write(os.path.join(openclash, "config", CONFIG_FILENAME), cfg)
-                env = self._env(base, openclash, backups)
-                audit = self._audit(env)
-                sensitive = audit["sensitive_groups"]
-                paypal = sensitive["paypal"]["isolated"]
-                self.assertIs(paypal, expected, name)
-
-    def test_audit_provider_count_ignores_later_sections(self) -> None:
-        self._require_sh()
-        with tempfile.TemporaryDirectory() as base:
-            openclash, backups = self._tree(base)
-            # A top-level mapping after rule-providers must not be absorbed into
-            # the provider count (regression for the section-2 top-level exit).
-            cfg = _build_config(_sensitive_ok_block()) + "hosts:\n  nameserver:\n"
-            _write(os.path.join(openclash, "config", CONFIG_FILENAME), cfg)
-            env = self._env(base, openclash, backups)
-            audit, _ = self._json_call(env, "audit")
-            self.assertEqual(audit["rule_sets"]["in_config"], 2)
 
     def test_snapshots_naming_no_body_read_and_errors(self) -> None:
         self._require_sh()
@@ -605,31 +452,9 @@ class TestLuciAppHomenet(unittest.TestCase):
             self.assertEqual(proc.returncode, 0)
             missing = json.loads(proc.stdout)
             self.assertFalse(missing["ok"])
-            self.assertEqual(missing["error"], "E_UNAVAILABLE")
+            self.assertEqual(missing["code"], "E_UNAVAILABLE")
             self.assertNotIn("absent", proc.stdout)
 
-
-    def test_audit_does_not_touch_snapshot_dir(self) -> None:
-        self._require_sh()
-        with tempfile.TemporaryDirectory() as base:
-            openclash, backups = self._tree(base)
-            env = self._env(base, openclash, backups)
-            env["HOMENET_SNAPSHOT_DIR"] = os.path.join(base, "no_such_snap_dir")
-
-            # audit succeeds and produces strategy data without touching the
-            # snapshot directory.
-            audit, _ = self._json_call(env, "audit")
-            self.assertTrue(audit["ok"])
-            self.assertNotIn("snapshots", audit)
-            self.assertIn("pools", audit)
-            self.assertEqual(audit["summary"]["pass"], 4)
-
-            # snapshots reports E_UNAVAILABLE for the missing directory.
-            proc = self._call(env, "{}", "call", "snapshots")
-            self.assertEqual(proc.returncode, 0)
-            missing = json.loads(proc.stdout)
-            self.assertFalse(missing["ok"])
-            self.assertEqual(missing["error"], "E_UNAVAILABLE")
 
     def test_loaded_state_requires_runtime_evidence(self) -> None:
         self._require_sh()
@@ -640,14 +465,14 @@ class TestLuciAppHomenet(unittest.TestCase):
             # 1) stale file residual, no core -> configured, not loaded
             env = self._env(base, openclash, backups)
             status, _ = self._json_call(env, "status")
-            self.assertEqual(status["config"]["state"], "已配置")
-            self.assertEqual(status["config"]["loaded_state"], "未加载")
+            self.assertEqual(status["config"]["state"], "configured")
+            self.assertEqual(status["config"]["loaded_state"], "not_loaded")
 
             # 2) core running and config matches -> loaded
             self._proc(base, openclash, audit_cfg)
             status, _ = self._json_call(env, "status")
-            self.assertEqual(status["config"]["loaded_state"], "已加载")
-            self.assertEqual(status["runtime"]["state"], "运行中")
+            self.assertEqual(status["config"]["loaded_state"], "loaded")
+            self.assertEqual(status["runtime"]["state"], "running")
             self.assertEqual(status["runtime"]["pid"], "123")
 
             # 3) core running but -f points elsewhere -> unknown (not loaded)
@@ -655,7 +480,7 @@ class TestLuciAppHomenet(unittest.TestCase):
             _write(other_cfg, "rules: []\n")
             self._proc(base, openclash, other_cfg)
             status, _ = self._json_call(env, "status")
-            self.assertEqual(status["config"]["loaded_state"], "未知")
+            self.assertEqual(status["config"]["loaded_state"], "unknown")
 
             # 4) UCI selects another config; core -f matches it -> loaded
             _write(os.path.join(openclash, "config", CONFIG_FILENAME), "rules: []\n")
@@ -664,12 +489,12 @@ class TestLuciAppHomenet(unittest.TestCase):
             self._proc(base, openclash, other_cfg)
             status, _ = self._json_call(env_other, "status")
             self.assertEqual(status["config"]["config_path"], other_cfg)
-            self.assertEqual(status["config"]["loaded_state"], "已加载")
+            self.assertEqual(status["config"]["loaded_state"], "loaded")
 
             # 5) core running with only -d (no -f) -> unknown, never guessed
             self._proc(base, openclash, with_f=False)
             status, _ = self._json_call(env_other, "status")
-            self.assertEqual(status["config"]["loaded_state"], "未知")
+            self.assertEqual(status["config"]["loaded_state"], "unknown")
 
     def test_oom_exit_status(self) -> None:
         self._require_sh()
@@ -679,14 +504,14 @@ class TestLuciAppHomenet(unittest.TestCase):
             # dmesg succeeds with no matches -> count 0, loaded, no warning
             env = self._env(base, openclash, backups, dmesg_ok=True, dmesg_oom=False)
             status, _ = self._json_call(env, "status")
-            self.assertEqual(status["oom"]["state"], "已加载")
+            self.assertEqual(status["oom"]["state"], "loaded")
             self.assertEqual(status["oom"]["count"], "0")
             self.assertNotIn("dmesg_unavailable", status["warnings"])
 
             # dmesg fails -> count null, unknown, warning
             env_fail = self._env(base, openclash, backups, dmesg_ok=False)
             status, _ = self._json_call(env_fail, "status")
-            self.assertEqual(status["oom"]["state"], "未知")
+            self.assertEqual(status["oom"]["state"], "unknown")
             self.assertIsNone(status["oom"]["count"])
             self.assertIn("dmesg_unavailable", status["warnings"])
 
@@ -719,7 +544,7 @@ class TestLuciAppHomenet(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             error = json.loads(proc.stdout)
             self.assertFalse(error["ok"])
-            self.assertEqual(error["error"], "E_USAGE")
+            self.assertEqual(error["code"], "E_USAGE")
             self.assertNotIn("INJECTED_TOKEN", proc.stdout)
             self.assertNotIn("Traceback", proc.stdout + proc.stderr)
             self.assertNotIn("sh:", proc.stdout + proc.stderr)
@@ -745,7 +570,7 @@ class TestLuciAppHomenet(unittest.TestCase):
 
             status, raw = self._json_call(env, "status")
             self.assertTrue(status["tx"]["state_present"])
-            self.assertEqual(status["tx"]["state"], "已加载")
+            self.assertEqual(status["tx"]["state"], "loaded")
             self.assertEqual(status["tx"]["generation_id"], "[REDACTED]")
             self.assertEqual(status["tx"]["phase"], "[REDACTED]")
             self.assertEqual(status["tx"]["updated_at_utc"], "[REDACTED]")
@@ -756,7 +581,7 @@ class TestLuciAppHomenet(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             error = json.loads(proc.stdout)
             self.assertFalse(error["ok"])
-            self.assertEqual(error["error"], "E_USAGE")
+            self.assertEqual(error["code"], "E_USAGE")
             self.assertNotIn("INJECTED_TOKEN", proc.stdout)
             self.assertNotIn("Traceback", proc.stdout + proc.stderr)
             self.assertNotIn("sh:", proc.stdout + proc.stderr)
@@ -793,59 +618,6 @@ class TestLuciAppHomenet(unittest.TestCase):
             self.assertEqual(status["tx"]["updated_at_utc"], "[REDACTED]")
             for leaked in ("0123456789abcdef0123456789abcdef", "eyJhbGciOiJIUzI1NiJ9", "not-a-time"):
                 self.assertNotIn(leaked, raw)
-
-    def test_audit_config_path_confinement(self) -> None:
-        self._require_sh()
-        with tempfile.TemporaryDirectory() as base:
-            openclash, backups = self._tree(base)
-            env = self._env(base, openclash, backups)
-
-            # 1) `..` traversal is rejected and never read.
-            _write(os.path.join(base, "etc", "secret.txt"), "OUT_OF_TREE_SECRET\n")
-            traversal = os.path.join(openclash, "..", "secret.txt")
-            env_t = self._env(base, openclash, backups, uci_values={"config_path": traversal})
-            status, raw = self._json_call(env_t, "status")
-            self.assertIsNone(status["config"]["config_path"])
-            self.assertEqual(status["config"]["state"], "未配置")
-            self.assertNotIn("OUT_OF_TREE_SECRET", raw)
-
-            # 2) final-component symlink escape is rejected.
-            outside = os.path.join(base, "outside.yaml")
-            _write(outside, "OUTSIDE_SECRET\n")
-            linked = os.path.join(openclash, "linked.yaml")
-            try:
-                os.symlink(outside, linked)
-            except (OSError, NotImplementedError):
-                linked = None
-            if linked:
-                env_s = self._env(base, openclash, backups, uci_values={"config_path": linked})
-                status, raw = self._json_call(env_s, "status")
-                self.assertIsNone(status["config"]["config_path"])
-                self.assertNotIn("OUTSIDE_SECRET", raw)
-
-            # 3) intermediate symlink escape is rejected via readlink -f.
-            outdir = os.path.join(base, "outdir")
-            os.makedirs(outdir, exist_ok=True)
-            _write(os.path.join(outdir, "config.yaml"), "OUTDIR_SECRET\n")
-            sub_link = os.path.join(openclash, "sub")
-            try:
-                os.symlink(outdir, sub_link)
-            except (OSError, NotImplementedError):
-                sub_link = None
-            if sub_link:
-                env_i = self._env(
-                    base, openclash, backups,
-                    uci_values={"config_path": os.path.join(openclash, "sub", "config.yaml")},
-                )
-                status, raw = self._json_call(env_i, "status")
-                self.assertIsNone(status["config"]["config_path"])
-                self.assertNotIn("OUTDIR_SECRET", raw)
-
-            # 4) UCI config_path empty -> LOADED_CONFIG fallback still applies.
-            fallback = os.path.join(openclash, CONFIG_FILENAME)
-            env_f = self._env(base, openclash, backups, uci_values={"config_path": None})
-            status, _ = self._json_call(env_f, "status")
-            self.assertEqual(status["config"]["config_path"], fallback)
 
     def test_console_js_contract(self) -> None:
         # v1.5.0 PR L: LuCI 2 frames the same-origin homenet-web files (no

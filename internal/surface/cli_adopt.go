@@ -45,6 +45,7 @@ func cmdAdopt(c *cli, args []string) int {
 			delete(ad.Report, k)
 		}
 	}
+	ad.Report["ok"] = true
 	return cliIntentEmit(c, ad.Report, 0)
 }
 

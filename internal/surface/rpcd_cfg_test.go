@@ -70,7 +70,7 @@ func TestCfgParamsStripStringSessionOnly(t *testing.T) {
 
 func TestCfgErrorEnvelopeShape(t *testing.T) {
 	e := cfgErr(codeBusy)
-	if e["ok"] != false || e["code"] != codeBusy || e["error"] != codeBusy || e["errors"] != nil {
+	if e["ok"] != false || e["code"] != codeBusy || e["errors"] != nil {
 		t.Fatalf("envelope %v", e)
 	}
 	v := cfgValidation(vault.ValidationErrors{{Path: "a", Code: vault.CodeRange}})

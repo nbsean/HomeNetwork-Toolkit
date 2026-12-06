@@ -46,6 +46,7 @@ func cliIntentUsage(c *cli) int {
 
 // cliIntentEmit prints one JSON document (guarded like the rpcd output).
 func cliIntentEmit(c *cli, body map[string]any, rc int) int {
+	addEnvelope(body) // contract 3: CLI JSON carries the same envelope
 	out, ok := guardOutput(body)
 	if !ok {
 		c.err("输出未通过脱敏校验，已拒绝打印")
@@ -92,7 +93,7 @@ func cliIntentValidate(c *cli, args []string) int {
 	}
 	raw, err := intent.DecodeJSON(b)
 	if err != nil {
-		return cliIntentEmit(c, map[string]any{"ok": false, "valid": false,
+		return cliIntentEmit(c, map[string]any{"ok": false, "code": codeValidation, "valid": false,
 			"errors": []vault.FieldError{{Path: "intent", Code: vault.CodeType}}}, 1)
 	}
 	res := intent.Validate(raw, st)
@@ -104,5 +105,9 @@ func cliIntentValidate(c *cli, args []string) int {
 	if !valid {
 		rc = 1
 	}
-	return cliIntentEmit(c, map[string]any{"ok": valid, "valid": valid, "errors": capErrors(res.Errors)}, rc)
+	out := map[string]any{"ok": valid, "valid": valid, "errors": capErrors(res.Errors)}
+	if !valid {
+		out["code"] = codeValidation
+	}
+	return cliIntentEmit(c, out, rc)
 }

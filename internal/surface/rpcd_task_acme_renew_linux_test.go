@@ -118,8 +118,8 @@ func TestAcmeRenewRejections(t *testing.T) {
 	fork := forkTrap(b)
 	for _, e := range []map[string]any{{"x": 1}, {"confirm": "7"}, {"mode": "renew"}, {"vps_id": "7"}, {"force": "true"},
 		{"host": 1}, {"deploy_pat": nil}, {"vps_id": nil}, {"ubus_rpc_session": 1}, {"protocol": "vless-ws-tls"}} {
-		if m, _, _ := b.call("task_start_acme_renew", js(t, arParams(e))); m["error"] != "E_INVALID_PARAM" {
-			t.Fatalf("keys %s: %v", paramKeys(js(t, arParams(e))), m["error"])
+		if m, _, _ := b.call("task_start_acme_renew", js(t, arParams(e))); m["code"] != "E_INVALID_PARAM" {
+			t.Fatalf("keys %s: %v", paramKeys(js(t, arParams(e))), m["code"])
 		}
 	}
 	for field, e := range map[string]map[string]any{
@@ -127,17 +127,17 @@ func TestAcmeRenewRejections(t *testing.T) {
 	} {
 		m, raw, _ := b.call("task_start_acme_renew", js(t, arParams(e)))
 		errs, _ := m["errors"].([]any)
-		if m["error"] != "E_VALIDATION" || len(errs) != 1 || errs[0].(map[string]any)["path"] != field || strings.Contains(raw, "Bad Host") {
-			t.Fatalf("%s: %v %v", field, m["error"], errs)
+		if m["code"] != "E_VALIDATION" || len(errs) != 1 || errs[0].(map[string]any)["path"] != field || strings.Contains(raw, "Bad Host") {
+			t.Fatalf("%s: %v %v", field, m["code"], errs)
 		}
 	}
 	// a valid name that is not a vless-ws-tls host of VPS 7's export
 	m, _, _ := b.call("task_start_acme_renew", js(t, arParams(map[string]any{"host": "other.example.net"})))
-	if errs, _ := m["errors"].([]any); m["error"] != "E_VALIDATION" || len(errs) != 1 || errs[0].(map[string]any)["path"] != "host" {
+	if errs, _ := m["errors"].([]any); m["code"] != "E_VALIDATION" || len(errs) != 1 || errs[0].(map[string]any)["path"] != "host" {
 		t.Fatalf("foreign host: %v", m)
 	}
-	if m, _, _ := b.call("task_start_acme_renew", js(t, arParams(map[string]any{"vps_id": 8}))); m["error"] != "E_NOT_FOUND" {
-		t.Fatalf("unlisted vps: %v", m["error"])
+	if m, _, _ := b.call("task_start_acme_renew", js(t, arParams(map[string]any{"vps_id": 8}))); m["code"] != "E_NOT_FOUND" {
+		t.Fatalf("unlisted vps: %v", m["code"])
 	}
 	if _, err := os.Stat(b.run); !os.IsNotExist(err) {
 		t.Fatal("rejected renew touched the run dir")

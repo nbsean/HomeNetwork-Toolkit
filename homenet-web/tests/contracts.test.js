@@ -46,7 +46,8 @@ test('contracts: dialect, version and the validator rejects bad bodies', () => {
   for (const [f, doc] of Object.entries(C.set)) assert.strictEqual(doc['x-contract-version'], 3, f);
   assert.match(C.check('audit_v4.schema.json', { ok: true, method: 'audit_v4', mode: 'v4', pass: true, intent_drift: false,
     generation_id: null, findings: [{ code: 'x', severity: 'odd', path: '' }], summary: { fail: 0, warn: 0, info: 0 } }), /not in enum/);
-  assert.match(C.check('error.schema.json', { ok: false, error: 'E_NEW_UNLISTED' }), /not in enum/);
+  assert.match(C.check('error.schema.json', { ok: false, code: 'E_NEW_UNLISTED', envelope: { v: 1, ok: false, code: 'E_BUSY' } }), /not in enum/);
+  assert.match(C.check('error.schema.json', { ok: false, error: 'E_BUSY' }), /missing required/); // contract-2 shape
   assert.match(C.check('status.schema.json', { ok: true, method: 'status' }), /missing required/);
 });
 
@@ -76,17 +77,14 @@ async function call(method, params) {
 const seen = new Set();
 let envChecked = 0;
 // strict envelope check, by method (contracts/envelope.schema.json $defs)
-function envDef(method, body) {
-  if (body.ok === false) return 'plain_envelope';
-  return method === 'status' ? 'status_envelope' : method === 'audit' ? 'audit_envelope' : 'plain_envelope';
-}
 function checkEnvelope(method, body) {
-  if (!('envelope' in body)) return;
+  assert.ok('envelope' in body, method + ': contract 3 requires the envelope');
+  for (const k of ['error', 'detail']) assert.ok(!(k in body), method + ': contract-2 key ' + k);
   const e = body.envelope;
-  const msg = C.checkNode('envelope.schema.json', { $ref: '#/$defs/' + envDef(method, body) }, e);
+  const msg = C.checkNode('envelope.schema.json', { $ref: '#/$defs/plain_envelope' }, e);
   assert.strictEqual(msg, '', method + ' envelope');
   assert.strictEqual(e.ok, body.ok !== false, method + ' envelope.ok');
-  assert.strictEqual(e.code, body.ok === false ? (body.code || body.error) : 'ok', method + ' envelope.code');
+  assert.strictEqual(e.code, body.ok === false ? body.code : 'ok', method + ' envelope.code');
   envChecked++;
 }
 async function checked(method, params) {
@@ -110,20 +108,17 @@ test.before(async () => {
 });
 test.after(() => { if (child) child.kill(); });
 
-test('stub: status / intent_get with the Contract v3 keys and without them', async () => {
+test('stub: status / intent_get carry contract 3 and the capabilities', async () => {
   await reset();
   const st = await checked('status');
+  assert.strictEqual(st.contract, 3);
   assert.strictEqual(C.check('capabilities.schema.json', st.capabilities), '');
   const ig = await checked('intent_get');
   assert.strictEqual(C.check('capabilities.schema.json', ig.capabilities), '');
-  await reset({ contract_max: 0, caps: false });
-  const old = await checked('status');
-  assert.ok(!('contract_max' in old) && !('capabilities' in old));
-  await checked('intent_get');
 });
 
 test('stub: every audit scenario; the malformed one is outside the contract', async () => {
-  for (const audit of ['live', 'pass', 'fail', 'failwarn', 'compile', 'livefail', 'v3', 'error']) {
+  for (const audit of ['live', 'pass', 'fail', 'failwarn', 'compile', 'livefail', 'error']) {
     await reset({ audit: audit });
     await checked('audit_v4');
   }
@@ -188,7 +183,7 @@ const READS = {
   'render_report.schema.json': ['generation_id', 'can_apply', 'diff', 'findings[].code', 'findings[].severity'],
   'task_status.schema.json': ['task_id', 'action', 'state', 'log_tail', 'deadline_seconds', 'result_code', 'reason', 'generation_id', 'result',
     'attribution.egress_chain', 'attribution.providers[].name', 'attribution.providers[].status', 'attribution.restored_snapshot'],
-  'error.schema.json': ['ok', 'error', 'code', 'errors[].path', 'detail', 'retry_after_s', 'reason', 'in_use_by'],
+  'error.schema.json': ['ok', 'code', 'errors[].path', 'retry_after_s', 'in_use_by'],
   'capabilities.schema.json': ['probe_scope', 'network_preset', 'vps_protocols']
 };
 
@@ -214,11 +209,11 @@ const ADAPTERS = [
   ['capabilities.schema.json', /function viewCaps\(c\) \{/, 'c'],
   ['intent_get.schema.json', /async function getIntent\(\) \{/, 'ig'],
   ['render_report.schema.json', /render_report: \(r\) => \{/, 'r'],
-  ['error.schema.json', /if \(data\.ok === false\) \{/, 'data']
+  ['error.schema.json', /function checkReply\(data\) \{/, 'data']
 ];
 const JS_MEMBERS = new Set(['map', 'filter', 'some', 'length', 'slice', 'join', 'forEach', 'includes', 'replace', 'push', 'find', 'sort']);
 // fields read only to choose between legacy and §20 paths or held opaquely (declared via $ref elsewhere)
-const READ_ALLOW = { 'status.schema.json': ['envelope', 'ok'], 'error.schema.json': ['envelope'] };
+const READ_ALLOW = { 'error.schema.json': ['envelope'] };
 
 function block(src, header) {
   const m = header.exec(src);
@@ -291,29 +286,19 @@ test('api.js: the READS derivation catches a planted new read', () => {
   assert.ok(bad.some((m) => m.includes('reads runtime.pid')), 'planted read not caught: ' + JSON.stringify(bad));
 });
 
-test('api.js: §20 envelope use is gated and falls back to the legacy fields', async () => {
+test('api.js: contract 3 envelope is mandatory; status states are ASCII codes', async () => {
   const A = loadApi()._adapter;
   await reset();
   const on = await checked('status');
-  assert.strictEqual(on.capabilities.envelope_v3, true);
-  assert.strictEqual(A.envStates(on).runtime, 'running');
+  assert.strictEqual(on.runtime.state, 'running');
   assert.strictEqual(A.viewStatus(on).running, true);
-  await reset({ envelope: 'flip' }); // envelope says stopped while the legacy field says running: the envelope wins when gated
-  assert.strictEqual(A.viewStatus(await call('status')).running, false);
-  await reset({ envelope: 'off' }); // old backend: no envelope
-  const off = await checked('status');
-  assert.ok(!('envelope' in off));
-  assert.strictEqual(A.envStates(off), null);
-  assert.strictEqual(A.viewStatus(off).running, true);
-  await reset({ envelope: 'bad' }); // malformed envelope: ignored
+  assert.ok(!('envelope_v3' in on.capabilities));
+  await reset({ envelope: 'bad' }); // malformed envelope: the reply is refused
   const bad = await call('status');
   assert.strictEqual(A.envelopeOf(bad), null);
-  assert.strictEqual(A.viewStatus(bad).running, true);
-  await reset({ envelope: 'flip', caps: false }); // envelope present but not announced: ignored
-  assert.strictEqual(A.viewStatus(await call('status')).running, true);
+  assert.throws(() => A.checkReply(bad), (e) => e.code === 'E_MALFORMED');
   assert.ok(envChecked > 10, 'few envelopes validated: ' + envChecked);
 });
-
 test('api.js: the task-state view covers the contract state set', () => {
   const states = C.set['task_status.schema.json'].properties.state.enum;
   const m = SRC.match(/const STATE_ZH = \{([^}]*)\}/);

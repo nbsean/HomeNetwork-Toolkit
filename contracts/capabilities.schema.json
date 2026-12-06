@@ -2,8 +2,8 @@
   "$comment": "SPDX-License-Identifier: GPL-3.0-or-later",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "capabilities.schema.json",
-  "title": "Contract v3 feature map (status.capabilities; also merged into intent_get.capabilities)",
-  "description": "Present only when the backend announces contract_max >= 3. Clients enable a feature only when contract_max >= 3 AND the key below says so; the scalar `contract` is never compared. Keys are additive: an unknown key must be ignored, a missing key means the feature is off.",
+  "title": "Contract 3 feature map (status.capabilities; also merged into intent_get.capabilities)",
+  "description": "Clients enable a feature only when the key below says so. Keys are additive: an unknown key must be ignored, a missing key means the feature is off.",
   "x-contract-version": 3,
   "type": "object",
   "required": [
@@ -19,7 +19,6 @@
     "acme": { "type": "boolean" },
     "ca_fingerprint": { "type": "boolean" },
     "ca_fingerprint_protocols": { "type": "array", "items": { "type": "string" } },
-    "envelope_v3": { "type": "boolean" },
     "network_preset": { "type": "boolean" },
     "probe_scope": { "type": "boolean" },
     "smart_toggle": { "type": "boolean", "description": "v1.5.0: intent general.smart_core (on | off) is accepted; apply sets smart_enable / auto_smart_switch / core_type together" },

@@ -9,7 +9,6 @@
 				],
 				"homenet": [
 					"status",
-					"audit",
 					"snapshots",
 					"task_status",
 					"intent_get",

@@ -43,7 +43,7 @@
         "additionalProperties": true
       }
     },
-    "contract": { "const": 2 },
+    "contract": { "const": 3 },
     "contract_max": { "type": "integer" },
     "capabilities": {
       "type": "object",

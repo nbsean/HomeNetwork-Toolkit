@@ -77,11 +77,11 @@ func (b *rpcBox) call(method, stdin string) (map[string]any, string, int) {
 func (b *rpcBox) wantErr(method, stdin, code string) {
 	b.t.Helper()
 	m, _, rc := b.call(method, stdin)
-	if m["ok"] != false || m["error"] != code || rc != 0 {
+	if m["ok"] != false || m["code"] != code || rc != 0 {
 		// Never echo parameter values or the raw response (session canaries,
 		// snapshot names): only the method, the parameter key names and the
 		// envelope's ok/error code.
-		b.t.Fatalf("%s keys=%s: want %s exit 0, got ok=%v error=%v exit %d", method, paramKeys(stdin), code, m["ok"], errCode(m["error"]), rc)
+		b.t.Fatalf("%s keys=%s: want %s exit 0, got ok=%v error=%v exit %d", method, paramKeys(stdin), code, m["ok"], errCode(m["code"]), rc)
 	}
 }
 
@@ -147,7 +147,7 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	var m map[string]map[string]any                                 // T-C V2-1: values may be int / table
-	if err := json.Unmarshal(out, &m); err != nil || len(m) != 28 { // v1.6.0 PR D: 26 -> 28  // v1.6.0 PR C: 25 -> 26  // v1.5.0 PR L: 23 -> 25 // T-C V2-1: 8 -> 13  // T-C V2-2: 13 -> 15  // T-C V2-3: 15 -> 17  // T-C V2-4: 17 -> 20  // T-C V2-5: 20 -> 21  // B4: 21 -> 22  // v1.3 B3b: 22 -> 23
+	if err := json.Unmarshal(out, &m); err != nil || len(m) != 27 { // v2.0.0: - audit (27)  // v1.6.0 PR D: 26 -> 28  // v1.6.0 PR C: 25 -> 26  // v1.5.0 PR L: 23 -> 25 // T-C V2-1: 8 -> 13  // T-C V2-2: 13 -> 15  // T-C V2-3: 15 -> 17  // T-C V2-4: 17 -> 20  // T-C V2-5: 20 -> 21  // B4: 21 -> 22  // v1.3 B3b: 22 -> 23
 		t.Fatalf("list: %s", out)
 	}
 	if m["task_start_rollback"]["snapshot"] != "string" || m["task_status"]["task_id"] != "string" || len(m["task_start_rollback"]) != 1 || len(m["task_status"]) != 1 {
@@ -156,7 +156,10 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 	if len(m["task_start_probe"]) != 2 || m["task_start_probe"]["scope"] != "string" || m["task_start_probe"]["groups"] != "string" { // B4
 		t.Fatalf("probe signature: %s", out)
 	}
-	for _, k := range []string{"status", "audit", "snapshots", "task_start_sync"} { // T-C V2-2: task_start_apply now has an optional generation_id (asserted below)
+	if _, has := m["audit"]; has { // v2.0.0: the v3 audit RPC is removed
+		t.Fatalf("audit still registered: %s", out)
+	}
+	for _, k := range []string{"status", "snapshots", "task_start_sync"} { // T-C V2-2: task_start_apply now has an optional generation_id (asserted below)
 		if v, ok := m[k]; !ok || len(v) != 0 {
 			t.Fatalf("%s signature: %s", k, out)
 		}
@@ -318,14 +321,14 @@ func TestProbeGroupsValidatedAgainstGenerationRPC(t *testing.T) {
 	os.WriteFile(filepath.Join(st, "applied.json"), []byte(man+"\n"), 0o600)
 	m, raw, _ := b.call("task_start_probe", `{"groups":["Proxies","Nope"]}`)
 	errs, _ := m["errors"].([]any)
-	if m["error"] != "E_VALIDATION" || len(errs) != 1 || errs[0].(map[string]any)["path"] != "groups" || strings.Contains(raw, "Nope") {
-		t.Fatalf("unknown group: %v %v", m["error"], errs)
+	if m["code"] != "E_VALIDATION" || len(errs) != 1 || errs[0].(map[string]any)["path"] != "groups" || strings.Contains(raw, "Nope") {
+		t.Fatalf("unknown group: %v %v", m["code"], errs)
 	}
-	if m, _, _ := b.call("task_start_probe", `{"groups":"Proxies,Nope"}`); m["error"] != "E_VALIDATION" {
-		t.Fatalf("unknown group (comma form): %v", m["error"])
+	if m, _, _ := b.call("task_start_probe", `{"groups":"Proxies,Nope"}`); m["code"] != "E_VALIDATION" {
+		t.Fatalf("unknown group (comma form): %v", m["code"])
 	}
-	if m, _, _ := b.call("task_start_probe", `{"groups":{"a":1}}`); m["error"] != "E_INVALID_PARAM" {
-		t.Fatalf("object groups: %v", m["error"])
+	if m, _, _ := b.call("task_start_probe", `{"groups":{"a":1}}`); m["code"] != "E_INVALID_PARAM" {
+		t.Fatalf("object groups: %v", m["code"])
 	}
 	if _, err := os.Stat(filepath.Join(b.run, "tasks")); !os.IsNotExist(err) {
 		t.Fatal("refused probe wrote a task")

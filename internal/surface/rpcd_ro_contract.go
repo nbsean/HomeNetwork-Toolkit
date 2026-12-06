@@ -11,20 +11,10 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
-// ubus contract negotiation (v1.3 B1, Contract v3 foundation).
-//
-// contract stays 2: luci-app-homenet 1.0.0-16 / 1.0.0-18 gate their v2
-// controls on `contract === 2` (status and intent_get), so raising the
-// scalar would hide them against a newer backend. Contract v3 is announced
-// additively instead:
-//
-//   - contract_max (3) is the highest contract generation this backend
-//     speaks;
-//   - capabilities carries the structured feature map. Clients newer than
-//     1.0.0-18 must feature-detect through these keys, never through
-//     `contract`. status gets a top-level capabilities object holding only
-//     these keys; intent_get already has a capabilities object (protocol
-//     table, features, limits), which gains the same keys.
+// ubus contract (v2.0.0): contract 3, contract_max 3. Every reply carries
+// the mandatory envelope; capabilities carries the structured feature map
+// (status: only these keys; intent_get: the static intent payload plus the
+// same keys). Clients feature-detect through capabilities.
 //
 // Every key is static data derived from the Go tables (vps_protocols from
 // the nezha deploy validator table, ca_fingerprint_protocols from the vault
@@ -32,7 +22,7 @@ import (
 // carries configuration content. acme is true since B3b: the
 // router-triggered renew (task_start_acme_renew) exists.
 const (
-	contractVersion = 2
+	contractVersion = 3
 	contractMax     = 3
 )
 
@@ -41,7 +31,7 @@ const (
 func contractCapsFields() string {
 	return `"acme":true,"ca_fingerprint":true,` +
 		`"ca_fingerprint_protocols":["` + strings.Join(vault.CAPinProtocols(), `","`) + `"],` +
-		`"envelope_v3":true,"network_preset":true,"probe_scope":true,"smart_toggle":true,"vps_cleanup":true,"web_config":true,"adopt":true,"rule_sets":true,` +
+		`"network_preset":true,"probe_scope":true,"smart_toggle":true,"vps_cleanup":true,"web_config":true,"adopt":true,"rule_sets":true,` +
 		`"vps_protocols":["` + strings.Join(nezha.DeployProtocols(), `","`) + `"]`
 }
 

@@ -5,7 +5,7 @@
   "groups": {
     "read": {
       "acl_mode": "read",
-      "methods": ["status", "audit", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status", "web_config", "adopt_preview"]
+      "methods": ["status", "snapshots", "task_status", "intent_get", "secret_list", "audit_v4", "render_report", "nezha_status", "web_config", "adopt_preview"]
     },
     "diag": {
       "acl_mode": "write",

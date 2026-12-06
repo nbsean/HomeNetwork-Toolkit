@@ -109,25 +109,25 @@ local function record(obj, method, data)
 end
 
 local function allowed(method)
-	if case == "authorized" or case == "backend_error" or case == "backend_nontable" or case == "hostile" or case:match("^web_") or case:match("^audit_v4_") then
+	if case == "authorized" or case == "backend_error" or case == "backend_nontable" or case == "hostile" or case == "contract2" or case:match("^web_") or case:match("^audit_v4_") then
 		return case ~= "web_denied" or method ~= "web_config"
 	end
 	return false
 end
 
+-- contract 3: every homenet reply carries the envelope
+local ENV_OK = { v = 1, ok = true, code = "ok" }
 local DATA = {
-	status = { ok = true, config = { state = "CFG_STATE_MARK", loaded_state = "loaded" },
-		runtime = { state = "RUNTIME_MARK", pid = 4242 }, memory = {}, oom = { count = 0 },
-		uci = {}, tx = { state = "idle", generation_id = "TXGEN_MARK" } },
-	audit_v4 = { ok = true, mode = "v4", generation_id = "GEN_MARK",
+	status = { ok = true, envelope = ENV_OK, contract = 3, config = { state = "configured", loaded_state = "loaded" },
+		runtime = { state = "running", pid = 4242 }, memory = {}, oom = { count = 0 },
+		uci = {}, tx = { state = "unknown", generation_id = "TXGEN_MARK" } },
+	audit_v4 = { ok = true, envelope = ENV_OK, mode = "v4", generation_id = "GEN_MARK",
 		summary = { fail = 2, warn = 3, info = 0 }, findings = {} },
-	audit = { ok = true, summary = { pass = 7, warn = 0, fail = 0, unknown = 0 },
-		findings = { { id = "FINDING_MARK", status = "pass", detail = "d" } },
-		sensitive_groups = { g1 = { name = "GROUP_MARK", isolated = true } },
-		rule_sets = {}, ports = {} },
-	snapshots = { ok = true, total = 1, latest_mtime = "SNAP_MTIME_MARK",
-		snapshots = { { name = "SNAP_NAME_MARK", size = 1, mtime = "m" } } },
 }
+if case == "contract2" then
+	DATA.status.envelope = nil
+	DATA.status.contract = 2
+end
 
 if case == "hostile" then
 	DATA.status.runtime.state = "<b>RT_HOSTILE</b>"
@@ -143,13 +143,13 @@ end
 
 -- v1.5.0 PR L: homenet web_config replies per case (nil = homenet-web absent)
 local WEB = {
-	web_ready = { ok = true, present = true, enabled = true, running = true, port = 8091 },
-	web_flash_ok = { ok = true, present = true, enabled = true, running = true, port = 8091 },
-	web_flash_bad = { ok = true, present = true, enabled = true, running = true, port = 8091 },
-	web_stopped = { ok = true, present = true, enabled = true, running = false, port = 8090 },
-	web_disabled = { ok = true, present = true, enabled = false, running = false, port = 8090 },
-	web_hostile = { ok = true, present = true, enabled = true, running = true, port = "8090\"><script>x</script>" },
-	web_absent = { ok = true, present = false, enabled = false, running = false, port = 8090 },
+	web_ready = { ok = true, envelope = ENV_OK, present = true, enabled = true, running = true, port = 8091 },
+	web_flash_ok = { ok = true, envelope = ENV_OK, present = true, enabled = true, running = true, port = 8091 },
+	web_flash_bad = { ok = true, envelope = ENV_OK, present = true, enabled = true, running = true, port = 8091 },
+	web_stopped = { ok = true, envelope = ENV_OK, present = true, enabled = true, running = false, port = 8090 },
+	web_disabled = { ok = true, envelope = ENV_OK, present = true, enabled = false, running = false, port = 8090 },
+	web_hostile = { ok = true, envelope = ENV_OK, present = true, enabled = true, running = true, port = "8090\"><script>x</script>" },
+	web_absent = { ok = true, envelope = ENV_OK, present = false, enabled = false, running = false, port = 8090 },
 }
 local FLASH = { web_flash_ok = "ok", web_flash_bad = "<script>x</script>" }
 
@@ -350,7 +350,7 @@ class TestLuci1ViewsLua(unittest.TestCase):
         # T-C v1.3 S2-C: the overview card shows runtime state, generation,
         # mode and the audit_v4 fail/warn counts (CFG_STATE_MARK and the PID
         # left with the old overview tables).
-        marks = {OVERVIEW_HTM: ["RUNTIME_MARK", "GEN_MARK", "v4（意图编排）", "<strong>2</strong>", "<strong>3</strong>", NO_WEB_TEXT]}
+        marks = {OVERVIEW_HTM: ["运行中", "GEN_MARK", "由 HomeNet 管理", "<strong>2</strong>", "<strong>3</strong>", NO_WEB_TEXT]}
         for view in VIEWS:
             with self.subTest(view=os.path.basename(view)):
                 res = self._render(view, "authorized")
@@ -399,7 +399,7 @@ class TestLuci1ViewsLua(unittest.TestCase):
         # section shows the no-permission hint (never the install hint)
         res = self._render(OVERVIEW_HTM, "web_denied")
         self.assertEqual(self._homenet_calls(res), ["status", "audit_v4"])
-        self.assertIn("RUNTIME_MARK", res["page"])
+        self.assertIn("运行中", res["page"])
         self.assertIn(WEB_DENIED_TEXT, res["page"])
         self.assertNotIn("opkg install", res["page"])
 
@@ -419,7 +419,7 @@ class TestLuci1ViewsLua(unittest.TestCase):
         for case in ("audit_v4_ok_missing", "audit_v4_ok_truthy"):
             with self.subTest(case=case):
                 page = self._render(OVERVIEW_HTM, case)["page"]
-                self.assertIn("RUNTIME_MARK", page)
+                self.assertIn("运行中", page)
                 self.assertIn("审计不可用", page)
                 self.assertNotIn("<strong>2</strong>", page)
                 self.assertNotIn("v4（意图编排）", page)
@@ -427,7 +427,7 @@ class TestLuci1ViewsLua(unittest.TestCase):
         page = res["page"]
         self.assertEqual(self._homenet_calls(res), ["status", "audit_v4", "web_config"])
         self.assertIn("ubus:homenet", page)
-        self.assertNotIn("RUNTIME_MARK", page)
+        self.assertNotIn("运行中", page)
         self.assertIn("安全审计", page)
         self.assertIn("<strong>2</strong>", page)
         self.assertIn("<strong>3</strong>", page)
@@ -471,7 +471,7 @@ class TestLuci1ViewsLua(unittest.TestCase):
                     self.assertNotIn(NO_WEB_TEXT, page)
                     self.assertNotIn("opkg install", page)
                     self.assertEqual(page.count(WEB_DENIED_TEXT), 1)
-                    self.assertIn("RUNTIME_MARK", page)  # basic status still shows
+                    self.assertIn("运行中", page)  # basic status still shows
                 else:
                     self.assertNotIn(WEB_DENIED_TEXT, page)
 
@@ -486,8 +486,10 @@ class TestLuci1ViewsLua(unittest.TestCase):
     def test_status_values_are_escaped(self) -> None:
         res = self._render(OVERVIEW_HTM, "hostile")
         page = res["page"]
-        for raw, esc in (("<b>RT_HOSTILE</b>", "&lt;b&gt;RT_HOSTILE&lt;/b&gt;"),
-                         ("<i>MODE_HOSTILE</i>", "&lt;i&gt;MODE_HOSTILE&lt;/i&gt;"),
+        # contract 3: the runtime state renders through a closed label table
+        self.assertNotIn("RT_HOSTILE", page)
+        self.assertIn("未知", page)
+        for raw, esc in (("<i>MODE_HOSTILE</i>", "&lt;i&gt;MODE_HOSTILE&lt;/i&gt;"),
                          ("<script>GEN_HOSTILE</script>", "&lt;script&gt;GEN_HOSTILE&lt;/script&gt;")):
             self.assertNotIn(raw, page)
             self.assertIn(esc, page)
@@ -524,3 +526,9 @@ class TestLuci1ViewsLua(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_contract2_backend_is_refused(self) -> None:
+        # contract 3: a status reply without the envelope is an incompatible backend, never read as data
+        res = self._render(OVERVIEW_HTM, "contract2")
+        self.assertIn("版本与本页面不匹配", res["page"])
+        self.assertNotIn("运行中", res["page"])

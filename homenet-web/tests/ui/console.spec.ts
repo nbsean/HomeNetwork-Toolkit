@@ -146,31 +146,26 @@ test('-32002 re-login modal, then exactly one retry of the failed call', async (
   expect(after.counts.login).toBe(2);
 });
 
-test('capabilities gating: contract_max 2 hides every v1.3 control', async ({ page }) => {
-  await reset(page, { contract_max: 2, caps: true });
+test('capabilities gating: no capabilities object hides every optional control', async ({ page }) => {
+  await reset(page, { caps: false });
   await login(page, { hash: '#/maintenance' });
   await expect(page.locator('#noCapsNotice')).toBeVisible();
   await expect(page.locator('#cardAcme')).toHaveCount(0);
   await expect(page.locator('#cardCa')).toHaveCount(0);
   await expect(page.locator('.btn-cln')).toHaveCount(0);
-  await page.locator('.btn-dep').first().click();
-  const opts = await page.locator('#dProto option').allTextContents();
-  expect(opts.join('|')).not.toContain('CDN');
-  await page.click('#dCancel');
   await page.goto('/#/routes');
   await expect(page.locator('input[name="preset"]')).toHaveCount(0);
+});
+
+test('contract 3: a reply without a valid envelope is refused, never read as data', async ({ page }) => {
+  await reset(page, { envelope: 'bad' });
   await page.goto('/#/overview');
-  await expect(page.locator('#selProbeScope')).toHaveCount(0);
+  await page.fill('#inpPass', PASS);
+  await page.click('#btnLogin');
+  await expect(page.locator('#viewHost .stack')).toHaveCount(0);
+  await expect(page.locator('body')).toContainText('E_MALFORMED');
 });
-
-test('capabilities gating: no capabilities object hides v1.3 controls too', async ({ page }) => {
-  await reset(page, { contract_max: 3, caps: false });
-  await login(page, { hash: '#/maintenance' });
-  await expect(page.locator('#noCapsNotice')).toBeVisible();
-  await expect(page.locator('#cardAcme')).toHaveCount(0);
-});
-
-test('capabilities gating: contract_max 3 + capabilities shows v1.3 controls', async ({ page }) => {
+test('capabilities gating: capabilities show the optional controls', async ({ page }) => {
   await login(page, { hash: '#/maintenance' });
   await expect(page.locator('#noCapsNotice')).toHaveCount(0);
   await expect(page.locator('#cardAcme')).toBeVisible();

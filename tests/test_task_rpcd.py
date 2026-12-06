@@ -196,7 +196,7 @@ class TestTaskRpcdNegatives(unittest.TestCase):
             self.assertFalse(st["stale"])
             for method in ("task_start_probe", "task_start_sync", "task_start_apply", "task_start_rollback"):
                 r, _ = box.call(method, "{}")
-                self.assertEqual((r["ok"], r["error"]), (False, "E_BUSY"), r)
+                self.assertEqual((r["ok"], r["code"]), (False, "E_BUSY"), r)
             pid = _running_runner_pid(box, tid)
             os.kill(pid, signal.SIGKILL)
             st = box.wait(tid, lambda s: s["stale"] is True)
@@ -204,11 +204,11 @@ class TestTaskRpcdNegatives(unittest.TestCase):
             self.assertEqual(st["state"], "running")
             for bad in ("my.tar.gz", "../" + snap, "-" + snap, "openclash-backup-x\n.tar.gz", ".."):
                 r, _ = box.call("task_start_rollback", json.dumps({"snapshot": bad}))
-                self.assertEqual(r["error"], "E_INVALID_PARAM", (bad, r))
+                self.assertEqual(r["code"], "E_INVALID_PARAM", (bad, r))
             _w(os.path.join(box.bdir, "tx-state.json"), "{}\n")
             for method in ("task_start_probe", "task_start_sync", "task_start_apply"):
                 r, _ = box.call(method, "{}")
-                self.assertEqual(r["error"], "E_PENDING_TX", r)
+                self.assertEqual(r["code"], "E_PENDING_TX", r)
             r, _ = box.call("task_start_rollback", json.dumps({"snapshot": snap}))
             self.assertTrue(r["ok"], r)
 
@@ -373,7 +373,7 @@ class TestTaskRpcdSessionInjection(unittest.TestCase):
     def _start(self, box: Box, method: str, stdin: str) -> tuple[dict, subprocess.CompletedProcess]:
         for _ in range(250):  # E_BUSY only while the previous runner is exiting
             m, p = box.call(method, stdin)
-            if m.get("error") != "E_BUSY":
+            if m.get("code") != "E_BUSY":
                 return m, p
             time.sleep(0.02)
         raise AssertionError(f"{method}: task slot never freed")
@@ -399,7 +399,7 @@ class TestTaskRpcdSessionInjection(unittest.TestCase):
                 self._assert_no_canary(method + " settled status", json.dumps(st), canary)
                 seen.append(path)
             nf, p = box.call("task_status", _session({"task_id": "t-20261128T010203Z-aaaaaaaa"}, canary))
-            self.assertEqual(nf["error"], "E_NOT_FOUND", nf)
+            self.assertEqual(nf["code"], "E_NOT_FOUND", nf)
             self._assert_no_canary("task_status not-found stdout/stderr", p.stdout + p.stderr, canary)
             hits = 0
             for root, _dirs, files in os.walk(box.run):
@@ -419,16 +419,16 @@ class TestTaskRpcdSessionInjection(unittest.TestCase):
                 extra = tid if method == "task_status" else None
                 for bad in (12345, {"s": "x"}, ["x"], None, True):
                     r, _ = box.call(method, _session(extra, bad))
-                    self.assertEqual(r["error"], "E_INVALID_PARAM", (method, bad, r))
+                    self.assertEqual(r["code"], "E_INVALID_PARAM", (method, bad, r))
                 for key in ("ubus_foo", "ubus_rpc_session_x", "UBUS_RPC_SESSION"):
                     r, p = box.call(method, _session({**(extra or {}), key: "v"}, canary))
-                    self.assertEqual(r["error"], "E_INVALID_PARAM", (method, key, r))
+                    self.assertEqual(r["code"], "E_INVALID_PARAM", (method, key, r))
                     self._assert_no_canary(method + " key " + key + " stdout/stderr", p.stdout + p.stderr, canary)
             r, p = box.call("task_status", _session(None, canary))
-            self.assertEqual(r["error"], "E_INVALID_PARAM", r)
+            self.assertEqual(r["code"], "E_INVALID_PARAM", r)
             self._assert_no_canary("task_status without task_id stdout", p.stdout, canary)
             r, p = box.call("task_start_rollback", _session({"snapshot": "../" + self.SNAP}, canary))
-            self.assertEqual(r["error"], "E_INVALID_PARAM", r)
+            self.assertEqual(r["code"], "E_INVALID_PARAM", r)
             self._assert_no_canary("task_start_rollback bad snapshot stdout", p.stdout, canary)
             self.assertFalse(os.path.exists(box.run), "rejected calls must not touch the run dir")
 
@@ -436,7 +436,7 @@ class TestTaskRpcdSessionInjection(unittest.TestCase):
         canary = os.urandom(16).hex()
         with _tmpdir() as base:
             box = self._box(base)
-            for method in ("status", "audit", "snapshots"):
+            for method in ("status", "snapshots"):
                 r, p = box.call(method, _session(None, canary))
                 self.assertEqual((r["ok"], r["method"]), (True, method), r)
                 self._assert_no_canary(method + " stdout/stderr", p.stdout + p.stderr, canary)

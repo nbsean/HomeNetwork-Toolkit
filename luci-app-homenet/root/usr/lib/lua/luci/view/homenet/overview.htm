@@ -59,12 +59,20 @@ local function count(x)
 	return nil
 end
 
+-- contract 3: every reply carries the envelope; a reply without it is an
+-- incompatible backend (never read as data).
+local function c3(x)
+	return type(x) == "table" and type(x.envelope) == "table" and x.envelope.v == 1 and x.envelope.ok == x.ok
+end
+
 local s, s_err = homenet_call("status")
+if s and not (c3(s) and type(s.contract) == "number" and s.contract >= 3) then s, s_err = nil, "contract" end
 local a = homenet_call("audit_v4")
-local a_ok = type(a) == "table" and a.ok == true and type(a.summary) == "table"
+local a_ok = c3(a) and a.ok == true and type(a.summary) == "table"
 	and count(a.summary.fail) ~= nil and count(a.summary.warn) ~= nil
 
-local modes = { v4 = "v4（意图编排）", v3 = "v3（模板配置）", invalid = "无效（已保存的策略未生效）" }
+local modes = { v4 = "由 HomeNet 管理", unmanaged = "尚未接管（打开控制台以接管或新建配置）", invalid = "无效（已保存的策略未生效）" }
+local run_text = { running = "运行中", stopped = "未运行", failed = "启动失败", unknown = "未知" }
 local mode = "未知"
 local generation = nil
 if a_ok then
@@ -81,7 +89,7 @@ local w_state = "absent"
 local port, enabled, running = 8090, false, false
 if w_err == "denied" then
 	w_state = "denied"
-elseif type(web) == "table" and web.ok == true and web.present == true then
+elseif c3(web) and web.ok == true and web.present == true then
 	w_state = "ready"
 	enabled = web.enabled == true
 	running = web.running == true
@@ -141,7 +149,7 @@ font-family:system-ui,-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft 
 	<div class="hn-head">
 		<h2 class="hn-title">HomeNet</h2>
 		<% if okstate then %>
-		<span class="hn-pill <%= runtime.state == "运行中" and "green" or "amber" %>"><%=util.pcdata(v(runtime.state))%></span>
+		<span class="hn-pill <%= runtime.state == "running" and "green" or "amber" %>"><%=util.pcdata(run_text[runtime.state] or run_text.unknown)%></span>
 		<% end %>
 	</div>
 
@@ -152,6 +160,8 @@ font-family:system-ui,-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft 
 	<% if not okstate then %>
 	<% if s_err == "denied" then %>
 	<p class="hn-note amber"><%:当前账号无权查看（需要 luci-app-homenet 读权限）%></p>
+	<% elseif s_err == "contract" then %>
+	<p class="hn-note amber"><%:路由器上的 homenet 软件包版本与本页面不匹配：请将 homenet、homenet-web 与 luci-app-homenet 一起升级。%></p>
 	<% elseif s_err == "unavailable" then %>
 	<p class="hn-note amber"><%:不可用：无法以当前登录会话校验权限%></p>
 	<% else %>

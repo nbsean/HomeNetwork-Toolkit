@@ -261,45 +261,6 @@ func TestContractsVersionAndDialect(t *testing.T) {
 	}
 }
 
-// TestContractsMatchCompatGoldens: every recorded v1 / v2 reply body fits
-// its schema (the v1 bodies predate contract_max / capabilities, which the
-// schemas therefore keep optional).
-func TestContractsMatchCompatGoldens(t *testing.T) {
-	set := loadContracts(t)
-	n := 0
-	for _, g := range []string{"v1-compat.golden.json", "v2-compat.golden.json"} {
-		raw, err := os.ReadFile(filepath.Join("testdata", g))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var calls map[string]any
-		if err := json.Unmarshal(raw, &calls); err != nil {
-			t.Fatal(err)
-		}
-		for k, c := range calls {
-			if k == "list" {
-				continue
-			}
-			body, ok := c.(map[string]any)["body"].(map[string]any)
-			if !ok {
-				t.Fatalf("%s %s: body is not an object", g, k)
-			}
-			method, _ := body["method"].(string)
-			sch := bodySchema(method, body)
-			if sch == "" {
-				continue
-			}
-			if msg := set.check(sch, body); msg != "" {
-				t.Fatalf("%s %s vs %s: %s", g, k, sch, msg)
-			}
-			n++
-		}
-	}
-	if n < 70 {
-		t.Fatalf("only %d golden bodies validated", n)
-	}
-}
-
 // TestContractsMatchLiveRPCD: the current backend, through the real
 // `__rpcd call` path: every reply of the v2 call set, the recorded task
 // records, a live accepted task and its final status, an ok:true
@@ -311,7 +272,7 @@ func TestContractsMatchLiveRPCD(t *testing.T) {
 	b.env = append(b.env, "HOMENET_ENVCHECK_CACHE="+filepath.Join(b.root, "envcache", "env.json"))
 	stage := filepath.Join(b.root, "staging")
 	b.env = append(b.env, "STAGING_DIR="+stage)
-	writeV2Records(t, b.run)
+	writeTaskRecords(t, b.run)
 	check := func(method, in string) map[string]any {
 		t.Helper()
 		m, _, _ := b.call(method, in)
@@ -324,7 +285,7 @@ func TestContractsMatchLiveRPCD(t *testing.T) {
 		}
 		return m
 	}
-	for _, c := range v2Calls() {
+	for _, c := range callSet() {
 		check(c[0], c[1])
 	}
 	st := check("status", "")
@@ -340,7 +301,7 @@ func TestContractsMatchLiveRPCD(t *testing.T) {
 	// a live accepted task and its final status
 	acc := check("task_start_rollback", `{"snapshot":"openclash-backup-20260101-000000-1-aaaaaaaa.tar.gz"}`)
 	if acc["ok"] != true {
-		t.Fatalf("rollback not accepted: %v", acc["error"])
+		t.Fatalf("rollback not accepted: %v", acc["code"])
 	}
 	fin := b.waitFinal(acc["task_id"].(string))
 	if msg := set.check("task_status.schema.json", any(fin)); msg != "" {
@@ -364,7 +325,7 @@ func TestContractsMatchLiveRPCD(t *testing.T) {
 	}
 	rep := check("render_report", "")
 	if rep["ok"] != true || rep["generation_id"] == nil {
-		t.Fatalf("render_report: ok=%v error=%v", rep["ok"], rep["error"])
+		t.Fatalf("render_report: ok=%v error=%v", rep["ok"], rep["code"])
 	}
 }
 
@@ -391,7 +352,7 @@ func TestContractsACLGroupsMatchRegisteredMethods(t *testing.T) {
 			seen[m.(string)] = g
 		}
 	}
-	if len(seen) != len(list) || len(seen) != 28 { // v1.5.0 PR L: + web_config, web_config_set  // v1.6.0 PR C: + adopt_preview
+	if len(seen) != len(list) || len(seen) != 27 { // v2.0.0: the v3 audit method is removed
 		t.Fatalf("acl-groups %d methods, backend lists %d", len(seen), len(list))
 	}
 	for m := range list {
