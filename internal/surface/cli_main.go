@@ -6,14 +6,10 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 )
 
-// cliMode is the blueprint §1.1 route kind: every CLI subcommand is either
-// ported natively or permanently exec'd into its legacy bash script.
+// cliMode is the route kind (every route is native since v2.0.0).
 type cliMode uint8
 
-const (
-	modeNative cliMode = iota + 1
-	modeExecLegacy
-)
+const modeNative cliMode = 1
 
 // cliRoute is one row of the CLI routing table.
 type cliRoute struct {
@@ -39,9 +35,7 @@ var cliRoutes = [...]cliRoute{
 	{"inbound", modeNative, cmdInbound},
 	{"nezha", modeNative, cmdNezha},
 	{"vps", modeNative, cmdVPS}, // T-C V2-5
-	{"backup", modeExecLegacy, legacyScript("backup/backup-manager.sh", true)},
-	{"audit", modeExecLegacy, legacyScript("security/security-audit.sh", false)},
-	{"diag", modeExecLegacy, legacyScript("network/net-diag.sh", true)},
+	{"backup", modeNative, cmdBackup},
 	{"help", modeNative, cmdHelp},
 	{"-h", modeNative, cmdHelp},
 	{"--help", modeNative, cmdHelp},

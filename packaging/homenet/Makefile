@@ -10,9 +10,6 @@
 #   /usr/bin/homenet (0755)
 #   /usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml (compiler data file,
 #     never embedded)
-#   /usr/share/homenet/{backup/backup-manager.sh,security/security-audit.sh,
-#     network/net-diag.sh} (0755): the permanent exec-legacy routes
-#     (`homenet backup|audit|diag` exec /bin/bash on them), hence +bash.
 #   /usr/share/homenet/vps/deploy-node.sh (0755): the one-click VPS
 #     deploy script, sent to the VPS via Nezha fs.write, never run here.
 #   /usr/share/homenet/vps/acme-renew.sh (0755): the operator-run own-domain
@@ -45,14 +42,12 @@ define Package/homenet
   SECTION:=utils
   CATEGORY:=Utilities
   TITLE:=HomeNetwork Toolkit Go single binary (rpcd backend + CLI)
-  DEPENDS:=+bash
   PKGARCH:=$(HOMENET_ARCH)
 endef
 
 define Package/homenet/description
  Statically-linked Go single binary implementing the homenet ubus backend
- and CLI, plus the compiler skeleton and the bash exec-legacy scripts
- (/usr/share/homenet).
+ and CLI, plus the compiler skeleton (/usr/share/homenet).
 endef
 
 define Build/Prepare
@@ -68,12 +63,6 @@ endef
 define Package/homenet/install
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bin/$(HOMENET_ARCH)/homenet $(1)/usr/bin/homenet
-	$(INSTALL_DIR) $(1)/usr/share/homenet/backup
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/share/backup/backup-manager.sh $(1)/usr/share/homenet/backup/backup-manager.sh
-	$(INSTALL_DIR) $(1)/usr/share/homenet/security
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/share/security/security-audit.sh $(1)/usr/share/homenet/security/security-audit.sh
-	$(INSTALL_DIR) $(1)/usr/share/homenet/network
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/share/network/net-diag.sh $(1)/usr/share/homenet/network/net-diag.sh
 	$(INSTALL_DIR) $(1)/usr/share/homenet/openclash
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/openclash/HomeNet-v4.skeleton.yaml $(1)/usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml
 	$(INSTALL_DIR) $(1)/usr/share/homenet/vps

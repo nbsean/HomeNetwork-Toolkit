@@ -4,14 +4,16 @@ package surface
 
 import (
 	"bytes"
+
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 )
 
 // cliRun runs this test image as the Go homenet CLI (see TestMain).
@@ -33,7 +35,7 @@ func TestCLIHelpAndUnknown(t *testing.T) {
 			t.Fatalf("%q: rc=%d out=%q err=%q", args, c, o, e)
 		}
 	}
-	for _, args := range [][]string{{"bogus"}, {"--dry-run", "bogus", "x"}, {"Help"}, {"init"}, {"export"}, {"pull-vps"}} {
+	for _, args := range [][]string{{"bogus"}, {"--dry-run", "bogus", "x"}, {"Help"}, {"init"}, {"export"}, {"pull-vps"}, {"__engine"}, {"diag"}, {"audit"}} {
 		o, e, c := cliRun(t, nil, args...)
 		name := args[0]
 		if name == "--dry-run" {
@@ -42,9 +44,6 @@ func TestCLIHelpAndUnknown(t *testing.T) {
 		if c != 1 || o != "" || e != "[homenet][ERR] 未知子命令: "+name+"（运行 ./homenet help 查看用法）\n" {
 			t.Fatalf("%q: rc=%d out=%q err=%q", args, c, o, e)
 		}
-	}
-	if _, e, c := cliRun(t, nil, "__engine", "merge-init"); c != 1 || !strings.Contains(e, "usage: homenet __engine <safe-restore|create-snapshot>") {
-		t.Fatalf("removed engine subcommand: rc=%d err=%q", c, e)
 	}
 	for _, gone := range []string{" init ", " export ", "pull-vps", "import-v3", "secrets.yaml", "landing_nodes"} {
 		if strings.Contains(cliUsage, gone) {
@@ -71,48 +70,100 @@ func TestCLILocateCfg(t *testing.T) {
 		t.Fatalf("outside must be refused: rc=%d %q", c, e)
 	}
 }
-func shareWith(t *testing.T, rel string) string {
-	t.Helper()
-	share := t.TempDir()
-	p := filepath.Join(share, filepath.FromSlash(rel))
-	os.MkdirAll(filepath.Dir(p), 0o700)
-	os.WriteFile(p, []byte("printf 'pid=%s argc=%s args=%s\\n' \"$$\" \"$#\" \"$*\"\n"), 0o600)
-	return share
-}
 
-// TestCLIExecLegacyReplacesProcess: backup/diag forward the positional
-// arguments without the global flags, audit forwards none; the script runs
-// in the same PID (exec, not a child) from $HOMENET_SHARE_DIR, never via the
-// bash homenet front end.
-func TestCLIExecLegacyReplacesProcess(t *testing.T) {
-	for _, tc := range []struct {
-		rel  string
-		args []string
-		want string
-	}{
-		{"backup/backup-manager.sh", []string{"--dry-run", "backup", "list", "--keep", "3"}, "argc=3 args=list --keep 3"},
-		{"network/net-diag.sh", []string{"diag", "--non-interactive", "a b"}, "argc=1 args=a b"},
-		{"security/security-audit.sh", []string{"audit", "x", "y"}, "argc=0 args="},
-	} {
-		share := shareWith(t, tc.rel)
-		cmd := exec.Command(os.Args[0], tc.args...)
-		cmd.Env = append(os.Environ(), "SURFACE_TEST_AS_HOMENET=1", "HOMENET_SHARE_DIR="+share)
-		var o bytes.Buffer
-		cmd.Stdout = &o
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("%v: %v", tc.args, err)
+// TestCLIBackupNative: list / verify / prune run natively (v2.0.0, no bash):
+// list shows snapshots and markers, verify accepts an intact snapshot and
+// rejects a tampered one, prune keeps the newest N and never a protected one.
+func TestCLIBackupNative(t *testing.T) {
+	b := newCLIBox(t)
+	if o, _, c := cliRun(t, b.env, "backup", "list"); c != 0 || !strings.Contains(o, "暂无 .tar.gz 快照文件") {
+		t.Fatalf("empty list: rc=%d %q", c, o)
+	}
+	snapRoot := filepath.Join(b.root, "sr")
+	oc := filepath.Join(snapRoot, "etc", "openclash")
+	cfg := filepath.Join(oc, "config", "HomeNet-v4.yaml")
+	os.MkdirAll(filepath.Dir(cfg), 0o700)
+	os.WriteFile(cfg, []byte("mixed-port: 7890\n"), 0o600)
+	uci := filepath.Join(snapRoot, "etc", "config", "openclash")
+	os.MkdirAll(filepath.Dir(uci), 0o700)
+	os.WriteFile(uci, []byte("config openclash 'config'\n"), 0o600)
+	var names []string
+	for i := 0; i < 4; i++ {
+		res := policy.CreateSnapshot(b.bdir, snapRoot, oc, 0, cfg, snapRoot)
+		if res.Code != 0 {
+			t.Fatalf("snapshot: %s", res.ErrText)
 		}
-		want := "pid=" + strconv.Itoa(cmd.Process.Pid) + " " + tc.want + "\n"
-		if o.String() != want {
-			t.Errorf("%v: got %q want %q", tc.args, o.String(), want)
+		arch := strings.TrimSpace(res.OutText)
+		mt := time.Now().Add(time.Duration(i-10) * time.Minute)
+		os.Chtimes(arch, mt, mt)
+		names = append(names, filepath.Base(arch))
+	}
+	os.WriteFile(filepath.Join(b.bdir, "last"), []byte(names[0]+"\n"), 0o600) // the oldest is protected
+	o, _, c := cliRun(t, b.env, "backup", "list")
+	if c != 0 || !strings.Contains(o, names[3]) || !strings.Contains(o, "受保护标记 [last] -> "+names[0]) {
+		t.Fatalf("list: rc=%d %q", c, o)
+	}
+	if o, e, c := cliRun(t, b.env, "backup", "verify", names[3]); c != 0 {
+		t.Fatalf("verify intact: rc=%d %q %q", c, o, e)
+	}
+	f, _ := os.OpenFile(filepath.Join(b.bdir, names[2]), os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString("x")
+	f.Close()
+	if _, e, c := cliRun(t, b.env, "backup", "verify", names[2]); c != 1 || !strings.Contains(e, "[safe-restore][ERR]") {
+		t.Fatalf("verify tampered: rc=%d %q", c, e)
+	}
+	o, _, c = cliRun(t, b.env, "backup", "prune", "--keep", "2")
+	if c != 0 || !strings.Contains(o, "受保护快照（pending/last 引用），跳过清理: "+names[0]) {
+		t.Fatalf("prune: rc=%d %q", c, o)
+	}
+	// newest first: names[3], names[2] (tampered, still a .tar.gz), names[1], names[0];
+	// keep 2 = names[3] + names[2]; names[0] protected (counted); names[1] removed
+	for i, want := range []bool{true, false, true, true} {
+		_, err := os.Stat(filepath.Join(b.bdir, names[i]))
+		if (err == nil) != want {
+			t.Fatalf("after prune %s present=%v want %v\n%s", names[i], err == nil, want, o)
 		}
+	}
+	if _, _, c := cliRun(t, b.env, "backup", "prune", "--keep", "0"); c != 1 {
+		t.Fatalf("--keep 0 must fail: rc=%d", c)
+	}
+	if _, e, c := cliRun(t, b.env, "backup", "bogus"); c != 1 || !strings.Contains(e, "用法: homenet backup") {
+		t.Fatalf("usage: rc=%d %q", c, e)
 	}
 }
 
-func TestCLIExecLegacyMissingScriptFails(t *testing.T) {
-	_, e, c := cliRun(t, []string{"HOMENET_SHARE_DIR=" + t.TempDir()}, "backup", "list")
-	if c != 1 || !strings.HasPrefix(e, "[homenet][ERR] 未找到 exec-legacy 脚本: ") {
-		t.Fatalf("rc=%d err=%q", c, e)
+// TestCLIDoctorNetworkAndSecurity: the folded diag / audit sections.
+func TestCLIDoctorNetworkAndSecurity(t *testing.T) {
+	b := newCLIBox(t)
+	os.Chmod(b.etc, 0o755)
+	os.WriteFile(filepath.Join(b.etc, "secrets.yaml"), []byte("x"), 0o644)
+	o, e, c := cliRun(t, b.env, "doctor", "--offline")
+	all := o + e
+	if c != 0 || !strings.Contains(all, "[网络] 默认路由与接口 MTU") || !strings.Contains(all, "已启用 --offline，跳过外网 TCP 443") {
+		t.Fatalf("network: rc=%d %q", c, all)
+	}
+	if !strings.Contains(all, "权限为 755（要求 700）") || !strings.Contains(all, "文件权限过宽") || !strings.Contains(all, "[安全] 发现 2 项安全告警") {
+		t.Fatalf("security: %q", all)
+	}
+	if _, e, c := cliRun(t, b.env, "doctor", "--bogus"); c != 1 || !strings.Contains(e, "用法: homenet doctor") {
+		t.Fatalf("usage: rc=%d %q", c, e)
+	}
+}
+
+func TestDefaultRouteAndMTU(t *testing.T) {
+	d := t.TempDir()
+	route := filepath.Join(d, "route")
+	os.WriteFile(route, []byte("Iface\tDestination\tGateway \tFlags\nbr-lan\t0002A8C0\t00000000\t0001\nwan\t00000000\t0101A8C0\t0003\n"), 0o644)
+	gw, dev, ok := defaultRoute(route)
+	if !ok || gw != "192.168.1.1" || dev != "wan" {
+		t.Fatalf("default route %q %q %v", gw, dev, ok)
+	}
+	for _, n := range []string{"lo", "eth0", "wan"} {
+		os.MkdirAll(filepath.Join(d, "net", n), 0o755)
+		os.WriteFile(filepath.Join(d, "net", n, "mtu"), []byte("1500\n"), 0o644)
+	}
+	if got := strings.Join(interfaceMTUs(filepath.Join(d, "net"), 8), ","); got != "eth0 mtu 1500,wan mtu 1500" {
+		t.Fatalf("mtus %q", got)
 	}
 }
 
@@ -145,22 +196,5 @@ func TestCLISignalBeforeTransactionExits130(t *testing.T) {
 		if time.Since(start) > 5*time.Second {
 			t.Fatalf("%v: exit took %v", sig, time.Since(start))
 		}
-	}
-}
-
-// TestCLIUmask077: the CLI entry forces umask 077 even when the caller has
-// 022 (direct invocation without the bash seam); the exec'd legacy script
-// inherits it. File-mode proofs for sync/apply/task_start on the real binary
-// live in tests/test_go_cli_umask.py.
-func TestCLIUmask077(t *testing.T) {
-	old := syscall.Umask(0o022)
-	defer syscall.Umask(old)
-	d := t.TempDir()
-	share := filepath.Join(d, "share")
-	os.MkdirAll(filepath.Join(share, "backup"), 0o700)
-	os.WriteFile(filepath.Join(share, "backup", "backup-manager.sh"), []byte("umask\n"), 0o600)
-	o, e, c := cliRun(t, []string{"HOMENET_SHARE_DIR=" + share}, "backup")
-	if c != 0 || strings.TrimSpace(o) != "0077" {
-		t.Fatalf("umask inherited by exec-legacy: rc=%d out=%q err=%q", c, o, e)
 	}
 }

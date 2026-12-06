@@ -1,8 +1,8 @@
 name: Validate homenet IPK on OpenWrt rootfs
-# Installs the real homenet IPK (Depends: bash) with opkg inside an OpenWrt
-# 23.05.5 x86-64 rootfs, so the +bash dependency is resolved from the
-# official feed exactly as on a device, then runs the exec-legacy routes and
-# a packaged-template render through the installed /usr/bin/homenet.
+# Installs the real homenet IPK (no dependencies, v2.0.0) with opkg inside an
+# OpenWrt 23.05.5 x86-64 rootfs exactly as on a device (bash is never pulled
+# in), then runs doctor / backup and a packaged v4 compile through the
+# installed /usr/bin/homenet.
 # Path filters: this workflow is NOT a GitHub required check (dev has no
 # branch protection and the repo has no rulesets). If it is ever made
 # required, drop the paths filter and gate the job on an in-workflow
@@ -20,9 +20,6 @@ on:
       - 'internal/**'
       - 'openclash/**'
       - 'packaging/**'
-      - 'backup/**'
-      - 'security/**'
-      - 'network/**'
       - 'vps/**'
       - 'LICENSE'
       - 'THIRD_PARTY_NOTICES.md'
@@ -35,9 +32,6 @@ on:
       - 'internal/**'
       - 'openclash/**'
       - 'packaging/**'
-      - 'backup/**'
-      - 'security/**'
-      - 'network/**'
       - 'vps/**'
       - 'LICENSE'
       - 'THIRD_PARTY_NOTICES.md'
@@ -81,7 +75,7 @@ jobs:
           sudo cp /etc/resolv.conf /tmp/rootfs/etc/resolv.conf
           sudo mkdir -p /tmp/rootfs/var/lock /tmp/rootfs/var/run /tmp/rootfs/tmp
 
-      - name: opkg install homenet IPK (resolves +bash from the feed)
+      - name: opkg install homenet IPK (no dependencies; bash never pulled in)
         run: |
           set -eux
           test ! -e /tmp/rootfs/bin/bash
@@ -90,14 +84,13 @@ jobs:
           # stays on and every Packages.sig must pass with the rootfs keys.
           bash scripts/ci-openwrt-rootfs.sh opkg-update /tmp/rootfs
           # opkg install retried only on pure package-download failures; any
-          # dependency/architecture resolution error (+bash) fails at once.
+          # dependency/architecture resolution error fails at once.
           bash scripts/opkg-install-retry.sh --self-test
           bash scripts/opkg-install-retry.sh /tmp/rootfs /tmp/homenet_1.0.0-35_x86_64.ipk
-          sudo chroot /tmp/rootfs /bin/sh -c 'opkg status homenet; opkg status bash | grep -E "^(Package|Status|Version)"'
-          test -x /tmp/rootfs/bin/bash
+          sudo chroot /tmp/rootfs /bin/sh -c 'opkg status homenet'
+          test ! -e /tmp/rootfs/bin/bash
           test -x /tmp/rootfs/usr/bin/homenet
-          for f in backup/backup-manager.sh security/security-audit.sh network/net-diag.sh \
-                   openclash/HomeNet-v4.skeleton.yaml; do
+          for f in openclash/HomeNet-v4.skeleton.yaml vps/deploy-node.sh vps/acme-renew.sh; do
             test -f "/tmp/rootfs/usr/share/homenet/$f"
             a=$(sha256sum "/tmp/rootfs/usr/share/homenet/$f" | awk '{print $1}')
             b=$(sha256sum "$f" | awk '{print $1}')
@@ -115,7 +108,7 @@ jobs:
           done
           sudo chroot /tmp/rootfs /bin/sh -c 'opkg files homenet' | grep -Fx /usr/share/doc/homenet/LICENSE
           sudo chroot /tmp/rootfs /bin/sh -c 'opkg files homenet' | grep -Fx /usr/share/doc/homenet/THIRD_PARTY_NOTICES.md
-      - name: Run exec-legacy routes and packaged render on the device layout
+      - name: Run doctor / backup natively and the packaged compile on the device layout
         run: |
           set -eux
           sudo cp scripts/g3-rootfs-smoke.sh /tmp/rootfs/tmp/g3-rootfs-smoke.sh

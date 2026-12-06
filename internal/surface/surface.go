@@ -1,6 +1,6 @@
 // Package surface is the process entry point and the only package allowed to
 // write to stdout/stderr. It dispatches rpcd (installed or __rpcd test mode),
-// __task-run, __engine and the native CLI, and it owns the JSON envelope, the
+// __task-run and the native CLI, and it owns the JSON envelope, the
 // stdin drain limit and the single-write stdout discipline.
 package surface
 
@@ -22,7 +22,7 @@ const rpcdPath = "/usr/libexec/rpcd/homenet"
 
 // Main dispatches on argv (blueprint §1.1, first match wins). It returns the
 // process exit code. Each mode sets its own memory limit exactly once
-// (ruling C.6): rpcd 24 MiB here; __task-run, __engine and the CLI 64 MiB in
+// (ruling C.6): rpcd 24 MiB here; __task-run and the CLI 64 MiB in
 // their entry functions.
 func Main(args []string) int {
 	switch {
@@ -34,8 +34,6 @@ func Main(args []string) int {
 		return rpcdMain(args[2:])
 	case len(args) > 1 && args[1] == "__task-run":
 		return taskRunMain(args[2:])
-	case len(args) > 1 && args[1] == "__engine":
-		return engineMain(args[2:])
 	}
 	var rest []string
 	if len(args) > 1 {

@@ -12,11 +12,7 @@ from helpers import homenet_bin  # noqa: E402
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOMENET = homenet_bin.go_binary()
-MAIN_TPL = os.path.join(REPO_ROOT, "openclash", "OpenClash-v3.1.2-Final.example.yaml")
 TLS_MGR = os.path.join(REPO_ROOT, "security", "tls-cert-manager.sh")
-SEC_AUDIT = os.path.join(REPO_ROOT, "security", "security-audit.sh")
-BACKUP_MGR = os.path.join(REPO_ROOT, "backup", "backup-manager.sh")
-NET_DIAG = os.path.join(REPO_ROOT, "network", "net-diag.sh")
 
 SYNTH_UUID_A = "-".join(["aaaaaaaa", "1111", "4222", "8333", "bbbbbbbbbbbb"])
 SYNTH_UUID_B = "-".join(["cccccccc", "2222", "4333", "8444", "dddddddddddd"])
@@ -51,7 +47,7 @@ class TestStage3Features(unittest.TestCase):
             self.assertEqual(p_st.returncode, 0, p_st.stderr)
             self.assertIn("剩余天数", p_st.stdout)
 
-    def test_backup_prune_security_audit_and_net_diag(self):
+    def test_backup_prune_and_doctor_native(self):
         with tempfile.TemporaryDirectory() as tmp:
             bdir = os.path.join(tmp, "baks")
             os.makedirs(bdir, mode=0o700)
@@ -64,16 +60,17 @@ class TestStage3Features(unittest.TestCase):
                 os.utime(p, (1700000000 + i * 10, 1700000000 + i * 10))
             env = os.environ.copy()
             env["BACKUP_DIR"] = bdir
-            pr = subprocess.run(["bash", BACKUP_MGR, "prune", "--keep", "2"], env=env, capture_output=True, text=True)
+            env["HOMENET_ETC"] = os.path.join(tmp, "etc")
+            pr = subprocess.run([HOMENET, "backup", "prune", "--keep", "2"], env=env, capture_output=True, text=True)
             self.assertEqual(pr.returncode, 0, pr.stderr)
-            remaining = [x for x in os.listdir(bdir) if x.endswith(".tar.gz")]
-            self.assertEqual(len(remaining), 2)
-
-        pa = subprocess.run(["bash", SEC_AUDIT], capture_output=True, text=True)
-        self.assertEqual(pa.returncode, 0, pa.stderr)
-
-        pd = subprocess.run(["bash", NET_DIAG, "--offline"], capture_output=True, text=True)
-        self.assertEqual(pd.returncode, 0, pd.stderr)
+            remaining = sorted(x for x in os.listdir(bdir) if x.endswith(".tar.gz"))
+            self.assertEqual(remaining, ["openclash-backup-20260102-000000.tar.gz", "openclash-backup-20260103-000000.tar.gz"])
+            self.assertFalse(os.path.exists(os.path.join(bdir, "openclash-backup-20260100-000000.tar.gz.sha256")))
+            pd = subprocess.run([HOMENET, "doctor", "--offline"], env=env, capture_output=True, text=True)
+            self.assertEqual(pd.returncode, 0, pd.stderr)
+            self.assertIn("[安全]", pd.stdout + pd.stderr)
+            for gone in ("diag", "audit"):
+                self.assertEqual(subprocess.run([HOMENET, gone], env=env, capture_output=True, text=True).returncode, 1)
 
 
 if __name__ == "__main__":

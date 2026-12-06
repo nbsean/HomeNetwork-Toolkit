@@ -2,7 +2,7 @@
 # PR-G3 S3-5c: run inside an OpenWrt rootfs chroot after
 # `opkg install homenet_*.ipk`. Exercises the installed /usr/bin/homenet with
 # its default /usr/share/homenet layout (no HOMENET_SHARE_DIR, no MAIN_TPL):
-# the three exec-legacy routes via /bin/bash and a packaged v4 compile.
+# doctor / backup natively (no bash in the image) and a packaged v4 compile.
 set -eu
 
 export OPENCLASH_DIR=/tmp/g3oc SEC_DIR=/tmp/g3oc/sec_providers BACKUP_DIR=/tmp/g3bk
@@ -10,26 +10,21 @@ unset HOMENET_SHARE_DIR HOMENET_GO_BIN 2>/dev/null || true
 mkdir -p "$SEC_DIR" "$OPENCLASH_DIR/config" "$BACKUP_DIR"
 chmod 700 "$SEC_DIR"
 
-echo "== homenet audit"
-homenet audit > /tmp/g3-audit.txt 2>&1 || { cat /tmp/g3-audit.txt; exit 1; }
-cat /tmp/g3-audit.txt
-grep -q '审计结束' /tmp/g3-audit.txt
-
-echo "== homenet diag --offline"
-homenet diag --offline > /tmp/g3-diag.txt 2>&1 || { cat /tmp/g3-diag.txt; exit 1; }
-cat /tmp/g3-diag.txt
-grep -q -- '--offline' /tmp/g3-diag.txt
+echo "== homenet doctor --offline (folded network + security checks)"
+homenet doctor --offline > /tmp/g3-doctor.txt 2>&1 || { cat /tmp/g3-doctor.txt; exit 1; }
+cat /tmp/g3-doctor.txt
+grep -q '\[安全\]' /tmp/g3-doctor.txt
+grep -q -- '--offline' /tmp/g3-doctor.txt
 
 echo "== homenet backup list"
 homenet backup list
 
-echo "== homenet backup verify (missing archive must fail via Go engine)"
+echo "== homenet backup verify (missing archive must fail)"
 if homenet backup verify "$BACKUP_DIR/none.tar.gz" > /tmp/g3-verify.txt 2>&1; then
   cat /tmp/g3-verify.txt; echo "FAIL: verify accepted a missing archive"; exit 1
 fi
 cat /tmp/g3-verify.txt
 grep -q '\[safe-restore\]\[ERR\]' /tmp/g3-verify.txt
-
 echo "== homenet sync --dry-run from /usr/share/homenet (v4 intent through rpcd)"
 export HOMENET_ETC=/tmp/g3etc CORE_BIN=/tmp/g3oc/no-core
 printf '%s' '{"ref":"sub_a","type":"url","value":"https://sub.example.invalid/x"}' | homenet __rpcd call secret_set | grep -q '"ok":true'

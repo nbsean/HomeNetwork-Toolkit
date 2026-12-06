@@ -103,7 +103,7 @@ jobs:
       - name: Check sensitive filenames
         run: |
           if git ls-files \
-            | grep -vE '(^|/)\.env\.example$|\.example\.[^/]+$|^security/security-audit\.sh$' \
+            | grep -vE '(^|/)\.env\.example$|\.example\.[^/]+$' \
             | grep -iE '(^|/)(secrets\.ya?ml|config\.(json|ya?ml)|node\.yaml|landing_nodes\.yaml|high_risk_custom\.yaml|settings|candidate\.json|node\.tmp|cache\.db|\.env(\..*)?)$|\.(pem|p12|pfx|key|env|log|bak|zip|tgz|tar|tar\.gz|tar\.xz|7z|bin|img|mrs|dat|mmdb)$|(id_rsa|id_ed25519|private-key|password|passwd|secret|token|subscription)'; then
             echo "ERROR: Sensitive filename detected in git tracked files!" >&2
             exit 1
