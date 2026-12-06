@@ -18,13 +18,11 @@ set -eu
 PKG_NAME=homenet
 PKG_VERSION=1.0.0
 PKG_RELEASE=35
-PKG_DEPENDS="bash"
+PKG_DEPENDS=""
 
 # "<mode> <destination path> <repo source | @BINARY@>"
-# The three exec-legacy scripts sit exactly where internal/surface/cli_main.go
-# looks for them: filepath.Join(platform.ShareDir(), rel) with ShareDir()
-# defaulting to /usr/share/homenet (ruling C2.9); they run under /bin/bash,
-# hence Depends: bash. vps/deploy-node.sh (T-C V2-5) is only ever
+# v2.0.0: no shell scripts run on the router (no Depends: bash).
+# vps/deploy-node.sh (T-C V2-5) is only ever
 # pushed to a VPS through Nezha fs.write; the router never runs it.
 # vps/acme-renew.sh (v1.3 B3c) is shipped beside it for the operator to copy
 # to the VPS; the router never runs or pushes it. The two
@@ -32,9 +30,6 @@ PKG_DEPENDS="bash"
 # standard library and go-yaml statically linked into the binary.
 MANIFEST="
 0755 usr/bin/homenet @BINARY@
-0755 usr/share/homenet/backup/backup-manager.sh backup/backup-manager.sh
-0755 usr/share/homenet/security/security-audit.sh security/security-audit.sh
-0755 usr/share/homenet/network/net-diag.sh network/net-diag.sh
 0644 usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml openclash/HomeNet-v4.skeleton.yaml
 0755 usr/share/homenet/vps/deploy-node.sh vps/deploy-node.sh
 0755 usr/share/homenet/vps/acme-renew.sh vps/acme-renew.sh
@@ -129,10 +124,10 @@ expected=$(printf '%s\n' "$MANIFEST" | awk 'NF { print $2 }' | LC_ALL=C sort)
 
 installed_size=$(du -sk "$data_dir" | awk '{ print $1 }')
 
-cat > "$ctrl_dir/control" <<EOF
-Package: $PKG_NAME
-Version: $PKG_VERSION-$PKG_RELEASE
-Depends: $PKG_DEPENDS
+{
+printf 'Package: %s\nVersion: %s-%s\n' "$PKG_NAME" "$PKG_VERSION" "$PKG_RELEASE"
+[ -z "$PKG_DEPENDS" ] || printf 'Depends: %s\n' "$PKG_DEPENDS"
+cat <<EOF
 Source: package/homenet
 SourceName: homenet
 License: GPL-3.0-or-later
@@ -142,6 +137,7 @@ Architecture: $pkg_arch
 Installed-Size: $installed_size
 Description: HomeNetwork Toolkit Go single binary (rpcd backend + CLI) and share files
 EOF
+} > "$ctrl_dir/control"
 
 printf '2.0\n' > "$work_dir/debian-binary"
 

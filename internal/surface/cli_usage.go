@@ -16,7 +16,8 @@ const cliUsage = `HomeNetwork-Toolkit 统一运维入口 (homenet)
   sync [--dry-run]                         编译意图 -> 结构校验 -> 内核 -t 预检 -> 暂存代际（不改现网）
   apply [--generation <id>] [--window]     备份 -> 发布 -> 探活（失败自动回滚）；需要重启的改动须 --window 确认维护窗口
   rollback [快照文件] [--dry-run]          恢复最近（或指定）快照并重载 OpenClash
-  doctor [--env]                           一键只读体检（内存 / OOM / 端口与防火墙 / DNS / 节点 / 规则集）
+  doctor [--offline | --env]               一键只读体检（内存 / 端口与防火墙 / DNS / 节点 / 规则集 / 网络 / 安全）
+  backup list | verify <快照> | prune [--keep N]   快照列表 / 校验 / 清理
   probe [配置]                             对生效配置执行一次探活
 
 配置与凭据:

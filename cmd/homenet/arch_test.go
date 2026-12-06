@@ -394,7 +394,6 @@ var (
 	classDispatch = surfaceClass{"dispatch+shared rpcd envelope", []string{"txn", "task"}}
 	classRpcdRO   = surfaceClass{"read-only rpcd (status/audit/snapshots)", []string{"txn", "task"}}
 	classRpcdTask = surfaceClass{"rpcd task entry (task_start_*/task_status)", []string{"txn"}}
-	classEngine   = surfaceClass{"__engine compat", []string{"txn", "task"}}
 	classTaskRun  = surfaceClass{"__task-run runner", nil}
 	classCLI      = surfaceClass{"native CLI", nil}
 	// v4 configuration rpcd files (T-C, V2-1): no txn, no task; this class
@@ -410,7 +409,6 @@ var (
 //	surface.go         Main dispatch + shared rpcd envelope (rpcd process)
 //	rpcd_ro_*.go       read-only rpcd methods             no txn, no task
 //	rpcd_task_*.go     task_start_* / task_status entry   no txn
-//	engine.go          __engine compatibility             no txn, no task
 //	taskrun_*.go       __task-run process (business closures may use txn)
 //	cli_*.go           native CLI (may use txn)
 //
@@ -419,8 +417,6 @@ func classifySurfaceFile(base string) (surfaceClass, bool) {
 	switch {
 	case base == "surface.go":
 		return classDispatch, true
-	case base == "engine.go":
-		return classEngine, true
 	case strings.HasPrefix(base, "rpcd_ro_"):
 		return classRpcdRO, true
 	case strings.HasPrefix(base, "rpcd_task_"):

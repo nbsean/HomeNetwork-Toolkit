@@ -14,17 +14,25 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 )
 
-// cmdDoctor ports cmd_doctor (homenet:2764-2884): a read-only health check.
-// Platform tools (dmesg, nft, iptables, pgrep) run shell-free; the bash
-// awk/grep/sed/find/python glue is native. Always exit 0. doctor --env
-// is the separate environment check (cli_doctor_env.go).
+// cmdDoctor is the read-only health check: memory / OOM, listen boundary
+// and firewall, DNS, nodes, rule sets, network (route / MTU / TCP 443) and
+// the security baseline. Platform tools run shell-free. Always exit 0
+// (findings are warnings). `doctor --offline` skips the TCP 443 check;
+// `doctor --env` is the separate environment check (cli_doctor_env.go).
 func cmdDoctor(c *cli, args []string) int {
-	if len(args) > 0 && args[0] == "--env" {
+	offline := false
+	switch {
+	case len(args) == 1 && args[0] == "--env":
 		return envRefresh(c, true)
+	case len(args) == 1 && args[0] == "--offline":
+		offline = true
+	case len(args) > 0:
+		c.err("用法: homenet doctor [--offline | --env]")
+		return 1
 	}
 	env := platform.LoadCLIEnv()
 	ctx := context.Background()
-	c.log("=== [doctor] 一键只读体检（低内存路由 / 端口与防火墙 / DNS / 节点 / 规则集）===")
+	c.log("=== [doctor] 一键只读体检（内存 / 端口与防火墙 / DNS / 节点 / 规则集 / 网络 / 安全）===")
 	doctorMemory(c, env)
 	doctorOOM(ctx, c)
 	ports := doctorListen(c, env)
@@ -32,6 +40,8 @@ func cmdDoctor(c *cli, args []string) int {
 	doctorDNS(c, env)
 	doctorNodes(ctx, c, env)
 	doctorRules(c, env)
+	doctorNetwork(ctx, c, offline)
+	doctorSecurity(c)
 	c.log("体检完成。")
 	return 0
 }

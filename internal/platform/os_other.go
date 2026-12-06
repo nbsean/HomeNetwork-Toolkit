@@ -22,6 +22,3 @@ func SpawnDetached(path string, args, env []string, extra []*os.File) (int, erro
 
 // SetUmask077 is a no-op off Linux.
 func SetUmask077() {}
-
-// ExecReplace is unavailable off Linux.
-func ExecReplace(path string, argv, env []string) error { return errLinuxOnly }

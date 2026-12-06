@@ -1,10 +1,8 @@
 """Locate the native Go `homenet` binary for black-box (T-A) tests.
 
 PR-G4 drops the bash `homenet` and its HOMENET_IMPL seam: T-A tests invoke the
-Go binary directly. HOMENET_SHARE_DIR defaults to the repository root, which is
-what the old seam did with
-`export HOMENET_SHARE_DIR="${HOMENET_SHARE_DIR:-$SCRIPT_DIR}"`, so templates and
-the exec-legacy scripts resolve from the checkout.
+Go binary directly. HOMENET_SHARE_DIR defaults to the repository root, so the
+compiler skeleton resolves from the checkout.
 """
 
 from __future__ import annotations

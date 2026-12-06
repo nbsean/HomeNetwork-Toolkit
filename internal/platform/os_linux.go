@@ -40,9 +40,3 @@ func SpawnDetached(path string, args, env []string, extra []*os.File) (int, erro
 // so files and directories the process creates are never group/world
 // accessible whatever umask the caller had.
 func SetUmask077() { syscall.Umask(0o077) }
-
-// ExecReplace replaces the current process image (exec-legacy for backup/
-// audit/diag). It only returns on failure.
-func ExecReplace(path string, argv, env []string) error {
-	return syscall.Exec(path, argv, env)
-}
