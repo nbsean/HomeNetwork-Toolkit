@@ -18,8 +18,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.dirname(HERE)
 WWW = os.path.join(PKG, "www")
 AWK = os.path.join(PKG, "strip-www.awk")
-SHIPPED_CAP = 286720  # D2: the cap applies to shipped (stripped) bytes
-FILES = ["index.html", "app.css", "app.js", "api.js", "qr.js", "lang.js", "lang-en.js"]
+SHIPPED_CAP = 327680  # D2: the cap applies to shipped (stripped) bytes; v2.1.2: 280 -> 320 KiB
+FILES = ["index.html", "app.css", "app.js", "page-overview.js", "page-routes.js", "page-inbound.js", "page-maintenance.js", "api.js", "qr.js", "lang.js", "lang-en.js"]
 
 
 def strip(path: str, mode: str) -> tuple[int, str, str]:

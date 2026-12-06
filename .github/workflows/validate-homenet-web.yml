@@ -48,7 +48,7 @@ jobs:
           cmp "$RUNNER_TEMP/a/homenet-web_2.1.1-1_all.ipk" "$RUNNER_TEMP/b/homenet-web_2.1.1-1_all.ipk"
           www=$(cat homenet-web/www/* | wc -c)
           ipk=$(wc -c < "$RUNNER_TEMP/a/homenet-web_2.1.1-1_all.ipk")
-          echo "www/ uncompressed: $www B (shipped cap 286720); IPK: $ipk B"
+          echo "www/ uncompressed: $www B (shipped cap 327680); IPK: $ipk B"
           test "$www" -le 393216
 
       - name: Init-script harness (dash, bash, busybox ash)

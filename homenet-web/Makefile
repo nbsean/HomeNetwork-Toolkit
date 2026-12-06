@@ -76,6 +76,14 @@ define Package/homenet-web/install
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/app.css $(1)/usr/share/homenet/www/app.css
 	$(call HomeNetWebStrip,js,app.js)
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/app.js $(1)/usr/share/homenet/www/app.js
+	$(call HomeNetWebStrip,js,page-overview.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/page-overview.js $(1)/usr/share/homenet/www/page-overview.js
+	$(call HomeNetWebStrip,js,page-routes.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/page-routes.js $(1)/usr/share/homenet/www/page-routes.js
+	$(call HomeNetWebStrip,js,page-inbound.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/page-inbound.js $(1)/usr/share/homenet/www/page-inbound.js
+	$(call HomeNetWebStrip,js,page-maintenance.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/page-maintenance.js $(1)/usr/share/homenet/www/page-maintenance.js
 	$(call HomeNetWebStrip,js,api.js)
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/api.js $(1)/usr/share/homenet/www/api.js
 	$(call HomeNetWebStrip,js,qr.js)

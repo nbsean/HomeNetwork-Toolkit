@@ -51,7 +51,7 @@ UCI = os.path.join(ROOT, "etc", "config", "homenet_web")
 ACL = os.path.join(ROOT, "usr", "share", "rpcd", "acl.d", "homenet-web.json")
 TEST_DIR = HERE
 
-SPA_FILES = ["index.html", "app.css", "app.js", "api.js", "qr.js", "lang.js", "lang-en.js"]
+SPA_FILES = ["index.html", "app.css", "app.js", "page-overview.js", "page-routes.js", "page-inbound.js", "page-maintenance.js", "api.js", "qr.js", "lang.js", "lang-en.js"]
 EXPECTED_PAYLOAD = {
     "etc/config/homenet_web": "0600",
     "etc/init.d/homenet-web": "0755",
@@ -60,9 +60,9 @@ EXPECTED_PAYLOAD = {
     **{"usr/share/homenet/www/" + f: "0644" for f in SPA_FILES},
 }
 # Source bytes (readable, with comments). The shipped (stripped) bytes are
-# held to 280 KiB by test_strip_www.py and build-ipk.sh (v2.0.0). v2.1.0:
-# source target 320 -> 336 KiB (the shipped cap is the binding one).
-SIZE_TARGET = 336 * 1024
+# held to 320 KiB by test_strip_www.py and build-ipk.sh (v2.1.2; 280 KiB before).
+# v2.1.2: source target 336 -> 368 KiB (the shipped cap is the binding one).
+SIZE_TARGET = 368 * 1024
 SIZE_CAP = 384 * 1024
 
 REQUIRE_NODE = os.environ.get("REQUIRE_NODE") == "1"
@@ -296,7 +296,8 @@ class TestHomenetWebPackage(unittest.TestCase):
             self.assertIsNotNone(rules[label].search(snippet), label)
 
     def test_spa_gating_and_copy(self) -> None:
-        app = _read(os.path.join(WWW, "app.js"))
+        # v2.1.2: the console is app.js plus the page-*.js files; the checks cover all of them
+        app = "\n".join(_read(os.path.join(WWW, f)) for f in SPA_FILES if f.endswith(".js") and f not in ("api.js", "qr.js", "lang.js", "lang-en.js"))
         self.assertIn("S.status.contract >= 3", app)  # contract 3 gate (never an equality)
         self.assertIn("探测间隔下限 600 秒", app)
         self.assertIn("url-test 容差 100", app)

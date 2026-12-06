@@ -57,6 +57,8 @@ var (
 		"app.js": "application/javascript; charset=utf-8", "api.js": "application/javascript; charset=utf-8",
 		"qr.js": "application/javascript; charset=utf-8", "lang.js": "application/javascript; charset=utf-8",
 		"lang-en.js": "application/javascript; charset=utf-8",
+		"page-overview.js": "application/javascript; charset=utf-8", "page-routes.js": "application/javascript; charset=utf-8", // v2.1.2
+		"page-inbound.js": "application/javascript; charset=utf-8", "page-maintenance.js": "application/javascript; charset=utf-8",
 	}
 	reTaskID = regexp.MustCompile(`^t-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$`)
 	terminal = map[string]bool{"succeeded": true, "failed": true, "recovered": true, "recovery_failed": true, "timed_out": true}

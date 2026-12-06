@@ -47,7 +47,7 @@ function pieces(src, kind) {
 function sourceKeys() {
   const ctx = loadLang();
   const keys = new Set();
-  const files = [['app.js', 'js'], ['api.js', 'js'], ['index.html', 'html']];
+  const files = [['app.js', 'js'], ['page-overview.js', 'js'], ['page-routes.js', 'js'], ['page-inbound.js', 'js'], ['page-maintenance.js', 'js'], ['api.js', 'js'], ['index.html', 'html']];
   for (const [f, kind] of files) {
     for (const p of pieces(fs.readFileSync(path.join(P.WWW, f), 'utf8'), kind)) {
       for (const k of ctx.HomeNetI18n.keysOf(p)) keys.add(k);

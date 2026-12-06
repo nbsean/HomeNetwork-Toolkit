@@ -33,6 +33,10 @@ MANIFEST="
 0644 usr/share/homenet/www/index.html www/index.html
 0644 usr/share/homenet/www/app.css www/app.css
 0644 usr/share/homenet/www/app.js www/app.js
+0644 usr/share/homenet/www/page-overview.js www/page-overview.js
+0644 usr/share/homenet/www/page-routes.js www/page-routes.js
+0644 usr/share/homenet/www/page-inbound.js www/page-inbound.js
+0644 usr/share/homenet/www/page-maintenance.js www/page-maintenance.js
 0644 usr/share/homenet/www/api.js www/api.js
 0644 usr/share/homenet/www/qr.js www/qr.js
 0644 usr/share/homenet/www/lang.js www/lang.js
@@ -115,8 +119,8 @@ fi
 
 # D2 (v1.5.0; 280 KiB since v2.0.0): the cap applies to the shipped (stripped) www/ bytes.
 www_bytes=$(cat "$data_dir/usr/share/homenet/www/"* | wc -c | tr -d ' ')
-[ "$www_bytes" -le 286720 ] || die "shipped www/ is $www_bytes B (cap 286720)"
-printf '[build-ipk] shipped www/ %s B (cap 286720)\n' "$www_bytes"
+[ "$www_bytes" -le 327680 ] || die "shipped www/ is $www_bytes B (cap 327680)"
+printf '[build-ipk] shipped www/ %s B (cap 327680)\n' "$www_bytes"
 
 installed_size=$(du -sk "$data_dir" | awk '{ print $1 }')
 
