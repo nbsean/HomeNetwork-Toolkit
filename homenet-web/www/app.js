@@ -258,8 +258,8 @@
     i3_relay_dialer: '中转节点没有正确的前置拨号',
     i4_sensitive_reach: '敏感分组可能经过非预期的出口',
     i4_sensitive_shape: '敏感分组结构不符合隔离要求',
-    sensitive_ai_relaxed: 'AI 分流的落地池全部失效时会改走代理出口（可在「自建节点与落地池」改为直接拒绝）',
-    sensitive_hq_ip_relaxed: '高质量 IP 分流的落地池全部失效时会改走代理出口（可在「自建节点与落地池」改为直接拒绝）',
+    sensitive_ai_relaxed: 'AI 专用的落地池全部失效时会改走代理出口（可在「自建节点与落地池」的用途列表改为直接拒绝）',
+    sensitive_hq_ip_relaxed: '高质量 IP 的落地池全部失效时会改走代理出口（可在「自建节点与落地池」的用途列表改为直接拒绝）',
     i5_dns_drift: '生成的 DNS 设置在重新解析后发生变化',
     i5_reparse: '生成的配置重新解析失败',
     i5_rules_drift: '生成的规则在重新解析后发生变化',
@@ -828,19 +828,16 @@
         '<section class="card"><div class="card-head"><div><h2 class="card-title">自建节点与落地池</h2>' +
             '<div class="card-sub">目标网站看到的最终出口 · 每个池可设为直连或经上游订阅中转</div></div>' +
             '<div class="item-actions"><button type="button" class="btn sm" id="btnAddPool"' + (d.self_pools.length >= 16 || !d.self_nodes.length ? ' disabled' : '') + '>+ 添加落地池</button></div></div>' +
-          '<div class="inline-selectors">' +
-            '<div class="inline-sel-item"><label class="inline-sel-label" for="selDef">日常默认落地</label><select class="select" id="selDef">' +
-              d.self_pools.map(p => '<option value="' + esc(p.id) + '"' + (d.general.default_landing_pool === p.id ? ' selected' : '') + '>' + esc(p.label) + '</option>').join('') + '</select></div>' +
-            '<div class="inline-sel-item"><label class="inline-sel-label" for="selEco">成本优化落地</label><select class="select" id="selEco">' +
-              d.self_pools.map(p => '<option value="' + esc(p.id) + '"' + (d.general.low_cost_pool === p.id ? ' selected' : '') + '>' + esc(p.label) + '</option>').join('') + '</select></div>' +
-          '</div>' +
+          usesBlock(d) +
+          '<h3 class="card-title sub-head">落地池（' + d.self_pools.length + '）</h3>' +
           (spof
             ? '<div class="notice amber" style="margin-bottom:14px;"><span><strong>relay_spof 单点风险：</strong>所有「经中转」的落地池都经由同一个上游订阅（' +
                 esc((d.subs.find(a => a.id === d.self_pools.find(p => p.mode === 'relay').via) || { label: '?' }).label) + '）。该订阅故障时所有中转线路会同时中断；建议把中转方式改为「自动」（多订阅故障切换）。应用前需要在确认弹窗中勾选知晓。</span></div>'
             : '') +
           '<div class="row-list">' + d.self_pools.map((p, i) =>
             '<div class="item-row"><div class="item-main"><div class="item-title"><span>' + esc(p.label) + '</span>' +
-              '<span class="pill ' + (p.mode === 'direct' ? 'green' : 'accent') + '">' + (p.mode === 'direct' ? '直连' : '经中转') + '</span></div>' +
+              '<span class="pill ' + (p.mode === 'direct' ? 'green' : 'accent') + '">' + (p.mode === 'direct' ? '直连' : '经中转') + '</span>' +
+              poolUses(d, p.id).map(u => '<span class="pill">' + u + '</span>').join('') + '</div>' +
               '<div class="item-meta">节点：' + esc(p.nodes.map(id => (d.self_nodes.find(n => n.id === id) || { label: id }).label).join('、')) +
                 (p.strategy && p.strategy !== 'fallback' ? ' · ' + esc(STRAT_ZH[p.strategy] || p.strategy) : '') + '</div></div>' +
               '<div class="item-actions">' +
@@ -852,7 +849,6 @@
                   ? '<select class="select sel-via" data-idx="' + i + '" style="width:auto;">' + viaOptions(d).map(o => '<option value="' + esc(o[0]) + '"' + (p.via === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>'
                   : '') +
               '</div></div>').join('') + '</div>' +
-          (d.sensitive ? sensitiveBlock(d) : '') +
           '<h3 class="card-title sub-head">自建节点（' + d.self_nodes.length + '）</h3>' +
           '<div class="row-list">' + d.self_nodes.map(n =>
             '<div class="item-row"><div class="item-main"><div class="item-title"><span>' + esc(n.label) + '</span>' +
@@ -873,7 +869,7 @@
       if (i >= 0 && !poolInUse(d, b.dataset.id)) { d.self_pools.splice(i, 1); render(); }
     }));
     document.querySelectorAll('.btn-edit-node').forEach(b => b.addEventListener('click', () => openNode(b.dataset.id)));
-    document.querySelectorAll('.btn-edit-sens').forEach(b => b.addEventListener('click', () => openSensitive(b.dataset.k)));
+    document.querySelectorAll('.btn-edit-use').forEach(b => b.addEventListener('click', () => openUse(b.dataset.k)));
     document.querySelectorAll('.btn-edit-ap').forEach(b => b.addEventListener('click', () => openEditSub(Number(b.dataset.idx))));
     $('btnAddRule').addEventListener('click', () => openRule(-1));
     const rq = $('ruleQ'), rt = $('ruleT'), rm = $('btnRulesMore');
@@ -907,8 +903,6 @@
       if (d.sub_primary === ap.id) d.sub_primary = d.subs.length ? d.subs[0].id : '';
       render();
     }));
-    $('selDef').addEventListener('change', (e) => { d.general.default_landing_pool = e.target.value; render(); });
-    $('selEco').addEventListener('change', (e) => { d.general.low_cost_pool = e.target.value; render(); });
     document.querySelectorAll('.sel-mode').forEach(s => s.addEventListener('change', () => {
       const p = d.self_pools[Number(s.dataset.idx)];
       p.mode = s.value;
@@ -1151,36 +1145,62 @@
     return d.general.default_landing_pool === id || d.general.low_cost_pool === id ||
       !!(d.sensitive && ['ai', 'hq_ip'].some(k => d.sensitive[k].pools.indexOf(id) >= 0));
   }
-  /* v2.1.1: AI / high-quality IP split. Each one uses its own landing pools; when they all fail the
-     traffic either goes through the default proxy (exit IP may change) or is refused (never leaves
-     from an unexpected IP). Backend: intent sensitive.ai / sensitive.hq_ip. */
-  const SENS = [['ai', 'AI 分流', 'OpenAI、Anthropic 等 AI 服务', '编辑 AI 分流'], ['hq_ip', '高质量 IP 分流', 'Google、PayPal、Telegram 等对出口 IP 敏感的服务', '编辑高质量 IP 分流']];
-  function sensitiveBlock(d) {
-    return '<h3 class="card-title sub-head">AI 与高质量 IP 分流</h3><div class="card-sub" style="margin-bottom:8px;">这两类流量只走指定的落地池；池内节点全部失效时按下面的选择处理</div>' +
-      '<div class="row-list" id="sensList">' + SENS.map(x => { const s = d.sensitive[x[0]];
-        const names = s.pools.map(id => (d.self_pools.find(p => p.id === id) || { label: id }).label);
-        return '<div class="item-row" id="sens_' + x[0] + '"><div class="item-main"><div class="item-title"><span>' + x[1] + '</span>' +
-            '<span class="pill ' + (s.fail_closed ? 'green' : 'amber') + '">' + (s.fail_closed ? '失效即拒绝' : '失效改走代理') + '</span></div>' +
-          '<div class="item-meta">' + x[2] + ' · 落地池：' + esc(names.length ? names.join('、') : (s.fail_closed ? '未指定（这类流量将全部被拒绝）' : '未指定（直接走代理出口）')) + '</div></div>' +
-          '<div class="item-actions"><button type="button" class="btn ghost sm btn-edit-sens" data-k="' + x[0] + '">编辑</button></div></div>'; }).join('') + '</div>';
+  /* v2.1.1: landing pools by use. Daily default and cost saving pick one pool and fall back to the
+     upstream subscription; AI and high-quality IP pick pools (failover in order) and, when they all
+     fail, either refuse or fall back to the proxy exit (intent sensitive.ai / sensitive.hq_ip). */
+  const USES = [
+    ['def', '日常默认', '没有命中专门规则的境外流量'],
+    ['eco', '成本优化', '下载、大流量等成本优先的流量'],
+    ['ai', 'AI 专用', 'OpenAI、Anthropic 等 AI 服务'],
+    ['hq_ip', '高质量 IP', 'Google、PayPal、Telegram 等对出口 IP 敏感的服务']];
+  const USE_TITLE = { def: '编辑日常默认', eco: '编辑成本优化', ai: '编辑 AI 专用', hq_ip: '编辑高质量 IP' };
+  function usePools(d, k) {
+    if (k === 'def') return d.general.default_landing_pool ? [d.general.default_landing_pool] : [];
+    if (k === 'eco') return d.general.low_cost_pool ? [d.general.low_cost_pool] : [];
+    return d.sensitive ? d.sensitive[k].pools : [];
   }
-  function openSensitive(k) {
-    const d = S.draft, s = d.sensitive[k], x = SENS.find(y => y[0] === k);
-    openModal(x[3],
-      '<div class="card-sub" style="margin-bottom:10px;">' + x[2] + '</div>' +
-      '<div class="field"><span class="field-label">使用的落地池（可多选，按顺序故障切换）</span>' +
-        d.self_pools.map(p => '<label class="check-pill block"><input type="checkbox" id="sensP_' + esc(p.id) + '"' + (s.pools.indexOf(p.id) >= 0 ? ' checked' : '') + '><span>' + esc(p.label) + '</span></label>').join('') + '</div>' +
-      '<div class="field"><span class="field-label">落地池全部失效时</span>' +
-        '<label class="check-pill block"><input type="radio" name="sensMode" id="sensReject"' + (s.fail_closed ? ' checked' : '') + '><span>直接拒绝（推荐：绝不从非预期的 IP 出去，服务暂时打不开）</span></label>' +
-        '<label class="check-pill block"><input type="radio" name="sensMode" id="sensProxy"' + (s.fail_closed ? '' : ' checked') + '><span>改走代理出口（服务不中断，但出口 IP 会变化）</span></label>' +
-        '<div class="field-err" id="sensE" style="display:none;"></div></div>',
-      '<button type="button" class="btn" id="sensCancel">取消</button><button type="button" class="btn primary" id="sensSave">保存到草稿</button>',
+  function poolUses(d, id) { return USES.filter(u => usePools(d, u[0]).indexOf(id) >= 0).map(u => u[1]); }
+  function useFail(d, k) {
+    if (k === 'def') return ['amber', '失效改走上游订阅'];
+    if (k === 'eco') return ['amber', '失效改走日常默认'];
+    return d.sensitive[k].fail_closed ? ['green', '失效即拒绝'] : ['amber', '失效改走代理'];
+  }
+  function usesBlock(d) {
+    return '<div class="row-list" id="useList">' + USES.filter(u => u[0] === 'def' || u[0] === 'eco' || d.sensitive).map(u => {
+      const ids = usePools(d, u[0]), f = useFail(d, u[0]);
+      const names = ids.map(id => (d.self_pools.find(p => p.id === id) || { label: id }).label);
+      return '<div class="item-row" id="use_' + u[0] + '"><div class="item-main"><div class="item-title"><span>' + u[1] + '</span>' +
+          '<span class="pill ' + f[0] + '">' + f[1] + '</span></div>' +
+        '<div class="item-meta">' + u[2] + ' · 落地池：' + esc(names.length ? names.join('、') : '未指定') + '</div></div>' +
+        '<div class="item-actions"><button type="button" class="btn ghost sm btn-edit-use" data-k="' + u[0] + '">编辑</button></div></div>'; }).join('') + '</div>';
+  }
+  function openUse(k) {
+    const d = S.draft, u = USES.find(x => x[0] === k), multi = k === 'ai' || k === 'hq_ip', cur = usePools(d, k);
+    const pick = multi
+      ? '<div class="field"><span class="field-label">使用的落地池（可多选，按顺序故障切换）</span>' +
+          d.self_pools.map(p => '<label class="check-pill block"><input type="checkbox" id="useP_' + esc(p.id) + '"' + (cur.indexOf(p.id) >= 0 ? ' checked' : '') + '><span>' + esc(p.label) + '</span></label>').join('') + '</div>'
+      : '<div class="field"><label class="field-label" for="useSel">使用的落地池</label><select class="select" id="useSel">' +
+          (k === 'eco' ? '<option value="">不指定（直接用日常默认）</option>' : '') +
+          d.self_pools.map(p => '<option value="' + esc(p.id) + '"' + (cur[0] === p.id ? ' selected' : '') + '>' + esc(p.label) + '</option>').join('') + '</select></div>';
+    const fail = multi
+      ? '<div class="field"><span class="field-label">落地池全部失效时</span>' +
+          '<label class="check-pill block"><input type="radio" name="useMode" id="useReject"' + (d.sensitive[k].fail_closed ? ' checked' : '') + '><span>直接拒绝（推荐：绝不从非预期的 IP 出去，服务暂时打不开）</span></label>' +
+          '<label class="check-pill block"><input type="radio" name="useMode" id="useProxy"' + (d.sensitive[k].fail_closed ? '' : ' checked') + '><span>改走代理出口（服务不中断，但出口 IP 会变化）</span></label></div>'
+      : '<div class="field"><span class="field-label">落地池失效时</span><div class="card-sub">' +
+          (k === 'def' ? '自动改走上游订阅，保证日常上网不中断' : '自动改走日常默认') + '</div></div>';
+    openModal(USE_TITLE[k], '<div class="card-sub" style="margin-bottom:10px;">' + u[2] + '</div>' + pick + fail + '<div class="field-err" id="useE" style="display:none;"></div>',
+      '<button type="button" class="btn" id="useCancel">取消</button><button type="button" class="btn primary" id="useSave">保存到草稿</button>',
       () => {
-        $('sensCancel').addEventListener('click', closeModal);
-        $('sensSave').addEventListener('click', () => {
-          const pools = d.self_pools.filter(p => { const c = $('sensP_' + p.id); return c && c.checked; }).map(p => p.id);
-          if (!pools.length && $('sensReject').checked && !fieldErr('sens', '未选择落地池时「直接拒绝」会拒绝全部这类流量；请至少选择一个落地池，或改为「改走代理出口」')) return;
-          s.pools = pools; s.fail_closed = $('sensReject').checked;
+        $('useCancel').addEventListener('click', closeModal);
+        $('useSave').addEventListener('click', () => {
+          if (!multi) {
+            const v = $('useSel').value;
+            if (k === 'def') d.general.default_landing_pool = v; else d.general.low_cost_pool = v || null;
+          } else {
+            const pools = d.self_pools.filter(p => { const c = $('useP_' + p.id); return c && c.checked; }).map(p => p.id);
+            if (!pools.length && $('useReject').checked && !fieldErr('use', '未选择落地池时「直接拒绝」会拒绝全部这类流量；请至少选择一个落地池，或改为「改走代理出口」')) return;
+            d.sensitive[k].pools = pools; d.sensitive[k].fail_closed = $('useReject').checked;
+          }
           closeModal(); render();
         });
       });
@@ -1188,7 +1208,7 @@
   /* v2.1.0: relay choices, failover first: [value, text] */
   function viaOptions(d) {
     const o = [['role:standard', '自动 · 标准前置（多订阅故障切换）'], ['role:low_cost', '自动 · 低成本前置（多订阅故障切换）']];
-    return (hasCap('via_auto') ? o : []).concat(d.subs.map(a => [a.id, '固定 · 经 ' + a.label]));
+    return (hasCap('via_auto') ? o : []).concat(d.subs.map(a => [a.id, '固定 · ' + a.label]));
   }
   function nodeViaText(d, via) {
     if (via.role) return '经中转 · 自动：' + (ROLE_ZH[via.role] || via.role);
