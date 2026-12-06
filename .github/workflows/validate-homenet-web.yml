@@ -45,9 +45,9 @@ jobs:
         run: |
           sh homenet-web/build-ipk.sh "$RUNNER_TEMP/a"
           sh homenet-web/build-ipk.sh "$RUNNER_TEMP/b"
-          cmp "$RUNNER_TEMP/a/homenet-web_2.1.0-1_all.ipk" "$RUNNER_TEMP/b/homenet-web_2.1.0-1_all.ipk"
+          cmp "$RUNNER_TEMP/a/homenet-web_2.1.1-1_all.ipk" "$RUNNER_TEMP/b/homenet-web_2.1.1-1_all.ipk"
           www=$(cat homenet-web/www/* | wc -c)
-          ipk=$(wc -c < "$RUNNER_TEMP/a/homenet-web_2.1.0-1_all.ipk")
+          ipk=$(wc -c < "$RUNNER_TEMP/a/homenet-web_2.1.1-1_all.ipk")
           echo "www/ uncompressed: $www B (shipped cap 286720); IPK: $ipk B"
           test "$www" -le 393216
 

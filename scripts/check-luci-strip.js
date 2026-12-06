@@ -114,7 +114,23 @@ function walk(dir) {
   return res.sort();
 }
 
+// v2.1.1: `--pair <source.js> <shipped.js>` compares one file the same way
+// (homenet-web strip-www.awk, which also compacts code lines).
+function pair(a, b) {
+  const sa = JSON.stringify(tokenizeJs(fs.readFileSync(a, 'utf8'), 'src').map((x) => [x.t, x.nl]));
+  const sb = JSON.stringify(tokenizeJs(fs.readFileSync(b, 'utf8'), 'out').map((x) => [x.t, x.nl]));
+  if (sa !== sb) {
+    const ta = JSON.parse(sa), tb = JSON.parse(sb);
+    let k = 0;
+    while (k < ta.length && k < tb.length && JSON.stringify(ta[k]) === JSON.stringify(tb[k])) k++;
+    console.error(`FAIL ${path.basename(a)}: token ${k} differs: src=${JSON.stringify(ta[k])} out=${JSON.stringify(tb[k])}`);
+    process.exit(1);
+  }
+  console.log(`TOKENS_EQUAL ${path.basename(a)} ${JSON.parse(sa).length} tokens`);
+}
+
 function main() {
+  if (process.argv[2] === '--pair') { pair(process.argv[3], process.argv[4]); return; }
   const [htdocs, www] = process.argv.slice(2);
   if (!htdocs || !www) {
     console.error('usage: check-luci-strip.js <htdocs dir> <payload www dir>');

@@ -221,7 +221,12 @@ var ruleProviders = map[string][2]string{
 	"cn_ip":            {"ipcidr", "geoip/cn"},
 }
 
-const ruleProviderBase = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/"
+// ruleProviderBase (v2.1.1): the built-in rule sets come from the jsDelivr
+// mirror of meta-rules-dat (same files as the GitHub raw host, checked byte
+// for byte). The GitHub raw host is often unreachable without a proxy, so on
+// a cold start with every proxy down the download group's DIRECT fallback
+// could not fetch them; the mirror is reachable directly.
+const ruleProviderBase = "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/"
 
 // DNS upstreams (R-1 PR-DNS). Every server is an IP literal, so no upstream
 // needs a bootstrap lookup. dnsDomestic is default-nameserver (R8),
