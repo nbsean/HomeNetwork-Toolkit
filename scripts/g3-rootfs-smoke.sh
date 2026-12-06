@@ -37,4 +37,5 @@ printf '%s' '{"ref":"node_a","type":"node","fields":{"protocol":"anytls","server
 printf '%s' '{"base_revision":0,"intent":{"schema_version":1,"airports":[{"id":"s1","role":"standard","priority":1,"subscription_ref":"sub_a"}],"self_nodes":[{"id":"n1","region":"HK","node_ref":"node_a","mode":"direct","via":null}]}}' | homenet __rpcd call intent_set | grep -q '"ok":true'
 homenet sync --dry-run > /tmp/g3-sync.txt 2>&1 || { cat /tmp/g3-sync.txt; exit 1; }
 cat /tmp/g3-sync.txt
-grep -q 'I-5 复验通过' /tmp/g3-sync.txtecho "G3 ROOTFS IPK SMOKE PASSED"
+grep -q 'I-5 复验通过' /tmp/g3-sync.txt
+echo "G3 ROOTFS IPK SMOKE PASSED"
