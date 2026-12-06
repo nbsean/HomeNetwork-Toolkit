@@ -19,7 +19,8 @@ func TestContractScalarAndCapabilities(t *testing.T) {
 	want["smart_toggle"] = true
 	want["web_config"] = true                     // v1.5.0 PR L: console entry
 	want["adopt"], want["rule_sets"] = true, true
-	want["data_refresh"], want["smart_lightgbm"] = true, true // v2.0.0 // v1.6.0 PR C                                        // v1.5.0 PR A: general.smart_core
+	want["data_refresh"], want["smart_lightgbm"] = true, true // v2.0.0
+	want["rule_sets_inline"], want["via_auto"] = true, true // v2.1.0 // v1.6.0 PR C                                        // v1.5.0 PR A: general.smart_core
 	var st map[string]any
 	if err := json.Unmarshal(statusCapabilities(), &st); err != nil || !reflect.DeepEqual(st, want) {
 		t.Fatalf("status.capabilities %s", statusCapabilities())

@@ -17,7 +17,7 @@ const (
 	MaxSelfPools  = 16
 	MaxPoolMember = 16
 	MaxRules      = 256
-	MaxRuleSets   = 32 // v1.6.0 PR C
+	MaxRuleSets   = 64 // v1.6.0 PR C; v2.1.0: 32 -> 64
 	MaxTunnels    = 16
 	MaxTunnelCIDR = 16
 	MaxFakeIP     = 16
@@ -202,22 +202,30 @@ var sensitiveSchema = schema{fields: []field{
 	{key: "hq_ip", k: kObj, flags: fNullAbs | fDefObj, sub: &sensitiveGroupSchema},
 }}
 
-// ruleSetSchema (v1.6.0 PR C): a custom rule provider; the URL lives in the
-// vault (url_ref), never in the intent.
+// ruleSetSchema (v1.6.0 PR C): a custom rule provider. v2.1.0: a public URL
+// is stored inline (url); a private / tokenized one lives in the vault
+// (url_ref). Exactly one of the two (postRuleSet).
 var ruleSetSchema = schema{fields: []field{
 	{key: "id", k: kRSID, flags: fReq, a: setRuleSet},
 	{key: "behavior", k: kEnum, flags: fReq, enum: RuleSetBehaviors},
 	{key: "format", k: kEnum, flags: fReq, enum: RuleSetFormats},
-	{key: "url_ref", k: kRef, flags: fReq, ref: vault.TypeURL},
+	{key: "url", k: kSkip},
+	{key: "url_ref", k: kRef, ref: vault.TypeURL},
 	{key: "interval_s", k: kInt, a: 3600, b: 604800},
 	labelField,
-}}
+}, post: postRuleSet}
 
 var ruleSchema = schema{fields: []field{
 	{key: "type", k: kEnum, flags: fReq, enum: RuleTypes},
 	{key: "value", k: kStr, flags: fReq, a: maxRuleValue},
 	{key: "target", k: kStr, flags: fReq, a: 32},
 	{key: "no_resolve", k: kBool},
+	// v2.1.0: a disabled rule keeps its place in the list and is not emitted
+	// (absent = enabled, no stored default).
+	{key: "disabled", k: kBool},
+	// v2.1.0: late rules are emitted after the built-in LAN / domestic tiers
+	// (C3-C6), in the adblock slot C8, keeping their relative list order.
+	{key: "late", k: kBool},
 }, post: postRule}
 
 var tunnelSchema = schema{fields: []field{

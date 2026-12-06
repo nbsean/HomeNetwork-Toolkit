@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/redact"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
@@ -89,8 +90,8 @@ func postGeneral(v *validator, p string, _, out map[string]any) {
 	}
 }
 
-// postNode: via is null for direct; {`airport`}, {`airport`, `region`} or {`role`}
-// for relay.
+// postNode: via is null for direct; {`airport`}, {`airport`, `region`},
+// {`region`} (v2.1.0: cross-subscription failover) or {`role`} for relay.
 func postNode(v *validator, p string, m, out map[string]any) {
 	x, has := m["via"]
 	if !has {
@@ -137,6 +138,8 @@ func postNode(v *validator, p string, m, out map[string]any) {
 		if hasRegion {
 			v.put(via, "region", join(p, "region"), vm["region"], Regions)
 		}
+	case hasRegion: // v2.1.0: a region across every subscription (<R>-主备 failover)
+		v.put(via, "region", join(p, "region"), vm["region"], Regions)
 	default:
 		v.add(p, vault.CodeRequired)
 	}
@@ -156,11 +159,60 @@ func postSensitive(v *validator, p string, _, out map[string]any) {
 	}
 }
 
+// postRuleSet (v2.1.0): exactly one of url (public, inline) and url_ref
+// (vault). An inline URL must be a plain https URL without anything
+// credential-like (PublicRuleSetURL); a tokenized one belongs in the vault.
+func postRuleSet(v *validator, p string, m, out map[string]any) {
+	x, hasURL := m["url"]
+	_, hasRef := out["url_ref"]
+	switch {
+	case hasURL && hasRef:
+		v.add(join(p, "url"), vault.CodeConflict)
+	case !hasURL && !hasRef:
+		if _, raw := m["url_ref"]; !raw {
+			v.add(join(p, "url"), vault.CodeRequired)
+		}
+	case hasURL:
+		s, ok := x.(string)
+		switch {
+		case !ok:
+			v.add(join(p, "url"), vault.CodeType)
+		case !vault.ValidURL(s):
+			v.add(join(p, "url"), vault.CodePattern)
+		case !PublicRuleSetURL(s):
+			v.add(join(p, "url"), vault.CodeSensitive)
+		default:
+			out["url"] = s
+		}
+	}
+}
+
+// privateKeys: query keys and path parts that carry a credential.
+var privateKeys = [...]string{"token=", "key=", "apikey=", "api_key=", "access_token=", "auth=", "sig=", "signature=", "secret=",
+	"password=", "pass=", "uuid=", "sub=", "subscribe=", "flag=", "clash=", "target=", "/api/v1/client", "/link/", "/sub/", "/subscribe/"}
+
+// PublicRuleSetURL reports whether a rule set URL can be stored inline in
+// intent.json (v2.1.0): an https URL without a query credential, path token
+// or long opaque path segment. Anything else stays in the vault.
+func PublicRuleSetURL(s string) bool {
+	if !vault.ValidURL(s) || redact.Sensitive(strings.TrimPrefix(s, "https://")) {
+		return false
+	}
+	l := strings.ToLower(s)
+	for _, k := range privateKeys {
+		if i := strings.Index(l, k); i > 0 && (k[0] == '/' || strings.ContainsRune("?&;", rune(l[i-1]))) {
+			return false
+		}
+	}
+	for _, seg := range strings.Split(strings.SplitN(s[len("https://"):], "?", 2)[0], "/") {
+		if len(seg) >= 32 && strings.Trim(seg, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == "" {
+			return false
+		}
+	}
+	return true
+}
 func postRule(v *validator, p string, m, out map[string]any) {
 	t, tok := out["type"].(string)
-	if tok && t == "PROCESS-NAME" && !v.findProcess {
-		v.add(join(p, "type"), vault.CodeConflict)
-	}
 	if s, ok := out["value"].(string); ok && tok && t == "RULE-SET" {
 		if !v.sets[setRuleSet][s] {
 			v.add(join(p, "value"), vault.CodeRefMissing)

@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package compiler
+
+import "strings"
+
+// v2.1.0 tidy: a minimal reader of the core's GeoSite.dat (v2ray protobuf
+// GeoSiteList). Only the categories asked for are decoded; nothing is kept
+// beyond the returned matchers. GEOSITE rules match through this very file.
+
+// domainMatcher is one domain entry: kind 'k' keyword, 's' suffix (the
+// domain and its subdomains), 'f' full, '?' unknown (regex / wildcard).
+type domainMatcher struct {
+	kind byte
+	v    string
+}
+
+func pbVarint(b []byte, i int) (uint64, int, bool) {
+	var x uint64
+	for s := uint(0); i < len(b) && s < 64; s += 7 {
+		c := b[i]
+		i++
+		x |= uint64(c&0x7f) << s
+		if c < 0x80 {
+			return x, i, true
+		}
+	}
+	return 0, i, false
+}
+
+// pbFields walks one message: fn gets the field number, wire type and the
+// payload (length-delimited) or nil; false stops on malformed input.
+func pbFields(b []byte, fn func(num uint64, wt byte, data []byte, val uint64) bool) bool {
+	for i := 0; i < len(b); {
+		k, n, ok := pbVarint(b, i)
+		if !ok {
+			return false
+		}
+		i = n
+		num, wt := k>>3, byte(k&7)
+		switch wt {
+		case 0:
+			v, n, ok := pbVarint(b, i)
+			if !ok || !fn(num, wt, nil, v) {
+				return false
+			}
+			i = n
+		case 2:
+			l, n, ok := pbVarint(b, i)
+			if !ok || uint64(len(b)-n) < l {
+				return false
+			}
+			if !fn(num, wt, b[n:n+int(l)], 0) {
+				return false
+			}
+			i = n + int(l)
+		case 1:
+			i += 8
+		case 5:
+			i += 4
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// geositeCategories decodes the requested categories ("name" or
+// "name@attr") of a GeoSite.dat image; a category absent from the file is
+// absent from the result.
+func geositeCategories(dat []byte, want []string) map[string][]domainMatcher {
+	need := map[string][]string{} // country code -> requested keys
+	for _, w := range want {
+		name, _, _ := strings.Cut(strings.ToLower(w), "@")
+		need[name] = append(need[name], strings.ToLower(w))
+	}
+	out := map[string][]domainMatcher{}
+	pbFields(dat, func(num uint64, wt byte, site []byte, _ uint64) bool {
+		if num != 1 || wt != 2 {
+			return true
+		}
+		var code string
+		var doms [][]byte
+		pbFields(site, func(n uint64, w byte, d []byte, _ uint64) bool {
+			switch {
+			case n == 1 && w == 2:
+				code = strings.ToLower(string(d))
+			case n == 2 && w == 2:
+				doms = append(doms, d)
+			}
+			return true
+		})
+		keys := need[code]
+		if len(keys) == 0 {
+			return true
+		}
+		for _, k := range keys {
+			_, attr, hasAttr := strings.Cut(k, "@")
+			ms := []domainMatcher{}
+			for _, d := range doms {
+				typ, val, attrs := uint64(0), "", []string{}
+				pbFields(d, func(n uint64, w byte, x []byte, v uint64) bool {
+					switch {
+					case n == 1 && w == 0:
+						typ = v
+					case n == 2 && w == 2:
+						val = strings.ToLower(string(x))
+					case n == 3 && w == 2:
+						pbFields(x, func(an uint64, aw byte, ax []byte, _ uint64) bool {
+							if an == 1 && aw == 2 {
+								attrs = append(attrs, strings.ToLower(string(ax)))
+							}
+							return true
+						})
+					}
+					return true
+				})
+				if hasAttr && !inSet(attr, attrs) {
+					continue
+				}
+				kind := byte('?')
+				switch typ {
+				case 0:
+					kind = 'k'
+				case 2:
+					kind = 's'
+				case 3:
+					kind = 'f'
+				}
+				ms = append(ms, domainMatcher{kind, val})
+			}
+			out[k] = ms
+		}
+		return true
+	})
+	return out
+}

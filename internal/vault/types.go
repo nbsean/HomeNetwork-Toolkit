@@ -200,6 +200,10 @@ func checkValue(typ, raw string) (string, ValidationErrors) {
 	return v, nil
 }
 
+// ValidURL is validURL for callers outside the vault (v2.1.0 inline rule
+// set URLs).
+func ValidURL(v string) bool { return validURL(v) }
+
 // validURL accepts https://host[:port][/path][?query][#frag] only: no
 // userinfo, no whitespace or backslash, a valid domain or IP host.
 func validURL(v string) bool {

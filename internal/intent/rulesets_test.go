@@ -100,3 +100,53 @@ func TestEnumsCarryRuleSetValues(t *testing.T) {
 		t.Fatalf("rule set enums = %v %v", e["rule_set_behaviors"], e["rule_set_formats"])
 	}
 }
+
+// v2.1.0: a rule set carries exactly one of url (public, inline) and url_ref
+// (vault); an inline URL must be public; custom rules accept disabled / late;
+// PROCESS-NAME with find_process_mode off is accepted (the compiler warns).
+func TestRuleSetInlineURL(t *testing.T) {
+	base := func(m map[string]any) {
+		m["rule_sets"] = []any{map[string]any{"id": "ai_non_ip", "behavior": "classical", "format": "text", "url": "https://rules.example.invalid/List/non_ip/ai.conf"}}
+		m["custom_rules"] = []any{map[string]any{"type": "RULE-SET", "value": "ai_non_ip", "target": "AI", "late": true},
+			map[string]any{"type": "PROCESS-NAME", "value": "agent-x", "target": "DIRECT", "disabled": true}}
+		sec(m, "general")["find_process_mode"] = "off"
+	}
+	r := rsMutate(t, base)
+	if len(r.Errors) != 0 || item(r.Doc, "rule_sets", 0)["url"] != "https://rules.example.invalid/List/non_ip/ai.conf" {
+		t.Fatalf("inline url: %v %v", r.Errors, r.Doc["rule_sets"])
+	}
+	if c := item(r.Doc, "custom_rules", 0); c["late"] != true || item(r.Doc, "custom_rules", 1)["disabled"] != true {
+		t.Fatalf("late / disabled not stored: %v", r.Doc["custom_rules"])
+	}
+	for _, c := range []struct {
+		name, path, code string
+		fn               func(m map[string]any)
+	}{
+		{"both", "rule_sets[0].url", vault.CodeConflict, func(m map[string]any) { item(m, "rule_sets", 0)["url_ref"] = "rs_ai" }},
+		{"neither", "rule_sets[0].url", vault.CodeRequired, func(m map[string]any) { delete(item(m, "rule_sets", 0), "url") }},
+		{"http", "rule_sets[0].url", vault.CodePattern, func(m map[string]any) { item(m, "rule_sets", 0)["url"] = "http://rules.example.invalid/a.list" }},
+		{"token", "rule_sets[0].url", vault.CodeSensitive, func(m map[string]any) { item(m, "rule_sets", 0)["url"] = "https://rules.example.invalid/a.list?token=abc" }},
+		{"opaque", "rule_sets[0].url", vault.CodeSensitive, func(m map[string]any) {
+			item(m, "rule_sets", 0)["url"] = "https://rules.example.invalid/s/0123456789abcdef0123456789abcdef/a.list"
+		}},
+		{"type", "rule_sets[0].url", vault.CodeType, func(m map[string]any) { item(m, "rule_sets", 0)["url"] = 7 }},
+		{"late type", "custom_rules[0].late", vault.CodeType, func(m map[string]any) { item(m, "custom_rules", 0)["late"] = "yes" }},
+	} {
+		r := rsMutate(t, func(m map[string]any) { base(m); c.fn(m) })
+		if !hasErr(r, c.path, c.code) {
+			t.Errorf("%s: want %s/%s, got %v", c.name, c.path, c.code, r.Errors)
+		}
+	}
+	for _, u := range []string{"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs",
+		"https://cdn.example.invalid/gh/owner/repo@release/list.txt"} {
+		if !PublicRuleSetURL(u) {
+			t.Errorf("public refused: %s", u)
+		}
+	}
+	for _, u := range []string{"https://a.example.invalid/api/v1/client/subscribe?token=x", "https://a.example.invalid/link/abc?clash=1",
+		"https://a.example.invalid/sub/abcdef", "https://a.example.invalid/x?key=1"} {
+		if PublicRuleSetURL(u) {
+			t.Errorf("private accepted: %s", u)
+		}
+	}
+}
