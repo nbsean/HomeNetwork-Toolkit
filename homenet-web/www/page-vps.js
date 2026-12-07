@@ -47,7 +47,7 @@
   const STATE_ZH = { running: '运行中', active: '运行中', exited: '已停止', stopped: '已停止', inactive: '已停止', disabled: '已停用',
     restarting: '重启中', created: '未启动', missing: '缺失', failed: '失败', unknown: '未知' };
   const ACT_ZH = { edit: '编辑', remove: '删除', takeover: '接管到 Docker', restore: '还原' };
-  const WHY_ZH = { disabled: '已停用，先还原', rediscover: '请重新识别已有节点', group_has_unsupported_inbounds: '同一进程中还有不支持的节点，只能整体停用',
+  const WHY_ZH = { multiple_users: '这个节点有多个用户，接管后只能保留一个，所以只能停用', disabled: '已停用，先还原', rediscover: '请重新识别已有节点', group_has_unsupported_inbounds: '同一进程中还有不支持的节点，只能整体停用',
     variant_not_supported: '这种写法不能托管，只能停用' };
   function T(l) { return l ? (window.HomeNetI18n && window.HomeNetI18n.lang() === 'en' ? l.en : l.zh) : ''; }
   function nodeView(v) { return v.nodes && v.nodes.version === 2 ? v.nodes : null; }
@@ -206,8 +206,8 @@
     const intro = {
       remove: n.source === 'third' ? groupWarning(s, n, '删除会停用运行它的程序（不删除任何文件）。')
         : (n.source === 'host' ? '停止并删除这个宿主机服务及其配置；路由器上导入的同名节点一并删除。' : '删除 VPS 上的容器与配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除（仍在落地池中的会保留并提示）。'),
-      takeover: n.source === 'third' ? groupWarning(s, n, '接管会用原端口、原凭据在 Docker 里重建，新容器可用后才停用原程序。')
-        : '用原端口、原凭据在 Docker 里重建，新容器可用后才停用原服务；可随时还原。',
+      takeover: n.source === 'third' ? groupWarning(s, n, '接管会先停止原程序，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原程序。')
+        : '先停止原服务，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原服务。之后可随时还原。',
       restore: '删除托管容器（如有），重新启用并启动原来的服务、容器或进程。'
     }[act];
     patModal(title, intro, '', null, (o, pat) => runNodes(vpsId, title, act, { name: name }, pat), { warn: act !== 'restore' && n.source !== 'docker' });

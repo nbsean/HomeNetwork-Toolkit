@@ -309,10 +309,51 @@ class TestNodeManager(unittest.TestCase):
         self.assertTrue(types <= {"name", "region", "port", "host", "dest", "path", "enum", "flag"}, types)
         self.assertEqual([p["id"] for p in f["methods"][1]["protocols"]], ["vless-reality", "hysteria2", "vless-ws-tls"])
     def test_lock_refuses_concurrent_runs(self) -> None:
+        """v2.3.2: an flock held by another process refuses; the lock is released with the process"""
+        import fcntl
+        path = os.path.join(self.r, "var/lib/homenet-deploy/nodes.lock")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            p = self.nm("list", "--vps-id", "29")
+            self.assertEqual(p.returncode, 9)
+            self.assertIn("another node operation", p.stderr)
+        finally:
+            os.close(fd)
+        self.ok("list", "--vps-id", "29")  # free again once the holder is gone
+
+    def test_stale_lock_directory_of_older_versions_is_cleared(self) -> None:
         os.makedirs(os.path.join(self.r, "var/lib/homenet-deploy/nodes.lock"))
-        p = self.nm("list", "--vps-id", "29")
-        self.assertEqual(p.returncode, 9)
-        self.assertIn("another node operation", p.stderr)
+        self.ok("list", "--vps-id", "29")
+
+    def test_hysteria2_never_uses_the_own_domain_pair(self) -> None:
+        """v2.3.2: an own-domain pair named like the SNI must not replace the pinned self-signed one"""
+        tls = os.path.join(self.r, "etc/homenet-xray/tls")
+        os.makedirs(tls, exist_ok=True)
+        for ext in ("crt", "key"):
+            with open(os.path.join(tls, "hy.example.com." + ext), "w") as f:
+                f.write("x\n")
+        self.ok("add", "--vps-id", "29", "--proto", "hysteria2", "--name", "h1", "--region", "US", "--port", "8443", "--sni", "hy.example.com")
+        n = self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]
+        self.assertEqual((n["cert"], len(n["pin"])), ("self", 64))
+        exp = self.jload("etc/homenet-export/nodes.v1.json")["nodes"][0]
+        self.assertEqual(exp["fingerprint"], n["pin"])
+        self.assertNotIn("homenet.cert=", " ".join(self.calls()))
+
+    def test_multi_user_third_party_inbound_can_only_be_disabled(self) -> None:
+        """v2.3.2: rebuilding would keep one user only, so takeover / edit are refused"""
+        self._third_party()
+        cfg = os.path.join(self.r, "panel/config.json")
+        doc = json.load(open(cfg))
+        doc["inbounds"][0]["settings"]["clients"].append({"id": "11111111-2222-4333-" + "8444-666666666666", "flow": "xtls-rprx-vision"})
+        json.dump(doc, open(cfg, "w"))
+        self.ok("list", "--vps-id", "29")
+        n = next(x for x in self.jload("etc/homenet-export/status.v1.json")["nodes"] if x["name"] == "ex_vr_9443")
+        self.assertEqual((n["actions"], n["blocked"]["takeover"]), (["remove"], "multiple_users"))
+        p = self.nm("takeover", "--vps-id", "29", "--name", "ex_vr_9443")
+        self.assertEqual(p.returncode, 4)
+        self.assertFalse(any(c.startswith("systemctl stop") for c in self.calls()))
 
     def test_vps_scripts_are_printable_ascii(self) -> None:
         """the router uploads only printable ASCII scripts (nezha.scriptOK)"""
