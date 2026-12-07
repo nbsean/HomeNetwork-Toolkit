@@ -1,0 +1,82 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# 安装与快速上手
+
+本指南带你从零完成 **HomeNetwork-Toolkit** 在 OpenWrt 路由器上的安装、接管现有配置（或全新创建）以及日常运维。
+
+::: warning 安全边界说明
+HomeNetwork-Toolkit **不是**代理内核、订阅服务或通用防火墙管理器：既不替代 OpenClash / Mihomo，也**从不修改路由器防火墙规则**（VPS 侧节点管理仅维护带 `homenet:` 标记的端口规则）。
+:::
+
+## 1. 运行环境要求
+
+| 项 | 要求 |
+|---|---|
+| **OpenWrt** | 面向 21.02 / 23.05 / 24.10（CI 在 OpenWrt 23.05.5 x86_64 rootfs 完成真实安装测试） |
+| **支持架构** | `aarch64_cortex-a53` · `aarch64_cortex-a53_neon-vfpv4`（IPQ53xx / 部分 GL.iNet）· `aarch64_generic` · `x86_64`（不提供 armv7 / mipsel） |
+| **OpenClash & Mihomo** | 必需。`/etc/openclash` 与 `/etc/openclash/core/clash_meta`（最低 `v1.19.2`，Trojan 入站需 `v1.19.3`，AnyTLS 需 `v1.19.34`） |
+| **系统工具** | 需已安装 `curl`；**不需要** Python、Node.js、Ruby 或 bash |
+
+## 2. 安装软件包
+
+### 方式 A：使用自动选包与校验脚本（推荐）
+
+在路由器 SSH 中执行，自动识别 `opkg print-architecture`、自动追踪最新正式版并强制校验 `sha256sums`（绝不传递 `--force-*` 参数；优先官方源，不通自动回退 jsDelivr）：
+
+```sh
+curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
+  || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
+
+# 1. 预演：确认解析出的版本、架构与下载清单
+sh install-openwrt.sh --dry-run
+
+# 2. 正式安装（可选：--version v2.3.1 / --no-luci）
+sh install-openwrt.sh
+```
+
+### 方式 B：手动下载 IPK 安装
+
+从 [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest) 下载对应架构的 3 个 `.ipk` 与 `sha256sums`，复制到路由器校验后一次安装：
+
+```sh
+# 确认架构：opkg print-architecture
+sha256sum -c sha256sums --ignore-missing
+opkg install ./homenet_2.3.1-1_<arch>.ipk \
+  ./homenet-web_2.3.1-1_all.ipk \
+  ./luci-app-homenet_2.3.1-1_all.ipk
+```
+
+- **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件）。
+- **`homenet-web`**（推荐）：独立完整控制台，浏览器打开 `http://<路由器 LAN 地址>:8090/`（详见 [独立控制台文档](/homenet-web)）。
+- **`luci-app-homenet`**（可选）：LuCI 2 内嵌完整控制台，LuCI 1 提供状态卡片与控制台入口。
+
+## 3. 接管现有配置或新建
+
+安装完成后打开控制台 `http://<路由器 LAN 地址>:8090/`（或在 LuCI 2 进入 **服务 → HomeNet**）：
+
+- **已经在用 OpenClash**：点击 **「接管现有配置」**，只读预览每一项迁移结果后一键接管（失败自动撤销，随时可恢复）；或在终端执行：
+  ```sh
+  homenet adopt preview                    # 只读预览并获取确认码
+  homenet adopt apply --confirm <确认码>    # 备份后接管
+  homenet adopt restore                    # 随时恢复接管前的原配置
+  ```
+- **还没有配置**：点击 **「新建配置」**，填入订阅链接后点 **「检查并生效」** 即可。
+
+## 4. 日常运维与回滚
+
+```sh
+homenet                 # 不带参数进入交互菜单
+homenet doctor          # 只读体检（内存、端口、DNS、节点、规则集、安全）
+homenet sync            # 编译意图 → 不变量检查 → 生成暂存代际
+homenet apply           # 事务发布（仅改订阅/规则/策略组时热重载不断网）
+homenet rollback        # 原子回滚到最近一次快照
+homenet tidy            # 预览并清理接管引入的重复规则
+```
+
+## 5. 升级注意事项
+
+::: danger 切勿使用 `--force-*`
+升级软件包时直接执行 `opkg install` 同时升级三个包，**不要**加任何 `--force-*` 参数；若遇到依赖报错，请确认 `homenet-web`（需 `homenet >= 2.3.0`）与后端版本匹配。
+:::
+
+- **sysupgrade**：`homenet` 安装了 `/lib/upgrade/keep.d/homenet`，系统升级时会自动保留 `/etc/homenet/` 中的意图与凭据库。
+- 遇到异常或需要深度排查，请参阅 [故障排查与诊断](/troubleshooting)。
