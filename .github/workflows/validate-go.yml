@@ -197,14 +197,14 @@ jobs:
           echo "IPK_REPRODUCIBLE: $(ls ./ipk/*.ipk | wc -l) homenet IPKs"
 
       - name: Upload SIZE_BASE
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: size-base
           path: size-base.txt
           retention-days: 30
 
       - name: Upload amd64 binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: homenet-amd64
           path: ./homenet-amd64

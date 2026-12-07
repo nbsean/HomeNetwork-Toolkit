@@ -129,7 +129,7 @@ jobs:
           done
           echo "MATCHES_PUBLISHED: $n assets identical to the published $TAG release"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-${{ steps.ref.outputs.tag }}
           path: |
