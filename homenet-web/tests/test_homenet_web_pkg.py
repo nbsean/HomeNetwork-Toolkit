@@ -62,8 +62,9 @@ EXPECTED_PAYLOAD = {
 # Source bytes (readable, with comments). The shipped (stripped) bytes are
 # held to 320 KiB by test_strip_www.py and build-ipk.sh (v2.1.2; 280 KiB before).
 # v2.1.2: source target 336 -> 368 KiB (the shipped cap is the binding one).
-SIZE_TARGET = 368 * 1024
-SIZE_CAP = 384 * 1024
+# v2.3.0: source target 368 -> 400 KiB, cap 384 -> 416 KiB (managed-node card; shipped stays <= 320 KiB).
+SIZE_TARGET = 400 * 1024
+SIZE_CAP = 416 * 1024
 
 REQUIRE_NODE = os.environ.get("REQUIRE_NODE") == "1"
 SVG_NS = "http://www.w3.org/2000/svg"
