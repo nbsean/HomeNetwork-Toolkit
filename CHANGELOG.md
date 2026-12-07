@@ -1,5 +1,27 @@
 # 更新记录
 
+## 2.2.0（2026-12-06）
+
+包版本：`homenet` 2.2.0-1，`homenet-web` 2.2.0-1，`luci-app-homenet` 2.2.0-1（依赖仍为 `homenet (>= 2.1.0)`）。升级不重启代理插件与 dnsmasq。
+
+### homenet
+
+- **识别 VPS 上已有的节点**（新增管理任务 `task_start_vps_discover {vps_id, region, deploy_pat}`）：用一次性部署令牌把只读识别脚本 `discover-nodes.sh` 下发到白名单内的 VPS，找出正在运行的 Xray / v2ray / sing-box 节点（第三方脚本、手工部署和 Docker 容器里的都算）。
+  - 支持：Xray 的 VLESS-Reality、VLESS + TLS（WS / XHTTP）、VMess、Hysteria2；sing-box 的 AnyTLS、Hysteria2、VLESS-Reality、VLESS + TLS（WS）。其他的列出跳过原因。
+  - 只导出客户端连接信息：Reality 公钥在 VPS 本机由私钥换算，私钥、证书、密钥文件不会离开 VPS；自签证书改为固定指纹。除了导出文件，VPS 上的服务、容器和防火墙一律不改。
+  - 结果经过和一键部署导出相同的校验后缓存在路由器上；识别本身不导入、不生效。
+- `nezha_import` 新增参数 `source: "discovered"`，用来导入识别到的节点（与原有导入相同的写入顺序和回滚）；`nezha_status` 列出识别到的节点（名称、协议、端口、是否已导入，不含任何凭据）。命令行新增 `homenet vps discover` 与 `homenet nezha import --source discovered`。新增能力标志 `vps_discover`，接口总数 30 → 31。
+- **Reality 节点适配新版 Xray 服务端**：Xray 26.9.8 起，Reality 服务端要求客户端携带 X25519MLKEM768 密钥交换。自建 Reality 节点现在默认带上（`support-x25519mlkem768`），一键部署安装的 Xray 和这类新服务端恢复可用。节点凭据新增可选字段 `mlkem`（`on` / `off`，缺省为开启），只有很老的 Xray 1.8 服务端需要关闭；识别脚本遇到这类服务端会自动写成关闭。开启时需要代理内核 1.19.9 及以上。
+- **alpha / Smart 内核不再误拒节点**：这类内核没有标准版本号，原来需要较新内核的自建节点（AnyTLS、XHTTP、CA 指纹、ML-KEM）会被直接拒绝。现在改为对每项功能做一次只在内存里的配置预检，全部通过才放行；读得出版本号的内核仍按版本判断。
+
+### homenet-web
+
+- 「维护与同步」每台 VPS 新增「识别已有节点」（选择地区并输入一次性令牌），识别后列出节点，勾选后导入。
+- 「录入节点凭据」对 Reality 节点提供 ML-KEM 开关。
+
+### 其他
+
+- 安装脚本 `scripts/install-openwrt.sh` 新增 `--no-luci` 参数，README 里的备用下载地址改用国内可直连的 `fastly.jsdelivr.net`；GitHub Actions 组件升级到 v7，Playwright 升到 1.65.2。
 ## 2.1.3（2026-12-06）
 
 包版本：`homenet` 2.1.3-1，`homenet-web` 2.1.3-1，`luci-app-homenet` 2.1.3-1（依赖仍为 `homenet (>= 2.1.0)`）。升级不重启代理插件与 dnsmasq。
