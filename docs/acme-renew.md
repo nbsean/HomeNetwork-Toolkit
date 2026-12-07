@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # 自有域名证书自动续期：`vps/acme-renew.sh`
 
-v1.3 B3c 起，`vless-ws-tls` 节点使用的自有域名证书可以在 VPS 上由 `acme-renew.sh` 签发并每天检查续期。脚本只在 VPS 上由管理员手动运行（或由它安装的 systemd 定时器运行），路由器从不执行、也不下发它。路由器侧的续期任务是后续单独的工作。
+v1.3 B3c 起，`vless-ws-tls` 节点使用的自有域名证书可以在 VPS 上由 `acme-renew.sh` 签发并每天检查续期；路由器控制台也已提供「立即续期」（`task_start_acme_renew`）触发同一脚本。脚本只在 VPS 上运行，路由器本身不执行 ACME 客户端。自 v2.3.0 起，续期后除重启宿主机 `homenet-xray-wstls.service` 外，还会自动重启引用该证书的 Docker 节点容器。
 
-*English summary: `acme-renew.sh` runs on the VPS only. It drives an ACME client that the operator installed (acme.sh or lego), writes the pair to `/etc/homenet-xray/tls/<host>.crt|.key` (the path `deploy-node.sh` reads), restarts `homenet-xray-wstls.service` only when the bytes changed, verifies that the unit owns its port, and restores the previous pair if that fails. It never downloads a client, never opens firewall ports and never exports ACME account keys.*
+*English summary: `acme-renew.sh` runs on the VPS only (via its systemd timer, manual invocation, or the router's `task_start_acme_renew` task). It drives an ACME client that the operator installed (acme.sh or lego), writes the pair to `/etc/homenet-xray/tls/<host>.crt|.key`, restarts `homenet-xray-wstls.service` and any Docker node containers using that certificate only when the bytes changed, verifies port ownership, and restores the previous pair if that fails. It never downloads a client, never opens firewall ports and never exports ACME account keys.*
 
 ## 准备
 

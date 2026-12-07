@@ -74,7 +74,7 @@ exec '/var/lib/homenet-deploy/deploy-node.sh' --protocol 'vless-ws-tls' --port '
 ```
 
 - 键名已对照 MetaCubeX/mihomo `adapter/outbound/vless.go` 与 `vmess.go`（`WSOptions`）在 v1.19.2 与 v1.19.34 的源码核实。
-- **XHTTP 的内核门槛**：v1.19.2 至 v1.19.21 的 `VlessOption` 没有 `xhttp-opts`（v1.19.22 起才有）。与 AnyTLS 一样，按 G2 双内核门禁保守要求 **v1.19.34**：已安装内核低于此版本时，编译以 `outbound_core_version` 拒绝；版本不可读时同样拒绝。`ws` 在 v1.19.2 上即可使用，没有额外门槛。
+- **XHTTP 的内核门槛**：v1.19.2 至 v1.19.21 的 `VlessOption` 没有 `xhttp-opts`（v1.19.22 起才有）。与 AnyTLS 一样，按 G2 双内核门禁保守要求 **v1.19.34**：有标准版本号且低于此版本时，编译以 `outbound_core_version` 拒绝；自 v2.2.0 起，对于没有标准版本号的 alpha / Smart 内核改为在内存中做配置预检，通过即放行。`ws` 在 v1.19.2 上即可使用，没有额外门槛。
 - 从不输出 `skip-cert-verify`；`audit_v4` 与生成后的复检对任何带 `skip-cert-verify: true` 的代理，以及没有 `tls: true` 的 `ws` / `xhttp` VLESS 代理报 `tls_bypass`（`fail`）。
 - `intent_get.capabilities.vps_protocols` 含 `vless-ws-tls` 时，后端支持此类型；`contract` 仍为 `2`。
 
