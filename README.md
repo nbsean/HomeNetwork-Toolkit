@@ -21,7 +21,7 @@
 **HomeNetwork-Toolkit** 让你用**声明式意图**管理 OpenWrt 上的 OpenClash（Mihomo 内核）：只需描述想要的策略与分流，由 `homenet` 编译校验，并以**带快照、探活与自动回滚的事务方式**安全发布到路由器。
 
 > [!IMPORTANT]
-> 本项目适合在低内存 OpenWrt 路由器上自维护 OpenClash 的个人用户。它**不是**代理内核、订阅服务或通用防火墙管理器：既不替代 OpenClash / Mihomo，也**从不修改防火墙规则**。
+> 本项目适合在低内存 OpenWrt 路由器上自维护 OpenClash 的个人用户。它**不是**代理内核、订阅服务或通用防火墙管理器：既不替代 OpenClash / Mihomo，也**从不修改路由器防火墙规则**（VPS 侧 Docker 节点管理仅增删带 `homenet:` 标记的节点端口规则，不碰 SSH 及其他规则）。
 
 ## ✨ 核心亮点
 
@@ -138,12 +138,12 @@ homenet tidy            # 预览并清理接管引入的重复规则
 
 | 领域 | 能力说明 |
 |---|---|
-| **声明式编译与凭据隔离** | `intent.json` 零明文凭据，仅引用 `secrets.yaml`；三色 DFS 校验 I-1~I-5 不变量与 C1-C10 规则序；写入带 `.cfg.lock` 与 `base_revision` 乐观锁；`apply --generation` 检测意图/凭据漂移（`E_STALE`） |
+| **声明式编译与凭据隔离** | `intent.json` 零明文凭据，仅引用 `secrets.yaml`；三色 DFS 校验 I-1~I-5 不变量与 C1-C10 规则序；写入带 `.cfg.lock` 与 `base_revision` 乐观锁；`apply --generation` 检测意图/凭据漂移（`E_STALE`）；Reality 节点默认支持 `X25519MLKEM768`（可按节点开关），无标准版本号的 alpha / Smart 内核通过内存配置预检放行 |
 | **事务发布、热重载与回滚** | 白名单快照（附 `.sha256`）+ pending 标记 + 探活；仅改订阅/节点/策略组/规则时经内核控制器热重载，不重启 OpenClash 与 dnsmasq；退出码明确区分成功(`0`) / 预检失败(`1`) / 已回滚(`2`) / 回滚失败(`3`) |
 | **订阅状态与故障切换** | 控制台实时展示订阅在线节点数、更新时间、流量与到期预警并支持单订阅手动热更新；中转节点自动经前置组故障切换；代理全挂时内核规则集/地理数据下载自动直连 |
 | **规则集与地理数据更新** | 「自定义规则集」支持添加、批量导入、停用与排序（私密链接入凭据库）；每周自动热更新 GeoIP / GeoSite 及 Smart 内核 LightGBM 模型，失败保留旧文件不循环重试 |
 | **外部回连与三段隔离** | `local` / `public`（强制加密）监听器各自独立 `sub-rules`，三段隔离私网与路由器地址；支持 `inbound rotate` / `export`（不含服务端私钥） |
-| **Nezha V2 与 VPS 一键部署** | 只读 PAT 限定 4 个封闭 MCP 工具与服务器白名单；`homenet vps deploy` 通过标准输入读取一次性 PAT，在 VPS 安装校验 SHA256 的 Xray（VLESS-Reality / Hysteria2），支持 `--remove` / `--uninstall` 清理 |
+| **Nezha V2 与 VPS 统一节点管理** | 只读 PAT 限定 4 个封闭 MCP 工具与服务器白名单；一次性部署 PAT 仅经标准输入传入，支持 Docker 托管（每节点独立容器、443 共享端口只读 SNI 分流、接管/编辑/还原、内核滚动升级）、宿主机一键部署及已有第三方节点识别（`homenet vps discover`），详见 [docs/vps-nodes.md](docs/vps-nodes.md) |
 | **多入口控制台与体检** | `homenet-web`（独立 LAN 控制台，中英双语）、`luci-app-homenet`（LuCI 1/2 双外壳）、`homenet-serve`（可选独立 REST+SSE 服务，随 Release 附件发布）；`homenet doctor` 只读体检与 Smart 改写 / DNS 跟随漂移检测 |
 
 > 完整版本演进与历史细节请查阅 [CHANGELOG.md](CHANGELOG.md)。
@@ -228,7 +228,7 @@ flowchart TD
 |---|---|
 | 快照与回滚 | 存放在 `/root/openclash_backups/openclash-backup-<时间>-<pid>-<8hex>.tar.gz`（附 `.sha256`，权限 `0600`，默认保留 2 份），不写 `/tmp`；失败或收到 `SIGINT/SIGTERM` 自动回滚 |
 | 凭据与脱敏 | `/etc/homenet`、`sec_providers`、Nezha 缓存为 `0700`，凭据文件 `0600` 原子写入并拒绝软链；秘密绝不经命令行参数传递，读接口与 CLI 输出强制经脱敏校验 |
-| 网络边界 | `public` 入站仅允许加密协议并强制三段隔离；`homenet doctor` 检查管理 API 绑定与密钥强度；工具**从不修改防火墙** |
+| 网络边界 | `public` 入站仅允许加密协议并强制三段隔离；`homenet doctor` 检查管理 API 绑定与密钥强度；工具**从不修改路由器防火墙**（VPS 节点管理仅维护带 `homenet:` 标记的端口规则） |
 | 仓库红线 | 严禁提交真实 IP、UUID、私钥、订阅链接、面板密码或 PAT；[.gitignore](.gitignore) 与 [validate.yml](.github/workflows/validate.yml) 双重拦截。详见 [SECURITY.md](SECURITY.md) |
 
 ---

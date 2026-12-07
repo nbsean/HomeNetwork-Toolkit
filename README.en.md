@@ -21,7 +21,7 @@
 **HomeNetwork-Toolkit** brings **declarative intent management** to OpenClash (Mihomo core) on OpenWrt routers. Describe the policy you want; `homenet` compiles and verifies it, then publishes it to your router inside a **snapshot-backed, probed, auto-rolling-back transaction**.
 
 > [!IMPORTANT]
-> Built for individuals running OpenClash on low-memory OpenWrt routers. It is **not** a proxy core, subscription service, or general firewall manager: it never replaces OpenClash or Mihomo, and **never modifies firewall rules**.
+> Built for individuals running OpenClash on low-memory OpenWrt routers. It is **not** a proxy core, subscription service, or general firewall manager: it never replaces OpenClash or Mihomo, and **never modifies router firewall rules** (VPS-side Docker node management only adds/removes port rules tagged `homenet:`, leaving SSH and all other rules untouched).
 
 ## ✨ Highlights
 
@@ -138,12 +138,12 @@ homenet tidy            # preview and remove duplicate rules left over from adop
 
 | Area | Capabilities |
 |---|---|
-| **Declarative Compiler & Vault** | Zero plaintext secrets in `intent.json` (references `secrets.yaml` only); 3-color DFS invariant checks (I-1..I-5) and C1–C10 rule ordering; `.cfg.lock` + `base_revision` optimistic concurrency; stale-generation guard (`E_STALE`) |
+| **Declarative Compiler & Vault** | Zero plaintext secrets in `intent.json` (references `secrets.yaml` only); 3-color DFS invariant checks (I-1..I-5) and C1–C10 rule ordering; `.cfg.lock` + `base_revision` optimistic concurrency; stale-generation guard (`E_STALE`); Reality nodes default to `X25519MLKEM768` (configurable per node), and alpha/Smart cores without standard version numbers are verified via in-memory config probes |
 | **Transactional Apply & Rollback** | Allowlisted snapshots (with `.sha256`), pending markers, and health probes; hot-reload via core controller without restarting OpenClash or dnsmasq for routine edits; clear exit codes (`0` ok, `1` preflight/error, `2` rolled back, `3` rollback failed) |
 | **Subscription Status & Failover** | Live node counts, update timestamps, traffic/expiry warnings, and per-subscription manual hot-refresh; relay failover across subscriptions; direct fallback for core rule-set/geo downloads when all proxies are down |
 | **Rule Sets & Geo/Model Updates** | Custom rule sets with add, batch import, disable, and ordering (private URLs stored in vault); weekly hot updates for GeoIP/GeoSite and Smart-core LightGBM models without restart |
 | **Isolated Inbound Listeners** | `local` and `public` (encrypted-only) listeners with per-listener `sub-rules` and 3-stage LAN/router isolation; `inbound rotate` & `export` (never exports server private keys) |
-| **Nezha V2 & One-Click VPS Deploy** | Read-only PAT limited to 4 closed MCP tools and a server allowlist; `homenet vps deploy` reads a one-shot PAT via stdin to install SHA256-verified Xray (VLESS-Reality / Hysteria2) on VPS, with idempotent `--remove` / `--uninstall` |
+| **Nezha V2 & Unified VPS Node Management** | Read-only PAT limited to 4 closed MCP tools and a server allowlist; one-shot deploy PAT read via stdin; unified management for Docker-hosted nodes (one container per node, shared port 443 read-only SNI routing, adopt/edit/restore, rolling core upgrades), one-click host deployments, and existing third-party node discovery (`homenet vps discover`) — see [docs/vps-nodes.md](docs/vps-nodes.md) |
 | **Consoles & Diagnostics** | `homenet-web` (standalone LAN console, ZH/EN), `luci-app-homenet` (LuCI 1/2), optional `homenet-serve` (REST+SSE binary in Release assets); `homenet doctor` diagnostics and Smart/DNS drift detection |
 
 > See [CHANGELOG.md](CHANGELOG.md) for full release history and known issues.
@@ -228,7 +228,7 @@ flowchart TD
 |---|---|
 | Snapshots & Rollback | Stored under `/root/openclash_backups/openclash-backup-<time>-<pid>-<8hex>.tar.gz` (`.sha256`, mode `0600`, keeps 2 by default), never in `/tmp`; automatic rollback on error or `SIGINT/SIGTERM` |
 | Credentials & Redaction | `/etc/homenet`, `sec_providers`, and Nezha cache are `0700`; credential files `0600` written atomically with symlink rejection. Secrets are never passed via CLI arguments; read/CLI outputs are redaction-checked |
-| Network Boundaries | `public` inbound requires encrypted protocols with 3-stage isolation; `homenet doctor` checks management API bind/secret strength; firewall rules are **never** modified |
+| Network Boundaries | `public` inbound requires encrypted protocols with 3-stage isolation; `homenet doctor` checks management API bind/secret strength; router firewall rules are **never** modified (VPS node management only manages port rules tagged `homenet:`) |
 | Repository Hygiene | Real IPs, UUIDs, private keys, subscription URLs, passwords, and PATs are strictly forbidden and blocked by [.gitignore](.gitignore) and [validate.yml](.github/workflows/validate.yml). See [SECURITY.md](SECURITY.md) |
 
 ---
