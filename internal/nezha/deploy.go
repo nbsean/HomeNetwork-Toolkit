@@ -160,6 +160,8 @@ func (r DeployRequest) Validate() string {
 		return "vps_id"
 	case r.Mode == RenewMode:
 		return r.validateRenew()
+	case r.Mode == DiscoverMode: // v2.2.0
+		return r.validateDiscover()
 	case r.Force:
 		return "force"
 	case r.Mode != "":
@@ -188,6 +190,9 @@ func (r DeployRequest) Params() map[string]string {
 	if r.Mode == RenewMode {
 		p["host"], p["force"] = r.Host, strconv.FormatBool(r.Force)
 	}
+	if r.Mode == DiscoverMode { // v2.2.0: vps_id, region, mode only
+		return map[string]string{"vps_id": strconv.Itoa(r.VPSID), "region": r.Region, "mode": r.Mode}
+	}
 	if r.Mode != "" {
 		p["mode"] = r.Mode
 	} else if r.Protocol == DeployWSTLS {
@@ -204,6 +209,10 @@ func ParseDeployParams(p map[string]string) (DeployRequest, bool) {
 	r := DeployRequest{VPSID: id, Port: port, Protocol: p["protocol"], SNI: p["sni"], Dest: p["dest"],
 		NodeName: p["node_name"], Region: p["region"], AutoImport: auto, Mode: p["mode"],
 		Host: p["host"], Path: p["path"], Transport: p["transport"]}
+	if r.Mode == DiscoverMode { // v2.2.0
+		d := DeployRequest{VPSID: id, Region: p["region"], Mode: DiscoverMode}
+		return d, e1 == nil && len(p) == 3 && d.Validate() == ""
+	}
 	n := 8
 	if r.Mode == RenewMode {
 		f, err := strconv.ParseBool(p["force"])
@@ -232,6 +241,8 @@ func renderCommand(r DeployRequest) (string, bool) {
 	switch r.Mode {
 	case RenewMode:
 		return renewCommand(r), true
+	case DiscoverMode: // v2.2.0
+		return discoverCommand(r), true
 	case CleanupUninstall:
 		return "exec '" + RemoteScript + "' --uninstall", true
 	case CleanupRemove:
@@ -345,6 +356,11 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 			return stageFail(ctx, i+1, reason)
 		}
 		s.logf(st.done)
+	}
+	if s.Req.Mode == DiscoverMode { // v2.2.0: stage 4 reads the discovery export with the deploy PAT
+		out := s.discoverFinish(ctx, d)
+		clear(s.PAT)
+		return out
 	}
 	clear(s.PAT)
 	if s.Req.Mode == RenewMode {

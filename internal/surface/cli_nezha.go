@@ -30,7 +30,7 @@ func cmdNezha(c *cli, args []string) int {
 			return cliNezhaExport(c, p)
 		}
 	}
-	c.err("用法: homenet nezha status | nezha pull | nezha import|export --vps <id> [--node <name>...]")
+	c.err("用法: homenet nezha status | nezha pull | nezha import|export --vps <id> [--node <name>...] [--source export|discovered]")
 	return 1
 }
 
@@ -72,6 +72,11 @@ func nezhaImportFlags(args []string) (map[string]any, bool) {
 			p["vps_id"] = json.Number(v)
 		case "--node":
 			nodes = append(nodes, v)
+		case "--source": // v2.2.0: export (default) | discovered
+			if _, dup := p["source"]; dup {
+				return nil, false
+			}
+			p["source"] = v
 		default:
 			return nil, false
 		}

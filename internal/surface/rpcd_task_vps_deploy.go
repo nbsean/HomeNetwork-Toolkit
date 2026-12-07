@@ -35,10 +35,11 @@ import (
 // nothing is applied and router-side nodes are kept (router_nodes_left).
 
 const (
-	vpsDeployMethod  = "task_start_vps_deploy"
-	vpsCleanupMethod = "task_start_vps_cleanup"
-	vpsRenewMethod   = "task_start_acme_renew"
-	codeConfirm      = "E_CONFIRM"
+	vpsDeployMethod   = "task_start_vps_deploy"
+	vpsCleanupMethod  = "task_start_vps_cleanup"
+	vpsRenewMethod    = "task_start_acme_renew"
+	vpsDiscoverMethod = "task_start_vps_discover" // v2.2.0
+	codeConfirm       = "E_CONFIRM"
 )
 
 // vpsDeployCommon are the deploy keys shared by every protocol; each
@@ -78,6 +79,13 @@ var vpsCleanupParams = map[string]paramSpec{
 // export, else E_VALIDATION host), force (renew --force, operator-only:
 // CA rate limit), deploy_pat. No confirm: a renewal is non-destructive
 // (the VPS keeps the old pair unless the new one is complete).
+// vpsDiscoverParams (v2.2.0, task_start_vps_discover, admin): vps_id
+// (whitelisted, else E_NOT_FOUND), region (every discovered node's region),
+// deploy_pat (one-time: the discovery needs fs.write + server.exec).
+var vpsDiscoverParams = map[string]paramSpec{
+	"vps_id": {kindInt, true}, "region": {kindString, true}, "deploy_pat": {kindString, true},
+}
+
 var vpsRenewParams = map[string]paramSpec{
 	"vps_id": {kindInt, true}, "host": {kindString, false}, "force": {kindBool, false}, "deploy_pat": {kindString, true},
 }
@@ -87,8 +95,9 @@ func vpsDeploySignatures() map[string]any {
 		"vps_id": 0, "protocol": "string", "port": 0, "sni": "string", "dest": "string",
 		"host": "string", "path": "string", "transport": "string", // B2: vless-ws-tls
 		"node_name": "string", "region": "string", "auto_import": true, "deploy_pat": "string"},
-		vpsCleanupMethod: map[string]any{"vps_id": 0, "mode": "string", "protocol": "string", "confirm": "string", "deploy_pat": "string"},
-		vpsRenewMethod:   map[string]any{"vps_id": 0, "host": "string", "force": true, "deploy_pat": "string"}} // B3b
+		vpsCleanupMethod:  map[string]any{"vps_id": 0, "mode": "string", "protocol": "string", "confirm": "string", "deploy_pat": "string"},
+		vpsRenewMethod:    map[string]any{"vps_id": 0, "host": "string", "force": true, "deploy_pat": "string"}, // B3b
+		vpsDiscoverMethod: map[string]any{"vps_id": 0, "region": "string", "deploy_pat": "string"}}              // v2.2.0
 }
 
 func callVPSDeploy() int { return callVPSTask(vpsDeployMethod) }
@@ -181,6 +190,8 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 	switch method {
 	case vpsRenewMethod:
 		spec = vpsRenewParams
+	case vpsDiscoverMethod: // v2.2.0
+		spec = vpsDiscoverParams
 	case vpsDeployMethod:
 		spec = vpsDeploySpec(vals["protocol"])
 	}
@@ -215,6 +226,8 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 	} else if method == vpsRenewMethod {
 		force, _ := vals["force"].(bool)
 		req = nezha.DeployRequest{VPSID: num("vps_id"), Mode: nezha.RenewMode, Host: str("host"), Force: force}
+	} else if method == vpsDiscoverMethod {
+		req = nezha.DeployRequest{VPSID: num("vps_id"), Mode: nezha.DiscoverMode, Region: str("region")}
 	}
 	if f := req.Validate(); f != "" {
 		return req, nil, f, true
@@ -240,6 +253,8 @@ func vpsActionOf(mode string) string {
 		return "vps_deploy"
 	case nezha.RenewMode:
 		return "vps_renew"
+	case nezha.DiscoverMode: // v2.2.0
+		return "vps_discover"
 	}
 	return "vps_cleanup"
 }

@@ -529,7 +529,10 @@
         id: v.vps_id, name: '', status: v.status === 'online' ? 'online' : 'offline', reason: v.reason || '',
         load: v.last_ok_at ? '最近成功 ' + v.last_ok_at : '—', ip_masked: '',
         managed: uniq(((v.export && v.export.nodes) || []).map(x => x.protocol).filter(Boolean)),
-        hosts: uniq(((v.export && v.export.nodes) || []).filter(x => x.protocol === 'vless-ws-tls' && x.host).map(x => x.host))
+        hosts: uniq(((v.export && v.export.nodes) || []).filter(x => x.protocol === 'vless-ws-tls' && x.host).map(x => x.host)),
+        /* v2.2.0: nodes found by 识别已有节点 (names, protocols, ports, imported flag only) */
+        discovered: v.discovered ? { at: v.discovered.generated_at || '', nodes: (v.discovered.nodes || []).map(x => ({
+          name: x.name, region: x.region, protocol: x.protocol, port: x.port, imported: !!x.imported })) } : null
       }))
     };
   }
@@ -653,6 +656,7 @@
           if (p.mode === 'remove') o.protocol = p.protocol;
           return o;
         }
+        case 'task_start_vps_discover': return { vps_id: p.vps_id, region: p.region, deploy_pat: p.pat }; // v2.2.0
         case 'task_start_acme_renew': {
           const o = { vps_id: p.vps_id, deploy_pat: p.pat };
           if (p.host) o.host = p.host;

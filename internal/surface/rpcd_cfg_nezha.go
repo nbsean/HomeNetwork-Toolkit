@@ -20,13 +20,13 @@ import (
 var cfgNezhaMethods = map[string]cfgMethod{
 	"nezha_status": {params: map[string]paramSpec{}, run: runNezhaStatus},
 	"nezha_import": {write: true, run: runNezhaImport, params: map[string]paramSpec{
-		"vps_id": {kindInt, true}, "nodes": {kindArray, false}}},
+		"vps_id": {kindInt, true}, "nodes": {kindArray, false}, "source": {kindString, false}}}, // v2.2.0: + source
 }
 
 func nezhaSignatures() map[string]any {
 	return map[string]any{
 		"nezha_status": map[string]any{},
-		"nezha_import": map[string]any{"vps_id": 0, "nodes": []any{}},
+		"nezha_import": map[string]any{"vps_id": 0, "nodes": []any{}, "source": "string"},
 	}
 }
 
@@ -55,6 +55,30 @@ func runNezhaStatus(_ map[string]any) map[string]any {
 	return out
 }
 
+// discoveredMeta (v2.2.0) is the non-secret summary of the cached discovery
+// export of one VPS: names, regions, protocols, ports and whether each node
+// is already imported. nil when there is none.
+func discoveredMeta(id int, doc map[string]any) map[string]any {
+	e, reject, err := nezha.ReadDiscovered(cfgDir(), id)
+	if err != nil || reject != "" {
+		return nil
+	}
+	have := map[string]bool{}
+	nodes, _ := doc["self_nodes"].([]any)
+	for _, x := range nodes {
+		if m, ok := x.(map[string]any); ok {
+			s, _ := m["id"].(string)
+			have[s] = true
+		}
+	}
+	list := []any{}
+	for _, n := range e.Nodes {
+		list = append(list, map[string]any{"name": n.Name, "region": n.Region, "protocol": n.Fields["protocol"],
+			"port": n.Fields["port"], "imported": have[nezha.NodeID(id, n.Name)]})
+	}
+	return map[string]any{"generated_at": e.GeneratedAt, "nodes": list}
+}
+
 // vpsStatus is one whitelisted VPS: the cached state when present (never
 // pulled: unknown), plus whether a cached export still validates.
 func vpsStatus(st nezha.State, id int) map[string]any {
@@ -67,11 +91,15 @@ func vpsStatus(st nezha.State, id int) map[string]any {
 		"vps_id": id, "status": e.Status, "reason": nullable(e.Reason),
 		"last_pull_at": nullable(e.LastPullAt), "last_ok_at": nullable(e.LastOKAt),
 		"export_available": err == nil && reject == "", "export_reject": nullable(e.Reject), "export": e.Export,
+		"discovered": discoveredMeta(id, readCfgView().Loaded.Doc), // v2.2.0
 	}
 }
 
-// nezhaImportArgs validates {vps_id, nodes?}.
+// nezhaImportArgs validates {vps_id, nodes?, source?}.
 func nezhaImportArgs(p map[string]any) (int, []string, map[string]any) {
+	if s, has := p["source"]; has && s != "export" && s != "discovered" { // v2.2.0
+		return 0, nil, cfgValidation(vault.ValidationErrors{{Path: "source", Code: vault.CodeEnum}})
+	}
 	id, err := strconv.Atoi(p["vps_id"].(json.Number).String())
 	if err != nil || id < 1 {
 		return 0, nil, cfgValidation(vault.ValidationErrors{{Path: "vps_id", Code: vault.CodeRange}})
@@ -93,12 +121,13 @@ func runNezhaImport(p map[string]any) map[string]any {
 	if e != nil {
 		return e
 	}
-	return withVault(func(tx *cfgTx) map[string]any { return importLocked(tx, id, names) })
+	discovered := p["source"] == "discovered" // v2.2.0
+	return withVault(func(tx *cfgTx) map[string]any { return importLocked(tx, id, names, discovered) })
 }
 
 // importLocked runs under .cfg.lock: plan, validate the merged intent,
 // write secrets.yaml, then intent.json (rollback of the vault on failure).
-func importLocked(tx *cfgTx, id int, names []string) map[string]any {
+func importLocked(tx *cfgTx, id int, names []string, discovered bool) map[string]any {
 	cur, err := intent.Load(tx.dir, tx.st)
 	switch {
 	case err != nil || !cur.Present || !cur.Valid:
@@ -106,7 +135,11 @@ func importLocked(tx *cfgTx, id int, names []string) map[string]any {
 	case !hasInt(nezha.SectionOf(cur.Doc).Whitelist, id):
 		return cfgValidation(vault.ValidationErrors{{Path: "vps_id", Code: vault.CodeEnum}})
 	}
-	exp, reject, err := nezha.ReadExport(tx.dir, id)
+	read := nezha.ReadExport
+	if discovered { // v2.2.0: the cached discovery export (same validation)
+		read = nezha.ReadDiscovered
+	}
+	exp, reject, err := read(tx.dir, id)
 	switch {
 	case err != nil:
 		return cfgErr(codeNotFound)
@@ -133,7 +166,11 @@ func importLocked(tx *cfgTx, id int, names []string) map[string]any {
 		_ = tx.save()
 		return cfgErr(codeInternal)
 	}
-	return map[string]any{"revision": cur.Revision + 1, "vps_id": id, "imported": plannedIDs(plan)}
+	out := map[string]any{"revision": cur.Revision + 1, "vps_id": id, "imported": plannedIDs(plan)}
+	if discovered {
+		out["source"] = "discovered"
+	}
+	return out
 }
 
 // putPlanned stores the planned node credentials in memory and returns the

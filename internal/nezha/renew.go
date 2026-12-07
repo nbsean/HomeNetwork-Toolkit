@@ -66,8 +66,11 @@ func renewCommand(r DeployRequest) string {
 
 // remote / scriptRel / done select the script of the request's mode.
 func (r DeployRequest) remote() string {
-	if r.Mode == RenewMode {
+	switch r.Mode {
+	case RenewMode:
 		return RemoteAcme
+	case DiscoverMode: // v2.2.0
+		return RemoteDiscover
 	}
 	return RemoteScript
 }
@@ -75,15 +78,21 @@ func (r DeployRequest) remote() string {
 // ScriptPath is the packaged script (below the share directory) of the
 // request's mode.
 func (r DeployRequest) ScriptPath() string {
-	if r.Mode == RenewMode {
+	switch r.Mode {
+	case RenewMode:
 		return AcmeScriptRel
+	case DiscoverMode: // v2.2.0
+		return DiscoverScriptRel
 	}
 	return ScriptRel
 }
 
 func (r DeployRequest) done() string {
-	if r.Mode == RenewMode {
+	switch r.Mode {
+	case RenewMode:
 		return acmeDone
+	case DiscoverMode: // v2.2.0
+		return discoverDone
 	}
 	return doneMarker
 }

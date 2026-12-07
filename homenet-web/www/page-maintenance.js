@@ -46,6 +46,68 @@
   }
   function patOk(v) { return /^nzp_[A-Za-z0-9_-]{16,256}$/.test(v || ''); }
 
+  /* ---------------------------------------------------------------- v2.2.0: discover existing nodes
+     识别已有节点 pushes a read-only discovery script to the VPS (one-time PAT, same safeguards as the
+     one-click deploy). It reads the proxies already running there (third-party scripts, hand-made
+     services, Docker containers) and exports only their client side; private keys never leave the
+     VPS. The nodes found are listed here; importing them is a separate, explicit step. */
+  const DISC_PROTO_ZH = { 'vless-reality': 'VLESS-Reality', 'vless-ws-tls': 'VLESS + TLS（WS / XHTTP）', vmess: 'VMess', hysteria2: 'Hysteria2', anytls: 'AnyTLS' };
+  function discSource(name) { return /^dk_/.test(name) ? 'Docker' : '宿主机'; }
+  function discoveredBlock(v) {
+    const d = v.discovered;
+    if (!d || !d.nodes.length) return '';
+    const left = d.nodes.filter(n => !n.imported).length;
+    return '<div class="item-meta disc-list" id="disc_' + esc(v.id) + '">已识别 ' + d.nodes.length + ' 个节点' + (left ? '（' + left + ' 个未导入）' : '（均已导入）') + '：' +
+      d.nodes.map(n => '<span class="pill' + (n.imported ? ' green' : '') + '">' + esc((DISC_PROTO_ZH[n.protocol] || n.protocol) + ' · ' + n.port + ' · ' + discSource(n.name)) + '</span>').join(' ') +
+      (left ? ' <button type="button" class="btn ghost sm btn-disc-imp" data-id="' + esc(v.id) + '">导入</button>' : '') + '</div>';
+  }
+  function openDiscover(vpsId) {
+    let pat = '', region = 'US';
+    openModal('识别已有节点 · VPS #' + vpsId,
+      '<div class="notice" style="margin-bottom:12px;"><span>在 VPS 上运行一次只读识别：查找第三方脚本、手工部署和 Docker 容器里正在运行的 Xray / sing-box 节点，只导出客户端连接信息（服务端私钥不离开 VPS），不修改 VPS 上的任何服务、容器或防火墙。识别后再选择要导入的节点。</span></div>' +
+      '<div class="field"><label class="field-label" for="dsRegion">节点地区</label><select class="select" id="dsRegion">' +
+        REGION_CODES.map(r => '<option value="' + r + '"' + (r === region ? ' selected' : '') + '>' + esc(REGION_ZH[r] || r) + '</option>').join('') + '</select></div>' +
+      patField('dsPat', ''),
+      '<button type="button" class="btn" data-close>取消</button><button type="button" class="btn primary" id="dsGo" disabled>开始识别</button>',
+      () => {
+        $('dsRegion').addEventListener('change', (e) => { region = e.target.value; });
+        $('dsPat').addEventListener('input', (e) => { pat = e.target.value; $('dsGo').disabled = !patOk(pat); });
+        $('dsGo').addEventListener('click', () => {
+          const p = { vps_id: vpsId, region: region, pat: pat };
+          pat = '';
+          closeModal();
+          runTask('识别已有节点 · VPS #' + vpsId, 'task_start_vps_discover', p, {
+            onDone: (snap) => {
+              const n = snap.result && snap.result.data ? snap.result.data.exported : null;
+              toast(snap.state === 'ok' ? (n ? '识别到 ' + n + ' 个可用节点，可在列表中导入' : '没有识别到可导入的节点') : '识别未成功');
+            }
+          }).catch(showError);
+        });
+      }, () => { pat = ''; });
+  }
+  function openDiscoverImport(vpsId) {
+    const v = (S.nezha.vps || []).find(x => x.id === vpsId);
+    const nodes = v && v.discovered ? v.discovered.nodes : [];
+    openModal('导入已识别的节点',
+      '<div class="card-sub" style="margin-bottom:10px;">勾选要导入的节点；导入后作为自建节点出现在「线路与分流」，需要再「检查并生效」。已导入的同名节点会被覆盖。</div>' +
+      '<div class="field">' + nodes.map((n, i) => '<label class="check-pill block"><input type="checkbox" id="diN' + i + '"' + (n.imported ? '' : ' checked') + '><span>' +
+        esc((DISC_PROTO_ZH[n.protocol] || n.protocol) + ' · 端口 ' + n.port + ' · ' + discSource(n.name) + ' · ' + (REGION_ZH[n.region] || n.region)) + (n.imported ? '（已导入）' : '') + '</span></label>').join('') + '</div>' +
+      '<div class="field-err" id="diE" style="display:none;"></div>',
+      '<button type="button" class="btn" data-close>取消</button><button type="button" class="btn primary" id="diGo">导入</button>',
+      () => {
+        $('diGo').addEventListener('click', async () => {
+          const names = nodes.filter((n, i) => $('diN' + i).checked).map(n => n.name);
+          if (!names.length) { const e = $('diE'); e.style.display = ''; e.textContent = '请至少选择一个节点'; return; }
+          $('diGo').disabled = true;
+          try {
+            await H.api.mutate('nezha_import', { vps_id: vpsId, nodes: names, source: 'discovered' });
+            closeModal(); toast('已导入 ' + names.length + ' 个节点；请在「线路与分流」放入落地池后检查并生效');
+            await refreshAfterTask();
+          } catch (e) { $('diGo').disabled = false; showError(e); }
+        });
+      });
+  }
+
   function openDeploy(vpsId, preset) {
     preset = preset || {};
     const protos = capList('vps_protocols').length ? capList('vps_protocols') : ['hy2', 'vless-reality'];
@@ -476,8 +538,10 @@
           '<div class="row-list">' + nz.vps.map(v =>
             '<div class="item-row"><div class="item-main"><div class="item-title"><span class="dot ' + (v.status === 'online' ? 'green' : 'red') + '"></span>' +
               '<span>#' + esc(v.id) + (v.name ? ' ' + esc(v.name) : '') + '</span><span class="pill ' + (v.status === 'online' ? 'green' : 'amber') + '">' + (v.status === 'online' ? '在线' : '离线') + '</span></div>' +
-              '<div class="item-meta">' + esc(v.load) + ' · 受管服务：' + esc(v.managed.length ? v.managed.map(p => PROTO_ZH[p] || p).join('、') : '无') + '</div></div>' +
-              '<div class="item-actions"><button type="button" class="btn sm btn-dep" data-id="' + esc(v.id) + '">部署</button>' +
+              '<div class="item-meta">' + esc(v.load) + ' · 受管服务：' + esc(v.managed.length ? v.managed.map(p => PROTO_ZH[p] || p).join('、') : '无') + '</div>' +
+              discoveredBlock(v) + '</div>' +
+              '<div class="item-actions">' + (hasCap('vps_discover') ? '<button type="button" class="btn ghost sm btn-disc" data-id="' + esc(v.id) + '">识别已有节点</button>' : '') +
+                '<button type="button" class="btn sm btn-dep" data-id="' + esc(v.id) + '">部署</button>' +
                 (cleanupOn ? '<button type="button" class="btn ghost danger-text sm btn-cln" data-id="' + esc(v.id) + '">清理</button>' : '') +
               '</div></div>').join('') + '</div>' +
         '</section>' +
@@ -521,6 +585,8 @@
     $('btnDeploy').addEventListener('click', () => openDeploy());
     document.querySelectorAll('.btn-dep').forEach(b => b.addEventListener('click', () => openDeploy(Number(b.dataset.id))));
     document.querySelectorAll('.btn-cln').forEach(b => b.addEventListener('click', () => openCleanup(Number(b.dataset.id))));
+    document.querySelectorAll('.btn-disc').forEach(b => b.addEventListener('click', () => openDiscover(Number(b.dataset.id))));
+    document.querySelectorAll('.btn-disc-imp').forEach(b => b.addEventListener('click', () => openDiscoverImport(Number(b.dataset.id))));
     document.querySelectorAll('.btn-renew').forEach(b => b.addEventListener('click', () => openRenew(ac.hosts[Number(b.dataset.idx)])));
     const cr = $('btnCaReplace'); if (cr) cr.addEventListener('click', openCaReplace);
     document.querySelectorAll('.btn-rb').forEach(b => b.addEventListener('click', () => openRollback(b.dataset.id)));

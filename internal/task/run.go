@@ -47,6 +47,8 @@ var windDown = map[string]time.Duration{
 	"vps_cleanup": 0,
 	// B3b: the renew writes nothing on the router either.
 	"vps_renew": 0,
+	// v2.2.0: the discovery writes nothing on the router but its cache file.
+	"vps_discover": 0,
 	// v1.6.0 PR D: adoption writes live state like apply.
 	"adopt":         windDownCap,
 	"adopt_restore": windDownCap,

@@ -33,9 +33,10 @@ import (
 // and renamed atomically, so that overlap is harmless (the VPS-side script
 // serialises renew and cleanup itself).
 var actionLockNames = map[string]string{
-	"vps_deploy":  "vps-deploy.lock",
-	"vps_cleanup": "vps-cleanup.lock",
-	"vps_renew":   "vps-renew.lock",
+	"vps_deploy":   "vps-deploy.lock",
+	"vps_cleanup":  "vps-cleanup.lock",
+	"vps_renew":    "vps-renew.lock",
+	"vps_discover": "vps-discover.lock", // v2.2.0
 }
 
 // reasonActionBusy is the task reason of a runner whose action lock is held.

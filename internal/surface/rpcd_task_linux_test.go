@@ -147,7 +147,7 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	var m map[string]map[string]any                                 // T-C V2-1: values may be int / table
-	if err := json.Unmarshal(out, &m); err != nil || len(m) != 30 { // v2.1.3: + sub_status, task_start_sub_update (30)  // v2.0.0: - audit, + task_start_data_refresh (28)  // v1.6.0 PR D: 26 -> 28  // v1.6.0 PR C: 25 -> 26  // v1.5.0 PR L: 23 -> 25 // T-C V2-1: 8 -> 13  // T-C V2-2: 13 -> 15  // T-C V2-3: 15 -> 17  // T-C V2-4: 17 -> 20  // T-C V2-5: 20 -> 21  // B4: 21 -> 22  // v1.3 B3b: 22 -> 23
+	if err := json.Unmarshal(out, &m); err != nil || len(m) != 31 { // v2.2.0: + task_start_vps_discover (31)  // v2.1.3: + sub_status, task_start_sub_update (30)  // v2.0.0: - audit, + task_start_data_refresh (28)  // v1.6.0 PR D: 26 -> 28  // v1.6.0 PR C: 25 -> 26  // v1.5.0 PR L: 23 -> 25 // T-C V2-1: 8 -> 13  // T-C V2-2: 13 -> 15  // T-C V2-3: 15 -> 17  // T-C V2-4: 17 -> 20  // T-C V2-5: 20 -> 21  // B4: 21 -> 22  // v1.3 B3b: 22 -> 23
 		t.Fatalf("list: %s", out)
 	}
 	if m["task_start_rollback"]["snapshot"] != "string" || m["task_status"]["task_id"] != "string" || len(m["task_start_rollback"]) != 1 || len(m["task_status"]) != 1 {
@@ -183,9 +183,9 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		"inbound_rotate": {"ref": isStr, "protocol": isStr, "ss_cipher": isStr}, // T-C V2-3
 		"inbound_export": {"listener_id": isStr, "endpoint_override": isTable},  // T-C V2-3
 
-		"nezha_status":          {},                                // T-C V2-4
-		"task_start_nezha_pull": {},                                // T-C V2-4
-		"nezha_import":          {"vps_id": isInt, "nodes": isArr}, // T-C V2-4
+		"nezha_status":          {},                                                 // T-C V2-4
+		"task_start_nezha_pull": {},                                                 // T-C V2-4
+		"nezha_import":          {"vps_id": isInt, "nodes": isArr, "source": isStr}, // T-C V2-4; v2.2.0: + source
 
 		"task_start_vps_deploy": {"vps_id": isInt, "protocol": isStr, "port": isInt, "sni": isStr, "dest": isStr, // T-C V2-5
 			"host": isStr, "path": isStr, "transport": isStr, // v1.3 B2 (T-C): vless-ws-tls, additive

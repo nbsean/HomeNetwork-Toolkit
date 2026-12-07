@@ -34,6 +34,8 @@ type deployPanel struct {
 	wrote    string // fs.write path (B3b)
 	longs    []bool
 	delay    map[string]time.Duration // per tool, honours ctx
+	disc     string                   // v2.2.0: content served by fs.read of DiscoveredPath ("" = tool error)
+	reads    []string                 // v2.2.0: fs.read paths
 }
 
 func (p *deployPanel) call(ctx context.Context, url string, tok, body []byte, long bool) (platform.RPCReply, error) {
@@ -75,7 +77,7 @@ func (p *deployPanel) call(ctx context.Context, url string, tok, body []byte, lo
 		p.wrote, _ = req.Params.Args["path"].(string)
 		// S2-A: only the staging names are ever written; the final paths
 		// are reached through the stage 3 mv -f alone.
-		if long || (p.wrote != RemoteScript+StageSuffix && p.wrote != RemoteAcme+StageSuffix) || req.Params.Args["mode"] != "0700" {
+		if long || (p.wrote != RemoteScript+StageSuffix && p.wrote != RemoteAcme+StageSuffix && p.wrote != RemoteDiscover+StageSuffix) || req.Params.Args["mode"] != "0700" {
 			return toolErr(req.ID), nil
 		}
 		sum := ScriptSHA256([]byte(c))
@@ -90,6 +92,14 @@ func (p *deployPanel) call(ctx context.Context, url string, tok, body []byte, lo
 		}
 		p.calls[len(p.calls)-1] += "|" + args[1].(string)
 		return rpcOK(req.ID, p.exec), nil
+	case "fs.read": // v2.2.0: the discovery read (deploy PAT, read-side argv)
+		path, _ := req.Params.Args["path"].(string)
+		p.reads = append(p.reads, path)
+		if long || path != DiscoveredPath || p.disc == "" {
+			return toolErr(req.ID), nil
+		}
+		sum := ScriptSHA256([]byte(p.disc))
+		return rpcOK(req.ID, map[string]any{"content": p.disc, "encoding": "utf8", "size": len(p.disc), "sha256": sum}), nil
 	}
 	return toolErr(req.ID), nil
 }
