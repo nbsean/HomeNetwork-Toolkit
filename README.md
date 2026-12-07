@@ -68,13 +68,13 @@
 
 ### 1. 下载并安装（推荐）
 
-从 [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest) 下载当前正式版本 **`v2.2.0`** 对应架构的 IPK（附 `sha256sums` 校验），复制到路由器后一条命令安装：
+从 [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest) 下载当前正式版本 **`v2.3.0`** 对应架构的 IPK（附 `sha256sums` 校验），复制到路由器后一条命令安装：
 
 ```sh
 # 先在路由器确认架构：opkg print-architecture
-opkg install ./homenet_2.2.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_2.2.0-1_all.ipk \
-  ./luci-app-homenet_2.2.0-1_all.ipk
+opkg install ./homenet_2.3.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_2.3.0-1_all.ipk \
+  ./luci-app-homenet_2.3.0-1_all.ipk
 ```
 
 > [!TIP]
@@ -83,7 +83,7 @@ opkg install ./homenet_2.2.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # 预演：查看识别出的版本、架构与下载清单
-> sh install-openwrt.sh             # 正式安装（可选：--version v2.2.0 / --no-luci）
+> sh install-openwrt.sh             # 正式安装（可选：--version v2.3.0 / --no-luci）
 > ```
 
 - **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件），无额外 IPK 依赖。
