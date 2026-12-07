@@ -50,7 +50,7 @@ need_cmds="python3 ip ss openssl"
 case "${1:-}" in list|front|"") ;; *) [ "$FAKE" = 1 ] || need_cmds="$need_cmds docker" ;; esac
 missing=""
 for c in $need_cmds; do command -v "$c" >/dev/null 2>&1 || missing="$missing $c"; done
-py_ok() { python3 -c 'import sys, base64, hashlib, json, os, re, secrets, shutil, signal, subprocess, time, uuid; sys.exit(sys.version_info < (3, 7))' 2>/dev/null; }
+py_ok() { python3 -c 'import sys, base64, fcntl, hashlib, json, os, re, secrets, shutil, signal, subprocess, time, uuid; sys.exit(sys.version_info < (3, 7))' 2>/dev/null; }
 if command -v python3 >/dev/null 2>&1 && ! py_ok; then missing="$missing python3>=3.7"; fi
 if [ -n "$missing" ]; then
 	os_id=$(sed -n 's/^ID="\{0,1\}\([a-z]*\)"\{0,1\}$/\1/p' "${HOMENET_OS_RELEASE:-/etc/os-release}" 2>/dev/null)
@@ -81,7 +81,7 @@ for c in python3 ip ss openssl; do command -v "$c" >/dev/null 2>&1 || { echo "ho
 py_ok || { echo "homenet-nodes: missing_dependency python3>=3.7" >&2; exit 10; }
 
 exec python3 - "$R" "$@" <<'PY'
-import base64, hashlib, json, os, re, secrets, shutil, signal, subprocess, sys, time, uuid
+import base64, fcntl, hashlib, json, os, re, secrets, shutil, signal, subprocess, sys, time, uuid
 
 ROOT = sys.argv[1]
 ARGS = sys.argv[2:]
@@ -330,10 +330,11 @@ def listen_of(st, n):
     return "0.0.0.0", n["port"]
 
 
-def tls_pair(n, d):
-    """(cert, key) paths inside the container: an own-domain pair from TLS_DIR or a self-signed one"""
+def tls_pair(n, d, own=True):
+    """(cert, key) paths inside the container: an own-domain pair from TLS_DIR or a self-signed one.
+    own=False (hysteria2): never the own-domain pair; the client pins the self-signed leaf."""
     host = n.get("host") or n.get("sni") or ""
-    if host and os.path.exists(TLS_DIR + "/" + host + ".crt") and os.path.exists(TLS_DIR + "/" + host + ".key"):
+    if own and host and os.path.exists(TLS_DIR + "/" + host + ".crt") and os.path.exists(TLS_DIR + "/" + host + ".key"):
         # own-domain pair: read in place (bind mount of TLS_DIR), so acme-renew.sh
         # renewals reach the node; the container carries homenet.cert=<host>
         n["cert"], n["cert_host"] = "own", host
@@ -374,7 +375,7 @@ def write_config(st, n):
             ib.update(protocol="vmess", settings={"clients": [{"id": c["uuid"], "alterId": 0}]},
                       streamSettings={"network": "ws", "wsSettings": {"path": n["path"]}})
         elif p == "hysteria2":
-            crt, key = tls_pair(n, d)
+            crt, key = tls_pair(n, d, own=False)   # v2.3.2: always self-signed + pin (the router requires the pin)
             ib.update(protocol="hysteria", settings={"version": 2, "clients": [{"auth": c["password"]}]},
                       streamSettings={"network": "hysteria", "hysteriaSettings": {"version": 2}, "security": "tls",
                                       "tlsSettings": {"alpn": ["h3"], "certificates": [{"certificateFile": crt, "keyFile": key}]}})
@@ -504,8 +505,9 @@ def fw_open(port, proto):
         run(["nft", "add", "rule", "inet", "homenet", "input", proto, "dport", str(port), "accept", "comment", '"%s"' % tag], check=True)
         atomic_write(STATE_DIR + "/fw-%d-%s" % (port, proto), "opened by homenet\n")
     elif k == "iptables":
-        for t in ("iptables", "ip6tables"):
-            run([t, "-I", "INPUT", "-p", proto, "--dport", str(port), "-m", "comment", "--comment", tag, "-j", "ACCEPT"])
+        run(["iptables", "-I", "INPUT", "-p", proto, "--dport", str(port), "-m", "comment", "--comment", tag, "-j", "ACCEPT"], check=True)
+        run(["ip6tables", "-I", "INPUT", "-p", proto, "--dport", str(port), "-m", "comment", "--comment", tag, "-j", "ACCEPT"])  # IPv6 may be off
+        atomic_write(STATE_DIR + "/fw-%d-%s" % (port, proto), "opened by homenet\n")
     return k, "opened" if k != "none" else "no_firewall"
 
 
@@ -1155,6 +1157,10 @@ def cdn_of(dest):
 # ------------------------------------------------------------------ apply one change set
 def apply_nodes(st, vps_id, changed, before_ports):
     for n in changed:
+        try:
+            client_node(st, n, "192.0.2.1")      # v2.3.2: the export must be buildable before anything is saved
+        except (KeyError, TypeError) as e:
+            die("node %s cannot be exported (missing %s); nothing saved" % (n["name"], e), 4)
         write_config(st, n)
         start_node(n)
         if not healthy(st, n):
@@ -1198,7 +1204,19 @@ def group_takeover_blocker(st, gid, g, disc, onodes):
             return "rediscover"
         if d.get("protocol") == "vmess" and (d.get("network") != "ws" or d.get("tls") == "true"):
             return "variant_not_supported"
+        # v2.3.2: a managed node carries one user; rebuilding an inbound with several users
+        # would silently drop all but the first, so such a group can only be disabled
+        ib = inbound_of(info.get("cfg", ""), int(info.get("port") or 0), info.get("kind", ""))
+        if ib is not None and inbound_users(ib, info.get("kind", "")) > 1:
+            return "multiple_users"
     return ""
+
+
+def inbound_users(ib, kind):
+    """number of users / clients of one original inbound"""
+    if kind == "sing-box":
+        return len(ib.get("users") or [])
+    return len((ib.get("settings") or {}).get("clients") or [])
 
 
 def swap_in(st, vps_id, nodes, stop, start, label):
@@ -1414,6 +1432,16 @@ def act_edit(st, o, vps_id):
     write_config(st, m)
     if m["proto"] in TLS_SHARED and m["port"] == st["front_port"]:
         m["sni_route"] = sni_route(m)
+    # v2.3.2: the new settings must start; otherwise the previous node is restored as it was
+    start_node(m)
+    if not healthy(st, m):
+        say("note", "the edited node did not start; previous settings restored")
+        st["nodes"][st["nodes"].index(m)] = n
+        write_config(st, n)
+        start_node(n, n.get("image"))
+        write_front(st)
+        die("node %s did not start with the new settings; the previous settings are back%s"
+            % (n["name"], "" if healthy(st, n) else " but the node is not running"), 6)
     apply_nodes(st, vps_id, [m], before)
 
 
@@ -1515,10 +1543,11 @@ def act_upgrade(st, vps_id):
         start_node(n, want)
         if healthy(st, n):
             say("node", n["name"], "upgraded", VERSIONS[ENGINE[n["proto"]]])
+        elif old:
+            start_node(n, old)
+            say("node", n["name"], "upgrade_failed_rolled_back" if healthy(st, n) else "upgrade_failed_rollback_failed")
         else:
-            say("node", n["name"], "upgrade_failed_rolled_back")
-            if old:
-                start_node(n, old)
+            say("node", n["name"], "upgrade_failed_no_previous_image")
     apply_nodes(st, vps_id, [], before)
 
 
@@ -1554,9 +1583,15 @@ def main():
     act, o = parse(ARGS)
     vps_id = o["vps-id"]
     os.makedirs(os.path.dirname(LOCK), mode=0o700, exist_ok=True)
+    if os.path.isdir(LOCK):          # the v2.3.0 / v2.3.1 lock directory (a crash could leave it behind)
+        try:
+            os.rmdir(LOCK)
+        except OSError:
+            pass
+    lockfd = os.open(LOCK, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        os.mkdir(LOCK)
-    except FileExistsError:
+        fcntl.flock(lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
         die("another node operation is running", 9)
     try:
         st = load_state()
@@ -1565,7 +1600,8 @@ def main():
          "takeover": lambda: act_takeover(st, o, vps_id), "front": lambda: act_front(st, o, vps_id),
          "restore": lambda: act_restore(st, o, vps_id)}[act]()
     finally:
-        os.rmdir(LOCK)
+        fcntl.flock(lockfd, fcntl.LOCK_UN)
+        os.close(lockfd)
     say("done")
 
 
