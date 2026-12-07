@@ -32,7 +32,7 @@
     "rule_sets_inline": { "type": "boolean", "description": "v2.1.0: rule_sets[].url (public, inline) or url_ref (vault); custom_rules[].disabled / late; 64 rule sets" },
     "via_auto": { "type": "boolean", "description": "v2.1.0: relay via {region} (cross-subscription failover); console defaults to via {role}" },
     "vps_discover": { "type": "boolean", "description": "v2.2.0: task_start_vps_discover {vps_id, region, deploy_pat} (read-only discovery of existing VPS nodes), nezha_import source \"discovered\", nezha_status vps[].discovered" },
-    "vps_nodes": { "type": "boolean", "description": "v2.3.0: task_start_vps_nodes {vps_id, action, options, deploy_pat} (Docker-managed VPS nodes: add / edit / remove / list / upgrade / front / takeover / restore / install-docker), nezha_status vps[].nodes (status without credentials)" },
+    "vps_nodes": { "type": "boolean", "description": "v2.3.0: task_start_vps_nodes {vps_id, action, options, deploy_pat}: one management list for every VPS node (Docker, one-click host, third party): add (method docker|host) / edit / remove / takeover / restore / upgrade / front; nezha_status vps[].nodes (status v2 without credentials: nodes, groups, forms)" },
     "vps_protocols": { "type": "array", "items": { "type": "string" } }
   },
   "additionalProperties": true

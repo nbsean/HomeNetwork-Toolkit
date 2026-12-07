@@ -200,7 +200,7 @@ flowchart TD
 | [openclash/](openclash/README.md) | v4 编译骨架 `HomeNet-v4.skeleton.yaml` |
 | [backup/](backup/README.md) | 快照与回滚规范 |
 | [security/](security/README.md) | VPS 侧 TLS 证书工具 |
-| [vps/](vps) | 仅在 VPS 运行：`node-manager.sh`（Docker 托管节点，见 [docs/vps-nodes.md](docs/vps-nodes.md)）、`discover-nodes.sh`（识别已有节点）、`deploy-node.sh` 与 `acme-renew.sh`（一键部署与证书续期，见 [docs/nezha-export.md](docs/nezha-export.md)） |
+| [vps/](vps) | 仅在 VPS 运行：`node-manager.sh`（统一管理 VPS 上的全部节点：Docker、一键部署、第三方，见 [docs/vps-nodes.md](docs/vps-nodes.md)）、`discover-nodes.sh`（识别已有节点）、`deploy-node.sh` 与 `acme-renew.sh`（一键部署与证书续期，见 [docs/nezha-export.md](docs/nezha-export.md)） |
 | [scripts/](scripts/README.md) | 发布构建、CI 门禁与 rootfs 冒烟脚本 |
 | [tests/](tests) | Python、JS 与 Playwright UI 测试 |
 | [docs/](docs/ROADMAP.md) | 路线图、专题文档与排障手册 |
