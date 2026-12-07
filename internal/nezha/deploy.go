@@ -637,10 +637,38 @@ func (d *deployer) exec(ctx context.Context, id int, cmd string) string {
 	switch {
 	case r.TimedOut:
 		return "remote_timeout"
+	case r.ExitCode == 10: // v2.3.0: the script's dependency check (nothing changed)
+		if m := missingDeps(r.ErrOut); m != "" {
+			return "missing_dependency:" + m
+		}
+		return "remote_exit_10"
 	case r.ExitCode != 0:
 		return "remote_exit_" + strconv.Itoa(r.ExitCode)
 	case !strings.Contains(r.Out, d.done):
 		return "remote_incomplete"
+	}
+	return ""
+}
+
+// depNames is the closed set a VPS script may report as missing (v2.3.0).
+var depNames = []string{"python3", "python3>=3.7", "ip", "ss", "openssl", "docker", "systemctl", "apt-get", "dpkg"}
+
+// missingDeps reads "homenet-<x>: missing_dependency <name>..." from stderr;
+// only names of depNames pass (comma-joined), anything else gives "".
+func missingDeps(stderr string) string {
+	for _, l := range strings.Split(stderr, "\n") {
+		_, rest, ok := strings.Cut(strings.TrimSpace(l), ": missing_dependency ")
+		if !ok {
+			continue
+		}
+		var out []string
+		for _, n := range strings.Fields(rest) {
+			if !has(depNames, n) || len(out) == len(depNames) {
+				return ""
+			}
+			out = append(out, n)
+		}
+		return strings.Join(out, ",")
 	}
 	return ""
 }

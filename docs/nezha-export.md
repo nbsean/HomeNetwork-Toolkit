@@ -123,6 +123,8 @@ doc["nodes_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 ## 7. 一键部署（`task_start_vps_deploy`）
 
+> v2.3.0 起控制台新建节点改用 Docker 托管（`task_start_vps_nodes`，见 [vps-nodes.md](vps-nodes.md)）；本节的宿主机安装方式保留给尚未升级的路由器与命令行，已部署的节点可在控制台接管进 Docker。
+
 管理员组（`luci-app-homenet-admin`）独有方法，CLI 为 `homenet vps deploy [--protocol vless-reality|hysteria2|vless-ws-tls] --vps-id <id> --port <端口> [--sni <域名> --dest <主机:端口> | --host <域名> --path </路径> --transport ws|xhttp] --node-name <名> --region <区域> [--auto-import]`（一次性部署 PAT 只从标准输入读取一行；不给 `--protocol` 时为 `vless-reality`）。
 
 - 参数闭集：`vps_id`（须在 `intent.nezha.vps_whitelist` 中）、`protocol`（`vless-reality`、`hysteria2` 或 `vless-ws-tls`）、`port`（443 或 1024–65535）、`sni` 与 `dest` 的主机部分（`vless-reality`：`^[a-zA-Z0-9.-]{3,128}$` 且为合法域名；`hysteria2`：两者都必须为空字符串，证书主机名由 VPS 生成）、`node_name`（`^[a-z0-9_]{1,24}$`）、`region`、`auto_import`（布尔）、`deploy_pat`（`^nzp_[A-Za-z0-9_-]{16,256}$`）；未知键或类型不符返回 `E_INVALID_PARAM`，值不合法返回 `E_VALIDATION`（只给字段路径，不回显值）。

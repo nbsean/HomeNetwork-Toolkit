@@ -228,7 +228,11 @@
     hot_reload_revert_failed: '热重载恢复失败，请手动检查代理插件（未自动重启）',
     maintenance_window_required: '此改动需要重启代理插件，请勾选维护窗口确认后再应用'
   };
-  function reasonText(r) { return r ? (REASON_ZH[r] || r) : ''; }
+  /* v2.3.0: missing_dependency:<a,b> from a VPS script's dependency check */
+  function reasonText(r) {
+    if (r && /^missing_dependency:/.test(r)) return 'VPS 缺少依赖：' + r.slice(19).split(',').join('、') + '（未做任何改动；安装后重试）';
+    return r ? (REASON_ZH[r] || r) : '';
+  }
   /* v4 compile findings that block a pre-check (code@path in the "[ERR] v4 编译未通过" log line) */
   const FINDING_ZH = {
     inbound_core_version: '代理内核版本过低或无法识别：外部回连入口使用的协议需要更新的 Mihomo 正式版内核（如 trojan 入站需 v1.19.3 及以上，AnyTLS 需 v1.19.34 及以上）。请在代理插件中切换到满足要求的正式版内核，或改用 ss2022 等基础协议',

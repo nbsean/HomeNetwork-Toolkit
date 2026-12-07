@@ -66,8 +66,29 @@ umask 077
 export LC_ALL=C
 
 R="${HOMENET_DEPLOY_ROOT:-}"
-command -v python3 >/dev/null 2>&1 || { echo "homenet-nodes: error: python3 is required" >&2; exit 1; }
 
+# Dependency check (before any change): python3 >= 3.7 with the standard
+# modules used below, plus the commands of the action. Missing ones are
+# listed in one line and the script exits 10 without touching anything.
+# install-docker needs only what installs Docker (apt-get, dpkg, curl comes
+# with it); HOMENET_NODES_FAKE=1 (tests) skips the docker / firewall tools.
+# Tools the test mode fakes (docker, systemctl, apt-get) are checked only outside it.
+need="python3 ip" fakeable=""
+case "${1:-}" in
+	install-docker) need="$need dpkg" fakeable="apt-get systemctl" ;;
+	takeover|restore) need="$need ss openssl" fakeable="docker systemctl" ;;
+	*) need="$need ss openssl" fakeable="docker" ;;
+esac
+[ "${HOMENET_NODES_FAKE:-}" = 1 ] || need="$need $fakeable"
+missing=""
+for c in $need; do command -v "$c" >/dev/null 2>&1 || missing="$missing $c"; done
+if command -v python3 >/dev/null 2>&1 && ! python3 -c 'import sys, base64, hashlib, json, os, re, secrets, shutil, subprocess, time, uuid; sys.exit(sys.version_info < (3, 7))' 2>/dev/null; then
+	missing="$missing python3>=3.7"
+fi
+if [ -n "$missing" ]; then
+	echo "homenet-nodes: missing_dependency$missing" >&2
+	exit 10
+fi
 exec python3 - "$R" "$@" <<'PY'
 import hashlib, json, os, re, secrets, shutil, subprocess, sys, time, uuid
 
@@ -1112,7 +1133,7 @@ def main():
             act_install_docker()
         else:
             if not FAKE and not shutil.which("docker"):
-                die("Docker is not installed (use install-docker)", 8)
+                die("Docker is not installed (use install-docker)", 8)  # unreachable after the sh check; kept as a guard
             st = load_state()
             {"list": lambda: act_list(st, vps_id), "add": lambda: act_add(st, o, vps_id), "edit": lambda: act_edit(st, o, vps_id),
              "remove": lambda: act_remove(st, o, vps_id), "upgrade": lambda: act_upgrade(st, vps_id),

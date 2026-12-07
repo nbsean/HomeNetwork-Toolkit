@@ -71,8 +71,18 @@ while [ $# -gt 0 ]; do
 done
 case "$VPS_ID" in ''|*[!0-9]*|0*) die "invalid --vps-id" ;; esac
 case "$REGION" in HK|TW|JP|SG|US|KR|GB|DE) ;; *) die "invalid --region" ;; esac
-command -v python3 >/dev/null 2>&1 || die "python3 is required"
-
+# Dependency check (before anything is written): python3 >= 3.7 with the
+# standard modules used below, ip, ss and openssl. Missing ones are listed in
+# one line; exit 10.
+missing=""
+for c in python3 ip ss openssl; do command -v "$c" >/dev/null 2>&1 || missing="$missing $c"; done
+if command -v python3 >/dev/null 2>&1 && ! python3 -c 'import sys, base64, hashlib, json, os, re, shutil, subprocess, time; sys.exit(sys.version_info < (3, 7))' 2>/dev/null; then
+	missing="$missing python3>=3.7"
+fi
+if [ -n "$missing" ]; then
+	echo "homenet-discover: missing_dependency$missing" >&2
+	exit 10
+fi
 # Public IPv4 the clients dial (same rule as deploy-node.sh): the source
 # address of the route to a documentation address. Empty: no node exported.
 SERVER=$(ip -4 route get 192.0.2.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}' || true)

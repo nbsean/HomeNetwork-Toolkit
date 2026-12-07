@@ -4,6 +4,9 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "VPS 缺少依赖": "The VPS is missing dependencies",
+    "安装后重试": "install them and retry",
+    "未做任何改动": "nothing was changed",
     "一键部署": "one-click deploy",
     "+ 新建节点": "+ New node",
     "Hysteria2 使用 UDP": "Hysteria2 uses UDP",

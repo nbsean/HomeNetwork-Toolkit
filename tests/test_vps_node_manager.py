@@ -210,6 +210,31 @@ class TestNodeManager(unittest.TestCase):
         self.assertFalse(any(c.startswith("systemctl") for c in self.calls()))
         self.assertFalse(os.path.exists(os.path.join(self.r, "etc/homenet-nodes/nodes.json")))
 
+    def _bin_without(self, *drop: str) -> str:
+        """a fresh PATH directory with links to the real tools except the dropped ones"""
+        d = tempfile.mkdtemp(dir=self.r)
+        for tool in ("sh", "python3", "ip", "ss", "openssl", "docker", "systemctl", "apt-get", "dpkg", "cat", "mkdir", "rm"):
+            src = shutil.which(tool)
+            if src and tool not in drop:
+                os.symlink(src, os.path.join(d, tool))
+        return d
+
+    def test_missing_dependencies_are_listed_and_nothing_changes(self) -> None:
+        d = self._bin_without("ss", "openssl")
+        env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.r, HOMENET_NODES_FAKE="1", PATH=d)
+        p = subprocess.run([os.path.join(d, "sh"), SCRIPT, "add", "--vps-id", "29", "--proto", "anytls", "--name", "a1", "--region", "US"],
+                           env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 10, p.stderr)
+        self.assertIn("homenet-nodes: missing_dependency ss openssl", p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.r, "etc")))
+        self.assertEqual(self.calls(), [])
+        # install-docker needs neither docker nor ss / openssl (dpkg is checked even in test mode)
+        d2 = self._bin_without("docker", "ss", "openssl", "dpkg")
+        env["PATH"] = d2
+        p = subprocess.run([os.path.join(d2, "sh"), SCRIPT, "install-docker", "--vps-id", "29"], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 10, p.stderr)
+        self.assertIn("homenet-nodes: missing_dependency dpkg\n", p.stderr)
+
     def test_lock_refuses_concurrent_runs(self) -> None:
         os.makedirs(os.path.join(self.r, "var/lib/homenet-deploy/nodes.lock"))
         p = self.nm("list", "--vps-id", "29")
