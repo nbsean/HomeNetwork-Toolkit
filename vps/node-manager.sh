@@ -87,7 +87,11 @@ TLS_SHARED = {"vless-reality", "vless-ws-tls", "anytls"}   # SNI-routable over t
 UDP = {"hysteria2"}
 REGIONS = {"HK", "TW", "JP", "SG", "US", "KR", "GB", "DE"}
 NAME = re.compile(r"^[a-z0-9_]{1,24}$")
-HOST = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")
+# host / SNI names: exactly the router's nezha.hy2Name (= deploy-node.sh hy2_name): lowercase labels
+# of 1-63 [a-z0-9-] without a leading or trailing '-', at least two labels, <= 253 bytes, the last
+# label not all digits, neutral. Dest hosts: nezha.validHost (case-insensitive, 3-128 bytes).
+LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+DEST_LABEL = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 WSPATH = re.compile(r"^/[A-Za-z0-9._/-]{0,63}$")
 BAD = ("acme", "cert", "priv", "key", "fullchain", "begin")
 PRIVATE_BASE = 20000          # 127.0.0.1 ports of SNI-routed nodes: 20000 + index
@@ -118,7 +122,19 @@ def neutral(s):
 
 
 def host_ok(s):
-    return isinstance(s, str) and bool(HOST.match(s)) and not re.match(r"^[0-9.]+$", s) and neutral(s)
+    if not isinstance(s, str) or len(s) > 253 or "." not in s:
+        return False
+    labels = s.split(".")
+    return all(LABEL.match(x) for x in labels) and not labels[-1].isdigit() and neutral(s)
+
+
+def dest_ok(v):
+    """host:port, the router's validHost plus a port 1-65535 without leading zeros"""
+    if not isinstance(v, str):
+        return False
+    host, _, port = v.rpartition(":")
+    return (3 <= len(host) <= 128 and all(DEST_LABEL.match(x) for x in host.split("."))
+            and re.match(r"^[1-9][0-9]{0,4}$", port or "") is not None and int(port) <= 65535)
 
 
 # ------------------------------------------------------------------ process helpers
@@ -635,8 +651,7 @@ def check_node(st, n, editing=None):
     if not (n["port"] == 443 or 1024 <= n["port"] <= 65535):
         die("invalid port")
     if p == "vless-reality":
-        host, _, dport = n.get("dest", "").rpartition(":")
-        if not host_ok(n.get("sni", "")) or not host_ok(host) or not dport.isdigit():
+        if not host_ok(n.get("sni", "")) or not dest_ok(n.get("dest", "")):
             die("reality needs --sni and --dest host:port")
     if p == "vless-ws-tls":
         if not host_ok(n.get("host", "")) or not WSPATH.match(n.get("path", "")) or "//" in n["path"] or ".." in n["path"] or not neutral(n["path"]) \
@@ -922,8 +937,31 @@ def takeover_legacy(st, proto, vps_id):
     return n, unit
 
 
+def check_imported(st, n):
+    """values read from an original configuration get the same checks as command-line ones"""
+    c, p = n.get("creds", {}), n["proto"]
+    if not NAME.match(n["name"]) or n["region"] not in REGIONS or not (n["port"] == 443 or 1024 <= n["port"] <= 65535):
+        die("the original node has values this script does not accept (name, region or port)", 4)
+    if p == "vless-reality" and not (host_ok(n.get("sni", "")) and dest_ok(n.get("dest") or "")
+                                    and len(c.get("private_key", "")) == 43 and len(c.get("public_key", "")) == 43
+                                    and re.match(r"^[0-9a-f]{0,16}$", c.get("short_id", ""))):
+        die("the original Reality settings are not usable here (SNI, dest or keys)", 4)
+    if p in ("anytls", "hysteria2") and not host_ok(n.get("sni", "")):
+        die("the original TLS server name is not usable here", 4)
+    if p == "vless-ws-tls" and not (host_ok(n.get("host", "")) and WSPATH.match(n.get("path", ""))
+                                   and n.get("transport") in ("ws", "xhttp")):
+        die("the original host or path is not usable here", 4)
+    if "uuid" in c and not re.match(r"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", c["uuid"]):
+        die("the original UUID is not usable here", 4)
+    if not all(isinstance(v, str) and v and not re.search(r"[\s'\"`\\$;]", v) for v in c.values()):
+        die("the original credentials are not usable here", 4)
+    if p in TLS_SHARED and n["port"] == st["front_port"] and any(o.get("sni_route") == sni_route(n) for o in st["nodes"]):
+        die("SNI already routed on the shared port", 4)
+
+
 def takeover_swap(st, n, unit, vps_id, label):
     """stop the original, start ours; on failure start the original again"""
+    check_imported(st, n)   # before anything is stopped
     before = ports_in_use(st)
     port, proto = n["port"], n["proto"]
     run(["systemctl", "stop", unit], check=True)
@@ -1025,34 +1063,7 @@ def act_takeover(st, o, vps_id):
             n["pin"] = node["ca_sha256"]
     else:
         die("this protocol cannot be taken over yet", 4)
-    before = ports_in_use(st)
-    # 1) stop the original (port free), 2) start ours, 3) on failure restart the original
-    run(["systemctl", "stop", unit], check=True)
-    st["nodes"].append(n)
-    if proto in TLS_SHARED and port == st["front_port"]:
-        n["private_port"] = free_private(st)
-    write_config(st, n)
-    if proto in TLS_SHARED and port == st["front_port"]:
-        n["sni_route"] = sni_route(n)
-    ok = True
-    try:
-        start_node(n)
-        ok = healthy(st, n)
-        if ok and proto in TLS_SHARED and port == st["front_port"]:
-            write_front(st)
-            ok = wait_listening(port)
-    except SystemExit:
-        ok = False
-    if not ok:
-        run(["docker", "rm", "-f", container(n)])
-        st["nodes"].remove(n)
-        shutil.rmtree(node_dir(n), ignore_errors=True)
-        write_front(st)
-        run(["systemctl", "start", unit])
-        die("the managed node did not start; the original service was started again", 6)
-    run(["systemctl", "disable", unit])
-    say("takeover", src, "->", n["name"], "original stopped and disabled (kept for rollback)")
-    apply_nodes(st, vps_id, [], before)
+    takeover_swap(st, n, unit, vps_id, src)
 
 
 # ------------------------------------------------------------------ Docker install (separate, explicit action)

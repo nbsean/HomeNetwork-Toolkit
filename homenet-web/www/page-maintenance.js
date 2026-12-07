@@ -39,7 +39,8 @@
   function errList(errs) { return errs.length ? '<div class="field-err">' + errs.map(esc).join('<br>') + '</div>' : ''; }
 
   /* ---------------------------------------------------------------- 14. VPS deploy (hy2 / reality + v1.3 CDN) */
-  const REGION_CODES = ['HK', 'TW', 'JP', 'SG', 'US', 'KR', 'GB', 'DE'];
+  /* HK TW JP SG US KR GB DE, in the order of REGION_ZH */
+  const REGION_CODES = Object.keys(REGION_ZH);
   function patField(id, val) {
     return '<div class="field"><label class="field-label" for="' + id + '">一次性部署 PAT（仅内存直传，不落盘）</label>' +
       '<input class="input" id="' + id + '" type="password" autocomplete="off" value="' + esc(val || '') + '" placeholder="临时 PAT，任务结束即可在面板吊销"></div>';
@@ -51,44 +52,33 @@
      one-click deploy). It reads the proxies already running there (third-party scripts, hand-made
      services, Docker containers) and exports only their client side; private keys never leave the
      VPS. The nodes found are listed here; importing them is a separate, explicit step. */
-  const DISC_PROTO_ZH = { 'vless-reality': 'VLESS-Reality', 'vless-ws-tls': 'VLESS + TLS（WS / XHTTP）', vmess: 'VMess', hysteria2: 'Hysteria2', anytls: 'AnyTLS' };
+  const NODE_PROTO_ZH = { 'vless-reality': 'VLESS-Reality', anytls: 'AnyTLS', hysteria2: 'Hysteria2', 'vless-ws-tls': 'VLESS + TLS（WS / XHTTP）', vmess: 'VMess', 'vmess-ws': 'VMess（WS）', ss2022: 'Shadowsocks 2022' };
   function discSource(name) { return /^dk_/.test(name) ? 'Docker' : '宿主机'; }
   function discoveredBlock(v) {
     const d = v.discovered;
     if (!d || !d.nodes.length) return '';
     const left = d.nodes.filter(n => !n.imported).length;
     return '<div class="item-meta disc-list" id="disc_' + esc(v.id) + '">已识别 ' + d.nodes.length + ' 个节点' + (left ? '（' + left + ' 个未导入）' : '（均已导入）') + '：' +
-      d.nodes.map(n => '<span class="pill' + (n.imported ? ' green' : '') + '">' + esc((DISC_PROTO_ZH[n.protocol] || n.protocol) + ' · ' + n.port + ' · ' + discSource(n.name)) + '</span>').join(' ') +
+      d.nodes.map(n => '<span class="pill' + (n.imported ? ' green' : '') + '">' + esc((NODE_PROTO_ZH[n.protocol] || n.protocol) + ' · ' + n.port + ' · ' + discSource(n.name)) + '</span>').join(' ') +
       (left ? ' <button type="button" class="btn ghost sm btn-disc-imp" data-id="' + esc(v.id) + '">导入</button>' : '') + '</div>';
   }
   function openDiscover(vpsId) {
-    let pat = '', region = 'US';
-    openModal('识别已有节点 · VPS #' + vpsId,
-      '<div class="notice" style="margin-bottom:12px;"><span>在 VPS 上运行一次只读识别：查找第三方脚本、手工部署和 Docker 容器里正在运行的 Xray / sing-box 节点，只导出客户端连接信息（服务端私钥不离开 VPS），不修改 VPS 上的任何服务、容器或防火墙。识别后再选择要导入的节点。</span></div>' +
+    patModal('识别已有节点 · VPS #' + vpsId,
+      '在 VPS 上运行一次只读识别：查找第三方脚本、手工部署和 Docker 容器里正在运行的 Xray / sing-box 节点，只导出客户端连接信息（服务端私钥不离开 VPS），不修改 VPS 上的任何服务、容器或防火墙。识别后再选择要导入的节点。',
       '<div class="field"><label class="field-label" for="dsRegion">节点地区</label><select class="select" id="dsRegion">' +
-        REGION_CODES.map(r => '<option value="' + r + '"' + (r === region ? ' selected' : '') + '>' + esc(REGION_ZH[r] || r) + '</option>').join('') + '</select></div>' +
-      patField('dsPat', ''),
-      '<button type="button" class="btn" data-close>取消</button><button type="button" class="btn primary" id="dsGo" disabled>开始识别</button>',
-      () => {
-        $('dsRegion').addEventListener('change', (e) => { region = e.target.value; });
-        $('dsPat').addEventListener('input', (e) => { pat = e.target.value; $('dsGo').disabled = !patOk(pat); });
-        $('dsGo').addEventListener('click', () => {
-          const p = { vps_id: vpsId, region: region, pat: pat };
-          pat = '';
-          closeModal();
-          runTask('识别已有节点 · VPS #' + vpsId, 'task_start_vps_discover', p, {
-            onDone: (snap) => {
-              const n = snap.result ? snap.result.exported : null;
-              toast(snap.state === 'ok' ? (n ? '识别到 ' + n + ' 个可用节点，可在列表中导入' : '没有识别到可导入的节点') : '识别未成功');
-            }
-          }).catch(showError);
-        });
-      }, () => { pat = ''; });
+        REGION_CODES.map(r => '<option value="' + r + '"' + (r === 'US' ? ' selected' : '') + '>' + esc(REGION_ZH[r] || r) + '</option>').join('') + '</select></div>',
+      () => ({ ok: true, options: { region: $('dsRegion').value } }),
+      (o, pat) => runTask('识别已有节点 · VPS #' + vpsId, 'task_start_vps_discover', { vps_id: vpsId, region: o.region, pat: pat }, {
+        onDone: (snap) => {
+          const n = snap.result ? snap.result.exported : null;
+          toast(snap.state === 'ok' ? (n ? '识别到 ' + n + ' 个可用节点，可在列表中导入' : '没有识别到可导入的节点') : '识别未成功');
+        }
+      }).catch(showError),
+      { id: 'ds', label: '开始识别' });
   }
   /* ---------------------------------------------------------------- v2.3.0: Docker-managed nodes
      Every action runs node-manager.sh on the VPS with a one-time PAT (same safeguards as the
      one-click deploy). The list comes from the VPS status file (no credential). */
-  const MN_PROTO_ZH = { 'vless-reality': 'VLESS-Reality', 'vless-ws-tls': 'VLESS + TLS（WS / XHTTP）', anytls: 'AnyTLS', hysteria2: 'Hysteria2', 'vmess-ws': 'VMess（WS）', ss2022: 'Shadowsocks 2022' };
   const MN_STATE_ZH = { running: '运行中', exited: '已停止', restarting: '重启中', created: '未启动' };
   function nodesBlock(v) {
     if (!hasCap('vps_nodes')) return '';
@@ -96,7 +86,7 @@
     const head = '<div class="item-meta mn-head">托管节点' + (s ? '（共享端口 ' + esc(s.front) + '/tcp，防火墙 ' + esc(s.fw) + '）' : '（尚未操作过）') + '</div>';
     const rows = s && s.list.length ? s.list.map(n =>
       '<div class="item-meta mn-row" data-name="' + esc(n.name) + '"><span class="pill ' + (n.state === 'running' ? 'green' : 'amber') + '">' + esc(MN_STATE_ZH[n.state] || n.state) + '</span> ' +
-        '<span class="mono">' + esc(n.name) + '</span> · ' + esc(MN_PROTO_ZH[n.protocol] || n.protocol) + ' · ' + esc(n.port) + '/' + esc(n.transport) +
+        '<span class="mono">' + esc(n.name) + '</span> · ' + esc(NODE_PROTO_ZH[n.protocol] || n.protocol) + ' · ' + esc(n.port) + '/' + esc(n.transport) +
         (n.shared ? ' · 共享' : '') + ' · ' + esc(n.engine) + ' ' + esc(n.version === 'outdated' ? '待升级' : n.version) + (n.origin === 'takeover' ? ' · 接管' : '') +
         ' <button type="button" class="btn ghost sm btn-mn-edit" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '">编辑</button>' +
         (n.origin === 'takeover' ? '<button type="button" class="btn ghost sm btn-mn-restore" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '">还原</button>' : '') +
@@ -119,17 +109,21 @@
       }
     }).catch(showError);
   }
-  function patModal(title, intro, bodyHtml, read, go) {
+  /* One-time PAT dialog (v2.3.0): intro, optional fields, the PAT input (memory only, cleared on
+     submit and on close) and a confirm button enabled only by a well-formed PAT. ids: <px>Pat,
+     <px>Go, <px>Err; read() returns { ok, options } or { ok: false, err }; go(options, pat). */
+  function patModal(title, intro, bodyHtml, read, go, o) {
+    const px = (o && o.id) || 'mn', label = (o && o.label) || '确定';
     let pat = '';
     openModal(title,
-      (intro ? '<div class="notice" style="margin-bottom:12px;"><span>' + intro + '</span></div>' : '') + (bodyHtml || '') + patField('mnPat', '') +
-      '<div class="field-err" id="mnErr" style="display:none;"></div>',
-      '<button type="button" class="btn" data-close>取消</button><button type="button" class="btn primary" id="mnGo" disabled>确定</button>',
+      (intro ? '<div class="notice" style="margin-bottom:12px;"><span>' + intro + '</span></div>' : '') + (bodyHtml || '') + patField(px + 'Pat', '') +
+      '<div class="field-err" id="' + px + 'Err" style="display:none;"></div>',
+      '<button type="button" class="btn" data-close>取消</button><button type="button" class="btn primary" id="' + px + 'Go" disabled>' + esc(label) + '</button>',
       () => {
-        $('mnPat').addEventListener('input', (e) => { pat = e.target.value; $('mnGo').disabled = !patOk(pat); });
-        $('mnGo').addEventListener('click', () => {
+        $(px + 'Pat').addEventListener('input', (e) => { pat = e.target.value; $(px + 'Go').disabled = !patOk(pat); });
+        $(px + 'Go').addEventListener('click', () => {
           const r = read ? read() : { ok: true, options: {} };
-          if (!r.ok) { const e = $('mnErr'); e.style.display = ''; e.textContent = r.err; return; }
+          if (!r.ok) { const e = $(px + 'Err'); e.style.display = ''; e.textContent = r.err; return; }
           const p = pat; pat = '';
           closeModal();
           go(r.options, p);
@@ -140,7 +134,7 @@
     const protos = ['vless-reality', 'anytls', 'hysteria2', 'vless-ws-tls', 'vmess-ws', 'ss2022'];
     const body =
       '<div class="field"><label class="field-label" for="mnProto">协议</label><select class="select" id="mnProto">' +
-        protos.map(p => '<option value="' + p + '">' + esc(MN_PROTO_ZH[p]) + '</option>').join('') + '</select></div>' +
+        protos.map(p => '<option value="' + p + '">' + esc(NODE_PROTO_ZH[p]) + '</option>').join('') + '</select></div>' +
       '<div class="field"><label class="field-label" for="mnName">节点名</label><input class="input mono" id="mnName" placeholder="小写字母、数字、下划线" autocomplete="off"></div>' +
       '<div class="field"><label class="field-label" for="mnRegion">地区</label><select class="select" id="mnRegion">' +
         REGION_CODES.map(r => '<option value="' + r + '"' + (r === 'US' ? ' selected' : '') + '>' + esc(REGION_ZH[r] || r) + '</option>').join('') + '</select></div>' +
@@ -191,10 +185,11 @@
   function openNodeTake(vpsId) {
     const v = (S.nezha.vps || []).find(x => x.id === vpsId);
     const cands = v && v.discovered ? v.discovered.nodes.filter(n => /^ex_(vr|at)_/.test(n.name)) : [];
-    const legacy = v && v.nodes && v.nodes.legacy ? v.nodes.legacy : [];  /* nodes of the old one-click deploy */
+    /* nodes of the old one-click deploy */
+    const legacy = v && v.nodes && v.nodes.legacy ? v.nodes.legacy : [];
     const body = '<div class="field"><label class="field-label" for="mnSrc">要接管的节点</label><select class="select" id="mnSrc">' +
-      legacy.map(n => '<option value="deploy:' + esc(n.protocol) + '">' + esc((DISC_PROTO_ZH[n.protocol] || n.protocol) + ' · 端口 ' + n.port + ' · 一键部署') + '</option>').join('') +
-      cands.map(n => '<option value="' + esc(n.name) + '">' + esc((DISC_PROTO_ZH[n.protocol] || n.protocol) + ' · 端口 ' + n.port) + '</option>').join('') + '</select></div>';
+      legacy.map(n => '<option value="deploy:' + esc(n.protocol) + '">' + esc((NODE_PROTO_ZH[n.protocol] || n.protocol) + ' · 端口 ' + n.port + ' · 一键部署') + '</option>').join('') +
+      cands.map(n => '<option value="' + esc(n.name) + '">' + esc((NODE_PROTO_ZH[n.protocol] || n.protocol) + ' · 端口 ' + n.port) + '</option>').join('') + '</select></div>';
     patModal('接管已有节点 · VPS #' + vpsId, '用原端口、原凭据在 Docker 里重建（私钥不离开 VPS），新容器可用后才停用原服务；原服务只停用不删除，可随时「还原」。第三方面板管理的节点不会接管。', body,
       () => ({ ok: true, options: { source: $('mnSrc').value } }), (o, pat) => runNodes(vpsId, '接管节点', 'takeover', o, pat));
   }
@@ -218,7 +213,7 @@
     openModal('导入已识别的节点',
       '<div class="card-sub" style="margin-bottom:10px;">勾选要导入的节点；导入后作为自建节点出现在「线路与分流」，需要再「检查并生效」。已导入的同名节点会被覆盖。</div>' +
       '<div class="field">' + nodes.map((n, i) => '<label class="check-pill block"><input type="checkbox" id="diN' + i + '"' + (n.imported ? '' : ' checked') + '><span>' +
-        esc((DISC_PROTO_ZH[n.protocol] || n.protocol) + ' · 端口 ' + n.port + ' · ' + discSource(n.name) + ' · ' + (REGION_ZH[n.region] || n.region)) + (n.imported ? '（已导入）' : '') + '</span></label>').join('') + '</div>' +
+        esc((NODE_PROTO_ZH[n.protocol] || n.protocol) + ' · 端口 ' + n.port + ' · ' + discSource(n.name) + ' · ' + (REGION_ZH[n.region] || n.region)) + (n.imported ? '（已导入）' : '') + '</span></label>').join('') + '</div>' +
       '<div class="field-err" id="diE" style="display:none;"></div>',
       '<button type="button" class="btn" data-close>取消</button><button type="button" class="btn primary" id="diGo">导入</button>',
       () => {
@@ -414,7 +409,7 @@
     hysteria2: [['password', '密码', 1, 1], ['fingerprint', '证书指纹（必填，64 位十六进制）', 1, 1], ['sni', 'SNI（可选）', 0, 0]],
     'vless-ws-tls': [['uuid', 'UUID', 1, 1], ['host', 'Host 域名', 1, 0], ['path', '路径', 1, 0], ['sni', 'SNI（可选）', 0, 0]]
   };
-  const NODE_PROTO_ZH = { 'vless-reality': 'VLESS-Reality', anytls: 'AnyTLS', hysteria2: 'Hysteria2', 'vless-ws-tls': 'VLESS + TLS（WS / XHTTP）', vmess: 'VMess' };
+  /* NODE_PROTO_ZH (defined with the discovery list above) names self-node protocols everywhere on this page */
   function openCaReplace() {
     const nodes = S.secrets.filter(s => s.type === 'node');
     const pinProtos = capList('ca_fingerprint_protocols');
@@ -827,22 +822,10 @@
   }
 
   function openRenew(h) {
-    let pat = '';
-    openModal('续期证书：' + h.host,
-      '<div class="notice" style="margin-bottom:12px;"><span>续期在 VPS 上执行；新证书完整后才替换旧证书，失败时 VPS 保留原证书。</span></div>' + patField('rnPat', ''),
-      '<button type="button" class="btn" id="rnC">取消</button><button type="button" class="btn primary" id="rnGo" disabled>立即续期</button>',
-      () => {
-        $('rnC').addEventListener('click', closeModal);
-        $('rnPat').addEventListener('input', (e) => { pat = e.target.value; $('rnGo').disabled = !patOk(pat); });
-        $('rnGo').addEventListener('click', () => {
-          const p = { vps_id: h.vps_id, host: h.host, pat: pat };
-          pat = '';
-          closeModal();
-          runTask('证书续期 · ' + h.host, 'task_start_acme_renew', p).catch(showError);
-        });
-      }, () => { pat = ''; });
+    patModal('续期证书：' + h.host, '续期在 VPS 上执行；新证书完整后才替换旧证书，失败时 VPS 保留原证书。', '', null,
+      (o, pat) => runTask('证书续期 · ' + h.host, 'task_start_acme_renew', { vps_id: h.vps_id, host: h.host, pat: pat }).catch(showError),
+      { id: 'rn', label: '立即续期' });
   }
-
   function openRollback(id) {
     openModal('回滚到 ' + id,
       '<div class="notice red"><span><strong>断网提醒：</strong>回滚将重启代理内核，全屋网络中断约 <strong>13–19 秒</strong>。未生效的草稿会保留。</span></div>',

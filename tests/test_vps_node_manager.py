@@ -186,6 +186,30 @@ class TestNodeManager(unittest.TestCase):
         self.ok("restore", "--vps-id", "29", "--name", "dvw_2083")
         self.assertIn("systemctl start homenet-xray-wstls.service", self.calls())
 
+    def test_host_rules_match_the_router(self) -> None:
+        """--sni / --host follow nezha.hy2Name, --dest follows nezha.validHost plus a port"""
+        base = ["add", "--vps-id", "29", "--proto", "vless-reality", "--region", "US"]
+        for i, (sni, dest, ok) in enumerate((("a.b", "a.b:443", True), ("x.123", "www.example.com:443", False),
+                                             ("Www.example.com", "www.example.com:443", False), ("www.example.com", "WWW.Example.com:443", True),
+                                             ("acme.example.com", "www.example.com:443", False), ("www.example.com", "www.example.com:0443", False))):
+            p = self.nm(*base, "--name", "r%d" % i, "--sni", sni, "--dest", dest, "--port", str(30000 + i))
+            self.assertEqual(p.returncode == 0, ok, (sni, dest, p.stderr))
+
+    def test_takeover_refuses_unusable_original_before_stopping(self) -> None:
+        os.makedirs(os.path.join(self.r, "var/lib/homenet-deploy"))
+        os.makedirs(os.path.join(self.r, "etc/homenet-xray"))
+        frag = {"host": "Bad_Host.example.com", "name": "ws1", "path": "/ws", "port": "2083", "protocol": "vless-ws-tls",
+                "region": "US", "server": "x", "transport": "ws", "uuid": "11111111-2222-4333-" + "8444-888888888888"}
+        with open(os.path.join(self.r, "var/lib/homenet-deploy/node.vless-ws-tls.json"), "w") as f:
+            json.dump(frag, f)
+        cfg = {"inbounds": [{"port": 2083, "settings": {"clients": [{"id": frag["uuid"]}]}, "streamSettings": {}}]}
+        with open(os.path.join(self.r, "etc/homenet-xray/vless-ws-tls.json"), "w") as f:
+            json.dump(cfg, f)
+        p = self.nm("takeover", "--vps-id", "29", "--source", "deploy:vless-ws-tls")
+        self.assertEqual(p.returncode, 4, p.stderr)
+        self.assertFalse(any(c.startswith("systemctl") for c in self.calls()))
+        self.assertFalse(os.path.exists(os.path.join(self.r, "etc/homenet-nodes/nodes.json")))
+
     def test_lock_refuses_concurrent_runs(self) -> None:
         os.makedirs(os.path.join(self.r, "var/lib/homenet-deploy/nodes.lock"))
         p = self.nm("list", "--vps-id", "29")

@@ -74,7 +74,7 @@ func ParseStatus(raw []byte, vpsID int) (NodesStatus, bool) {
 		d.Legacy = []LegacyNode{}
 	}
 	for _, n := range d.Nodes {
-		if !reNodeMgrName.MatchString(n.Name) || !has(NodeProtos, n.Protocol) || !deployPortOK(n.Port) || (n.Transport != "tcp" && n.Transport != "udp") ||
+		if !reNodeName.MatchString(n.Name) || !has(NodeProtos, n.Protocol) || !deployPortOK(n.Port) || (n.Transport != "tcp" && n.Transport != "udp") ||
 			(n.Engine != "xray" && n.Engine != "sing-box") || !reStatusTok.MatchString(n.Version) || !reStatusTok.MatchString(n.State) ||
 			(n.Cert != "" && n.Cert != "own" && n.Cert != "self") || !reOrigin.MatchString(n.Origin) {
 			return NodesStatus{}, false

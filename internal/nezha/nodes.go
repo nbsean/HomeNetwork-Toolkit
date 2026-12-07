@@ -5,6 +5,7 @@ package nezha
 import (
 	"context"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -61,8 +62,7 @@ var nodeRequired = map[string][]string{
 }
 
 var (
-	reNodeMgrName = regexp.MustCompile(`^[a-z0-9_]{1,24}$`)
-	reTakeover    = regexp.MustCompile(`^((ex|dk)_(vr|vw|vm|hy|at)_[0-9]{1,5}|deploy:(vless-reality|hysteria2|vless-ws-tls))$`)
+	reTakeover = regexp.MustCompile(`^((ex|dk)_(vr|vw|vm|hy|at)_[0-9]{1,5}|deploy:(vless-reality|hysteria2|vless-ws-tls))$`)
 )
 
 // NodeOptions is the closed option map of a nodes request.
@@ -122,7 +122,7 @@ func checkNodeOpt(k, v string) string {
 			return k
 		}
 	case "name":
-		if !reNodeMgrName.MatchString(v) {
+		if !reNodeName.MatchString(v) {
 			return k
 		}
 	case "region":
@@ -183,11 +183,7 @@ func sortedKeys(m map[string]string) []string {
 	for k := range m {
 		out = append(out, k)
 	}
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && out[j] < out[j-1]; j-- {
-			out[j], out[j-1] = out[j-1], out[j]
-		}
-	}
+	sort.Strings(out)
 	return out
 }
 
