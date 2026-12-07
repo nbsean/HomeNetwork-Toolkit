@@ -308,6 +308,8 @@ func synthGeoSite(t *testing.T) []byte {
 // mihomo -t covers hysteria2 on both v1.19.2 and v1.19.34.
 func baseOnly(doc map[string]any) {
 	hy := map[string]any{"id": "hy1", "region": "JP", "node_ref": "node_hy2", "mode": "direct", "via": nil}
-	doc["self_nodes"] = append(doc["self_nodes"].([]any)[:1:1], hy)
+	// v2.2.0: the Reality node without the ML-KEM key share stays on the base core
+	hk := map[string]any{"id": "hk1", "region": "HK", "node_ref": "node_hk_old", "mode": "direct", "via": nil}
+	doc["self_nodes"] = []any{hk, hy}
 	doc["self_pools"] = []any{map[string]any{"id": "main", "members": []any{"hk1", "hy1"}}, map[string]any{"id": "ai", "members": []any{"hk1"}}}
 }

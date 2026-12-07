@@ -367,7 +367,11 @@ var fieldSpecs = map[string]map[string]fieldRule{
 		"uuid":       {true, reNodeUUID.MatchString, CodePattern},
 		"public_key": {true, rePubKey.MatchString, CodePattern},
 		"short_id":   {false, reShortID.MatchString, CodePattern},
-		"flow":       {false, func(s string) bool { return s == "xtls-rprx-vision" }, CodePattern}},
+		"flow":       {false, func(s string) bool { return s == "xtls-rprx-vision" }, CodePattern},
+		// v2.2.0: X25519MLKEM768 key share (mihomo support-x25519mlkem768).
+		// Absent = on: Xray >= 26.9.8 REALITY servers refuse a ClientHello
+		// without it; "off" only for very old servers (Xray 1.8.x).
+		"mlkem": {false, func(s string) bool { return s == "on" || s == "off" }, CodeEnum}},
 	"anytls": {"protocol": ruleProto, "server": ruleServer, "port": rulePort, "sni": ruleSNI, "fingerprint": ruleFP, "password": rulePW,
 		"ca_sha256": ruleCAPin},
 	// hysteria2 is closed: no skip-cert-verify / insecure / obfs / obfs-password / ports.

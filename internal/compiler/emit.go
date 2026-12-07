@@ -164,6 +164,9 @@ func (e *emitter) node(n selfNode, f map[string]string) error {
 		e.line(4, "reality-opts:")
 		e.kv(6, "public-key", q(f["public_key"]))
 		e.kv(6, "short-id", q(f["short_id"]))
+		if f["mlkem"] != "off" { // v2.2.0: Xray >= 26.9.8 needs the key share (MLKEMMinCore)
+			e.kv(6, "support-x25519mlkem768", "true")
+		}
 	case "vless-ws-tls":
 		// v1.3 B2 (behind a CDN): VLESS over ws (v1.19.2+) or xhttp
 		// (v1.19.22+, coreGate); TLS verified against servername (sni, else

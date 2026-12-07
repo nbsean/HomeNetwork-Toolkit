@@ -190,6 +190,7 @@ var probeUUID = "11111111-2222-4333-" + "8444-555555555555"
 var outboundProbeCfgs = map[string]string{
 	"anytls":    "proxies:\n- {name: p, type: anytls, server: 127.0.0.1, port: 1, password: p, sni: probe.invalid}\n",
 	"xhttp":     "proxies:\n- {name: p, type: vless, server: 127.0.0.1, port: 1, uuid: " + probeUUID + ", network: xhttp, tls: true, servername: probe.invalid, xhttp-opts: {path: /p, host: probe.invalid}}\n",
+	"mlkem":     "proxies:\n- {name: p, type: vless, server: 127.0.0.1, port: 1, uuid: " + probeUUID + ", network: tcp, tls: true, servername: probe.invalid, client-fingerprint: chrome, reality-opts: {public-key: " + strings.Repeat("Q", 43) + ", short-id: 0123abcd, support-x25519mlkem768: true}}\n",
 	"ca_sha256": "proxies:\n- {name: p, type: vless, server: 127.0.0.1, port: 1, uuid: " + probeUUID + ", network: ws, tls: true, servername: probe.invalid, fingerprint: " + strings.Repeat("ab", 32) + ", ws-opts: {path: /p}}\n",
 }
 

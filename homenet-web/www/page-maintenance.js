@@ -235,6 +235,8 @@
       return [['server', '服务器地址', 1, 0], ['port', '端口', 1, 0]].concat(NODE_FORM[proto]).map(f =>
         '<div class="field"><label class="field-label" for="nf_' + f[0] + '">' + esc(f[1]) + '</label>' +
           '<input class="input' + (f[3] ? ' mono' : '') + '" id="nf_' + f[0] + '" type="' + (f[3] ? 'password' : 'text') + '" autocomplete="off"></div>').join('') +
+        (proto === 'vless-reality' ? '<div class="field"><label class="field-label" for="nf_mlkem">后量子密钥交换（ML-KEM）</label><select class="select" id="nf_mlkem"><option value="on">开启（Xray 25 及以上服务端，推荐）</option><option value="off">关闭（仅很老的 Xray 1.8 服务端）</option></select>' +
+          '<div class="field-hint">Xray 26.9.8 起服务端要求开启；开启需要代理内核 1.19.9 及以上。</div></div>' : '') +
         (proto === 'vless-ws-tls' ? '<div class="field"><label class="field-label" for="nf_transport">传输</label><select class="select" id="nf_transport"><option value="ws">WebSocket</option><option value="xhttp">XHTTP</option></select></div>' : '') +
         (pinProtos.indexOf(proto) >= 0
           ? '<div class="field" id="caField"><label class="field-label" for="caInp">CA 指纹 ca_sha256（可选）</label>' +
@@ -272,6 +274,7 @@
           const c = caOk();
           const f = { protocol: proto };
           ['server', 'port'].concat(NODE_FORM[proto].map(x => x[0]), proto === 'vless-ws-tls' ? ['transport'] : []).forEach(k => { const v = val('nf_' + k); if (v) f[k] = v; });
+          if (proto === 'vless-reality' && val('nf_mlkem') === 'off') f.mlkem = 'off'; /* v2.2.0: absent = on */
           const miss = [['server', 1], ['port', 1]].concat(NODE_FORM[proto].map(x => [x[0], x[2]])).filter(x => x[1] && !f[x[0]]);
           if (miss.length || !c.ok) { $('nfErr').innerHTML = '<div class="field-err">' + (miss.length ? '请填写必填字段' : 'CA 指纹格式不正确') + '</div>'; return; }
           if (c.raw && pinProtos.indexOf(proto) >= 0) f.ca_sha256 = c.raw;

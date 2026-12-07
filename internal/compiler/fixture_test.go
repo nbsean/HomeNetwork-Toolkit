@@ -50,6 +50,10 @@ func fixtureStore(t *testing.T) *vault.Store {
 	put("sub_b_url", vault.Cred{Type: vault.TypeURL, Value: "https://" + canaryURLHost + "/b"})
 	put("node_hk", vault.Cred{Type: vault.TypeNode, Fields: map[string]string{"protocol": "vless-reality", "server": "203.0.113.10", "port": "443",
 		"uuid": canaryUUID(), "sni": "www.example.com", "public_key": strings.Repeat("A", 43), "short_id": "ab12"}})
+	// node_hk_old (v2.2.0): the same Reality node for a very old server (mlkem
+	// off: no X25519MLKEM768 key share, base core), only in the core fixtures.
+	put("node_hk_old", vault.Cred{Type: vault.TypeNode, Fields: map[string]string{"protocol": "vless-reality", "server": "203.0.113.10", "port": "443",
+		"uuid": canaryUUID(), "sni": "www.example.com", "public_key": strings.Repeat("A", 43), "short_id": "ab12", "mlkem": "off"}})
 	put("node_us", vault.Cred{Type: vault.TypeNode, Fields: map[string]string{"protocol": "anytls", "server": "203.0.113.20", "port": "8443",
 		"password": canaryPass, "sni": "www.example.org"}})
 	// node_hy2 is only referenced by the core-check fixtures (baseOnly).
