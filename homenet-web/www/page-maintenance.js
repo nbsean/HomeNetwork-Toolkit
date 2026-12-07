@@ -268,7 +268,7 @@
             '<button type="button" class="btn primary sm" id="btnDeploy"' + (nz.vps.length ? '' : ' disabled') + '>+ 一键部署</button></div></div>' +
           (nz.vps.length ? '' : '<div class="card-sub">' + (nz.configured ? '白名单内暂无服务器。' : '尚未配置节点面板，或尚未拉取。') + '</div>') +
           '<div class="row-list">' + nz.vps.map(v =>
-            '<div class="item-row"><div class="item-main"><div class="item-title"><span class="dot ' + (v.status === 'online' ? 'green' : 'red') + '"></span>' +
+            '<div class="item-row vps-row"><div class="item-main"><div class="item-title"><span class="dot ' + (v.status === 'online' ? 'green' : 'red') + '"></span>' +
               '<span>#' + esc(v.id) + (v.name ? ' ' + esc(v.name) : '') + '</span><span class="pill ' + (v.status === 'online' ? 'green' : 'amber') + '">' + (v.status === 'online' ? '在线' : '离线') + '</span></div>' +
               '<div class="item-meta">' + esc(v.load) + ' · 受管服务：' + esc(v.managed.length ? v.managed.map(p => PROTO_ZH[p] || p).join('、') : '无') + '</div>' +
               H.nodesBlock(v) + '</div>' +
