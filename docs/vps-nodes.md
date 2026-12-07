@@ -99,9 +99,11 @@ VPS 侧脚本是 [`vps/node-manager.sh`](../vps/node-manager.sh)，随 `homenet`
 - `tests/test_vps_discover_script.py`：识别结果和归属记录、跳过 HomeNet 自己的容器、依赖检查。
 - `internal/nezha`（`nodes_test.go`、`status_test.go`、`deps_test.go`）：路由器侧封闭参数、命令模板、结果解析、状态文件校验、依赖缺失原因。
 - Playwright：统一列表、从 VPS 获取的新建表单、第三方节点的分组提示、编辑 / 删除 / 还原 / 导入。
-- 实机（v2.3.0，测试 VPS：Debian 12、ufw；测试路由器）：
-  - Docker 方式与宿主机方式新建；宿主机节点的接管、编辑、还原、删除；
-  - 第三方节点的整组接管、停用、还原：用一个真实面板做过测试（测试后已删除），被接管后路由器已导入的节点不用修改仍能连通；
-  - 自有域名证书原地挂载（严格 TLS 校验通过），证书续期后重启对应容器；
-  - Debian 12 和 Ubuntu 24.04 精简容器中自动安装依赖；Alpine 上列出缺失项并以 10 退出。
-- **尚未实机验证**（NOT_TESTED）：firewalld / nftables / iptables 分支、在全新 VPS 上自动安装 Docker、arm64 VPS。
+- 实机（v2.3.0，测试 VPS：Debian 12、ufw；测试路由器；以下都是在当前代码上测的）：
+  - Docker 方式与宿主机方式新建；宿主机节点的接管（接管后路由器已导入的节点不用改仍连通）、接管后编辑、还原、删除；
+  - 第三方节点（一个 Docker 容器运行的节点）：编辑时整组接管（接管后连通）、还原（原容器重新运行并恢复自动重启）、删除 = 停用（容器停止、取消自动重启，文件不动）、再还原；
+  - 第三方面板（一个真实面板，测试后已删除）上的两个节点按同一组接管、停用、还原；
+  - 共享端口：未登记域名在有 Reality 时由 Reality 应答（返回伪装网站的证书），没有 Reality 时连接被断开；
+  - 伪装目标的 CDN 检查：`www.microsoft.com`（Akamai）、`www.cloudflare.com`（Cloudflare）、`www.amazon.com`（CloudFront）被识别，`www.apple.com`、`dl.google.com` 未识别为 CDN；
+  - 自有域名证书原地挂载（严格 TLS 校验通过），证书续期后重启对应容器（只单独运行了重启这一步，没有真的向证书机构续期）；
+  - Debian 12 和 Ubuntu 24.04 精简容器中自动安装依赖；Alpine 上列出缺失项并以 10 退出。- **尚未实机验证**（NOT_TESTED）：firewalld / nftables / iptables 分支、在全新 VPS 上自动安装 Docker、arm64 VPS、由 systemd 服务或普通进程（nohup 等）运行的第三方节点的停用与还原（测试模式已覆盖）。
