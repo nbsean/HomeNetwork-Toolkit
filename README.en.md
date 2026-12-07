@@ -237,7 +237,7 @@ flowchart TD
 
 - `main` is the reviewed trunk and `dev` is the development branch. Open pull requests against `dev`; do not push directly to `main` or `dev`.
 - Keep text files UTF-8 (no BOM) with LF line endings and ensure all CI checks pass.
-- See [CHANGELOG.md](CHANGELOG.md) for release notes and known issues, and [docs/ROADMAP.md](docs/ROADMAP.md) for the roadmap.
+- See [CHANGELOG.md](CHANGELOG.md) for release notes and known issues, and [docs/ROADMAP.md](docs/ROADMAP.md) for history and out-of-scope notes.
 
 ---
 

@@ -1004,3 +1004,9 @@ body[data-theme="argon-dark"] {
 .tech-details summary::-webkit-details-marker { display: none; }
 .tech-details summary::before { content: "\25B8"; font-size: 11px; color: var(--text-3); transition: transform 0.15s ease; }
 .tech-details[open] summary::before { transform: rotate(90deg); }
+/* v2.3.1: VPS node list visual separation and top-aligned row action */
+.item-row.vps-row { align-items: flex-start; }
+.mn-head { margin-top: 10px; font-weight: 500; color: var(--text-2); }
+.mn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; padding: 6px 10px; background: var(--subtle); border: 1px solid var(--border); border-radius: var(--radius-ctl); line-height: 1.5; }
+.mn-row .btn.sm { padding: 2px 8px; }
+.mn-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }

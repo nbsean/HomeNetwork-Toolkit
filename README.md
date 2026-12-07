@@ -237,7 +237,7 @@ flowchart TD
 
 - `main` 为审核主线，`dev` 为开发分支；请以 PR 形式提交到 `dev`，勿直接推送到 `main` 或 `dev`。
 - 文本文件统一 UTF-8（无 BOM）+ LF 换行；提交前请确保全部 CI 检查通过。
-- 版本记录与已知问题见 [CHANGELOG.md](CHANGELOG.md)，演进规划见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+- 版本记录与已知问题见 [CHANGELOG.md](CHANGELOG.md)，历史记录与边界说明见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ---
 
