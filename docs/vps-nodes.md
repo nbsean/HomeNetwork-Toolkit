@@ -57,6 +57,8 @@ VPS 侧脚本是 [`vps/node-manager.sh`](../vps/node-manager.sh)，随 `homenet`
 | `ss2022` | sing-box | 必须单独端口；路由器暂不能把它作为自建节点导入，只在列表中显示 |
 
 - **共享端口**：一个 nginx 容器（`hn-front`，stream 模块的 `ssl_preread`）监听 TCP 共享端口，只读取 TLS 握手中的 SNI 并转发到各节点的本机端口，**不解密流量**。同一共享端口上的节点 SNI 必须不同。UDP 端口与 TCP 端口互不冲突。
+- **未登记的域名**：共享端口收到未登记域名（或不带域名）的连接时，如果有 Reality 节点在共享这个端口，就转给它（Reality 会把这类连接原样转给伪装网站，保持伪装效果）；没有时直接断开，以免转给证书对不上的节点。
+- **伪装目标在 CDN 上**：新建或修改 Reality 节点后，VPS 会访问一次伪装目标，根据响应头判断它是否在常见 CDN（Cloudflare、CloudFront、Fastly、Akamai、G-Core、Bunny）上；是的话结果里提示换一个不走 CDN 的网站（只提示，不拦截）。原因：Reality 会把非客户端的连接原样转给伪装目标，目标在 CDN 上时，别人可以借你的 VPS 中转该 CDN 上的其他网站。实测 www.microsoft.com 也由 Akamai 提供。
 - **镜像**：Xray 26.11.9、sing-box 1.14.5、nginx 1.28，按多架构镜像索引的 sha256 固定（amd64 / arm64），随 HomeNet 版本更新；「升级内核」即切换到当前版本固定的镜像。
 - **自有域名证书**：容器直接读取 `/etc/homenet-xray/tls/` 里的证书（只读挂载，不复制），并带标签 `homenet.cert=<域名>`。`acme-renew.sh` 安装新证书后，会重启所有带这个标签的容器。
 

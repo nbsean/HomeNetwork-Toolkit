@@ -189,6 +189,8 @@ type NodesResult struct {
 	Events   []string // node / removed / takeover / restored / firewall / front lines, tokens only
 	Exported int
 	Hints    []string // cloud firewall ports to open (port/proto)
+	// Notices (v2.3.0): "reality_target_cdn <node> <cdn>" (hint only)
+	Notices []string
 }
 
 // Data is the structured task result.
@@ -200,7 +202,11 @@ func (r NodesResult) Data() map[string]any {
 	if h == nil {
 		h = []string{}
 	}
-	return map[string]any{"action": r.Action, "events": ev, "exported": r.Exported, "cloud_firewall_hint": h}
+	nt := r.Notices
+	if nt == nil {
+		nt = []string{}
+	}
+	return map[string]any{"action": r.Action, "events": ev, "exported": r.Exported, "cloud_firewall_hint": h, "notices": nt}
 }
 
 var reEventTok = regexp.MustCompile(`^[a-z0-9_./:=>-]{1,40}$`)
@@ -230,6 +236,10 @@ func parseNodesOut(action, out string) NodesResult {
 		case "exported":
 			if len(f) == 2 {
 				res.Exported, _ = strconv.Atoi(f[1])
+			}
+		case "hint":
+			if len(f) == 4 && f[1] == "reality_target_cdn" {
+				res.Notices = append(res.Notices, strings.Join(f[1:], " "))
 			}
 		case "cloud_firewall_hint":
 			if len(f) == 2 {

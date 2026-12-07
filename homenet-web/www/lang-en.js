@@ -4,6 +4,9 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "伪装目标由 CDN 提供": "the camouflage target is served by a CDN",
+    "服务器可能被人借去中转该 CDN 的其他网站": "others may use the server to relay other sites of that CDN",
+    "建议换一个不走 CDN 的网站": "choose a site not served by a CDN",
     "同组节点": "nodes in the group",
     "该程序里还有不能托管的节点": "That program also runs nodes that cannot be managed",
     "不删除任何文件": "nothing is deleted",

@@ -86,6 +86,7 @@ class TestNodeManager(unittest.TestCase):
         self.assertIn("ssl_preread on;", conf)
         self.assertIn("listen 443 reuseport;", conf)
         self.assertIn("www.example.com 127.0.0.1:20000;", conf)
+        self.assertIn("default 127.0.0.1:20000;", conf)  # unknown SNI: to the Reality node (its camouflage)
         self.assertEqual(conf.count("127.0.0.1:2000"), 3)  # two routes + default
         st = self.jload("etc/homenet-nodes/nodes.json")
         by = {n["name"]: n for n in st["nodes"]}
@@ -101,6 +102,12 @@ class TestNodeManager(unittest.TestCase):
         self.assertIn("ufw --force delete allow 443/tcp", self.calls())
         self.assertTrue(any(c == "docker rm -f hn-front" for c in self.calls()))
         self.assertFalse(os.path.exists(os.path.join(self.r, "etc/homenet-nodes/front/nginx.conf")))
+
+    def test_front_closes_unknown_sni_without_reality(self) -> None:
+        self.ok("add", "--vps-id", "29", "--proto", "anytls", "--name", "a1", "--region", "US")
+        with open(os.path.join(self.r, "etc/homenet-nodes/front/nginx.conf")) as f:
+            conf = f.read()
+        self.assertIn("default 127.0.0.1:1;", conf)
 
     def test_export_status_and_permissions(self) -> None:
         self.reality()

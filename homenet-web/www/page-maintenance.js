@@ -123,7 +123,9 @@
         const rm = d.router_nodes_removed || {};
         const kept = Object.keys(rm).filter(k => rm[k] === 'in_pool');
         const gone = Object.keys(rm).filter(k => rm[k] === 'removed');
-        toast(snap.state === 'ok' ? title + '完成' + hint + (gone.length ? '；路由器上的 ' + gone.join('、') + ' 已删除，请检查并生效' : '') +
+        const cdn = (d.notices || []).filter(x => /^reality_target_cdn /.test(x)).map(x => x.split(' ')[2]);
+        const cdnHint = cdn.length ? '；伪装目标由 CDN 提供（' + cdn.join('、') + '），服务器可能被人借去中转该 CDN 的其他网站，建议换一个不走 CDN 的网站' : '';
+        toast(snap.state === 'ok' ? title + '完成' + hint + cdnHint + (gone.length ? '；路由器上的 ' + gone.join('、') + ' 已删除，请检查并生效' : '') +
           (kept.length ? '；' + kept.join('、') + ' 仍在落地池中，已保留' : '') : title + '未成功');
       }
     }).catch(showError);

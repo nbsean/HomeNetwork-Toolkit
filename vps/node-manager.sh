@@ -443,7 +443,12 @@ def write_front(st):
              "  map $ssl_preread_server_name $hn_up {"]
     for sni, port in sorted(routes.items()):
         lines.append("    %s 127.0.0.1:%d;" % (sni, port))
-    lines.append("    default 127.0.0.1:%d;" % min(routes.values()))
+    # unregistered or missing SNI: to a Reality node of the shared port when there is one (it
+    # forwards such connections to its camouflage target, the intended look), otherwise closed
+    # (loopback port 1: nothing listens) instead of reaching a node with a mismatching certificate
+    reality = sorted(n["private_port"] for n in st["nodes"]
+                     if n.get("sni_route") and n["port"] == st["front_port"] and n["proto"] == "vless-reality")
+    lines.append("    default 127.0.0.1:%d;" % (reality[0] if reality else 1))
     lines += ["  }", "  server {", "    listen %d reuseport;" % st["front_port"], "    listen [::]:%d reuseport;" % st["front_port"],
               "    ssl_preread on;", "    proxy_connect_timeout 5s;", "    proxy_pass $hn_up;", "  }", "}"]
     atomic_write(d + "/nginx.conf", "\n".join(lines) + "\n", 0o644)
@@ -960,7 +965,7 @@ F_NAME = {"key": "name", "type": "name", "required": True, "label": L("\u8282\u7
 F_REGION = {"key": "region", "type": "region", "required": True, "label": L("\u5730\u533a", "Region")}
 F_PORT_SHARED = {"key": "port", "type": "port", "required": False, "label": L("\u7aef\u53e3\uff08\u7559\u7a7a = \u5171\u4eab\u7aef\u53e3\uff09", "Port (empty = shared port)")}
 F_PORT = {"key": "port", "type": "port", "required": True, "label": L("\u7aef\u53e3", "Port")}
-F_SNI = {"key": "sni", "type": "host", "required": True, "label": L("\u4f2a\u88c5\u57df\u540d\uff08\u5982 www.microsoft.com\uff09", "Camouflage domain (e.g. www.microsoft.com)")}
+F_SNI = {"key": "sni", "type": "host", "required": True, "label": L("\u4f2a\u88c5\u57df\u540d\uff08\u9009\u4e00\u4e2a\u4e0d\u8d70 CDN \u7684 HTTPS \u7f51\u7ad9\uff09", "Camouflage domain (an HTTPS site not served by a CDN)")}
 F_SNI_OPT = {"key": "sni", "type": "host", "required": False, "label": L("\u8bc1\u4e66\u57df\u540d\uff08\u7559\u7a7a = \u81ea\u52a8\u751f\u6210\uff09", "Certificate name (empty = generated)")}
 F_DEST = {"key": "dest", "type": "dest", "required": False, "label": L("\u56de\u843d\u76ee\u6807\uff08\u7559\u7a7a = \u4f2a\u88c5\u57df\u540d:443\uff09", "Fallback target (empty = domain:443)")}
 F_HOST = {"key": "host", "type": "host", "required": True, "label": L("\u81ea\u6709\u57df\u540d\uff08\u8bc1\u4e66\u5728 /etc/homenet-xray/tls/\uff09", "Own domain (certificate in /etc/homenet-xray/tls/)")}
@@ -1107,6 +1112,46 @@ def write_status(st, vps_id):
     atomic_write(STATUS, text)
 
 
+# ------------------------------------------------------------------ Reality target behind a CDN (hint only)
+# common CDNs by response header: (cdn, header, substring of its lowercase value or "" = present)
+CDN_MARKS = (("cloudflare", "cf-ray", ""), ("cloudflare", "server", "cloudflare"),
+             ("cloudfront", "x-amz-cf-id", ""), ("cloudfront", "via", "cloudfront"),
+             ("fastly", "x-fastly-request-id", ""), ("fastly", "server", "fastly"),
+             ("akamai", "server", "akamai"), ("akamai", "x-akamai-transformed", ""),
+             ("gcore", "server", "gcore"), ("bunny", "server", "bunnycdn"))
+
+
+def cdn_of(dest):
+    """the CDN serving a Reality target (one HEAD request from this VPS), "" when none is recognised.
+    A target on a CDN can turn this server into a free relay for other sites of that CDN."""
+    if FAKE or not dest_ok(dest):
+        return ""
+    host, _, port = dest.rpartition(":")
+    # some servers keep the connection open after a HEAD: what arrived before the timeout is enough
+    try:
+        r = subprocess.run(["openssl", "s_client", "-quiet", "-connect", "%s:%s" % (host, port), "-servername", host],
+                           input="HEAD / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" % host,
+                           capture_output=True, text=True, timeout=8)
+        out = r.stdout
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout.decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+    except OSError:
+        return ""
+    headers = {}
+    for line in out.splitlines()[1:60]:
+        line = line.rstrip("\r")
+        k, sep, v = line.partition(":")
+        if not sep:
+            if not line.strip():
+                break
+            continue
+        headers.setdefault(k.strip().lower(), v.strip().lower())
+    for name, h, want in CDN_MARKS:
+        if h in headers and (not want or want in headers[h]):
+            return name
+    return ""
+
+
 # ------------------------------------------------------------------ apply one change set
 def apply_nodes(st, vps_id, changed, before_ports):
     for n in changed:
@@ -1116,6 +1161,10 @@ def apply_nodes(st, vps_id, changed, before_ports):
             run(["docker", "logs", "--tail", "3", container(n)])
             die("node %s did not start (port check failed)" % n["name"], 6)
         say("node", n["name"], n["proto"], n["port"], "running")
+        if n["proto"] == "vless-reality":
+            cdn = cdn_of(n.get("dest", ""))
+            if cdn:
+                say("hint", "reality_target_cdn", n["name"], cdn)
     if write_front(st):
         if not wait_listening(st["front_port"]):
             die("the SNI front did not start on tcp/%d" % st["front_port"], 6)

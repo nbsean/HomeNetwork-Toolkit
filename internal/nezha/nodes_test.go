@@ -94,6 +94,8 @@ func TestNodesRunUploadsScriptAndParsesClosedResult(t *testing.T) {
 		"homenet-nodes: front tcp/443 routes=2\n" +
 		"homenet-nodes: firewall opened 443/tcp ufw\n" +
 		"homenet-nodes: cloud_firewall_hint 443/tcp\n" +
+		"homenet-nodes: hint reality_target_cdn a1 cloudflare\n" +
+		"homenet-nodes: hint other x y\n" +
 		"homenet-nodes: node $(id) evil\n" +
 		"homenet-nodes: exported 3\n" +
 		"homenet-nodes: done\n"
@@ -111,6 +113,9 @@ func TestNodesRunUploadsScriptAndParsesClosedResult(t *testing.T) {
 	ev, _ := d["events"].([]string)
 	if strings.Join(ev, "|") != "node a1 anytls 443 running|front tcp/443 routes=2|firewall opened 443/tcp ufw" || d["exported"] != 3 {
 		t.Fatalf("%v", d)
+	}
+	if nt, _ := d["notices"].([]string); len(nt) != 1 || nt[0] != "reality_target_cdn a1 cloudflare" {
+		t.Fatalf("notices %v", d)
 	}
 	if h, _ := d["cloud_firewall_hint"].([]string); len(h) != 1 || h[0] != "443/tcp" {
 		t.Fatalf("hints %v", d)
