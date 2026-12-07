@@ -72,32 +72,40 @@ func ProbeProtocols(md Mode) []string {
 	return out
 }
 
-// OutboundFeatures (v2.2.0) are the self node features whose minimum core
-// is above the base core: "anytls" (the protocol), "xhttp" (vless-ws-tls
-// transport xhttp), "ca_sha256" (a CA pin, emitted as the TLS
-// fingerprint) and "mlkem" (a vless-reality key share), sorted and unique. With an unreadable core version (Smart /
-// alpha builds) each one must pass an in-memory -t probe (Env.OutCaps).
-func OutboundFeatures(md Mode) []string {
-	seen := map[string]bool{}
-	if md.Vault != nil {
-		for _, n := range asList(md.Intent.Doc["self_nodes"]) {
-			c, _ := md.Vault.Cred(asStr(asMap(n)["node_ref"]))
-			if spec, ok := intent.Protocol(c.Fields["protocol"]); ok && !intent.CoreAtLeast(intent.BaseCore(), spec.MinCore()) {
-				seen[c.Fields["protocol"]] = true
-			}
-			if c.Fields["transport"] == "xhttp" {
-				seen["xhttp"] = true
-			}
-			if c.Fields["ca_sha256"] != "" {
-				seen["ca_sha256"] = true
-			}
-			if c.Fields["protocol"] == "vless-reality" && c.Fields["mlkem"] != "off" {
-				seen["mlkem"] = true
-			}
+// selfNeeds (v2.2.0) walks the self nodes once: every feature above the
+// base core with its minimum core. "anytls" (the protocol), "xhttp"
+// (vless-ws-tls transport xhttp), "ca_sha256" (a CA pin, emitted as the TLS
+// fingerprint), "mlkem" (a vless-reality key share).
+func selfNeeds(md Mode) map[string]string {
+	need := map[string]string{}
+	if md.Vault == nil {
+		return need
+	}
+	for _, n := range asList(md.Intent.Doc["self_nodes"]) {
+		c, _ := md.Vault.Cred(asStr(asMap(n)["node_ref"]))
+		f := c.Fields
+		if spec, ok := intent.Protocol(f["protocol"]); ok && !intent.CoreAtLeast(intent.BaseCore(), spec.MinCore()) {
+			need[f["protocol"]] = spec.MinCore()
+		}
+		if f["transport"] == "xhttp" {
+			need["xhttp"] = XHTTPMinCore
+		}
+		if f["ca_sha256"] != "" {
+			need["ca_sha256"] = XHTTPMinCore
+		}
+		if f["protocol"] == "vless-reality" && f["mlkem"] != "off" {
+			need["mlkem"] = MLKEMMinCore
 		}
 	}
-	out := make([]string, 0, len(seen))
-	for k := range seen {
+	return need
+}
+
+// OutboundFeatures (v2.2.0) are the selfNeeds keys, sorted. With an
+// unreadable core version (Smart / alpha builds) each one must pass an
+// in-memory -t probe (Env.OutCaps).
+func OutboundFeatures(md Mode) []string {
+	var out []string
+	for k := range selfNeeds(md) {
 		out = append(out, k)
 	}
 	sort.Strings(out)
@@ -180,19 +188,8 @@ func CoreRequirement(md Mode) (need, finding string) {
 			need, finding = v, code
 		}
 	}
-	if md.Vault != nil {
-		for _, n := range asList(md.Intent.Doc["self_nodes"]) {
-			c, _ := md.Vault.Cred(asStr(asMap(n)["node_ref"]))
-			if spec, ok := intent.Protocol(c.Fields["protocol"]); ok {
-				raise(spec.MinCore(), "outbound_core_version")
-			}
-			if c.Fields["transport"] == "xhttp" || c.Fields["ca_sha256"] != "" {
-				raise(XHTTPMinCore, "outbound_core_version")
-			}
-			if c.Fields["protocol"] == "vless-reality" && c.Fields["mlkem"] != "off" {
-				raise(MLKEMMinCore, "outbound_core_version")
-			}
-		}
+	for _, v := range selfNeeds(md) {
+		raise(v, "outbound_core_version")
 	}
 	for _, l := range inbound.Listeners(md.Intent.Doc) {
 		if spec, ok := intent.Protocol(l.Protocol); ok {
