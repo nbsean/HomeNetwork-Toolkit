@@ -101,7 +101,7 @@
         ' <button type="button" class="btn ghost sm btn-mn-edit" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '">编辑</button>' +
         (n.origin === 'takeover' ? '<button type="button" class="btn ghost sm btn-mn-restore" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '">还原</button>' : '') +
         '<button type="button" class="btn ghost danger-text sm btn-mn-del" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '">删除</button></div>').join('') : '';
-    const tk = v.discovered && v.discovered.nodes.filter(n => /^ex_(vr|at)_/.test(n.name)).length;
+    const tk = (v.discovered && v.discovered.nodes.filter(n => /^ex_(vr|at)_/.test(n.name)).length) || (s && s.legacy && s.legacy.length);
     return head + rows + '<div class="item-meta mn-actions">' +
       '<button type="button" class="btn sm btn-mn-add" data-id="' + esc(v.id) + '">+ 新建节点</button>' +
       (s && s.list.some(n => n.version === 'outdated') ? '<button type="button" class="btn ghost sm btn-mn-up" data-id="' + esc(v.id) + '">升级内核</button>' : '') +
@@ -191,7 +191,9 @@
   function openNodeTake(vpsId) {
     const v = (S.nezha.vps || []).find(x => x.id === vpsId);
     const cands = v && v.discovered ? v.discovered.nodes.filter(n => /^ex_(vr|at)_/.test(n.name)) : [];
+    const legacy = v && v.nodes && v.nodes.legacy ? v.nodes.legacy : [];  /* nodes of the old one-click deploy */
     const body = '<div class="field"><label class="field-label" for="mnSrc">要接管的节点</label><select class="select" id="mnSrc">' +
+      legacy.map(n => '<option value="deploy:' + esc(n.protocol) + '">' + esc((DISC_PROTO_ZH[n.protocol] || n.protocol) + ' · 端口 ' + n.port + ' · 一键部署') + '</option>').join('') +
       cands.map(n => '<option value="' + esc(n.name) + '">' + esc((DISC_PROTO_ZH[n.protocol] || n.protocol) + ' · 端口 ' + n.port) + '</option>').join('') + '</select></div>';
     patModal('接管已有节点 · VPS #' + vpsId, '用原端口、原凭据在 Docker 里重建（私钥不离开 VPS），新容器可用后才停用原服务；原服务只停用不删除，可随时「还原」。第三方面板管理的节点不会接管。', body,
       () => ({ ok: true, options: { source: $('mnSrc').value } }), (o, pat) => runNodes(vpsId, '接管节点', 'takeover', o, pat));
@@ -707,8 +709,9 @@
       '</div>';
 
     $('btnPull').addEventListener('click', () => runTask('拉取节点状态', 'task_start_nezha_pull', {}).catch(showError));
-    $('btnDeploy').addEventListener('click', () => openDeploy());
-    document.querySelectorAll('.btn-dep').forEach(b => b.addEventListener('click', () => openDeploy(Number(b.dataset.id))));
+    /* v2.3.0: new nodes are Docker-managed; the host install stays only for routers without vps_nodes */
+    $('btnDeploy').addEventListener('click', () => hasCap('vps_nodes') && nz.vps.length ? openNodeAdd(nz.vps[0].id) : openDeploy());
+    document.querySelectorAll('.btn-dep').forEach(b => b.addEventListener('click', () => hasCap('vps_nodes') ? openNodeAdd(Number(b.dataset.id)) : openDeploy(Number(b.dataset.id))));
     document.querySelectorAll('.btn-cln').forEach(b => b.addEventListener('click', () => openCleanup(Number(b.dataset.id))));
     document.querySelectorAll('.btn-disc').forEach(b => b.addEventListener('click', () => openDiscover(Number(b.dataset.id))));
     document.querySelectorAll('.btn-disc-imp').forEach(b => b.addEventListener('click', () => openDiscoverImport(Number(b.dataset.id))));

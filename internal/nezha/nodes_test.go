@@ -33,6 +33,8 @@ func TestNodesValidateClosedSet(t *testing.T) {
 		{nr("edit", "name", "a1", "rotate", "yes"), ""},
 		{nr("remove", "name", "a1"), ""},
 		{nr("takeover", "source", "ex_vr_443"), ""},
+		{nr("takeover", "source", "deploy:vless-ws-tls"), ""},
+		{nr("takeover", "source", "deploy:anytls"), "source"},
 		{nr("restore", "name", "tvr_443"), ""},
 		{nr("front", "port", "9443"), ""},
 		{nr("bogus"), "action"},

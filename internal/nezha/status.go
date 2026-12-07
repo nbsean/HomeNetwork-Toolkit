@@ -28,12 +28,20 @@ type NodeStatus struct {
 	Origin      string `json:"origin"`
 }
 
+// LegacyNode is a one-click deployed node that can be taken over.
+type LegacyNode struct {
+	Protocol string `json:"protocol"`
+	Port     int    `json:"port"`
+}
+
 // NodesStatus is the validated status document.
 type NodesStatus struct {
 	GeneratedAt string       `json:"generated_at"`
 	FrontPort   int          `json:"front_port"`
 	Firewall    string       `json:"firewall"`
 	Nodes       []NodeStatus `json:"nodes"`
+	// Legacy: nodes of the old one-click deploy not taken over yet (protocol, port)
+	Legacy []LegacyNode `json:"legacy"`
 }
 
 const maxStatusBytes = 16 << 10
@@ -56,6 +64,14 @@ func ParseStatus(raw []byte, vpsID int) (NodesStatus, bool) {
 	}
 	if !reStamp.MatchString(d.GeneratedAt) || !deployPortOK(d.FrontPort) || !has([]string{"ufw", "firewalld", "nft", "iptables", "none"}, d.Firewall) || len(d.Nodes) > MaxExportNodes*2 {
 		return NodesStatus{}, false
+	}
+	for _, l := range d.Legacy {
+		if (l.Protocol != "vless-reality" && l.Protocol != "hysteria2" && l.Protocol != "vless-ws-tls") || !deployPortOK(l.Port) {
+			return NodesStatus{}, false
+		}
+	}
+	if d.Legacy == nil {
+		d.Legacy = []LegacyNode{}
 	}
 	for _, n := range d.Nodes {
 		if !reNodeMgrName.MatchString(n.Name) || !has(NodeProtos, n.Protocol) || !deployPortOK(n.Port) || (n.Transport != "tcp" && n.Transport != "udp") ||

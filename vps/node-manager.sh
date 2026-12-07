@@ -18,8 +18,9 @@
 #   remove --name N            stop and delete one node and its container
 #   upgrade                    recreate every container on the pinned images
 #                              (health check each; failure: previous image)
-#   takeover --source ex_<p>_<port>
-#                              rebuild a node found by discover-nodes.sh with
+#   takeover --source ex_<p>_<port> | deploy:<protocol>
+#                              rebuild a node found by discover-nodes.sh (or
+#                              one of the old one-click deploy) with
 #                              its original port and credentials in Docker,
 #                              then stop (never delete) the original service
 #   front  --port P            the shared TLS front port (default 443), only
@@ -538,6 +539,9 @@ def write_export(st, vps_id):
     try:
         with open(EXPORT) as f:
             old = json.load(f)
+        # a one-click node that was taken over is now exported from our state only
+        taken = {n.get("origin", "") for n in st["nodes"]}
+        legacy -= {f.get("name") for p, f in legacy_nodes() if "takeover:" + LEGACY_UNITS[p] in taken}
         nodes = [x for x in old.get("nodes", []) if x.get("name") in legacy]
     except (OSError, ValueError):
         pass
@@ -573,7 +577,9 @@ def write_status(st, vps_id, fw):
                       "engine": ENGINE[n["proto"]], "version": VERSIONS[ENGINE[n["proto"]]] if n.get("image") == IMAGES[ENGINE[n["proto"]]] else "outdated",
                       "state": (state.strip() or "unknown") if not FAKE else "running", "cert": n.get("cert", ""),
                       "origin": n.get("origin", "created")})
-    doc = {"schema": "homenet.node-status", "version": 1, "vps_id": int(vps_id),
+    taken = {n.get("origin", "") for n in st["nodes"]}
+    legacy = [{"protocol": p, "port": int(f.get("port", 0))} for p, f in legacy_nodes() if "takeover:" + LEGACY_UNITS[p] not in taken]
+    doc = {"schema": "homenet.node-status", "version": 1, "vps_id": int(vps_id), "legacy": legacy,
            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "front_port": st["front_port"],
            "firewall": fw_kind(), "images": VERSIONS, "nodes": nodes}
     atomic_write(STATUS, json.dumps(doc, indent=1, sort_keys=True) + "\n")
@@ -861,8 +867,102 @@ def legacy_source(port, proto_kind):
     return None
 
 
+LEGACY_UNITS = {"vless-reality": "homenet-xray-reality.service", "hysteria2": "homenet-xray-hy2.service",
+                "vless-ws-tls": "homenet-xray-wstls.service"}
+LEGACY_DIR = ROOT + "/var/lib/homenet-deploy"
+
+
+def legacy_nodes():
+    """nodes of the old one-click deploy (deploy-node.sh): (protocol, fragment)"""
+    out = []
+    for proto in LEGACY_UNITS:
+        f = LEGACY_DIR + "/node.%s.json" % proto
+        try:
+            with open(f) as fh:
+                out.append((proto, json.load(fh)))
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def takeover_legacy(st, proto, vps_id):
+    """move a deploy-node.sh node into Docker: same port, credentials and certificate (all VPS-local)"""
+    frag = next((f for p, f in legacy_nodes() if p == proto), None)
+    if not frag:
+        die("no one-click deployed node of this protocol", 3)
+    unit = LEGACY_UNITS[proto]
+    try:
+        with open(ROOT + "/etc/homenet-xray/%s.json" % proto) as f:
+            ib = json.load(f)["inbounds"][0]
+    except (OSError, ValueError, KeyError, IndexError):
+        die("cannot read the deployed configuration", 4)
+    name = "d" + {"vless-reality": "vr", "hysteria2": "hy", "vless-ws-tls": "vw"}[proto] + "_" + str(frag["port"])
+    if find(st, name):
+        die("already taken over", 3)
+    n = {"name": name, "proto": proto, "region": frag["region"], "port": int(frag["port"]), "origin": "takeover:" + unit}
+    ss = ib.get("streamSettings", {})
+    d = node_dir(n)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    if proto == "vless-reality":
+        rs = ss["realitySettings"]
+        n["sni"], n["dest"] = rs["serverNames"][0], rs.get("dest") or rs.get("target")
+        n["creds"] = {"uuid": ib["settings"]["clients"][0]["id"], "private_key": rs["privateKey"],
+                      "public_key": frag["public_key"], "short_id": (rs.get("shortIds") or [""])[0]}
+    elif proto == "vless-ws-tls":
+        n["host"], n["path"], n["transport"] = frag["host"], frag["path"], frag["transport"]
+        n["creds"] = {"uuid": ib["settings"]["clients"][0]["id"]}
+    elif proto == "hysteria2":
+        n["sni"] = frag.get("sni") or neutral_host()
+        n["creds"] = {"password": ib["settings"]["clients"][0]["auth"]}
+        c = ss["tlsSettings"]["certificates"][0]
+        shutil.copyfile(ROOT + c["certificateFile"], d + "/tls.crt")
+        shutil.copyfile(ROOT + c["keyFile"], d + "/tls.key")
+        os.chmod(d + "/tls.key", 0o600)
+        n["cert"], n["pin"] = "self", frag["fingerprint"]
+    return n, unit
+
+
+def takeover_swap(st, n, unit, vps_id, label):
+    """stop the original, start ours; on failure start the original again"""
+    before = ports_in_use(st)
+    port, proto = n["port"], n["proto"]
+    run(["systemctl", "stop", unit], check=True)
+    st["nodes"].append(n)
+    if proto in TLS_SHARED and port == st["front_port"]:
+        n["private_port"] = free_private(st)
+    write_config(st, n)
+    if proto in TLS_SHARED and port == st["front_port"]:
+        n["sni_route"] = sni_route(n)
+    ok = True
+    try:
+        start_node(n)
+        ok = healthy(st, n)
+        if ok and proto in TLS_SHARED and port == st["front_port"]:
+            write_front(st)
+            ok = wait_listening(port)
+    except SystemExit:
+        ok = False
+    if not ok:
+        run(["docker", "rm", "-f", container(n)])
+        st["nodes"].remove(n)
+        shutil.rmtree(node_dir(n), ignore_errors=True)
+        write_front(st)
+        run(["systemctl", "start", unit])
+        die("the managed node did not start; the original service was started again", 6)
+    run(["systemctl", "disable", unit])
+    say("takeover", label, "->", n["name"], "original stopped and disabled (kept for rollback)")
+    apply_nodes(st, vps_id, [], before)
+
+
 def act_takeover(st, o, vps_id):
     src = o.get("source", "")
+    if src.startswith("deploy:"):          # a node of the old one-click deploy (deploy-node.sh)
+        proto = src.split(":", 1)[1]
+        if proto not in LEGACY_UNITS:
+            die("invalid --source")
+        n, unit = takeover_legacy(st, proto, vps_id)
+        takeover_swap(st, n, unit, vps_id, src)
+        return
     m = re.match(r"^(ex|dk)_(vr|vw|vm|hy|at)_(\d{1,5})$", src)
     if not m:
         die("invalid --source")

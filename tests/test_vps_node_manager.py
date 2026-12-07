@@ -155,6 +155,37 @@ class TestNodeManager(unittest.TestCase):
         self.assertIn("upgraded", out)
         self.assertTrue(any(c.startswith("docker pull ") for c in self.calls()))
 
+    def test_takeover_of_one_click_node(self) -> None:
+        """deploy:<protocol> moves a deploy-node.sh node into Docker with its own credentials (VPS-local)"""
+        uid = "11111111-2222-4333-" + "8444-888888888888"
+        os.makedirs(os.path.join(self.r, "var/lib/homenet-deploy"))
+        os.makedirs(os.path.join(self.r, "etc/homenet-xray"))
+        frag = {"fingerprint": "chrome", "host": "edge.example.com", "name": "ws1", "path": "/ws", "port": "2083", "protocol": "vless-ws-tls",
+                "region": "US", "server": "edge.example.com", "transport": "ws", "uuid": uid}
+        with open(os.path.join(self.r, "var/lib/homenet-deploy/node.vless-ws-tls.json"), "w") as f:
+            json.dump(frag, f)
+        cfg = {"inbounds": [{"port": 2083, "protocol": "vless", "settings": {"clients": [{"id": uid}], "decryption": "none"},
+                             "streamSettings": {"network": "ws", "security": "tls", "wsSettings": {"path": "/ws", "host": "edge.example.com"}}}]}
+        with open(os.path.join(self.r, "etc/homenet-xray/vless-ws-tls.json"), "w") as f:
+            json.dump(cfg, f)
+        self.ok("list", "--vps-id", "29")
+        st = self.jload("etc/homenet-export/status.v1.json")
+        self.assertEqual(st["legacy"], [{"protocol": "vless-ws-tls", "port": 2083}])
+        self.assertNotEqual(self.nm("takeover", "--vps-id", "29", "--source", "deploy:anytls").returncode, 0)
+        out = self.ok("takeover", "--vps-id", "29", "--source", "deploy:vless-ws-tls")
+        self.assertIn("takeover deploy:vless-ws-tls -> dvw_2083", out)
+        calls = self.calls()
+        self.assertIn("systemctl stop homenet-xray-wstls.service", calls)
+        self.assertIn("systemctl disable homenet-xray-wstls.service", calls)
+        n = self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]
+        self.assertEqual((n["name"], n["port"], n["creds"]["uuid"], n["origin"]), ("dvw_2083", 2083, uid, "takeover:homenet-xray-wstls.service"))
+        self.assertEqual(self.jload("etc/homenet-export/status.v1.json")["legacy"], [])
+        names = [x["name"] for x in self.jload("etc/homenet-export/nodes.v1.json")["nodes"]]
+        self.assertEqual(names, ["dvw_2083"])  # the old entry is not exported twice
+        self.assertNotIn(uid, out)
+        self.ok("restore", "--vps-id", "29", "--name", "dvw_2083")
+        self.assertIn("systemctl start homenet-xray-wstls.service", self.calls())
+
     def test_lock_refuses_concurrent_runs(self) -> None:
         os.makedirs(os.path.join(self.r, "var/lib/homenet-deploy/nodes.lock"))
         p = self.nm("list", "--vps-id", "29")

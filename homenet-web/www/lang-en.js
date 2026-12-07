@@ -4,6 +4,7 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "一键部署": "one-click deploy",
     "+ 新建节点": "+ New node",
     "Hysteria2 使用 UDP": "Hysteria2 uses UDP",
     "Reality 必填": "required for Reality",

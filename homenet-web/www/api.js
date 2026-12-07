@@ -536,7 +536,8 @@
         /* v2.3.0: Docker-managed nodes (status.v1.json: no credential) */
         nodes: v.nodes ? { at: v.nodes.generated_at || '', front: v.nodes.front_port, fw: v.nodes.firewall, list: (v.nodes.nodes || []).map(x => ({
           name: x.name, protocol: x.protocol, port: x.port, transport: x.transport, shared: !!x.shared_front, engine: x.engine,
-          version: x.version, state: x.state, cert: x.cert, origin: String(x.origin || '').split(':')[0] })) } : null
+          version: x.version, state: x.state, cert: x.cert, origin: String(x.origin || '').split(':')[0] })),
+          legacy: (v.nodes.legacy || []).map(x => ({ protocol: x.protocol, port: x.port })) } : null
       }))
     };
   }

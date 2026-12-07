@@ -126,7 +126,7 @@ function nezhaStatus() {
         /* v2.2.0: nodes found by a discovery (synthetic) */
         discovered: discovered ? { generated_at: NOW, nodes: discovered.map(n => Object.assign({}, n, { imported: !!discImported[n.name] })) } : null,
         /* v2.3.0: managed nodes (synthetic status, no credential) */
-        nodes: { generated_at: NOW, front_port: 443, firewall: 'ufw', nodes: mnodes } },
+        nodes: { generated_at: NOW, front_port: 443, firewall: 'ufw', nodes: mnodes, legacy: [{ protocol: 'vless-ws-tls', port: 2083 }] } },
       { vps_id: 8, status: 'offline', reason: 'unreachable', last_pull_at: NOW, last_ok_at: null, export_available: false, export: null }
     ]
   });

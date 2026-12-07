@@ -94,8 +94,8 @@ test.describe('themes x viewports', () => {
           expect(await contrastFailures(page), `${theme} ${width} ${route}`).toEqual([]);
         }
         await page.goto('/#/maintenance');
-        await page.locator('.btn-dep').first().click();
-        await expect(page.locator('#dGo')).toBeDisabled();
+        await page.locator('.btn-dep').first().click(); /* v2.3.0: with vps_nodes the deploy opens the Docker node form */
+        await expect(page.locator('#mnGo')).toBeDisabled();
         expect(await contrastFailures(page), 'deploy modal').toEqual([]);
         if (width === 390) await noHorizontalOverflow(page);
       });
@@ -171,8 +171,9 @@ test('capabilities gating: capabilities show the optional controls', async ({ pa
   await expect(page.locator('#cardAcme')).toBeVisible();
   await expect(page.locator('#cardCa')).toBeVisible();
   await expect(page.locator('.btn-cln')).toHaveCount(2);
-  await page.locator('.btn-dep').first().click();
-  expect((await page.locator('#dProto option').allTextContents()).join('|')).toContain('CDN');
+  await page.locator('.btn-dep').first().click(); /* v2.3.0: Docker node form; VLESS + TLS (own domain / CDN) is one of its protocols */
+  expect((await page.locator('#mnProto option').allTextContents()).join('|')).toContain('VLESS + TLS');
+  expect((await page.locator('#mnSrc, #dProto').count())).toBe(0);
 });
 
 test('weak preset copy: interval floor + url-test tolerance, v4 defaults shown separately', async ({ page }) => {

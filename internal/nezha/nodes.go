@@ -62,7 +62,7 @@ var nodeRequired = map[string][]string{
 
 var (
 	reNodeMgrName = regexp.MustCompile(`^[a-z0-9_]{1,24}$`)
-	reTakeover    = regexp.MustCompile(`^(ex|dk)_(vr|vw|vm|hy|at)_[0-9]{1,5}$`)
+	reTakeover    = regexp.MustCompile(`^((ex|dk)_(vr|vw|vm|hy|at)_[0-9]{1,5}|deploy:(vless-reality|hysteria2|vless-ws-tls))$`)
 )
 
 // NodeOptions is the closed option map of a nodes request.
