@@ -109,6 +109,7 @@ const (
 const (
 	scopeExec  = "nezha:server:exec"
 	scopeWrite = "nezha:server:write"
+	scopeRead  = "nezha:server:read" // v2.3.2: discovery reads its result back
 )
 
 var (
@@ -374,7 +375,7 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 		run  func() string
 		done string
 	}{
-		{needPreflight, func() string { return d.preflight(ctx, s.Req.VPSID) },
+		{needPreflight, func() string { return d.preflight(ctx, s.Req.VPSID, s.Req.Mode == DiscoverMode) },
 			"stage 1: deploy token limited to vps " + strconv.Itoa(s.Req.VPSID) + " with exec+write scope"},
 		{needUpload, func() string {
 			if len(s.Companion) > 0 {
@@ -539,14 +540,19 @@ func (d *deployer) tool(ctx context.Context, name string, args map[string]any, o
 	return nil
 }
 
-// preflight is stage 1.
-func (d *deployer) preflight(ctx context.Context, id int) string {
+// preflight is stage 1. read (v2.3.2, discovery): stage 4 reads the result
+// with fs.read, so the panel must list it and the token must hold
+// nezha:server:read; checked here before anything runs on the VPS.
+func (d *deployer) preflight(ctx context.Context, id int, read bool) string {
 	var w whoami
 	if err := d.tool(ctx, "meta.whoami", map[string]any{}, &w, false); err != nil {
 		return "whoami_" + FailClass(err)
 	}
 	if reason := deployScope(w, id); reason != "" {
 		return reason
+	}
+	if read && !scopeHas(w.Scopes, scopeRead) {
+		return "pat_scope_insufficient"
 	}
 	raw, err := d.rpc(ctx, "tools/list", map[string]any{}, false)
 	if err != nil {
@@ -564,7 +570,7 @@ func (d *deployer) preflight(ctx context.Context, id int) string {
 	for _, t := range tl.Tools {
 		seen[t.Name] = true
 	}
-	if !seen["fs.write"] || !seen["server.exec"] {
+	if !seen["fs.write"] || !seen["server.exec"] || (read && !seen["fs.read"]) {
 		return "tools_missing"
 	}
 	return ""

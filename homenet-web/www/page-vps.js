@@ -54,9 +54,20 @@
   function nodesBlock(v) {
     if (!hasCap('vps_nodes')) return '';
     const s = nodeView(v);
-    if (!s) return '<div class="item-meta mn-head">节点列表：请先「立即拉取状态」或在下方「新建节点」</div>' +
-      '<div class="item-meta mn-actions"><button type="button" class="btn sm btn-mn-add" data-id="' + esc(v.id) + '">+ 新建节点</button></div>';
-    const rows = s.nodes.map(n => {
+    if (!s) {
+      /* v2.3.2: no node list from the VPS yet (node management has not run there): show what the
+         router already has, the one-click export and the discovery result, each importable */
+      const seen = {};
+      const rows = [].concat(
+        ((v.export && v.export.nodes) || []).map(n => Object.assign({ from: 'export', src: '宿主机' }, n)),
+        ((v.discovered && v.discovered.nodes) || []).map(n => Object.assign({ from: 'discovered', src: '第三方' }, n))
+      ).filter(n => !seen[n.name] && (seen[n.name] = true)).map(n =>
+        '<div class="item-meta mn-row" data-name="' + esc(n.name) + '"><span class="pill">' + esc(n.src) + '</span> <span class="mono">' + esc(n.name) + '</span> · ' +
+        esc(NODE_PROTO_ZH[n.protocol] || n.protocol) + ' · ' + esc(n.port) + ' ' + (n.imported ? '<span class="pill green">已导入</span>'
+          : '<button type="button" class="btn ghost sm btn-mn-imp" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '" data-from="' + esc(n.from) + '">导入</button>') + '</div>').join('');
+      return '<div class="item-meta mn-head">' + (rows ? '已知节点（VPS 还没上报完整节点列表，编辑、删除等操作需先「立即拉取状态」或新建一个节点）' : '节点列表：请先「立即拉取状态」或在下方「新建节点」') + '</div>' + rows +
+        '<div class="item-meta mn-actions"><button type="button" class="btn sm btn-mn-add" data-id="' + esc(v.id) + '">+ 新建节点</button></div>';
+    }    const rows = s.nodes.map(n => {
       const ok = n.state === 'running' || n.state === 'active';
       const btns = ['edit', 'remove', 'takeover', 'restore'].filter(a => n.actions.indexOf(a) >= 0 || (n.blocked && n.blocked[a]))
         .map(a => n.actions.indexOf(a) >= 0
@@ -86,7 +97,8 @@
         const gone = Object.keys(rm).filter(k => rm[k] === 'removed');
         const cdn = (d.notices || []).filter(x => /^reality_target_cdn /.test(x)).map(x => x.split(' ')[2]);
         const cdnHint = cdn.length ? '；伪装目标由 CDN 提供（' + cdn.join('、') + '），服务器可能被人借去中转该 CDN 的其他网站，建议换一个不走 CDN 的网站' : '';
-        toast(snap.state === 'ok' ? title + '完成' + hint + cdnHint + (gone.length ? '；路由器上的 ' + gone.join('、') + ' 已删除，请检查并生效' : '') +
+        const sync = d.router_synced === false ? '；VPS 已完成，路由器还没拉取到最新结果，请稍后点「立即拉取状态」' : '';
+        toast(snap.state === 'ok' ? title + '完成' + sync + hint + cdnHint + (gone.length ? '；路由器上的 ' + gone.join('、') + ' 已删除，请检查并生效' : '') +
           (kept.length ? '；' + kept.join('、') + ' 仍在落地池中，已保留' : '') : title + '未成功');
       }
     }).catch(showError);

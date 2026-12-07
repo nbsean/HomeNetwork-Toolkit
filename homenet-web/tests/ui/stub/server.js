@@ -128,7 +128,10 @@ function nezhaStatus() {
         /* v2.3.0: managed nodes (synthetic status, no credential) */
         nodes: { version: 2, generated_at: NOW, front_port: 443, firewall: 'ufw', nodes: mnodes, groups: STUB_GROUPS, forms: STUB_FORMS } },
       { vps_id: 8, status: 'offline', reason: 'unreachable', last_pull_at: NOW, last_ok_at: null, export_available: false, export: null }
-    ]
+    ].concat(scn.vps9 ? [ /* v2.3.2: status unknown, no node list from the VPS yet, export + discovery known */
+      { vps_id: 9, status: 'unknown', reason: 'fs_read_tool_error', last_pull_at: NOW, last_ok_at: NOW, export_available: true,
+        export: { nodes: [{ name: 'hk1', region: 'HK', protocol: 'hysteria2', port: '8443', imported: true }] },
+        discovered: { generated_at: NOW, nodes: [{ name: 'ex_vr_443', region: 'US', protocol: 'vless-reality', port: '443', imported: false }] }, nodes: null }] : [])
   });
 }
 
