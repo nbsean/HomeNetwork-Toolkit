@@ -78,9 +78,10 @@ opkg install ./homenet_2.1.3-1_aarch64_cortex-a53.ipk \
 ```
 
 > [!TIP]
-> Unsure which architecture package to pick? Use [scripts/install-openwrt.sh](scripts/install-openwrt.sh) to auto-resolve the latest release, detect `opkg print-architecture`, enforce `sha256sums` verification, and install without `--force-*` flags:
+> Unsure which architecture package to pick? Use [scripts/install-openwrt.sh](scripts/install-openwrt.sh) to auto-resolve the latest release, detect `opkg print-architecture`, enforce `sha256sums` verification, and install without `--force-*` flags (tries official GitHub raw first, falling back to jsDelivr):
 > ```sh
-> curl -fsSL https://cdn.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
+> curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
+>   || curl -fsSL --connect-timeout 8 https://cdn.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # preview resolved version, arch, and package URLs
 > sh install-openwrt.sh             # install (optional: --version v2.1.3 / --no-luci)
 > ```
