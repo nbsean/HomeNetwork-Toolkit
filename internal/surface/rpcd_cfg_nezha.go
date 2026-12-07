@@ -91,7 +91,8 @@ func vpsStatus(st nezha.State, id int) map[string]any {
 		"vps_id": id, "status": e.Status, "reason": nullable(e.Reason),
 		"last_pull_at": nullable(e.LastPullAt), "last_ok_at": nullable(e.LastOKAt),
 		"export_available": err == nil && reject == "", "export_reject": nullable(e.Reject), "export": e.Export,
-		"discovered": discoveredMeta(id, readCfgView().Loaded.Doc), // v2.2.0
+		"discovered": discoveredMeta(id, readCfgView().Loaded.Doc),     // v2.2.0
+		"nodes":      nodesView(id, e.Nodes, readCfgView().Loaded.Doc), // v2.3.0: every node of the VPS (no credential)
 	}
 }
 
@@ -229,4 +230,48 @@ func hasInt(xs []int, x int) bool {
 		}
 	}
 	return false
+}
+
+// nodesView (v2.3.0) is the VPS node status plus, per node, whether the
+// router has imported it and from where it can be imported ("export" for
+// HomeNet nodes, "discovered" for third-party ones, "" when neither cache
+// carries it).
+func nodesView(id int, s *nezha.NodesStatus, doc map[string]any) map[string]any {
+	if s == nil {
+		return nil
+	}
+	have := map[string]bool{}
+	nodes, _ := doc["self_nodes"].([]any)
+	for _, x := range nodes {
+		if m, ok := x.(map[string]any); ok {
+			v, _ := m["id"].(string)
+			have[v] = true
+		}
+	}
+	inExport, inDisc := map[string]bool{}, map[string]bool{}
+	if e, reject, err := nezha.ReadExport(cfgDir(), id); err == nil && reject == "" {
+		for _, n := range e.Nodes {
+			inExport[n.Name] = true
+		}
+	}
+	if e, reject, err := nezha.ReadDiscovered(cfgDir(), id); err == nil && reject == "" {
+		for _, n := range e.Nodes {
+			inDisc[n.Name] = true
+		}
+	}
+	list := make([]any, 0, len(s.Nodes))
+	for _, n := range s.Nodes {
+		from := ""
+		switch {
+		case n.Source != "third" && inExport[n.Name]:
+			from = "export"
+		case n.Source == "third" && inDisc[n.Name]:
+			from = "discovered"
+		}
+		list = append(list, map[string]any{"name": n.Name, "protocol": n.Protocol, "port": n.Port, "transport": n.Transport,
+			"shared": n.Shared, "source": n.Source, "engine": n.Engine, "version": n.Version, "state": n.State, "group": n.Group,
+			"actions": n.Actions, "blocked": n.Blocked, "imported": have[nezha.NodeID(id, n.Name)], "import_from": from})
+	}
+	return map[string]any{"version": s.Version, "generated_at": s.GeneratedAt, "front_port": s.FrontPort, "firewall": s.Firewall,
+		"nodes": list, "groups": s.Groups, "forms": s.Forms}
 }

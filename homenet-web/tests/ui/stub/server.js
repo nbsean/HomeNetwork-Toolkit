@@ -22,7 +22,7 @@ const NOW = '2026-01-01T00:00:00Z';
 const GEN = 'g4-20260101T000000Z-0000000a';
 const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
-  probe_scope: true, smart_toggle: true, vps_cleanup: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, sub_update: true, vps_discover: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
+  probe_scope: true, smart_toggle: true, vps_cleanup: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, sub_update: true, vps_discover: true, vps_nodes: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 // intent_get enums: the backend's closed value tables (subset used by the console forms)
 const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: ['memconservative', 'standard'],
   rule_profile: ['standard', 'no_adblock', 'minimal'], listener_modes: ['local', 'public'],
@@ -81,6 +81,7 @@ function reset(over) {
   seq = 0;
   lastSubUpdate = null; subUpdated = {};
   discovered = null; discImported = {}; lastDiscover = null; lastImport = null;
+  mnodes = stubNodes(); lastNodes = null;
   counts = {};
   rev = 1;
   intentDoc = fixtureIntent();
@@ -105,6 +106,7 @@ function statusBody() {
   if (scn.contract_max) s.contract_max = scn.contract_max;
   if (scn.caps) s.capabilities = JSON.parse(JSON.stringify(CAPS));
   if (scn.caps && scn.noAdopt) { delete s.capabilities.adopt; delete s.capabilities.rule_sets; }
+  if (scn.caps && scn.noNodes) delete s.capabilities.vps_nodes; /* v2.3.0: a router without the unified node list */
   return s;
 }
 
@@ -123,7 +125,9 @@ function nezhaStatus() {
       { vps_id: 7, status: 'online', reason: null, last_pull_at: NOW, last_ok_at: NOW, export_available: true,
         export: { nodes: [{ name: 'jp3', region: 'JP', protocol: 'vless-ws-tls', host: 'edge.example.invalid' }, { name: 'jp2', region: 'JP', protocol: 'hysteria2' }] },
         /* v2.2.0: nodes found by a discovery (synthetic) */
-        discovered: discovered ? { generated_at: NOW, nodes: discovered.map(n => Object.assign({}, n, { imported: !!discImported[n.name] })) } : null },
+        discovered: discovered ? { generated_at: NOW, nodes: discovered.map(n => Object.assign({}, n, { imported: !!discImported[n.name] })) } : null,
+        /* v2.3.0: managed nodes (synthetic status, no credential) */
+        nodes: { version: 2, generated_at: NOW, front_port: 443, firewall: 'ufw', nodes: mnodes, groups: STUB_GROUPS, forms: STUB_FORMS } },
       { vps_id: 8, status: 'offline', reason: 'unreachable', last_pull_at: NOW, last_ok_at: null, export_available: false, export: null }
     ]
   });
@@ -168,6 +172,39 @@ function newTask(action, extra) {
 /* v2.1.3: what the core reports per subscription (synthetic; counts / times / numbers only) */
 var lastSubUpdate = null, subUpdated = {}; // reset in reset()
 var discovered = null, discImported = {}, lastDiscover = null, lastImport = null; // v2.2.0, reset in reset()
+var mnodes = [], lastNodes = null; // v2.3.0, reset in reset()
+/* v2.3.0: synthetic status.v1.json v2 (every node of the VPS, its source, actions, groups, forms) */
+function stubNode(name, protocol, port, source, extra) {
+  return Object.assign({ name: name, protocol: protocol, port: port, transport: protocol === 'hysteria2' ? 'udp' : 'tcp', shared: false, source: source,
+    engine: protocol === 'anytls' ? 'sing-box' : 'xray', version: '26.11.9', state: 'running', group: '', actions: ['edit', 'remove'], blocked: {},
+    imported: false, import_from: 'export' }, extra || {});
+}
+function stubNodes() {
+  return [
+    stubNode('r1', 'vless-reality', 443, 'docker', { shared: true, version: 'outdated', imported: true }),
+    stubNode('ws1', 'vless-ws-tls', 2083, 'host', { version: '', actions: ['edit', 'remove', 'takeover'] }),
+    stubNode('ex_vr_9443', 'vless-reality', 9443, 'third', { version: '', group: 'g0123456789', actions: ['edit', 'remove', 'takeover'], import_from: 'discovered' }),
+    stubNode('ex_vm_38080', 'vmess-ws', 38080, 'third', { version: '', group: 'g0123456789', actions: ['edit', 'remove', 'takeover'], import_from: 'discovered' })
+  ];
+}
+const STUB_GROUPS = [{ id: 'g0123456789', type: 'systemd', kind: 'xray', members: ['ex_vm_38080', 'ex_vr_9443'], others: [], state: 'running' }];
+const L2 = (zh, en) => ({ zh: zh, en: en });
+const FN = { key: 'name', type: 'name', required: true, label: L2('节点名', 'Node name') };
+const FR = { key: 'region', type: 'region', required: true, label: L2('地区', 'Region') };
+const FP = { key: 'port', type: 'port', required: false, label: L2('端口（留空 = 共享端口）', 'Port (empty = shared port)') };
+const FPR = { key: 'port', type: 'port', required: true, label: L2('端口', 'Port') };
+const FS = { key: 'sni', type: 'host', required: true, label: L2('伪装域名（如 www.microsoft.com）', 'Camouflage domain (e.g. www.microsoft.com)') };
+const FPATH = { key: 'path', type: 'path', required: true, label: L2('路径', 'Path') };
+const STUB_FORMS = {
+  methods: [
+    { id: 'docker', label: L2('Docker（推荐）', 'Docker (recommended)'), note: L2('每个节点一个容器；TLS 节点可共用端口；自动放行防火墙；可一键升级内核。', 'One container per node; TLS nodes can share a port; firewall opened automatically; one-click core upgrade.'),
+      protocols: [{ id: 'vless-reality', label: L2('VLESS-Reality', 'VLESS-Reality'), fields: [FN, FR, FP, FS] }, { id: 'vmess-ws', label: L2('VMess（WS）', 'VMess (WS)'), fields: [FN, FR, FPR, FPATH] }] },
+    { id: 'host', label: L2('宿主机', 'Host'), note: L2('直接安装在系统里，不需要 Docker；每个节点单独端口；升级需重新部署。', 'Installed on the system, no Docker needed; one port per node; upgrade by redeploying.'),
+      protocols: [{ id: 'hysteria2', label: L2('Hysteria2', 'Hysteria2'), fields: [FN, FR, FPR] }] }
+  ],
+  edit: { 'vless-reality': [Object.assign({}, FPR, { required: false }), { key: 'rotate', type: 'flag', required: false, label: L2('更换凭据（客户端需重新导入）', 'Rotate credentials (clients must import again)') }],
+    'vmess-ws': [Object.assign({}, FPR, { required: false })], 'vless-ws-tls': [Object.assign({}, FPR, { required: false })] }
+};
 function subStatus() {
   if (scn.subStatus === 'down') return { available: false, reason: 'controller_unreachable', subs: [], at: NOW };
   const day = 86400, now = Math.floor(Date.parse('2026-12-06T14:05:00Z') / 1000), G = 1073741824;
@@ -192,6 +229,30 @@ function taskStatus(p) {
   if (t.action === 'apply' && scn.applyRecoveryFailed) /* v1.5.0 PR A: settled-health reason of a failed recovery */
     return env('task_status', Object.assign(base, { state: 'recovery_failed', exit_code: 3, result_code: 'RESTORE_FAILED', reason: scn.applyRecoveryFailed }));
   if (t.action === 'apply') appliedRev = t.rev;
+  if (t.action === 'vps_nodes') {
+    const o = t.options || {};
+    if (!t.applied) {
+      t.applied = true;
+      const act = t.node_action, nm = o.name;
+      const grp = (n) => n.group ? mnodes.filter(x => x.group === n.group) : [n];
+      const self = mnodes.find(x => x.name === nm);
+      t.removed = [];
+      if (act === 'add') mnodes.push(stubNode(o.name, o.proto, Number(o.port || 443), o.method === 'host' ? 'host' : 'docker', { shared: !o.port, actions: o.method === 'host' ? ['edit', 'remove', 'takeover'] : ['edit', 'remove'] }));
+      if (act === 'remove' && self) {
+        if (self.source === 'third') grp(self).forEach(x => { x.state = 'disabled'; x.actions = ['restore']; x.blocked = { edit: 'disabled', remove: 'disabled', takeover: 'disabled' }; t.removed.push(x.name); });
+        else { mnodes = mnodes.filter(x => x.name !== nm); t.removed.push(nm); }
+      }
+      if ((act === 'takeover' || act === 'edit') && self && self.source !== 'docker') grp(self).forEach(x => { x.source = 'docker'; x.version = '26.11.9'; x.actions = ['edit', 'remove'].concat(x.group ? ['restore'] : []); });
+      if (act === 'edit' && self && o.port) self.port = Number(o.port);
+      if (act === 'restore' && self) grp(self).forEach(x => { x.source = x.group ? 'third' : 'host'; x.state = 'running'; x.actions = ['edit', 'remove', 'takeover']; x.blocked = {}; });
+      if (act === 'upgrade') mnodes.forEach(n => { if (n.source === 'docker') n.version = '26.11.9'; });
+    }
+    const rm = {};
+    (t.removed || []).forEach(x => { rm[x] = 'removed'; });
+    return env('task_status', Object.assign(base, { state: 'succeeded', exit_code: 0, result_code: 'VPS_NODES_OK', reason: null,
+      result: { action: t.node_action, events: (t.removed || []).map(x => 'removed ' + x), exported: mnodes.length,
+        cloud_firewall_hint: t.node_action === 'add' ? ['443/tcp'] : [], router_nodes_removed: rm } }));
+  }
   if (t.action === 'vps_discover') {
     discovered = [
       { name: 'ex_vr_443', region: t.region, protocol: 'vless-reality', port: '443' },
@@ -199,7 +260,7 @@ function taskStatus(p) {
       { name: 'dk_hy_38443', region: t.region, protocol: 'hysteria2', port: '38443' },
       { name: 'dk_vm_38080', region: t.region, protocol: 'vmess', port: '38080' }];
     return env('task_status', Object.assign(base, { state: 'succeeded', exit_code: 0, result_code: 'VPS_DISCOVER_OK', reason: null,
-      data: { exported: 4, skipped: 1, skip_reasons: ['unsupported'] } }));
+      result: { exported: 4, skipped: 1, skip_reasons: ['unsupported'] } }));
   }
   if (t.action === 'sub_update') {
     if (scn.subUpdateFail) return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'SUB_UPDATE_FAILED', reason: 'download_failed' }));
@@ -313,6 +374,12 @@ function homenet(method, p) {
       if (!/^(HK|TW|JP|SG|US|KR|GB|DE)$/.test(String(p.region))) return biz(method, 'E_VALIDATION', { errors: [{ path: 'region', code: 'enum' }] });
       lastDiscover = { vps_id: p.vps_id, region: p.region };
       return newTask('vps_discover', { region: p.region });
+    case 'task_start_vps_nodes': /* v2.3.0 */
+      if (!scn.caps) return null;
+      if (!/^nzp_[A-Za-z0-9_-]{16,256}$/.test(String(p.deploy_pat))) return biz(method, 'E_INVALID_PARAM');
+      if (typeof p.action !== 'string' || (p.options && typeof p.options !== 'object')) return biz(method, 'E_INVALID_PARAM');
+      lastNodes = { vps_id: p.vps_id, action: p.action, options: p.options || {} };
+      return newTask('vps_nodes', { options: lastNodes.options, node_action: lastNodes.action });
     case 'nezha_import': /* v2.2.0: source discovered (synthetic) */
       if (p.source === 'discovered') {
         if (!discovered) return biz(method, 'E_NOT_FOUND');

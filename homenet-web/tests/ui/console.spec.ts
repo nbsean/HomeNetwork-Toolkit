@@ -94,8 +94,8 @@ test.describe('themes x viewports', () => {
           expect(await contrastFailures(page), `${theme} ${width} ${route}`).toEqual([]);
         }
         await page.goto('/#/maintenance');
-        await page.locator('.btn-dep').first().click();
-        await expect(page.locator('#dGo')).toBeDisabled();
+        await page.locator('.btn-mn-add').first().click(); /* v2.3.0: the per-VPS new-node form (from the VPS status) */
+        await expect(page.locator('#mnGo')).toBeDisabled();
         expect(await contrastFailures(page), 'deploy modal').toEqual([]);
         if (width === 390) await noHorizontalOverflow(page);
       });
@@ -170,9 +170,9 @@ test('capabilities gating: capabilities show the optional controls', async ({ pa
   await expect(page.locator('#noCapsNotice')).toHaveCount(0);
   await expect(page.locator('#cardAcme')).toBeVisible();
   await expect(page.locator('#cardCa')).toBeVisible();
-  await expect(page.locator('.btn-cln')).toHaveCount(2);
-  await page.locator('.btn-dep').first().click();
-  expect((await page.locator('#dProto option').allTextContents()).join('|')).toContain('CDN');
+  await expect(page.locator('.btn-cln')).toHaveCount(0); /* v2.3.0: removal is per node in the node list */
+  await page.locator('.btn-mn-add').first().click(); /* v2.3.0: one new-node form; methods and protocols come from the VPS */
+  expect((await page.locator('#mnMethod option').allTextContents()).join('|')).toContain('宿主机');
 });
 
 test('weak preset copy: interval floor + url-test tolerance, v4 defaults shown separately', async ({ page }) => {
@@ -1014,7 +1014,7 @@ test('B5 en: every page and the main modals show no Chinese UI text; geometry ho
     await noHorizontalOverflow(page);
     expect(await contrastFailures(page), 'en contrast ' + route).toEqual([]);
   }
-  for (const [route, btn] of [['routes', '#btnGeneral'], ['inbound', '#btnAddLn'], ['maintenance', '#btnNezhaCfg'], ['maintenance', '.btn-dep']]) {
+  for (const [route, btn] of [['routes', '#btnGeneral'], ['inbound', '#btnAddLn'], ['maintenance', '#btnNezhaCfg'], ['maintenance', '.btn-mn-add']]) {
     await page.goto('/#/' + route);
     await page.locator(btn).first().click();
     await expect(page.locator('#modalHost .modal-card')).toBeVisible();
@@ -1703,7 +1703,7 @@ test('v2.1.3 subscription status unavailable / update failure keep the console u
 });
 
 test('v2.2.0 discover existing nodes on a VPS (one-time PAT), list them, import the picked ones from the discovered source', async ({ page }) => {
-  await reset(page, { caps: true });
+  await reset(page, { caps: true, noNodes: true }); /* v2.3.0: the separate discovery list shows on routers without the unified node list */
   const sent: Array<{ m: string; p: Record<string, unknown> }> = [];
   page.on('request', (r: Request) => {
     if (!r.url().endsWith('/ubus')) return;
@@ -1729,4 +1729,75 @@ test('v2.2.0 discover existing nodes on a VPS (one-time PAT), list them, import 
   const imp = sent.find((x) => x.m === 'nezha_import')!;
   expect(imp.p).toEqual({ vps_id: 7, nodes: ['ex_vr_443', 'ex_at_8443', 'dk_hy_38443'], source: 'discovered' });
   expect(sent.some((x) => x.m === 'task_start_apply')).toBe(false); /* importing never applies */
+});
+
+async function nodeCalls(page: Page) {
+  const sent: Array<{ m: string; p: Record<string, unknown> }> = [];
+  page.on('request', (r: Request) => {
+    if (!r.url().endsWith('/ubus')) return;
+    const b = JSON.parse(r.postData() || '{}');
+    if (b.params?.[1] === 'homenet') sent.push({ m: b.params[2], p: b.params[3] });
+  });
+  return sent;
+}
+const NPAT = 'nzp_' + 'abcdefghijklmnop0123';
+
+test('v2.3.0 one node list: every source with its actions; new node form comes from the VPS (method + protocol + typed fields)', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent = await nodeCalls(page);
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('.mn-row')).toHaveCount(4);
+  await expect(page.locator('.mn-row[data-name="r1"]')).toContainText('Docker');
+  await expect(page.locator('.mn-row[data-name="ws1"]')).toContainText('宿主机');
+  await expect(page.locator('.mn-row[data-name="ex_vr_9443"]')).toContainText('第三方');
+  await expect(page.locator('.btn-dep, .btn-cln, .disc-list')).toHaveCount(0);
+  // host method: only its protocols, port required
+  await page.click('.btn-mn-add[data-id="7"]');
+  await page.selectOption('#mnMethod', '1');
+  expect(await page.locator('#mnProto option').allTextContents()).toEqual(['Hysteria2']);
+  await page.fill('#mnF_name', 'h9');
+  await page.fill('#mnPat', NPAT);
+  await page.click('#mnGo');
+  await expect(page.locator('#mnErr')).toContainText('端口');
+  await page.fill('#mnF_port', '8443');
+  await page.click('#mnGo');
+  await expect(page.locator('.task-banner.ok')).toBeVisible();
+  const call = sent.filter((x) => x.m === 'task_start_vps_nodes').pop()!;
+  expect(call.p).toEqual({ vps_id: 7, action: 'add', options: { method: 'host', proto: 'hysteria2', name: 'h9', region: 'US', port: '8443' }, deploy_pat: NPAT });
+  await expect(page.locator('.mn-row')).toHaveCount(5);
+  expect(sent.some((x) => x.m === 'task_start_apply')).toBe(false);
+});
+
+test('v2.3.0 third-party node: edit warns about the whole group, takes it over first; delete disables the group; restore', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent = await nodeCalls(page);
+  await login(page, { hash: '#/maintenance' });
+  await page.click('.btn-mn-act[data-name="ex_vr_9443"][data-act="edit"]');
+  await expect(page.locator('.modal-card .notice')).toContainText('不是 HomeNet 部署的节点');
+  await expect(page.locator('.modal-card .notice')).toContainText('ex_vm_38080');
+  await page.fill('#mnE_port', '9444');
+  await page.fill('#mnPat', NPAT);
+  await page.click('#mnGo');
+  await expect(page.locator('.task-banner.ok')).toBeVisible();
+  let call = sent.filter((x) => x.m === 'task_start_vps_nodes').pop()!;
+  expect(call.p).toEqual({ vps_id: 7, action: 'edit', options: { name: 'ex_vr_9443', port: '9444' }, deploy_pat: NPAT });
+  await expect(page.locator('.mn-row[data-name="ex_vm_38080"]')).toContainText('Docker');
+  // restore the group, then delete (= disable) it
+  await page.click('.btn-mn-act[data-name="ex_vm_38080"][data-act="restore"]');
+  await page.fill('#mnPat', NPAT);
+  await page.click('#mnGo');
+  await expect(page.locator('.mn-row[data-name="ex_vm_38080"]')).toContainText('第三方');
+  await page.click('.btn-mn-act[data-name="ex_vm_38080"][data-act="remove"]');
+  await expect(page.locator('.modal-card .notice')).toContainText('不删除任何文件');
+  await page.fill('#mnPat', NPAT);
+  await page.click('#mnGo');
+  call = sent.filter((x) => x.m === 'task_start_vps_nodes').pop()!;
+  expect(call.p).toEqual({ vps_id: 7, action: 'remove', options: { name: 'ex_vm_38080' }, deploy_pat: NPAT });
+  await expect(page.locator('.mn-row[data-name="ex_vr_9443"]')).toContainText('已停用');
+  await expect(page.locator('.mn-row[data-name="ex_vr_9443"] .btn-mn-act')).toHaveText(['还原']);
+  await expect(page.locator('.mn-row[data-name="ex_vr_9443"] button[disabled]').first()).toHaveAttribute('title', '已停用，先还原');
+  // import a discovered node from the same list
+  await page.click('.btn-mn-imp[data-name="ws1"]');
+  const imp = sent.filter((x) => x.m === 'nezha_import').pop()!;
+  expect(imp.p).toEqual({ vps_id: 7, nodes: ['ws1'] });
 });

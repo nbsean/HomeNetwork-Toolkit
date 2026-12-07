@@ -110,6 +110,17 @@ class TestDiscoverScript(unittest.TestCase):
             "sing-box|abc123def456|%s|/etc/sing-box/config.json|/nonexistent/sing-box" % self.cont,
         ])
 
+    def test_missing_dependencies_are_listed_and_nothing_written(self) -> None:
+        d = tempfile.mkdtemp(dir=self.tmp)
+        for tool in ("sh", "python3", "ip", "cat", "mkdir", "rm", "awk", "sed", "grep", "tr", "head", "mktemp", "chmod", "mv"):
+            src = shutil.which(tool)
+            if src:
+                os.symlink(src, os.path.join(d, tool))
+        env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.out, HOMENET_DISCOVER_SOURCES=self.sources(), PATH=d)
+        p = subprocess.run([os.path.join(d, "sh"), SCRIPT, "--vps-id", "7", "--region", "JP"], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 10, p.stderr)
+        self.assertIn("homenet-discover: missing_dependency ss openssl", p.stderr)
+        self.assertFalse(os.path.exists(self.out))
     def test_discovers_supported_nodes_client_side_only(self) -> None:
         r = self.run_script(self.sources(), "--vps-id", "29", "--region", "US")
         self.assertEqual(r.returncode, 0, r.stderr)

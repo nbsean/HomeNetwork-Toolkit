@@ -300,7 +300,7 @@ func TestNezhaPullTaskEndToEnd(t *testing.T) {
 		t.Fatalf("task %v %v %v", st["state"], st["result_code"], st["reason"])
 	}
 	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
-	if string(calls) != "meta.whoami\nserver.list\nfs.read\n" {
+	if string(calls) != "meta.whoami\nserver.list\nfs.read\nfs.read\n" { // v2.3.0: + status.v1.json (read-only, optional)
 		t.Fatalf("calls %q", calls)
 	}
 	argv, _ := os.ReadFile(filepath.Join(dir, "argv"))

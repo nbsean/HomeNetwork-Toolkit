@@ -62,8 +62,9 @@ EXPECTED_PAYLOAD = {
 # Source bytes (readable, with comments). The shipped (stripped) bytes are
 # held to 320 KiB by test_strip_www.py and build-ipk.sh (v2.1.2; 280 KiB before).
 # v2.1.2: source target 336 -> 368 KiB (the shipped cap is the binding one).
-SIZE_TARGET = 368 * 1024
-SIZE_CAP = 384 * 1024
+# v2.3.0: source target 368 -> 400 KiB, cap 384 -> 416 KiB (managed-node card; shipped stays <= 320 KiB).
+SIZE_TARGET = 400 * 1024
+SIZE_CAP = 416 * 1024
 
 REQUIRE_NODE = os.environ.get("REQUIRE_NODE") == "1"
 SVG_NS = "http://www.w3.org/2000/svg"
@@ -223,8 +224,8 @@ class TestHomenetWebPackage(unittest.TestCase):
             self.assertEqual(set(entry[mode]) - {"ubus"}, set(extras.get(group, {})) - {"ubus"}, group)
         self.assertEqual(acl["homenet-web"]["read"]["ubus"]["session"], ["access", "destroy"])
         methods = [m for rule in spec["groups"].values() for m in rule["methods"]]
-        self.assertEqual(len(methods), 31)  # v2.2.0: + task_start_vps_discover; v2.1.3: + sub_status, task_start_sub_update; v2.0.0: - audit, + task_start_data_refresh
-        self.assertEqual(len(set(methods)), 31)
+        self.assertEqual(len(methods), 32)  # v2.3.0: + task_start_vps_nodes;  # v2.2.0: + task_start_vps_discover; v2.1.3: + sub_status, task_start_sub_update; v2.0.0: - audit, + task_start_data_refresh
+        self.assertEqual(len(set(methods)), 32)
 
     # ---------------------------------------------------------------- UCI / init vs contracts/uci-homenet_web.json
     def test_uci_and_init_match_config_contract(self) -> None:

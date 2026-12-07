@@ -116,7 +116,7 @@ func TestVPSDeployTaskEndToEndZeroPATTrace(t *testing.T) {
 		t.Fatalf("task %v %v %v", st["state"], st["result_code"], st["reason"])
 	}
 	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
-	want := "D-meta.whoami\nD-tools.list\nD-fs.write\nD-server.exec\nR-meta.whoami\nR-server.list\nR-fs.read\n"
+	want := "D-meta.whoami\nD-tools.list\nD-fs.write\nD-server.exec\nR-meta.whoami\nR-server.list\nR-fs.read\nR-fs.read\n" // v2.3.0: + status read
 	if string(calls) != want {
 		t.Fatalf("calls %q", calls)
 	}
@@ -175,7 +175,7 @@ func TestVPSDeployCurlArgvOnlyExecLong(t *testing.T) {
 	argv := strings.Split(strings.TrimRight(readOr(filepath.Join(dir, "argv")), "\n"), "\n")
 	read := "--proto =https --proto-redir =https --max-redirs 0 --connect-timeout 5 --max-time 15 --max-filesize 1048576 -K -"
 	const n = 14
-	if len(calls) != 7 || len(argv) != n*len(calls) {
+	if len(calls) != 8 || len(argv) != n*len(calls) { // v2.3.0: + status read
 		t.Fatalf("calls %v argv lines %d", calls, len(argv))
 	}
 	for i, c := range calls {

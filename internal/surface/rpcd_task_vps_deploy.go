@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/nezha"
@@ -39,6 +40,7 @@ const (
 	vpsCleanupMethod  = "task_start_vps_cleanup"
 	vpsRenewMethod    = "task_start_acme_renew"
 	vpsDiscoverMethod = "task_start_vps_discover" // v2.2.0
+	vpsNodesMethod    = "task_start_vps_nodes"    // v2.3.0
 	codeConfirm       = "E_CONFIRM"
 )
 
@@ -86,6 +88,13 @@ var vpsDiscoverParams = map[string]paramSpec{
 	"vps_id": {kindInt, true}, "region": {kindString, true}, "deploy_pat": {kindString, true},
 }
 
+// vpsNodesParams (v2.3.0, task_start_vps_nodes, admin): vps_id (whitelisted),
+// action (node-manager action), options (object of string values, the closed
+// per-action set of nezha.nodeActions), deploy_pat.
+var vpsNodesParams = map[string]paramSpec{
+	"vps_id": {kindInt, true}, "action": {kindString, true}, "options": {kindObject, false}, "deploy_pat": {kindString, true},
+}
+
 var vpsRenewParams = map[string]paramSpec{
 	"vps_id": {kindInt, true}, "host": {kindString, false}, "force": {kindBool, false}, "deploy_pat": {kindString, true},
 }
@@ -96,8 +105,9 @@ func vpsDeploySignatures() map[string]any {
 		"host": "string", "path": "string", "transport": "string", // B2: vless-ws-tls
 		"node_name": "string", "region": "string", "auto_import": true, "deploy_pat": "string"},
 		vpsCleanupMethod:  map[string]any{"vps_id": 0, "mode": "string", "protocol": "string", "confirm": "string", "deploy_pat": "string"},
-		vpsRenewMethod:    map[string]any{"vps_id": 0, "host": "string", "force": true, "deploy_pat": "string"}, // B3b
-		vpsDiscoverMethod: map[string]any{"vps_id": 0, "region": "string", "deploy_pat": "string"}}              // v2.2.0
+		vpsRenewMethod:    map[string]any{"vps_id": 0, "host": "string", "force": true, "deploy_pat": "string"},                 // B3b
+		vpsDiscoverMethod: map[string]any{"vps_id": 0, "region": "string", "deploy_pat": "string"},                              // v2.2.0
+		vpsNodesMethod:    map[string]any{"vps_id": 0, "action": "string", "options": map[string]any{}, "deploy_pat": "string"}} // v2.3.0
 }
 
 func callVPSDeploy() int { return callVPSTask(vpsDeployMethod) }
@@ -192,6 +202,8 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 		spec = vpsRenewParams
 	case vpsDiscoverMethod: // v2.2.0
 		spec = vpsDiscoverParams
+	case vpsNodesMethod: // v2.3.0
+		spec = vpsNodesParams
 	case vpsDeployMethod:
 		spec = vpsDeploySpec(vals["protocol"])
 	}
@@ -228,6 +240,17 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 		req = nezha.DeployRequest{VPSID: num("vps_id"), Mode: nezha.RenewMode, Host: str("host"), Force: force}
 	} else if method == vpsDiscoverMethod {
 		req = nezha.DeployRequest{VPSID: num("vps_id"), Mode: nezha.DiscoverMode, Region: str("region")}
+	} else if method == vpsNodesMethod { // v2.3.0: every option value must be a string
+		opts := nezha.NodeOptions{}
+		raw, _ := vals["options"].(map[string]any)
+		for k, v := range raw {
+			s, isStr := v.(string)
+			if !isStr || strings.ContainsAny(s, "\n\r=") || strings.ContainsAny(k, "\n\r=") {
+				return nezha.DeployRequest{}, nil, "", false
+			}
+			opts[k] = s
+		}
+		req = nezha.NodesRequest(num("vps_id"), str("action"), opts)
 	}
 	if f := req.Validate(); f != "" {
 		return req, nil, f, true
@@ -255,6 +278,8 @@ func vpsActionOf(mode string) string {
 		return "vps_renew"
 	case nezha.DiscoverMode: // v2.2.0
 		return "vps_discover"
+	case nezha.NodesMode: // v2.3.0
+		return "vps_nodes"
 	}
 	return "vps_cleanup"
 }

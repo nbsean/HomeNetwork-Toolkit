@@ -37,6 +37,7 @@ var actionLockNames = map[string]string{
 	"vps_cleanup":  "vps-cleanup.lock",
 	"vps_renew":    "vps-renew.lock",
 	"vps_discover": "vps-discover.lock", // v2.2.0
+	"vps_nodes":    "vps-nodes.lock",    // v2.3.0
 }
 
 // reasonActionBusy is the task reason of a runner whose action lock is held.

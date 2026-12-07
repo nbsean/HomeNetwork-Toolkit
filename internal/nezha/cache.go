@@ -57,6 +57,8 @@ type VPS struct {
 	ExportFresh bool        `json:"export_fresh"`
 	Reject      string      `json:"export_reject,omitempty"`
 	Export      *ExportMeta `json:"export"`
+	// Nodes (v2.3.0): the managed-node status of node-manager.sh (no credential); nil when absent.
+	Nodes *NodesStatus `json:"nodes,omitempty"`
 }
 
 // State is state.json.

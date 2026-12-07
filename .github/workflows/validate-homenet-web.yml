@@ -49,7 +49,7 @@ jobs:
           www=$(cat homenet-web/www/* | wc -c)
           ipk=$(wc -c < "$RUNNER_TEMP/a/homenet-web_2.2.0-1_all.ipk")
           echo "www/ uncompressed: $www B (shipped cap 327680); IPK: $ipk B"
-          test "$www" -le 393216
+          test "$www" -le 425984  # v2.3.0: source cap 416 KiB (shipped cap 320 KiB unchanged)
 
       - name: Init-script harness (dash, bash, busybox ash)
         run: |

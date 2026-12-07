@@ -123,6 +123,9 @@ type DeployRequest struct {
 	Host, Path, Transport                       string // vless-ws-tls only (B2); Host also renew (B3b)
 	AutoImport                                  bool
 	Force                                       bool // renew --force (B3b, operator-only)
+	// v2.3.0 nodes mode: the node-manager action and its closed options
+	NodeAction string
+	NodeArgs   string // canonical "k=v" lines, sorted (comparable); see Opts
 }
 
 // ValidPAT reports a syntactically valid deploy PAT.
@@ -162,6 +165,10 @@ func (r DeployRequest) Validate() string {
 		return r.validateRenew()
 	case r.Mode == DiscoverMode: // v2.2.0
 		return r.validateDiscover()
+	case r.Mode == NodesMode: // v2.3.0
+		return r.validateNodes(r.Opts())
+	case r.NodeAction != "" || r.NodeArgs != "":
+		return "mode"
 	case r.Force:
 		return "force"
 	case r.Mode != "":
@@ -193,6 +200,13 @@ func (r DeployRequest) Params() map[string]string {
 	if r.Mode == DiscoverMode { // v2.2.0: vps_id, region, mode only
 		return map[string]string{"vps_id": strconv.Itoa(r.VPSID), "region": r.Region, "mode": r.Mode}
 	}
+	if r.Mode == NodesMode { // v2.3.0: vps_id, mode, action, opt.<key>
+		p := map[string]string{"vps_id": strconv.Itoa(r.VPSID), "mode": r.Mode, "action": r.NodeAction}
+		for k, v := range r.Opts() {
+			p["opt."+k] = v
+		}
+		return p
+	}
 	if r.Mode != "" {
 		p["mode"] = r.Mode
 	} else if r.Protocol == DeployWSTLS {
@@ -212,6 +226,18 @@ func ParseDeployParams(p map[string]string) (DeployRequest, bool) {
 	if r.Mode == DiscoverMode { // v2.2.0
 		d := DeployRequest{VPSID: id, Region: p["region"], Mode: DiscoverMode}
 		return d, e1 == nil && len(p) == 3 && d.Validate() == ""
+	}
+	if r.Mode == NodesMode { // v2.3.0
+		opts := NodeOptions{}
+		for k, v := range p {
+			if o, ok := strings.CutPrefix(k, "opt."); ok {
+				opts[o] = v
+			} else if k != "vps_id" && k != "mode" && k != "action" {
+				return DeployRequest{}, false
+			}
+		}
+		d := NodesRequest(id, p["action"], opts)
+		return d, e1 == nil && d.Validate() == ""
 	}
 	n := 8
 	if r.Mode == RenewMode {
@@ -243,6 +269,8 @@ func renderCommand(r DeployRequest) (string, bool) {
 		return renewCommand(r), true
 	case DiscoverMode: // v2.2.0
 		return discoverCommand(r), true
+	case NodesMode: // v2.3.0
+		return nodesCommand(r), true
 	case CleanupUninstall:
 		return "exec '" + RemoteScript + "' --uninstall", true
 	case CleanupRemove:
@@ -263,10 +291,13 @@ type DeploySpec struct {
 	Req    DeployRequest
 	PAT    []byte // deploy PAT; cleared by Deploy before it returns
 	Script []byte // packaged script content
-	Call   SecretCaller
-	Pull   PullSpec      // read-only pull of stage 5 (Token = persisted PAT)
-	Import func() string // auto_import write ("" ok, else a closed reason)
-	Log    func(string)
+	// Companion (v2.3.0 nodes mode): deploy-node.sh, uploaded next to the
+	// main script (same staging and sha256 check) for host-method nodes.
+	Companion []byte
+	Call      SecretCaller
+	Pull      PullSpec      // read-only pull of stage 5 (Token = persisted PAT)
+	Import    func() string // auto_import write ("" ok, else a closed reason)
+	Log       func(string)
 	// Budget caps the whole deploy (0 = DeployBudget); Now is the clock of
 	// the per-stage budget checks (nil = time.Now). Test seams.
 	Budget time.Duration
@@ -345,8 +376,24 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 	}{
 		{needPreflight, func() string { return d.preflight(ctx, s.Req.VPSID) },
 			"stage 1: deploy token limited to vps " + strconv.Itoa(s.Req.VPSID) + " with exec+write scope"},
-		{needUpload, func() string { return d.upload(ctx, s.Req.VPSID, s.Script) }, "stage 2: script written to the vps (sha256 verified)"},
-		{needExec, func() string { return d.exec(ctx, s.Req.VPSID, installPrefix(d.path)+cmd) }, s.Req.stage3()},
+		{needUpload, func() string {
+			if len(s.Companion) > 0 {
+				if !scriptOK(s.Companion) {
+					return "script"
+				}
+				if r := d.uploadTo(ctx, s.Req.VPSID, RemoteScript, s.Companion); r != "" {
+					return r
+				}
+			}
+			return d.upload(ctx, s.Req.VPSID, s.Script)
+		}, "stage 2: script written to the vps (sha256 verified)"},
+		{needExec, func() string {
+			pre := installPrefix(d.path)
+			if len(s.Companion) > 0 {
+				pre = installPrefix(RemoteScript) + pre
+			}
+			return d.exec(ctx, s.Req.VPSID, pre+cmd)
+		}, s.Req.stage3()},
 	}
 	for i, st := range steps {
 		if b.short(ctx, st.need) {
@@ -361,6 +408,10 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 		out := s.discoverFinish(ctx, d)
 		clear(s.PAT)
 		return out
+	}
+	if s.Req.Mode == NodesMode { // v2.3.0: result, then the read-only pull (stage 5)
+		clear(s.PAT)
+		return s.nodesFinish(ctx, d)
 	}
 	clear(s.PAT)
 	if s.Req.Mode == RenewMode {
@@ -550,11 +601,16 @@ func scopeHas(owned []string, want string) bool {
 
 // upload is stage 2.
 func (d *deployer) upload(ctx context.Context, id int, script []byte) string {
+	return d.uploadTo(ctx, id, d.path, script)
+}
+
+// uploadTo writes script to path + StageSuffix and checks the panel's sha256.
+func (d *deployer) uploadTo(ctx context.Context, id int, path string, script []byte) string {
 	var r struct {
 		Size   int    `json:"size"`
 		SHA256 string `json:"sha256"`
 	}
-	args := map[string]any{"server_id": id, "path": d.path + StageSuffix, "content": string(script), "encoding": "utf8", "mode": "0700", "create_dirs": true}
+	args := map[string]any{"server_id": id, "path": path + StageSuffix, "content": string(script), "encoding": "utf8", "mode": "0700", "create_dirs": true}
 	// Read-side argv (--max-time 15): only server.exec takes the long one.
 	if err := d.tool(ctx, "fs.write", args, &r, false); err != nil {
 		return "fs_write_" + FailClass(err)
@@ -563,7 +619,7 @@ func (d *deployer) upload(ctx context.Context, id int, script []byte) string {
 		// Never renamed: best-effort removal of the staging file only.
 		var x execResult
 		_ = d.tool(ctx, "server.exec", map[string]any{"server_id": id, "cmd": "/bin/sh",
-			"args": []string{"-c", "rm -f " + shellQuote(d.path+StageSuffix)}, "timeout_seconds": 10}, &x, true)
+			"args": []string{"-c", "rm -f " + shellQuote(path+StageSuffix)}, "timeout_seconds": 10}, &x, true)
 		return "fs_write_" + RejectTransport
 	}
 	return ""
@@ -605,10 +661,38 @@ func (d *deployer) exec(ctx context.Context, id int, cmd string) string {
 	switch {
 	case r.TimedOut:
 		return "remote_timeout"
+	case r.ExitCode == 10: // v2.3.0: the script's dependency check (nothing changed)
+		if m := missingDeps(r.ErrOut); m != "" {
+			return "missing_dependency:" + m
+		}
+		return "remote_exit_10"
 	case r.ExitCode != 0:
 		return "remote_exit_" + strconv.Itoa(r.ExitCode)
 	case !strings.Contains(r.Out, d.done):
 		return "remote_incomplete"
+	}
+	return ""
+}
+
+// depNames is the closed set a VPS script may report as missing (v2.3.0).
+var depNames = []string{"python3", "python3>=3.7", "ip", "ss", "openssl", "docker", "systemctl", "apt-get", "dpkg"}
+
+// missingDeps reads "homenet-<x>: missing_dependency <name>..." from stderr;
+// only names of depNames pass (comma-joined), anything else gives "".
+func missingDeps(stderr string) string {
+	for _, l := range strings.Split(stderr, "\n") {
+		_, rest, ok := strings.Cut(strings.TrimSpace(l), ": missing_dependency ")
+		if !ok {
+			continue
+		}
+		var out []string
+		for _, n := range strings.Fields(rest) {
+			if !has(depNames, n) || len(out) == len(depNames) {
+				return ""
+			}
+			out = append(out, n)
+		}
+		return strings.Join(out, ",")
 	}
 	return ""
 }

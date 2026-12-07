@@ -69,6 +69,7 @@ define Package/homenet/install
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/share/vps/deploy-node.sh $(1)/usr/share/homenet/vps/deploy-node.sh
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/share/vps/acme-renew.sh $(1)/usr/share/homenet/vps/acme-renew.sh
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/share/vps/discover-nodes.sh $(1)/usr/share/homenet/vps/discover-nodes.sh
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/share/vps/node-manager.sh $(1)/usr/share/homenet/vps/node-manager.sh
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/packaging/homenet/keep.d/homenet $(1)/lib/upgrade/keep.d/homenet
 	$(INSTALL_DIR) $(1)/usr/share/doc/homenet

@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package nezha
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+// v2.3.0: task_start_vps_nodes core (closed actions and options, fixed
+// template, own script path and marker, closed result tokens).
+
+func nr(action string, kv ...string) DeployRequest {
+	o := NodeOptions{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		o[kv[i]] = kv[i+1]
+	}
+	return NodesRequest(7, action, o)
+}
+
+func TestNodesValidateClosedSet(t *testing.T) {
+	for _, c := range []struct {
+		r    DeployRequest
+		want string
+	}{
+		{nr("list"), ""},
+		{nr("upgrade"), ""},
+		{nr("install-docker"), "action"},
+		{nr("add", "method", "host", "proto", "hysteria2", "name", "h1", "region", "US", "port", "8443"), ""},
+		{nr("add", "method", "vm", "proto", "anytls", "name", "a1", "region", "US"), "method"},
+		{nr("add", "proto", "anytls", "name", "a1", "region", "US"), ""},
+		{nr("add", "proto", "vless-reality", "name", "r1", "region", "JP", "sni", "www.example.com", "dest", "www.example.com:443", "port", "8443"), ""},
+		{nr("add", "proto", "vless-ws-tls", "name", "w1", "region", "HK", "host", "edge.example.com", "path", "/a1", "transport", "xhttp"), ""},
+		{nr("edit", "name", "a1", "rotate", "yes"), ""},
+		{nr("remove", "name", "a1"), ""},
+		{nr("takeover", "name", "ex_vr_443"), ""},
+		{nr("takeover", "source", "ex_vr_443"), "source"},
+		{nr("restore", "name", "tvr_443"), ""},
+		{nr("front", "port", "9443"), ""},
+		{nr("bogus"), "action"},
+		{nr("add", "proto", "anytls", "name", "a1"), "region"},
+		{nr("add", "proto", "socks", "name", "a1", "region", "US"), "proto"},
+		{nr("add", "proto", "anytls", "name", "A-1", "region", "US"), "name"},
+		{nr("add", "proto", "anytls", "name", "a1", "region", "US", "port", "80"), "port"},
+		{nr("add", "proto", "anytls", "name", "a1", "region", "US", "port", "0443"), "port"},
+		{nr("add", "proto", "anytls", "name", "a1", "region", "US", "sni", "x';id;'.com"), "sni"},
+		{nr("add", "proto", "anytls", "name", "a1", "region", "US", "sni", "acme.example.com"), "sni"},
+		{nr("add", "proto", "vless-ws-tls", "name", "w1", "region", "US", "host", "edge.example.com", "path", "/a/../b", "transport", "ws"), "path"},
+		{nr("edit", "name", "a1", "rotate", "no"), "rotate"},
+		{nr("remove", "name", "a1", "port", "443"), "port"},
+		{nr("takeover", "name", "ex_vr_443;id"), "name"},
+		{nr("list", "x", "1"), "x"},
+		{DeployRequest{VPSID: 7, Mode: NodesMode, NodeAction: "list", Port: 443}, "mode"},
+		{DeployRequest{VPSID: 7, NodeAction: "list"}, "mode"},
+	} {
+		if got := c.r.Validate(); got != c.want {
+			t.Fatalf("%s %q: %q want %q", c.r.NodeAction, c.r.NodeArgs, got, c.want)
+		}
+	}
+}
+
+func TestNodesTemplateParamsRoundTrip(t *testing.T) {
+	r := nr("add", "proto", "vless-reality", "name", "r1", "region", "JP", "sni", "www.example.com", "dest", "www.example.com:443")
+	want := "exec '/var/lib/homenet-deploy/node-manager.sh' add --vps-id '7' --dest 'www.example.com:443' --name 'r1' --proto 'vless-reality' --region 'JP' --sni 'www.example.com'"
+	if c := mustCmd(t, r); c != want {
+		t.Fatalf("%q", c)
+	}
+	back, ok := ParseDeployParams(r.Params())
+	if !ok || back != r {
+		t.Fatalf("%+v %v", back, ok)
+	}
+	p := r.Params()
+	p["opt.port"] = "80"
+	if _, ok := ParseDeployParams(p); ok {
+		t.Fatal("bad option accepted after round trip")
+	}
+	p = r.Params()
+	p["extra"] = "1"
+	if _, ok := ParseDeployParams(p); ok {
+		t.Fatal("unknown key accepted")
+	}
+	if r.ScriptPath() != NodesScriptRel || r.remote() != RemoteNodes || r.done() != nodesDone {
+		t.Fatal("script path / marker")
+	}
+	if got := (NodesResult{Events: []string{"removed a1", "removed b2", "node x anytls 443 running", "removed"}}).RemovedNames(); strings.Join(got, ",") != "a1,b2" {
+		t.Fatalf("removed names %v", got)
+	}
+}
+
+func TestNodesRunUploadsScriptAndParsesClosedResult(t *testing.T) {
+	dp := goodDeployPanel()
+	dp.exec.Out = "homenet-nodes: node a1 anytls 443 running\n" +
+		"homenet-nodes: front tcp/443 routes=2\n" +
+		"homenet-nodes: firewall opened 443/tcp ufw\n" +
+		"homenet-nodes: cloud_firewall_hint 443/tcp\n" +
+		"homenet-nodes: hint reality_target_cdn a1 cloudflare\n" +
+		"homenet-nodes: hint other x y\n" +
+		"homenet-nodes: node $(id) evil\n" +
+		"homenet-nodes: exported 3\n" +
+		"homenet-nodes: done\n"
+	// the fake panel accepts the nodes staging path
+	pat := []byte(deployTok)
+	out := Deploy(context.Background(), DeploySpec{Req: nr("add", "proto", "anytls", "name", "a1", "region", "US"), PAT: pat,
+		Script: []byte("#!/bin/sh\n"), Call: dp.call, Pull: PullSpec{URL: testURL, Whitelist: []int{7}}})
+	if out.ResultCode != NodesOK || !zeroed(pat) || dp.wrote != RemoteNodes+StageSuffix {
+		t.Fatalf("%+v wrote=%s", out, dp.wrote)
+	}
+	if !strings.HasSuffix(dp.calls[3], "exec '/var/lib/homenet-deploy/node-manager.sh' add --vps-id '7' --name 'a1' --proto 'anytls' --region 'US'") {
+		t.Fatalf("calls %v", dp.calls)
+	}
+	d := out.Data
+	ev, _ := d["events"].([]string)
+	if strings.Join(ev, "|") != "node a1 anytls 443 running|front tcp/443 routes=2|firewall opened 443/tcp ufw" || d["exported"] != 3 {
+		t.Fatalf("%v", d)
+	}
+	if nt, _ := d["notices"].([]string); len(nt) != 1 || nt[0] != "reality_target_cdn a1 cloudflare" {
+		t.Fatalf("notices %v", d)
+	}
+	if h, _ := d["cloud_firewall_hint"].([]string); len(h) != 1 || h[0] != "443/tcp" {
+		t.Fatalf("hints %v", d)
+	}
+	dp.exec.Out = "homenet-deploy: done\n"
+	if out := Deploy(context.Background(), DeploySpec{Req: nr("list"), PAT: []byte(deployTok), Script: []byte("#!/bin/sh\n"), Call: dp.call,
+		Pull: PullSpec{URL: testURL, Whitelist: []int{7}}}); out.ResultCode != DeployFailed || out.Stage != 3 {
+		t.Fatalf("wrong marker accepted: %+v", out)
+	}
+}
