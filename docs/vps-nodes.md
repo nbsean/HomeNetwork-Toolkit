@@ -91,7 +91,7 @@ VPS 侧脚本是 [`vps/node-manager.sh`](../vps/node-manager.sh)，随 `homenet`
 
 「维护与同步」每台 VPS 下有一个节点列表：每行显示状态、来源、协议、端口、是否共享、内核版本、是否已导入，以及该节点可用的操作（不可用的操作置灰并显示原因）。「新建节点」先选部署方式（Docker 默认，或宿主机），再选协议，字段由 VPS 上报。对第三方节点操作前，会提示这不是 HomeNet 部署的节点，并列出同组的全部节点。
 
-路由器没有 `vps_nodes` 能力时，仍显示旧的「部署」「清理」按钮和单独的识别列表。
+自 v2.3.1 起，`homenet-web` 依赖 `homenet (>= 2.3.0)`，已移除针对旧版后端的独立部署、清理弹窗与旧版识别列表。
 
 ## 测试
 
@@ -106,4 +106,5 @@ VPS 侧脚本是 [`vps/node-manager.sh`](../vps/node-manager.sh)，随 `homenet`
   - 共享端口：未登记域名在有 Reality 时由 Reality 应答（返回伪装网站的证书），没有 Reality 时连接被断开；
   - 伪装目标的 CDN 检查：`www.microsoft.com`（Akamai）、`www.cloudflare.com`（Cloudflare）、`www.amazon.com`（CloudFront）被识别，`www.apple.com`、`dl.google.com` 未识别为 CDN；
   - 自有域名证书原地挂载（严格 TLS 校验通过），证书续期后重启对应容器（只单独运行了重启这一步，没有真的向证书机构续期）；
-  - Debian 12 和 Ubuntu 24.04 精简容器中自动安装依赖；Alpine 上列出缺失项并以 10 退出。- **尚未实机验证**（NOT_TESTED）：firewalld / nftables / iptables 分支、在全新 VPS 上自动安装 Docker、arm64 VPS、由 systemd 服务或普通进程（nohup 等）运行的第三方节点的停用与还原（测试模式已覆盖）。
+  - Debian 12 和 Ubuntu 24.04 精简容器中自动安装依赖；Alpine 上列出缺失项并以 10 退出。
+- **尚未实机验证**（NOT_TESTED）：firewalld / nftables / iptables 分支、在全新 VPS 上自动安装 Docker、arm64 VPS、由 systemd 服务或普通进程（nohup 等）运行的第三方节点的停用与还原（测试模式已覆盖）。
