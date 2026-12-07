@@ -81,7 +81,7 @@ opkg install ./homenet_2.1.3-1_aarch64_cortex-a53.ipk \
 > 不确定选哪个架构包？可使用 [scripts/install-openwrt.sh](scripts/install-openwrt.sh) 自动追踪最新正式版、匹配 `opkg print-architecture` 并强制校验 `sha256sums`（绝不传递 `--force-*` 参数；优先官方源，不通自动回退 jsDelivr）：
 > ```sh
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
->   || curl -fsSL --connect-timeout 8 https://cdn.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
+>   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # 预演：查看识别出的版本、架构与下载清单
 > sh install-openwrt.sh             # 正式安装（可选：--version v2.1.3 / --no-luci）
 > ```
