@@ -61,6 +61,7 @@ func cmdTidy(c *cli, args []string) int {
 	}
 	return cliIntentEmit(c, body, 0)
 }
+
 // tidyInput reads the core's GeoSite.dat and the cached custom rule set
 // files (read-only; a missing file only makes the proof keep more rules).
 func tidyInput(doc map[string]any, st *vault.Store) compiler.TidyInput {

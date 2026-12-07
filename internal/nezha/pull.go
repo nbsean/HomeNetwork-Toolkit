@@ -173,6 +173,12 @@ func (c *client) readExport(ctx context.Context, id int) ([]byte, string) {
 	if err := c.tool(ctx, "fs.read", args, &r); err != nil {
 		return nil, "fs_read_" + FailClass(err)
 	}
+	return checkRead(r)
+}
+
+// checkRead is the size and transport integrity check of one fs.read
+// result (pull and, v2.2.0, the discovery read).
+func checkRead(r fsReadResult) ([]byte, string) {
 	if r.Truncated || r.Size > MaxExportBytes || len(r.Content) > MaxExportBytes {
 		return nil, "fs_read_" + RejectTooLarge
 	}

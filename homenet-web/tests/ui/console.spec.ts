@@ -1701,3 +1701,32 @@ test('v2.1.3 subscription status unavailable / update failure keep the console u
   await expect(page.locator('.task-banner.fail')).toBeVisible();
   await expect(page.locator('#toastHost')).toContainText('订阅更新失败');
 });
+
+test('v2.2.0 discover existing nodes on a VPS (one-time PAT), list them, import the picked ones from the discovered source', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent: Array<{ m: string; p: Record<string, unknown> }> = [];
+  page.on('request', (r: Request) => {
+    if (!r.url().endsWith('/ubus')) return;
+    const b = JSON.parse(r.postData() || '{}');
+    if (b.params?.[1] === 'homenet') sent.push({ m: b.params[2], p: b.params[3] });
+  });
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('#disc_7')).toHaveCount(0);
+  await page.click('.btn-disc[data-id="7"]');
+  await expect(page.locator('#dsGo')).toBeDisabled();
+  await page.selectOption('#dsRegion', 'JP');
+  await page.fill('#dsPat', 'nzp_' + 'abcdefghijklmnop0123');
+  await page.click('#dsGo');
+  await expect(page.locator('.task-banner.ok')).toBeVisible();
+  const start = sent.find((x) => x.m === 'task_start_vps_discover')!;
+  expect(start.p).toEqual({ vps_id: 7, region: 'JP', deploy_pat: 'nzp_' + 'abcdefghijklmnop0123' });
+  await expect(page.locator('#disc_7')).toContainText('已识别 4 个节点');
+  await expect(page.locator('#disc_7')).toContainText('Docker');
+  await page.click('.btn-disc-imp[data-id="7"]');
+  await page.uncheck('#diN3');
+  await page.click('#diGo');
+  await expect(page.locator('#disc_7')).toContainText('1 个未导入');
+  const imp = sent.find((x) => x.m === 'nezha_import')!;
+  expect(imp.p).toEqual({ vps_id: 7, nodes: ['ex_vr_443', 'ex_at_8443', 'dk_hy_38443'], source: 'discovered' });
+  expect(sent.some((x) => x.m === 'task_start_apply')).toBe(false); /* importing never applies */
+});

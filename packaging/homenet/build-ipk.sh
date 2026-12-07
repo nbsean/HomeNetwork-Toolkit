@@ -33,6 +33,7 @@ MANIFEST="
 0644 usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml openclash/HomeNet-v4.skeleton.yaml
 0755 usr/share/homenet/vps/deploy-node.sh vps/deploy-node.sh
 0755 usr/share/homenet/vps/acme-renew.sh vps/acme-renew.sh
+0755 usr/share/homenet/vps/discover-nodes.sh vps/discover-nodes.sh
 0644 lib/upgrade/keep.d/homenet packaging/homenet/keep.d/homenet
 0644 usr/share/doc/homenet/LICENSE LICENSE
 0644 usr/share/doc/homenet/THIRD_PARTY_NOTICES.md THIRD_PARTY_NOTICES.md

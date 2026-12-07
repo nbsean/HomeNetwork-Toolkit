@@ -55,7 +55,8 @@
 					"task_start_acme_renew",
 					"web_config_set",
 					"task_start_adopt",
-					"task_start_adopt_restore"
+					"task_start_adopt_restore",
+					"task_start_vps_discover"
 				]
 			}
 		}

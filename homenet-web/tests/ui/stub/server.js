@@ -22,7 +22,7 @@ const NOW = '2026-01-01T00:00:00Z';
 const GEN = 'g4-20260101T000000Z-0000000a';
 const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
-  probe_scope: true, smart_toggle: true, vps_cleanup: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, sub_update: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
+  probe_scope: true, smart_toggle: true, vps_cleanup: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, sub_update: true, vps_discover: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 // intent_get enums: the backend's closed value tables (subset used by the console forms)
 const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: ['memconservative', 'standard'],
   rule_profile: ['standard', 'no_adblock', 'minimal'], listener_modes: ['local', 'public'],
@@ -80,6 +80,7 @@ function reset(over) {
   tasks = {};
   seq = 0;
   lastSubUpdate = null; subUpdated = {};
+  discovered = null; discImported = {}; lastDiscover = null; lastImport = null;
   counts = {};
   rev = 1;
   intentDoc = fixtureIntent();
@@ -120,7 +121,9 @@ function nezhaStatus() {
     enabled: true, configured: true, pulled_at: NOW, result_code: 'NEZHA_OK', reason: null, warnings: [],
     vps: [
       { vps_id: 7, status: 'online', reason: null, last_pull_at: NOW, last_ok_at: NOW, export_available: true,
-        export: { nodes: [{ name: 'jp3', region: 'JP', protocol: 'vless-ws-tls', host: 'edge.example.invalid' }, { name: 'jp2', region: 'JP', protocol: 'hysteria2' }] } },
+        export: { nodes: [{ name: 'jp3', region: 'JP', protocol: 'vless-ws-tls', host: 'edge.example.invalid' }, { name: 'jp2', region: 'JP', protocol: 'hysteria2' }] },
+        /* v2.2.0: nodes found by a discovery (synthetic) */
+        discovered: discovered ? { generated_at: NOW, nodes: discovered.map(n => Object.assign({}, n, { imported: !!discImported[n.name] })) } : null },
       { vps_id: 8, status: 'offline', reason: 'unreachable', last_pull_at: NOW, last_ok_at: null, export_available: false, export: null }
     ]
   });
@@ -164,6 +167,7 @@ function newTask(action, extra) {
 
 /* v2.1.3: what the core reports per subscription (synthetic; counts / times / numbers only) */
 var lastSubUpdate = null, subUpdated = {}; // reset in reset()
+var discovered = null, discImported = {}, lastDiscover = null, lastImport = null; // v2.2.0, reset in reset()
 function subStatus() {
   if (scn.subStatus === 'down') return { available: false, reason: 'controller_unreachable', subs: [], at: NOW };
   const day = 86400, now = Math.floor(Date.parse('2026-12-06T14:05:00Z') / 1000), G = 1073741824;
@@ -188,6 +192,15 @@ function taskStatus(p) {
   if (t.action === 'apply' && scn.applyRecoveryFailed) /* v1.5.0 PR A: settled-health reason of a failed recovery */
     return env('task_status', Object.assign(base, { state: 'recovery_failed', exit_code: 3, result_code: 'RESTORE_FAILED', reason: scn.applyRecoveryFailed }));
   if (t.action === 'apply') appliedRev = t.rev;
+  if (t.action === 'vps_discover') {
+    discovered = [
+      { name: 'ex_vr_443', region: t.region, protocol: 'vless-reality', port: '443' },
+      { name: 'ex_at_8443', region: t.region, protocol: 'anytls', port: '8443' },
+      { name: 'dk_hy_38443', region: t.region, protocol: 'hysteria2', port: '38443' },
+      { name: 'dk_vm_38080', region: t.region, protocol: 'vmess', port: '38080' }];
+    return env('task_status', Object.assign(base, { state: 'succeeded', exit_code: 0, result_code: 'VPS_DISCOVER_OK', reason: null,
+      data: { exported: 4, skipped: 1, skip_reasons: ['unsupported'] } }));
+  }
   if (t.action === 'sub_update') {
     if (scn.subUpdateFail) return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'SUB_UPDATE_FAILED', reason: 'download_failed' }));
     subUpdated[t.sub] = '2026-12-06T14:06:30Z';
@@ -294,6 +307,21 @@ function homenet(method, p) {
         return biz(method, 'E_VALIDATION', { errors: [{ path: 'port', code: p.port < 1024 || p.port > 65535 ? 'range' : 'conflict' }] });
       webCfg = { enabled: p.enabled, port: p.port, running: p.enabled };
       return env(method, { enabled: p.enabled, port: p.port, restart: 'scheduled' });
+    case 'task_start_vps_discover': /* v2.2.0 */
+      if (!scn.caps) return null;
+      if (!/^nzp_[A-Za-z0-9_-]{16,256}$/.test(String(p.deploy_pat))) return biz(method, 'E_INVALID_PARAM');
+      if (!/^(HK|TW|JP|SG|US|KR|GB|DE)$/.test(String(p.region))) return biz(method, 'E_VALIDATION', { errors: [{ path: 'region', code: 'enum' }] });
+      lastDiscover = { vps_id: p.vps_id, region: p.region };
+      return newTask('vps_discover', { region: p.region });
+    case 'nezha_import': /* v2.2.0: source discovered (synthetic) */
+      if (p.source === 'discovered') {
+        if (!discovered) return biz(method, 'E_NOT_FOUND');
+        (p.nodes || []).forEach(n => { discImported[n] = true; });
+        lastImport = p;
+        return env(method, { revision: rev, vps_id: p.vps_id, imported: (p.nodes || []).map(n => 'nz' + n.length), source: 'discovered' });
+      }
+      lastImport = p;
+      return env(method, { revision: rev, vps_id: p.vps_id, imported: [] });
     case 'task_start_acme_renew':
       if (!scn.caps) return null;
       if (!/^nzp_[A-Za-z0-9_-]{16,256}$/.test(String(p.deploy_pat))) return biz(method, 'E_INVALID_PARAM');

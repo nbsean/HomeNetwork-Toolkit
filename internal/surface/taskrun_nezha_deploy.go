@@ -36,6 +36,8 @@ func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
 		verb, action, failed = "renew", "vps_renew", "VPS_RENEW_FAILED"
 	case "vps_cleanup":
 		verb, action, failed = "cleanup", "vps_cleanup", "VPS_CLEANUP_FAILED"
+	case "vps_discover": // v2.2.0: its own lock only (reads; writes one export file)
+		verb, action, failed = "discover", "vps_discover", "VPS_DISCOVER_FAILED"
 	}
 	return func(ctx context.Context, log io.Writer) task.Result {
 		defer clear(pat)
