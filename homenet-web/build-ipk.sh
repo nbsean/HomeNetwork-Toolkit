@@ -36,6 +36,7 @@ MANIFEST="
 0644 usr/share/homenet/www/page-overview.js www/page-overview.js
 0644 usr/share/homenet/www/page-routes.js www/page-routes.js
 0644 usr/share/homenet/www/page-inbound.js www/page-inbound.js
+0644 usr/share/homenet/www/page-vps.js www/page-vps.js
 0644 usr/share/homenet/www/page-maintenance.js www/page-maintenance.js
 0644 usr/share/homenet/www/api.js www/api.js
 0644 usr/share/homenet/www/qr.js www/qr.js
@@ -127,7 +128,7 @@ installed_size=$(du -sk "$data_dir" | awk '{ print $1 }')
 cat > "$ctrl_dir/control" <<EOF
 Package: $PKG_NAME
 Version: $PKG_VERSION-$PKG_RELEASE
-Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 2.1.0)
+Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 2.3.0)
 Source: homenet-web
 License: GPL-3.0-or-later
 Section: net

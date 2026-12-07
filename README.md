@@ -21,7 +21,7 @@
 **HomeNetwork-Toolkit** 让你用**声明式意图**管理 OpenWrt 上的 OpenClash（Mihomo 内核）：只需描述想要的策略与分流，由 `homenet` 编译校验，并以**带快照、探活与自动回滚的事务方式**安全发布到路由器。
 
 > [!IMPORTANT]
-> 本项目适合在低内存 OpenWrt 路由器上自维护 OpenClash 的个人用户。它**不是**代理内核、订阅服务或通用防火墙管理器：既不替代 OpenClash / Mihomo，也**从不修改路由器防火墙规则**（VPS 侧 Docker 节点管理仅增删带 `homenet:` 标记的节点端口规则，不碰 SSH 及其他规则）。
+> 本项目适合在低内存 OpenWrt 路由器上自维护 OpenClash 的个人用户。它**不是**代理内核、订阅服务或通用防火墙管理器：既不替代 OpenClash / Mihomo，也**从不修改路由器防火墙规则**（VPS 节点管理只增删自己添加的节点端口规则，包括 Docker 和宿主机一键部署的节点，不碰 SSH 及其他规则）。
 
 ## ✨ 核心亮点
 
@@ -143,7 +143,7 @@ homenet tidy            # 预览并清理接管引入的重复规则
 | **订阅状态与故障切换** | 控制台实时展示订阅在线节点数、更新时间、流量与到期预警并支持单订阅手动热更新；中转节点自动经前置组故障切换；代理全挂时内核规则集/地理数据下载自动直连 |
 | **规则集与地理数据更新** | 「自定义规则集」支持添加、批量导入、停用与排序（私密链接入凭据库）；每周自动热更新 GeoIP / GeoSite 及 Smart 内核 LightGBM 模型，失败保留旧文件不循环重试 |
 | **外部回连与三段隔离** | `local` / `public`（强制加密）监听器各自独立 `sub-rules`，三段隔离私网与路由器地址；支持 `inbound rotate` / `export`（不含服务端私钥） |
-| **Nezha V2 与 VPS 统一节点管理** | 只读 PAT 限定 4 个封闭 MCP 工具与服务器白名单；一次性部署 PAT 仅经标准输入传入，支持 Docker 托管（每节点独立容器、443 共享端口只读 SNI 分流、接管/编辑/还原、内核滚动升级）、宿主机一键部署及已有第三方节点识别（`homenet vps discover`），详见 [docs/vps-nodes.md](docs/vps-nodes.md) |
+| **Nezha V2 与 VPS 统一节点管理** | 只读 PAT 限定 4 个封闭 MCP 工具与服务器白名单；一次性部署 PAT 仅经标准输入传入，支持 Docker 托管（每节点独立容器、共享端口（默认 443）只读 SNI 分流、接管/编辑/还原、内核滚动升级）、宿主机一键部署及已有第三方节点识别（`homenet vps discover`），详见 [docs/vps-nodes.md](docs/vps-nodes.md) |
 | **多入口控制台与体检** | `homenet-web`（独立 LAN 控制台，中英双语）、`luci-app-homenet`（LuCI 1/2 双外壳）、`homenet-serve`（可选独立 REST+SSE 服务，随 Release 附件发布）；`homenet doctor` 只读体检与 Smart 改写 / DNS 跟随漂移检测 |
 
 > 完整版本演进与历史细节请查阅 [CHANGELOG.md](CHANGELOG.md)。
@@ -173,7 +173,7 @@ flowchart TD
 | `homenet` | `CGO_ENABLED=0` 静态单二进制，安装为 `/usr/bin/homenet`，经 `/usr/libexec/rpcd/homenet` 软链同时提供 rpcd ubus 后端 |
 | `homenet-web` | 独立离线 SPA 控制台，专用 uhttpd 仅监听 LAN，经同源 `/ubus` 调用 rpcd，不依赖 LuCI（见 [docs/homenet-web.md](docs/homenet-web.md)） |
 | `luci-app-homenet` | LuCI 1（Lua）与 LuCI 2（JS）双外壳；LuCI 2 内嵌完整控制台，LuCI 1 提供状态卡片与独立控制台入口 |
-| 接口契约 | 契约 3（v2.0.0+）：所有 ubus / CLI JSON 统一 `envelope`（`code` / `detail_code`），详见 [contracts/](contracts/README.md)；前端依赖 `homenet (>= 2.1.0)` |
+| 接口契约 | 契约 3（v2.0.0+）：所有 ubus / CLI JSON 统一 `envelope`（`code` / `detail_code`），详见 [contracts/](contracts/README.md)；`homenet-web` 依赖 `homenet (>= 2.3.0)`，`luci-app-homenet` 依赖 `homenet (>= 2.1.0)` |
 | 托管判定 | 依据 `/etc/homenet/intent.json`（可用 `HOMENET_ETC` 覆盖）：不存在即「未接管」，`sync` / `apply` 拒绝写入，引导走接管或新建 |
 
 <details>

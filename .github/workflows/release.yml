@@ -168,7 +168,7 @@ jobs:
           cat <<EOF > "$RUNNER_TEMP/release-notes.md"
           ## HomeNetwork-Toolkit ${TAG}
 
-          包版本：\`homenet\` ${VER}-1，\`homenet-web\` ${VER}-1，\`luci-app-homenet\` ${VER}-1（依赖 \`homenet (>= 2.1.0)\`）。请使用同一条 \`opkg install\` 命令同步升级三件套。
+          包版本：\`homenet\` ${VER}-1，\`homenet-web\` ${VER}-1，\`luci-app-homenet\` ${VER}-1（\`homenet-web\` 依赖 \`homenet (>= 2.3.0)\`，\`luci-app-homenet\` 依赖 \`homenet (>= 2.1.0)\`）。请使用同一条 \`opkg install\` 命令同步升级三件套。
 
           ### homenet
 

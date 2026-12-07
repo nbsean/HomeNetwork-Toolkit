@@ -26,7 +26,7 @@ define Package/homenet-web
   TITLE:=HomeNetwork Toolkit standalone web console (LAN only)
   DEPENDS:=+uhttpd +uhttpd-mod-ubus +rpcd +homenet
   # v2.0.0: contract 3 backend (the version goes to the IPK Depends line)
-  EXTRA_DEPENDS:=homenet (>= 2.1.0)
+  EXTRA_DEPENDS:=homenet (>= 2.3.0)
   PKGARCH:=all
 endef
 
@@ -82,6 +82,8 @@ define Package/homenet-web/install
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/page-routes.js $(1)/usr/share/homenet/www/page-routes.js
 	$(call HomeNetWebStrip,js,page-inbound.js)
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/page-inbound.js $(1)/usr/share/homenet/www/page-inbound.js
+	$(call HomeNetWebStrip,js,page-vps.js)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/page-vps.js $(1)/usr/share/homenet/www/page-vps.js
 	$(call HomeNetWebStrip,js,page-maintenance.js)
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/www/page-maintenance.js $(1)/usr/share/homenet/www/page-maintenance.js
 	$(call HomeNetWebStrip,js,api.js)

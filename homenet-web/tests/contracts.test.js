@@ -312,7 +312,7 @@ test('api.js: schema-valid stub replies map to the expected view', async () => {
   await reset({ audit: 'failwarn' });
   const st = A.viewStatus(await checked('status'));
   assert.strictEqual(st.contract_max, 3);
-  assert.deepStrictEqual(Array.from(st.capabilities.vps_protocols), ['hy2', 'vless-reality', 'vless-ws-cdn', 'vless-xhttp-cdn']);
+  assert.deepStrictEqual(Array.from(st.capabilities.vps_protocols), ['hysteria2', 'vless-reality', 'vless-ws-tls']); /* v2.3.0: backend names passed through */
   assert.strictEqual(st.running, true);
   const au = A.viewAudit(await checked('audit_v4'));
   assert.deepStrictEqual(JSON.parse(JSON.stringify(au.summary)), { fail: 1, warn: 1, pass: 1 });

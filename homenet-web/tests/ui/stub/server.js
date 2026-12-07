@@ -106,7 +106,6 @@ function statusBody() {
   if (scn.contract_max) s.contract_max = scn.contract_max;
   if (scn.caps) s.capabilities = JSON.parse(JSON.stringify(CAPS));
   if (scn.caps && scn.noAdopt) { delete s.capabilities.adopt; delete s.capabilities.rule_sets; }
-  if (scn.caps && scn.noNodes) delete s.capabilities.vps_nodes; /* v2.3.0: a router without the unified node list */
   return s;
 }
 

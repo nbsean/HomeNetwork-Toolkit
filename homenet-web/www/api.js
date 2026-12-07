@@ -216,18 +216,11 @@
   var SUB_KEY = 'airports'; // intent.json data-layer key (v2.1 schema), never rendered
   var VIA_SUB_KEY = 'airport'; // intent.json data-layer key (v2.1 schema), never rendered
 
-  /* deploy protocol names: backend <-> view (the CDN row has two transports) */
-  const PROTO_VIEW = { hysteria2: ['hy2'], 'vless-reality': ['vless-reality'], 'vless-ws-tls': ['vless-ws-cdn', 'vless-xhttp-cdn'] };
-
   function viewCaps(c) {
     if (!c || typeof c !== 'object') return null;
     const v = clone(c);
     if (v.probe_scope === true) v.probe_scope = ['active', 'all'];
     if (v.network_preset === true) v.network_preset = ['standard', 'weak'];
-    if (Array.isArray(c.vps_protocols)) {
-      v.vps_protocols = [];
-      c.vps_protocols.forEach(p => { (PROTO_VIEW[p] || [p]).forEach(x => v.vps_protocols.push(x)); });
-    }
     return v;
   }
 
@@ -568,15 +561,6 @@
     };
   }
 
-  /* view deploy form -> task_start_vps_deploy parameters */
-  function wireDeploy(p) {
-    const out = { vps_id: p.vps_id, port: p.port, node_name: p.node_name, region: p.region, deploy_pat: p.pat };
-    if (p.protocol === 'hy2') { out.protocol = 'hysteria2'; out.sni = p.sni || ''; out.dest = ''; }
-    else if (/-cdn$/.test(p.protocol)) { out.protocol = 'vless-ws-tls'; out.host = p.cdn_host; out.path = p.path; out.transport = p.protocol.indexOf('xhttp') >= 0 ? 'xhttp' : 'ws'; }
-    else { out.protocol = p.protocol; out.sni = p.sni || ''; out.dest = p.dest || ''; }
-    return out;
-  }
-
   /* ------------------------------------------------------------------
      apiClient: the only surface views use
      ------------------------------------------------------------------ */
@@ -650,12 +634,6 @@
         case 'task_start_apply': {
           const o = p.generation_id ? { generation_id: p.generation_id } : {};
           if (p.confirm_window === '1') o.confirm_window = '1'; // v1.6.0 PR H
-          return o;
-        }
-        case 'task_start_vps_deploy': return wireDeploy(p);
-        case 'task_start_vps_cleanup': {
-          const o = { vps_id: p.vps_id, mode: p.mode, confirm: String(p.confirm), deploy_pat: p.pat };
-          if (p.mode === 'remove') o.protocol = p.protocol;
           return o;
         }
         case 'task_start_vps_discover': return { vps_id: p.vps_id, region: p.region, deploy_pat: p.pat }; // v2.2.0
@@ -745,5 +723,5 @@
   }
 
   g.HomeNetApi = { ApiError, createApiClient, createRpcTransport, createRestTransport, detectRoute, listenerView,
-    _adapter: { viewCaps, viewStatus, viewIntent, wireIntent, viaRisks, viewAudit, viewTask, viewNezha, wireDeploy, envelopeOf, checkReply } };
+    _adapter: { viewCaps, viewStatus, viewIntent, wireIntent, viaRisks, viewAudit, viewTask, viewNezha, envelopeOf, checkReply } };
 })(typeof window !== 'undefined' ? window : globalThis);

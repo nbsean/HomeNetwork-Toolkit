@@ -1702,8 +1702,8 @@ test('v2.1.3 subscription status unavailable / update failure keep the console u
   await expect(page.locator('#toastHost')).toContainText('订阅更新失败');
 });
 
-test('v2.2.0 discover existing nodes on a VPS (one-time PAT), list them, import the picked ones from the discovered source', async ({ page }) => {
-  await reset(page, { caps: true, noNodes: true }); /* v2.3.0: the separate discovery list shows on routers without the unified node list */
+test('v2.2.0 discover existing nodes on a VPS (one-time PAT); v2.3.0: they appear in the node list and import from there', async ({ page }) => {
+  await reset(page, { caps: true });
   const sent: Array<{ m: string; p: Record<string, unknown> }> = [];
   page.on('request', (r: Request) => {
     if (!r.url().endsWith('/ubus')) return;
@@ -1711,7 +1711,6 @@ test('v2.2.0 discover existing nodes on a VPS (one-time PAT), list them, import 
     if (b.params?.[1] === 'homenet') sent.push({ m: b.params[2], p: b.params[3] });
   });
   await login(page, { hash: '#/maintenance' });
-  await expect(page.locator('#disc_7')).toHaveCount(0);
   await page.click('.btn-disc[data-id="7"]');
   await expect(page.locator('#dsGo')).toBeDisabled();
   await page.selectOption('#dsRegion', 'JP');
@@ -1720,17 +1719,12 @@ test('v2.2.0 discover existing nodes on a VPS (one-time PAT), list them, import 
   await expect(page.locator('.task-banner.ok')).toBeVisible();
   const start = sent.find((x) => x.m === 'task_start_vps_discover')!;
   expect(start.p).toEqual({ vps_id: 7, region: 'JP', deploy_pat: 'nzp_' + 'abcdefghijklmnop0123' });
-  await expect(page.locator('#disc_7')).toContainText('已识别 4 个节点');
-  await expect(page.locator('#disc_7')).toContainText('Docker');
-  await page.click('.btn-disc-imp[data-id="7"]');
-  await page.uncheck('#diN3');
-  await page.click('#diGo');
-  await expect(page.locator('#disc_7')).toContainText('1 个未导入');
+  await expect(page.locator('.disc-list, .btn-disc-imp')).toHaveCount(0); /* no separate list since v2.3.0 */
+  await page.click('.btn-mn-imp[data-name="ex_vr_9443"]');
   const imp = sent.find((x) => x.m === 'nezha_import')!;
-  expect(imp.p).toEqual({ vps_id: 7, nodes: ['ex_vr_443', 'ex_at_8443', 'dk_hy_38443'], source: 'discovered' });
+  expect(imp.p).toEqual({ vps_id: 7, nodes: ['ex_vr_9443'], source: 'discovered' });
   expect(sent.some((x) => x.m === 'task_start_apply')).toBe(false); /* importing never applies */
 });
-
 async function nodeCalls(page: Page) {
   const sent: Array<{ m: string; p: Record<string, unknown> }> = [];
   page.on('request', (r: Request) => {
@@ -1750,7 +1744,7 @@ test('v2.3.0 one node list: every source with its actions; new node form comes f
   await expect(page.locator('.mn-row[data-name="r1"]')).toContainText('Docker');
   await expect(page.locator('.mn-row[data-name="ws1"]')).toContainText('宿主机');
   await expect(page.locator('.mn-row[data-name="ex_vr_9443"]')).toContainText('第三方');
-  await expect(page.locator('.btn-dep, .btn-cln, .disc-list')).toHaveCount(0);
+  await expect(page.locator('.btn-dep, .btn-cln, .disc-list, #dGo')).toHaveCount(0); /* the old deploy / cleanup UI is gone */
   // host method: only its protocols, port required
   await page.click('.btn-mn-add[data-id="7"]');
   await page.selectOption('#mnMethod', '1');
