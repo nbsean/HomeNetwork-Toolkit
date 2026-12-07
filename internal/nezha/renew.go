@@ -4,6 +4,7 @@ package nezha
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -113,7 +114,7 @@ func renewDone(out string) DeployOutcome {
 		return deployFail(3, "remote_incomplete")
 	}
 	res := RenewResult{LastResult: "unknown"}
-	if has([]string{"renewed", "unchanged", "not_due"}, f[0]) {
+	if slices.Contains([]string{"renewed", "unchanged", "not_due"}, f[0]) {
 		res.LastResult = f[0]
 	}
 	res.Renewed = res.LastResult == "renewed"
@@ -146,7 +147,7 @@ func (r *RenewResult) MatchPins(pins []string) {
 	}
 	m := true
 	for _, p := range pins {
-		m = m && has(r.Chain, p)
+		m = m && slices.Contains(r.Chain, p)
 	}
 	r.FingerprintMatch = &m
 }

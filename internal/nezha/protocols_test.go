@@ -3,6 +3,7 @@
 package nezha
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -39,7 +40,7 @@ func legacyValidate(r DeployRequest) string {
 	switch {
 	case !reNodeName.MatchString(r.NodeName):
 		return "node_name"
-	case !has(intent.Regions, r.Region):
+	case !slices.Contains(intent.Regions, r.Region):
 		return "region"
 	}
 	return ""

@@ -2,6 +2,7 @@ package surface
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
@@ -109,7 +110,7 @@ func nezhaImportArgs(p map[string]any) (int, []string, map[string]any) {
 	raw, _ := p["nodes"].([]any)
 	for _, x := range raw {
 		s, ok := x.(string)
-		if !ok || len(raw) > nezha.MaxExportNodes || has(names, s) {
+		if !ok || len(raw) > nezha.MaxExportNodes || slices.Contains(names, s) {
 			return 0, nil, cfgValidation(vault.ValidationErrors{{Path: "nodes", Code: vault.CodePattern}})
 		}
 		names = append(names, s)
@@ -133,7 +134,7 @@ func importLocked(tx *cfgTx, id int, names []string, discovered bool) map[string
 	switch {
 	case err != nil || !cur.Present || !cur.Valid:
 		return cfgValidation(vault.ValidationErrors{{Path: "intent", Code: vault.CodeRequired}})
-	case !hasInt(nezha.SectionOf(cur.Doc).Whitelist, id):
+	case !slices.Contains(nezha.SectionOf(cur.Doc).Whitelist, id):
 		return cfgValidation(vault.ValidationErrors{{Path: "vps_id", Code: vault.CodeEnum}})
 	}
 	read := nezha.ReadExport
@@ -212,24 +213,6 @@ func plannedIDs(plan []nezha.Planned) []string {
 		out = append(out, p.ID)
 	}
 	return out
-}
-
-func has(xs []string, x string) bool {
-	for _, v := range xs {
-		if v == x {
-			return true
-		}
-	}
-	return false
-}
-
-func hasInt(xs []int, x int) bool {
-	for _, v := range xs {
-		if v == x {
-			return true
-		}
-	}
-	return false
 }
 
 // nodesView (v2.3.0) is the VPS node status plus, per node, whether the

@@ -125,7 +125,9 @@ func TestRuleSetInlineURL(t *testing.T) {
 		{"both", "rule_sets[0].url", vault.CodeConflict, func(m map[string]any) { item(m, "rule_sets", 0)["url_ref"] = "rs_ai" }},
 		{"neither", "rule_sets[0].url", vault.CodeRequired, func(m map[string]any) { delete(item(m, "rule_sets", 0), "url") }},
 		{"http", "rule_sets[0].url", vault.CodePattern, func(m map[string]any) { item(m, "rule_sets", 0)["url"] = "http://rules.example.invalid/a.list" }},
-		{"token", "rule_sets[0].url", vault.CodeSensitive, func(m map[string]any) { item(m, "rule_sets", 0)["url"] = "https://rules.example.invalid/a.list?token=abc" }},
+		{"token", "rule_sets[0].url", vault.CodeSensitive, func(m map[string]any) {
+			item(m, "rule_sets", 0)["url"] = "https://rules.example.invalid/a.list?token=abc"
+		}},
 		{"opaque", "rule_sets[0].url", vault.CodeSensitive, func(m map[string]any) {
 			item(m, "rule_sets", 0)["url"] = "https://rules.example.invalid/s/0123456789abcdef0123456789abcdef/a.list"
 		}},

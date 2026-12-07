@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -159,7 +160,7 @@ func TestPullOnlyWhitelistAndReadOnlyTools(t *testing.T) {
 	pull(t, t.TempDir(), p, 7)
 	for _, c := range p.calls {
 		name := strings.SplitN(c, ":", 2)[0]
-		if !has([]string{"meta.whoami", "server.list", "server.get", "fs.read"}, name) {
+		if !slices.Contains([]string{"meta.whoami", "server.list", "server.get", "fs.read"}, name) {
 			t.Fatalf("non read-only tool called: %s", name)
 		}
 		if name == "fs.read" && c != "fs.read:7" {

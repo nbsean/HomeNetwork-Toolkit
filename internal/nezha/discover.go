@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -50,7 +51,7 @@ const (
 // every deploy, cleanup and renew field must be empty.
 func (r DeployRequest) validateDiscover() string {
 	switch {
-	case !has(intent.Regions, r.Region):
+	case !slices.Contains(intent.Regions, r.Region):
 		return "region"
 	case r.Protocol != "" || r.Port != 0 || r.SNI+r.Dest+r.NodeName+r.Host+r.Path+r.Transport != "" || r.AutoImport || r.Force:
 		return "mode"

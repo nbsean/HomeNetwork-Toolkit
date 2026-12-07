@@ -5,6 +5,7 @@ package nezha
 import (
 	"context"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -94,7 +95,7 @@ func (r DeployRequest) validateNodes(opts NodeOptions) string {
 		return "mode"
 	}
 	for k := range opts {
-		if !has(allowed, k) {
+		if !slices.Contains(allowed, k) {
 			return k
 		}
 	}
@@ -114,7 +115,7 @@ func (r DeployRequest) validateNodes(opts NodeOptions) string {
 func checkNodeOpt(k, v string) string {
 	switch k {
 	case "proto":
-		if !has(NodeProtos, v) {
+		if !slices.Contains(NodeProtos, v) {
 			return k
 		}
 	case "name":
@@ -122,7 +123,7 @@ func checkNodeOpt(k, v string) string {
 			return k
 		}
 	case "region":
-		if !has(intent.Regions, v) {
+		if !slices.Contains(intent.Regions, v) {
 			return k
 		}
 	case "port":

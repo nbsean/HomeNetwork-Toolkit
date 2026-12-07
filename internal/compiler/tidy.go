@@ -307,7 +307,6 @@ func wildMatch(p, s string) bool {
 	return s != "" && s[0] == p[0] && wildMatch(p[1:], s[1:])
 }
 
-
 // coveredLater: the first later rule that matches the whole space of r
 // decides; an earlier one that captures part of it with another target, or
 // whose content is unknown with another target, keeps r.

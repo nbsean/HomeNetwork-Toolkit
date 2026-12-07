@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -320,7 +321,7 @@ func vpsDeployWhitelisted(id int) string {
 	switch {
 	case !sec.Enabled || sec.PanelRef == "" || sec.PATRef == "":
 		return "nezha"
-	case !hasInt(sec.Whitelist, id):
+	case !slices.Contains(sec.Whitelist, id):
 		return "vps_id"
 	}
 	return ""

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -145,11 +146,11 @@ func parseNode(x any) (Node, map[string]string, string) {
 		flat[k] = s
 	}
 	proto := flat["protocol"]
-	if !has(vault.NodeProtocols, proto) {
+	if !slices.Contains(vault.NodeProtocols, proto) {
 		return Node{}, nil, RejectProtocol
 	}
 	name, region := flat["name"], flat["region"]
-	if !reNodeName.MatchString(name) || !has(intent.Regions, region) {
+	if !reNodeName.MatchString(name) || !slices.Contains(intent.Regions, region) {
 		return Node{}, nil, RejectSchema
 	}
 	fields := map[string]string{}

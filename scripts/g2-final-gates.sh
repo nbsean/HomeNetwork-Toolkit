@@ -5,21 +5,15 @@ set -euo pipefail
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
+# shellcheck source=scripts/size-limits.conf
+. "$ROOT/scripts/size-limits.conf"
 TMP="${RUNNER_TEMP:-$(mktemp -d)}"
 mkdir -p "$TMP"
 
-# v2.0.0 size gate (hard limit 5.25 MiB = 5505024 B, warning line 5456056 B =
-# v2.2.0 amd64 + 64 KiB), built with the same -trimpath -buildvcs=false flags
-# as the IPK binaries.
-echo "== gate 1: stripped dual-arch build, v2.0.0 limit 5.25 MiB (warning 5456056 B)"
-CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ./homenet-amd64 ./cmd/homenet
-CGO_ENABLED=0 GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ./homenet-arm64 ./cmd/homenet
-for bin in ./homenet-amd64 ./homenet-arm64; do
-  sz=$(stat -c%s "$bin")
-  echo "$bin stripped size: $sz bytes"
-  [ "$sz" -le 5505024 ] || { echo "FAIL: $bin exceeds the v2.0.0 hard limit 5505024 B (5.25 MiB)"; exit 1; }
-  [ "$sz" -le 5456056 ] || echo "::warning::WARN: $bin stripped $sz B exceeds the v2.2.0 warn line 5456056 B"
-done
+# gate 1: scripts/size-gate.sh (limits in scripts/size-limits.conf; shared with G3)
+bash "$ROOT/scripts/size-gate.sh" "$TMP/g2-size"
+cp "$TMP/g2-size/homenet-amd64" ./homenet-amd64
+cp "$TMP/g2-size/homenet-arm64" ./homenet-arm64
 
 echo "== gate 4: mihomo -t v1.19.2 and v1.19.34 on the rendered config"
 for ver in v1.19.2 v1.19.34; do
@@ -176,7 +170,7 @@ build_ipk() {
   [ -f "$ipk" ] || { echo "FAIL: $ipk was not built"; exit 1; }
   sz=$(stat -c%s "$ipk")
   echo "$(basename "$ipk") size: $sz bytes"
-  [ "$sz" -le 2621440 ] || { echo "FAIL: $(basename "$ipk") exceeds 2.5 MiB"; exit 1; }
+  [ "$sz" -le "$HOMENET_IPK_MAX" ] || { echo "FAIL: $(basename "$ipk") exceeds $HOMENET_IPK_MAX B"; exit 1; }
 }
 build_ipk aarch64_cortex-a53 "$ROOT/homenet-arm64"
 build_ipk x86_64 "$ROOT/homenet-amd64"
