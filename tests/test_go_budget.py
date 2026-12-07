@@ -294,8 +294,8 @@ class TestGoBudget(unittest.TestCase):
         if not os.path.isfile(BIN):
             self.skipTest("HOMENET_GO_BINARY not found")
         size = os.path.getsize(BIN)
-        if size > 5390520:  # v2.1.0 warn line: amd64 5341368 + 48 KiB
-            print(f"WARN: stripped binary {size} B exceeds the 5390520 B (v2.1.0) warn line", file=sys.stderr)
+        if size > 5456056:  # v2.2.0 warn line: amd64 5390520 + 64 KiB
+            print(f"WARN: stripped binary {size} B exceeds the 5456056 B (v2.2.0) warn line", file=sys.stderr)
         self.assertLessEqual(size, 5505024)  # v2.0.0 hard limit 5.25 MiB
 
     def test_static_linked(self):

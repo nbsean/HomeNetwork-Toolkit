@@ -13,7 +13,7 @@ PKG="$ROOT/packaging/homenet"
 SHARE_PREFIX="usr/share/homenet/"
 DOC_PREFIX="usr/share/doc/homenet/"
 
-echo "== gate 1: stripped static build, both arches, v2.0.0 hard limit 5.25 MiB (warning line 5390520 B)" # T-C V2-3, v1.3 B1, v1.4 S1
+echo "== gate 1: stripped static build, both arches, v2.0.0 hard limit 5.25 MiB (warning line 5456056 B)" # T-C V2-3, v1.3 B1, v1.4 S1
 VERSION="$(git describe --always --dirty 2>/dev/null || echo unknown)"
 for arch in amd64 arm64; do
   CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOAMD64=v1 go build -trimpath -buildvcs=false \
@@ -24,7 +24,7 @@ for arch in amd64 arm64; do
   sz=$(stat -c%s "$bin")
   echo "linux/$arch stripped size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
   [ "$sz" -le 5505024 ] || { echo "FAIL: linux/$arch stripped binary exceeds the v2.0.0 hard limit 5505024 B (5.25 MiB)"; exit 1; }
-  [ "$sz" -le 5390520 ] || echo "::warning::WARN: linux/$arch stripped $sz B exceeds the v2.1.0 warn line 5390520 B"
+  [ "$sz" -le 5456056 ] || echo "::warning::WARN: linux/$arch stripped $sz B exceeds the v2.2.0 warn line 5456056 B"
   file "$bin" | tee "$TMP/file-$arch.txt"
   grep -q 'statically linked' "$TMP/file-$arch.txt" || { echo "FAIL: linux/$arch not statically linked"; exit 1; }
   go version -m "$bin" | grep -q 'CGO_ENABLED=0' || { echo "FAIL: linux/$arch not CGO_ENABLED=0"; exit 1; }
