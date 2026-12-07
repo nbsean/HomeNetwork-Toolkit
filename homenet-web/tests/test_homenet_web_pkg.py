@@ -51,7 +51,7 @@ UCI = os.path.join(ROOT, "etc", "config", "homenet_web")
 ACL = os.path.join(ROOT, "usr", "share", "rpcd", "acl.d", "homenet-web.json")
 TEST_DIR = HERE
 
-SPA_FILES = ["index.html", "app.css", "app.js", "page-overview.js", "page-routes.js", "page-inbound.js", "page-maintenance.js", "api.js", "qr.js", "lang.js", "lang-en.js"]
+SPA_FILES = ["index.html", "app.css", "app.js", "page-overview.js", "page-routes.js", "page-inbound.js", "page-vps.js", "page-maintenance.js", "api.js", "qr.js", "lang.js", "lang-en.js"]
 EXPECTED_PAYLOAD = {
     "etc/config/homenet_web": "0600",
     "etc/init.d/homenet-web": "0755",
@@ -357,7 +357,7 @@ class TestHomenetWebPackage(unittest.TestCase):
                 self.assertEqual(control.getmember("./prerm").mode & 0o777, 0o755)
             self.assertIn("Package: homenet-web\n", ctl)
             self.assertIn("Version: 2.3.0-1\n", ctl)
-            self.assertIn("Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 2.1.0)\n", ctl)
+            self.assertIn("Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 2.3.0)\n", ctl)
             self.assertIn("Architecture: all\n", ctl)
             self.assertIn("License: GPL-3.0-or-later\n", ctl)
             self.assertEqual(conff, "/etc/config/homenet_web\n")

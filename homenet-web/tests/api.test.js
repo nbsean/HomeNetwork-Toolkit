@@ -148,14 +148,12 @@ test('contract 3: a reply without a valid envelope is E_MALFORMED (no legacy fal
   await assert.rejects(api.query('intent_get'), (e) => e.code === 'E_MALFORMED');
 });
 
-test('adapter: capabilities, deploy and the intent round trip', () => {
+test('adapter: capabilities and the intent round trip', () => {
   const Api = load();
   const A = Api._adapter;
   const caps = A.viewCaps({ acme: true, probe_scope: true, network_preset: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] });
-  assert.deepStrictEqual(Array.from(caps.vps_protocols), ['hy2', 'vless-reality', 'vless-ws-cdn', 'vless-xhttp-cdn']);
+  assert.deepStrictEqual(Array.from(caps.vps_protocols), ['hysteria2', 'vless-reality', 'vless-ws-tls']); /* v2.3.0: passed through (the old deploy form is gone) */
   assert.deepStrictEqual(Array.from(caps.network_preset), ['standard', 'weak']);
-  const d = A.wireDeploy({ vps_id: 7, protocol: 'vless-xhttp-cdn', port: 443, node_name: 'jp3', region: 'JP', cdn_host: 'edge.example.net', path: '/a1', pat: 'nzp_x' });
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(d)), { vps_id: 7, port: 443, node_name: 'jp3', region: 'JP', deploy_pat: 'nzp_x', protocol: 'vless-ws-tls', host: 'edge.example.net', path: '/a1', transport: 'xhttp' });
   const raw = { schema_version: 1, airports: [{ id: 's2', role: 'fallback', priority: 2, subscription_ref: 'u2' }, { id: 's1', role: 'standard', priority: 1, subscription_ref: 'u1' }],
     self_nodes: [{ id: 'n1', region: 'HK', node_ref: 'r1', mode: 'relay', via: { airport: 's1' } }, { id: 'n2', region: 'JP', node_ref: 'r2', mode: 'direct', via: null }],
     self_pools: [{ id: 'p1', members: ['n1'] }, { id: 'p2', members: ['n2'] }], general: { health_interval_s: 300 }, inbound: { enabled: false, lan_allow: [], listeners: [] } };

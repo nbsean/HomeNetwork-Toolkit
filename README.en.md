@@ -21,7 +21,7 @@
 **HomeNetwork-Toolkit** brings **declarative intent management** to OpenClash (Mihomo core) on OpenWrt routers. Describe the policy you want; `homenet` compiles and verifies it, then publishes it to your router inside a **snapshot-backed, probed, auto-rolling-back transaction**.
 
 > [!IMPORTANT]
-> Built for individuals running OpenClash on low-memory OpenWrt routers. It is **not** a proxy core, subscription service, or general firewall manager: it never replaces OpenClash or Mihomo, and **never modifies router firewall rules** (VPS-side Docker node management only adds/removes port rules tagged `homenet:`, leaving SSH and all other rules untouched).
+> Built for individuals running OpenClash on low-memory OpenWrt routers. It is **not** a proxy core, subscription service, or general firewall manager: it never replaces OpenClash or Mihomo, and **never modifies router firewall rules** (VPS node management only adds/removes the port rules it created for its Docker and one-click host nodes, leaving SSH and all other rules untouched).
 
 ## ✨ Highlights
 
@@ -143,7 +143,7 @@ homenet tidy            # preview and remove duplicate rules left over from adop
 | **Subscription Status & Failover** | Live node counts, update timestamps, traffic/expiry warnings, and per-subscription manual hot-refresh; relay failover across subscriptions; direct fallback for core rule-set/geo downloads when all proxies are down |
 | **Rule Sets & Geo/Model Updates** | Custom rule sets with add, batch import, disable, and ordering (private URLs stored in vault); weekly hot updates for GeoIP/GeoSite and Smart-core LightGBM models without restart |
 | **Isolated Inbound Listeners** | `local` and `public` (encrypted-only) listeners with per-listener `sub-rules` and 3-stage LAN/router isolation; `inbound rotate` & `export` (never exports server private keys) |
-| **Nezha V2 & Unified VPS Node Management** | Read-only PAT limited to 4 closed MCP tools and a server allowlist; one-shot deploy PAT read via stdin; unified management for Docker-hosted nodes (one container per node, shared port 443 read-only SNI routing, adopt/edit/restore, rolling core upgrades), one-click host deployments, and existing third-party node discovery (`homenet vps discover`) — see [docs/vps-nodes.md](docs/vps-nodes.md) |
+| **Nezha V2 & Unified VPS Node Management** | Read-only PAT limited to 4 closed MCP tools and a server allowlist; one-shot deploy PAT read via stdin; unified management for Docker-hosted nodes (one container per node, shared port (default 443) with read-only SNI routing, adopt/edit/restore, rolling core upgrades), one-click host deployments, and existing third-party node discovery (`homenet vps discover`) — see [docs/vps-nodes.md](docs/vps-nodes.md) |
 | **Consoles & Diagnostics** | `homenet-web` (standalone LAN console, ZH/EN), `luci-app-homenet` (LuCI 1/2), optional `homenet-serve` (REST+SSE binary in Release assets); `homenet doctor` diagnostics and Smart/DNS drift detection |
 
 > See [CHANGELOG.md](CHANGELOG.md) for full release history and known issues.
@@ -173,7 +173,7 @@ flowchart TD
 | `homenet` | `CGO_ENABLED=0` static single binary at `/usr/bin/homenet`; also runs as the rpcd ubus backend when invoked via `/usr/libexec/rpcd/homenet` |
 | `homenet-web` | Standalone offline SPA served by a LAN-only `uhttpd` over same-origin `/ubus`, independent of LuCI (see [docs/homenet-web.md](docs/homenet-web.md)) |
 | `luci-app-homenet` | Dual LuCI 1 (Lua) / LuCI 2 (JS) shell; embeds the full console on LuCI 2 and provides a status card + launcher on LuCI 1 |
-| Interface Contract | Contract 3 (v2.0.0+): unified JSON `envelope` (`code` / `detail_code`) across ubus and CLI; see [contracts/](contracts/README.md). Frontends require `homenet (>= 2.1.0)` |
+| Interface Contract | Contract 3 (v2.0.0+): unified JSON `envelope` (`code` / `detail_code`) across ubus and CLI; see [contracts/](contracts/README.md). `homenet-web` requires `homenet (>= 2.3.0)`, `luci-app-homenet` requires `homenet (>= 2.1.0)` |
 | Managed Detection | Determined by `/etc/homenet/intent.json` (overridable via `HOMENET_ETC`): absent means unmanaged (`sync` / `apply` refuse to write; console offers Adopt or Create) |
 
 <details>
