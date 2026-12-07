@@ -291,10 +291,13 @@ type DeploySpec struct {
 	Req    DeployRequest
 	PAT    []byte // deploy PAT; cleared by Deploy before it returns
 	Script []byte // packaged script content
-	Call   SecretCaller
-	Pull   PullSpec      // read-only pull of stage 5 (Token = persisted PAT)
-	Import func() string // auto_import write ("" ok, else a closed reason)
-	Log    func(string)
+	// Companion (v2.3.0 nodes mode): deploy-node.sh, uploaded next to the
+	// main script (same staging and sha256 check) for host-method nodes.
+	Companion []byte
+	Call      SecretCaller
+	Pull      PullSpec      // read-only pull of stage 5 (Token = persisted PAT)
+	Import    func() string // auto_import write ("" ok, else a closed reason)
+	Log       func(string)
 	// Budget caps the whole deploy (0 = DeployBudget); Now is the clock of
 	// the per-stage budget checks (nil = time.Now). Test seams.
 	Budget time.Duration
@@ -373,8 +376,24 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 	}{
 		{needPreflight, func() string { return d.preflight(ctx, s.Req.VPSID) },
 			"stage 1: deploy token limited to vps " + strconv.Itoa(s.Req.VPSID) + " with exec+write scope"},
-		{needUpload, func() string { return d.upload(ctx, s.Req.VPSID, s.Script) }, "stage 2: script written to the vps (sha256 verified)"},
-		{needExec, func() string { return d.exec(ctx, s.Req.VPSID, installPrefix(d.path)+cmd) }, s.Req.stage3()},
+		{needUpload, func() string {
+			if len(s.Companion) > 0 {
+				if !scriptOK(s.Companion) {
+					return "script"
+				}
+				if r := d.uploadTo(ctx, s.Req.VPSID, RemoteScript, s.Companion); r != "" {
+					return r
+				}
+			}
+			return d.upload(ctx, s.Req.VPSID, s.Script)
+		}, "stage 2: script written to the vps (sha256 verified)"},
+		{needExec, func() string {
+			pre := installPrefix(d.path)
+			if len(s.Companion) > 0 {
+				pre = installPrefix(RemoteScript) + pre
+			}
+			return d.exec(ctx, s.Req.VPSID, pre+cmd)
+		}, s.Req.stage3()},
 	}
 	for i, st := range steps {
 		if b.short(ctx, st.need) {
@@ -582,11 +601,16 @@ func scopeHas(owned []string, want string) bool {
 
 // upload is stage 2.
 func (d *deployer) upload(ctx context.Context, id int, script []byte) string {
+	return d.uploadTo(ctx, id, d.path, script)
+}
+
+// uploadTo writes script to path + StageSuffix and checks the panel's sha256.
+func (d *deployer) uploadTo(ctx context.Context, id int, path string, script []byte) string {
 	var r struct {
 		Size   int    `json:"size"`
 		SHA256 string `json:"sha256"`
 	}
-	args := map[string]any{"server_id": id, "path": d.path + StageSuffix, "content": string(script), "encoding": "utf8", "mode": "0700", "create_dirs": true}
+	args := map[string]any{"server_id": id, "path": path + StageSuffix, "content": string(script), "encoding": "utf8", "mode": "0700", "create_dirs": true}
 	// Read-side argv (--max-time 15): only server.exec takes the long one.
 	if err := d.tool(ctx, "fs.write", args, &r, false); err != nil {
 		return "fs_write_" + FailClass(err)
@@ -595,7 +619,7 @@ func (d *deployer) upload(ctx context.Context, id int, script []byte) string {
 		// Never renamed: best-effort removal of the staging file only.
 		var x execResult
 		_ = d.tool(ctx, "server.exec", map[string]any{"server_id": id, "cmd": "/bin/sh",
-			"args": []string{"-c", "rm -f " + shellQuote(d.path+StageSuffix)}, "timeout_seconds": 10}, &x, true)
+			"args": []string{"-c", "rm -f " + shellQuote(path+StageSuffix)}, "timeout_seconds": 10}, &x, true)
 		return "fs_write_" + RejectTransport
 	}
 	return ""

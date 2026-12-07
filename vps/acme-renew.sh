@@ -38,7 +38,8 @@
 #   then a TLS handshake with 127.0.0.1:<port> (SNI H, timeout 5) must
 #   present the installed leaf (tls_ok). A failed restart or check restores
 #   the previous pair byte for byte, restarts and checks again and exits
-#   non-zero.
+#   non-zero. v2.3.0: Docker nodes labelled homenet.cert=<H> (node-manager.sh,
+#   the pair mounted in place) are restarted after a new pair is installed.
 # State: /etc/homenet-xray/acme-state.json, no secrets: host, method,
 #   dns_provider, client, not_after, last_renew, last_result.
 # Lock: the cleanup lock of deploy-node.sh ($STATE_DIR/cleanup.lock, same
@@ -423,8 +424,26 @@ apply() {
 	else
 		say "no deployed vless-ws-tls node uses this certificate: no restart"
 	fi
+	restart_docker_nodes
 	rm -f "$PREV_CRT" "$PREV_KEY"
 	write_state "$result"
+}
+
+# v2.3.0: Docker nodes of node-manager.sh read this pair in place (bind
+# mount of /etc/homenet-xray/tls) and carry the label homenet.cert=<host>;
+# restart them so they serve the new certificate. A container that does not
+# come back is reported (the certificate stays installed: it is valid).
+restart_docker_nodes() {
+	command -v docker >/dev/null 2>&1 || return 0
+	ids=$(docker ps -q --filter "label=homenet.cert=$HOST" 2>/dev/null) || return 0
+	[ -n "$ids" ] || return 0
+	for id in $ids; do
+		if docker restart "$id" >/dev/null 2>&1; then
+			say "Docker node $(docker inspect -f '{{index .Config.Labels "homenet.node"}}' "$id" 2>/dev/null) restarted"
+		else
+			say "Docker node container $id did not restart; check it with docker ps"
+		fi
+	done
 }
 
 # ---- systemd timer ----

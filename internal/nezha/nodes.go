@@ -47,23 +47,19 @@ var NodeProtos = []string{"vless-reality", "vless-ws-tls", "anytls", "hysteria2"
 // nodeActions: the closed option set of each action (all optional unless
 // listed in nodeRequired).
 var nodeActions = map[string][]string{
-	"list": {}, "upgrade": {}, "install-docker": {},
-	"add":      {"proto", "name", "region", "port", "sni", "dest", "host", "path", "transport"},
+	"list": {}, "upgrade": {},
+	"add":      {"method", "proto", "name", "region", "port", "sni", "dest", "host", "path", "transport"},
 	"edit":     {"name", "port", "sni", "dest", "region", "rotate"},
 	"remove":   {"name"},
-	"takeover": {"source"},
+	"takeover": {"name"},
 	"restore":  {"name"},
 	"front":    {"port"},
 }
 
 var nodeRequired = map[string][]string{
 	"add": {"proto", "name", "region"}, "edit": {"name"}, "remove": {"name"},
-	"takeover": {"source"}, "restore": {"name"}, "front": {"port"},
+	"takeover": {"name"}, "restore": {"name"}, "front": {"port"},
 }
-
-var (
-	reTakeover = regexp.MustCompile(`^((ex|dk)_(vr|vw|vm|hy|at)_[0-9]{1,5}|deploy:(vless-reality|hysteria2|vless-ws-tls))$`)
-)
 
 // NodeOptions is the closed option map of a nodes request.
 type NodeOptions map[string]string
@@ -156,8 +152,8 @@ func checkNodeOpt(k, v string) string {
 		if v != "yes" {
 			return k
 		}
-	case "source":
-		if !reTakeover.MatchString(v) {
+	case "method":
+		if v != "docker" && v != "host" {
 			return k
 		}
 	default:
@@ -239,19 +235,23 @@ func parseNodesOut(action, out string) NodesResult {
 			if len(f) == 2 {
 				res.Hints = append(res.Hints, f[1])
 			}
-		case "node", "removed", "takeover", "restored", "firewall", "front", "front_port", "docker":
+		case "node", "removed", "takeover", "restored", "firewall", "front", "front_port", "docker", "group", "host", "installing":
 			res.Events = append(res.Events, strings.Join(f, " "))
 		}
 	}
 	return res
 }
 
-// RemovedName is the node a successful remove deleted ("" otherwise).
-func (r DeployRequest) RemovedName() string {
-	if r.Mode == NodesMode && r.NodeAction == "remove" {
-		return r.Opts()["name"]
+// RemovedNames are the nodes a remove deleted or disabled on the VPS (a
+// third-party remove disables the whole group): the "removed <name>" events.
+func (r NodesResult) RemovedNames() []string {
+	var out []string
+	for _, e := range r.Events {
+		if f := strings.Fields(e); len(f) == 2 && f[0] == "removed" && reNodeName.MatchString(f[1]) {
+			out = append(out, f[1])
+		}
 	}
-	return ""
+	return out
 }
 
 // nodesFinish: the script's events, then the read-only pull of the export so

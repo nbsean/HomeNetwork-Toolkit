@@ -11,8 +11,11 @@
 # them (a third-party script, by hand, or in a Docker container), reads their
 # server configuration and writes the CLIENT side of every node it can use to
 #   /etc/homenet-export/discovered.v1.json   (0600, atomic)
+# and, VPS-local only, which service / container / process owns each node
+#   /var/lib/homenet-deploy/discovered-owners.json   (0600; no credential,
+#   read by node-manager.sh for takeover / disable; v2.3.0)
 # in the homenet.node-export v1 format (docs/nezha-export.md; the router
-# validates it exactly like nodes.v1.json). It never writes anything else:
+# validates it exactly like nodes.v1.json). It never writes anything else
 # no service, no unit, no firewall, no container is created, changed,
 # restarted or removed, and the configurations are only read.
 #
@@ -29,7 +32,8 @@
 #   - Docker containers (docker ps): the container's own config path,
 #     reached through /proc/<pid>/root of its process;
 #   - files homenet's own deploy wrote are skipped (deploy-node.sh already
-#     exports them as nodes.v1.json).
+#     exports them as nodes.v1.json), and so are HomeNet's own Docker nodes
+#     (node-manager.sh containers, config /etc/hn/config.json).
 # Supported inbounds (anything else is listed as skipped with a reason):
 #   xray / v2ray: vless + reality (tcp, vision or none), vless + tls over
 #     ws / xhttp, vmess (tcp / ws / http, tls or none), hysteria2;
@@ -93,7 +97,7 @@ TMP="$OUT.tmp"
 
 rc=0
 HOMENET_SERVER="$SERVER" HOMENET_VPS_ID="$VPS_ID" HOMENET_REGION="$REGION" HOMENET_ROOT="${HOMENET_DISCOVER_ROOT:-}" \
-HOMENET_MAX="$MAX_NODES" python3 - "$TMP" <<'PY' || rc=$?
+HOMENET_MAX="$MAX_NODES" HOMENET_OWNERS="$R/var/lib/homenet-deploy/discovered-owners.json" python3 - "$TMP" <<'PY' || rc=$?
 import hashlib, json, os, re, shutil, subprocess, sys, time
 
 root = os.environ.get("HOMENET_ROOT", "")
@@ -200,13 +204,39 @@ def load_json_files(base, paths):
 
 HOMENET_CONF = ("/etc/homenet-xray/",)
 
+def unit_of(pid):
+    """the systemd service owning pid ("" when none)"""
+    try:
+        with open("/proc/%s/cgroup" % pid) as f:
+            cg = f.read()
+    except OSError:
+        return ""
+    m = re.search(r"/system\.slice/([A-Za-z0-9@._-]+\.service)", cg)
+    return m.group(1) if m else ""
+
+def owner_of(pid, cont, argv):
+    """(type, id, restore info) of what keeps the node running"""
+    if cont:
+        return "docker", cont, {}
+    u = unit_of(pid)
+    if u:
+        return "systemd", u, {}
+    try:
+        cwd = os.readlink("/proc/%s/cwd" % pid)
+    except OSError:
+        cwd = "/"
+    return "process", str(pid), {"argv": argv, "cwd": cwd}
+
 def sources():
-    # test seam: HOMENET_DISCOVER_SOURCES = lines "kind|container|base|cfg[,cfg]|binary"
+    # test seam: HOMENET_DISCOVER_SOURCES = lines "kind|container|base|cfg[,cfg]|binary[|owner_type:owner_id]"
     fixed = os.environ.get("HOMENET_DISCOVER_SOURCES", "")
     if fixed:
         for line in fixed.splitlines():
-            k, c, b, cf, bi = (line.split("|") + ["", "", "", "", ""])[:5]
-            yield k, c, b, [x for x in cf.split(",") if x], bi
+            k, c, b, cf, bi, ow = (line.split("|") + ["", "", "", "", "", ""])[:6]
+            ot, _, oi = ow.partition(":")
+            if not ot:
+                ot, oi = ("docker", c) if c else ("process", "1")
+            yield k, c, b, [x for x in cf.split(",") if x], bi, "0", (ot, oi, {})
         return
     seen = set()
     for pid in sorted((p for p in os.listdir("/proc") if p.isdigit()), key=int):
@@ -233,8 +263,11 @@ def sources():
         seen.add(key)
         if not cont and any(c.startswith(HOMENET_CONF) for c in cfgs):
             continue
+        # v2.3.0: HomeNet's own Docker nodes (node-manager.sh: /etc/hn/config.json)
+        if cont and any(c.startswith("/etc/hn/") for c in cfgs):
+            continue
         binary = ("/proc/%s/root" % pid + exe) if cont else exe
-        yield kind, cont, base, cfgs, binary
+        yield kind, cont, base, cfgs, binary, pid, owner_of(pid, cont, argv)
 
 # ---------------------------------------------------------------- helpers
 def run(argv, data=None):
@@ -501,14 +534,24 @@ def singbox_inbounds(doc, base, binary):
 nodes, names = [], set()
 skipped = 0
 SHORT = {"vless-reality": "vr", "vless-ws-tls": "vw", "vmess": "vm", "hysteria2": "hy", "anytls": "at"}
-for kind, cont, base, cfgs, binary in sources():
+# v2.3.0: who keeps each node running (VPS-local, no credential): node-manager.sh
+# groups the nodes of one owner (a systemd service, a container or a plain
+# process), lists them before a takeover / disable and reads the original
+# inbound from cfg when it takes a node over.
+owners = {"schema": "homenet.discovered-owners", "version": 1, "nodes": {}, "groups": {}}
+for kind, cont, base, cfgs, binary, pid, owner in sources():
     src = ("docker" if cont else "host") + ":" + kind
+    ot, oi, oinfo = owner
+    gid = "g" + hashlib.sha256(("%s:%s" % (ot, oi)).encode()).hexdigest()[:10]
+    grp = owners["groups"].setdefault(gid, {"type": ot, "id": oi, "pid": pid, "kind": kind, "members": [], "others": []})
+    grp.update(oinfo)
     for path, doc in load_json_files(base, cfgs):
         gen = singbox_inbounds(doc, base, binary) if kind == "sing-box" else xray_inbounds(doc, base, binary, kind)
         for f, skip in gen:
             if skip:
                 skipped += 1
                 say("skip", skip[0], skip[1], skip[2], src)
+                grp["others"].append({"protocol": str(skip[0]), "port": str(skip[1]), "reason": str(skip[2])})
                 continue
             if "server" not in f:
                 if not server:
@@ -522,8 +565,19 @@ for kind, cont, base, cfgs, binary in sources():
             names.add(name)
             f["name"], f["region"] = name, region
             nodes.append(f)
+            grp["members"].append(name)
+            full = base + path if path.startswith("/") else path
+            owners["nodes"][name] = {"group": gid, "kind": kind, "cfg": full, "base": base, "port": f["port"], "protocol": f["protocol"]}
             say("node", name, f["protocol"], f["port"], src)
 
+owners_path = os.environ.get("HOMENET_OWNERS", "")
+if owners_path:
+    owners["groups"] = {k: v for k, v in owners["groups"].items() if v["members"] or v["others"]}
+    os.makedirs(os.path.dirname(owners_path), mode=0o700, exist_ok=True)
+    fd = os.open(owners_path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fo:
+        json.dump(owners, fo, indent=1, sort_keys=True)
+    os.replace(owners_path + ".tmp", owners_path)
 if not nodes:
     say("exported 0")
     try:

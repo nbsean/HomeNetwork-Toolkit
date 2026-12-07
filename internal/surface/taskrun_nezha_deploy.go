@@ -72,13 +72,14 @@ func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
 				out.Cleanup.Hint = "delete_router_nodes_in_luci"
 			}
 			out.Data = out.Cleanup.Data()
-		} else if name := req.RemovedName(); name != "" && out.ResultCode == nezha.NodesOK {
-			// v2.3.0: the VPS node is gone; its imported router copy goes too
+		} else if names := removedOf(out); len(names) > 0 && out.ResultCode == nezha.NodesOK {
+			// v2.3.0: nodes deleted or disabled on the VPS leave the router too
 			// (vault + intent, same lock and write order; check-and-apply still needed)
-			if out.Data == nil {
-				out.Data = map[string]any{}
+			res := map[string]any{}
+			for _, n := range names {
+				res[n] = removeRouterNode(req.VPSID, n)
 			}
-			out.Data["router_node_removed"] = removeRouterNode(req.VPSID, name)
+			out.Data["router_nodes_removed"] = res
 		} else if out.Renew != nil {
 			host := out.Renew.Host
 			if host == "" {
@@ -156,8 +157,16 @@ func runVPSDeploy(ctx context.Context, req nezha.DeployRequest, pat []byte, logf
 		clear(pat)
 		return nezha.DeployOutcome{ResultCode: nezha.DeployFailed, Reason: "script_missing"}
 	}
+	var companion []byte
+	if req.Mode == nezha.NodesMode { // v2.3.0: host-method nodes run deploy-node.sh on the VPS
+		companion, err = platform.ReadRegularFile(filepath.Join(platform.ShareDir(), filepath.FromSlash(nezha.ScriptRel)), nezha.MaxScriptBytes)
+		if err != nil {
+			clear(pat)
+			return nezha.DeployOutcome{ResultCode: nezha.DeployFailed, Reason: "script_missing"}
+		}
+	}
 	out := nezha.Deploy(ctx, nezha.DeploySpec{
-		Req: req, PAT: pat, Script: script, Call: deployCaller, Log: logf,
+		Req: req, PAT: pat, Script: script, Companion: companion, Call: deployCaller, Log: logf,
 		Pull: nezha.PullSpec{Etc: etc, URL: cfg.URL, Token: cfg.Token, Whitelist: cfg.Whitelist, Tools: cfg.Tools,
 			Call: nezhaCaller, Log: logf},
 		Import: func() string { return deployImport(req.VPSID, req.NodeName) },
@@ -175,4 +184,10 @@ func deployImport(id int, node string) string {
 		return code
 	}
 	return ""
+}
+
+// removedOf reads the removed node names of a nodes-mode result.
+func removedOf(out nezha.DeployOutcome) []string {
+	ev, _ := out.Data["events"].([]string)
+	return nezha.NodesResult{Events: ev}.RemovedNames()
 }

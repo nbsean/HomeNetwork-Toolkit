@@ -26,15 +26,16 @@ func TestNodesValidateClosedSet(t *testing.T) {
 	}{
 		{nr("list"), ""},
 		{nr("upgrade"), ""},
-		{nr("install-docker"), ""},
+		{nr("install-docker"), "action"},
+		{nr("add", "method", "host", "proto", "hysteria2", "name", "h1", "region", "US", "port", "8443"), ""},
+		{nr("add", "method", "vm", "proto", "anytls", "name", "a1", "region", "US"), "method"},
 		{nr("add", "proto", "anytls", "name", "a1", "region", "US"), ""},
 		{nr("add", "proto", "vless-reality", "name", "r1", "region", "JP", "sni", "www.example.com", "dest", "www.example.com:443", "port", "8443"), ""},
 		{nr("add", "proto", "vless-ws-tls", "name", "w1", "region", "HK", "host", "edge.example.com", "path", "/a1", "transport", "xhttp"), ""},
 		{nr("edit", "name", "a1", "rotate", "yes"), ""},
 		{nr("remove", "name", "a1"), ""},
-		{nr("takeover", "source", "ex_vr_443"), ""},
-		{nr("takeover", "source", "deploy:vless-ws-tls"), ""},
-		{nr("takeover", "source", "deploy:anytls"), "source"},
+		{nr("takeover", "name", "ex_vr_443"), ""},
+		{nr("takeover", "source", "ex_vr_443"), "source"},
 		{nr("restore", "name", "tvr_443"), ""},
 		{nr("front", "port", "9443"), ""},
 		{nr("bogus"), "action"},
@@ -48,7 +49,7 @@ func TestNodesValidateClosedSet(t *testing.T) {
 		{nr("add", "proto", "vless-ws-tls", "name", "w1", "region", "US", "host", "edge.example.com", "path", "/a/../b", "transport", "ws"), "path"},
 		{nr("edit", "name", "a1", "rotate", "no"), "rotate"},
 		{nr("remove", "name", "a1", "port", "443"), "port"},
-		{nr("takeover", "source", "ex_vr_443;id"), "source"},
+		{nr("takeover", "name", "ex_vr_443;id"), "name"},
 		{nr("list", "x", "1"), "x"},
 		{DeployRequest{VPSID: 7, Mode: NodesMode, NodeAction: "list", Port: 443}, "mode"},
 		{DeployRequest{VPSID: 7, NodeAction: "list"}, "mode"},
@@ -82,8 +83,8 @@ func TestNodesTemplateParamsRoundTrip(t *testing.T) {
 	if r.ScriptPath() != NodesScriptRel || r.remote() != RemoteNodes || r.done() != nodesDone {
 		t.Fatal("script path / marker")
 	}
-	if nr("remove", "name", "a1").RemovedName() != "a1" || r.RemovedName() != "" {
-		t.Fatal("removed name")
+	if got := (NodesResult{Events: []string{"removed a1", "removed b2", "node x anytls 443 running", "removed"}}).RemovedNames(); strings.Join(got, ",") != "a1,b2" {
+		t.Fatalf("removed names %v", got)
 	}
 }
 
