@@ -35,6 +35,9 @@ func TestNezhaImportDiscoveredSource(t *testing.T) {
 	if d == nil || len(d["nodes"].([]any)) != 2 {
 		t.Fatalf("discovered %v", v)
 	}
+	if _, has := v["nodes"]; !has { // v2.3.0: the managed-node status key is always present (null without a status file)
+		t.Fatalf("nodes key missing: %v", v)
+	}
 	_, raw, _ := b.call("nezha_status", "{}")
 	for _, bad := range []string{nzNodeUUID, "SynthAnyPw-0001", strings.Repeat("D", 43)} {
 		if strings.Contains(raw, bad) {

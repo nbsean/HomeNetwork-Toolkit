@@ -206,7 +206,7 @@ function taskStatus(p) {
       if (act === 'upgrade') mnodes.forEach(n => { n.version = '26.11.9'; });
     }
     return env('task_status', Object.assign(base, { state: 'succeeded', exit_code: 0, result_code: 'VPS_NODES_OK', reason: null,
-      data: { action: t.node_action, events: [], exported: mnodes.length, cloud_firewall_hint: t.node_action === 'add' ? ['443/tcp'] : [],
+      result: { action: t.node_action, events: [], exported: mnodes.length, cloud_firewall_hint: t.node_action === 'add' ? ['443/tcp'] : [],
         router_node_removed: t.node_action === 'remove' ? 'removed' : undefined } }));
   }
   if (t.action === 'vps_discover') {
@@ -216,7 +216,7 @@ function taskStatus(p) {
       { name: 'dk_hy_38443', region: t.region, protocol: 'hysteria2', port: '38443' },
       { name: 'dk_vm_38080', region: t.region, protocol: 'vmess', port: '38080' }];
     return env('task_status', Object.assign(base, { state: 'succeeded', exit_code: 0, result_code: 'VPS_DISCOVER_OK', reason: null,
-      data: { exported: 4, skipped: 1, skip_reasons: ['unsupported'] } }));
+      result: { exported: 4, skipped: 1, skip_reasons: ['unsupported'] } }));
   }
   if (t.action === 'sub_update') {
     if (scn.subUpdateFail) return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'SUB_UPDATE_FAILED', reason: 'download_failed' }));

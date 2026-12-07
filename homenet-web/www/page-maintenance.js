@@ -78,7 +78,7 @@
           closeModal();
           runTask('识别已有节点 · VPS #' + vpsId, 'task_start_vps_discover', p, {
             onDone: (snap) => {
-              const n = snap.result && snap.result.data ? snap.result.data.exported : null;
+              const n = snap.result ? snap.result.exported : null;
               toast(snap.state === 'ok' ? (n ? '识别到 ' + n + ' 个可用节点，可在列表中导入' : '没有识别到可导入的节点') : '识别未成功');
             }
           }).catch(showError);
@@ -111,7 +111,7 @@
   function runNodes(vpsId, title, action, options, pat, done) {
     return runTask(title, 'task_start_vps_nodes', { vps_id: vpsId, action: action, options: options, pat: pat }, {
       onDone: (snap) => {
-        const d = (snap.result && snap.result.data) || {};
+        const d = snap.result || {};
         const hint = (d.cloud_firewall_hint || []).length ? '；如有云厂商安全组，请放行 ' + d.cloud_firewall_hint.join('、') : '';
         const rm = d.router_node_removed === 'in_pool' ? '；路由器上的该节点仍在落地池中，已保留，请先从落地池移除' : (d.router_node_removed === 'removed' ? '；路由器上的该节点已删除，请检查并生效' : '');
         toast(snap.state === 'ok' ? title + '完成' + hint + rm : title + '未成功');

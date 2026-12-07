@@ -92,6 +92,7 @@ func vpsStatus(st nezha.State, id int) map[string]any {
 		"last_pull_at": nullable(e.LastPullAt), "last_ok_at": nullable(e.LastOKAt),
 		"export_available": err == nil && reject == "", "export_reject": nullable(e.Reject), "export": e.Export,
 		"discovered": discoveredMeta(id, readCfgView().Loaded.Doc), // v2.2.0
+		"nodes":      e.Nodes,                                      // v2.3.0: managed-node status (no credential)
 	}
 }
 
