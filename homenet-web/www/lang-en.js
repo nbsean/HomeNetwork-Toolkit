@@ -4,6 +4,7 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "不修改 VPS 上的任何服务、容器或防火墙": "nothing on the VPS (services, containers, firewall) is changed",
     "Xray 25 及以上服务端": "Xray 25 or newer server",
     "Xray 26.9.8 起服务端要求开启": "Xray servers from 26.9.8 require it",
     "仅很老的 Xray 1.8 服务端": "only very old Xray 1.8 servers",

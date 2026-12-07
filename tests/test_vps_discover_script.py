@@ -28,7 +28,8 @@ PW = "Synth" + "AnytlsPw-0001"
 HYPW = "Synth" + "Hy2Pw-0002"
 
 FAKE_XRAY = """#!/bin/sh
-# x25519 -i <priv>: print the xray >= 25 labels
+# version: FAKE_XRAY_VERSION (default 26.11.9); x25519 -i <priv>: the xray >= 25 labels
+if [ "$1" = version ]; then echo "Xray ${FAKE_XRAY_VERSION:-26.11.9} (Xray, Penetrates Everything.)"; exit 0; fi
 if [ "$1" = x25519 ] && [ "$2" = -i ]; then
   printf 'PrivateKey: %s\\nPassword (PublicKey): {pub}\\nHash32: zzz\\n' "$3"
   exit 0
@@ -125,6 +126,7 @@ class TestDiscoverScript(unittest.TestCase):
         by = {n["name"]: n for n in doc["nodes"]}
         self.assertEqual(sorted(by), ["dk_hy_38443", "ex_at_8443", "ex_vm_8880", "ex_vr_443", "ex_vw_2083"])
         vr = by["ex_vr_443"]
+        self.assertNotIn("mlkem", vr)  # current Xray server: router default (on)
         self.assertEqual((vr["protocol"], vr["public_key"], vr["short_id"], vr["sni"], vr["flow"], vr["uuid"]),
                          ("vless-reality", PUB, "0123abcd", "www.example.com", "xtls-rprx-vision", UUID))
         vw = by["ex_vw_2083"]
@@ -148,6 +150,16 @@ class TestDiscoverScript(unittest.TestCase):
         self.assertTrue(any("vmess 9443 no_aead_client" in l for l in skips))
         for secret in (UUID, PW, HYPW, PUB, PRIV):
             self.assertNotIn(secret, r.stdout + r.stderr)
+
+    def test_old_xray_server_gets_mlkem_off(self) -> None:
+        env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.out, HOMENET_DISCOVER_SOURCES=self.sources(), FAKE_XRAY_VERSION="1.8.24",
+                   PATH=self.tmp + "/bin:" + os.environ.get("PATH", ""))
+        r = subprocess.run(["sh", SCRIPT, "--vps-id", "29", "--region", "US"], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(os.path.join(self.out, "etc/homenet-export/discovered.v1.json")) as fh:
+            doc = json.load(fh)
+        vr = {n["name"]: n for n in doc["nodes"]}["ex_vr_443"]
+        self.assertEqual(vr["mlkem"], "off")
 
     def test_reality_without_xray_is_skipped(self) -> None:
         src = "xray||%s|/usr/local/etc/xray/config.json|/nonexistent/xray" % self.host

@@ -37,6 +37,8 @@
 # A Reality public key is derived with the xray / sing-box binary that runs
 # the node (`xray x25519 -i`, `sing-box generate reality-keypair` cannot
 # derive, so xray is required for sing-box Reality: otherwise skipped).
+# Reality nodes of Xray 1.x / v2ray servers get mlkem off (they refuse the
+# X25519MLKEM768 key share the router sends by default).
 # A TLS certificate that is not publicly trusted is pinned: for hysteria2
 # the leaf sha256 is the required pin; for anytls / vless-ws-tls the leaf
 # sha256 goes to ca_sha256 only when the certificate is self-signed.
@@ -234,6 +236,15 @@ def run(argv, data=None):
 
 XRAY_HOST = shutil.which("xray") or ""
 
+def xray_major(binary):
+    """major version of an xray / v2ray binary (0 when unknown)"""
+    if not binary or not os.path.exists(binary):
+        return 0
+    rc, out = run([binary, "version"])
+    m = re.search(r"(?:Xray|V2Ray) (\d+)\.", out) if rc == 0 else None
+    return int(m.group(1)) if m else 0
+
+
 def reality_public(priv, binary, kind):
     """derive the public key from the private key on this host (never output)"""
     for b in ([binary] if kind != "sing-box" else []) + ([XRAY_HOST] if XRAY_HOST else []):
@@ -323,6 +334,10 @@ def xray_inbounds(doc, base, binary, kind):
             if sid: f["short_id"] = sid.lower()
             if c.get("flow") == "xtls-rprx-vision": f["flow"] = "xtls-rprx-vision"
             elif c.get("flow"): yield None, ("vless-reality", port, "unsupported_flow"); continue
+            # Xray 1.x (and v2ray) servers refuse the X25519MLKEM768 key share
+            # the router sends by default (vault field mlkem, absent = on)
+            if kind == "v2ray" or 0 < xray_major(binary) < 25:
+                f["mlkem"] = "off"
             yield f, None
         elif proto == "vless" and sec == "tls" and net in ("ws", "xhttp", "splithttp"):
             tr = "xhttp" if net in ("xhttp", "splithttp") else "ws"
