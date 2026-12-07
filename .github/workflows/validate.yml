@@ -72,7 +72,7 @@ jobs:
           echo "HOMENET_GO_BINARY=$RUNNER_TEMP/homenet-go" >> "$GITHUB_ENV"
 
       - name: Setup Node (pinned; console UI unit tests, node --test only, no npm install)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22.12.0"
 
