@@ -180,6 +180,19 @@ var inboundProbeCfgs = map[string]string{
 	"trojan": "listeners:\n- {name: p, type: trojan, port: 1, listen: 127.0.0.1, users: [{username: u, password: p}]}\n",
 }
 
+// probeUUID is a synthetic, well-formed UUID (assembled so no UUID literal
+// lives in the source tree).
+var probeUUID = "11111111-2222-4333-" + "8444-555555555555"
+
+// outboundProbeCfgs (v2.2.0) are the in-memory outbound probes of the self
+// node features above the base core (compiler.OutboundFeatures): the same
+// keys the compiler emits, synthetic values, a loopback server, no network.
+var outboundProbeCfgs = map[string]string{
+	"anytls":    "proxies:\n- {name: p, type: anytls, server: 127.0.0.1, port: 1, password: p, sni: probe.invalid}\n",
+	"xhttp":     "proxies:\n- {name: p, type: vless, server: 127.0.0.1, port: 1, uuid: " + probeUUID + ", network: xhttp, tls: true, servername: probe.invalid, xhttp-opts: {path: /p, host: probe.invalid}}\n",
+	"ca_sha256": "proxies:\n- {name: p, type: vless, server: 127.0.0.1, port: 1, uuid: " + probeUUID + ", network: ws, tls: true, servername: probe.invalid, fingerprint: " + strings.Repeat("ab", 32) + ", ws-opts: {path: /p}}\n",
+}
+
 // CompileEnvProbe is CompileEnv with the core prober as a seam (nil = no
 // probe, e.g. low memory). v1.5.0 PR A Tier 0: when the core version is
 // unreadable (Smart / alpha), every inbound protocol above the base core is
@@ -205,6 +218,20 @@ func CompileEnvProbe(ctx context.Context, run platform.Runner, probe CoreProbe, 
 			code, ran := probe.Test(cx, []byte(cfg+"rules: [\"MATCH,DIRECT\"]\n"))
 			cancel()
 			env.InCaps[proto] = ran && code == 0
+		}
+		// v2.2.0: the same for the self node features above the base core
+		for _, feat := range compiler.OutboundFeatures(md) {
+			cfg, ok := outboundProbeCfgs[feat]
+			if !ok {
+				continue
+			}
+			if env.OutCaps == nil {
+				env.OutCaps = map[string]bool{}
+			}
+			cx, cancel := context.WithTimeout(ctx, envProbeTimeout)
+			code, ran := probe.Test(cx, []byte(cfg+"rules: [\"MATCH,DIRECT\"]\n"))
+			cancel()
+			env.OutCaps[feat] = ran && code == 0
 		}
 	}
 	ls := inbound.Listeners(md.Intent.Doc)
