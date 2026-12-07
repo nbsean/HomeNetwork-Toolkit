@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
 // T-C V2-3: read-only collectors for the inbound block (fake runner; no
@@ -166,5 +167,34 @@ func TestCompileEnvTier0Probe(t *testing.T) {
 	env, _ = CompileEnvProbe(context.Background(), &fakeRun{out: map[string]string{"core": "Mihomo Meta alpha-x", "ubus": dumpOK}}, nil, md, "core", true, nil)
 	if env.InCaps != nil {
 		t.Fatalf("no prober (low memory): no caps, %+v", env.InCaps)
+	}
+}
+
+// v2.2.0: an unreadable version probes each self node feature above the
+// base core once (anytls here); a readable version probes nothing.
+func TestCompileEnvOutboundProbe(t *testing.T) {
+	md := compiler.Mode{Kind: compiler.ModeV4}
+	st := vault.New()
+	if err := st.Put("n1", vault.Cred{Type: vault.TypeNode, Fields: map[string]string{"protocol": "anytls", "server": "198.51.100.7", "port": "443", "password": "p"}}, "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	md.Vault = st
+	md.Intent.Doc = map[string]any{"self_nodes": []any{map[string]any{"id": "n1", "node_ref": "n1"}}}
+	f := &fakeRun{out: map[string]string{"core": "Mihomo Meta alpha-smart-gdaf3ad0 linux arm64"}}
+	p := &tier0Probe{code: 0}
+	env, err := CompileEnvProbe(context.Background(), f, p, md, "core", true, nil)
+	if err != nil || !env.OutCaps["anytls"] || len(p.cfgs) != 1 || !strings.Contains(p.cfgs[0], "type: anytls") || !strings.Contains(p.cfgs[0], "MATCH,DIRECT") {
+		t.Fatalf("env %+v err %v probes %q", env, err, p.cfgs)
+	}
+	p = &tier0Probe{code: 1}
+	env, _ = CompileEnvProbe(context.Background(), f, p, md, "core", true, nil)
+	if v, ok := env.OutCaps["anytls"]; !ok || v {
+		t.Fatalf("failed probe must record unsupported: %+v", env.OutCaps)
+	}
+	f = &fakeRun{out: map[string]string{"core": "Mihomo Meta v1.19.34 linux arm64"}}
+	p = &tier0Probe{}
+	env, _ = CompileEnvProbe(context.Background(), f, p, md, "core", true, nil)
+	if len(p.cfgs) != 0 || env.OutCaps != nil {
+		t.Fatalf("readable version must not probe: %q %+v", p.cfgs, env.OutCaps)
 	}
 }

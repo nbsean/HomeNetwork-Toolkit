@@ -30,6 +30,10 @@ type Env struct {
 	// auto_smart_switch or core_type=Smart).
 	CoreSmart string
 	UCISmart  bool
+	// OutCaps (v2.2.0): outbound features (OutboundFeatures) the installed
+	// core parsed in an in-memory -t probe, collected only when Core is
+	// unreadable (Smart / alpha builds); nil = not probed.
+	OutCaps map[string]bool
 }
 
 // SmartSetting is intent general.smart_core ("on" | "off" | "" = unset).
@@ -68,9 +72,54 @@ func ProbeProtocols(md Mode) []string {
 	return out
 }
 
+// OutboundFeatures (v2.2.0) are the self node features whose minimum core
+// is above the base core: "anytls" (the protocol), "xhttp" (vless-ws-tls
+// transport xhttp) and "ca_sha256" (a CA pin, emitted as the TLS
+// fingerprint), sorted and unique. With an unreadable core version (Smart /
+// alpha builds) each one must pass an in-memory -t probe (Env.OutCaps).
+func OutboundFeatures(md Mode) []string {
+	seen := map[string]bool{}
+	if md.Vault != nil {
+		for _, n := range asList(md.Intent.Doc["self_nodes"]) {
+			c, _ := md.Vault.Cred(asStr(asMap(n)["node_ref"]))
+			if spec, ok := intent.Protocol(c.Fields["protocol"]); ok && !intent.CoreAtLeast(intent.BaseCore(), spec.MinCore()) {
+				seen[c.Fields["protocol"]] = true
+			}
+			if c.Fields["transport"] == "xhttp" {
+				seen["xhttp"] = true
+			}
+			if c.Fields["ca_sha256"] != "" {
+				seen["ca_sha256"] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for k := range seen {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// outboundProbed (v2.2.0): an unreadable core version satisfies the
+// outbound requirement only when every feature that needs more than the
+// base core was probed supported. A readable version is never rescued.
+func outboundProbed(md Mode, env Env) bool {
+	fs := OutboundFeatures(md)
+	if env.Core != "" || env.OutCaps == nil || len(fs) == 0 {
+		return false
+	}
+	for _, f := range fs {
+		if !env.OutCaps[f] {
+			return false
+		}
+	}
+	return true
+}
+
 // inboundProbed: an unreadable core version satisfies the inbound
 // requirement only when every protocol that needs more than the base core
-// was probed supported (outbound requirements stay version-only).
+// was probed supported (outbound requirements: outboundProbed).
 func inboundProbed(md Mode, env Env) bool {
 	ps := ProbeProtocols(md)
 	if env.Core != "" || env.InCaps == nil || len(ps) == 0 {
@@ -159,6 +208,12 @@ func coreGate(md Mode, env Env) []Finding {
 		return nil
 	}
 	if code == "inbound_core_version" && inboundProbed(md, env) {
+		return nil
+	}
+	// v2.2.0: an unreadable version passes only when the outbound features
+	// were probed and, when listeners need more than the base core too,
+	// the inbound protocols as well.
+	if env.Core == "" && outboundProbed(md, env) && (len(ProbeProtocols(md)) == 0 || inboundProbed(md, env)) {
 		return nil
 	}
 	return []Finding{{code, sevFail, "core"}}

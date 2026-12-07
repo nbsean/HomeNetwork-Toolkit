@@ -227,6 +227,44 @@ func TestCoreGateInboundAndOutbound(t *testing.T) {
 	ok(any, "v1.19.34", true)
 }
 
+// v2.2.0: an unreadable core version (Smart / alpha) accepts self nodes above
+// the base core only when every such feature passed its -t probe (OutCaps);
+// a readable old version is never rescued by a probe.
+func TestCoreGateOutboundProbe(t *testing.T) {
+	md := mustV4(t, fixtureDoc()) // vless-reality + anytls self nodes
+	if fs := OutboundFeatures(md); len(fs) != 1 || fs[0] != "anytls" {
+		t.Fatalf("features %v", fs)
+	}
+	for _, c := range []struct {
+		name string
+		env  Env
+		want bool
+	}{
+		{"unreadable, not probed", Env{CoreChecked: true}, false},
+		{"unreadable, probe ok", Env{CoreChecked: true, OutCaps: map[string]bool{"anytls": true}}, true},
+		{"unreadable, probe failed", Env{CoreChecked: true, OutCaps: map[string]bool{"anytls": false}}, false},
+		{"unreadable, other feature probed", Env{CoreChecked: true, OutCaps: map[string]bool{"xhttp": true}}, false},
+		{"old version never rescued", Env{CoreChecked: true, Core: "v1.19.3", OutCaps: map[string]bool{"anytls": true}}, false},
+		{"version ok", Env{CoreChecked: true, Core: "v1.19.34"}, true},
+	} {
+		_, err := CompileEnv(md, skeleton(t), c.env)
+		if (err == nil) != c.want {
+			t.Fatalf("%s: want ok=%v, got %v", c.name, c.want, ErrFindings(err))
+		}
+	}
+	// listeners above the base core still need their own inbound probe
+	trm := inboundMode(t, "trojan") // fixture self nodes include anytls
+	if fs := OutboundFeatures(trm); len(fs) != 1 || fs[0] != "anytls" {
+		t.Fatalf("trojan mode features %v", fs)
+	}
+	if _, err := CompileEnv(trm, skeleton(t), Env{RouterAddrs: testRouter, CoreChecked: true, OutCaps: map[string]bool{"anytls": true}}); err == nil {
+		t.Fatal("inbound requirement skipped by an outbound probe")
+	}
+	if _, err := CompileEnv(trm, skeleton(t), Env{RouterAddrs: testRouter, CoreChecked: true, OutCaps: map[string]bool{"anytls": true}, InCaps: map[string]bool{"trojan": true}}); err != nil {
+		t.Fatalf("both probed: %v", ErrFindings(err))
+	}
+}
+
 func TestCoreGateTrojanOutboundAllowedOnBaseCore(t *testing.T) {
 	// The registry keeps trojan outbound at the base core while its listener
 	// needs v1.19.3: a trojan-only requirement on the outbound side is base.
