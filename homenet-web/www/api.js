@@ -519,10 +519,13 @@
     return {
       configured: n.configured !== false, lkg_at: n.pulled_at || '—', warnings: n.warnings || [],
       vps: (n.vps || []).map(v => ({
-        id: v.vps_id, name: '', status: v.status === 'online' ? 'online' : 'offline', reason: v.reason || '',
+        /* v2.3.2: unknown (the pull could not read the VPS) is not offline */
+        id: v.vps_id, name: '', status: v.status === 'online' || v.status === 'offline' ? v.status : 'unknown', reason: v.reason || '',
         load: v.last_ok_at ? '最近成功 ' + v.last_ok_at : '—', ip_masked: '',
         managed: uniq(((v.export && v.export.nodes) || []).map(x => x.protocol).filter(Boolean)),
         hosts: uniq(((v.export && v.export.nodes) || []).filter(x => x.protocol === 'vless-ws-tls' && x.host).map(x => x.host)),
+        /* v2.3.2: exported nodes (name, protocol, port, imported) for the list shown before the VPS reports its node list */
+        export: v.export ? { nodes: (v.export.nodes || []).map(x => ({ name: x.name, protocol: x.protocol, port: x.port, imported: !!x.imported })) } : null,
         /* v2.2.0: nodes found by 识别已有节点 (names, protocols, ports, imported flag only) */
         discovered: v.discovered ? { at: v.discovered.generated_at || '', nodes: (v.discovered.nodes || []).map(x => ({
           name: x.name, region: x.region, protocol: x.protocol, port: x.port, imported: !!x.imported })) } : null,

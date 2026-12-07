@@ -91,7 +91,7 @@ func vpsStatus(st nezha.State, id int) map[string]any {
 	return map[string]any{
 		"vps_id": id, "status": e.Status, "reason": nullable(e.Reason),
 		"last_pull_at": nullable(e.LastPullAt), "last_ok_at": nullable(e.LastOKAt),
-		"export_available": err == nil && reject == "", "export_reject": nullable(e.Reject), "export": e.Export,
+		"export_available": err == nil && reject == "", "export_reject": nullable(e.Reject), "export": exportView(id, e.Export, readCfgView().Loaded.Doc),
 		"discovered": discoveredMeta(id, readCfgView().Loaded.Doc),     // v2.2.0
 		"nodes":      nodesView(id, e.Nodes, readCfgView().Loaded.Doc), // v2.3.0: every node of the VPS (no credential)
 	}
@@ -257,4 +257,33 @@ func nodesView(id int, s *nezha.NodesStatus, doc map[string]any) map[string]any 
 	}
 	return map[string]any{"version": s.Version, "generated_at": s.GeneratedAt, "front_port": s.FrontPort, "firewall": s.Firewall,
 		"nodes": list, "groups": s.Groups, "forms": s.Forms}
+}
+
+// exportView (v2.3.2) is the cached export metadata with, per node, whether
+// the router has imported it (the console lists these before the VPS has
+// reported its node list).
+func exportView(id int, e *nezha.ExportMeta, doc map[string]any) any {
+	if e == nil {
+		return nil
+	}
+	have := map[string]bool{}
+	nodes, _ := doc["self_nodes"].([]any)
+	for _, x := range nodes {
+		if m, ok := x.(map[string]any); ok {
+			v, _ := m["id"].(string)
+			have[v] = true
+		}
+	}
+	ports := map[string]string{}
+	if full, reject, err := nezha.ReadExport(cfgDir(), id); err == nil && reject == "" {
+		for _, n := range full.Nodes {
+			ports[n.Name] = n.Fields["port"]
+		}
+	}
+	list := make([]any, 0, len(e.Nodes))
+	for _, n := range e.Nodes {
+		list = append(list, map[string]any{"name": n.Name, "region": n.Region, "protocol": n.Protocol, "port": ports[n.Name],
+			"imported": have[nezha.NodeID(id, n.Name)]})
+	}
+	return map[string]any{"nodes_sha256_prefix": e.NodesSHA256Prefix, "generated_at": e.GeneratedAt, "fetched_at": e.FetchedAt, "nodes": list}
 }

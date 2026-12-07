@@ -70,7 +70,7 @@ func discFields(name, proto string) map[string]any {
 
 func TestDiscoverReadsValidatesAndCachesWithDeployPAT(t *testing.T) {
 	etc := t.TempDir()
-	dp := goodDeployPanel()
+	dp := discPanel()
 	dp.exec.Out = "homenet-discover: node ex_vr_443 vless-reality 443 host:xray\n" +
 		"homenet-discover: node dk_vm_38080 vmess 38080 docker:xray\n" +
 		"homenet-discover: skip trojan 2443 unsupported_trojan_tcp_tls host:xray\n" +
@@ -123,7 +123,7 @@ func TestDiscoverRejectsTaintedOrBrokenExport(t *testing.T) {
 		"bad protocol": string(exportDoc(t, 7, map[string]any{"name": "x", "region": "US", "protocol": "trojan", "server": "198.51.100.9", "port": "443", "password": "p"})),
 	} {
 		etc := t.TempDir()
-		dp := goodDeployPanel()
+		dp := discPanel()
 		dp.exec.Out = "homenet-discover: node ex_at_8443 anytls 8443 host:sing-box\nhomenet-discover: exported 1\nhomenet-discover: done\n"
 		dp.disc = body
 		out := Deploy(context.Background(), DeploySpec{Req: ds("US"), PAT: []byte(deployTok), Script: []byte("#!/bin/sh\n"), Call: dp.call,
@@ -142,7 +142,7 @@ func TestDiscoverNothingFoundClearsCacheAndSkipsRead(t *testing.T) {
 	if err := writeDiscovered(etc, 7, exportDoc(t, 7, discFields("ex_at_8443", "anytls"))); err != nil {
 		t.Fatal(err)
 	}
-	dp := goodDeployPanel()
+	dp := discPanel()
 	dp.exec.Out = "homenet-discover: skip vless 443 no_client host:xray\nhomenet-discover: exported 0\nhomenet-discover: done\n"
 	out := Deploy(context.Background(), DeploySpec{Req: ds("US"), PAT: []byte(deployTok), Script: []byte("#!/bin/sh\n"), Call: dp.call,
 		Pull: PullSpec{Etc: etc, URL: testURL, Whitelist: []int{7}}})
@@ -166,4 +166,36 @@ func TestParseDiscoverOutClosedTokens(t *testing.T) {
 	if r.Skipped != 2 || r.Exported != 3 || strings.Join(r.Reasons, ",") != "unsupported,no_client" {
 		t.Fatalf("%+v", r)
 	}
+}
+
+// v2.3.2: discovery reads its result back with fs.read, so a token without
+// nezha:server:read or a panel without fs.read fails at stage 1, before
+// anything is written or run on the VPS.
+func TestDiscoverPreflightNeedsReadScopeAndTool(t *testing.T) {
+	dp := goodDeployPanel()
+	dp.whoami["scopes"] = []string{"nezha:server:exec", "nezha:server:write"}
+	r := runDeploy(t, t.TempDir(), DeployRequest{VPSID: 7, Region: "JP", Mode: DiscoverMode}, dp, goodPanel(t))
+	if r.out.Reason != "pat_scope_insufficient" || touchedVPS(dp.calls) {
+		t.Fatalf("no read scope: %+v %v", r.out, dp.calls)
+	}
+	dp = goodDeployPanel()
+	dp.whoami["scopes"] = []string{"nezha:server:*"}
+	dp.tools = []string{"meta.whoami", "fs.write", "server.exec"}
+	r = runDeploy(t, t.TempDir(), DeployRequest{VPSID: 7, Region: "JP", Mode: DiscoverMode}, dp, goodPanel(t))
+	if r.out.Reason != "tools_missing" || touchedVPS(dp.calls) {
+		t.Fatalf("no fs.read: %+v %v", r.out, dp.calls)
+	}
+	// deploy itself still needs only exec + write
+	dp = goodDeployPanel()
+	dp.tools = []string{"meta.whoami", "fs.write", "server.exec"}
+	if r := runDeploy(t, t.TempDir(), goodReq(), dp, goodPanel(t)); r.out.ResultCode != DeployOK {
+		t.Fatalf("deploy without fs.read: %+v", r.out)
+	}
+}
+
+// discPanel is goodDeployPanel with the read scope discovery needs (v2.3.2).
+func discPanel() *deployPanel {
+	dp := goodDeployPanel()
+	dp.whoami["scopes"] = []string{"nezha:server:exec", "nezha:server:write", "nezha:server:read"}
+	return dp
 }

@@ -226,10 +226,24 @@
     invariant_violation: '接管后关键开关异常，已恢复原配置',
     hot_reload_reverted: '热重载未通过检查，已恢复上一份配置（未重启）',
     hot_reload_revert_failed: '热重载恢复失败，请手动检查代理插件（未自动重启）',
-    maintenance_window_required: '此改动需要重启代理插件，请勾选维护窗口确认后再应用'
+    maintenance_window_required: '此改动需要重启代理插件，请勾选维护窗口确认后再应用',
+    /* v2.3.2: why a VPS status is unknown, and one-time PAT preflight */
+    not_listed: '只读令牌看不到这台服务器',
+    fs_read_disabled: '只读令牌没有 fs.read 工具',
+    fs_read_tool_error: '面板或 agent 拒绝读取文件',
+    fs_read_transport: '连接节点面板失败',
+    fs_read_too_large: '导出文件过大',
+    fs_read_transport_integrity: '读取的文件校验不一致',
+    cache_write: '路由器写入缓存失败',
+    pat_scope_insufficient: '一次性 PAT 权限不够（部署需要 exec 和 write；识别已有节点还需要 read）',
+    pat_scope_unbounded: '一次性 PAT 没有限定服务器，请只勾选这一台',
+    pat_scope_multiple_servers: '一次性 PAT 限定了多台服务器，请只勾选这一台',
+    pat_scope_wrong_server: '一次性 PAT 限定的不是这台服务器',
+    tools_missing: '节点面板没有提供需要的工具（fs.write、server.exec；识别还需要 fs.read）'
   };
   /* v2.3.0: missing_dependency:<a,b> from a VPS script's dependency check */
   function reasonText(r) {
+    if (r && /^(whoami|server_list)_/.test(r)) return '读取节点面板失败（' + r + '）';
     if (r && /^missing_dependency:/.test(r)) return 'VPS 缺少依赖：' + r.slice(19).split(',').join('、') + '（未做任何改动；安装后重试）';
     return r ? (REASON_ZH[r] || r) : '';
   }

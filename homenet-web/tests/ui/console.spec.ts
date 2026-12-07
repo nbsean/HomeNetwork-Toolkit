@@ -1795,3 +1795,18 @@ test('v2.3.0 third-party node: edit warns about the whole group, takes it over f
   const imp = sent.filter((x) => x.m === 'nezha_import').pop()!;
   expect(imp.p).toEqual({ vps_id: 7, nodes: ['ws1'] });
 });
+
+test('v2.3.2 VPS status unknown is not offline; without a node list the known nodes are listed and importable', async ({ page }) => {
+  await reset(page, { caps: true, vps9: true });
+  const sent = await nodeCalls(page);
+  await login(page, { hash: '#/maintenance' });
+  const row9 = page.locator('.vps-row', { has: page.locator('text=#9') });
+  await expect(row9).toContainText('状态未知');
+  await expect(row9).toContainText('面板或 agent 拒绝读取文件');
+  await expect(page.locator('.vps-row', { has: page.locator('text=#8') })).toContainText('离线');
+  await expect(row9.locator('.mn-row')).toHaveCount(2);
+  await expect(row9.locator('.mn-row[data-name="hk1"]')).toContainText('已导入');
+  await row9.locator('.btn-mn-imp[data-name="ex_vr_443"]').click();
+  const imp = sent.filter((x) => x.m === 'nezha_import').pop()!;
+  expect(imp.p).toEqual({ vps_id: 9, nodes: ['ex_vr_443'], source: 'discovered' });
+});

@@ -279,10 +279,12 @@ func (s DeploySpec) nodesFinish(ctx context.Context, d *deployer) DeployOutcome 
 	if dl, ok := ctx.Deadline(); ok && time.Until(dl) < PullBudget {
 		s.Pull.Budget = time.Until(dl) - 2*time.Second
 	}
+	out.Data["router_synced"] = false // v2.3.2: the VPS did it; whether the router has re-read the result
 	if s.Pull.Budget > 0 {
 		p := Pull(ctx, s.Pull)
 		if v, ok := p.State.Find(s.Req.VPSID); ok && v.ExportFresh {
 			out.Stage = 5
+			out.Data["router_synced"] = true
 			s.logf("stage 5: export pulled and validated (read-only token)")
 		}
 	}

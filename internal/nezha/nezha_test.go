@@ -539,6 +539,19 @@ func TestPlanAndMerge(t *testing.T) {
 	if len(nodes) != 2 || nodes[1].(map[string]any)["region"] != "JP" || len(doc["self_nodes"].([]any)) != 2 {
 		t.Fatalf("merge %v", nodes)
 	}
+	// v2.3.2: importing again keeps what the operator set on the router
+	doc2 := map[string]any{"self_nodes": []any{map[string]any{"id": pl[0].ID, "region": "HK", "node_ref": "old",
+		"mode": "relay", "via": map[string]any{"airport": "s1"}, "label": "Tokyo backup"}}}
+	got := MergeSelfNodes(doc2, pl)["self_nodes"].([]any)[0].(map[string]any)
+	if got["mode"] != "relay" || got["label"] != "Tokyo backup" || got["via"].(map[string]any)["airport"] != "s1" ||
+		got["region"] != "JP" || got["node_ref"] != pl[0].ID {
+		t.Fatalf("re-import %v", got)
+	}
+	// a new node still gets the defaults
+	fresh := MergeSelfNodes(map[string]any{}, pl)["self_nodes"].([]any)[0].(map[string]any)
+	if fresh["mode"] != "direct" || fresh["via"] != nil || fresh["label"] != "jp2" {
+		t.Fatalf("new node %v", fresh)
+	}
 }
 
 func TestToolRequestIsSingleLine(t *testing.T) {

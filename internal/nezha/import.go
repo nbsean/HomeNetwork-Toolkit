@@ -58,6 +58,8 @@ func (p Planned) Cred() vault.Cred {
 
 // MergeSelfNodes replaces or appends the planned entries in doc's
 // self_nodes and returns the new document (doc itself is not modified).
+// v2.3.2: an entry that already exists keeps what the operator set on the
+// router (mode, via, label); only region and node_ref come from the VPS.
 func MergeSelfNodes(doc map[string]any, plan []Planned) map[string]any {
 	out := map[string]any{}
 	for k, v := range doc {
@@ -73,6 +75,11 @@ func MergeSelfNodes(doc map[string]any, plan []Planned) map[string]any {
 		m, _ := x.(map[string]any)
 		id, _ := m["id"].(string)
 		if repl, hit := byID[id]; hit {
+			for _, k := range []string{"mode", "via", "label"} {
+				if v, set := m[k]; set {
+					repl[k] = v
+				}
+			}
 			nodes = append(nodes, repl)
 			delete(byID, id)
 			continue
