@@ -1730,3 +1730,46 @@ test('v2.2.0 discover existing nodes on a VPS (one-time PAT), list them, import 
   expect(imp.p).toEqual({ vps_id: 7, nodes: ['ex_vr_443', 'ex_at_8443', 'dk_hy_38443'], source: 'discovered' });
   expect(sent.some((x) => x.m === 'task_start_apply')).toBe(false); /* importing never applies */
 });
+
+test('v2.3.0 managed nodes: list from the VPS status, add / upgrade / delete each with a one-time PAT and closed options', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent: Array<{ m: string; p: Record<string, unknown> }> = [];
+  page.on('request', (r: Request) => {
+    if (!r.url().endsWith('/ubus')) return;
+    const b = JSON.parse(r.postData() || '{}');
+    if (b.params?.[1] === 'homenet') sent.push({ m: b.params[2], p: b.params[3] });
+  });
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('.mn-row')).toHaveCount(1);
+  await expect(page.locator('.mn-row').first()).toContainText('待升级');
+  const PAT = 'nzp_' + 'abcdefghijklmnop0123';
+  // add: SNI-shared TLS node (no port) and a VMess that needs its own port (client-side check)
+  await page.click('.btn-mn-add[data-id="7"]');
+  await page.selectOption('#mnProto', 'vmess-ws');
+  await page.fill('#mnName', 'v1');
+  await page.fill('#mnPat', PAT);
+  await page.click('#mnGo');
+  await expect(page.locator('#mnErr')).toContainText('单独端口');
+  await page.fill('#mnPort', '30080');
+  await page.click('#mnGo');
+  await expect(page.locator('.task-banner.ok')).toBeVisible();
+  let call = sent.filter((x) => x.m === 'task_start_vps_nodes').pop()!;
+  expect(call.p).toEqual({ vps_id: 7, action: 'add', options: { proto: 'vmess-ws', name: 'v1', region: 'US', port: '30080' }, deploy_pat: PAT });
+  await expect(page.locator('.mn-row')).toHaveCount(2);
+  // upgrade
+  await page.click('.btn-mn-up[data-id="7"]');
+  await page.fill('#mnPat', PAT);
+  await page.click('#mnGo');
+  await expect(page.locator('.task-banner.ok')).toBeVisible();
+  call = sent.filter((x) => x.m === 'task_start_vps_nodes').pop()!;
+  expect(call.p).toEqual({ vps_id: 7, action: 'upgrade', options: {}, deploy_pat: PAT });
+  await expect(page.locator('.btn-mn-up')).toHaveCount(0);
+  // delete
+  await page.click('.btn-mn-del[data-name="v1"]');
+  await page.fill('#mnPat', PAT);
+  await page.click('#mnGo');
+  call = sent.filter((x) => x.m === 'task_start_vps_nodes').pop()!;
+  expect(call.p).toEqual({ vps_id: 7, action: 'remove', options: { name: 'v1' }, deploy_pat: PAT });
+  await expect(page.locator('.mn-row')).toHaveCount(1);
+  expect(sent.some((x) => x.m === 'task_start_apply')).toBe(false);
+});

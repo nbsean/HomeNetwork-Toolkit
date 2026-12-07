@@ -49,6 +49,9 @@ func (r DeployRequest) stage3() string {
 	if r.Mode == DiscoverMode {
 		return "stage 3: remote discovery finished (read-only)"
 	}
+	if r.Mode == NodesMode {
+		return "stage 3: remote node operation finished"
+	}
 	if r.Mode != "" {
 		return "stage 3: remote cleanup finished"
 	}

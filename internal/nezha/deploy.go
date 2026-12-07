@@ -123,6 +123,9 @@ type DeployRequest struct {
 	Host, Path, Transport                       string // vless-ws-tls only (B2); Host also renew (B3b)
 	AutoImport                                  bool
 	Force                                       bool // renew --force (B3b, operator-only)
+	// v2.3.0 nodes mode: the node-manager action and its closed options
+	NodeAction string
+	NodeArgs   string // canonical "k=v" lines, sorted (comparable); see Opts
 }
 
 // ValidPAT reports a syntactically valid deploy PAT.
@@ -162,6 +165,10 @@ func (r DeployRequest) Validate() string {
 		return r.validateRenew()
 	case r.Mode == DiscoverMode: // v2.2.0
 		return r.validateDiscover()
+	case r.Mode == NodesMode: // v2.3.0
+		return r.validateNodes(r.Opts())
+	case r.NodeAction != "" || r.NodeArgs != "":
+		return "mode"
 	case r.Force:
 		return "force"
 	case r.Mode != "":
@@ -193,6 +200,13 @@ func (r DeployRequest) Params() map[string]string {
 	if r.Mode == DiscoverMode { // v2.2.0: vps_id, region, mode only
 		return map[string]string{"vps_id": strconv.Itoa(r.VPSID), "region": r.Region, "mode": r.Mode}
 	}
+	if r.Mode == NodesMode { // v2.3.0: vps_id, mode, action, opt.<key>
+		p := map[string]string{"vps_id": strconv.Itoa(r.VPSID), "mode": r.Mode, "action": r.NodeAction}
+		for k, v := range r.Opts() {
+			p["opt."+k] = v
+		}
+		return p
+	}
 	if r.Mode != "" {
 		p["mode"] = r.Mode
 	} else if r.Protocol == DeployWSTLS {
@@ -212,6 +226,18 @@ func ParseDeployParams(p map[string]string) (DeployRequest, bool) {
 	if r.Mode == DiscoverMode { // v2.2.0
 		d := DeployRequest{VPSID: id, Region: p["region"], Mode: DiscoverMode}
 		return d, e1 == nil && len(p) == 3 && d.Validate() == ""
+	}
+	if r.Mode == NodesMode { // v2.3.0
+		opts := NodeOptions{}
+		for k, v := range p {
+			if o, ok := strings.CutPrefix(k, "opt."); ok {
+				opts[o] = v
+			} else if k != "vps_id" && k != "mode" && k != "action" {
+				return DeployRequest{}, false
+			}
+		}
+		d := NodesRequest(id, p["action"], opts)
+		return d, e1 == nil && d.Validate() == ""
 	}
 	n := 8
 	if r.Mode == RenewMode {
@@ -243,6 +269,8 @@ func renderCommand(r DeployRequest) (string, bool) {
 		return renewCommand(r), true
 	case DiscoverMode: // v2.2.0
 		return discoverCommand(r), true
+	case NodesMode: // v2.3.0
+		return nodesCommand(r), true
 	case CleanupUninstall:
 		return "exec '" + RemoteScript + "' --uninstall", true
 	case CleanupRemove:
@@ -361,6 +389,10 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 		out := s.discoverFinish(ctx, d)
 		clear(s.PAT)
 		return out
+	}
+	if s.Req.Mode == NodesMode { // v2.3.0: result, then the read-only pull (stage 5)
+		clear(s.PAT)
+		return s.nodesFinish(ctx, d)
 	}
 	clear(s.PAT)
 	if s.Req.Mode == RenewMode {

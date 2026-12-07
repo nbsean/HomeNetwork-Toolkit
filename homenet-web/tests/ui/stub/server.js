@@ -22,7 +22,7 @@ const NOW = '2026-01-01T00:00:00Z';
 const GEN = 'g4-20260101T000000Z-0000000a';
 const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
-  probe_scope: true, smart_toggle: true, vps_cleanup: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, sub_update: true, vps_discover: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
+  probe_scope: true, smart_toggle: true, vps_cleanup: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, sub_update: true, vps_discover: true, vps_nodes: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 // intent_get enums: the backend's closed value tables (subset used by the console forms)
 const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: ['memconservative', 'standard'],
   rule_profile: ['standard', 'no_adblock', 'minimal'], listener_modes: ['local', 'public'],
@@ -81,6 +81,7 @@ function reset(over) {
   seq = 0;
   lastSubUpdate = null; subUpdated = {};
   discovered = null; discImported = {}; lastDiscover = null; lastImport = null;
+  mnodes = [{ name: 'r1', protocol: 'vless-reality', port: 443, transport: 'tcp', shared_front: true, engine: 'xray', version: 'outdated', state: 'running', cert: '', origin: 'created' }]; lastNodes = null;
   counts = {};
   rev = 1;
   intentDoc = fixtureIntent();
@@ -123,7 +124,9 @@ function nezhaStatus() {
       { vps_id: 7, status: 'online', reason: null, last_pull_at: NOW, last_ok_at: NOW, export_available: true,
         export: { nodes: [{ name: 'jp3', region: 'JP', protocol: 'vless-ws-tls', host: 'edge.example.invalid' }, { name: 'jp2', region: 'JP', protocol: 'hysteria2' }] },
         /* v2.2.0: nodes found by a discovery (synthetic) */
-        discovered: discovered ? { generated_at: NOW, nodes: discovered.map(n => Object.assign({}, n, { imported: !!discImported[n.name] })) } : null },
+        discovered: discovered ? { generated_at: NOW, nodes: discovered.map(n => Object.assign({}, n, { imported: !!discImported[n.name] })) } : null,
+        /* v2.3.0: managed nodes (synthetic status, no credential) */
+        nodes: { generated_at: NOW, front_port: 443, firewall: 'ufw', nodes: mnodes } },
       { vps_id: 8, status: 'offline', reason: 'unreachable', last_pull_at: NOW, last_ok_at: null, export_available: false, export: null }
     ]
   });
@@ -168,6 +171,7 @@ function newTask(action, extra) {
 /* v2.1.3: what the core reports per subscription (synthetic; counts / times / numbers only) */
 var lastSubUpdate = null, subUpdated = {}; // reset in reset()
 var discovered = null, discImported = {}, lastDiscover = null, lastImport = null; // v2.2.0, reset in reset()
+var mnodes = [], lastNodes = null; // v2.3.0, reset in reset()
 function subStatus() {
   if (scn.subStatus === 'down') return { available: false, reason: 'controller_unreachable', subs: [], at: NOW };
   const day = 86400, now = Math.floor(Date.parse('2026-12-06T14:05:00Z') / 1000), G = 1073741824;
@@ -192,6 +196,19 @@ function taskStatus(p) {
   if (t.action === 'apply' && scn.applyRecoveryFailed) /* v1.5.0 PR A: settled-health reason of a failed recovery */
     return env('task_status', Object.assign(base, { state: 'recovery_failed', exit_code: 3, result_code: 'RESTORE_FAILED', reason: scn.applyRecoveryFailed }));
   if (t.action === 'apply') appliedRev = t.rev;
+  if (t.action === 'vps_nodes') {
+    const o = t.options || {};
+    if (!t.applied) {
+      t.applied = true;
+      const act = t.node_action;
+      if (act === 'add') mnodes.push({ name: o.name, protocol: o.proto, port: Number(o.port || 443), transport: o.proto === 'hysteria2' ? 'udp' : 'tcp', shared_front: !o.port, engine: o.proto === 'anytls' ? 'sing-box' : 'xray', version: '26.11.9', state: 'running', cert: '', origin: 'created' });
+      if (act === 'remove') mnodes = mnodes.filter(n => n.name !== o.name);
+      if (act === 'upgrade') mnodes.forEach(n => { n.version = '26.11.9'; });
+    }
+    return env('task_status', Object.assign(base, { state: 'succeeded', exit_code: 0, result_code: 'VPS_NODES_OK', reason: null,
+      data: { action: t.node_action, events: [], exported: mnodes.length, cloud_firewall_hint: t.node_action === 'add' ? ['443/tcp'] : [],
+        router_node_removed: t.node_action === 'remove' ? 'removed' : undefined } }));
+  }
   if (t.action === 'vps_discover') {
     discovered = [
       { name: 'ex_vr_443', region: t.region, protocol: 'vless-reality', port: '443' },
@@ -313,6 +330,12 @@ function homenet(method, p) {
       if (!/^(HK|TW|JP|SG|US|KR|GB|DE)$/.test(String(p.region))) return biz(method, 'E_VALIDATION', { errors: [{ path: 'region', code: 'enum' }] });
       lastDiscover = { vps_id: p.vps_id, region: p.region };
       return newTask('vps_discover', { region: p.region });
+    case 'task_start_vps_nodes': /* v2.3.0 */
+      if (!scn.caps) return null;
+      if (!/^nzp_[A-Za-z0-9_-]{16,256}$/.test(String(p.deploy_pat))) return biz(method, 'E_INVALID_PARAM');
+      if (typeof p.action !== 'string' || (p.options && typeof p.options !== 'object')) return biz(method, 'E_INVALID_PARAM');
+      lastNodes = { vps_id: p.vps_id, action: p.action, options: p.options || {} };
+      return newTask('vps_nodes', { options: lastNodes.options, node_action: lastNodes.action });
     case 'nezha_import': /* v2.2.0: source discovered (synthetic) */
       if (p.source === 'discovered') {
         if (!discovered) return biz(method, 'E_NOT_FOUND');

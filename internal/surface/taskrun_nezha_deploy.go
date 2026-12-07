@@ -38,6 +38,8 @@ func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
 		verb, action, failed = "cleanup", "vps_cleanup", "VPS_CLEANUP_FAILED"
 	case "vps_discover": // v2.2.0: its own lock only (reads; writes one export file)
 		verb, action, failed = "discover", "vps_discover", "VPS_DISCOVER_FAILED"
+	case "vps_nodes": // v2.3.0
+		verb, action, failed = "nodes", "vps_nodes", "VPS_NODES_FAILED"
 	}
 	return func(ctx context.Context, log io.Writer) task.Result {
 		defer clear(pat)
@@ -70,6 +72,13 @@ func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
 				out.Cleanup.Hint = "delete_router_nodes_in_luci"
 			}
 			out.Data = out.Cleanup.Data()
+		} else if name := req.RemovedName(); name != "" && out.ResultCode == nezha.NodesOK {
+			// v2.3.0: the VPS node is gone; its imported router copy goes too
+			// (vault + intent, same lock and write order; check-and-apply still needed)
+			if out.Data == nil {
+				out.Data = map[string]any{}
+			}
+			out.Data["router_node_removed"] = removeRouterNode(req.VPSID, name)
 		} else if out.Renew != nil {
 			host := out.Renew.Host
 			if host == "" {

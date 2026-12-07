@@ -532,7 +532,11 @@
         hosts: uniq(((v.export && v.export.nodes) || []).filter(x => x.protocol === 'vless-ws-tls' && x.host).map(x => x.host)),
         /* v2.2.0: nodes found by 识别已有节点 (names, protocols, ports, imported flag only) */
         discovered: v.discovered ? { at: v.discovered.generated_at || '', nodes: (v.discovered.nodes || []).map(x => ({
-          name: x.name, region: x.region, protocol: x.protocol, port: x.port, imported: !!x.imported })) } : null
+          name: x.name, region: x.region, protocol: x.protocol, port: x.port, imported: !!x.imported })) } : null,
+        /* v2.3.0: Docker-managed nodes (status.v1.json: no credential) */
+        nodes: v.nodes ? { at: v.nodes.generated_at || '', front: v.nodes.front_port, fw: v.nodes.firewall, list: (v.nodes.nodes || []).map(x => ({
+          name: x.name, protocol: x.protocol, port: x.port, transport: x.transport, shared: !!x.shared_front, engine: x.engine,
+          version: x.version, state: x.state, cert: x.cert, origin: String(x.origin || '').split(':')[0] })) } : null
       }))
     };
   }
@@ -657,6 +661,7 @@
           return o;
         }
         case 'task_start_vps_discover': return { vps_id: p.vps_id, region: p.region, deploy_pat: p.pat }; // v2.2.0
+        case 'task_start_vps_nodes': return { vps_id: p.vps_id, action: p.action, options: p.options || {}, deploy_pat: p.pat }; // v2.3.0
         case 'task_start_acme_renew': {
           const o = { vps_id: p.vps_id, deploy_pat: p.pat };
           if (p.host) o.host = p.host;

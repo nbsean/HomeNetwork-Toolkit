@@ -49,6 +49,8 @@ var windDown = map[string]time.Duration{
 	"vps_renew": 0,
 	// v2.2.0: the discovery writes nothing on the router but its cache file.
 	"vps_discover": 0,
+	// v2.3.0: node operations change the VPS only; the router copy of a removed node is a cfg write.
+	"vps_nodes": 0,
 	// v1.6.0 PR D: adoption writes live state like apply.
 	"adopt":         windDownCap,
 	"adopt_restore": windDownCap,

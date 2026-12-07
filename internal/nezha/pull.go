@@ -156,6 +156,7 @@ func (c *client) pullOne(ctx context.Context, s PullSpec, prev State, id int, on
 		return v
 	}
 	v.Export, v.ExportFresh, v.LastOKAt = exportMeta(e, stamp), true, stamp
+	v.Nodes = c.readStatus(ctx, id) // v2.3.0: optional, never fails the pull
 	return markListed(v, listed && on)
 }
 
@@ -174,6 +175,25 @@ func (c *client) readExport(ctx context.Context, id int) ([]byte, string) {
 		return nil, "fs_read_" + FailClass(err)
 	}
 	return checkRead(r)
+}
+
+// readStatus (v2.3.0) reads and validates the node status file; nil when
+// absent or invalid.
+func (c *client) readStatus(ctx context.Context, id int) *NodesStatus {
+	var r fsReadResult
+	args := map[string]any{"server_id": id, "path": StatusPath, "length": maxStatusBytes + 1, "encoding": "utf8"}
+	if err := c.tool(ctx, "fs.read", args, &r); err != nil {
+		return nil
+	}
+	raw, reason := checkRead(r)
+	if reason != "" {
+		return nil
+	}
+	st, ok := ParseStatus(raw, id)
+	if !ok {
+		return nil
+	}
+	return &st
 }
 
 // checkRead is the size and transport integrity check of one fs.read

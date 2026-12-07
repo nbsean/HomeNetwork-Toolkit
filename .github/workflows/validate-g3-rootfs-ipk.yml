@@ -90,7 +90,7 @@ jobs:
           sudo chroot /tmp/rootfs /bin/sh -c 'opkg status homenet'
           test ! -e /tmp/rootfs/bin/bash
           test -x /tmp/rootfs/usr/bin/homenet
-          for f in openclash/HomeNet-v4.skeleton.yaml vps/deploy-node.sh vps/acme-renew.sh vps/discover-nodes.sh; do
+          for f in openclash/HomeNet-v4.skeleton.yaml vps/deploy-node.sh vps/acme-renew.sh vps/discover-nodes.sh vps/node-manager.sh; do
             test -f "/tmp/rootfs/usr/share/homenet/$f"
             a=$(sha256sum "/tmp/rootfs/usr/share/homenet/$f" | awk '{print $1}')
             b=$(sha256sum "$f" | awk '{print $1}')

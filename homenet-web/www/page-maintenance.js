@@ -85,6 +85,131 @@
         });
       }, () => { pat = ''; });
   }
+  /* ---------------------------------------------------------------- v2.3.0: Docker-managed nodes
+     Every action runs node-manager.sh on the VPS with a one-time PAT (same safeguards as the
+     one-click deploy). The list comes from the VPS status file (no credential). */
+  const MN_PROTO_ZH = { 'vless-reality': 'VLESS-Reality', 'vless-ws-tls': 'VLESS + TLS（WS / XHTTP）', anytls: 'AnyTLS', hysteria2: 'Hysteria2', 'vmess-ws': 'VMess（WS）', ss2022: 'Shadowsocks 2022' };
+  const MN_STATE_ZH = { running: '运行中', exited: '已停止', restarting: '重启中', created: '未启动' };
+  function nodesBlock(v) {
+    if (!hasCap('vps_nodes')) return '';
+    const s = v.nodes;
+    const head = '<div class="item-meta mn-head">托管节点' + (s ? '（共享端口 ' + esc(s.front) + '/tcp，防火墙 ' + esc(s.fw) + '）' : '（尚未操作过）') + '</div>';
+    const rows = s && s.list.length ? s.list.map(n =>
+      '<div class="item-meta mn-row" data-name="' + esc(n.name) + '"><span class="pill ' + (n.state === 'running' ? 'green' : 'amber') + '">' + esc(MN_STATE_ZH[n.state] || n.state) + '</span> ' +
+        '<span class="mono">' + esc(n.name) + '</span> · ' + esc(MN_PROTO_ZH[n.protocol] || n.protocol) + ' · ' + esc(n.port) + '/' + esc(n.transport) +
+        (n.shared ? ' · 共享' : '') + ' · ' + esc(n.engine) + ' ' + esc(n.version === 'outdated' ? '待升级' : n.version) + (n.origin === 'takeover' ? ' · 接管' : '') +
+        ' <button type="button" class="btn ghost sm btn-mn-edit" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '">编辑</button>' +
+        (n.origin === 'takeover' ? '<button type="button" class="btn ghost sm btn-mn-restore" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '">还原</button>' : '') +
+        '<button type="button" class="btn ghost danger-text sm btn-mn-del" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '">删除</button></div>').join('') : '';
+    const tk = v.discovered && v.discovered.nodes.filter(n => /^ex_(vr|at)_/.test(n.name)).length;
+    return head + rows + '<div class="item-meta mn-actions">' +
+      '<button type="button" class="btn sm btn-mn-add" data-id="' + esc(v.id) + '">+ 新建节点</button>' +
+      (s && s.list.some(n => n.version === 'outdated') ? '<button type="button" class="btn ghost sm btn-mn-up" data-id="' + esc(v.id) + '">升级内核</button>' : '') +
+      (tk ? '<button type="button" class="btn ghost sm btn-mn-take" data-id="' + esc(v.id) + '">接管已有节点</button>' : '') +
+      '<button type="button" class="btn ghost sm btn-mn-docker" data-id="' + esc(v.id) + '">安装 Docker</button></div>';
+  }
+  function runNodes(vpsId, title, action, options, pat, done) {
+    return runTask(title, 'task_start_vps_nodes', { vps_id: vpsId, action: action, options: options, pat: pat }, {
+      onDone: (snap) => {
+        const d = (snap.result && snap.result.data) || {};
+        const hint = (d.cloud_firewall_hint || []).length ? '；如有云厂商安全组，请放行 ' + d.cloud_firewall_hint.join('、') : '';
+        const rm = d.router_node_removed === 'in_pool' ? '；路由器上的该节点仍在落地池中，已保留，请先从落地池移除' : (d.router_node_removed === 'removed' ? '；路由器上的该节点已删除，请检查并生效' : '');
+        toast(snap.state === 'ok' ? title + '完成' + hint + rm : title + '未成功');
+        if (done) done(snap);
+      }
+    }).catch(showError);
+  }
+  function patModal(title, intro, bodyHtml, read, go) {
+    let pat = '';
+    openModal(title,
+      (intro ? '<div class="notice" style="margin-bottom:12px;"><span>' + intro + '</span></div>' : '') + (bodyHtml || '') + patField('mnPat', '') +
+      '<div class="field-err" id="mnErr" style="display:none;"></div>',
+      '<button type="button" class="btn" data-close>取消</button><button type="button" class="btn primary" id="mnGo" disabled>确定</button>',
+      () => {
+        $('mnPat').addEventListener('input', (e) => { pat = e.target.value; $('mnGo').disabled = !patOk(pat); });
+        $('mnGo').addEventListener('click', () => {
+          const r = read ? read() : { ok: true, options: {} };
+          if (!r.ok) { const e = $('mnErr'); e.style.display = ''; e.textContent = r.err; return; }
+          const p = pat; pat = '';
+          closeModal();
+          go(r.options, p);
+        });
+      }, () => { pat = ''; });
+  }
+  function openNodeAdd(vpsId) {
+    const protos = ['vless-reality', 'anytls', 'hysteria2', 'vless-ws-tls', 'vmess-ws', 'ss2022'];
+    const body =
+      '<div class="field"><label class="field-label" for="mnProto">协议</label><select class="select" id="mnProto">' +
+        protos.map(p => '<option value="' + p + '">' + esc(MN_PROTO_ZH[p]) + '</option>').join('') + '</select></div>' +
+      '<div class="field"><label class="field-label" for="mnName">节点名</label><input class="input mono" id="mnName" placeholder="小写字母、数字、下划线" autocomplete="off"></div>' +
+      '<div class="field"><label class="field-label" for="mnRegion">地区</label><select class="select" id="mnRegion">' +
+        REGION_CODES.map(r => '<option value="' + r + '"' + (r === 'US' ? ' selected' : '') + '>' + esc(REGION_ZH[r] || r) + '</option>').join('') + '</select></div>' +
+      '<div class="field"><label class="field-label" for="mnPort">端口（留空 = 共享端口，默认 443）</label><input class="input mono" id="mnPort" inputmode="numeric" autocomplete="off"></div>' +
+      '<div class="field" id="mnRealityF"><label class="field-label" for="mnSni">伪装域名（Reality 必填，如 www.microsoft.com）</label><input class="input mono" id="mnSni" autocomplete="off"></div>' +
+      '<div class="field" id="mnWsF" style="display:none;"><label class="field-label" for="mnHost">自有域名（证书放在 VPS 的 /etc/homenet-xray/tls/）</label><input class="input mono" id="mnHost" autocomplete="off">' +
+        '<label class="field-label" for="mnPath" style="margin-top:8px;">路径</label><input class="input mono" id="mnPath" placeholder="/assets/v2" autocomplete="off">' +
+        '<label class="field-label" for="mnTr" style="margin-top:8px;">传输</label><select class="select" id="mnTr"><option value="ws">WebSocket</option><option value="xhttp">XHTTP</option></select></div>' +
+      '<div class="field-hint">TLS 类节点（Reality / AnyTLS / VLESS+TLS）可共用同一个端口，按 SNI 分流；Hysteria2 使用 UDP；VMess 与 Shadowsocks 需要单独端口。部署后自动放行防火墙。</div>';
+    patModal('新建节点 · VPS #' + vpsId, '', body, () => {
+      const p = $('mnProto').value, o = { proto: p, name: $('mnName').value.trim(), region: $('mnRegion').value };
+      const port = $('mnPort').value.trim();
+      if (!/^[a-z0-9_]{1,24}$/.test(o.name)) return { ok: false, err: '节点名格式不正确' };
+      if (port) { if (!/^\d{3,5}$/.test(port)) return { ok: false, err: '端口格式不正确' }; o.port = port; }
+      if ((p === 'vmess-ws' || p === 'ss2022') && !port) return { ok: false, err: '该协议需要单独端口' };
+      if (p === 'vless-reality') { const s = $('mnSni').value.trim(); if (!s) return { ok: false, err: '请填写伪装域名' }; o.sni = s; o.dest = s + ':443'; }
+      if (p === 'vless-ws-tls') { o.host = $('mnHost').value.trim(); o.path = $('mnPath').value.trim(); o.transport = $('mnTr').value; if (!o.host || !o.path) return { ok: false, err: '请填写域名与路径' }; }
+      return { ok: true, options: o };
+    }, (o, pat) => runNodes(vpsId, '新建节点', 'add', o, pat));
+    $('mnProto').addEventListener('change', (e) => {
+      $('mnRealityF').style.display = e.target.value === 'vless-reality' ? '' : 'none';
+      $('mnWsF').style.display = e.target.value === 'vless-ws-tls' ? '' : 'none';
+    });
+  }
+  function openNodeEdit(vpsId, name) {
+    const body = '<div class="field"><label class="field-label" for="mnEPort">新端口（留空不变）</label><input class="input mono" id="mnEPort" inputmode="numeric" autocomplete="off"></div>' +
+      '<label class="check-pill block"><input type="checkbox" id="mnRot"><span>更换凭据（UUID / 密码 / 密钥；客户端需要重新导入）</span></label>';
+    patModal('编辑节点 ' + name, '', body, () => {
+      const o = { name: name }, port = $('mnEPort').value.trim();
+      if (port) { if (!/^\d{3,5}$/.test(port)) return { ok: false, err: '端口格式不正确' }; o.port = port; }
+      if ($('mnRot').checked) o.rotate = 'yes';
+      if (Object.keys(o).length === 1) return { ok: false, err: '没有要修改的内容' };
+      return { ok: true, options: o };
+    }, (o, pat) => runNodes(vpsId, '编辑节点', 'edit', o, pat));
+  }
+  function openNodeDel(vpsId, name) {
+    patModal('删除节点 ' + name, '删除 VPS 上的容器与配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除（仍在落地池中的会保留并提示）。', '', null,
+      (o, pat) => runNodes(vpsId, '删除节点', 'remove', { name: name }, pat));
+  }
+  function openNodeRestore(vpsId, name) {
+    patModal('还原节点 ' + name, '删除托管容器，重新启用并启动接管前的原服务。', '', null,
+      (o, pat) => runNodes(vpsId, '还原节点', 'restore', { name: name }, pat));
+  }
+  function openNodeUpgrade(vpsId) {
+    patModal('升级内核 · VPS #' + vpsId, '逐个以本版本固定的镜像重建容器并检查端口；失败的节点回到原镜像。', '', null,
+      (o, pat) => runNodes(vpsId, '升级内核', 'upgrade', {}, pat));
+  }
+  function openNodeTake(vpsId) {
+    const v = (S.nezha.vps || []).find(x => x.id === vpsId);
+    const cands = v && v.discovered ? v.discovered.nodes.filter(n => /^ex_(vr|at)_/.test(n.name)) : [];
+    const body = '<div class="field"><label class="field-label" for="mnSrc">要接管的节点</label><select class="select" id="mnSrc">' +
+      cands.map(n => '<option value="' + esc(n.name) + '">' + esc((DISC_PROTO_ZH[n.protocol] || n.protocol) + ' · 端口 ' + n.port) + '</option>').join('') + '</select></div>';
+    patModal('接管已有节点 · VPS #' + vpsId, '用原端口、原凭据在 Docker 里重建（私钥不离开 VPS），新容器可用后才停用原服务；原服务只停用不删除，可随时「还原」。第三方面板管理的节点不会接管。', body,
+      () => ({ ok: true, options: { source: $('mnSrc').value } }), (o, pat) => runNodes(vpsId, '接管节点', 'takeover', o, pat));
+  }
+  function openNodeDocker(vpsId) {
+    patModal('安装 Docker · VPS #' + vpsId, '从 Docker 官方软件源（校验签名）安装 Docker Engine，仅支持 Debian / Ubuntu；已安装时不做任何改动。', '', null,
+      (o, pat) => runNodes(vpsId, '安装 Docker', 'install-docker', {}, pat));
+  }
+  function bindNodes() {
+    document.querySelectorAll('.btn-mn-add').forEach(b => b.addEventListener('click', () => openNodeAdd(Number(b.dataset.id))));
+    document.querySelectorAll('.btn-mn-edit').forEach(b => b.addEventListener('click', () => openNodeEdit(Number(b.dataset.id), b.dataset.name)));
+    document.querySelectorAll('.btn-mn-del').forEach(b => b.addEventListener('click', () => openNodeDel(Number(b.dataset.id), b.dataset.name)));
+    document.querySelectorAll('.btn-mn-restore').forEach(b => b.addEventListener('click', () => openNodeRestore(Number(b.dataset.id), b.dataset.name)));
+    document.querySelectorAll('.btn-mn-up').forEach(b => b.addEventListener('click', () => openNodeUpgrade(Number(b.dataset.id))));
+    document.querySelectorAll('.btn-mn-take').forEach(b => b.addEventListener('click', () => openNodeTake(Number(b.dataset.id))));
+    document.querySelectorAll('.btn-mn-docker').forEach(b => b.addEventListener('click', () => openNodeDocker(Number(b.dataset.id))));
+  }
+
   function openDiscoverImport(vpsId) {
     const v = (S.nezha.vps || []).find(x => x.id === vpsId);
     const nodes = v && v.discovered ? v.discovered.nodes : [];
@@ -539,7 +664,7 @@
             '<div class="item-row"><div class="item-main"><div class="item-title"><span class="dot ' + (v.status === 'online' ? 'green' : 'red') + '"></span>' +
               '<span>#' + esc(v.id) + (v.name ? ' ' + esc(v.name) : '') + '</span><span class="pill ' + (v.status === 'online' ? 'green' : 'amber') + '">' + (v.status === 'online' ? '在线' : '离线') + '</span></div>' +
               '<div class="item-meta">' + esc(v.load) + ' · 受管服务：' + esc(v.managed.length ? v.managed.map(p => PROTO_ZH[p] || p).join('、') : '无') + '</div>' +
-              discoveredBlock(v) + '</div>' +
+              discoveredBlock(v) + nodesBlock(v) + '</div>' +
               '<div class="item-actions">' + (hasCap('vps_discover') ? '<button type="button" class="btn ghost sm btn-disc" data-id="' + esc(v.id) + '">识别已有节点</button>' : '') +
                 '<button type="button" class="btn sm btn-dep" data-id="' + esc(v.id) + '">部署</button>' +
                 (cleanupOn ? '<button type="button" class="btn ghost danger-text sm btn-cln" data-id="' + esc(v.id) + '">清理</button>' : '') +
@@ -587,6 +712,7 @@
     document.querySelectorAll('.btn-cln').forEach(b => b.addEventListener('click', () => openCleanup(Number(b.dataset.id))));
     document.querySelectorAll('.btn-disc').forEach(b => b.addEventListener('click', () => openDiscover(Number(b.dataset.id))));
     document.querySelectorAll('.btn-disc-imp').forEach(b => b.addEventListener('click', () => openDiscoverImport(Number(b.dataset.id))));
+    bindNodes(); /* v2.3.0 */
     document.querySelectorAll('.btn-renew').forEach(b => b.addEventListener('click', () => openRenew(ac.hosts[Number(b.dataset.idx)])));
     const cr = $('btnCaReplace'); if (cr) cr.addEventListener('click', openCaReplace);
     document.querySelectorAll('.btn-rb').forEach(b => b.addEventListener('click', () => openRollback(b.dataset.id)));

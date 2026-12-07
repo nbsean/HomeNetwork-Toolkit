@@ -71,6 +71,8 @@ func (r DeployRequest) remote() string {
 		return RemoteAcme
 	case DiscoverMode: // v2.2.0
 		return RemoteDiscover
+	case NodesMode: // v2.3.0
+		return RemoteNodes
 	}
 	return RemoteScript
 }
@@ -83,6 +85,8 @@ func (r DeployRequest) ScriptPath() string {
 		return AcmeScriptRel
 	case DiscoverMode: // v2.2.0
 		return DiscoverScriptRel
+	case NodesMode: // v2.3.0
+		return NodesScriptRel
 	}
 	return ScriptRel
 }
@@ -93,6 +97,8 @@ func (r DeployRequest) done() string {
 		return acmeDone
 	case DiscoverMode: // v2.2.0
 		return discoverDone
+	case NodesMode: // v2.3.0
+		return nodesDone
 	}
 	return doneMarker
 }
