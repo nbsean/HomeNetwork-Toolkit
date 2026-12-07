@@ -757,10 +757,16 @@ func toolResult(raw json.RawMessage) (json.RawMessage, error) {
 	var res struct {
 		IsError    bool            `json:"isError"`
 		Structured json.RawMessage `json:"structuredContent"`
+		Content    []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
 	}
 	switch {
 	case json.Unmarshal(raw, &res) != nil:
 		return nil, fail(FailParse)
+	case res.IsError && len(res.Content) == 1 && res.Content[0].Type == "text" && res.Content[0].Text == agentNotFound:
+		return nil, fail(FailNotFound)
 	case res.IsError:
 		return nil, fail(FailTool)
 	case len(res.Structured) == 0 || res.Structured[0] != '{':

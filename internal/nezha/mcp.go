@@ -56,7 +56,15 @@ const (
 	FailParse     = "parse"
 	FailRPC       = "rpc_error"
 	FailTool      = "tool_error"
+	// FailNotFound (v2.3.1): fs.read of a path that does not exist. The
+	// agent answers isError with the fixed, sanitised text agentNotFound
+	// (nezhahq/agent cmd/agent/mcp_error_sanitize.go sanitizeFsError,
+	// fs.ErrNotExist); every other tool error stays FailTool.
+	FailNotFound = "not_found"
 )
+
+// agentNotFound is the agent's text for fs.ErrNotExist.
+const agentNotFound = "file or directory does not exist"
 
 // callFailure is a classified call error (never carries reply text).
 type callFailure struct{ class string }

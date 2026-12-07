@@ -4,6 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io/fs"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -141,6 +144,18 @@ func (c *client) pullOne(ctx context.Context, s PullSpec, prev State, id int, on
 		return v
 	}
 	raw, reason := c.readExport(ctx, id)
+	if reason == "fs_read_"+FailNotFound {
+		// v2.3.1: no export file = no node on this VPS (deploy-node.sh and
+		// node-manager.sh delete it with the last node): the cached export
+		// goes too, so nothing removed on the VPS stays importable here.
+		if err := removeExport(s.Etc, id); err != nil {
+			v.Status, v.Reason = StatusUnknown, "cache_write"
+			return v
+		}
+		v.Export, v.ExportFresh, v.LastOKAt = nil, true, stamp
+		v.Nodes = c.readStatus(ctx, id)
+		return markListed(v, listed && on)
+	}
 	if reason != "" {
 		v.Status, v.Reason = StatusUnknown, firstNonEmpty(v.Reason, reason)
 		return v
@@ -250,6 +265,14 @@ func saveCache(etc string, st State) error {
 		return err
 	}
 	return saveState(etc, st)
+}
+
+// removeExport deletes the cached export of id (absent is fine).
+func removeExport(etc string, id int) error {
+	if err := os.Remove(ExportFile(etc, id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func writeExport(etc string, id int, raw []byte) error {
