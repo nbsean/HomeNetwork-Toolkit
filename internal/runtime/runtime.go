@@ -259,16 +259,16 @@ func Status(cfg platform.Config) map[string]any {
 	oom := oomObject(cfg, &w)
 	tx := txObject(cfg, &w)
 	return map[string]any{
-		"config":       config,
-		"runtime":      rt,
-		"memory":       mem,
-		"oom":          oom,
-		"uci":          uciObject(cfg),
-		"tx":           tx,
-		"warnings":     w.array(),
-		"env":          EnvSummary(cfg.EnvCheckCache, time.Now()),
-		"data_refresh": dataRefreshObject(), // v2.0.0
-		"homenet_version": PackageVersion(), // v2.1.0
+		"config":          config,
+		"runtime":         rt,
+		"memory":          mem,
+		"oom":             oom,
+		"uci":             uciObject(cfg),
+		"tx":              tx,
+		"warnings":        w.array(),
+		"env":             EnvSummary(cfg.EnvCheckCache, time.Now()),
+		"data_refresh":    dataRefreshObject(), // v2.0.0
+		"homenet_version": PackageVersion(),    // v2.1.0
 	}
 }
 

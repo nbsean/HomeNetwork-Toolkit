@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -112,7 +113,6 @@ const (
 
 var (
 	reDeployHost = regexp.MustCompile(`^[a-zA-Z0-9.-]{3,128}$`)
-	reDeployPAT  = regexp.MustCompile(`^nzp_[A-Za-z0-9_-]{16,256}$`)
 )
 
 // DeployRequest is the validated whitelist of task_start_vps_deploy, and
@@ -129,7 +129,7 @@ type DeployRequest struct {
 }
 
 // ValidPAT reports a syntactically valid deploy PAT.
-func ValidPAT(tok []byte) bool { return reDeployPAT.Match(tok) }
+func ValidPAT(tok []byte) bool { return vault.ValidPAT(tok) }
 
 func validHost(s string) bool { return reDeployHost.MatchString(s) && vault.ValidDomain(s) }
 
@@ -184,7 +184,7 @@ func (r DeployRequest) Validate() string {
 	switch {
 	case !reNodeName.MatchString(r.NodeName):
 		return "node_name"
-	case !has(intent.Regions, r.Region):
+	case !slices.Contains(intent.Regions, r.Region):
 		return "region"
 	}
 	return ""
@@ -687,7 +687,7 @@ func missingDeps(stderr string) string {
 		}
 		var out []string
 		for _, n := range strings.Fields(rest) {
-			if !has(depNames, n) || len(out) == len(depNames) {
+			if !slices.Contains(depNames, n) || len(out) == len(depNames) {
 				return ""
 			}
 			out = append(out, n)

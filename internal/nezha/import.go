@@ -3,6 +3,7 @@ package nezha
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"strconv"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
@@ -30,7 +31,7 @@ type Planned struct {
 func Plan(e Export, names []string) ([]Planned, bool) {
 	var out []Planned
 	for _, n := range e.Nodes {
-		if len(names) == 0 || has(names, n.Name) {
+		if len(names) == 0 || slices.Contains(names, n.Name) {
 			out = append(out, Planned{ID: NodeID(e.VPSID, n.Name), Node: n})
 		}
 	}

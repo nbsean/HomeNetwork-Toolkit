@@ -37,6 +37,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
@@ -140,18 +141,9 @@ func (c *client) tool(ctx context.Context, name string, args map[string]any, out
 func allowedTools(cfg []string) map[string]bool {
 	out := map[string]bool{}
 	for _, t := range intent.DefaultNezhaTools {
-		if len(cfg) == 0 || has(cfg, t) {
+		if len(cfg) == 0 || slices.Contains(cfg, t) {
 			out[t] = true
 		}
 	}
 	return out
-}
-
-func has(xs []string, x string) bool {
-	for _, v := range xs {
-		if v == x {
-			return true
-		}
-	}
-	return false
 }

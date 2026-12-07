@@ -3,6 +3,7 @@
 package nezha
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -70,7 +71,7 @@ func DeployProtoParams(protocol string) (keys []string, known bool) {
 	var out []string
 	for _, p := range deployProtos {
 		for _, k := range p.params {
-			if !has(out, k) {
+			if !slices.Contains(out, k) {
 				out = append(out, k)
 			}
 		}

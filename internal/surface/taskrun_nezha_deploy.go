@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/nezha"
@@ -136,7 +137,7 @@ func renewPins(id int, host string) []string {
 		m, _ := x.(map[string]any)
 		ref, _ := m["node_ref"].(string)
 		nid, _ := m["id"].(string)
-		if c, ok := st.Cred(ref); ok && c.Fields["ca_sha256"] != "" && has(ids, nid) {
+		if c, ok := st.Cred(ref); ok && c.Fields["ca_sha256"] != "" && slices.Contains(ids, nid) {
 			pins = append(pins, c.Fields["ca_sha256"])
 		}
 	}

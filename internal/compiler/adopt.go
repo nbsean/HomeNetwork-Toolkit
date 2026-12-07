@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/netip"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -477,7 +478,7 @@ func (a *adoptCtx) ruleSets() ([]adRuleSet, map[string]string) {
 			switch {
 			case !refd[name]:
 				row.Status = "unused"
-			case row.Type != "http" || !strings.HasPrefix(url, "https://") || !inSet(row.Behavior, intent.RuleSetBehaviors) || !inSet(row.Format, intent.RuleSetFormats):
+			case row.Type != "http" || !strings.HasPrefix(url, "https://") || !slices.Contains(intent.RuleSetBehaviors, row.Behavior) || !slices.Contains(intent.RuleSetFormats, row.Format):
 				row.Status = "drop"
 				a.drop("rule_set:"+name, "rule_set", DropSignoff, "unsupported_provider", 1)
 			default:
@@ -547,7 +548,7 @@ func (a *adoptCtx) rules(ids map[string]string) ([]adCustom, bool) {
 			row.V4, row.Status = tgt, "builtin"
 		case tgt == "":
 			row.Reason = "unmapped_target"
-		case !inSet(typ, intent.RuleTypes):
+		case !slices.Contains(intent.RuleTypes, typ):
 			row.Reason = "unsupported_type"
 		default:
 			cr := adCustom{typ, val, tgt, row.NoResolve && (typ == "RULE-SET" || typ == "IP-CIDR" || typ == "IP-CIDR6" || typ == "GEOIP")}
@@ -815,13 +816,4 @@ func atoiOr(s string, d int) int {
 		return n
 	}
 	return d
-}
-
-func inSet(s string, set []string) bool {
-	for _, x := range set {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }

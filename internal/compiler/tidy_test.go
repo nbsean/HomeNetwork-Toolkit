@@ -74,22 +74,24 @@ func TestTidyPlan(t *testing.T) {
 		map[string]any{"id": "ai_non_ip", "behavior": "classical", "format": "text", "url_ref": "rs_ai_non_ip"},
 		map[string]any{"id": "private_one", "behavior": "domain", "format": "text", "url_ref": "rs_private_one"},
 	}
-	rule := func(typ, v, target string) map[string]any { return map[string]any{"type": typ, "value": v, "target": target} }
+	rule := func(typ, v, target string) map[string]any {
+		return map[string]any{"type": typ, "value": v, "target": target}
+	}
 	d["custom_rules"] = []any{
-		rule("DOMAIN", "localhost", "DIRECT"),             // 0 covered by private_domain (C3)
-		rule("PROCESS-NAME", "agent-x", "DIRECT"),         // 1 never proven
-		rule("DOMAIN-SUFFIX", "douyin.com", "CHINA"),      // 2 kept: built-in C6 sends it DIRECT first
-		rule("DOMAIN-SUFFIX", "deepseek.com", "DIRECT"),   // 3 covered by C6 DIRECT
-		rule("DOMAIN-SUFFIX", "gstatic.com", "HQ_IP"),     // 4 covered by GEOSITE,google -> HQ (rule 9)
-		rule("DOMAIN-SUFFIX", "googleapis.cn", "HQ_IP"),   // 5 not in google -> kept (google_domain is Proxies? not covering)
-		rule("RULE-SET", "reject_non_ip", "REJECT"),       // 6 -> late
-		rule("RULE-SET", "lan_non_ip", "DIRECT"),          // 7 dropped with its set
-		rule("RULE-SET", "apple_cdn", "DIRECT_FIRST"),     // 8 dropped with its set
-		rule("GEOSITE", "google", "HQ_IP"),                // 9 kept (GEOSITE rules are never dropped)
-		rule("DOMAIN-SUFFIX", "bytedance.com", "DIRECT"),  // 10 target differs from cn_domain? covered by C6 DIRECT bytedance.com -> drop
-		rule("DOMAIN-SUFFIX", "example-x.invalid", "AI"),  // 11 unique -> kept silently
-		rule("RULE-SET", "ai_non_ip", "AI"),               // 12
-		rule("RULE-SET", "private_one", "PROXY"),          // 13 private url stays in vault
+		rule("DOMAIN", "localhost", "DIRECT"),              // 0 covered by private_domain (C3)
+		rule("PROCESS-NAME", "agent-x", "DIRECT"),          // 1 never proven
+		rule("DOMAIN-SUFFIX", "douyin.com", "CHINA"),       // 2 kept: built-in C6 sends it DIRECT first
+		rule("DOMAIN-SUFFIX", "deepseek.com", "DIRECT"),    // 3 covered by C6 DIRECT
+		rule("DOMAIN-SUFFIX", "gstatic.com", "HQ_IP"),      // 4 covered by GEOSITE,google -> HQ (rule 9)
+		rule("DOMAIN-SUFFIX", "googleapis.cn", "HQ_IP"),    // 5 not in google -> kept (google_domain is Proxies? not covering)
+		rule("RULE-SET", "reject_non_ip", "REJECT"),        // 6 -> late
+		rule("RULE-SET", "lan_non_ip", "DIRECT"),           // 7 dropped with its set
+		rule("RULE-SET", "apple_cdn", "DIRECT_FIRST"),      // 8 dropped with its set
+		rule("GEOSITE", "google", "HQ_IP"),                 // 9 kept (GEOSITE rules are never dropped)
+		rule("DOMAIN-SUFFIX", "bytedance.com", "DIRECT"),   // 10 target differs from cn_domain? covered by C6 DIRECT bytedance.com -> drop
+		rule("DOMAIN-SUFFIX", "example-x.invalid", "AI"),   // 11 unique -> kept silently
+		rule("RULE-SET", "ai_non_ip", "AI"),                // 12
+		rule("RULE-SET", "private_one", "PROXY"),           // 13 private url stays in vault
 		rule("DOMAIN-SUFFIX", "steampowered.com", "PROXY"), // 14 kept: resolving IP rules (fixture) may capture it first
 	}
 	st := fixtureStore(t)

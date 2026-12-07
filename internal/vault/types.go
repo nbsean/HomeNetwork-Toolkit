@@ -41,7 +41,7 @@ const (
 var (
 	// RefRE is the credential reference name pattern.
 	RefRE      = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
-	reToken    = regexp.MustCompile(`^nzp_[A-Za-z0-9_-]{16,256}$`)
+	reToken    = regexp.MustCompile(`^nzp_[A-Za-z0-9_-]{16,256}$`) // the Nezha PAT form (read-only and one-time deploy tokens)
 	reNodeUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$`)
 	rePubKey   = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 	reShortID  = regexp.MustCompile(`^([0-9a-fA-F]{2}){0,8}$`)
@@ -531,3 +531,7 @@ func checkInboundCred(f map[string]string) ValidationErrors {
 	}
 	return errs
 }
+
+// ValidPAT reports whether tok has the Nezha PAT form (nzp_ + 16-256 of
+// [A-Za-z0-9_-]); the read-only token and the one-time deploy PAT share it.
+func ValidPAT(tok []byte) bool { return reToken.Match(tok) }

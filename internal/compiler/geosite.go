@@ -2,7 +2,10 @@
 
 package compiler
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // v2.1.0 tidy: a minimal reader of the core's GeoSite.dat (v2ray protobuf
 // GeoSiteList). Only the categories asked for are decoded; nothing is kept
@@ -115,7 +118,7 @@ func geositeCategories(dat []byte, want []string) map[string][]domainMatcher {
 					}
 					return true
 				})
-				if hasAttr && !inSet(attr, attrs) {
+				if hasAttr && !slices.Contains(attrs, attr) {
 					continue
 				}
 				kind := byte('?')

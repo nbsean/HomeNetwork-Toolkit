@@ -56,7 +56,7 @@ var (
 		"index.html": "text/html; charset=utf-8", "app.css": "text/css; charset=utf-8",
 		"app.js": "application/javascript; charset=utf-8", "api.js": "application/javascript; charset=utf-8",
 		"qr.js": "application/javascript; charset=utf-8", "lang.js": "application/javascript; charset=utf-8",
-		"lang-en.js": "application/javascript; charset=utf-8",
+		"lang-en.js":       "application/javascript; charset=utf-8",
 		"page-overview.js": "application/javascript; charset=utf-8", "page-routes.js": "application/javascript; charset=utf-8", // v2.1.2
 		"page-inbound.js": "application/javascript; charset=utf-8", "page-maintenance.js": "application/javascript; charset=utf-8",
 	}
