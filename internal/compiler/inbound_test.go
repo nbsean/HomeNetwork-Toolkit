@@ -95,7 +95,10 @@ func TestCompileWithoutListenersIsByteIdentical(t *testing.T) {
 	// rule set host is the jsDelivr mirror. With both reverted (withoutV21)
 	// the text still hashes to the v2.0.0 pins (prev).
 	prev := []string{"22beecd7da38a91c79f70386e3e5c25b84d4b9e26e396d3a89e7513e1eeb5017", "55ef2e25e2b0dea4404eaebf0321de2a6bd344f36928d0decf374e5dd8e02d62"}
+	// v2.2.0: + one reality-opts line (support-x25519mlkem768): want are the
+	// v2.1.x pins of the text without it, v22 the pins of the full text.
 	want := []string{"e03bfa4bd3274bc19a4e6a6843bc589344407fb907fd6369c30ccf1ed7c19949", "f622912c1413d657dd80415489dab1df8f61b45bf46fbbc69b4e4b80cf4552fa"}
+	v22 := mlkemPins()
 	norm := []string{"7bd9c8be6ccb9090705fc5f2504261127818a58e044150d377fa5038605adb6e", "4d5bd1397698b5a96c0c7f492638927e6c9d44745a921724ad0e0a24ccb12287"}
 	for i, mod := range []func(map[string]any){
 		func(map[string]any) {},
@@ -106,13 +109,16 @@ func TestCompileWithoutListenersIsByteIdentical(t *testing.T) {
 		md := mustV4(t, doc)
 		for _, env := range []Env{{}, {RouterAddrs: testRouter, CoreChecked: true, Core: "v1.19.34"}} {
 			v, err := CompileEnv(md, skeleton(t), env)
-			if err != nil || sha256Hex(v.text) != want[i] {
+			if err != nil || sha256Hex(v.text) != v22[i] {
 				t.Fatalf("case %d: v4 output changed without listeners (%v)", i, err)
 			}
-			if sha256Hex([]byte(withoutV21(string(v.text)))) != prev[i] {
+			if sha256Hex([]byte(withoutMLKEM(string(v.text)))) != want[i] {
+				t.Fatalf("case %d: more than the v2.2.0 ML-KEM line changed", i)
+			}
+			if sha256Hex([]byte(withoutV21(withoutMLKEM(string(v.text))))) != prev[i] {
 				t.Fatalf("case %d: more than the v2.1.0 download group changed", i)
 			}
-			if sha256Hex([]byte(b1Normalize(t, withoutV21(string(v.text)), 300))) != norm[i] {
+			if sha256Hex([]byte(b1Normalize(t, withoutV21(withoutMLKEM(string(v.text))), 300))) != norm[i] {
 				t.Fatalf("case %d: more than the B1 change classes changed", i)
 			}
 		}
@@ -209,7 +215,7 @@ func TestCoreGateInboundAndOutbound(t *testing.T) {
 	wantCode(t, err, "outbound_core_version")
 	// Only base-core protocols: an unreadable version does not refuse.
 	doc := fixtureDoc()
-	doc["self_nodes"] = doc["self_nodes"].([]any)[:1]
+	doc["self_nodes"] = []any{map[string]any{"id": "hk1", "region": "HK", "node_ref": "node_hk_old", "mode": "direct", "via": nil}} // v2.2.0: mlkem off = base core
 	doc["self_pools"] = []any{map[string]any{"id": "main", "members": []any{"hk1"}}, map[string]any{"id": "ai", "members": []any{"hk1"}}}
 	base := mustV4(t, doc)
 	ok(base, "", true)
@@ -231,8 +237,8 @@ func TestCoreGateInboundAndOutbound(t *testing.T) {
 // the base core only when every such feature passed its -t probe (OutCaps);
 // a readable old version is never rescued by a probe.
 func TestCoreGateOutboundProbe(t *testing.T) {
-	md := mustV4(t, fixtureDoc()) // vless-reality + anytls self nodes
-	if fs := OutboundFeatures(md); len(fs) != 1 || fs[0] != "anytls" {
+	md := mustV4(t, fixtureDoc()) // vless-reality (ML-KEM) + anytls self nodes
+	if fs := OutboundFeatures(md); strings.Join(fs, ",") != "anytls,mlkem" {
 		t.Fatalf("features %v", fs)
 	}
 	for _, c := range []struct {
@@ -241,10 +247,11 @@ func TestCoreGateOutboundProbe(t *testing.T) {
 		want bool
 	}{
 		{"unreadable, not probed", Env{CoreChecked: true}, false},
-		{"unreadable, probe ok", Env{CoreChecked: true, OutCaps: map[string]bool{"anytls": true}}, true},
+		{"unreadable, probe ok", Env{CoreChecked: true, OutCaps: map[string]bool{"anytls": true, "mlkem": true}}, true},
+		{"unreadable, one feature unprobed", Env{CoreChecked: true, OutCaps: map[string]bool{"anytls": true}}, false},
 		{"unreadable, probe failed", Env{CoreChecked: true, OutCaps: map[string]bool{"anytls": false}}, false},
 		{"unreadable, other feature probed", Env{CoreChecked: true, OutCaps: map[string]bool{"xhttp": true}}, false},
-		{"old version never rescued", Env{CoreChecked: true, Core: "v1.19.3", OutCaps: map[string]bool{"anytls": true}}, false},
+		{"old version never rescued", Env{CoreChecked: true, Core: "v1.19.3", OutCaps: map[string]bool{"anytls": true, "mlkem": true}}, false},
 		{"version ok", Env{CoreChecked: true, Core: "v1.19.34"}, true},
 	} {
 		_, err := CompileEnv(md, skeleton(t), c.env)
@@ -254,13 +261,13 @@ func TestCoreGateOutboundProbe(t *testing.T) {
 	}
 	// listeners above the base core still need their own inbound probe
 	trm := inboundMode(t, "trojan") // fixture self nodes include anytls
-	if fs := OutboundFeatures(trm); len(fs) != 1 || fs[0] != "anytls" {
+	if fs := OutboundFeatures(trm); strings.Join(fs, ",") != "anytls,mlkem" {
 		t.Fatalf("trojan mode features %v", fs)
 	}
-	if _, err := CompileEnv(trm, skeleton(t), Env{RouterAddrs: testRouter, CoreChecked: true, OutCaps: map[string]bool{"anytls": true}}); err == nil {
+	if _, err := CompileEnv(trm, skeleton(t), Env{RouterAddrs: testRouter, CoreChecked: true, OutCaps: map[string]bool{"anytls": true, "mlkem": true}}); err == nil {
 		t.Fatal("inbound requirement skipped by an outbound probe")
 	}
-	if _, err := CompileEnv(trm, skeleton(t), Env{RouterAddrs: testRouter, CoreChecked: true, OutCaps: map[string]bool{"anytls": true}, InCaps: map[string]bool{"trojan": true}}); err != nil {
+	if _, err := CompileEnv(trm, skeleton(t), Env{RouterAddrs: testRouter, CoreChecked: true, OutCaps: map[string]bool{"anytls": true, "mlkem": true}, InCaps: map[string]bool{"trojan": true}}); err != nil {
 		t.Fatalf("both probed: %v", ErrFindings(err))
 	}
 }
@@ -274,7 +281,7 @@ func TestCoreGateTrojanOutboundAllowedOnBaseCore(t *testing.T) {
 	}
 	md := inboundMode(t, "ss2022", "vless-reality")
 	doc := md.Intent.Doc
-	doc["self_nodes"] = doc["self_nodes"].([]any)[:1]
+	doc["self_nodes"] = []any{map[string]any{"id": "hk1", "region": "HK", "node_ref": "node_hk_old", "mode": "direct", "via": nil}} // v2.2.0: mlkem off
 	doc["self_pools"] = []any{map[string]any{"id": "main", "members": []any{"hk1"}}, map[string]any{"id": "ai", "members": []any{"hk1"}}}
 	if _, err := CompileEnv(md, skeleton(t), Env{RouterAddrs: testRouter, CoreChecked: true, Core: "v1.19.2"}); err != nil {
 		t.Fatalf("ss2022 + vless-reality listeners on v1.19.2: %v", ErrFindings(err))
@@ -286,6 +293,17 @@ func TestAuditWithListenersNeedsNoRouterAddrs(t *testing.T) {
 	if _, err := CompileEnv(md, skeleton(t), auditEnv); err != nil {
 		t.Fatalf("audit compile: %v", ErrFindings(err))
 	}
+}
+
+// mlkemPins are the v2.2.0 listener-free pins (with the ML-KEM line).
+func mlkemPins() []string {
+	want := []string{"2b053745cd27b4497a1cc99c43af01dccba40bc662e741eb839cf19973ecf178", "2aad2380a60f8eacde3f24c911a21ef0ec5bd2cf236fb94305102c0aa13eba6c"}
+	return want
+}
+
+// withoutMLKEM removes the v2.2.0 reality-opts key-share line.
+func withoutMLKEM(s string) string {
+	return strings.ReplaceAll(s, "      support-x25519mlkem768: true\n", "")
 }
 
 // withoutV21 removes the v2.1.0 download group and inner rule and restores
@@ -303,4 +321,32 @@ func withoutV21(s string) string {
 		j = strings.Index(s[i+1:], "\nrule-providers:")
 	}
 	return s[:i] + s[i+1+j+1:]
+}
+
+// v2.2.0: a vless-reality self node carries the X25519MLKEM768 key share
+// unless its credential says mlkem off; with it the node needs v1.19.9.
+func TestEmitRealityMLKEM(t *testing.T) {
+	md := mustV4(t, fixtureDoc())
+	text := string(mustCompile(t, md).text)
+	if !strings.Contains(text, "    reality-opts:\n      public-key: \""+strings.Repeat("A", 43)+"\"\n      short-id: \"ab12\"\n      support-x25519mlkem768: true\n") {
+		t.Fatal("reality node without the key share")
+	}
+	doc := fixtureDoc()
+	doc["self_nodes"].([]any)[0].(map[string]any)["node_ref"] = "node_hk_old"
+	old := string(mustCompile(t, mustV4(t, doc)).text)
+	if strings.Contains(old, "support-x25519mlkem768") {
+		t.Fatal("mlkem off still emits the key share")
+	}
+	one := fixtureDoc()
+	one["self_nodes"] = one["self_nodes"].([]any)[:1]
+	one["self_pools"] = []any{map[string]any{"id": "main", "members": []any{"hk1"}}, map[string]any{"id": "ai", "members": []any{"hk1"}}}
+	om := mustV4(t, one)
+	if need, code := CoreRequirement(om); need != MLKEMMinCore || code != "outbound_core_version" {
+		t.Fatalf("requirement %s %s", need, code)
+	}
+	for core, ok := range map[string]bool{"v1.19.8": false, "v1.19.9": true} {
+		if _, err := CompileEnv(om, skeleton(t), Env{CoreChecked: true, Core: core}); (err == nil) != ok {
+			t.Fatalf("%s: %v", core, ErrFindings(err))
+		}
+	}
 }

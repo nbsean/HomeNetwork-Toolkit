@@ -74,8 +74,8 @@ func ProbeProtocols(md Mode) []string {
 
 // OutboundFeatures (v2.2.0) are the self node features whose minimum core
 // is above the base core: "anytls" (the protocol), "xhttp" (vless-ws-tls
-// transport xhttp) and "ca_sha256" (a CA pin, emitted as the TLS
-// fingerprint), sorted and unique. With an unreadable core version (Smart /
+// transport xhttp), "ca_sha256" (a CA pin, emitted as the TLS
+// fingerprint) and "mlkem" (a vless-reality key share), sorted and unique. With an unreadable core version (Smart /
 // alpha builds) each one must pass an in-memory -t probe (Env.OutCaps).
 func OutboundFeatures(md Mode) []string {
 	seen := map[string]bool{}
@@ -90,6 +90,9 @@ func OutboundFeatures(md Mode) []string {
 			}
 			if c.Fields["ca_sha256"] != "" {
 				seen["ca_sha256"] = true
+			}
+			if c.Fields["protocol"] == "vless-reality" && c.Fields["mlkem"] != "off" {
+				seen["mlkem"] = true
 			}
 		}
 	}
@@ -161,6 +164,12 @@ type listenerModel struct {
 // never matches.
 const XHTTPMinCore = "v1.19.34"
 
+// MLKEMMinCore (v2.2.0) gates a vless-reality self node with the
+// X25519MLKEM768 key share (mlkem absent or on): mihomo added
+// reality-opts.support-x25519mlkem768 in v1.19.9 (MetaCubeX/mihomo 5cf0f18).
+// Older cores reject the key; mlkem off keeps such a node on the base core.
+const MLKEMMinCore = "v1.19.9"
+
 // CoreRequirement is the highest minimum core the intent needs: outbound
 // MinCore of every self node protocol and InboundMinCore of every enabled
 // listener protocol (intent.BaseCore when nothing needs more).
@@ -179,6 +188,9 @@ func CoreRequirement(md Mode) (need, finding string) {
 			}
 			if c.Fields["transport"] == "xhttp" || c.Fields["ca_sha256"] != "" {
 				raise(XHTTPMinCore, "outbound_core_version")
+			}
+			if c.Fields["protocol"] == "vless-reality" && c.Fields["mlkem"] != "off" {
+				raise(MLKEMMinCore, "outbound_core_version")
 			}
 		}
 	}

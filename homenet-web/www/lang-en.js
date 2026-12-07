@@ -4,6 +4,11 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "Xray 25 及以上服务端": "Xray 25 or newer server",
+    "Xray 26.9.8 起服务端要求开启": "Xray servers from 26.9.8 require it",
+    "仅很老的 Xray 1.8 服务端": "only very old Xray 1.8 servers",
+    "后量子密钥交换": "Post-quantum key exchange",
+    "开启需要代理内核 1.19.9 及以上": "enabling it needs proxy core 1.19.9 or newer",
     "订阅已更新": "Subscription updated",
     "订阅更新失败": "Subscription update failed",
     "现有节点保持不变": "the current nodes stay",
