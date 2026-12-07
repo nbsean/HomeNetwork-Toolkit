@@ -547,3 +547,44 @@ func TestToolRequestIsSingleLine(t *testing.T) {
 		t.Fatalf("%s", b)
 	}
 }
+
+// notFound is the agent's fs.read answer for a missing path (sanitizeFsError, fs.ErrNotExist).
+func notFound(id int) platform.RPCReply {
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{
+		"content": []any{map[string]any{"type": "text", "text": "file or directory does not exist"}}, "isError": true}})
+	return platform.RPCReply{HTTPCode: 200, ContentType: "application/json", Body: b}
+}
+
+// v2.3.1: the VPS deletes nodes.v1.json with its last node. A missing export
+// is "no node" (online, export cleared from state and cache), never a stale
+// importable copy; any other tool error still keeps the last-known-good copy.
+func TestPullMissingExportClearsCache(t *testing.T) {
+	etc := seedLKG(t)
+	p := goodPanel(t)
+	p.fail = map[string]func(int) platform.RPCReply{"fs.read": notFound}
+	o := pull(t, etc, p, 7)
+	v := o.State.VPS[0]
+	if o.ResultCode != ResultOK || v.Status != StatusOnline || v.Export != nil || !v.ExportFresh || v.Reason != "" || v.LastOKAt == "" {
+		t.Fatalf("result %s vps %+v", o.ResultCode, v)
+	}
+	if _, err := os.Stat(ExportFile(etc, 7)); !os.IsNotExist(err) {
+		t.Fatalf("cached export kept: %v", err)
+	}
+	st, err := LoadState(etc)
+	if err != nil || st.VPS[0].Export != nil {
+		t.Fatalf("state.json still lists the export: %v", err)
+	}
+	// a later pull with the file back imports it again
+	if o := pull(t, etc, goodPanel(t), 7); o.ResultCode != ResultOK || o.State.VPS[0].Export == nil {
+		t.Fatalf("re-pull %s", o.ResultCode)
+	}
+	// a different isError text is not "missing": LKG kept, unknown
+	etc2 := seedLKG(t)
+	p2 := goodPanel(t)
+	p2.fail = map[string]func(int) platform.RPCReply{"fs.read": func(id int) platform.RPCReply {
+		r := notFound(id)
+		r.Body = []byte(strings.Replace(string(r.Body), "does not exist", "permission denied", 1))
+		return r
+	}}
+	assertUnknownKeepsLKG(t, "permission", pull(t, etc2, p2, 7), etc2)
+}
