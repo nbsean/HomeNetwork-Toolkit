@@ -12,7 +12,7 @@
 
 [简体中文](README.md) · **English**
 
-[Quick Start](#quick-start) · [Console Preview](#console-preview) · [Key Features](#key-features) · [Architecture](#architecture) · [Upgrading](#upgrading) · [Security & License](#security-and-backups)
+[Docs](https://nbsean.github.io/HomeNetwork-Toolkit/) · [Quick Start](#quick-start) · [Console Preview](#console-preview) · [Key Features](#key-features) · [Architecture](#architecture) · [Upgrading](#upgrading) · [Security & License](#security-and-backups)
 
 </div>
 

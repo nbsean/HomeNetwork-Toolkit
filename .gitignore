@@ -71,3 +71,8 @@ homenet-web/tests/ui/node_modules
 homenet-web/tests/ui/test-results/
 homenet-web/dist/
 tests/ui/playwright-report/
+
+# VitePress docs build artifacts
+docs/node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
