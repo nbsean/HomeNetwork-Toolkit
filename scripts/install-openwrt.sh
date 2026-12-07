@@ -103,9 +103,15 @@ PKG_CORE="homenet_${VER}-1_${ARCH}.ipk"
 PKG_WEB="homenet-web_${VER}-1_all.ipk"
 PKG_LUCI="luci-app-homenet_${VER}-1_all.ipk"
 
+if [ "$WITH_LUCI" -eq 1 ]; then
+  PKG_LIST="${PKG_CORE}, ${PKG_WEB}, ${PKG_LUCI}"
+else
+  PKG_LIST="${PKG_CORE}, ${PKG_WEB}"
+fi
+
 echo "Detected architecture : ${ARCH}"
 echo "Release tag           : ${TAG}"
-echo "Packages              : ${PKG_CORE}, ${PKG_WEB}$([ "$WITH_LUCI" -eq 1 ] && printf ', %s' "$PKG_LUCI" || true)"
+echo "Packages              : ${PKG_LIST}"
 
 if [ "$DRY_RUN" -eq 1 ]; then
   echo ""
@@ -151,9 +157,13 @@ fi
 echo "Verifying SHA-256 checksums ..."
 (
   cd "$TMPDIR"
-  grep -E "  (${PKG_CORE}|${PKG_WEB}|${PKG_LUCI})$" sha256sums > selected.sha256
-  expected_count=2
-  [ "$WITH_LUCI" -eq 1 ] && expected_count=3
+  if [ "$WITH_LUCI" -eq 1 ]; then
+    grep -E "  (${PKG_CORE}|${PKG_WEB}|${PKG_LUCI})$" sha256sums > selected.sha256
+    expected_count=3
+  else
+    grep -E "  (${PKG_CORE}|${PKG_WEB})$" sha256sums > selected.sha256
+    expected_count=2
+  fi
   actual_count="$(wc -l < selected.sha256 | tr -d ' ')"
   if [ "$actual_count" -ne "$expected_count" ]; then
     echo "ERROR: expected ${expected_count} checksum entries in sha256sums, found ${actual_count}" >&2

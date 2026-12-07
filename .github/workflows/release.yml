@@ -189,9 +189,9 @@ jobs:
 
           | 架构后缀 | 适用设备参考 |
           |---|---|
-          | \`aarch64_cortex-a53\` | 常见 ARM64 路由器（MT7981 / MT7986 / RPi 等） |
+          | \`aarch64_cortex-a53\` | 常见 Cortex-A53 ARM64 路由器（MT7981 / MT7986 / 树莓派 3 等） |
           | \`aarch64_cortex-a53_neon-vfpv4\` | OpenWrt 23.05 的 IPQ53xx 机型（部分 GL.iNet 型号） |
-          | \`aarch64_generic\` | 通用 ARM64 OpenWrt 固件 |
+          | \`aarch64_generic\` | 通用 ARM64 OpenWrt 固件（含树莓派 4 等非 A53 ARM64 设备） |
           | \`x86_64\` | x86 软路由 / 虚拟机 |
 
           \`\`\`sh
