@@ -168,24 +168,25 @@ jobs:
           cat <<EOF > "$RUNNER_TEMP/release-notes.md"
           ## HomeNetwork-Toolkit ${TAG}
 
-          包含软件包：\`homenet\` \`${VER}-1\`、\`homenet-web\` \`${VER}-1\`、\`luci-app-homenet\` \`${VER}-1\`。请使用同一条 \`opkg install\` 命令同步升级三件套。
+          包版本：\`homenet\` ${VER}-1，\`homenet-web\` ${VER}-1，\`luci-app-homenet\` ${VER}-1（依赖 \`homenet (>= 2.1.0)\`）。请使用同一条 \`opkg install\` 命令同步升级三件套。
 
-          ### ✨ 本次更新
+          ### homenet
 
-          - （在此补充本版本变更要点）
+          - （在此补充后端变更要点）
 
-          <details>
-          <summary>English Release Notes</summary>
+          ### homenet-web
 
-          - (Add English release notes here.)
+          - （在此补充控制台变更要点）
 
-          </details>
+          ### 其他
+
+          - （在此补充文档、脚本或 CI 变更要点）
 
           ---
 
-          ### 📦 安装与架构选包
+          ### 安装
 
-          先在路由器执行 \`opkg print-architecture\` 确认架构，再下载对应 \`homenet\` 包与两个 \`all\` 包：
+          先在路由器执行 \`opkg print-architecture\` 确认架构，再下载对应的 \`homenet\` 包与两个 \`all\` 包：
 
           | 架构后缀 | 适用设备参考 |
           |---|---|
@@ -200,24 +201,19 @@ jobs:
             ./luci-app-homenet_${VER}-1_all.ipk
           \`\`\`
 
-          > [!WARNING]
-          > 请勿在 \`opkg install\` 中添加任何 \`--force-*\` 参数。
+          不要加任何 \`--force-*\` 参数。也可以用 \`scripts/install-openwrt.sh\` 自动选包并校验。
 
-          ---
-
-          ### 🔐 校验与可复现构建
+          ### 校验与可复现构建
 
           \`\`\`sh
           sha256sum -c sha256sums
           \`\`\`
 
-          Draft created by the reproducible release workflow (two offline builds, byte-identical A == B). Review the assets and release notes before publishing.
+          本草稿由离线可复现发布流程生成（两次独立构建逐字节一致 A == B）；发布前请核对附件与变更说明。
 
-          ### 📄 许可与源码声明 / License & Corresponding Source
+          ### 许可与源码
 
-          - 本版本以 **GPL-3.0-or-later** 协议分发，完整许可文本见本页附件 \`LICENSE\`（亦随 \`homenet\` 包安装至 \`/usr/share/doc/homenet/\`）。
-          - 预编译二进制静态链接的第三方组件（Go 标准库 \`BSD-3-Clause\`、\`go.yaml.in/yaml/v3\` \`MIT AND Apache-2.0\`）许可与声明原文见本页附件 \`THIRD_PARTY_NOTICES.md\`。
-          - 对应源代码（Corresponding Source）及可复现构建脚本（\`scripts/release-build.sh\`）即本页提供的 \`Source code\` 压缩包与 Tag \`${TAG}\`。
+          以 GPL-3.0-or-later 授权（见附件 \`LICENSE\`，亦随 \`homenet\` 包安装至 \`/usr/share/doc/homenet/\`）；静态链接的第三方组件许可与声明见附件 \`THIRD_PARTY_NOTICES.md\`；对应源码及构建脚本（\`scripts/release-build.sh\`）即本页的 Source code 压缩包与标签 \`${TAG}\`。
           EOF
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" \
             --notes-file "$RUNNER_TEMP/release-notes.md" \
