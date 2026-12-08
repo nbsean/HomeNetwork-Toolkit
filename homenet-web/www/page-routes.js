@@ -164,7 +164,7 @@
           usesBlock(d) +
           '<h3 class="card-title sub-head">全部落地池（' + d.self_pools.length + '）</h3>' +
           (spof
-            ? '<div class="notice amber" style="margin-bottom:14px;"><span><strong>relay_spof 单点风险：</strong>所有「经中转」的落地池都经由同一个上游订阅（' +
+            ? '<div class="notice amber" style="margin-bottom:14px;"><span><strong>中转单点风险：</strong>所有「经中转」的落地池都经由同一个上游订阅（' +
                 esc((d.subs.find(a => a.id === d.self_pools.find(p => p.mode === 'relay').via) || { label: '?' }).label) + '）。该订阅故障时所有中转线路会同时中断；建议把中转方式改为「自动」（多订阅故障切换）。应用前需要在确认弹窗中勾选知晓。</span></div>'
             : '') +
           '<div class="row-list">' + d.self_pools.map((p, i) =>
@@ -677,7 +677,7 @@
     openModal('添加上游订阅',
       '<div class="field"><label class="field-label" for="inpApLabel">显示名称</label><input class="input" id="inpApLabel" placeholder="例如：备用订阅" maxlength="32"></div>' +
       '<div class="field"><label class="field-label" for="inpApUrl">订阅链接（只写，保存后不回显）</label><input class="input" id="inpApUrl" type="password" placeholder="以 https 开头的订阅链接（sub.example.invalid）" autocomplete="off">' +
-        '<div class="field-hint">保存时经 secret_set 写入路由器；界面只显示主机名掩码与指纹前缀。</div><div class="field-err" id="apErr" style="display:none;"></div></div>',
+        '<div class="field-hint">保存后仅写入路由器凭据库；界面只显示主机名掩码与指纹前缀。</div><div class="field-err" id="apErr" style="display:none;"></div></div>',
       '<button type="button" class="btn" id="apCancel">取消</button><button type="button" class="btn primary" id="apSave">保存到草稿</button>',
       () => {
         $('apCancel').addEventListener('click', closeModal);

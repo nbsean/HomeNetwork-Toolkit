@@ -618,7 +618,7 @@
         '<div class="dirty-bar-inner">' +
           '<div style="display:flex;align-items:center;gap:8px;min-width:0;">' +
             '<span class="dot amber"></span>' +
-            '<span>' + (busy ? '正在生效，请等待完成…' : '有 <strong>' + n + '</strong> 项修改未生效' + (spof ? ' · <span style="color:var(--amber);">含 relay_spof 告警</span>' : '')) + '</span>' +
+            '<span>' + (busy ? '正在生效，请等待完成…' : '有 <strong>' + n + '</strong> 项修改未生效' + (spof ? ' · <span style="color:var(--amber);">含单点中转风险</span>' : '')) + '</span>' +
           '</div>' +
           '<div class="dirty-actions">' +
             '<button type="button" class="btn sm" id="btnDiscardDraft"' + (busy ? ' disabled' : '') + '>放弃修改</button>' +
@@ -777,7 +777,7 @@
       const n = nChanges;
       $('modalBody').innerHTML = stepper(2) +
         '<div class="notice green" style="margin-bottom:14px;">预检通过 · 候选代际 <strong class="mono">' + esc(cand) + '</strong></div>' +
-        '<div class="table-wrap" style="margin-bottom:14px;"><table class="clean-table"><thead><tr><th style="width:130px;">变更维度</th><th>预检摘要（render_report）</th></tr></thead><tbody>' +
+        '<div class="table-wrap" style="margin-bottom:14px;"><table class="clean-table"><thead><tr><th style="width:130px;">变更维度</th><th>预检摘要</th></tr></thead><tbody>' +
           (hasCap('network_preset') ? '<tr><td>网络预设</td><td>' + esc((PRESETS[d.general.network_preset || 'standard'] || {}).zh || '—') + '</td></tr>' : '') +
           '<tr><td>上游订阅</td><td>' + (report.subs ? esc(report.subs) + ' 个订阅源' : '0 · 纯自建模式（无订阅兜底组）') + '</td></tr>' +
           '<tr><td>自建落地</td><td>' + esc(report.self_nodes) + ' 个节点 · ' + esc(report.self_pools) + ' 个落地池</td></tr>' +
@@ -786,8 +786,8 @@
         '</tbody></table></div>' +
         (report.can_apply ? '' : '<div class="notice red" style="margin-bottom:10px;"><span>预检发现阻断项，无法应用；请先修正草稿。</span></div>') +
         (spof
-          ? '<div class="notice amber" style="margin-bottom:10px;"><span><strong>relay_spof：</strong>全部中转池经由同一个上游订阅，该订阅故障会同时中断所有中转线路。</span></div>' +
-            '<label class="check-pill block" style="margin-bottom:12px;"><input type="checkbox" id="chkSpofAck"' + (ack ? ' checked' : '') + '><span>我已知晓 relay_spof 单点风险，仍然应用</span></label>'
+          ? '<div class="notice amber" style="margin-bottom:10px;"><span><strong>中转单点风险：</strong>全部中转池经由同一个上游订阅，该订阅故障会同时中断所有中转线路。</span></div>' +
+            '<label class="check-pill block" style="margin-bottom:12px;"><input type="checkbox" id="chkSpofAck"' + (ack ? ' checked' : '') + '><span>我已知晓中转单点风险，仍然应用</span></label>'
           : '') +
         '<div class="notice red"><span><strong>断网提醒：</strong>应用将重启代理内核，全屋网络会中断约 <strong>10–40 秒</strong>（视路由器性能与订阅数量）。若健康检查失败，将自动恢复到 <span class="mono">' + esc(S.generation || '应用前的配置') + '</span>（额外中断约 10–20 秒）。期间请勿关闭此页面或断电。</span></div>' +
         (hasCap('adopt') ? '<div class="field-hint" style="margin-top:8px;">只改订阅、节点、策略组或规则时，路由器会尝试不重启直接重新加载（不中断网络）；其余改动按上述方式重启。</div>' +
@@ -805,7 +805,7 @@
         S.submitting = true;
         closeModal();
         renderDirtyBar();
-        runTask('应用策略代际 ' + cand + '（task_start_apply）', 'task_start_apply', params, {
+        runTask('应用配置 ' + cand, 'task_start_apply', params, {
           keepDraft: (snap) => !!(snap.result && snap.result.code === 'APPLY_FAILED_RESTORED'),
           onDone: (snap) => {
             if (snap.result && snap.result.code === 'APPLY_FAILED_RESTORED') {

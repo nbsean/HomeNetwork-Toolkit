@@ -54,7 +54,7 @@
       });
     }
     openModal('录入节点凭据',
-      '<div class="notice" style="margin-bottom:12px;"><span>重新录入整条节点凭据（经 <span class="mono">secret_set</span> 写入路由器，覆盖原值）。所有字段只写不回显；可选的 <span class="mono">ca_sha256</span> 用于固定自签或私有 CA。</span></div>' +
+      '<div class="notice" style="margin-bottom:12px;"><span>重新录入整条节点凭据（直接覆盖路由器凭据库中的原值）。所有字段只写不回显；可选的 <span class="mono">ca_sha256</span> 用于固定自签或私有 CA。</span></div>' +
       '<div class="field"><label class="field-label" for="caRef">节点凭据</label><select class="select" id="caRef">' +
         nodes.map(s => '<option value="' + esc(s.ref) + '">' + esc(s.ref) + '</option>').join('') + '</select></div>' +
       '<div class="field"><label class="field-label" for="nfProto">协议</label><select class="select" id="nfProto">' +
@@ -242,7 +242,7 @@
         go.addEventListener('click', () => {
           go.disabled = true;
           closeModal();
-          runTask('接管现有配置（task_start_adopt）', 'task_start_adopt', { confirm: rep.confirm }, {
+          runTask('接管现有配置', 'task_start_adopt', { confirm: rep.confirm }, {
             onDone: (snap) => { if (snap.state === 'ok') toast('已接管：现在由本工具管理'); else toast('接管未完成，已恢复原配置：' + (snap.reason ? reasonText(snap.reason) : (snap.result_code || snap.state))); }
           }).catch(showError);
         });
@@ -282,13 +282,13 @@
           ? '<section class="card" id="cardAcme"><div class="card-head"><div><div class="card-title-row"><h2 class="card-title">自有域名证书（ACME）</h2>' +
                 '<span class="pill' + (ac.cls ? ' ' + ac.cls : '') + '" id="acmeState">' + esc(ac.state) + '</span></div>' +
                 '<div class="card-sub">CDN 源站证书由 VPS 上的定时器自动续期；此处可手动触发一次续期</div>' +
-                '<div class="card-sub" id="acmeScope">状态为本次会话内最近一次续期结果；刷新页面后清空</div></div></div>' +
+                '<div class="card-sub" id="acmeScope">仅展示本次打开页面后的续期记录，刷新后清空</div></div></div>' +
               (ac.hosts.length
                 ? '<div class="row-list">' + ac.hosts.map((h, i) =>
                     '<div class="item-row"><div class="item-main"><div class="item-title"><span class="mono">' + esc(h.host) + '</span></div>' +
                       '<div class="item-meta">VPS #' + esc(h.vps_id) + (ac.last && ac.last.at ? ' · 本次会话内最近一次续期结果：' + esc(ac.last.result_code || ac.last.state) + '（' + esc(ac.last.at) + '）' : '') + '</div></div>' +
                       '<div class="item-actions"><button type="button" class="btn sm btn-renew" data-idx="' + i + '">立即续期</button></div></div>').join('') + '</div>'
-                : '<div class="card-sub">尚无使用自有域名的 CDN 节点；部署「VLESS + TLS 经 CDN」后会出现在这里。</div>') +
+                : '<div class="card-sub">尚无使用自有域名的 CDN 节点；部署 VLESS + TLS 自有域名节点后会出现在这里。</div>') +
             '</section>'
           : '') +
 
@@ -303,7 +303,7 @@
         '<details class="maint-more" id="maintMore"' + (S.maintMore ? ' open' : '') + '><summary class="maint-more-sum">更多维护项（CA 指纹、地理数据、控制台入口、凭据）</summary><div class="maint-more-body">' +
         (hasCap('ca_fingerprint')
           ? '<section class="card" id="cardCa"><div class="card-head"><div><h2 class="card-title">节点 CA 指纹（可选）</h2>' +
-                '<div class="card-sub">节点使用自签或私有 CA 时，在节点凭据中写入 ca_sha256 以固定 TLS 证书；只写不回显</div></div>' +
+                '<div class="card-sub">节点使用自签或私有 CA 时，可在凭据中写入证书指纹（ca_sha256）以固定信任；只写不回显</div></div>' +
                 '<div class="item-actions"><button type="button" class="btn sm" id="btnCaReplace"' + (pinCount ? '' : ' disabled') + '>录入节点凭据</button></div></div>' +
               '<div class="card-sub">支持的协议：' + esc(capList('ca_fingerprint_protocols').map(p => H.NODE_PROTO_ZH[p] || p).join('、') || '—') + '</div>' +
             '</section>'

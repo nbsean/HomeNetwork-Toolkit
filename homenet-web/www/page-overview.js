@@ -40,7 +40,7 @@
     const f = S.lastFailure;
     if (!f) return '';
     return '<section class="card" style="border-color:var(--red-border);">' +
-      '<div class="card-head"><div><div class="card-title-row"><h2 class="card-title">上次应用失败 · 已自动恢复</h2><span class="pill red">APPLY_FAILED_RESTORED</span></div>' +
+      '<div class="card-head"><div><div class="card-title-row"><h2 class="card-title">上次应用失败 · 已自动恢复</h2><span class="pill red">已自动回滚</span></div>' +
       '<div class="card-sub">现网已回到 <span class="mono">' + esc(f.restored_generation) + '</span>，草稿保留未丢失</div></div>' +
       '<div class="item-actions"><button type="button" class="btn sm" id="btnShowAttr">查看归因</button><button type="button" class="btn ghost sm" id="btnDismissAttr">忽略</button></div></div>' +
       '</section>';
@@ -99,11 +99,11 @@
               /* v2.4.x: the audit result as a badge on the button */
               ' <span class="pill ' + (au.error ? '' : (au.fail ? 'red' : (au.warn ? 'amber' : 'green'))) + '" id="auditBadge">' + (au.error ? '未知' : (au.fail ? '失败' : (au.warn ? '告警' : '通过'))) + '</span></button>' +
           '</div>' +
-          '<div class="notice amber" id="probeCdNote" style="margin-top:12px;display:none;"><span>路由器限制探活频率：60 秒内仅允许一次。冷却时间以路由器返回的 <span class="mono">retry_after_s</span> 为准。</span></div>' +
+          '<div class="notice amber" id="probeCdNote" style="margin-top:12px;display:none;"><span>路由器限制探活频率：60 秒内仅允许一次，冷却倒计时以路由器返回时间为准。</span></div>' +
         '</section>' +
 
         (S.auditOpen
-          ? '<section class="card"><div class="card-head"><div><h3 class="card-title">策略安全审计明细</h3><div class="card-sub">只读核验报告（audit_v4 · 按严重度排序）</div></div>' +
+          ? '<section class="card"><div class="card-head"><div><h3 class="card-title">策略安全审计明细</h3><div class="card-sub">只读核验报告 · 按严重度排序</div></div>' +
               '<span class="pill ' + au.cls + '" id="auditPill">' + esc(au.text) + '</span></div>' +
               (au.error ? '<div class="notice red" id="auditErr"><span>无法读取审计报告，合规状态未知（不视为通过）。请稍后刷新重试。</span></div>' : '<div class="table-wrap"><table class="clean-table"><thead><tr><th style="width:170px;">检查项</th><th style="width:80px;">状态</th><th>说明</th></tr></thead><tbody>' +
                 S.findings.map(f => '<tr><td class="mono">' + esc(f.id) + '</td><td><span class="pill ' + (f.status === 'pass' ? 'green' : (f.status === 'warn' ? 'amber' : 'red')) + '">' +
@@ -117,7 +117,7 @@
     if (sel) sel.addEventListener('change', () => { S.probeScope = sel.value; });
     $('btnProbeNow').addEventListener('click', () => {
       const p = scopes.length ? { scope: S.probeScope } : {};
-      runTask('立即探活（task_start_probe）', 'task_start_probe', p).catch((e) => {
+      runTask('立即探活', 'task_start_probe', p).catch((e) => {
         if (e.code === 'E_RATE_LIMIT' && e.retry_after_s) { startCooldown(e.retry_after_s); toast('探活冷却中，' + e.retry_after_s + ' 秒后可再次探活'); }
         else showError(e);
       });
