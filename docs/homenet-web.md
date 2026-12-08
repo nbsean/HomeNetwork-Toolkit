@@ -12,7 +12,7 @@ opkg install homenet_*.ipk                    # 后端（已安装可跳过）
 opkg install homenet-web_*_all.ipk
 ```
 
-依赖：`uhttpd`、`uhttpd-mod-ubus`、`rpcd`、`homenet (>= 2.3.0)`。安装脚本会重载 rpcd（加载新的 ACL）、启用并启动服务。浏览器打开 `http://<路由器 LAN 地址>:8090/`，用路由器账户登录（默认用户名 `root`，可修改）。
+依赖：`uhttpd`、`uhttpd-mod-ubus`、`rpcd`、`homenet (>= 2.3.2)`。安装脚本会重载 rpcd（加载新的 ACL）、启用并启动服务。浏览器打开 `http://<路由器 LAN 地址>:8090/`，用路由器账户登录（默认用户名 `root`，可修改）。
 
 ## 端口与 UCI
 

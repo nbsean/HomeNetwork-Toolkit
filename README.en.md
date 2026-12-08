@@ -68,13 +68,13 @@
 
 ### 1. Download & Install (Recommended)
 
-Download the prebuilt IPKs (with `sha256sums`) for the current release **`v2.3.1`** from [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest), copy them to your router, and install all three together:
+Download the prebuilt IPKs (with `sha256sums`) for the current release **`v2.3.2`** from [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest), copy them to your router, and install all three together:
 
 ```sh
 # Check your router architecture first: opkg print-architecture
-opkg install ./homenet_2.3.1-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_2.3.1-1_all.ipk \
-  ./luci-app-homenet_2.3.1-1_all.ipk
+opkg install ./homenet_2.3.2-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_2.3.2-1_all.ipk \
+  ./luci-app-homenet_2.3.2-1_all.ipk
 ```
 
 > [!TIP]
@@ -83,7 +83,7 @@ opkg install ./homenet_2.3.1-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # preview resolved version, arch, and package URLs
-> sh install-openwrt.sh             # install (optional: --version v2.3.1 / --no-luci)
+> sh install-openwrt.sh             # install (optional: --version v2.3.2 / --no-luci)
 > ```
 
 - **`homenet`** (required): static Go single binary (CLI + rpcd ubus backend), zero extra IPK dependencies.
@@ -173,7 +173,7 @@ flowchart TD
 | `homenet` | `CGO_ENABLED=0` static single binary at `/usr/bin/homenet`; also runs as the rpcd ubus backend when invoked via `/usr/libexec/rpcd/homenet` |
 | `homenet-web` | Standalone offline SPA served by a LAN-only `uhttpd` over same-origin `/ubus`, independent of LuCI (see [docs/homenet-web.md](docs/homenet-web.md)) |
 | `luci-app-homenet` | Dual LuCI 1 (Lua) / LuCI 2 (JS) shell; embeds the full console on LuCI 2 and provides a status card + launcher on LuCI 1 |
-| Interface Contract | Contract 3 (v2.0.0+): unified JSON `envelope` (`code` / `detail_code`) across ubus and CLI; see [contracts/](contracts/README.md). `homenet-web` requires `homenet (>= 2.3.0)`, `luci-app-homenet` requires `homenet (>= 2.1.0)` |
+| Interface Contract | Contract 3 (v2.0.0+): unified JSON `envelope` (`code` / `detail_code`) across ubus and CLI; see [contracts/](contracts/README.md). `homenet-web` requires `homenet (>= 2.3.2)`, `luci-app-homenet` requires `homenet (>= 2.1.0)` |
 | Managed Detection | Determined by `/etc/homenet/intent.json` (overridable via `HOMENET_ETC`): absent means unmanaged (`sync` / `apply` refuse to write; console offers Adopt or Create) |
 
 <details>
