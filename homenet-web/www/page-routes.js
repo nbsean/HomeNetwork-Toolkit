@@ -93,7 +93,13 @@
       else if (days <= SUB_WARN_DAYS) pills.push(['amber', days + ' 天后到期']);
     }
     if (s.nodes === 0) pills.push(['red', '没有节点']);
-    return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '">' + pills.map(p => '<span class="pill ' + p[0] + '">' + esc(p[1]) + '</span> ').join('') + esc(parts.join(' · ')) + '</div>';
+    /* v2.4.x: a compact traffic bar when the provider reports a total (amber below 10 % left) */
+    let bar = '';
+    if (s.total > 0) {
+      const used = Math.max(0, (s.upload > 0 ? s.upload : 0) + (s.download > 0 ? s.download : 0));
+      bar = '<div class="bar-track sub-bar"><div class="bar-fill' + ((s.total - used) / s.total <= SUB_WARN_LEFT ? ' amber' : '') + '" style="width:' + Math.min(100, Math.round(used / s.total * 100)) + '%;"></div></div>';
+    }
+    return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '">' + pills.map(p => '<span class="pill ' + p[0] + '">' + esc(p[1]) + '</span> ').join('') + esc(parts.join(' · ')) + bar + '</div>';
   }
   function subUpdate(id) {
     const ap = S.draft.subs.find(a => a.id === id) || { label: id };
@@ -158,7 +164,7 @@
           usesBlock(d) +
           '<h3 class="card-title sub-head">全部落地池（' + d.self_pools.length + '）</h3>' +
           (spof
-            ? '<div class="notice amber" style="margin-bottom:14px;"><span><strong>relay_spof 单点风险：</strong>所有「经中转」的落地池都经由同一个上游订阅（' +
+            ? '<div class="notice amber" style="margin-bottom:14px;"><span><strong>中转单点风险：</strong>所有「经中转」的落地池都经由同一个上游订阅（' +
                 esc((d.subs.find(a => a.id === d.self_pools.find(p => p.mode === 'relay').via) || { label: '?' }).label) + '）。该订阅故障时所有中转线路会同时中断；建议把中转方式改为「自动」（多订阅故障切换）。应用前需要在确认弹窗中勾选知晓。</span></div>'
             : '') +
           '<div class="row-list">' + d.self_pools.map((p, i) =>
@@ -201,7 +207,14 @@
     document.querySelectorAll('.btn-sub-update').forEach(b => b.addEventListener('click', () => subUpdate(b.dataset.id)));
     $('btnAddRule').addEventListener('click', () => openRule(-1));
     const rq = $('ruleQ'), rt = $('ruleT'), rm = $('btnRulesMore');
-    if (rq) rq.addEventListener('input', () => { RF.q = rq.value; const p = rq.selectionStart; render(); const n = $('ruleQ'); if (n) { n.focus(); n.setSelectionRange(p, p); } });
+    /* v2.4.x: no re-render while an IME composes (it would break the pinyin); filter once the word is in */
+    if (rq) {
+      const apply = () => { RF.q = rq.value; const p = rq.selectionStart; render(); const n = $('ruleQ'); if (n) { n.focus(); n.setSelectionRange(p, p); } };
+      let ime = false;   /* per element: a field rebuilt during a composition starts clean */
+      rq.addEventListener('compositionstart', () => { ime = true; });
+      rq.addEventListener('compositionend', () => { ime = false; apply(); });
+      rq.addEventListener('input', (e) => { if (!ime && !e.isComposing) apply(); });
+    }
     if (rt) rt.addEventListener('change', () => { RF.t = rt.value; render(); });
     if (rm) rm.addEventListener('click', () => { RF.open = true; render(); });
     if (hasCap('rule_sets_inline')) wireRuleSets(d);
@@ -217,12 +230,21 @@
     }));
     document.querySelectorAll('input[name="preset"]').forEach(r => r.addEventListener('change', () => { d.general.network_preset = r.value; render(); }));
     const ps = $('btnPureSelf');
-    if (ps) ps.addEventListener('click', () => {
-      d.subs = []; d.sub_primary = '';
-      d.self_pools.forEach(p => { if (p.mode === 'relay') { p.mode = 'direct'; delete p.via; } });
-      toast('已切换为纯自建草稿：中转池已改为直连');
-      render();
-    });
+    /* v2.4.x: an explicit confirmation before the draft loses every subscription */
+    if (ps) ps.addEventListener('click', () => openModal('切换为纯自建',
+      '<div class="notice amber"><span>将在草稿中：</span><ul>' +
+        '<li>删除全部上游订阅（当前 ' + d.subs.length + '）</li>' +
+        '<li>经订阅中转的落地池全部改为直连</li>' +
+        '<li>没有订阅兜底：自建节点全部不可用时，境外访问会中断（fail-closed），不会回落到订阅</li></ul></div>' +
+        '<div class="field-hint" style="margin-top:10px;">只改草稿，「检查并生效」前不会影响路由器；可用「放弃修改」撤销。</div>',
+      '<button type="button" class="btn" data-close id="psCancel">取消</button><button type="button" class="btn danger" id="psGo">确认切换</button>',
+      () => $('psGo').addEventListener('click', () => {
+        d.subs = []; d.sub_primary = '';
+        d.self_pools.forEach(p => { if (p.mode === 'relay') { p.mode = 'direct'; delete p.via; } });
+        closeModal();
+        toast('已切换为纯自建草稿：中转池已改为直连');
+        render();
+      })));
     $('btnAddSub').addEventListener('click', openAddSub);
     document.querySelectorAll('.btn-del-ap').forEach(b => b.addEventListener('click', () => {
       const ap = d.subs[Number(b.dataset.idx)];
@@ -655,7 +677,7 @@
     openModal('添加上游订阅',
       '<div class="field"><label class="field-label" for="inpApLabel">显示名称</label><input class="input" id="inpApLabel" placeholder="例如：备用订阅" maxlength="32"></div>' +
       '<div class="field"><label class="field-label" for="inpApUrl">订阅链接（只写，保存后不回显）</label><input class="input" id="inpApUrl" type="password" placeholder="以 https 开头的订阅链接（sub.example.invalid）" autocomplete="off">' +
-        '<div class="field-hint">保存时经 secret_set 写入路由器；界面只显示主机名掩码与指纹前缀。</div><div class="field-err" id="apErr" style="display:none;"></div></div>',
+        '<div class="field-hint">保存后仅写入路由器凭据库；界面只显示主机名掩码与指纹前缀。</div><div class="field-err" id="apErr" style="display:none;"></div></div>',
       '<button type="button" class="btn" id="apCancel">取消</button><button type="button" class="btn primary" id="apSave">保存到草稿</button>',
       () => {
         $('apCancel').addEventListener('click', closeModal);

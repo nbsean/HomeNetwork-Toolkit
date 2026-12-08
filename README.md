@@ -49,7 +49,7 @@
   <img alt="线路与分流（订阅状态、网络预设、策略管理）" src="docs/assets/console-routes.png" width="92%">
 </p>
 <p align="center">
-  <img alt="维护与同步（节点面板、VPS 一键部署、ACME 续期、快照回滚）" src="docs/assets/console-maintenance.png" width="92%">
+  <img alt="维护与同步（节点面板、VPS 节点管理、ACME 续期、快照回滚）" src="docs/assets/console-maintenance.png" width="92%">
 </p>
 </details>
 
@@ -68,13 +68,13 @@
 
 ### 1. 下载并安装（推荐）
 
-从 [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest) 下载当前正式版本 **`v2.4.0`** 对应架构的 IPK（附 `sha256sums` 校验），复制到路由器后一条命令安装：
+从 [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest) 下载当前正式版本 **`v2.4.1`** 对应架构的 IPK（附 `sha256sums` 校验），复制到路由器后一条命令安装：
 
 ```sh
 # 先在路由器确认架构：opkg print-architecture
-opkg install ./homenet_2.4.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_2.4.0-1_all.ipk \
-  ./luci-app-homenet_2.4.0-1_all.ipk
+opkg install ./homenet_2.4.1-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_2.4.1-1_all.ipk \
+  ./luci-app-homenet_2.4.1-1_all.ipk
 ```
 
 > [!TIP]
@@ -83,7 +83,7 @@ opkg install ./homenet_2.4.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # 预演：查看识别出的版本、架构与下载清单
-> sh install-openwrt.sh             # 正式安装（可选：--version v2.4.0 / --no-luci）
+> sh install-openwrt.sh             # 正式安装（可选：--version v2.4.1 / --no-luci）
 > ```
 
 - **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件），无额外 IPK 依赖。
@@ -161,7 +161,7 @@ flowchart TD
 
     BIN --> ETC["/etc/homenet/<br/>intent.json + secrets.yaml<br/>→ 编译器 → 暂存代际 g4-…"]
     BIN --> ADOPT["未接管模式<br/>只读预览 / 接管 / 新建"]
-    BIN --> NEZHA["Nezha V2 面板<br/>只读拉取 / VPS 一键部署"]
+    BIN --> NEZHA["Nezha V2 面板<br/>只读拉取 / VPS 节点管理"]
 
     ETC --> TXN["事务引擎<br/>快照 → 停服/热重载 → 发布 → 探活 → 提交/自动回滚"]
     ADOPT --> TXN

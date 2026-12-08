@@ -29,7 +29,7 @@ curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetw
 # 1. 预演：确认解析出的版本、架构与下载清单
 sh install-openwrt.sh --dry-run
 
-# 2. 正式安装（可选：--version v2.4.0 / --no-luci）
+# 2. 正式安装（可选：--version v2.4.1 / --no-luci）
 sh install-openwrt.sh
 ```
 
@@ -40,9 +40,9 @@ sh install-openwrt.sh
 ```sh
 # 确认架构：opkg print-architecture
 sha256sum -c sha256sums --ignore-missing
-opkg install ./homenet_2.4.0-1_<arch>.ipk \
-  ./homenet-web_2.4.0-1_all.ipk \
-  ./luci-app-homenet_2.4.0-1_all.ipk
+opkg install ./homenet_2.4.1-1_<arch>.ipk \
+  ./homenet-web_2.4.1-1_all.ipk \
+  ./luci-app-homenet_2.4.1-1_all.ipk
 ```
 
 - **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件）。
@@ -75,7 +75,7 @@ homenet tidy            # 预览并清理接管引入的重复规则
 ## 5. 升级注意事项
 
 ::: danger 切勿使用 `--force-*`
-升级软件包时直接执行 `opkg install` 同时升级三个包，**不要**加任何 `--force-*` 参数；若遇到依赖报错，请确认 `homenet-web`（需 `homenet >= 2.3.0`）与后端版本匹配。
+升级软件包时直接执行 `opkg install` 同时升级三个包，**不要**加任何 `--force-*` 参数；若遇到依赖报错，请确认 `homenet-web`（需 `homenet >= 2.3.2`）与后端版本匹配。
 :::
 
 - **sysupgrade**：`homenet` 安装了 `/lib/upgrade/keep.d/homenet`，系统升级时会自动保留 `/etc/homenet/` 中的意图与凭据库。

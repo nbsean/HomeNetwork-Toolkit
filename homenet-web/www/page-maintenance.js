@@ -54,7 +54,7 @@
       });
     }
     openModal('录入节点凭据',
-      '<div class="notice" style="margin-bottom:12px;"><span>重新录入整条节点凭据（经 <span class="mono">secret_set</span> 写入路由器，覆盖原值）。所有字段只写不回显；可选的 <span class="mono">ca_sha256</span> 用于固定自签或私有 CA。</span></div>' +
+      '<div class="notice" style="margin-bottom:12px;"><span>重新录入整条节点凭据（直接覆盖路由器凭据库中的原值）。所有字段只写不回显；可选的 <span class="mono">ca_sha256</span> 用于固定自签或私有 CA。</span></div>' +
       '<div class="field"><label class="field-label" for="caRef">节点凭据</label><select class="select" id="caRef">' +
         nodes.map(s => '<option value="' + esc(s.ref) + '">' + esc(s.ref) + '</option>').join('') + '</select></div>' +
       '<div class="field"><label class="field-label" for="nfProto">协议</label><select class="select" id="nfProto">' +
@@ -242,7 +242,7 @@
         go.addEventListener('click', () => {
           go.disabled = true;
           closeModal();
-          runTask('接管现有配置（task_start_adopt）', 'task_start_adopt', { confirm: rep.confirm }, {
+          runTask('接管现有配置', 'task_start_adopt', { confirm: rep.confirm }, {
             onDone: (snap) => { if (snap.state === 'ok') toast('已接管：现在由本工具管理'); else toast('接管未完成，已恢复原配置：' + (snap.reason ? reasonText(snap.reason) : (snap.result_code || snap.state))); }
           }).catch(showError);
         });
@@ -250,7 +250,7 @@
   }
 
   function renderMaintenance() {
-    const nz = S.nezha || { vps: [], lkg_at: '—', configured: false };
+    const nz = S.nezha || { vps: [], lkg_at: '', configured: false };
     const c = caps();
     const ac = acmeView();
     const pinCount = S.secrets.filter(s => s.type === 'node').length;
@@ -263,39 +263,32 @@
 
         nezhaCard() +
         '<section class="card"><div class="card-head"><div><h2 class="card-title">VPS 节点管理与同步</h2>' +
-            '<div class="card-sub">日常拉取仅用只读 PAT；部署使用一次性 PAT 内存直传 · 最近拉取 ' + esc(nz.lkg_at) + '</div></div>' +
+            '<div class="card-sub">日常拉取仅用只读 PAT；部署使用一次性 PAT 内存直传 · 最近拉取 ' + esc(nz.lkg_at ? fmtAt(nz.lkg_at) : '—') + '</div></div>' +
             '<div class="item-actions"><button type="button" class="btn sm" id="btnPull">立即拉取状态</button>' +
             '</div></div>' +
           (nz.vps.length ? '' : '<div class="card-sub">' + (nz.configured ? '白名单内暂无服务器。' : '尚未配置节点面板，或尚未拉取。') + '</div>') +
           '<div class="row-list">' + nz.vps.map(v =>
             '<div class="item-row vps-row"><div class="item-main"><div class="item-title"><span class="dot ' + ({ online: 'green', offline: 'red' }[v.status] || 'amber') + '"></span>' +
               '<span>#' + esc(v.id) + (v.name ? ' ' + esc(v.name) : '') + '</span><span class="pill ' + ({ online: 'green', offline: 'red' }[v.status] || 'amber') + '"' + (v.status === 'unknown' && v.reason ? ' title="' + esc(reasonText(v.reason)) + '"' : '') + '>' + ({ online: '在线', offline: '离线' }[v.status] || '状态未知') + '</span>' +
-                (v.status === 'unknown' && v.reason ? '<span class="item-meta">' + esc(reasonText(v.reason)) + '</span>' : '') + '</div>' +
-              '<div class="item-meta">' + esc(v.load) + ' · 受管服务：' + esc(v.managed.length ? v.managed.map(p => PROTO_ZH[p] || p).join('、') : '无') + '</div>' +
+                (v.status === 'unknown' && v.reason ? '<span class="item-meta">' + esc(reasonText(v.reason)) + '</span>' : '') +
+                  /* v2.4.x: the discover action at the end of the title line, so the node rows take the full width */
+                  (hasCap('vps_discover') ? '<button type="button" class="btn ghost sm btn-disc vps-disc" data-id="' + esc(v.id) + '">识别已有节点</button>' : '') + '</div>' +
+              '<div class="item-meta">' + esc(v.load ? '最近成功 ' + fmtAt(v.load) : '—') + ' · 受管服务：' + esc(v.managed.length ? v.managed.map(p => PROTO_ZH[p] || p).join('、') : '无') + '</div>' +
               H.nodesBlock(v) + '</div>' +
-              '<div class="item-actions">' + (hasCap('vps_discover') ? '<button type="button" class="btn ghost sm btn-disc" data-id="' + esc(v.id) + '">识别已有节点</button>' : '') +
-              '</div></div>').join('') + '</div>' +
+              '</div>').join('') + '</div>' +
         '</section>' +
 
         (ac
           ? '<section class="card" id="cardAcme"><div class="card-head"><div><div class="card-title-row"><h2 class="card-title">自有域名证书（ACME）</h2>' +
                 '<span class="pill' + (ac.cls ? ' ' + ac.cls : '') + '" id="acmeState">' + esc(ac.state) + '</span></div>' +
                 '<div class="card-sub">CDN 源站证书由 VPS 上的定时器自动续期；此处可手动触发一次续期</div>' +
-                '<div class="card-sub" id="acmeScope">状态为本次会话内最近一次续期结果；刷新页面后清空</div></div></div>' +
+                '<div class="card-sub" id="acmeScope">仅展示本次打开页面后的续期记录，刷新后清空</div></div></div>' +
               (ac.hosts.length
                 ? '<div class="row-list">' + ac.hosts.map((h, i) =>
                     '<div class="item-row"><div class="item-main"><div class="item-title"><span class="mono">' + esc(h.host) + '</span></div>' +
                       '<div class="item-meta">VPS #' + esc(h.vps_id) + (ac.last && ac.last.at ? ' · 本次会话内最近一次续期结果：' + esc(ac.last.result_code || ac.last.state) + '（' + esc(ac.last.at) + '）' : '') + '</div></div>' +
                       '<div class="item-actions"><button type="button" class="btn sm btn-renew" data-idx="' + i + '">立即续期</button></div></div>').join('') + '</div>'
-                : '<div class="card-sub">尚无使用自有域名的 CDN 节点；部署「VLESS + TLS 经 CDN」后会出现在这里。</div>') +
-            '</section>'
-          : '') +
-
-        (hasCap('ca_fingerprint')
-          ? '<section class="card" id="cardCa"><div class="card-head"><div><h2 class="card-title">节点 CA 指纹（可选）</h2>' +
-                '<div class="card-sub">节点使用自签或私有 CA 时，在节点凭据中写入 ca_sha256 以固定 TLS 证书；只写不回显</div></div>' +
-                '<div class="item-actions"><button type="button" class="btn sm" id="btnCaReplace"' + (pinCount ? '' : ' disabled') + '>录入节点凭据</button></div></div>' +
-              '<div class="card-sub">支持的协议：' + esc(capList('ca_fingerprint_protocols').map(p => H.NODE_PROTO_ZH[p] || p).join('、') || '—') + '</div>' +
+                : '<div class="card-sub">尚无使用自有域名的 CDN 节点；部署 VLESS + TLS 自有域名节点后会出现在这里。</div>') +
             '</section>'
           : '') +
 
@@ -306,9 +299,20 @@
               '<div class="item-meta">' + esc(s.at) + '</div></div>' +
               '<div class="item-actions"><button type="button" class="btn sm btn-rb" data-id="' + esc(s.id) + '">回滚到此</button></div></div>').join('') + '</div>' +
         '</section>' +
+        /* v2.4.x: low-frequency cards in one collapsed group (state only in S, never stored) */
+        '<details class="maint-more" id="maintMore"' + (S.maintMore ? ' open' : '') + '><summary class="maint-more-sum">更多维护项（CA 指纹、地理数据、控制台入口、凭据）</summary><div class="maint-more-body">' +
+        (hasCap('ca_fingerprint')
+          ? '<section class="card" id="cardCa"><div class="card-head"><div><h2 class="card-title">节点 CA 指纹（可选）</h2>' +
+                '<div class="card-sub">节点使用自签或私有 CA 时，可在凭据中写入证书指纹（ca_sha256）以固定信任；只写不回显</div></div>' +
+                '<div class="item-actions"><button type="button" class="btn sm" id="btnCaReplace"' + (pinCount ? '' : ' disabled') + '>录入节点凭据</button></div></div>' +
+              '<div class="card-sub">支持的协议：' + esc(capList('ca_fingerprint_protocols').map(p => H.NODE_PROTO_ZH[p] || p).join('、') || '—') + '</div>' +
+            '</section>'
+          : '') +
+
         refreshCard() +
         webCard() +
         secretsCard() +
+        '</div></details>' +
         techDetails() +
       '</div>';
 
@@ -320,6 +324,7 @@
     const cr = $('btnCaReplace'); if (cr) cr.addEventListener('click', openCaReplace);
     document.querySelectorAll('.btn-rb').forEach(b => b.addEventListener('click', () => openRollback(b.dataset.id)));
     $('btnNezhaCfg').addEventListener('click', openNezhaCfg);
+    $('maintMore').addEventListener('toggle', (e) => { S.maintMore = e.target.open; });
     const wc = $('btnWebCfg'); if (wc) wc.addEventListener('click', openWebCfg);
     const rn = $('btnRefreshNow'); if (rn) rn.addEventListener('click', () => runTask('更新地理数据与模型', 'task_start_data_refresh', {}, {
       onDone: (snap) => toast(snap.state === 'succeeded' || snap.result_code === 'DATA_REFRESH_OK' ? '地理数据已更新' : '更新未完成，现有文件保持不变' + (snap.reason ? '：' + (REFRESH_REASON_ZH[snap.reason] || snap.reason) : ''))

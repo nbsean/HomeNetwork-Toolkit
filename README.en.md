@@ -49,7 +49,7 @@
   <img alt="Routes and subscriptions (status, network presets, policy controls)" src="docs/assets/console-routes.png" width="92%">
 </p>
 <p align="center">
-  <img alt="Maintenance and sync (node panel, one-click VPS deploy, ACME renew, snapshots)" src="docs/assets/console-maintenance.png" width="92%">
+  <img alt="Maintenance and sync (node panel, VPS node management, ACME renew, snapshots)" src="docs/assets/console-maintenance.png" width="92%">
 </p>
 </details>
 
@@ -68,13 +68,13 @@
 
 ### 1. Download & Install (Recommended)
 
-Download the prebuilt IPKs (with `sha256sums`) for the current release **`v2.4.0`** from [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest), copy them to your router, and install all three together:
+Download the prebuilt IPKs (with `sha256sums`) for the current release **`v2.4.1`** from [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest), copy them to your router, and install all three together:
 
 ```sh
 # Check your router architecture first: opkg print-architecture
-opkg install ./homenet_2.4.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_2.4.0-1_all.ipk \
-  ./luci-app-homenet_2.4.0-1_all.ipk
+opkg install ./homenet_2.4.1-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_2.4.1-1_all.ipk \
+  ./luci-app-homenet_2.4.1-1_all.ipk
 ```
 
 > [!TIP]
@@ -83,7 +83,7 @@ opkg install ./homenet_2.4.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # preview resolved version, arch, and package URLs
-> sh install-openwrt.sh             # install (optional: --version v2.4.0 / --no-luci)
+> sh install-openwrt.sh             # install (optional: --version v2.4.1 / --no-luci)
 > ```
 
 - **`homenet`** (required): static Go single binary (CLI + rpcd ubus backend), zero extra IPK dependencies.
