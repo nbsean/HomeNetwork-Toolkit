@@ -81,3 +81,58 @@ func TestCurlJSONRPCOversizeReply(t *testing.T) {
 		t.Fatal("oversize reply accepted")
 	}
 }
+
+// v2.4.0: a body too long for one curl config line (OpenWrt curl 7.83 stops
+// at 102,385 value bytes) is read from a pipe on fd 3: the config names
+// /proc/self/fd/3, the body arrives byte for byte, and neither argv nor the
+// environment carries the token or the body.
+func TestCurlJSONRPCSecretLargeBodyOverFD3(t *testing.T) {
+	dir := t.TempDir()
+	rec := filepath.Join(dir, "rec")
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$@\" > '" + rec + ".argv'\n" +
+		"env > '" + rec + ".env'\n" +
+		"cat > '" + rec + ".stdin'\n" +
+		// like curl: data-binary "@<path>" sends the file, without "@" the literal text
+		"src=$(sed -n 's/^data-binary = \"@\\(.*\\)\"$/\\1/p' '" + rec + ".stdin')\n" +
+		"if [ -n \"$src\" ]; then cat \"$src\"; else sed -n 's/^data-binary = \"\\(.*\\)\"$/\\1/p' '" + rec + ".stdin'; fi > '" + rec + ".fd3'\n" +
+		"printf '%s' '{\"jsonrpc\":\"2.0\",\"id\":1}\n200\napplication/json'\n"
+	if err := os.WriteFile(filepath.Join(dir, "curl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fs.write","arguments":{"content":"` +
+		strings.Repeat(`a\"b\\c`, 20000) + `"}}}`)
+	tok := []byte(rpcTestTok)
+	r, err := CurlJSONRPCSecret(context.Background(), rpcTestURL, tok, body, false)
+	if err != nil || r.HTTPCode != 200 {
+		t.Fatalf("reply %+v err %v", r, err)
+	}
+	fd3, _ := os.ReadFile(rec + ".fd3")
+	stdin, _ := os.ReadFile(rec + ".stdin")
+	argv, _ := os.ReadFile(rec + ".argv")
+	env, _ := os.ReadFile(rec + ".env")
+	if string(fd3) != string(body) {
+		t.Fatalf("fd 3 got %d bytes, want %d", len(fd3), len(body))
+	}
+	if !strings.Contains(string(stdin), `data-binary = "@/proc/self/fd/3"`) || strings.Contains(string(stdin), "data-raw") ||
+		!strings.Contains(string(stdin), "Bearer "+rpcTestTok) || len(stdin) > 1024 {
+		t.Fatalf("stdin config %q", stdin)
+	}
+	for name, s := range map[string]string{"argv": string(argv), "env": string(env)} {
+		for _, bad := range []string{rpcTestTok, "Bearer", "tools/call", "fs.write"} {
+			if strings.Contains(s, bad) {
+				t.Fatalf("%s carries %q", name, bad)
+			}
+		}
+	}
+	// a short body still travels in the config, as before
+	small := []byte(`{"jsonrpc":"2.0","id":2}`)
+	if _, err := CurlJSONRPCSecret(context.Background(), rpcTestURL, tok, small, false); err != nil {
+		t.Fatal(err)
+	}
+	stdin, _ = os.ReadFile(rec + ".stdin")
+	if !strings.Contains(string(stdin), "data-raw = ") {
+		t.Fatalf("small body not inline: %q", stdin)
+	}
+}
