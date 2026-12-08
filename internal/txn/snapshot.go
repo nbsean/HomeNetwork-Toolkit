@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 )
 
@@ -75,12 +76,18 @@ type snapFile struct {
 	mtime int64
 }
 
-// snapshotsNewestFirst mirrors `ls -1t $BACKUP_DIR/*.tar.gz`.
-func (e *Engine) snapshotsNewestFirst(glob string) []snapFile {
-	matches, _ := filepath.Glob(filepath.Join(e.Env.BackupDir, glob))
+// snapshotsNewestFirst lists the snapshots, newest first (`ls -1t`). v2.4.0:
+// one family for list, prune and rollback: openclash-backup-*.tar.gz names
+// that pass the rollback name gate (other archives in the directory, such as
+// a hand-made backup, are never listed or deleted).
+func (e *Engine) snapshotsNewestFirst() []snapFile {
+	matches, _ := filepath.Glob(filepath.Join(e.Env.BackupDir, "openclash-backup-*.tar.gz"))
 	var out []snapFile
 	for _, m := range matches {
-		if st, err := os.Stat(m); err == nil {
+		if !platform.RollbackSnapshotNameOK(filepath.Base(m)) {
+			continue
+		}
+		if st, err := os.Lstat(m); err == nil && st.Mode().IsRegular() {
 			out = append(out, snapFile{m, st.ModTime().UnixNano()})
 		}
 	}
@@ -95,24 +102,43 @@ func (e *Engine) snapshotsNewestFirst(glob string) []snapFile {
 
 // prune is the native port of `backup-manager.sh prune --keep N` run under
 // the engine lock this process already holds: keep the newest N, never
-// delete a protected (pending/last/active/tx-state) snapshot.
+// delete a protected (pending/last/active/tx-state) snapshot. It runs after a
+// committed apply: a snapshot that cannot be deleted is a warning only, the
+// apply has succeeded.
 func (e *Engine) prune(keep int) {
-	if keep < 1 {
-		return
+	for _, f := range e.pruneList(keep) {
+		if !removeSnapshot(f.path) {
+			e.Warn("清理旧快照失败（不影响本次生效）: " + filepath.Base(f.path))
+		}
 	}
-	files := e.snapshotsNewestFirst("*.tar.gz")
-	if len(files) <= keep {
-		return
+}
+
+// pruneList is the snapshots a prune with keep would delete.
+func (e *Engine) pruneList(keep int) []snapFile {
+	files := e.snapshotsNewestFirst()
+	if keep < 1 || len(files) <= keep {
+		return nil
 	}
 	protected := e.protectedRefs()
 	kept := 0
+	var out []snapFile
 	for _, f := range files {
-		base := filepath.Base(f.path)
-		if protected[base] || kept < keep {
+		if protected[filepath.Base(f.path)] || kept < keep {
 			kept++
 			continue
 		}
-		_ = os.Remove(f.path)
-		_ = os.Remove(f.path + ".sha256")
+		out = append(out, f)
 	}
+	return out
+}
+
+// removeSnapshot deletes the archive, then its checksum (a checksum without
+// its archive is harmless; the reverse would leave an unverifiable archive).
+func removeSnapshot(path string) bool {
+	for _, f := range []string{path, path + ".sha256"} {
+		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return true
 }

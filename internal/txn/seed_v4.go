@@ -6,7 +6,11 @@ import (
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
+	"regexp"
 )
+
+// reHTML spots an HTML error page served instead of a subscription.
+var reHTML = regexp.MustCompile(`(?i)<!doctype[[:space:]]+html|<html`)
 
 // Provider cache validation shared by the adoption seed (adopt.go) and the
 // LKG restore: a cache is usable when it is a regular file, not an HTML

@@ -92,6 +92,7 @@ type Engine struct {
 	// commitHook runs right after the commit window opens (test seam only;
 	// nil in production, never read from the environment).
 	commitHook func()
+	subNodes   map[string]int // v2.4.0: sub_* node counts of the passing probe (LKG copy)
 	tx         txState
 	temps      tempRegistry // private temp dirs, removed by CleanupTemps
 }

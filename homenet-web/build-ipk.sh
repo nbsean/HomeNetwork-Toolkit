@@ -123,7 +123,10 @@ www_bytes=$(cat "$data_dir/usr/share/homenet/www/"* | wc -c | tr -d ' ')
 [ "$www_bytes" -le 327680 ] || die "shipped www/ is $www_bytes B (cap 327680)"
 printf '[build-ipk] shipped www/ %s B (cap 327680)\n' "$www_bytes"
 
-installed_size=$(du -sk "$data_dir" | awk '{ print $1 }')
+# v2.4.0: Installed-Size is the uncompressed byte size of data.tar.gz, as OpenWrt's
+# scripts/ipkg-build writes it (was the directory's disk usage in KiB, filesystem dependent)
+pack "$work_dir/data.tar.gz" "$data_dir" ./etc ./usr || die "data.tar.gz failed"
+installed_size=$(gzip -dc "$work_dir/data.tar.gz" | wc -c | tr -d ' ')
 
 cat > "$ctrl_dir/control" <<EOF
 Package: $PKG_NAME
@@ -164,7 +167,6 @@ chmod 0755 "$ctrl_dir/prerm"
 printf '2.0\n' > "$work_dir/debian-binary"
 
 pack "$work_dir/control.tar.gz" "$ctrl_dir" ./conffiles ./control ./postinst ./prerm || die "control.tar.gz failed"
-pack "$work_dir/data.tar.gz" "$data_dir" ./etc ./usr || die "data.tar.gz failed"
 
 mkdir -p "$out_dir" || die "cannot create output directory"
 ipk="$out_dir/${PKG_NAME}_${PKG_VERSION}-${PKG_RELEASE}_${PKG_ARCH}.ipk"

@@ -262,10 +262,10 @@
           : '') +
 
         nezhaCard() +
-        '<section class="card"><div class="card-head"><div><h2 class="card-title">VPS 节点同步与一键部署</h2>' +
+        '<section class="card"><div class="card-head"><div><h2 class="card-title">VPS 节点管理与同步</h2>' +
             '<div class="card-sub">日常拉取仅用只读 PAT；部署使用一次性 PAT 内存直传 · 最近拉取 ' + esc(nz.lkg_at) + '</div></div>' +
             '<div class="item-actions"><button type="button" class="btn sm" id="btnPull">立即拉取状态</button>' +
-            '<button type="button" class="btn primary sm" id="btnDeploy"' + (nz.vps.length ? '' : ' disabled') + '>+ 一键部署</button></div></div>' +
+            '</div></div>' +
           (nz.vps.length ? '' : '<div class="card-sub">' + (nz.configured ? '白名单内暂无服务器。' : '尚未配置节点面板，或尚未拉取。') + '</div>') +
           '<div class="row-list">' + nz.vps.map(v =>
             '<div class="item-row vps-row"><div class="item-main"><div class="item-title"><span class="dot ' + ({ online: 'green', offline: 'red' }[v.status] || 'amber') + '"></span>' +
@@ -313,9 +313,7 @@
       '</div>';
 
     $('btnPull').addEventListener('click', () => runTask('拉取节点状态', 'task_start_nezha_pull', {}).catch(showError));
-    /* v2.3.0: new nodes are Docker-managed; the host install stays only for routers without vps_nodes.
-       v2.4.0: openNodeAdd reads the forms from a VPS that has none yet */
-    $('btnDeploy').addEventListener('click', () => { if (nz.vps.length) H.openNodeAdd(nz.vps[0].id); });
+    /* v2.4.0: new nodes are created per VPS (its "+ 新建节点"); the top button that always opened the first VPS is gone */
     document.querySelectorAll('.btn-disc').forEach(b => b.addEventListener('click', () => H.openDiscover(Number(b.dataset.id))));
     H.bindNodes(); /* v2.3.0: page-vps.js */
     document.querySelectorAll('.btn-renew').forEach(b => b.addEventListener('click', () => openRenew(ac.hosts[Number(b.dataset.idx)])));

@@ -4,6 +4,7 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "VPS 节点管理与同步": "VPS node management and sync",
     "其余节点数": "other nodes",
     "升级失败已回到原版本": "failed to upgrade and back on the previous version",
     "先删除它": "remove it first",
@@ -637,7 +638,6 @@
     "预检未通过": "Pre-check failed",
     "不可删除": "cannot be deleted",
     "不启用": "Off",
-    "+ 一键部署": "+ One-click deploy",
     "+ 添加入口": "+ Add access point",
     "+ 添加订阅源": "+ Add subscription",
     "CA 指纹 ca_sha256": "CA fingerprint ca_sha256",
@@ -651,7 +651,6 @@
     "Reality 公钥": "Reality public key",
     "TLS 私钥": "TLS private key",
     "TLS 证书": "TLS certificate",
-    "VPS 节点同步与一键部署": "VPS node sync and one-click deploy",
     "relay_spof 单点风险": "relay_spof single point of failure",
     "url-test 容差": "url-test tolerance",
     "→ 改为指定上游": "→ switch to a specific upstream",

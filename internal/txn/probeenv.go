@@ -52,6 +52,7 @@ func (e *Engine) v4Airports() []any {
 // the probe-locked identity (fail → 12). 11/12 never leave txn.
 func (e *Engine) probePhase(ctx context.Context) int {
 	p := e.ProbeEnv(true)
+	p.SubNodes = func(m map[string]int) { e.subNodes = m }
 	cfg := e.liveCfg()
 	p.WaitReady(ctx, cfg, e.Env.ApplySettleSecs, e.Env.ApplyReadyTimeout)
 	probe := e.Probe

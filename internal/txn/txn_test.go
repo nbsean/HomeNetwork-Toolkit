@@ -170,7 +170,7 @@ func TestRollbackBrokenPendingExit3(t *testing.T) {
 func TestPruneProtectsMarkers(t *testing.T) {
 	bdir := t.TempDir()
 	e, _ := newEngine(t, bdir)
-	names := []string{"a.tar.gz", "b.tar.gz", "c.tar.gz", "d.tar.gz"}
+	names := []string{"openclash-backup-a.tar.gz", "openclash-backup-b.tar.gz", "openclash-backup-c.tar.gz", "openclash-backup-d.tar.gz"}
 	for i, n := range names {
 		p := filepath.Join(bdir, n)
 		os.WriteFile(p, []byte(n), 0o600)
@@ -178,15 +178,66 @@ func TestPruneProtectsMarkers(t *testing.T) {
 		ts := int64(1700000000 + i*10)
 		os.Chtimes(p, timeAt(ts), timeAt(ts))
 	}
-	os.WriteFile(filepath.Join(bdir, "pending"), []byte("a.tar.gz\n"), 0o600)
-	os.WriteFile(filepath.Join(bdir, "tx-state.json"), []byte(`{"snapshot":"b.tar.gz"}`), 0o600)
+	// v2.4.0: an archive outside the snapshot family (a hand-made backup) is never listed or deleted
+	own := filepath.Join(bdir, "my-router-backup.tar.gz")
+	os.WriteFile(own, []byte("mine"), 0o600)
+	os.Chtimes(own, timeAt(1600000000), timeAt(1600000000))
+	os.WriteFile(filepath.Join(bdir, "pending"), []byte("openclash-backup-a.tar.gz\n"), 0o600)
+	os.WriteFile(filepath.Join(bdir, "tx-state.json"), []byte(`{"snapshot":"openclash-backup-b.tar.gz"}`), 0o600)
 	e.prune(1)
-	for _, n := range []string{"a.tar.gz", "b.tar.gz", "d.tar.gz"} {
+	for _, n := range []string{"openclash-backup-a.tar.gz", "openclash-backup-b.tar.gz", "openclash-backup-d.tar.gz", "my-router-backup.tar.gz"} {
 		if !isFile(filepath.Join(bdir, n)) {
 			t.Errorf("%s must be kept", n)
 		}
 	}
-	if isFile(filepath.Join(bdir, "c.tar.gz")) || isFile(filepath.Join(bdir, "c.tar.gz.sha256")) {
-		t.Error("c.tar.gz must be pruned with its sidecar")
+	if isFile(filepath.Join(bdir, "openclash-backup-c.tar.gz")) || isFile(filepath.Join(bdir, "openclash-backup-c.tar.gz.sha256")) {
+		t.Error("c must be pruned with its sidecar")
+	}
+}
+
+// v2.4.0: a snapshot that cannot be deleted: the manual prune reports it and
+// exits non-zero; the prune after a committed apply only warns.
+func TestPruneRemovalFailure(t *testing.T) {
+	bdir := t.TempDir()
+	e, s := newEngine(t, bdir)
+	for i, n := range []string{"openclash-backup-1.tar.gz", "openclash-backup-2.tar.gz"} {
+		p := filepath.Join(bdir, n)
+		os.WriteFile(p, []byte(n), 0o600)
+		os.WriteFile(p+".sha256", []byte("x"), 0o600)
+		os.Chtimes(p, timeAt(int64(1700000000+i*10)), timeAt(int64(1700000000+i*10)))
+	}
+	// a non-empty directory under the old snapshot's checksum name cannot be removed
+	bad := filepath.Join(bdir, "openclash-backup-1.tar.gz.sha256")
+	os.Remove(bad)
+	os.MkdirAll(filepath.Join(bad, "x"), 0o700)
+	e.prune(1)
+	if !strings.Contains(s.text(), "清理旧快照失败（不影响本次生效）: openclash-backup-1.tar.gz") {
+		t.Fatalf("auto prune must warn:\n%s", s.text())
+	}
+	os.WriteFile(filepath.Join(bdir, "openclash-backup-1.tar.gz"), []byte("again"), 0o600)
+	os.Chtimes(filepath.Join(bdir, "openclash-backup-1.tar.gz"), timeAt(1700000000), timeAt(1700000000))
+	if code := e.BackupPrune(1); code != ExitErr {
+		t.Fatalf("manual prune with a failed removal must fail: %d", code)
+	}
+}
+
+// v2.4.0: without a marker, rollback picks the newest snapshot that has its
+// checksum (an archive without one is skipped).
+func TestRollbackDefaultSkipsArchiveWithoutChecksum(t *testing.T) {
+	bdir := t.TempDir()
+	e, s := newEngine(t, bdir)
+	for i, n := range []string{"openclash-backup-old.tar.gz", "openclash-backup-new.tar.gz"} {
+		p := filepath.Join(bdir, n)
+		os.WriteFile(p, []byte(n), 0o600)
+		if i == 0 {
+			os.WriteFile(p+".sha256", []byte("x"), 0o600)
+		}
+		os.Chtimes(p, timeAt(int64(1700000000+i*10)), timeAt(int64(1700000000+i*10)))
+	}
+	// the selection reaches the archive check with the older snapshot (its fake
+	// checksum then fails the check, which is fine here: the pick is what counts)
+	_, _, _ = e.selectImplicit(false)
+	if !strings.Contains(s.text(), "openclash-backup-old.tar.gz") || strings.Contains(s.text(), "openclash-backup-new.tar.gz") {
+		t.Fatalf("the newest archive without a checksum must be skipped:\n%s", s.text())
 	}
 }

@@ -60,6 +60,20 @@ func ParseSubStatus(body string) ([]SubStatus, bool) {
 	return out, true
 }
 
+// SubNodeCounts (v2.4.0) is provider name (sub_<id>) -> node count from a
+// /providers/proxies body; nil when the body is not the expected object.
+func SubNodeCounts(body string) map[string]int {
+	subs, ok := ParseSubStatus(body)
+	if !ok {
+		return nil
+	}
+	m := map[string]int{}
+	for _, s := range subs {
+		m["sub_"+s.ID] = s.Nodes
+	}
+	return m
+}
+
 // num reads a json.Number (decodeJSONObject uses UseNumber); -1 = absent or invalid.
 func num(x any) int64 {
 	n, ok := x.(json.Number)

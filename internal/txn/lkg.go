@@ -1,48 +1,21 @@
 package txn
 
 import (
-	"bufio"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
-)
-
-var (
-	reHTML      = regexp.MustCompile(`(?i)<!doctype[[:space:]]+html|<html`)
-	reProxies   = regexp.MustCompile(`^[[:space:]]*proxies:`)
-	reNameEntry = regexp.MustCompile(`^[[:space:]]*-[[:space:]]+(name:|\{[^}]*name[[:space:]]*:)`)
 )
 
 // lkgGlob is the v4 subscription cache pattern the LKG backup handles.
 const lkgGlob = "sub_*.yaml"
 
-// validProviderCache: non-empty, no HTML in the first 20 lines, a proxies
-// key and at least one named entry.
-func validProviderCache(f string) bool {
-	if !nonEmptyFile(f) {
-		return false
-	}
-	fh, err := os.Open(f)
-	if err != nil {
-		return false
-	}
-	defer fh.Close()
-	sc := bufio.NewScanner(fh)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	n, proxies, entry := 0, false, false
-	for sc.Scan() {
-		ln := sc.Text()
-		if n < 20 && reHTML.MatchString(ln) {
-			return false
-		}
-		n++
-		proxies = proxies || reProxies.MatchString(ln)
-		entry = entry || reNameEntry.MatchString(ln)
-	}
-	return proxies && entry
-}
+// v2.4.0: the LKG copy of a subscription cache is taken after a passing probe,
+// for every sub_* provider the running core reports with at least one node: the
+// core parses a subscription before it writes the cache file, so the file it
+// runs on is the proven copy, whatever its format (YAML or base64 links). No
+// format guessing here (the line patterns rejected base64 subscriptions, which
+// were then never backed up and replaced by an old copy).
 
 // copyAtomic is `cp src tmp && chmod 600 tmp && mv -f tmp dst`.
 func copyAtomic(src, dst string) bool {
@@ -65,13 +38,14 @@ func (e *Engine) providerDir() string { return filepath.Join(e.Env.OpenClashDir,
 
 func (e *Engine) lkgDir() string { return filepath.Join(e.Env.SecDir, ".lkg") }
 
-// saveLKG keeps a copy of every valid subscription cache before the stop.
-func (e *Engine) saveLKG() {
+// saveLKG copies the cache of every sub_* provider the core reported with at
+// least one node in the passing probe (nodes: provider name -> node count).
+func (e *Engine) saveLKG(nodes map[string]int) {
 	lkg := e.lkgDir()
 	saved := 0
-	matches, _ := filepath.Glob(filepath.Join(e.providerDir(), lkgGlob))
-	for _, f := range matches {
-		if !isFile(f) || !validProviderCache(f) {
+	for name, n := range nodes {
+		f := filepath.Join(e.providerDir(), name+".yaml")
+		if ok, _ := filepath.Match(lkgGlob, name+".yaml"); !ok || n < 1 || !nonEmptyFile(f) {
 			continue
 		}
 		_ = os.MkdirAll(lkg, 0o700)
@@ -81,25 +55,26 @@ func (e *Engine) saveLKG() {
 		}
 	}
 	if saved > 0 {
-		e.Log("已备份 " + strconv.Itoa(saved) + " 份有效订阅缓存至 LKG 目录: " + lkg + " (chmod 600)")
+		e.Log("已备份 " + strconv.Itoa(saved) + " 份已被内核验证的订阅缓存至 LKG 目录: " + lkg + " (chmod 600)")
 	}
 }
 
 // restoreLKGIfBroken restores a subscription cache into proxy_provider/
-// (the only place the core reads it) when it is missing or broken there.
+// (the only place the core reads it) when it is missing or empty there; a
+// non-empty cache is the core's own (it writes only what it parsed).
 func (e *Engine) restoreLKGIfBroken() {
 	matches, _ := filepath.Glob(filepath.Join(e.lkgDir(), lkgGlob))
 	for _, f := range matches {
-		if !isFile(f) || !validProviderCache(f) {
+		if !isFile(f) || !nonEmptyFile(f) {
 			continue
 		}
 		dst := filepath.Join(e.providerDir(), filepath.Base(f))
-		if validProviderCache(dst) {
+		if nonEmptyFile(dst) {
 			continue
 		}
 		_ = os.MkdirAll(e.providerDir(), 0o700)
 		if copyAtomic(f, dst) {
-			e.Warn("检测到订阅缓存缺失或损坏 (" + dst + ")，已自动从 LKG 恢复 (" + f + ", chmod 600)")
+			e.Warn("检测到订阅缓存缺失或为空 (" + dst + ")，已自动从 LKG 恢复 (" + f + ", chmod 600)")
 		}
 	}
 }

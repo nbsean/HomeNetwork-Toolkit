@@ -79,12 +79,11 @@ func (e *Engine) applyDryRun() {
 	e.Log("[dry-run] 1) 获取 " + e.backup(".homenet.lock") + " 互斥锁，核查无未完成 pending 事务与代际清单完整性")
 	e.Log("[dry-run] 2) 全量预检 + statvfs 块级空间预算（保留 " + strconv.Itoa(e.Env.KeepSnapshots) + " 份 + " + strconv.Itoa(e.Env.MinFreeMiB) + " MiB 余量）")
 	e.Log("[dry-run] 3) 打包白名单受管文件清单至 " + e.backup("openclash-backup-<UNIQUE>.tar.gz") + " + .sha256 并持久化 pending")
-	e.Log("[dry-run] 4) 备份 LKG 订阅缓存 -> 安装 INT/TERM/EXIT 幂等恢复 trap -> 停服 -> 清理 " + e.Env.CacheDB + " -> 原子发布 -> 切 UCI -> 校验/恢复 LKG -> 启服 -> 探活（0成功 / 1预检失败 / 2失败已回滚 / 3回滚失败）")
+	e.Log("[dry-run] 4) 安装 INT/TERM/EXIT 幂等恢复 trap -> 停服 -> 清理 " + e.Env.CacheDB + " -> 原子发布 -> 切 UCI -> 恢复缺失或为空的订阅缓存 (LKG) -> 启服 -> 探活 -> 备份内核已验证的订阅缓存至 LKG（0成功 / 1预检失败 / 2失败已回滚 / 3回滚失败）")
 }
 
 // runPhases executes the destructive phases; false = roll back.
 func (e *Engine) runPhases(ctx context.Context) bool {
-	e.saveLKG()
 	if !e.runInit(ctx, e.Env.OpenClashInit, "stop") {
 		e.Warn("停止 OpenClash 失败，触发回滚")
 		return false
@@ -143,6 +142,7 @@ func (e *Engine) phaseProbe(ctx context.Context) bool {
 	}
 	switch rc := e.probePhase(ctx); rc {
 	case 0:
+		e.saveLKG(e.subNodes) // v2.4.0: the caches the core has just proven
 		return true
 	case probeFailed:
 		e.Warn("双路探活未通过，触发自动快照回滚！")

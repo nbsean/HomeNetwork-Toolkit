@@ -124,7 +124,10 @@ staged=$(cd "$data_dir" && find . \( -type f -o -type l \) | sed 's#^\./##' | LC
 expected=$(printf '%s\n' "$MANIFEST" | awk 'NF { print $2 }' | LC_ALL=C sort)
 [ "$staged" = "$expected" ] || die "staged payload differs from manifest"
 
-installed_size=$(du -sk "$data_dir" | awk '{ print $1 }')
+# v2.4.0: Installed-Size is the uncompressed byte size of data.tar.gz, as OpenWrt's
+# scripts/ipkg-build writes it (was the directory's disk usage in KiB, filesystem dependent)
+pack "$work_dir/data.tar.gz" "$data_dir" ./usr ./lib || die "data.tar.gz failed"
+installed_size=$(gzip -dc "$work_dir/data.tar.gz" | wc -c | tr -d ' ')
 
 {
 printf 'Package: %s\nVersion: %s-%s\n' "$PKG_NAME" "$PKG_VERSION" "$PKG_RELEASE"
@@ -165,7 +168,6 @@ chmod 0755 "$ctrl_dir/prerm"
 printf '2.0\n' > "$work_dir/debian-binary"
 
 pack "$work_dir/control.tar.gz" "$ctrl_dir" ./control ./postinst ./prerm || die "control.tar.gz failed"
-pack "$work_dir/data.tar.gz" "$data_dir" ./usr ./lib || die "data.tar.gz failed"
 
 mkdir -p "$out_dir" || die "cannot create output directory"
 ipk="$out_dir/${PKG_NAME}_${PKG_VERSION}-${PKG_RELEASE}_${pkg_arch}.ipk"

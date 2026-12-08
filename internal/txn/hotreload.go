@@ -11,6 +11,7 @@ import (
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/runtime"
 )
 
 // v1.6.0 PR H: controller hot-reload (D-new, decision 5). A v4 apply whose
@@ -113,6 +114,8 @@ func (e *Engine) hotApply(ctx context.Context, h *hotState) int {
 	}
 	e.v4Commit()
 	e.Log("热重载完成：代理内核进程未变化（PID " + h.pid + "）")
+	// v2.4.0: the caches the reloaded core runs on (nil on any error: no copy)
+	e.saveLKG(runtime.SubNodeCounts(e.ctlBody(ctx, h.running, "/providers/proxies")))
 	return ExitOK
 }
 

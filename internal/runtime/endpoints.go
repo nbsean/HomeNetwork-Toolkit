@@ -36,7 +36,10 @@ type ProbeEnv struct {
 	// Groups (B4 task_start_probe scope=active): when set, the node phase
 	// probes only the current selection ("now") of each named group, one
 	// delay call each, instead of the direct/relay checks.
-	Groups      []string
+	Groups []string
+	// SubNodes (v2.4.0) receives, for a passing probe only, the node count the
+	// running core reports for every sub_* provider (from the body the probe read)
+	SubNodes    func(map[string]int)
 	quietAttrib bool // B3: not the last attempt, no B2 attribution
 }
 
