@@ -4,6 +4,11 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "CA 指纹": "CA fingerprint",
+    "内存溢出记录不可读": "OOM log unreadable",
+    "可在「更多设置 → 常规设置」中开启": "it can be turned on in \"More settings → General settings\"",
+    "地理数据": "Geodata",
+    "有未生效修改": "Unsaved changes",
     "+ 添加第一个入口": "+ Add first entry",
     "CDN 源站证书由服务器上的定时器自动续期": "The CDN origin certificate is renewed automatically by a timer on the server",
     "不修改服务器上的任何服务、容器或防火墙": "nothing on the server (services, containers, firewall) is changed",
@@ -29,8 +34,6 @@
     "续期在服务器上执行": "Renewal runs on the server",
     "自建节点明细": "Self-hosted node details",
     "节点管理与同步": "Node management and sync",
-    "节点面板设置、CA 指纹、地理数据、控制台入口、凭据": "Panel settings, CA fingerprint, geodata, console entry, credentials",
-    "节点面板设置、自有域名证书、CA 指纹、地理数据、控制台入口、凭据": "Panel settings, own-domain certificates, CA fingerprint, geodata, console entry, credentials",
     "该服务器有其他操作正在进行": "Another operation on this server is in progress",
     "请检查服务器": "check the server",
     "读取服务器节点情况": "Read server nodes",
@@ -303,7 +306,6 @@
     "全屋网络中断约 10–40 秒": "the home network is interrupted for about 10–40 s",
     "全部去向": "All targets",
     "内容类型": "Content type",
-    "可在常规设置中开启": "it can be turned on in General settings",
     "同一登录会话": "same login session",
     "含令牌的私密链接保存在凭据库": "private links with a token are kept in the credential store",
     "固定": "Fixed",
@@ -949,7 +951,6 @@
     "必填": "Required",
     "快照与回滚": "Snapshots and rollback",
     "忽略": "Ignore",
-    "或尚未拉取": "or not pulled yet",
     "所有「经中转」的落地池都经由同一个上游订阅": "All \"relay\" landing pools go through the same upstream subscription",
     "所有字段只写不回显": "All fields are write-only",
     "所有流量只走自建落地池": "All traffic goes through self-hosted landing pools only",

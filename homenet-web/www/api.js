@@ -264,7 +264,7 @@
   }
   function viewStatus(r) {
     const rt = r.runtime || {}, mem = r.memory || {}, oom = r.oom || {}, tx = r.tx || {}, uci = r.uci || {};
-    const tot = num(mem.total_kb), av = num(mem.available_kb);
+    const tot = num(mem.total_kb), av = num(mem.available_kb), oomNum = num(oom.count), oomKnown = oom.state === 'loaded' && oomNum !== null;
     return {
       contract: r.contract, contract_max: r.contract_max,
       capabilities: viewCaps(r.capabilities), wire_capabilities: clone(r.capabilities) || null,
@@ -273,7 +273,8 @@
       uptime_s: num(rt.uptime_seconds) || 0,
       mem_total_mib: tot == null ? null : Math.round(tot / 1024),
       mem_free_mib: av == null ? null : Math.round(av / 1024),
-      oom_count: num(oom.count) || 0,
+      oom_known: oomKnown,
+      oom_count: oomKnown ? oomNum : null,
       pending_tx: !!tx.pending_present, generation_id: tx.generation_id || '',
       data_refresh: viewRefresh(r.data_refresh),
       version: typeof r.homenet_version === 'string' ? r.homenet_version : '',

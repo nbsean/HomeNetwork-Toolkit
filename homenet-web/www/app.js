@@ -134,6 +134,8 @@
     lastRenew: null,        // latest task_start_acme_renew result read through task_status (memory only)
     lastFailure: null,
     routesMore: false,
+    routesMoreClosed: false,
+    routesMoreErr: false,
     routesNodesMore: false,
     enums: {}               // intent_get enums: the backend's closed value tables (form options)
   };
@@ -629,7 +631,7 @@
         '</div>' +
       '</div>';
     $('btnDiscardDraft').addEventListener('click', () => {
-      S.draft = clone(S.saved); S.staleDraft = false;
+      S.draft = clone(S.saved); S.staleDraft = false; S.routesMoreErr = false; S.routesMoreClosed = false;
       toast('已放弃未生效修改');
       render();
     });
@@ -760,7 +762,7 @@
               else if (i === idx - 1) el.className = 'step-row active';
             });
             if (snap.state !== 'running') {
-              if (snap.state !== 'ok') { showErrIn({ code: snap.result_code || 'SYNC_FAILED', message: reasonText(snap.reason) }, syncFailHtml(snap.log_tail)); return; }
+              if (snap.state !== 'ok') { showErrIn({ code: snap.result_code || 'SYNC_FAILED', message: reasonText(snap.reason) }, syncFailHtml(snap.log_tail), snap.log_tail); return; }
               cand = snap.generation_id || (snap.result && snap.result.candidate) || '';
               api.query('render_report', { task_id: r.task_id }).then((rep) => { report = rep; cand = rep.generation_id || cand; renderConfirm(); }).catch(showErrIn);
             }
@@ -768,14 +770,20 @@
         } catch (e) { showErrIn(e); }
       })();
     }
-    function showErrIn(e, extra) {
+    function showErrIn(e, extra, logs) {
       const pe = $('pcErr');
       if (pe) pe.innerHTML = (extra ? extra : errNotice(e)) + (e.code === 'E_VALIDATION' ? '<div class="field-hint">请在「线路与分流」修正字段 <span class="mono">' + esc(e.path) + '</span> 后重试。</div>' : '');
       const f = $('modalFoot'); if (f) f.innerHTML = '<button type="button" class="btn" id="vaCancel">关闭</button>';
       const c = $('vaCancel'); if (c) c.addEventListener('click', closeModal);
+      if ((e && e.code === 'E_VALIDATION' && /^(general|rule_sets)\b/.test(String(e.path || ''))) ||
+          (Array.isArray(logs) && logs.some(l => /smart_core_mismatch/.test(String(l))))) {
+        S.routesMoreErr = true; S.routesMoreClosed = false;
+        if (S.route === 'routes') render();
+      }
     }
 
     function renderConfirm() {
+      S.routesMoreErr = false;
       const n = nChanges;
       $('modalBody').innerHTML = stepper(2) +
         '<div class="notice green" style="margin-bottom:14px;">预检通过 · 候选代际 <strong class="mono">' + esc(cand) + '</strong></div>' +
@@ -872,7 +880,7 @@
   const H = window.HomeNetUI = window.HomeNetUI || {};
   Object.defineProperty(H, 'api', { get: () => api });
   Object.defineProperty(H, 'transport', { get: () => transport });
-  Object.assign(H, { setTaskNote, fmtBytes, fmtDay, $, Api, PRESETS, PROTO_ZH, REGION_ZH, ROLE_ZH, S, auditState, capList, caps, clone, closeModal, copyText, driftLines, errNotice, errText, esc, fieldHtml, fieldRead, findingText, fmtAt, formRead, freeRef, hasCap, openApplyModal, openAttribution, openModal, reasonText, refreshAfterTask, relaySpof, render, runTask, secretOf, showError, taskRunning, techDetails, toast });
+  Object.assign(H, { setTaskNote, fmtBytes, fmtDay, $, Api, PRESETS, PROTO_ZH, REGION_ZH, ROLE_ZH, S, auditState, capList, caps, clone, closeModal, copyText, diffCount, driftLines, errNotice, errText, esc, fieldHtml, fieldRead, findingText, fmtAt, formRead, freeRef, hasCap, openApplyModal, openAttribution, openModal, reasonText, refreshAfterTask, relaySpof, render, runTask, secretOf, showError, taskRunning, techDetails, toast });
 
   /* ---------------------------------------------------------------- 18. router + render */
   const ROUTES = { overview: () => H.renderOverview(), routes: () => H.renderRoutes(), inbound: () => H.renderInbound(), maintenance: () => H.renderMaintenance() };

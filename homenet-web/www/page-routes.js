@@ -130,6 +130,10 @@
         '</section>'
       : '';
     const moreParts = ['常规设置'].concat(showPreset ? ['全局网络预设'] : [], hasCap('rule_sets_inline') ? ['自定义规则集'] : []);
+    const moreDirty = !!(S.saved && (H.diffCount(d.general, S.saved.general) > 0 || H.diffCount(d.rule_sets, S.saved.rule_sets) > 0));
+    const moreAuto = moreDirty || !!S.routesMoreErr;
+    if (!moreAuto) S.routesMoreClosed = false;
+    const moreOpen = S.routesMore || (moreAuto && !S.routesMoreClosed);
 
     $('viewHost').innerHTML =
       '<div class="stack">' +
@@ -191,14 +195,23 @@
               '<div class="item-actions"><button type="button" class="btn ghost sm btn-edit-node" data-id="' + esc(n.id) + '">编辑</button></div></div>').join('') + '</div></details>' +
         '</section>' +
         rulesCard(d) +
-        '<details class="maint-more" id="routesMore"' + (S.routesMore ? ' open' : '') + '><summary class="maint-more-sum">更多设置（' + moreParts.join(' · ') + '）</summary><div class="maint-more-body">' +
+        '<details class="maint-more" id="routesMore"' + (moreOpen ? ' open' : '') + '><summary class="maint-more-sum">更多设置（' + moreParts.join(' · ') + '）' +
+          (moreDirty ? ' <span class="pill amber" id="routesMoreDirty">有未生效修改</span>' : '') +
+        '</summary><div class="maint-more-body">' +
           generalCard() +
           presetCard +
           (hasCap('rule_sets_inline') ? ruleSetsCard(d) : '') +
         '</div></details>' +
       '</div>';
 
-    $('routesMore').addEventListener('toggle', (e) => { S.routesMore = e.target.open; });
+    let moreWas = moreOpen;
+    $('routesMore').addEventListener('toggle', (e) => {
+      const open = e.target.open;
+      if (open === moreWas) return;
+      moreWas = open;
+      if (moreAuto) { S.routesMoreClosed = !open; if (!open) S.routesMore = false; }
+      else S.routesMore = open;
+    });
     $('routesNodesMore').addEventListener('toggle', (e) => { S.routesNodesMore = e.target.open; });
     $('btnGeneral').addEventListener('click', openGeneral);
     $('btnAddPool').addEventListener('click', () => openPool(null));
@@ -461,7 +474,7 @@
       const t = $('ruleType').value;
       $('ruleNoResolve').disabled = !RULE_IP[t];
       if (!RULE_IP[t]) $('ruleNoResolve').checked = false;
-      fieldErr('ruleType', t === 'PROCESS-NAME' && procOff ? '提示：「按进程匹配」已关闭，此规则不会生效（可在常规设置中开启）' : '');
+      fieldErr('ruleType', t === 'PROCESS-NAME' && procOff ? '提示：「按进程匹配」已关闭，此规则不会生效（可在「更多设置 → 常规设置」中开启）' : '');
     };
     openModal(cur ? '编辑规则' : '添加规则',
       '<div class="field"><label class="field-label" for="ruleType">匹配类型</label><select class="select" id="ruleType">' + types.map(t =>

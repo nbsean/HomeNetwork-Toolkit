@@ -100,7 +100,7 @@ function statusBody() {
   const s = env('status', {
     config: { present: true, state: 'configured', loaded_state: 'loaded' }, runtime: { state: 'running', pid: '1234', uptime_seconds: '93600', source: 'proc' },
     memory: { state: 'loaded', total_kb: '262144', available_kb: String(scn.memFreeKb || 131072), source: '/proc/meminfo' },
-    oom: { state: 'loaded', count: String(scn.oomCount || 0), source: 'dmesg' }, uci: { core_type: 'Meta' },
+    oom: scn.oomUnknown ? { state: 'unknown', count: '' } : { state: 'loaded', count: String(scn.oomCount || 0), source: 'dmesg' }, uci: { core_type: 'Meta' },
     /* v2.4.0: detected core (scn.core: 'meta' | 'alpha_smart' | 'none') */
     env: scn.core === 'none' ? undefined : { core: scn.core === 'alpha_smart' ? { version: null, flavor: 'alpha_smart' } : { version: 'v1.19.34', flavor: 'meta' } },
     tx: { state_present: !!scn.pendingTx, pending_present: !!scn.pendingTx, state: 'unknown', phase: null, generation_id: GEN }, warnings: [], contract: scn.contract,
@@ -122,6 +122,9 @@ function secrets() {
 }
 
 function nezhaStatus() {
+  if (scn.nezhaOff) {
+    return env('nezha_status', { enabled: false, configured: false, pulled_at: '', result_code: 'NEZHA_NOT_CONFIGURED', reason: 'not_configured', warnings: [], vps: [] });
+  }
   return env('nezha_status', {
     enabled: true, configured: true, pulled_at: NOW, result_code: 'NEZHA_OK', reason: null, warnings: [],
     vps: [
@@ -329,6 +332,7 @@ function homenet(method, p) {
     case 'snapshots': return env('snapshots', { total: 1, snapshots: [{ name: 'openclash-backup-20260101-000000-1-aaaaaaaa.tar.gz', size: 2048, mtime: scn.snapMtime || '2026-01-01 03:04:05' }] });
     case 'nezha_status': return nezhaStatus();
     case 'intent_set':
+      if (scn.valFailPath) return biz(method, 'E_VALIDATION', { path: scn.valFailPath, message: 'invalid field' });
       if (p.base_revision !== rev) return biz(method, 'E_CONFLICT');
       intentDoc = p.intent; rev++;
       return env(method, { revision: rev });

@@ -61,6 +61,9 @@
     const pureSelf = it.subs.length === 0;
 
     const coreLabel = st.core || st.device || '';
+    const oomHtml = st.oom_known
+      ? (st.oom_count > 0 ? '<span class="pill red">' + st.oom_count + ' 次内存溢出</span>' : '无内存溢出')
+      : '内存溢出记录不可读';
     $('viewHost').innerHTML =
       '<div class="stack">' +
         attributionCard() +
@@ -74,7 +77,7 @@
             '<div class="metric-val">' + (memKnown ? st.mem_free_mib + ' / ' + st.mem_total_mib + ' MiB 可用' : '未知') + '</div>' +
             '<div class="bar-track"><div class="bar-fill' + memCls + '" id="memBar" style="width:' + memPct + '%;"></div></div>' +
             (memCls ? '<span class="metric-meta" id="memNote">可用内存低于 48 MiB：测试版 / Smart 内核可能跳过能力预检</span>' : '') +
-            '<span class="metric-meta" id="hnOom">' + (st.oom_count > 0 ? '<span class="pill red">' + st.oom_count + ' 次内存溢出</span>' : '无内存溢出') + '</span>' +
+            '<span class="metric-meta" id="hnOom">' + oomHtml + '</span>' +
             (preset ? '<span class="metric-meta">网络预设：' + (preset === 'weak' ? '弱网' : '标准') + '</span>' : '') + '</div>' +
           '<div class="metric-card"><span class="metric-label">当前生效版本</span>' +
             '<div class="metric-val mono" style="font-size:15px;">' + esc(S.generation || '尚未生成') + '</div>' +

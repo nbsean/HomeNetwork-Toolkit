@@ -924,7 +924,8 @@ test('B3 nezha: enabling without URL/token is refused; a bad whitelist is refuse
   const sent = homenetCalls(page);
   await reset(page, { nezhaOff: true });
   await login(page, { hash: '#/maintenance' });
-  await openMore(page);
+  await expect(page.locator('#cardNezha')).toBeVisible();
+  await expect(page.locator('#btnPull')).toBeDisabled();
   await page.click('#btnNezhaCfg');
   await page.locator('label.switch', { has: page.locator('#nz0') }).click();
   await page.click('#nzSave');
@@ -2358,6 +2359,11 @@ test('v2.4.x overview: runtime card splits uptime / core / version into 3 lines;
   await reset(page, { caps: true, oomCount: 2 });
   await login(page, { hash: '#/overview' });
   await expect(page.locator('#hnOom .pill.red')).toHaveText('2 次内存溢出');
+  await page.click('#btnLogout');
+  await reset(page, { caps: true, oomUnknown: true });
+  await login(page, { hash: '#/overview' });
+  await expect(page.locator('#hnOom')).toHaveText('内存溢出记录不可读');
+  await expect(page.locator('#hnOom')).not.toContainText('无内存溢出');
 });
 
 test('v2.4.x routes: low-frequency cards collapse in #routesMore and self-nodes in #routesNodesMore; state is memory only', async ({ page }) => {
@@ -2376,12 +2382,46 @@ test('v2.4.x routes: low-frequency cards collapse in #routesMore and self-nodes 
   await expect(page.locator('.btn-edit-node').first()).toBeVisible();
 });
 
-test('v2.4.x maintenance: nodes card on top without VPS wording, quick panel button works, empty ACME folds into #maintMore', async ({ page }) => {
+test('v2.4.x routes: #routesMore auto-opens on general validation error, shows dirty badge, respects manual close, and resets on discard', async ({ page }) => {
+  await reset(page, { caps: true, valFailPath: 'general.health_interval_s' });
+  await login(page, { hash: '#/routes' });
+  await expect(page.locator('#cardGeneral')).toBeHidden();
+  await page.click('#btnAddRule');
+  await page.fill('#ruleValue', 'err.example.invalid');
+  await page.click('#ruleSave');
+  await expect(page.locator('#cardGeneral')).toBeHidden();
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#pcErr')).toContainText('general.health_interval_s');
+  await page.click('#vaCancel');
+  await expect(page.locator('#cardGeneral')).toBeVisible();
+  await page.click('#routesMore > summary');
+  await expect(page.locator('#cardGeneral')).toBeHidden();
+  await page.goto('/#/overview');
+  await page.goto('/#/routes');
+  await expect(page.locator('#cardGeneral')).toBeHidden();
+  await page.click('#btnDiscardDraft');
+  await expect(page.locator('#cardGeneral')).toBeHidden();
+  /* manual-close flag cleared after discard: a new dirty general edit opens + shows badge, and manual close keeps the badge visible */
+  await openRoutesMore(page);
+  await page.click('#btnGeneral');
+  await page.locator('label.switch', { has: page.locator('#gen0') }).click();
+  await page.click('#genSave');
+  await expect(page.locator('#routesMoreDirty')).toHaveText('有未生效修改');
+  await page.click('#routesMore > summary');
+  await expect(page.locator('#cardGeneral')).toBeHidden();
+  await expect(page.locator('#routesMoreDirty')).toBeVisible();
+  await page.click('#btnDiscardDraft');
+  await expect(page.locator('#routesMoreDirty')).toHaveCount(0);
+  await expect(page.locator('#cardGeneral')).toBeHidden();
+});
+
+test('v2.4.x maintenance: nodes card on top without VPS wording, quick panel button works, empty ACME folds into #maintMore, unconfigured panel promotes to top', async ({ page }) => {
   await reset(page, { caps: true, noAcmeHosts: true });
   await login(page, { hash: '#/maintenance' });
   await expect(page.locator('#cardNodes .card-title')).toHaveText('节点管理与同步');
   await expect(page.locator('#viewHost')).not.toContainText('VPS');
   await expect(page.locator('#cardAcme')).toBeHidden();
+  await expect(page.locator('#btnPull')).toBeEnabled();
   await page.click('#btnNezhaTop');
   await expect(page.locator('#modalTitle')).toHaveText('节点面板设置');
   await page.keyboard.press('Escape');
@@ -2389,6 +2429,13 @@ test('v2.4.x maintenance: nodes card on top without VPS wording, quick panel but
   await expect(page.locator('#cardNezha')).toBeVisible();
   await expect(page.locator('#cardAcme')).toBeVisible();
   await expect(page.locator('#viewHost')).not.toContainText('VPS');
+  await page.click('#btnLogout');
+  await reset(page, { caps: true, nezhaOff: true });
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('#cardNezha')).toBeVisible();
+  await expect(page.locator('#btnNezhaTop')).toHaveCount(0);
+  await expect(page.locator('#btnPull')).toBeDisabled();
+  await expect(page.locator('#cardNodes')).toContainText('尚未配置节点面板');
 });
 
 test('v2.4.x inbound: empty listener list shows onboarding card with quick add button', async ({ page }) => {
