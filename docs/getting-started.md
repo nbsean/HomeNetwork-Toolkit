@@ -38,9 +38,11 @@ sh install-openwrt.sh
 从 [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest) 下载对应架构的 3 个 `.ipk` 与 `sha256sums`，复制到路由器校验后一次安装：
 
 ```sh
-# 确认架构：opkg print-architecture
-sha256sum -c sha256sums --ignore-missing
-opkg install ./homenet_2.4.2-1_<arch>.ipk \
+# 确认架构：opkg print-architecture（例如 aarch64_cortex-a53）
+# BusyBox 的 sha256sum 不支持 --ignore-missing，先过滤出已下载的三个包再校验
+ARCH=aarch64_cortex-a53
+grep -E " (homenet_2\.4\.2-1_${ARCH}|homenet-web_2\.4\.2-1_all|luci-app-homenet_2\.4\.2-1_all)\.ipk$" sha256sums | sha256sum -c -
+opkg install "./homenet_2.4.2-1_${ARCH}.ipk" \
   ./homenet-web_2.4.2-1_all.ipk \
   ./luci-app-homenet_2.4.2-1_all.ipk
 ```

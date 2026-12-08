@@ -8,7 +8,7 @@
 [![License](https://img.shields.io/github/license/nbsean/HomeNetwork-Toolkit?style=flat-square&color=blue)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/nbsean/HomeNetwork-Toolkit/validate.yml?branch=main&style=flat-square&label=CI)](https://github.com/nbsean/HomeNetwork-Toolkit/actions/workflows/validate.yml)
 [![OpenWrt](https://img.shields.io/badge/OpenWrt-21.02%20%7C%2023.05%20%7C%2024.10-00B5E2?style=flat-square)](https://openwrt.org/)
-[![Go](https://img.shields.io/badge/Go-1.24-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
+[![Go](https://img.shields.io/badge/Go-1.24%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
 
 **简体中文** · [English](README.en.md)
 
@@ -43,13 +43,16 @@
 </p>
 
 <details>
-<summary>查看更多页面截图（线路与分流 · 维护与同步）</summary>
+<summary>查看更多页面截图（线路与分流 · 外部回连 · 维护与同步）</summary>
 <br>
 <p align="center">
-  <img alt="线路与分流（订阅状态、网络预设、策略管理）" src="docs/assets/console-routes.png" width="92%">
+  <img alt="线路与分流（上游订阅流量进度、自建节点与落地池、低频设置折叠）" src="docs/assets/console-routes.png" width="92%">
 </p>
 <p align="center">
-  <img alt="维护与同步（节点面板、VPS 节点管理、ACME 续期、快照回滚）" src="docs/assets/console-maintenance.png" width="92%">
+  <img alt="外部回连（入站入口、客户端 YAML 与二维码导出）" src="docs/assets/console-inbound.png" width="92%">
+</p>
+<p align="center">
+  <img alt="维护与同步（节点管理与同步、自有域名证书、快照回滚）" src="docs/assets/console-maintenance.png" width="92%">
 </p>
 </details>
 
@@ -93,7 +96,7 @@ opkg install ./homenet_2.4.2-1_aarch64_cortex-a53.ipk \
 <details>
 <summary>自行从源码构建 IPK（与 CI 逐字节可复现一致）</summary>
 
-需要 Go 1.24（见 [go.mod](go.mod)）、POSIX `sh`、GNU `tar`（busybox tar 会直接报错）和 `gzip`：
+需要 Go 1.24+（见 [go.mod](go.mod)，正式版使用 Go 1.26.11 构建）、POSIX `sh`、GNU `tar`（busybox tar 会直接报错）和 `gzip`：
 
 ```sh
 # homenet：以 arm64 为例（x86_64 使用 GOARCH=amd64 GOAMD64=v1）
