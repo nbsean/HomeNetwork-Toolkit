@@ -780,6 +780,7 @@
         if (S.window && hasCap('adopt')) params.confirm_window = '1';
         applying = true;
         S.submitting = true;
+        const sent = JSON.stringify(S.draft);   /* the draft as applied: later edits are kept */
         closeModal();
         renderDirtyBar();
         runTask('应用策略代际 ' + cand + '（task_start_apply）', 'task_start_apply', params, {
@@ -789,7 +790,8 @@
               openAttribution(snap.result);
             } else {
               S.lastFailure = null;
-              S.draft = S.saved ? clone(S.saved) : null;   // onDone runs after the refresh: S.saved is the applied intent
+              /* onDone runs after the refresh (S.saved is the applied intent); a draft edited meanwhile is kept */
+              if (!S.draft || JSON.stringify(S.draft) === sent) S.draft = S.saved ? clone(S.saved) : null;
               render();
               if (snap.state === 'ok') toast('已应用 ' + cand);
               else if (snap.reason && REASON_ZH[snap.reason]) openModal('应用未成功 · 需要人工处理',

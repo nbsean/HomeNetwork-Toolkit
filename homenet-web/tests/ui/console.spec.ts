@@ -2144,3 +2144,47 @@ test('v2.4.x YAML download keeps the object URL until the download has started',
   expect(await page.evaluate(() => (window as any).__rev.length)).toBe(0);
   await expect.poll(() => page.evaluate(() => (window as any).__rev.length), { timeout: 3000 }).toBe(1);
 });
+
+test('v2.4.x a draft edited while the apply refresh is slow is kept', async ({ page }) => {
+  await reset(page);
+  await login(page, { hash: '#/routes' });
+  let hold = false, release: () => void = () => {};
+  const held = new Promise<void>((res) => { release = res; });
+  await page.route('**/ubus', async (route) => {
+    const b = route.request().postData() || '';
+    if (hold && b.includes('"homenet","status"')) { hold = false; await held; }
+    await route.continue();
+  });
+  await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
+  await page.click('#btnValidateApply');
+  await page.check('#chkSpofAck');
+  hold = true;                                                    // hold the refresh after the apply
+  await page.click('#vaApplyNow');
+  await expect(page.locator('.task-banner')).toHaveAttribute('data-wire', 'succeeded', { timeout: 15000 });
+  await page.locator('label.check-pill', { has: page.locator('input[value="standard"]') }).click();   // edit meanwhile
+  release();
+  await expect(page.locator('#toastHost')).toContainText('已应用');
+  await expect(page.locator('input[value="standard"]')).toBeChecked();
+  await expect(page.locator('.dirty-bar')).toBeVisible();          // the new edit is still a pending change
+});
+
+test('v2.4.x an old "read VPS nodes" task never pops its form once a newer task started', async ({ page }) => {
+  await reset(page, { caps: true, vps9: true });
+  await login(page, { hash: '#/maintenance' });
+  let hold = true, release: () => void = () => {};
+  const held = new Promise<void>((res) => { release = res; });
+  await page.route('**/ubus', async (route) => {
+    const b = route.request().postData() || '';
+    if (hold && b.includes('"homenet","status"')) { hold = false; await held; }
+    await route.continue();
+  });
+  await page.locator('.btn-mn-add[data-id="9"]').click();
+  await page.fill('#mnPat', 'nzp_' + 'a'.repeat(24));
+  await page.click('#mnGo');
+  await expect(page.locator('.task-banner')).toHaveAttribute('data-wire', 'succeeded', { timeout: 15000 });
+  await page.click('#btnDismissTask');
+  await page.click('#btnPull');                                    // a newer task
+  release();
+  await page.waitForTimeout(2000);
+  await expect(page.locator('#mnMethod')).toHaveCount(0);
+});
