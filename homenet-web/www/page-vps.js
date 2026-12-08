@@ -78,10 +78,10 @@
       return '<div class="item-meta mn-row" data-name="' + esc(n.name) + '"><span class="pill ' + (ok ? 'green' : 'amber') + '">' + esc(STATE_ZH[n.state] || n.state) + '</span> ' +
         '<span class="pill">' + esc(SRC_ZH[n.source] || n.source) + '</span> <span class="mono">' + esc(n.name) + '</span> · ' + esc(NODE_PROTO_ZH[n.protocol] || n.protocol) +
         ' · ' + esc(n.port) + '/' + esc(n.transport) + (n.shared ? ' · 共享' : '') +
-        (n.source === 'docker' ? ' · ' + esc(n.engine) + ' ' + esc(n.version === 'outdated' ? '待升级' : n.version) : '') +
+        (n.version ? ' · ' + esc(n.engine) + ' ' + esc(n.version === 'outdated' ? '待升级' : n.version) : '') +
         (n.group ? ' · 同组节点 ' + esc(groupOf(s, n.group).members.length) : '') + ' ' + imp + btns + '</div>';
     }).join('');
-    const outdated = s.nodes.some(n => n.source === 'docker' && n.version === 'outdated');
+    const outdated = s.nodes.some(n => (n.source === 'docker' || n.source === 'host') && n.version === 'outdated');
     return '<div class="item-meta mn-head">节点（共享端口 ' + esc(s.front_port) + '/tcp，防火墙 ' + esc(s.firewall) + '）</div>' + rows +
       '<div class="item-meta mn-actions"><button type="button" class="btn sm btn-mn-add" data-id="' + esc(v.id) + '">+ 新建节点</button>' +
       (outdated ? '<button type="button" class="btn ghost sm btn-mn-up" data-id="' + esc(v.id) + '">升级内核</button>' : '') + '</div>';
@@ -194,18 +194,19 @@
     if (act === 'edit') {
       const fields = (s.forms && s.forms.edit && s.forms.edit[n.protocol]) || [];
       const intro = n.source === 'third' ? groupWarning(s, n, '编辑前会先把它接管进 Docker（沿用原端口、原凭据）再修改。')
-        : (n.source === 'host' ? '这是宿主机方式部署的节点，编辑前会先接管进 Docker（沿用原端口、原凭据），之后可随时还原。' : '');
+        : (n.source === 'host' && n.actions.indexOf('takeover') >= 0 ? '这是旧版一键部署的宿主机节点，编辑前会先接管进 Docker（沿用原端口、原凭据），之后可随时还原。'
+          : (n.source === 'host' ? '直接修改宿主机上的服务；新设置起不来时自动恢复原设置。' : ''));
       patModal(title, intro, fieldsHtml(fields, 'mnE_'), () => {
         const r = readFields(fields, 'mnE_');
         if (!r.ok) return r;
         if (!Object.keys(r.options).length) return { ok: false, err: '没有要修改的内容' };
         return { ok: true, options: Object.assign({ name: name }, r.options) };
-      }, (o, pat) => runNodes(vpsId, '编辑节点', 'edit', o, pat), { warn: n.source !== 'docker' });
+      }, (o, pat) => runNodes(vpsId, '编辑节点', 'edit', o, pat), { warn: n.source === 'third' || (n.source === 'host' && n.actions.indexOf('takeover') >= 0) });
       return;
     }
     const intro = {
       remove: n.source === 'third' ? groupWarning(s, n, '删除会停用运行它的程序（不删除任何文件）。')
-        : (n.source === 'host' ? '停止并删除这个宿主机服务及其配置；路由器上导入的同名节点一并删除。' : '删除 VPS 上的容器与配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除（仍在落地池中的会保留并提示）。'),
+        : (n.source === 'host' ? '停止并删除这个宿主机服务及其配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除。' : '删除 VPS 上的容器与配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除（仍在落地池中的会保留并提示）。'),
       takeover: n.source === 'third' ? groupWarning(s, n, '接管会先停止原程序，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原程序。')
         : '先停止原服务，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原服务。之后可随时还原。',
       restore: '删除托管容器（如有），重新启用并启动原来的服务、容器或进程。'
@@ -213,7 +214,7 @@
     patModal(title, intro, '', null, (o, pat) => runNodes(vpsId, title, act, { name: name }, pat), { warn: act !== 'restore' && n.source !== 'docker' });
   }
   function openNodeUpgrade(vpsId) {
-    patModal('升级内核 · VPS #' + vpsId, '逐个以本版本固定的镜像重建容器并检查端口；失败的节点回到原镜像。', '', null,
+    patModal('升级内核 · VPS #' + vpsId, '逐个以本版本固定的镜像重建容器、换上固定版本的宿主机内核，并检查端口；失败的节点回到原版本。', '', null,
       (o, pat) => runNodes(vpsId, '升级内核', 'upgrade', {}, pat));
   }
   async function importNode(vpsId, name, from) {

@@ -64,7 +64,7 @@
         '<section class="metrics-grid">' +
           '<div class="metric-card"><span class="metric-label">运行状态</span>' +
             '<div class="metric-val"><span class="dot ' + (st.running ? 'green' : 'red') + '"></span>' + esc(st.running ? '运行中' : (st.runtime_state === 'failed' ? '启动失败' : st.runtime_state === 'stopped' ? '未运行' : '未知')) + '</div>' +
-            '<span class="metric-meta">' + esc(st.device ? st.device + ' · ' : '') + (st.running ? '已运行 ' + Math.floor(st.uptime_s / 86400) + ' 天 ' + Math.floor(st.uptime_s % 86400 / 3600) + ' 小时' : '代理内核未运行') + '</span>' +
+            '<span class="metric-meta">' + esc(st.core ? st.core + ' · ' : (st.device ? st.device + ' · ' : '')) + (st.running ? '已运行 ' + Math.floor(st.uptime_s / 86400) + ' 天 ' + Math.floor(st.uptime_s % 86400 / 3600) + ' 小时' : '代理内核未运行') + '</span>' +
             (st.version ? '<span class="metric-meta" id="hnVersion">HomeNet ' + esc(st.version) + '</span>' : '') + '</div>' +
           '<div class="metric-card"><span class="metric-label">路由器内存</span>' +
             '<div class="metric-val">' + (memKnown ? st.mem_free_mib + ' / ' + st.mem_total_mib + ' MiB 可用' : '未知') + '</div>' +

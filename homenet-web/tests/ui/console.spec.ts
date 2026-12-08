@@ -1810,3 +1810,12 @@ test('v2.3.2 VPS status unknown is not offline; without a node list the known no
   const imp = sent.filter((x) => x.m === 'nezha_import').pop()!;
   expect(imp.p).toEqual({ vps_id: 9, nodes: ['ex_vr_443'], source: 'discovered' });
 });
+test('v2.4.0 the overview shows the detected proxy core (release / Smart alpha)', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page);
+  await expect(page.locator('#viewHost')).toContainText('Mihomo v1.19.34（正式版）');
+  await reset(page, { caps: true, core: 'alpha_smart' });
+  await page.reload();
+  await login(page);
+  await expect(page.locator('#viewHost')).toContainText('Mihomo Smart 测试版（版本号未知）');
+});
