@@ -23,7 +23,7 @@ HomeNet 不下载、不替换代理内核文件，用的是 OpenClash 里已经�
 
 **从 Smart 测试版换成官方正式版**
 
-1. HomeNet 控制台「线路与分流 → 常规设置」，「Smart 内核模式」选「不启用」，生效。HomeNet 会同时关闭 OpenClash 的 Smart 相关开关（`smart_enable`、`auto_smart_switch`、`core_type`）。
+1. HomeNet 控制台「线路与分流 → 更多设置 → 常规设置」，「Smart 内核模式」选「不启用」，生效。HomeNet 会同时关闭 OpenClash 的 Smart 相关开关（`smart_enable`、`auto_smart_switch`、`core_type`）。
 2. 在 OpenClash 里把内核换成官方正式版（Meta 内核），重启 OpenClash。
 3. 回到 HomeNet 控制台，概览页「代理内核」会显示 `Mihomo v1.19.34（正式版）` 这样的版本。
 
