@@ -1042,3 +1042,16 @@ body:has(.dirty-bar) .container { padding-bottom: 96px; }
 .vps-disc { margin-left: auto; font-weight: 400; }
 /* dark themes: native controls (radio, checkbox, scrollbars) follow the theme */
 body[data-theme="argon-dark"] { color-scheme: dark; }
+/* v2.4.x part 2: the low-frequency maintenance group, YAML tools, warning lines in the task note */
+.maint-more { margin: 0; }
+.maint-more > summary { cursor: pointer; list-style: none; display: flex; align-items: baseline; gap: 8px; padding: 12px var(--card-pad);
+  border: 1px dashed var(--border-strong); border-radius: var(--radius-card); color: var(--text-2); font-weight: 600; background: var(--surface); }
+.maint-more > summary::-webkit-details-marker { display: none; }
+.maint-more > summary::before { content: "▸"; flex-shrink: 0; transition: transform .15s; }
+.maint-more[open] > summary::before { transform: rotate(90deg); }
+.maint-more[open] > summary { margin-bottom: 14px; }
+.maint-more-body { display: flex; flex-direction: column; gap: 18px; }
+.yaml-tools { margin-bottom: 10px; }
+.task-note li.warn { color: var(--amber); font-weight: 600; }
+/* white text on the dark-theme red was 3.8:1; the action button uses the deeper red (4.8:1) */
+body[data-theme="argon-dark"] .btn.danger { background: #dc2626; border-color: #dc2626; }

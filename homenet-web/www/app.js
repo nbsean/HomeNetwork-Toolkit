@@ -38,18 +38,29 @@
   }
 
   /* ---------------------------------------------------------------- 2. modal (template pattern) */
-  let modalCleanup = null;
+  let modalCleanup = null, modalOpener = null;
   function closeModal() {
     if (typeof modalCleanup === 'function') { const fn = modalCleanup; modalCleanup = null; fn(); }
     const host = $('modalHost');
+    const had = !!host.firstChild;
     while (host.firstChild) host.removeChild(host.firstChild);
+    /* v2.4.x: focus goes back to what opened the dialog (when it is still on the page) */
+    const o = modalOpener; modalOpener = null;
+    if (had && o && document.contains(o) && typeof o.focus === 'function') o.focus();
+  }
+  const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  function modalFocusables() {
+    const card = document.querySelector('#modalHost .modal-card');
+    return card ? [...card.querySelectorAll(FOCUSABLE)].filter(el => el.offsetParent !== null) : [];
   }
   function openModal(title, bodyHtml, footHtml, onMount, onCleanup) {
+    const opener = modalOpener || (document.activeElement !== document.body ? document.activeElement : null);
     closeModal();
+    modalOpener = opener;
     modalCleanup = onCleanup || null;
     $('modalHost').innerHTML =
       '<div class="modal-mask" id="modalMask">' +
-        '<div class="modal-card" role="dialog" aria-modal="true">' +
+        '<div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle" tabindex="-1">' +
           '<div class="modal-head">' +
             '<h3 class="modal-title" id="modalTitle">' + esc(title) + '</h3>' +
             '<button type="button" class="modal-close" id="modalCloseBtn" aria-label="关闭">×</button>' +
@@ -62,9 +73,23 @@
     $('modalMask').addEventListener('click', (e) => { if (e.target.id === 'modalMask') closeModal(); });
     document.querySelectorAll('#modalFoot [data-close]').forEach(b => b.addEventListener('click', closeModal));
     if (typeof onMount === 'function') onMount();
+    /* v2.4.x: focus moves into the dialog unless onMount already placed it there */
+    const card = document.querySelector('#modalHost .modal-card');
+    if (card && !card.contains(document.activeElement)) {
+      const f = modalFocusables().find(el => el.id !== 'modalCloseBtn');
+      (f || card).focus();
+    }
   }
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && $('modalHost').firstChild && !$('authHost').firstChild) closeModal();
+    if (!$('modalHost').firstChild || $('authHost').firstChild) return;
+    if (e.key === 'Escape') { closeModal(); return; }
+    if (e.key !== 'Tab') return;
+    /* v2.4.x: Tab / Shift+Tab stay inside the dialog */
+    const f = modalFocusables();
+    if (!f.length) { e.preventDefault(); return; }
+    const first = f[0], last = f[f.length - 1], cur = document.activeElement;
+    if (e.shiftKey && (cur === first || !f.includes(cur))) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && (cur === last || !f.includes(cur))) { e.preventDefault(); first.focus(); }
   });
 
   /* ---------------------------------------------------------------- 3. api + state */
@@ -542,7 +567,7 @@
           '</div>' +
         '</div>' +
         (run ? '<div class="task-progress-track"><div class="task-progress-fill"></div></div>' : '') +
-        (n && n.items.length ? '<div class="notice ' + n.cls + ' task-note" id="taskNote"><ul>' + n.items.map(x => '<li' + (x.bad ? ' class="bad"' : '') + '>' + esc(x.text) + '</li>').join('') + '</ul></div>' : '') +
+        (n && n.items.length ? '<div class="notice ' + n.cls + ' task-note" id="taskNote"><ul>' + n.items.map(x => '<li' + (x.bad ? ' class="bad"' : (x.warn ? ' class="warn"' : '')) + '>' + esc(x.text) + '</li>').join('') + '</ul></div>' : '') +
         (t.logExpanded ? '<div class="task-log-tail">' + esc(t.logs.join('\n')) + '</div>' : '') +
       '</div>';
     $('btnToggleTaskLog').addEventListener('click', () => { t.logExpanded = !t.logExpanded; renderTaskBanner(); });
@@ -554,7 +579,7 @@
     const t = S.activeTask;
     if (!t) return;
     items = items.filter(x => x && x.text);
-    t.note = items.length ? { cls: items.some(x => x.bad) ? 'red' : (t.state === 'ok' ? 'green' : 'amber'), items: items } : null;
+    t.note = items.length ? { cls: items.some(x => x.bad) ? 'red' : (items.some(x => x.warn) || t.state !== 'ok' ? 'amber' : 'green'), items: items } : null;
     renderTaskBanner();
   }
   function taskRunning() { return !!(S.activeTask && S.activeTask.state === 'running'); }

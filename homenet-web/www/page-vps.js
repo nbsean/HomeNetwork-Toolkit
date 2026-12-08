@@ -130,7 +130,7 @@
         const cut = (x) => x.replace(/^[；：]/, '');
         H.setTaskNote([
           { text: cut(upFail(snap)), bad: true },
-          { text: cut(sync) }, { text: cut(hint) }, { text: cut(cdnHint), bad: !!cdnHint },
+          { text: cut(sync), warn: true }, { text: cut(hint) }, { text: cut(cdnHint), warn: true },
           { text: gone.length ? '路由器上的 ' + gone.join('、') + ' 已删除，请检查并生效' : '' },
           { text: kept.length ? kept.join('、') + ' 仍在落地池中，已保留' : '' },
           { text: cut(upSum(d)) }

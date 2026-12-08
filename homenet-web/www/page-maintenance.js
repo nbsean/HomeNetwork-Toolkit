@@ -292,6 +292,15 @@
             '</section>'
           : '') +
 
+        '<section class="card"><div class="card-head"><div><h2 class="card-title">快照与回滚</h2><div class="card-sub">回滚会重启代理内核，断网约 13–19 秒</div></div></div>' +
+          (S.snapshots.length ? '' : '<div class="card-sub">暂无快照。</div>') +
+          '<div class="row-list">' + S.snapshots.map(s =>
+            '<div class="item-row"><div class="item-main"><div class="item-title"><span class="mono">' + esc(s.id) + '</span></div>' +
+              '<div class="item-meta">' + esc(s.at) + '</div></div>' +
+              '<div class="item-actions"><button type="button" class="btn sm btn-rb" data-id="' + esc(s.id) + '">回滚到此</button></div></div>').join('') + '</div>' +
+        '</section>' +
+        /* v2.4.x: low-frequency cards in one collapsed group (state only in S, never stored) */
+        '<details class="maint-more" id="maintMore"' + (S.maintMore ? ' open' : '') + '><summary class="maint-more-sum">更多维护项（CA 指纹、地理数据、控制台入口、凭据）</summary><div class="maint-more-body">' +
         (hasCap('ca_fingerprint')
           ? '<section class="card" id="cardCa"><div class="card-head"><div><h2 class="card-title">节点 CA 指纹（可选）</h2>' +
                 '<div class="card-sub">节点使用自签或私有 CA 时，在节点凭据中写入 ca_sha256 以固定 TLS 证书；只写不回显</div></div>' +
@@ -300,16 +309,10 @@
             '</section>'
           : '') +
 
-        '<section class="card"><div class="card-head"><div><h2 class="card-title">快照与回滚</h2><div class="card-sub">回滚会重启代理内核，断网约 13–19 秒</div></div></div>' +
-          (S.snapshots.length ? '' : '<div class="card-sub">暂无快照。</div>') +
-          '<div class="row-list">' + S.snapshots.map(s =>
-            '<div class="item-row"><div class="item-main"><div class="item-title"><span class="mono">' + esc(s.id) + '</span></div>' +
-              '<div class="item-meta">' + esc(s.at) + '</div></div>' +
-              '<div class="item-actions"><button type="button" class="btn sm btn-rb" data-id="' + esc(s.id) + '">回滚到此</button></div></div>').join('') + '</div>' +
-        '</section>' +
         refreshCard() +
         webCard() +
         secretsCard() +
+        '</div></details>' +
         techDetails() +
       '</div>';
 
@@ -321,6 +324,7 @@
     const cr = $('btnCaReplace'); if (cr) cr.addEventListener('click', openCaReplace);
     document.querySelectorAll('.btn-rb').forEach(b => b.addEventListener('click', () => openRollback(b.dataset.id)));
     $('btnNezhaCfg').addEventListener('click', openNezhaCfg);
+    $('maintMore').addEventListener('toggle', (e) => { S.maintMore = e.target.open; });
     const wc = $('btnWebCfg'); if (wc) wc.addEventListener('click', openWebCfg);
     const rn = $('btnRefreshNow'); if (rn) rn.addEventListener('click', () => runTask('更新地理数据与模型', 'task_start_data_refresh', {}, {
       onDone: (snap) => toast(snap.state === 'succeeded' || snap.result_code === 'DATA_REFRESH_OK' ? '地理数据已更新' : '更新未完成，现有文件保持不变' + (snap.reason ? '：' + (REFRESH_REASON_ZH[snap.reason] || snap.reason) : ''))

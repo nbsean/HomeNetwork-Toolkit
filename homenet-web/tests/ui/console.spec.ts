@@ -4,6 +4,11 @@ import { test, expect, Page, Request } from '@playwright/test';
 
 const PASS = 'qa-fixture-pw';
 
+/* v2.4.x: CA fingerprint, geodata, console entry and credentials sit in the collapsed "更多维护项" group */
+async function openMore(page: Page) {
+  const d = page.locator('#maintMore');
+  if (await d.count() && !(await d.evaluate((e) => (e as HTMLDetailsElement).open))) await page.click('#maintMore > summary');
+}
 async function reset(page: Page, over: Record<string, unknown> = {}) {
   await page.request.post('/__ctl/reset', { data: over });
 }
@@ -169,6 +174,7 @@ test('capabilities gating: capabilities show the optional controls', async ({ pa
   await login(page, { hash: '#/maintenance' });
   await expect(page.locator('#noCapsNotice')).toHaveCount(0);
   await expect(page.locator('#cardAcme')).toBeVisible();
+  await openMore(page);
   await expect(page.locator('#cardCa')).toBeVisible();
   await expect(page.locator('.btn-cln')).toHaveCount(0); /* v2.3.0: removal is per node in the node list */
   await page.locator('.btn-mn-add').first().click(); /* v2.3.0: one new-node form; methods and protocols come from the VPS */
@@ -415,6 +421,7 @@ test('A3 via: direct -> relay without a prior via writes the auto front (v2.1.0 
 test('CA fingerprint: write-only ca_sha256 on anytls / vless-ws-tls, hidden for hysteria2 / reality', async ({ page }) => {
   const sent = homenetCalls(page);
   await login(page, { hash: '#/maintenance' });
+  await openMore(page);
   await page.click('#btnCaReplace');
   for (const [proto, shown] of [['anytls', true], ['vless-ws-tls', true], ['hysteria2', false], ['vless-reality', false]] as const) {
     await page.selectOption('#nfProto', proto);
@@ -437,6 +444,7 @@ test('CA fingerprint: write-only ca_sha256 on anytls / vless-ws-tls, hidden for 
   expect(set.p).toMatchObject({ type: 'node', fields: { protocol: 'anytls', ca_sha256: pin } });
   expect(await page.locator('body').innerText()).not.toContain(pin.slice(0, 16));
   // reopening never shows a stored value
+  await openMore(page);
   await page.click('#btnCaReplace');
   await expect(page.locator('#caInp')).toHaveValue('');
 });
@@ -444,6 +452,7 @@ test('CA fingerprint: write-only ca_sha256 on anytls / vless-ws-tls, hidden for 
 test('CA fingerprint: the hysteria2 form never sends ca_sha256', async ({ page }) => {
   const sent = homenetCalls(page);
   await login(page, { hash: '#/maintenance' });
+  await openMore(page);
   await page.click('#btnCaReplace');
   await page.selectOption('#nfProto', 'hysteria2');
   await page.fill('#nf_server', 'edge.example.invalid');
@@ -493,6 +502,7 @@ test('rework states stay readable in both themes at 390px (audit fail / error, d
     expect(await contrastFailures(page), `${theme} via risk`).toEqual([]);
     await page.click('#vrBack');
     await page.goto('/#/maintenance');
+    await openMore(page);
     await page.click('#btnCaReplace');
     expect(await contrastFailures(page), `${theme} CA form`).toEqual([]);
     await noHorizontalOverflow(page);
@@ -907,6 +917,7 @@ test('B3 credentials: only unused references can be deleted, with typed confirma
   const sent = homenetCalls(page);
   await login(page, { hash: '#/maintenance' });
   await expect(page.locator('.btn-sdel[data-ref="nz_pat"]')).toHaveCount(0); // v1.4.1: label instead of a disabled button
+  await openMore(page);
   await expect(page.locator('#cardSecrets .item-row', { hasText: 'nz_pat' }).locator('.sdel-locked')).toBeVisible();
   const unused = page.locator('.btn-sdel[data-ref="old_unused"]');
   await expect(unused).toBeEnabled();
@@ -1052,6 +1063,7 @@ test('B5 en: the login dialog is translated before sign-in', async ({ browser })
 test('v1.4.1 credentials: in-use rows have no delete control (no misleading disabled button); unused rows keep it', async ({ page }) => {
   await login(page, { hash: '#/maintenance' });
   await expect(page.locator('.btn-sdel[data-ref="nz_pat"]')).toHaveCount(0);
+  await openMore(page);
   const row = page.locator('#cardSecrets .item-row', { hasText: 'nz_pat' });
   await expect(row.locator('.sdel-locked')).toHaveText('使用中，不可删除');
   await expect(page.locator('.btn-sdel[data-ref="old_unused"]')).toBeEnabled();
@@ -1179,6 +1191,7 @@ test('v1.5.0 L: embedded session expiry asks to reload the router page (no secon
 test('v1.5.0 L: console entry card toggles and changes the port; conflicts are refused', async ({ page }) => {
   await reset(page, { caps: true });
   await login(page, { hash: '#/maintenance' });
+  await openMore(page);
   await expect(page.locator('#cardWeb')).toContainText('控制台入口');
   await expect(page.locator('#webState')).toContainText('已启用');
   await page.click('#btnWebCfg');
@@ -1504,6 +1517,7 @@ test('v2.0.0 data refresh card: status line, failure reason, run now starts the 
   await reset(page, { caps: true });
   await login(page, { hash: '#/maintenance' });
   await expect(page.locator('#refreshState')).toHaveText('尚未运行');
+  await openMore(page);
   await expect(page.locator('#refreshLast')).toContainText('每周自动更新：已开启');
   await page.click('#btnRefreshNow');
   await expect.poll(async () => (await state(page)).counts.task_start_data_refresh || 0).toBe(1);
@@ -1946,4 +1960,114 @@ test('v2.4.x routes: traffic bars (amber below 10 % left); the action bar lines 
   expect(Math.abs(bar!.x + bar!.width - box!.x - box!.width)).toBeLessThan(30);
   /* the page leaves room below the last card for the bar */
   expect(await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.container')!).paddingBottom))).toBeGreaterThanOrEqual(90);
+});
+
+/* ---------------------------------------------------------------- v2.4.x UI polish (part 2) */
+test('v2.4.x maintenance: low-frequency cards collapsed in one group, high-frequency ones open; the state is kept in memory only', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/maintenance' });
+  for (const id of ['#cardNezha', '#btnPull', '#cardAcme']) await expect(page.locator(id)).toBeVisible();
+  await expect(page.locator('.card-title', { hasText: '快照与回滚' })).toBeVisible();
+  for (const id of ['#cardCa', '#cardRefresh', '#cardWeb', '#cardSecrets']) await expect(page.locator(id)).toBeHidden();
+  await page.click('#maintMore > summary');
+  for (const id of ['#cardCa', '#cardRefresh', '#cardWeb', '#cardSecrets']) await expect(page.locator(id)).toBeVisible();
+  await page.goto('/#/overview');
+  await page.goto('/#/maintenance');
+  await expect(page.locator('#cardWeb')).toBeVisible();          // still open after a re-render
+  const src = await page.evaluate(() => fetch('/page-maintenance.js').then((r) => r.text()));
+  expect(src).not.toMatch(/Storage|cookie/);
+});
+
+test('v2.4.x "切换为纯自建" asks first: cancel keeps the draft, confirm clears the subscriptions', async ({ page }) => {
+  await reset(page);
+  await login(page, { hash: '#/routes' });
+  const subs = await page.locator('.btn-del-ap').count();
+  expect(subs).toBeGreaterThan(0);
+  await page.click('#btnPureSelf');
+  await expect(page.locator('.modal-card')).toContainText('fail-closed');
+  await page.click('#psCancel');
+  await expect(page.locator('.modal-card')).toHaveCount(0);
+  await expect(page.locator('.btn-del-ap')).toHaveCount(subs);
+  await expect(page.locator('#dirtyBarHost')).toBeEmpty();
+  await page.click('#btnPureSelf');
+  await page.click('#psGo');
+  await expect(page.locator('.btn-del-ap')).toHaveCount(0);
+  await expect(page.locator('#toastHost')).toContainText('已切换为纯自建草稿');
+  await expect(page.locator('.dirty-bar')).toBeVisible();
+});
+
+test('v2.4.x rule search: no re-render while an IME composes; the final word filters, focus and caret kept', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  for (let i = 0; i < 8; i++) {
+    await page.click('#btnAddRule');
+    await page.fill('#ruleValue', 'r' + i + '.example.invalid');
+    await page.click('#ruleSave');
+  }
+  const q = page.locator('#ruleQ');
+  await expect(q).toBeVisible();
+  const before = await page.locator('#ruleQ').elementHandle();
+  await q.focus();
+  await q.dispatchEvent('compositionstart');
+  await page.evaluate(() => { const i = document.getElementById('ruleQ') as HTMLInputElement; i.value = 'ba'; i.dispatchEvent(new InputEvent('input', { isComposing: true, bubbles: true })); });
+  expect(await page.evaluate((el) => document.contains(el), before)).toBe(true);   // the field was not re-rendered
+  await page.evaluate(() => { const i = document.getElementById('ruleQ') as HTMLInputElement; i.value = 'r1.exam'; i.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })); });
+  await expect(page.locator('#ruleQ')).toHaveValue('r1.exam');
+  await expect(page.locator('#cardRules .rule-row')).toHaveCount(1);
+  expect(await page.evaluate(() => document.activeElement && document.activeElement.id)).toBe('ruleQ');
+  expect(await page.evaluate(() => (document.getElementById('ruleQ') as HTMLInputElement).selectionStart)).toBe(7);
+  await page.locator('#ruleQ').fill('');                                    // plain typing still filters at once
+  await expect(page.locator('#cardRules .rule-row')).toHaveCount(8);
+});
+
+test('v2.4.x client YAML: copy (execCommand, works on plain HTTP) and a local download', async ({ page }) => {
+  await reset(page);
+  await login(page, { hash: '#/inbound' });
+  await page.locator('.btn-exp').first().click();
+  await page.click('[data-t="yaml"]');
+  await page.evaluate(() => { (window as any).__copied = ''; const o = document.execCommand.bind(document);
+    document.execCommand = (c: string) => { if (c === 'copy') { (window as any).__copied = (document.activeElement as HTMLTextAreaElement).value; return true; } return o(c); }; });
+  await page.click('#btnCopyYaml');
+  await expect(page.locator('#toastHost')).toContainText('已复制 YAML');
+  expect(await page.evaluate(() => (window as any).__copied)).toContain('proxies');
+  const dl = page.waitForEvent('download');
+  await page.click('#btnDlYaml');
+  const f = await dl;
+  expect(f.suggestedFilename()).toMatch(/^homenet-.+\.yaml$/);
+  expect(f.url()).toMatch(/^blob:/);
+});
+
+test('v2.4.x dialogs: focus moves in, Tab / Shift+Tab stay inside, Esc closes, focus returns to the opener', async ({ page }) => {
+  await reset(page);
+  await login(page, { hash: '#/routes' });
+  await page.focus('#btnPureSelf');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.modal-card')).toBeVisible();
+  const inside = () => page.evaluate(() => !!document.activeElement && !!document.activeElement.closest('.modal-card'));
+  expect(await inside()).toBe(true);
+  for (let i = 0; i < 6; i++) { await page.keyboard.press('Tab'); expect(await inside()).toBe(true); }
+  for (let i = 0; i < 6; i++) { await page.keyboard.press('Shift+Tab'); expect(await inside()).toBe(true); }
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.modal-card')).toHaveCount(0);
+  expect(await page.evaluate(() => document.activeElement && document.activeElement.id)).toBe('btnPureSelf');
+});
+
+test('v2.4.x task note levels: a reminder is amber, a node that is down is red', async ({ page }) => {
+  await reset(page, { caps: true, nodesCdn: true });
+  await login(page, { hash: '#/maintenance' });
+  await page.click('.btn-mn-add[data-id="7"]');
+  await page.fill('#mnF_name', 'n8');
+  await page.fill('#mnF_sni', 'www.example.com');
+  await page.fill('#mnPat', 'nzp_' + 'a'.repeat(24));
+  await page.click('#mnGo');
+  await expect(page.locator('#taskNote')).toHaveClass(/amber/, { timeout: 15000 });
+  await expect(page.locator('#taskNote li.warn')).toContainText('CDN');
+  await page.click('#btnDismissTask');
+  await reset(page, { caps: true, upgradeRollbackFailed: true });
+  await page.reload();
+  await login(page, { hash: '#/maintenance' });
+  await page.locator('.btn-mn-up').first().click();
+  await page.fill('#mnPat', 'nzp_' + 'a'.repeat(24));
+  await page.click('#mnGo');
+  await expect(page.locator('#taskNote')).toHaveClass(/red/, { timeout: 15000 });
 });

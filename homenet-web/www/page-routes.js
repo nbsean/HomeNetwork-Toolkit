@@ -207,7 +207,13 @@
     document.querySelectorAll('.btn-sub-update').forEach(b => b.addEventListener('click', () => subUpdate(b.dataset.id)));
     $('btnAddRule').addEventListener('click', () => openRule(-1));
     const rq = $('ruleQ'), rt = $('ruleT'), rm = $('btnRulesMore');
-    if (rq) rq.addEventListener('input', () => { RF.q = rq.value; const p = rq.selectionStart; render(); const n = $('ruleQ'); if (n) { n.focus(); n.setSelectionRange(p, p); } });
+    /* v2.4.x: no re-render while an IME composes (it would break the pinyin); filter once the word is in */
+    if (rq) {
+      const apply = () => { RF.q = rq.value; const p = rq.selectionStart; render(); const n = $('ruleQ'); if (n) { n.focus(); n.setSelectionRange(p, p); } };
+      rq.addEventListener('compositionstart', () => { RF.ime = true; });
+      rq.addEventListener('compositionend', () => { RF.ime = false; apply(); });
+      rq.addEventListener('input', (e) => { if (!RF.ime && !e.isComposing) apply(); });
+    }
     if (rt) rt.addEventListener('change', () => { RF.t = rt.value; render(); });
     if (rm) rm.addEventListener('click', () => { RF.open = true; render(); });
     if (hasCap('rule_sets_inline')) wireRuleSets(d);
@@ -223,12 +229,21 @@
     }));
     document.querySelectorAll('input[name="preset"]').forEach(r => r.addEventListener('change', () => { d.general.network_preset = r.value; render(); }));
     const ps = $('btnPureSelf');
-    if (ps) ps.addEventListener('click', () => {
-      d.subs = []; d.sub_primary = '';
-      d.self_pools.forEach(p => { if (p.mode === 'relay') { p.mode = 'direct'; delete p.via; } });
-      toast('已切换为纯自建草稿：中转池已改为直连');
-      render();
-    });
+    /* v2.4.x: an explicit confirmation before the draft loses every subscription */
+    if (ps) ps.addEventListener('click', () => openModal('切换为纯自建',
+      '<div class="notice amber"><span>将在草稿中：</span><ul>' +
+        '<li>删除全部上游订阅（当前 ' + d.subs.length + '）</li>' +
+        '<li>经订阅中转的落地池全部改为直连</li>' +
+        '<li>没有订阅兜底：自建节点全部不可用时，境外访问会中断（fail-closed），不会回落到订阅</li></ul></div>' +
+        '<div class="field-hint" style="margin-top:10px;">只改草稿，「检查并生效」前不会影响路由器；可用「放弃修改」撤销。</div>',
+      '<button type="button" class="btn" data-close id="psCancel">取消</button><button type="button" class="btn danger" id="psGo">确认切换</button>',
+      () => $('psGo').addEventListener('click', () => {
+        d.subs = []; d.sub_primary = '';
+        d.self_pools.forEach(p => { if (p.mode === 'relay') { p.mode = 'direct'; delete p.via; } });
+        closeModal();
+        toast('已切换为纯自建草稿：中转池已改为直连');
+        render();
+      })));
     $('btnAddSub').addEventListener('click', openAddSub);
     document.querySelectorAll('.btn-del-ap').forEach(b => b.addEventListener('click', () => {
       const ap = d.subs[Number(b.dataset.idx)];
