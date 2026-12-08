@@ -196,10 +196,10 @@
          the forms), then open the form from the refreshed status */
       patModal('准备新建节点 · VPS #' + vpsId, '这台 VPS 还没有运行过节点管理，先在 VPS 上读取一次节点情况和支持的协议（不会改动任何节点），完成后自动打开新建表单。', '', null,
         (o, pat) => runTask('读取 VPS 节点情况', 'task_start_vps_nodes', { vps_id: vpsId, action: 'list', options: {}, pat: pat }, {
-          /* runs after the post-task refresh: S.nezha already has the forms the list wrote */
-          onDone: (snap, mine) => {
-            if (!mine) return;   /* a newer task is in the banner (or this one was closed): no form pops up */
-            if (snap.state !== 'ok') { toast('读取 VPS 节点情况未成功'); return; }
+          onDone: (snap) => { if (snap.state !== 'ok') toast('读取 VPS 节点情况未成功'); },
+          /* after the refresh, only while this task is still the current one: S.nezha has the forms */
+          onRefreshed: (snap) => {
+            if (snap.state !== 'ok') return;
             const v2 = (S.nezha.vps || []).find(x => x.id === vpsId);
             const s2 = v2 && nodeView(v2);
             if (s2 && s2.forms && s2.forms.methods.length) openNodeAdd(vpsId);

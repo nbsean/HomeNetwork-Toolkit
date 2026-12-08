@@ -405,7 +405,12 @@ function homenet(method, p) {
         return env(method, { revision: rev, vps_id: p.vps_id, imported: (p.nodes || []).map(n => 'nz' + n.length), source: 'discovered' });
       }
       lastImport = p;
-      return env(method, { revision: rev, vps_id: p.vps_id, imported: [] });
+      /* v2.4.x: like the router, an import writes the intent (a self node per imported name) */
+      if (intentDoc) {
+        (p.nodes || []).forEach(n => { if (!intentDoc.self_nodes.some(x => x.id === 'nz' + p.vps_id + '_' + n)) intentDoc.self_nodes.push({ id: 'nz' + p.vps_id + '_' + n, region: 'US', node_ref: 'node_nz' + p.vps_id + '_' + n, mode: 'direct', via: null, label: n }); });
+        rev++;
+      }
+      return env(method, { revision: rev, vps_id: p.vps_id, imported: (p.nodes || []).map(n => 'nz' + p.vps_id + '_' + n) });
     case 'task_start_acme_renew':
       if (!scn.caps) return null;
       if (!/^nzp_[A-Za-z0-9_-]{16,256}$/.test(String(p.deploy_pat))) return biz(method, 'E_INVALID_PARAM');

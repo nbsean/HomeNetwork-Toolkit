@@ -2107,7 +2107,7 @@ test('v2.4.x a late refresh of task A never writes its note into the banner of t
   await page.fill('#mnPat', 'nzp_' + 'a'.repeat(24));
   await page.click('#mnGo');
   await expect(page.locator('.task-banner')).toHaveAttribute('data-wire', 'succeeded', { timeout: 15000 });
-  await expect(page.locator('#taskNote')).toHaveCount(0);       // A's note waits for its refresh
+  await expect(page.locator('#taskNote')).toContainText('CDN');   // A's note shows in A's own banner at once (onDone)
   await page.click('#btnDismissTask');
   await page.click('#btnPull');                                 // task B
   await expect(page.locator('.task-title-row')).toContainText('拉取节点状态');
@@ -2162,7 +2162,10 @@ test('v2.4.x a draft edited while the apply refresh is slow is kept', async ({ p
   await page.click('#vaApplyNow');
   await expect(page.locator('.task-banner')).toHaveAttribute('data-wire', 'succeeded', { timeout: 15000 });
   await page.locator('label.check-pill', { has: page.locator('input[value="standard"]') }).click();   // edit meanwhile
+  const done = page.waitForResponse((r) => r.url().endsWith('/ubus') && (r.request().postData() || '').includes('"homenet","nezha_status"'));
   release();
+  await done;                                                      // the held refresh has landed
+  await page.waitForTimeout(800);
   await expect(page.locator('#toastHost')).toContainText('已应用');
   await expect(page.locator('input[value="standard"]')).toBeChecked();
   await expect(page.locator('.dirty-bar')).toBeVisible();          // the new edit is still a pending change
@@ -2184,7 +2187,54 @@ test('v2.4.x an old "read VPS nodes" task never pops its form once a newer task 
   await expect(page.locator('.task-banner')).toHaveAttribute('data-wire', 'succeeded', { timeout: 15000 });
   await page.click('#btnDismissTask');
   await page.click('#btnPull');                                    // a newer task
+  const done = page.waitForResponse((r) => r.url().endsWith('/ubus') && (r.request().postData() || '').includes('"homenet","nezha_status"'));
   release();
-  await page.waitForTimeout(2000);
+  await done;                                                      // the old refresh has landed
+  await page.waitForTimeout(800);
   await expect(page.locator('#mnMethod')).toHaveCount(0);
+});
+
+/* ---------------------------------------------------------------- v2.4.x refresh / draft rule */
+test('v2.4.x an import changes the router intent: the untouched draft follows it (no phantom changes)', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('#dirtyBarHost')).toBeEmpty();
+  await page.click('.btn-mn-imp[data-name="ws1"]');
+  await expect(page.locator('#toastHost')).toContainText('已导入');
+  await page.waitForTimeout(800);
+  await expect(page.locator('#dirtyBarHost')).toBeEmpty();
+  await page.goto('/#/routes');
+  await expect(page.locator('#viewHost')).toContainText('ws1');   // the draft has the imported node
+});
+
+test('v2.4.x unsaved edits survive a refresh that brings a changed intent, with a notice', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();   // an unsaved edit
+  await page.goto('/#/maintenance');
+  await page.click('.btn-mn-imp[data-name="ws1"]');                 // the router intent changes meanwhile
+  await expect(page.locator('#toastHost')).toContainText('尚未保存的修改已保留');
+  await page.goto('/#/routes');
+  await expect(page.locator('input[value="weak"]')).toBeChecked();
+  await expect(page.locator('.dirty-bar')).toBeVisible();
+});
+
+test('v2.4.x onDone runs when the task ends, before the refresh; onRefreshed only for the current task', async ({ page }) => {
+  await reset(page, { caps: true, nodesCdn: true });
+  await login(page, { hash: '#/maintenance' });
+  let hold = true, release: () => void = () => {};
+  const held = new Promise<void>((res) => { release = res; });
+  await page.route('**/ubus', async (route) => {
+    const b = route.request().postData() || '';
+    if (hold && b.includes('"homenet","status"')) { hold = false; await held; }
+    await route.continue();
+  });
+  await page.click('.btn-mn-add[data-id="7"]');
+  await page.fill('#mnF_name', 'nb');
+  await page.fill('#mnF_sni', 'www.example.com');
+  await page.fill('#mnPat', 'nzp_' + 'a'.repeat(24));
+  await page.click('#mnGo');
+  await expect(page.locator('#taskNote')).toContainText('CDN', { timeout: 15000 });   // before the held refresh returns
+  await expect(page.locator('#toastHost')).toContainText('新建节点完成');
+  release();
 });

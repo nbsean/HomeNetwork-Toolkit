@@ -4,6 +4,9 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "生效前请核对": "check them before applying",
+    "尚未保存的修改已保留": "your unsaved changes were kept",
+    "路由器上的配置已变化": "The configuration on the router changed",
     "CA 指纹、地理数据、控制台入口、凭据": "CA fingerprint, geodata, console entry, credentials",
     "「检查并生效」前不会影响路由器": "nothing reaches the router before Check and apply",
     "下载 .yaml": "Download .yaml",

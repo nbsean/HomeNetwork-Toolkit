@@ -504,10 +504,18 @@
     S.web = hasCap('web_config') ? await soft(api.query('web_config'), null) : null;
     S.subStatus = hasCap('sub_update') ? await soft(api.query('sub_status'), null) : null; /* v2.1.3 */
   }
-  async function refreshAfterTask() {
+  /* v2.4.x: after every refresh the draft follows the saved intent unless the user changed it:
+     an untouched draft (equal to the intent read before the refresh) takes the new intent, an
+     edited one is kept. The comparison runs after the reads return, so edits made while they ran
+     count. keepDraft: a failed apply keeps the draft for a retry. */
+  async function refreshAfterTask(opts) {
+    const prevSaved = S.saved;
     try {
       const [st, ig] = await Promise.all([api.getStatus(), api.getIntent()]);
+      const untouched = !S.draft || !prevSaved || diffCount(prevSaved, S.draft) === 0;
       S.status = st; S.saved = ig.intent; S.enums = ig.enums || {};
+      if (untouched && !(opts && opts.keepDraft)) S.draft = S.saved ? clone(S.saved) : null;
+      else if (S.saved && prevSaved && diffCount(prevSaved, S.saved) > 0 && S.draft) toast('路由器上的配置已变化；尚未保存的修改已保留，生效前请核对');
       await loadSide();
     } catch (e) { showError(e); }
     renderSession(); render();
@@ -533,10 +541,14 @@
           if (snap.state === 'failed' && snap.reason) t.phase = snap.phase + ' · ' + reasonText(snap.reason);
           S.taskUnsub = null;
           if (snap.action === 'vps_renew') S.lastRenew = { state: snap.state, result_code: snap.result_code, reason: snap.reason, at: new Date().toISOString().slice(0, 16).replace('T', ' ') };
-          /* v2.4.x: the refresh first, so onDone sees the state the task produced */
-          /* the deferred part belongs to this task: a newer task's banner is left alone */
-          const mine = () => !!S.activeTask && S.activeTask.id === r.task_id;
-          refreshAfterTask().then(() => { if (opts.onDone) opts.onDone(snap, mine()); if (mine()) renderTaskBanner(); });
+          /* v2.4.x: onDone runs at once (toasts, notes, dialogs); onRefreshed runs after the refresh and only
+             while this task is still the one in the banner (a newer task or a closed banner stops it) */
+          if (opts.onDone) opts.onDone(snap);
+          refreshAfterTask({ keepDraft: !!opts.keepDraft && opts.keepDraft(snap) }).then(() => {
+            if (!S.activeTask || S.activeTask.id !== r.task_id) return;
+            if (opts.onRefreshed) opts.onRefreshed(snap);
+            renderTaskBanner();
+          });
         }
         renderTaskBanner(); renderDirtyBar(); lockTaskButtons();
         if (opts.onUpdate) opts.onUpdate(snap);
@@ -780,19 +792,16 @@
         if (S.window && hasCap('adopt')) params.confirm_window = '1';
         applying = true;
         S.submitting = true;
-        const sent = JSON.stringify(S.draft);   /* the draft as applied: later edits are kept */
         closeModal();
         renderDirtyBar();
         runTask('应用策略代际 ' + cand + '（task_start_apply）', 'task_start_apply', params, {
+          keepDraft: (snap) => !!(snap.result && snap.result.code === 'APPLY_FAILED_RESTORED'),
           onDone: (snap) => {
             if (snap.result && snap.result.code === 'APPLY_FAILED_RESTORED') {
               S.lastFailure = snap.result;
               openAttribution(snap.result);
             } else {
               S.lastFailure = null;
-              /* onDone runs after the refresh (S.saved is the applied intent); a draft edited meanwhile is kept */
-              if (!S.draft || JSON.stringify(S.draft) === sent) S.draft = S.saved ? clone(S.saved) : null;
-              render();
               if (snap.state === 'ok') toast('已应用 ' + cand);
               else if (snap.reason && REASON_ZH[snap.reason]) openModal('应用未成功 · 需要人工处理',
                 '<div class="notice red"><span><strong>' + esc(snap.result_code || snap.state) + '</strong>：' + esc(reasonText(snap.reason)) + '</span></div>' +
