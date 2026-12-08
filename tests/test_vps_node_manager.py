@@ -308,6 +308,58 @@ class TestNodeManager(unittest.TestCase):
         types = {fl["type"] for m in f["methods"] for p in m["protocols"] for fl in p["fields"]}
         self.assertTrue(types <= {"name", "region", "port", "host", "dest", "path", "enum", "flag"}, types)
         self.assertEqual([p["id"] for p in f["methods"][1]["protocols"]], ["vless-reality", "hysteria2", "vless-ws-tls"])
+    def _runs(self, name: str) -> int:
+        return sum(1 for c in self.calls() if c.startswith("docker run") and "--name hn-" + name + " " in c + " ")
+
+    def test_edit_starts_the_container_once(self) -> None:
+        """review 2026-12-08: a successful edit started the new container, then apply_nodes started it again"""
+        self.ok("add", "--vps-id", "29", "--proto", "anytls", "--name", "e1", "--region", "US", "--port", "31001")
+        n0 = self._runs("e1")
+        self.ok("edit", "--vps-id", "29", "--name", "e1", "--port", "31002")
+        self.assertEqual(self._runs("e1") - n0, 1)
+        n = self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]
+        self.assertEqual(n["port"], 31002)
+        self.assertEqual(self.jload("etc/homenet-export/nodes.v1.json")["nodes"][0]["port"], "31002")
+
+    def test_edit_rotate_rollback_restores_the_pinned_pair(self) -> None:
+        """review 2026-12-08: rotate writes a new self-signed pair; a failed start must put the old one
+        back so the old pin still matches the served certificate"""
+        self.ok("add", "--vps-id", "29", "--proto", "hysteria2", "--name", "h1", "--region", "US", "--port", "31003")
+        d = os.path.join(self.r, "etc/homenet-nodes/h1")
+        old = {f: open(os.path.join(d, f), "rb").read() for f in ("tls.crt", "tls.key", "config.json")}
+        pin = self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]["pin"]
+        env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.r, HOMENET_NODES_FAKE="1", HOMENET_NODES_FAKE_UNHEALTHY="h1")
+        p = subprocess.run(["sh", SCRIPT, "edit", "--vps-id", "29", "--name", "h1", "--rotate", "yes"],
+                           env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 6, p.stdout + p.stderr)
+        self.assertIn("previous settings are back", p.stderr)
+        for f, b in old.items():
+            self.assertEqual(open(os.path.join(d, f), "rb").read(), b, f)
+        st = self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]
+        self.assertEqual(st["pin"], pin)
+        self.assertEqual(self.jload("etc/homenet-export/nodes.v1.json")["nodes"][0]["fingerprint"], pin)
+
+    def test_edit_export_failure_touches_nothing(self) -> None:
+        self.ok("add", "--vps-id", "29", "--proto", "anytls", "--name", "e2", "--region", "US", "--port", "31004")
+        d = os.path.join(self.r, "etc/homenet-nodes/e2")
+        old = {f: open(os.path.join(d, f), "rb").read() for f in ("tls.crt", "tls.key", "config.json")}
+        n0 = self._runs("e2")
+        env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.r, HOMENET_NODES_FAKE="1", HOMENET_NODES_FAKE_NOEXPORT="e2")
+        p = subprocess.run(["sh", SCRIPT, "edit", "--vps-id", "29", "--name", "e2", "--rotate", "yes"],
+                           env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+        self.assertEqual(self._runs("e2"), n0, "the running container was not touched")
+        for f, b in old.items():
+            self.assertEqual(open(os.path.join(d, f), "rb").read(), b, f)
+
+    def test_add_export_failure_leaves_no_directory(self) -> None:
+        env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.r, HOMENET_NODES_FAKE="1", HOMENET_NODES_FAKE_NOEXPORT="x1")
+        p = subprocess.run(["sh", SCRIPT, "add", "--vps-id", "29", "--proto", "anytls", "--name", "x1", "--region", "US", "--port", "31005"],
+                           env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.r, "etc/homenet-nodes/x1")))
+        self.assertFalse(any(c.startswith("docker run") for c in self.calls()))
+
     def test_lock_refuses_concurrent_runs(self) -> None:
         """v2.3.2: an flock held by another process refuses; the lock is released with the process"""
         import fcntl
