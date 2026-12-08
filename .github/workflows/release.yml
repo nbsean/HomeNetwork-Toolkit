@@ -92,8 +92,17 @@ jobs:
           persist-credentials: false
       - name: Use the pull request's build script
         if: github.event_name == 'pull_request'
-        run: echo "PR_SCRIPT=1" >> "$GITHUB_ENV"
-
+        # the comparison proves the pull request's script still reproduces the published
+        # release, so it builds with the image that release was built with (named in the
+        # tag's own release.yml); a toolchain change in the pull request cannot match old
+        # assets byte for byte and is checked by the size gate, the tests and A == B on the tag
+        run: |
+          set -eu
+          echo "PR_SCRIPT=1" >> "$GITHUB_ENV"
+          img=$(sed -n 's/^  IMAGE: \(golang@sha256:[0-9a-f]\{64\}\)$/\1/p' .github/workflows/release.yml | head -n 1)
+          [ -n "$img" ] || { echo "FAIL: no pinned IMAGE in the tag's release.yml" >&2; exit 1; }
+          echo "IMAGE=$img" >> "$GITHUB_ENV"
+          echo "building the published tag with its own image: $img"
       - name: Source archive and timestamp of the tagged commit
         run: |
           set -eu
