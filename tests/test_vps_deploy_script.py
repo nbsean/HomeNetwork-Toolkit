@@ -119,11 +119,18 @@ case "$mode" in
 esac
 [ -f "$FAKE_LOG/active" ] || exit 1
 d="$HOMENET_DEPLOY_ROOT/etc/homenet-xray/tls"
-a=$("$REAL" x509 -noout -pubkey -in "$d/$sn.crt" 2>/dev/null) || exit 1
-b=$("$REAL" pkey -pubout -in "$d/$sn.key" 2>/dev/null) || exit 1
+crt="$d/$sn.crt" key="$d/$sn.key"
+# v2.3.2: FAKE_LOG/served/ holds the pair the unit loaded at its last restart
+# (written by the fake systemctl when FAKE_LOG/sticky exists): the unit keeps
+# serving it until the next restart, like xray between its hourly re-reads
+if [ -f "$FAKE_LOG/sticky" ] && [ -f "$FAKE_LOG/served/$sn.crt" ]; then
+  crt="$FAKE_LOG/served/$sn.crt" key="$FAKE_LOG/served/$sn.key"
+fi
+a=$("$REAL" x509 -noout -pubkey -in "$crt" 2>/dev/null) || exit 1
+b=$("$REAL" pkey -pubout -in "$key" 2>/dev/null) || exit 1
 [ -n "$a" ] && [ "$a" = "$b" ] || exit 1
 echo "CONNECTED(00000003)"
-"$REAL" x509 -in "$d/$sn.crt"
+"$REAL" x509 -in "$crt"
 """
 
 

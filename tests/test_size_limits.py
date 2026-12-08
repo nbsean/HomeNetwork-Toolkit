@@ -38,7 +38,7 @@ class TestSizeLimits(unittest.TestCase):
         for rel in ("scripts/g2-final-gates.sh", "scripts/g3-final-gates.sh", "scripts/size-gate.sh",
                     ".github/workflows/validate-go.yml", "tests/test_go_budget.py"):
             text = read(rel)
-            for key in ("GO_BIN_HARD", "GO_BIN_WARN", "HOMENET_IPK_MAX"):
+            for key in ("GO_BIN_HARD", "GO_BIN_WARN_ARM64", "HOMENET_IPK_MAX"):
                 self.assertNotRegex(text, r"\b%d\b" % lim[key], "%s hard-codes %s" % (rel, key))
 
     def test_both_gates_share_gate_one(self) -> None:
