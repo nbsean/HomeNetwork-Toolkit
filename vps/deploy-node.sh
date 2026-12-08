@@ -428,12 +428,13 @@ acme_hosts() {
 	done
 	return 0
 }
-# remove_acme: stop, disable and delete homenet-acme-renew.{timer,service},
+# remove_acme: stop, disable and delete homenet-acme-renew.{timer,service}
+# and the one-shot homenet-acme-verify.{timer,service} (v2.3.2),
 # the state file and the installed acme-renew.sh. The issued certificate
 # and key stay unless --purge-tls. Idempotent; never touches the firewall.
 remove_acme() {
 	ARL=0
-	for u in homenet-acme-renew.timer homenet-acme-renew.service; do
+	for u in homenet-acme-renew.timer homenet-acme-renew.service homenet-acme-verify.timer homenet-acme-verify.service; do
 		if [ -f "$R/etc/systemd/system/$u" ] || [ -f "$R/etc/systemd/system/$u.tmp" ]; then
 			systemctl stop "$u" || die "systemctl stop $u failed"
 			systemctl disable "$u" >/dev/null 2>&1 || die "systemctl disable $u failed"
@@ -445,6 +446,8 @@ remove_acme() {
 		systemctl daemon-reload || die "systemctl daemon-reload failed"
 		say "certificate renewal timer removed"
 	fi
+	# a previous pair kept for the one-shot check (v2.3.2) is no longer needed
+	for h in $AHOSTS; do rm -f "$CONF_DIR/tls/.$h.crt.prev" "$CONF_DIR/tls/.$h.key.prev"; done
 	if [ -f "$CONF_DIR/acme-state.json" ] || [ -f "$STATE_DIR/acme-renew.sh" ]; then
 		rm -f "$CONF_DIR/acme-state.json" "$CONF_DIR/acme-state.json.tmp" "$STATE_DIR/acme-renew.sh" "$STATE_DIR/acme-renew.sh.tmp" "$STATE_DIR/acme-renew.sh.new"
 		say "certificate renewal state removed"

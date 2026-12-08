@@ -286,9 +286,10 @@ def self_signed(name, d):
     """a self-signed certificate for a neutral name; returns its leaf sha256"""
     key, crt = d + "/tls.key", d + "/tls.crt"
     if FAKE:
+        tag = "synthetic-" + secrets.token_hex(4)       # unique per pair, like a real one
         for f in (key, crt):
-            atomic_write(f, "synthetic\n", 0o600)
-        return hashlib.sha256(b"synthetic").hexdigest()
+            atomic_write(f, tag + "\n", 0o600)
+        return hashlib.sha256(tag.encode()).hexdigest()
     run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "3650",
          "-subj", "/CN=" + name, "-addext", "subjectAltName=DNS:" + name, "-keyout", key, "-out", crt], check=True)
     os.chmod(key, 0o600)
@@ -412,6 +413,10 @@ def start_node(n, image=None):
 
 def healthy(st, n, tries=10):
     if FAKE:
+        bad = os.environ.get("HOMENET_NODES_FAKE_UNHEALTHY", "")
+        if bad and bad == n["name"] and not os.path.exists(STATE_DIR + "/.fake-unhealthy-used"):
+            atomic_write(STATE_DIR + "/.fake-unhealthy-used", "1\n")   # only the first check fails (tests)
+            return False
         return True
     addr, port = listen_of(st, n)
     flag = "-Hlun" if n["proto"] in UDP else "-Hltn"
@@ -1155,12 +1160,22 @@ def cdn_of(dest):
 
 
 # ------------------------------------------------------------------ apply one change set
+def export_check(st, n, cleanup=None):
+    """v2.3.2: the export of n must be buildable before anything is saved or stopped;
+    cleanup() runs first when it is not (e.g. removes a new node's directory)"""
+    try:
+        if FAKE and os.environ.get("HOMENET_NODES_FAKE_NOEXPORT") == n["name"]:
+            raise KeyError("fake")                  # tests only
+        client_node(st, n, "192.0.2.1")
+    except (KeyError, TypeError) as e:
+        if cleanup:
+            cleanup()
+        die("node %s cannot be exported (missing %s); nothing saved" % (n["name"], e), 4)
+
+
 def apply_nodes(st, vps_id, changed, before_ports):
     for n in changed:
-        try:
-            client_node(st, n, "192.0.2.1")      # v2.3.2: the export must be buildable before anything is saved
-        except (KeyError, TypeError) as e:
-            die("node %s cannot be exported (missing %s); nothing saved" % (n["name"], e), 4)
+        export_check(st, n)
         write_config(st, n)
         start_node(n)
         if not healthy(st, n):
@@ -1342,12 +1357,16 @@ def act_add(st, o, vps_id):
         n["sni"] = neutral_host()
     before = our_ports(st)
     st["nodes"].append(n)
+    existed = os.path.isdir(node_dir(n))
+    drop = (lambda: None) if existed else (lambda: shutil.rmtree(node_dir(n), ignore_errors=True))
     write_config(st, n)          # creates certificates first, so the SNI route is known
     if p in TLS_SHARED and n["port"] == st["front_port"]:
         n["sni_route"] = sni_route(n)
         if any(o2 is not n and o2.get("sni_route") == n["sni_route"] for o2 in st["nodes"]):
             st["nodes"].remove(n)
+            drop()
             die("SNI already routed on the shared port")
+    export_check(st, n, drop)     # v2.3.2: no empty node directory is left behind
     apply_nodes(st, vps_id, [n], before)
 
 
@@ -1428,21 +1447,54 @@ def act_edit(st, o, vps_id):
     else:
         m.pop("private_port", None)
         m.pop("sni_route", None)
+    # v2.3.2: the previous files of the node (config and, for self-signed TLS, the pair the
+    # client pins) are kept in memory; a rotate writes a new pair, so a rollback must put the
+    # old one back, otherwise the old pin would not match the served certificate
+    d = node_dir(n)
+    saved = {}
+    for f in ("tls.crt", "tls.key"):
+        try:
+            with open(d + "/" + f, "rb") as fh:
+                saved[f] = (fh.read(), os.stat(d + "/" + f).st_mode & 0o777)
+        except OSError:
+            pass
+
+    def restore_files():
+        for f in ("tls.crt", "tls.key"):
+            if f in saved:
+                with open(d + "/" + f, "wb") as fh:
+                    fh.write(saved[f][0])
+                os.chmod(d + "/" + f, saved[f][1])
+            else:
+                try:
+                    os.unlink(d + "/" + f)
+                except OSError:
+                    pass
+
     st["nodes"][st["nodes"].index(n)] = m
     write_config(st, m)
     if m["proto"] in TLS_SHARED and m["port"] == st["front_port"]:
         m["sni_route"] = sni_route(m)
-    # v2.3.2: the new settings must start; otherwise the previous node is restored as it was
+
+    def back_to_previous():
+        st["nodes"][st["nodes"].index(m)] = n
+        restore_files()
+        write_config(st, n)
+
+    export_check(st, m, back_to_previous)   # before the running container is touched
+    # the new settings must start; otherwise the previous node is restored as it was
     start_node(m)
     if not healthy(st, m):
         say("note", "the edited node did not start; previous settings restored")
-        st["nodes"][st["nodes"].index(m)] = n
-        write_config(st, n)
+        back_to_previous()
         start_node(n, n.get("image"))
         write_front(st)
         die("node %s did not start with the new settings; the previous settings are back%s"
             % (n["name"], "" if healthy(st, n) else " but the node is not running"), 6)
-    apply_nodes(st, vps_id, [m], before)
+    say("node", m["name"], m["proto"], m["port"], "running")
+    if m["proto"] == "vless-reality" and cdn_of(m.get("dest", "")):
+        say("hint", "reality_target_cdn", m["name"], cdn_of(m["dest"]))
+    apply_nodes(st, vps_id, [], before)        # started once above: only front, state, firewall, export
 
 
 def act_remove(st, o, vps_id):

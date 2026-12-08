@@ -300,8 +300,7 @@ class TestGoBudget(unittest.TestCase):
                 k, _, v = line.strip().partition("=")
                 if v.isdigit():
                     limits[k] = int(v)
-        if size > limits["GO_BIN_WARN"]:
-            print(f"WARN: stripped binary {size} B exceeds the {limits['GO_BIN_WARN']} B warning line", file=sys.stderr)
+        # v2.3.2: the warning line is arm64's; this test builds for the runner (amd64): hard limit only
         self.assertLessEqual(size, limits["GO_BIN_HARD"])  # scripts/size-limits.conf
 
     def test_static_linked(self):
