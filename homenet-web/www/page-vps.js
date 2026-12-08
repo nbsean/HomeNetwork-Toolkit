@@ -24,12 +24,12 @@
      VPS. The nodes found appear in the node list below; importing them is a separate, explicit step. */
   const NODE_PROTO_ZH = { 'vless-reality': 'VLESS-Reality', anytls: 'AnyTLS', hysteria2: 'Hysteria2', 'vless-ws-tls': 'VLESS + TLS（WS / XHTTP）', vmess: 'VMess', 'vmess-ws': 'VMess（WS）', ss2022: 'Shadowsocks 2022' };
   function openDiscover(vpsId) {
-    patModal('识别已有节点 · VPS #' + vpsId,
-      '在 VPS 上运行一次只读识别：查找第三方脚本、手工部署和 Docker 容器里正在运行的 Xray / sing-box 节点，只导出客户端连接信息（服务端私钥不离开 VPS），不修改 VPS 上的任何服务、容器或防火墙。识别后再选择要导入的节点。',
+    patModal('识别已有节点 · 服务器 ' + '#' + vpsId,
+      '在服务器上运行一次只读识别：查找第三方脚本、手工部署和 Docker 容器里正在运行的 Xray / sing-box 节点，只导出客户端连接信息（服务端私钥不离开服务器），不修改服务器上的任何服务、容器或防火墙。识别后再选择要导入的节点。',
       '<div class="field"><label class="field-label" for="dsRegion">节点地区</label><select class="select" id="dsRegion">' +
         REGION_CODES.map(r => '<option value="' + r + '"' + (r === 'US' ? ' selected' : '') + '>' + esc(REGION_ZH[r] || r) + '</option>').join('') + '</select></div>',
       () => ({ ok: true, options: { region: $('dsRegion').value } }),
-      (o, pat) => runTask('识别已有节点 · VPS #' + vpsId, 'task_start_vps_discover', { vps_id: vpsId, region: o.region, pat: pat }, {
+      (o, pat) => runTask('识别已有节点 · 服务器 ' + '#' + vpsId, 'task_start_vps_discover', { vps_id: vpsId, region: o.region, pat: pat }, {
         onDone: (snap) => {
           const n = snap.result ? snap.result.exported : null;
           toast(snap.state === 'ok' ? (n ? '识别到 ' + n + ' 个可用节点，可在列表中导入' : '没有识别到可导入的节点') : '识别未成功');
@@ -66,7 +66,7 @@
         '<div class="item-meta mn-row" data-name="' + esc(n.name) + '"><div class="mn-meta"><span class="pill">' + esc(n.src) + '</span> <span class="mono">' + esc(n.name) + '</span> · ' +
         esc(NODE_PROTO_ZH[n.protocol] || n.protocol) + ' · ' + esc(n.port) + '</div><div class="mn-btns">' + (n.imported ? '<span class="pill green">已导入</span>'
           : '<button type="button" class="btn ghost sm btn-mn-imp" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '" data-from="' + esc(n.from) + '">导入</button>') + '</div></div>').join('');
-      return '<div class="item-meta mn-head">' + (rows ? '已知节点（VPS 还没上报完整节点列表，编辑、删除等操作需先「立即拉取状态」或新建一个节点）' : '节点列表：请先「立即拉取状态」或在下方「新建节点」') + '</div>' + rows +
+      return '<div class="item-meta mn-head">' + (rows ? '已知节点（服务器还没上报完整节点列表，编辑、删除等操作需先「立即拉取状态」或新建一个节点）' : '节点列表：请先「立即拉取状态」或在下方「新建节点」') + '</div>' + rows +
         '<div class="item-meta mn-actions"><button type="button" class="btn sm btn-mn-add" data-id="' + esc(v.id) + '">+ 新建节点</button></div>';
     }    const rows = s.nodes.map(n => {
       const ok = n.state === 'running' || n.state === 'active';
@@ -110,7 +110,7 @@
       if (m) bad = m[1].split(',').map(x => /^\+\d+$/.test(x) ? '其余节点数：' + x.slice(1) : x);
     }
     if (!bad.length) bad = logs.map(l => /homenet-nodes: node ([a-z0-9_]{1,24}) upgrade_failed_(?:rollback_failed|no_previous_image)\b/.exec(l)).filter(Boolean).map(m => m[1]);
-    return bad.length ? '：' + bad.join('、') + ' 升级失败且没能回到原版本，节点现在没有运行，请检查 VPS' : '';
+    return bad.length ? '：' + bad.join('、') + ' 升级失败且没能回到原版本，节点现在没有运行，请检查服务器' : '';
   }
   function runNodes(vpsId, title, action, options, pat) {
     return runTask(title, 'task_start_vps_nodes', { vps_id: vpsId, action: action, options: options, pat: pat }, {
@@ -122,7 +122,7 @@
         const gone = Object.keys(rm).filter(k => rm[k] === 'removed');
         const cdn = (d.notices || []).filter(x => /^reality_target_cdn /.test(x)).map(x => x.split(' ')[2]);
         const cdnHint = cdn.length ? '；伪装目标由 CDN 提供（' + cdn.join('、') + '），服务器可能被人借去中转该 CDN 的其他网站，建议换一个不走 CDN 的网站' : '';
-        const sync = d.router_synced === false ? '；VPS 已完成，路由器还没拉取到最新结果，请稍后点「立即拉取状态」' : '';
+        const sync = d.router_synced === false ? '；服务器已完成，路由器还没拉取到最新结果，请稍后点「立即拉取状态」' : '';
         toast(snap.state === 'ok' ? title + '完成' + sync + hint + cdnHint + (gone.length ? '；路由器上的 ' + gone.join('、') + ' 已删除，请检查并生效' : '') +
           (kept.length ? '；' + kept.join('、') + ' 仍在落地池中，已保留' : '') + upSum(d)
           : title + '未成功' + upFail(snap));
@@ -194,16 +194,16 @@
       /* v2.4.0: a VPS that node management never ran on has no status file yet, so no form: run
          the read-only `list` action there with the one-time PAT (it writes the status file and
          the forms), then open the form from the refreshed status */
-      patModal('准备新建节点 · VPS #' + vpsId, '这台 VPS 还没有运行过节点管理，先在 VPS 上读取一次节点情况和支持的协议（不会改动任何节点），完成后自动打开新建表单。', '', null,
-        (o, pat) => runTask('读取 VPS 节点情况', 'task_start_vps_nodes', { vps_id: vpsId, action: 'list', options: {}, pat: pat }, {
-          onDone: (snap) => { if (snap.state !== 'ok') toast('读取 VPS 节点情况未成功'); },
+      patModal('准备新建节点 · 服务器 ' + '#' + vpsId, '这台服务器还没有运行过节点管理，先在服务器上读取一次节点情况和支持的协议（不会改动任何节点），完成后自动打开新建表单。', '', null,
+        (o, pat) => runTask('读取服务器节点情况', 'task_start_vps_nodes', { vps_id: vpsId, action: 'list', options: {}, pat: pat }, {
+          onDone: (snap) => { if (snap.state !== 'ok') toast('读取服务器节点情况未成功'); },
           /* after the refresh, only while this task is still the current one: S.nezha has the forms */
           onRefreshed: (snap) => {
             if (snap.state !== 'ok') return;
             const v2 = (S.nezha.vps || []).find(x => x.id === vpsId);
             const s2 = v2 && nodeView(v2);
             if (s2 && s2.forms && s2.forms.methods.length) openNodeAdd(vpsId);
-            else toast('VPS 已完成，路由器还没拉取到最新结果，请稍后点「立即拉取状态」再新建');
+            else toast('服务器已完成，路由器还没拉取到最新结果，请稍后点「立即拉取状态」再新建');
           }
         }).catch(showError), { label: '读取' });
       return;
@@ -222,7 +222,7 @@
       $('mnMethod').addEventListener('change', (e) => { mi = Number(e.target.value); pi = 0; $('mnBody').innerHTML = body(); rebind(); });
       $('mnProto').addEventListener('change', (e) => { pi = Number(e.target.value); $('mnBody').innerHTML = body(); rebind(); });
     }
-    patModal('新建节点 · VPS #' + vpsId, '', '<div id="mnBody">' + body() + '</div>', () => {
+    patModal('新建节点 · 服务器 ' + '#' + vpsId, '', '<div id="mnBody">' + body() + '</div>', () => {
       const m = methods[mi], p = m.protocols[pi];
       const r = readFields(p.fields, 'mnF_');
       if (!r.ok) return r;
@@ -258,7 +258,7 @@
     }
     const intro = {
       remove: n.source === 'third' ? groupWarning(s, n, '删除会停用运行它的程序（不删除任何文件）。')
-        : (n.source === 'host' ? '停止并删除这个宿主机服务及其配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除。' : '删除 VPS 上的容器与配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除（仍在落地池中的会保留并提示）。'),
+        : (n.source === 'host' ? '停止并删除这个宿主机服务及其配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除。' : '删除服务器上的容器与配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除（仍在落地池中的会保留并提示）。'),
       takeover: n.source === 'third' ? groupWarning(s, n, '接管会先停止原程序，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原程序。')
         : '先停止原服务，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原服务。之后可随时还原。',
       restore: '删除托管容器（如有），重新启用并启动原来的服务、容器或进程。'
@@ -266,7 +266,7 @@
     patModal(title, intro, '', null, (o, pat) => runNodes(vpsId, title, act, { name: name }, pat), { warn: act !== 'restore' && n.source !== 'docker' });
   }
   function openNodeUpgrade(vpsId) {
-    patModal('升级内核 · VPS #' + vpsId, '逐个以本版本固定的镜像重建容器、换上固定版本的宿主机内核，并检查端口；失败的节点回到原版本。', '', null,
+    patModal('升级内核 · 服务器 ' + '#' + vpsId, '逐个以本版本固定的镜像重建容器、换上固定版本的宿主机内核，并检查端口；失败的节点回到原版本。', '', null,
       (o, pat) => runNodes(vpsId, '升级内核', 'upgrade', {}, pat));
   }
   async function importNode(vpsId, name, from) {

@@ -9,7 +9,7 @@
 
   /* ---------------------------------------------------------------- 10. PAGE routes */
   /* v4 defaults that apply to every preset (compiler constants, not preset-specific) */
-  const V4_DEFAULTS = ['lazy: true', 'timeout 5000 ms', 'max-failed-times 5', '探测间隔错峰'];
+  const V4_DEFAULTS = ['延迟加载', '5 秒超时', '失败 5 次切换', '错峰探测'];
 
   /* table-driven form fields (shared by the general / inbound / Nezha forms).
      spec: { k, label, t: 'bool'|'enum'|'int'|'text'|'lines', opts?, min?, max?, hint?, text? }
@@ -116,23 +116,27 @@
     const showPreset = hasCap('network_preset');
     const presetList = capList('network_preset');
 
+    const presetCard = showPreset
+      ? '<section class="card" id="cardPreset"><div class="card-head"><div><div class="card-title-row"><h2 class="card-title">全局网络预设</h2>' +
+          '<span class="pill ' + (preset === 'weak' ? 'amber' : 'green') + '">' + esc((PRESETS[preset] || { zh: preset }).zh) + '</span></div>' +
+          '<div class="card-sub">弱网预设只调整探测间隔下限与 url-test 容差；修改后需「检查并生效」</div></div></div>' +
+          '<div class="grid-2">' + presetList.map(k => {
+            const p = PRESETS[k] || { zh: k, desc: '', diff: [] };
+            return '<label class="check-pill block' + (preset === k ? ' sel' : '') + '"><input type="radio" name="preset" value="' + esc(k) + '"' + (preset === k ? ' checked' : '') + '>' +
+              '<span><strong>' + esc(p.zh) + '</strong><span class="opt-desc">' + esc(p.desc) + '</span>' +
+              '<span class="preset-diff">' + p.diff.map(x => '<span class="pill">' + esc(x) + '</span>').join('') + '</span></span></label>';
+          }).join('') + '</div>' +
+          '<div class="preset-defaults" id="presetDefaults">所有预设默认启用：' + V4_DEFAULTS.map(x => '<span class="pill">' + esc(x) + '</span>').join('') + '</div>' +
+        '</section>'
+      : '';
+    const moreParts = ['常规设置'].concat(showPreset ? ['全局网络预设'] : [], hasCap('rule_sets_inline') ? ['自定义规则集'] : []);
+    const moreDirty = !!(S.saved && (H.diffCount(d.general, S.saved.general) > 0 || H.diffCount(d.rule_sets, S.saved.rule_sets) > 0));
+    const moreAuto = moreDirty || !!S.routesMoreErr;
+    if (!moreAuto) S.routesMoreClosed = false;
+    const moreOpen = S.routesMore || (moreAuto && !S.routesMoreClosed);
+
     $('viewHost').innerHTML =
       '<div class="stack">' +
-        generalCard() +
-        (showPreset
-          ? '<section class="card"><div class="card-head"><div><div class="card-title-row"><h2 class="card-title">全局网络预设</h2>' +
-              '<span class="pill ' + (preset === 'weak' ? 'amber' : 'green') + '">' + esc((PRESETS[preset] || { zh: preset }).zh) + '</span></div>' +
-              '<div class="card-sub">弱网预设只调整探测间隔下限与 url-test 容差；修改后需「检查并生效」</div></div></div>' +
-              '<div class="grid-2">' + presetList.map(k => {
-                const p = PRESETS[k] || { zh: k, desc: '', diff: [] };
-                return '<label class="check-pill block' + (preset === k ? ' sel' : '') + '"><input type="radio" name="preset" value="' + esc(k) + '"' + (preset === k ? ' checked' : '') + '>' +
-                  '<span><strong>' + esc(p.zh) + '</strong><span class="opt-desc">' + esc(p.desc) + '</span>' +
-                  '<span class="preset-diff">' + p.diff.map(x => '<span class="pill">' + esc(x) + '</span>').join('') + '</span></span></label>';
-              }).join('') + '</div>' +
-              '<div class="preset-defaults" id="presetDefaults">所有预设始终启用的 v4 默认值：' + V4_DEFAULTS.map(x => '<span class="pill">' + esc(x) + '</span>').join('') + '</div>' +
-            '</section>'
-          : '') +
-
         '<section class="card"><div class="card-head"><div><div class="card-title-row">' +
             '<h2 class="card-title">上游订阅（' + d.subs.length + '/8）</h2>' +
             '<span class="pill ' + (pureSelf ? 'accent' : (d.subs.length === 1 ? 'accent' : 'green')) + '">' +
@@ -182,18 +186,33 @@
                   ? '<select class="select sel-via" data-idx="' + i + '" style="width:auto;">' + viaOptions(d).map(o => '<option value="' + esc(o[0]) + '"' + (p.via === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>'
                   : '') +
               '</div></div>').join('') + '</div>' +
-          '<h3 class="card-title sub-head">自建节点（' + d.self_nodes.length + '）</h3>' +
+          '<details class="nodes-more" id="routesNodesMore"' + (S.routesNodesMore ? ' open' : '') + '><summary class="nodes-more-sum">自建节点明细（' + d.self_nodes.length + '）</summary>' +
           '<div class="row-list">' + d.self_nodes.map(n =>
             '<div class="item-row"><div class="item-main"><div class="item-title"><span>' + esc(n.label) + '</span>' +
               '<span class="pill">' + esc(REGION_ZH[n.region] || n.region) + '</span>' +
               '<span class="pill ' + (n.mode === 'direct' ? 'green' : 'accent') + '">' + (n.mode === 'direct' ? '直连' : '经中转') + '</span></div>' +
               '<div class="item-meta">' + (n.mode === 'relay' && n.via ? nodeViaText(d, n.via) : '直接连接') + '</div></div>' +
-              '<div class="item-actions"><button type="button" class="btn ghost sm btn-edit-node" data-id="' + esc(n.id) + '">编辑</button></div></div>').join('') + '</div>' +
+              '<div class="item-actions"><button type="button" class="btn ghost sm btn-edit-node" data-id="' + esc(n.id) + '">编辑</button></div></div>').join('') + '</div></details>' +
         '</section>' +
-        (hasCap('rule_sets_inline') ? ruleSetsCard(d) : '') +
         rulesCard(d) +
+        '<details class="maint-more" id="routesMore"' + (moreOpen ? ' open' : '') + '><summary class="maint-more-sum">更多设置（' + moreParts.join(' · ') + '）' +
+          (moreDirty ? ' <span class="pill amber" id="routesMoreDirty">有未生效修改</span>' : '') +
+        '</summary><div class="maint-more-body">' +
+          generalCard() +
+          presetCard +
+          (hasCap('rule_sets_inline') ? ruleSetsCard(d) : '') +
+        '</div></details>' +
       '</div>';
 
+    let moreWas = moreOpen;
+    $('routesMore').addEventListener('toggle', (e) => {
+      const open = e.target.open;
+      if (open === moreWas) return;
+      moreWas = open;
+      if (moreAuto) { S.routesMoreClosed = !open; if (!open) S.routesMore = false; }
+      else S.routesMore = open;
+    });
+    $('routesNodesMore').addEventListener('toggle', (e) => { S.routesNodesMore = e.target.open; });
     $('btnGeneral').addEventListener('click', openGeneral);
     $('btnAddPool').addEventListener('click', () => openPool(null));
     document.querySelectorAll('.btn-edit-pool').forEach(b => b.addEventListener('click', () => openPool(b.dataset.id)));
@@ -455,7 +474,7 @@
       const t = $('ruleType').value;
       $('ruleNoResolve').disabled = !RULE_IP[t];
       if (!RULE_IP[t]) $('ruleNoResolve').checked = false;
-      fieldErr('ruleType', t === 'PROCESS-NAME' && procOff ? '提示：「按进程匹配」已关闭，此规则不会生效（可在常规设置中开启）' : '');
+      fieldErr('ruleType', t === 'PROCESS-NAME' && procOff ? '提示：「按进程匹配」已关闭，此规则不会生效（可在「更多设置 → 常规设置」中开启）' : '');
     };
     openModal(cur ? '编辑规则' : '添加规则',
       '<div class="field"><label class="field-label" for="ruleType">匹配类型</label><select class="select" id="ruleType">' + types.map(t =>

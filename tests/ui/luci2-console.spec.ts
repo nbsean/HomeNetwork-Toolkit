@@ -68,8 +68,7 @@ test.describe('embedded console', () => {
     const f = await open(page);
     await expect(f.locator('#viewHost .stack')).toBeVisible();
     await reset(page, { session: 'expired' });
-    await f.locator('a.nav-tab[data-tab="maintenance"]').click();
-    await f.locator('#btnPull').click();
+    await f.locator('#btnProbeNow').click();
     await expect(f.locator('#btnHostReload')).toBeVisible({ timeout: 15000 });
     await expect(f.locator('#inpPass')).toHaveCount(0);
   });
@@ -127,7 +126,7 @@ test('web server sending X-Frame-Options: DENY for .html (GL nginx): console sti
     await expect(f.locator(`a.nav-tab[data-tab="${tab}"]`)).toHaveClass(/active/);
     await expect(f.locator('a.nav-tab.active')).toHaveCount(1);
   }
-  await expect(f.locator('#cardNezha')).toBeVisible();   // content matches the highlighted tab (#cardWeb is inside collapsed #maintMore)
+  await expect(f.locator('#cardNodes')).toBeVisible();   // content matches the highlighted tab (#cardNezha / #cardWeb are inside collapsed #maintMore)
   const l = await log(page);
   expect(l.log.every((e) => e.path === '/ubus/' && e.sidOk)).toBeTruthy();
 });

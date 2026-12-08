@@ -255,18 +255,39 @@
     const ac = acmeView();
     const pinCount = S.secrets.filter(s => s.type === 'node').length;
 
+    const acmeCard = ac
+      ? '<section class="card" id="cardAcme"><div class="card-head"><div><div class="card-title-row"><h2 class="card-title">自有域名证书（ACME）</h2>' +
+            '<span class="pill' + (ac.cls ? ' ' + ac.cls : '') + '" id="acmeState">' + esc(ac.state) + '</span></div>' +
+            '<div class="card-sub">CDN 源站证书由服务器上的定时器自动续期；此处可手动触发一次续期</div>' +
+            '<div class="card-sub" id="acmeScope">仅展示本次打开页面后的续期记录，刷新后清空</div></div></div>' +
+          (ac.hosts.length
+            ? '<div class="row-list">' + ac.hosts.map((h, i) =>
+                '<div class="item-row"><div class="item-main"><div class="item-title"><span class="mono">' + esc(h.host) + '</span></div>' +
+                  '<div class="item-meta">服务器 ' + '#' + esc(h.vps_id) + (ac.last && ac.last.at ? ' · 本次会话内最近一次续期结果：' + esc(ac.last.result_code || ac.last.state) + '（' + esc(ac.last.at) + '）' : '') + '</div></div>' +
+                  '<div class="item-actions"><button type="button" class="btn sm btn-renew" data-idx="' + i + '">立即续期</button></div></div>').join('') + '</div>'
+            : '<div class="card-sub">尚无使用自有域名的 CDN 节点；部署 VLESS + TLS 自有域名节点后会出现在这里。</div>') +
+        '</section>'
+      : '';
+    const acmeTop = !!(ac && ac.hosts.length);
+    /* v2.4.x: "set up" is the saved configuration (the router's own test: enabled with both
+       references), so a failed status read does not look like a missing panel */
+    const sn = (S.saved && S.saved.nezha) || {};
+    const nezhaTop = !(sn.enabled && sn.panel_ref && sn.pat_ref);
+    const moreItems = [].concat(nezhaTop ? [] : ['节点面板设置'], ac && !acmeTop ? ['自有域名证书'] : [], ['CA 指纹', '地理数据', '控制台入口', '凭据']);
+
     $('viewHost').innerHTML =
       '<div class="stack">' +
         (!c
           ? '<div class="notice" id="noCapsNotice"><span>路由器上的 homenet 软件包版本过旧（需要接口版本 3）：请先升级 homenet，部署、清理、证书续期、CA 指纹与网络预设入口已隐藏。</span></div>'
           : '') +
 
-        nezhaCard() +
-        '<section class="card"><div class="card-head"><div><h2 class="card-title">VPS 节点管理与同步</h2>' +
+        (nezhaTop ? nezhaCard() : '') +
+        '<section class="card" id="cardNodes"><div class="card-head"><div><h2 class="card-title">节点管理与同步</h2>' +
             '<div class="card-sub">日常拉取仅用只读 PAT；部署使用一次性 PAT 内存直传 · 最近拉取 ' + esc(nz.lkg_at ? fmtAt(nz.lkg_at) : '—') + '</div></div>' +
-            '<div class="item-actions"><button type="button" class="btn sm" id="btnPull">立即拉取状态</button>' +
+            '<div class="item-actions">' + (nezhaTop ? '' : '<button type="button" class="btn ghost sm" id="btnNezhaTop">面板设置</button>') +
+              '<button type="button" class="btn sm" id="btnPull"' + (nezhaTop ? ' disabled title="尚未配置节点面板"' : '') + '>立即拉取状态</button>' +
             '</div></div>' +
-          (nz.vps.length ? '' : '<div class="card-sub">' + (nz.configured ? '白名单内暂无服务器。' : '尚未配置节点面板，或尚未拉取。') + '</div>') +
+          (nz.vps.length ? '' : '<div class="card-sub" id="nodesEmpty">' + (nezhaTop ? '尚未配置节点面板。' : nz.read_failed ? '读取节点状态失败，可点「立即拉取状态」重试。' : '白名单内暂无服务器。') + '</div>') +
           '<div class="row-list">' + nz.vps.map(v =>
             '<div class="item-row vps-row"><div class="item-main"><div class="item-title"><span class="dot ' + ({ online: 'green', offline: 'red' }[v.status] || 'amber') + '"></span>' +
               '<span>#' + esc(v.id) + (v.name ? ' ' + esc(v.name) : '') + '</span><span class="pill ' + ({ online: 'green', offline: 'red' }[v.status] || 'amber') + '"' + (v.status === 'unknown' && v.reason ? ' title="' + esc(reasonText(v.reason)) + '"' : '') + '>' + ({ online: '在线', offline: '离线' }[v.status] || '状态未知') + '</span>' +
@@ -278,19 +299,7 @@
               '</div>').join('') + '</div>' +
         '</section>' +
 
-        (ac
-          ? '<section class="card" id="cardAcme"><div class="card-head"><div><div class="card-title-row"><h2 class="card-title">自有域名证书（ACME）</h2>' +
-                '<span class="pill' + (ac.cls ? ' ' + ac.cls : '') + '" id="acmeState">' + esc(ac.state) + '</span></div>' +
-                '<div class="card-sub">CDN 源站证书由 VPS 上的定时器自动续期；此处可手动触发一次续期</div>' +
-                '<div class="card-sub" id="acmeScope">仅展示本次打开页面后的续期记录，刷新后清空</div></div></div>' +
-              (ac.hosts.length
-                ? '<div class="row-list">' + ac.hosts.map((h, i) =>
-                    '<div class="item-row"><div class="item-main"><div class="item-title"><span class="mono">' + esc(h.host) + '</span></div>' +
-                      '<div class="item-meta">VPS #' + esc(h.vps_id) + (ac.last && ac.last.at ? ' · 本次会话内最近一次续期结果：' + esc(ac.last.result_code || ac.last.state) + '（' + esc(ac.last.at) + '）' : '') + '</div></div>' +
-                      '<div class="item-actions"><button type="button" class="btn sm btn-renew" data-idx="' + i + '">立即续期</button></div></div>').join('') + '</div>'
-                : '<div class="card-sub">尚无使用自有域名的 CDN 节点；部署 VLESS + TLS 自有域名节点后会出现在这里。</div>') +
-            '</section>'
-          : '') +
+        (acmeTop ? acmeCard : '') +
 
         '<section class="card"><div class="card-head"><div><h2 class="card-title">快照与回滚</h2><div class="card-sub">回滚会重启代理内核，断网约 13–19 秒</div></div></div>' +
           (S.snapshots.length ? '' : '<div class="card-sub">暂无快照。</div>') +
@@ -300,7 +309,9 @@
               '<div class="item-actions"><button type="button" class="btn sm btn-rb" data-id="' + esc(s.id) + '">回滚到此</button></div></div>').join('') + '</div>' +
         '</section>' +
         /* v2.4.x: low-frequency cards in one collapsed group (state only in S, never stored) */
-        '<details class="maint-more" id="maintMore"' + (S.maintMore ? ' open' : '') + '><summary class="maint-more-sum">更多维护项（CA 指纹、地理数据、控制台入口、凭据）</summary><div class="maint-more-body">' +
+        '<details class="maint-more" id="maintMore"' + (S.maintMore ? ' open' : '') + '><summary class="maint-more-sum">更多维护项（' + moreItems.join(' · ') + '）</summary><div class="maint-more-body">' +
+        (nezhaTop ? '' : nezhaCard()) +
+        (!acmeTop ? acmeCard : '') +
         (hasCap('ca_fingerprint')
           ? '<section class="card" id="cardCa"><div class="card-head"><div><h2 class="card-title">节点 CA 指纹（可选）</h2>' +
                 '<div class="card-sub">节点使用自签或私有 CA 时，可在凭据中写入证书指纹（ca_sha256）以固定信任；只写不回显</div></div>' +
@@ -323,6 +334,7 @@
     document.querySelectorAll('.btn-renew').forEach(b => b.addEventListener('click', () => openRenew(ac.hosts[Number(b.dataset.idx)])));
     const cr = $('btnCaReplace'); if (cr) cr.addEventListener('click', openCaReplace);
     document.querySelectorAll('.btn-rb').forEach(b => b.addEventListener('click', () => openRollback(b.dataset.id)));
+    const nt = $('btnNezhaTop'); if (nt) nt.addEventListener('click', openNezhaCfg);
     $('btnNezhaCfg').addEventListener('click', openNezhaCfg);
     $('maintMore').addEventListener('toggle', (e) => { S.maintMore = e.target.open; });
     const wc = $('btnWebCfg'); if (wc) wc.addEventListener('click', openWebCfg);
@@ -432,7 +444,7 @@
   }
 
   function openRenew(h) {
-    H.patModal('续期证书：' + h.host, '续期在 VPS 上执行；新证书完整后才替换旧证书，失败时 VPS 保留原证书。', '', null,
+    H.patModal('续期证书：' + h.host, '续期在服务器上执行；新证书完整后才替换旧证书，失败时服务器保留原证书。', '', null,
       (o, pat) => runTask('证书续期 · ' + h.host, 'task_start_acme_renew', { vps_id: h.vps_id, host: h.host, pat: pat }).catch(showError),
       { id: 'rn', label: '立即续期' });
   }

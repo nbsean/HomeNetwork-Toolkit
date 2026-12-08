@@ -220,6 +220,22 @@ test('adapter: task status, failure reason and restored apply', () => {
   assert.strictEqual(rec.result.restored_generation, 'snap.tar.gz');
 });
 
+test('adapter: viewStatus distinguishes loaded OOM count from unknown / unreadable', () => {
+  const A = load()._adapter;
+  const loaded0 = A.viewStatus({ contract: 3, oom: { state: 'loaded', count: '0' } });
+  assert.strictEqual(loaded0.oom_known, true);
+  assert.strictEqual(loaded0.oom_count, 0);
+  const loaded2 = A.viewStatus({ contract: 3, oom: { state: 'loaded', count: '2' } });
+  assert.strictEqual(loaded2.oom_known, true);
+  assert.strictEqual(loaded2.oom_count, 2);
+  const unk = A.viewStatus({ contract: 3, oom: { state: 'unknown', count: '' } });
+  assert.strictEqual(unk.oom_known, false);
+  assert.strictEqual(unk.oom_count, null);
+  const emptyLoaded = A.viewStatus({ contract: 3, oom: { state: 'loaded', count: '' } });
+  assert.strictEqual(emptyLoaded.oom_known, false);
+  assert.strictEqual(emptyLoaded.oom_count, null);
+});
+
 test('the test-only mock transport stays loadable for UI tests', () => {
   const Api = load();
   const mk = require('./mock-transport.js')(Api.ApiError);

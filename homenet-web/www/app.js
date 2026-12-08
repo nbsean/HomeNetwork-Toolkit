@@ -133,6 +133,12 @@
     taskUnsub: null,
     lastRenew: null,        // latest task_start_acme_renew result read through task_status (memory only)
     lastFailure: null,
+    staleDraft: false,      // unsaved edits kept over a router-side change: check-and-apply asks first
+    maintMore: false,       // collapsed groups: open state for this page session only
+    routesMore: false,
+    routesMoreClosed: false, // the user closed an auto-opened #routesMore
+    routesMoreErr: false,    // the last pre-check failed on a field inside #routesMore
+    routesNodesMore: false,
     enums: {}               // intent_get enums: the backend's closed value tables (form options)
   };
 
@@ -231,7 +237,7 @@
   };
   /* task failure reasons (task_status.reason) */
   const REASON_ZH = {
-    action_busy: '该 VPS 有其他操作正在进行，请稍后再试',
+    action_busy: '该服务器有其他操作正在进行，请稍后再试',
     not_configured: '尚未完成节点面板配置',
     stale_generation: '预检结果已过期，请重新检查',
     /* v1.5.0: settled-health reasons of a failed recovery / rollback */
@@ -269,7 +275,7 @@
   /* v2.3.0: missing_dependency:<a,b> from a VPS script's dependency check */
   function reasonText(r) {
     if (r && /^(whoami|server_list)_/.test(r)) return '读取节点面板失败（' + r + '）';
-    if (r && /^missing_dependency:/.test(r)) return 'VPS 缺少依赖：' + r.slice(19).split(',').join('、') + '（未做任何改动；安装后重试）';
+    if (r && /^missing_dependency:/.test(r)) return '服务器缺少依赖：' + r.slice(19).split(',').join('、') + '（未做任何改动；安装后重试）';
     return r ? (REASON_ZH[r] || r) : '';
   }
   /* v4 compile findings that block a pre-check (code@path in the "[ERR] v4 编译未通过" log line) */
@@ -429,6 +435,7 @@
     try { await api.logout(); } catch (_) { /* ignore */ }
     if (S.taskUnsub) { S.taskUnsub(); S.taskUnsub = null; }
     S.status = null; S.saved = null; S.draft = null; S.activeTask = null; S.audit = null; S.auditOpen = false;
+    S.staleDraft = false; S.routesMoreErr = false; S.routesMoreClosed = false;
     closeModal(); renderTaskBanner(); renderDirtyBar(); lockTaskButtons(); renderSession();
     $('viewHost').innerHTML = '';
     openLogin(false);
@@ -493,7 +500,7 @@
     const auditOf = (p) => p.catch((e) => { if (e && e.code === 'E_AUTH') throw e; return { error: (e && e.code) || 'E_UNKNOWN' }; });
     const [au, sn, sl, nz] = await Promise.all([
       auditOf(api.query('audit_v4')), soft(api.query('snapshots'), { items: [] }),
-      soft(api.query('secret_list'), { items: [] }), soft(api.query('nezha_status'), { configured: false, vps: [], lkg_at: '—' })
+      soft(api.query('secret_list'), { items: [] }), soft(api.query('nezha_status'), { configured: false, vps: [], lkg_at: '', read_failed: true })
     ]);
     S.audit = au;
     S.findings = au.findings || [];
@@ -627,7 +634,7 @@
         '</div>' +
       '</div>';
     $('btnDiscardDraft').addEventListener('click', () => {
-      S.draft = clone(S.saved); S.staleDraft = false;
+      S.draft = clone(S.saved); S.staleDraft = false; S.routesMoreErr = false; S.routesMoreClosed = false;
       toast('已放弃未生效修改');
       render();
     });
@@ -758,7 +765,7 @@
               else if (i === idx - 1) el.className = 'step-row active';
             });
             if (snap.state !== 'running') {
-              if (snap.state !== 'ok') { showErrIn({ code: snap.result_code || 'SYNC_FAILED', message: reasonText(snap.reason) }, syncFailHtml(snap.log_tail)); return; }
+              if (snap.state !== 'ok') { showErrIn({ code: snap.result_code || 'SYNC_FAILED', message: reasonText(snap.reason) }, syncFailHtml(snap.log_tail), snap.log_tail); return; }
               cand = snap.generation_id || (snap.result && snap.result.candidate) || '';
               api.query('render_report', { task_id: r.task_id }).then((rep) => { report = rep; cand = rep.generation_id || cand; renderConfirm(); }).catch(showErrIn);
             }
@@ -766,14 +773,21 @@
         } catch (e) { showErrIn(e); }
       })();
     }
-    function showErrIn(e, extra) {
+    function showErrIn(e, extra, logs) {
       const pe = $('pcErr');
       if (pe) pe.innerHTML = (extra ? extra : errNotice(e)) + (e.code === 'E_VALIDATION' ? '<div class="field-hint">请在「线路与分流」修正字段 <span class="mono">' + esc(e.path) + '</span> 后重试。</div>' : '');
       const f = $('modalFoot'); if (f) f.innerHTML = '<button type="button" class="btn" id="vaCancel">关闭</button>';
       const c = $('vaCancel'); if (c) c.addEventListener('click', closeModal);
+      const morePath = (p) => /^(general|rule_sets)\b/.test(String(p || ''));
+      if ((e && e.code === 'E_VALIDATION' && (morePath(e.path) || (Array.isArray(e.errors) && e.errors.some(x => morePath(x && x.path))))) ||
+          (Array.isArray(logs) && logs.some(l => /smart_core_mismatch/.test(String(l))))) {
+        S.routesMoreErr = true; S.routesMoreClosed = false;
+        if (S.route === 'routes') render();
+      }
     }
 
     function renderConfirm() {
+      S.routesMoreErr = false;
       const n = nChanges;
       $('modalBody').innerHTML = stepper(2) +
         '<div class="notice green" style="margin-bottom:14px;">预检通过 · 候选代际 <strong class="mono">' + esc(cand) + '</strong></div>' +
@@ -870,7 +884,7 @@
   const H = window.HomeNetUI = window.HomeNetUI || {};
   Object.defineProperty(H, 'api', { get: () => api });
   Object.defineProperty(H, 'transport', { get: () => transport });
-  Object.assign(H, { setTaskNote, fmtBytes, fmtDay, $, Api, PRESETS, PROTO_ZH, REGION_ZH, ROLE_ZH, S, auditState, capList, caps, clone, closeModal, copyText, driftLines, errNotice, errText, esc, fieldHtml, fieldRead, findingText, fmtAt, formRead, freeRef, hasCap, openApplyModal, openAttribution, openModal, reasonText, refreshAfterTask, relaySpof, render, runTask, secretOf, showError, taskRunning, techDetails, toast });
+  Object.assign(H, { setTaskNote, fmtBytes, fmtDay, $, Api, PRESETS, PROTO_ZH, REGION_ZH, ROLE_ZH, S, auditState, capList, caps, clone, closeModal, copyText, diffCount, driftLines, errNotice, errText, esc, fieldHtml, fieldRead, findingText, fmtAt, formRead, freeRef, hasCap, openApplyModal, openAttribution, openModal, reasonText, refreshAfterTask, relaySpof, render, runTask, secretOf, showError, taskRunning, techDetails, toast });
 
   /* ---------------------------------------------------------------- 18. router + render */
   const ROUTES = { overview: () => H.renderOverview(), routes: () => H.renderRoutes(), inbound: () => H.renderInbound(), maintenance: () => H.renderMaintenance() };

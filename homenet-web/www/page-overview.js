@@ -60,19 +60,25 @@
     const preset = hasCap('network_preset') ? (it.general.network_preset || 'standard') : '';
     const pureSelf = it.subs.length === 0;
 
+    const coreLabel = st.core || st.device || '';
+    const oomHtml = st.oom_known
+      ? (st.oom_count > 0 ? '<span class="pill red">' + st.oom_count + ' 次内存溢出</span>' : '无内存溢出')
+      : '内存溢出记录不可读';
     $('viewHost').innerHTML =
       '<div class="stack">' +
         attributionCard() +
         '<section class="metrics-grid">' +
           '<div class="metric-card"><span class="metric-label">运行状态</span>' +
             '<div class="metric-val"><span class="dot ' + (st.running ? 'green' : 'red') + '"></span>' + esc(st.running ? '运行中' : (st.runtime_state === 'failed' ? '启动失败' : st.runtime_state === 'stopped' ? '未运行' : '未知')) + '</div>' +
-            '<span class="metric-meta">' + esc(st.core ? st.core + ' · ' : (st.device ? st.device + ' · ' : '')) + (st.running ? '已运行 ' + Math.floor(st.uptime_s / 86400) + ' 天 ' + Math.floor(st.uptime_s % 86400 / 3600) + ' 小时' : '代理内核未运行') + '</span>' +
+            '<span class="metric-meta" id="hnUptime">' + (st.running ? '已运行 ' + Math.floor(st.uptime_s / 86400) + ' 天 ' + Math.floor(st.uptime_s % 86400 / 3600) + ' 小时' : '代理内核未运行') + '</span>' +
+            (coreLabel ? '<span class="metric-meta" id="hnCore">' + esc(coreLabel) + '</span>' : '') +
             (st.version ? '<span class="metric-meta" id="hnVersion">HomeNet ' + esc(st.version) + '</span>' : '') + '</div>' +
           '<div class="metric-card"><span class="metric-label">路由器内存</span>' +
             '<div class="metric-val">' + (memKnown ? st.mem_free_mib + ' / ' + st.mem_total_mib + ' MiB 可用' : '未知') + '</div>' +
             '<div class="bar-track"><div class="bar-fill' + memCls + '" id="memBar" style="width:' + memPct + '%;"></div></div>' +
             (memCls ? '<span class="metric-meta" id="memNote">可用内存低于 48 MiB：测试版 / Smart 内核可能跳过能力预检</span>' : '') +
-            '<span class="metric-meta">' + st.oom_count + ' 次 OOM' + (preset ? ' · 网络预设：' + (preset === 'weak' ? '弱网' : '标准') : '') + '</span>' + '</div>' +
+            '<span class="metric-meta" id="hnOom">' + oomHtml + '</span>' +
+            (preset ? '<span class="metric-meta">网络预设：' + (preset === 'weak' ? '弱网' : '标准') + '</span>' : '') + '</div>' +
           '<div class="metric-card"><span class="metric-label">当前生效版本</span>' +
             '<div class="metric-val mono" style="font-size:15px;">' + esc(S.generation || '尚未生成') + '</div>' +
             driftLines().map(l => '<span class="metric-meta drift-line" id="' + l.id + '"><span class="dot ' + l.cls + '"></span>' + esc(l.text) + '</span>').join('') + '</div>' +
