@@ -68,8 +68,7 @@ test.describe('embedded console', () => {
     const f = await open(page);
     await expect(f.locator('#viewHost .stack')).toBeVisible();
     await reset(page, { session: 'expired' });
-    await f.locator('a.nav-tab[data-tab="maintenance"]').click();
-    await f.locator('#btnPull').click();
+    await f.locator('#btnProbeNow').click();
     await expect(f.locator('#btnHostReload')).toBeVisible({ timeout: 15000 });
     await expect(f.locator('#inpPass')).toHaveCount(0);
   });
