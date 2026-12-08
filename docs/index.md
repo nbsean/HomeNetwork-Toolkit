@@ -28,7 +28,7 @@ features:
     details: 无构建纯离线单页应用，专用 uhttpd 仅监听 LAN，无需 Python / Node.js / bash，支持浅色/深色主题与中英双语。
   - icon: ☁️
     title: VPS 统一节点管理
-    details: 对接 Nezha V2，支持 Docker 托管、443 共享端口只读 SNI 分流、宿主机一键部署与已有第三方节点识别接管。
+    details: 对接 Nezha V2，支持 Docker 托管（443 共享端口只读 SNI 分流）、宿主机 systemd 全六种协议部署（无需 Docker）与已有第三方节点识别接管。
 ---
 
 ## 控制台预览

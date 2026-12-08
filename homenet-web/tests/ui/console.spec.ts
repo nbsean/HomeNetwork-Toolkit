@@ -477,7 +477,7 @@ test('inbound rotate: disabled with a hint when the listener has no cred_ref', a
 
 test('ACME status label says it is this session only', async ({ page }) => {
   await login(page, { hash: '#/maintenance' });
-  await expect(page.locator('#acmeScope')).toHaveText('状态为本次会话内最近一次续期结果；刷新页面后清空');
+  await expect(page.locator('#acmeScope')).toHaveText('仅展示本次打开页面后的续期记录，刷新后清空');
   await page.locator('.btn-renew').first().click();
   await page.fill('#rnPat', 'nzp_qa-canary-renew-0123456789');
   await page.click('#rnGo');
