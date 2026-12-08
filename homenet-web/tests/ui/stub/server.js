@@ -81,7 +81,7 @@ function reset(over) {
   seq = 0;
   lastSubUpdate = null; subUpdated = {};
   discovered = null; discImported = {}; lastDiscover = null; lastImport = null;
-  mnodes = stubNodes(); lastNodes = null;
+  mnodes = stubNodes(); lastNodes = null; vps9Listed = false;
   counts = {};
   rev = 1;
   intentDoc = fixtureIntent();
@@ -133,7 +133,9 @@ function nezhaStatus() {
     ].concat(scn.vps9 ? [ /* v2.3.2: status unknown, no node list from the VPS yet, export + discovery known */
       { vps_id: 9, status: 'unknown', reason: 'fs_read_tool_error', last_pull_at: NOW, last_ok_at: NOW, export_available: true,
         export: { nodes: [{ name: 'hk1', region: 'HK', protocol: 'hysteria2', port: '8443', imported: true }] },
-        discovered: { generated_at: NOW, nodes: [{ name: 'ex_vr_443', region: 'US', protocol: 'vless-reality', port: '443', imported: false }] }, nodes: null }] : [])
+        discovered: { generated_at: NOW, nodes: [{ name: 'ex_vr_443', region: 'US', protocol: 'vless-reality', port: '443', imported: false }] },
+        /* v2.4.0: a `list` on VPS 9 writes its status file (forms) */
+        nodes: vps9Listed ? { version: 2, generated_at: NOW, front_port: 443, firewall: 'ufw', nodes: [], groups: [], forms: STUB_FORMS } : null }] : [])
   });
 }
 
@@ -176,7 +178,7 @@ function newTask(action, extra) {
 /* v2.1.3: what the core reports per subscription (synthetic; counts / times / numbers only) */
 var lastSubUpdate = null, subUpdated = {}; // reset in reset()
 var discovered = null, discImported = {}, lastDiscover = null, lastImport = null; // v2.2.0, reset in reset()
-var mnodes = [], lastNodes = null; // v2.3.0, reset in reset()
+var mnodes = [], lastNodes = null, vps9Listed = false; // v2.3.0, reset in reset()
 /* v2.3.0: synthetic status.v1.json v2 (every node of the VPS, its source, actions, groups, forms) */
 function stubNode(name, protocol, port, source, extra) {
   return Object.assign({ name: name, protocol: protocol, port: port, transport: protocol === 'hysteria2' ? 'udp' : 'tcp', shared: false, source: source,
@@ -238,6 +240,7 @@ function taskStatus(p) {
     if (!t.applied) {
       t.applied = true;
       const act = t.node_action, nm = o.name;
+      if (act === 'list' && t.vps_id === 9) vps9Listed = true;
       const grp = (n) => n.group ? mnodes.filter(x => x.group === n.group) : [n];
       const self = mnodes.find(x => x.name === nm);
       t.removed = [];
@@ -383,7 +386,7 @@ function homenet(method, p) {
       if (!/^nzp_[A-Za-z0-9_-]{16,256}$/.test(String(p.deploy_pat))) return biz(method, 'E_INVALID_PARAM');
       if (typeof p.action !== 'string' || (p.options && typeof p.options !== 'object')) return biz(method, 'E_INVALID_PARAM');
       lastNodes = { vps_id: p.vps_id, action: p.action, options: p.options || {} };
-      return newTask('vps_nodes', { options: lastNodes.options, node_action: lastNodes.action });
+      return newTask('vps_nodes', { options: lastNodes.options, node_action: lastNodes.action, vps_id: p.vps_id });
     case 'nezha_import': /* v2.2.0: source discovered (synthetic) */
       if (p.source === 'discovered') {
         if (!discovered) return biz(method, 'E_NOT_FOUND');

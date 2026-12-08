@@ -155,7 +155,24 @@
     const v = (S.nezha.vps || []).find(x => x.id === vpsId);
     const s = v && nodeView(v);
     const methods = s && s.forms ? s.forms.methods : [];
-    if (!methods.length) { toast('请先「立即拉取状态」以获取 VPS 支持的协议'); return; }
+    if (!methods.length) {
+      /* v2.4.0: a VPS that node management never ran on has no status file yet, so no form: run
+         the read-only `list` action there with the one-time PAT (it writes the status file and
+         the forms), then open the form from the refreshed status */
+      patModal('准备新建节点 · VPS #' + vpsId, '这台 VPS 还没有运行过节点管理，先在 VPS 上读取一次节点情况和支持的协议（不会改动任何节点），完成后自动打开新建表单。', '', null,
+        (o, pat) => runTask('读取 VPS 节点情况', 'task_start_vps_nodes', { vps_id: vpsId, action: 'list', options: {}, pat: pat }, {
+          onDone: (snap) => {
+            if (snap.state !== 'ok') { toast('读取 VPS 节点情况未成功'); return; }
+            setTimeout(() => {
+              const v2 = (S.nezha.vps || []).find(x => x.id === vpsId);
+              const s2 = v2 && nodeView(v2);
+              if (s2 && s2.forms && s2.forms.methods.length) openNodeAdd(vpsId);
+              else toast('VPS 已完成，路由器还没拉取到最新结果，请稍后点「立即拉取状态」再新建');
+            }, 1500);
+          }
+        }).catch(showError), { label: '读取' });
+      return;
+    }
     let mi = 0, pi = 0;
     function body() {
       const m = methods[mi], p = m.protocols[Math.min(pi, m.protocols.length - 1)];

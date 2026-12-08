@@ -4,6 +4,15 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "不会改动任何节点": "no node is changed",
+    "先在 VPS 上读取一次节点情况和支持的协议": "first reads the nodes and the supported protocols on the VPS once",
+    "准备新建节点": "Prepare a new node",
+    "完成后自动打开新建表单": "then the new-node form opens",
+    "请稍后点「立即拉取状态」再新建": "pull the status again in a moment, then create the node",
+    "读取": "Read",
+    "读取 VPS 节点情况": "Read VPS nodes",
+    "读取 VPS 节点情况未成功": "Reading the VPS nodes did not succeed",
+    "这台 VPS 还没有运行过节点管理": "Node management has not run on this VPS yet",
     "Smart 测试版": "Smart alpha",
     "也会出现这个提示": "which also shows this message",
     "可稍后重试或释放内存": "retry later or free some memory",
@@ -85,7 +94,6 @@
     "编辑前会先接管进 Docker": "Before the edit it is moved into Docker",
     "缺失": "missing",
     "节点列表": "Node list",
-    "请先「立即拉取状态」以获取 VPS 支持的协议": "Pull the status first to get the protocols this VPS supports",
     "请先「立即拉取状态」或在下方「新建节点」": "pull the status first, or create a node below",
     "请填写": "Enter ",
     "请重新识别已有节点": "discover the existing nodes again",

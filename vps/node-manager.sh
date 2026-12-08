@@ -201,8 +201,17 @@ FAKED = ("docker", "ufw", "firewall-cmd", "nft", "iptables", "ip6tables", "syste
 
 def run(argv, data=None, check=False, timeout=120):
     if FAKE and argv[0] in FAKED:
+        line = " ".join(argv)
         with open(ROOT + "/fake-calls.log", "a") as f:
-            f.write(" ".join(argv) + "\n")
+            f.write(line + "\n")
+        # tests: HOMENET_NODES_FAKE_FAIL="<prefix>|<prefix>" makes matching commands fail (exit 1)
+        fail = [x for x in os.environ.get("HOMENET_NODES_FAKE_FAIL", "").split("|") if x]
+        if any(line.startswith(x) for x in fail):
+            if check:
+                die("command failed: %s %s (exit 1)" % (argv[0], argv[1] if len(argv) > 1 else ""))
+            return 1, ""
+        if argv[:2] == ["systemctl", "show"] and "MainPID" in line:
+            return 0, "MainPID=4242\n"
         return 0, ""
     try:
         r = subprocess.run(argv, input=data, capture_output=True, text=True, timeout=timeout)
@@ -443,9 +452,9 @@ def container(n):
 
 
 def start_node(n, image=None):
+    """start the node; False when the start itself failed (the caller rolls back)"""
     if is_host(n):
-        start_host(n)
-        return
+        return start_host(n)
     img = image or IMAGES[ENGINE[n["proto"]]]
     name = container(n)
     run(["docker", "rm", "-f", name])
@@ -455,8 +464,11 @@ def start_node(n, image=None):
         argv += ["--label", "homenet.cert=" + n["cert_host"], "-v", TLS_DIR + ":/etc/hn-tls:ro"]
     argv.append(img)
     argv += ["run", "-c", "/etc/hn/config.json"]
-    run(argv, check=True)
+    rc, _ = run(argv)
+    if rc != 0:
+        return False      # v2.4.0: no die here, so edit / add / takeover roll back
     n["image"] = img
+    return True
 
 
 def healthy(st, n, tries=10):
@@ -465,13 +477,15 @@ def healthy(st, n, tries=10):
         if bad and bad == n["name"] and not os.path.exists(STATE_DIR + "/.fake-unhealthy-used"):
             atomic_write(STATE_DIR + "/.fake-unhealthy-used", "1\n")   # only the first check fails (tests)
             return False
-        return True
+        # host nodes: the running binary must be the recorded version also in tests
+        # (HOMENET_NODES_FAKE_RUNNING_BIN stands for the main process executable)
+        return not is_host(n) or host_running_version(n, n.get("bin_version", ""))
     addr, port = listen_of(st, n)
     flag = "-Hlun" if n["proto"] in UDP else "-Hltn"
     for _ in range(tries):
         if is_host(n):
             rc, state = run(["systemctl", "is-active", unit_name(n)])
-            up = state.strip() == "active"
+            up = state.strip() == "active" and host_running_version(n, n.get("bin_version", ""))
         else:
             rc, state = run(["docker", "inspect", "-f", "{{.State.Running}}", container(n)])
             up = state.strip() == "true"
@@ -483,18 +497,24 @@ def healthy(st, n, tries=10):
 
 
 def stop_node(n):
-    """stop and delete the node's container or service (its files stay; the caller removes them)"""
+    """stop and delete the node's container or service (its files stay; the caller removes them).
+    v2.4.0: dies (nothing else changed) unless the container is gone / the service is stopped and
+    disabled, so a node is never dropped from the list while it may still run."""
     if not is_host(n):
-        run(["docker", "rm", "-f", container(n)])
+        rc, _ = run(["docker", "rm", "-f", container(n)])
+        if rc != 0 and not FAKE:
+            rc2, out = run(["docker", "ps", "-a", "-q", "--filter", "name=^/%s$" % container(n)])
+            if rc2 != 0 or out.strip():
+                die("the container of %s could not be removed; nothing else changed, try again" % n["name"], 6)
         return
     u = unit_name(n)
-    run(["systemctl", "stop", u])
-    run(["systemctl", "disable", u])
-    try:
+    if os.path.exists(UNIT_DIR + "/" + u):
+        rc1, _ = run(["systemctl", "stop", u])
+        rc2, _ = run(["systemctl", "disable", u])
+        if rc1 != 0 or rc2 != 0:
+            die("the service of %s could not be stopped and disabled; nothing else changed, try again" % n["name"], 6)
         os.unlink(UNIT_DIR + "/" + u)
-    except OSError:
-        pass
-    run(["systemctl", "daemon-reload"])
+        run(["systemctl", "daemon-reload"])
 
 
 # ------------------------------------------------------------------ host runtime (v2.4.0): systemd services, pinned binaries
@@ -599,10 +619,34 @@ def start_host(n, version=None):
         "WantedBy=multi-user.target",
         ""])
     atomic_write(UNIT_DIR + "/" + unit_name(n), unit, 0o644)
-    run(["systemctl", "daemon-reload"])
-    run(["systemctl", "enable", unit_name(n)])
-    run(["systemctl", "restart", unit_name(n)])
+    # v2.4.0: every step must work; the caller's health check then also confirms the running binary
+    for cmd in (["daemon-reload"], ["enable", unit_name(n)], ["restart", unit_name(n)]):
+        rc, _ = run(["systemctl"] + cmd)
+        if rc != 0:
+            return False
     n["bin_version"] = ver
+    return True
+
+
+def running_bin(n):
+    """the executable of the service's main process ("" when it is not running)"""
+    rc, out = run(["systemctl", "show", "-p", "MainPID", unit_name(n)])
+    pid = out.strip().partition("=")[2] if rc == 0 else ""
+    if not pid.isdigit() or pid == "0":
+        return ""
+    if FAKE:
+        return os.environ.get("HOMENET_NODES_FAKE_RUNNING_BIN", "") or host_bin(ENGINE[n["proto"]], n.get("bin_version", ""))
+    try:
+        return os.readlink("/proc/%s/exe" % pid)
+    except OSError:
+        return ""
+
+
+def host_running_version(n, ver):
+    """the service runs the binary of ver (its main process executes that file)"""
+    want = host_bin(ENGINE[n["proto"]], ver)
+    got = running_bin(n)
+    return bool(got) and os.path.realpath(got.replace(" (deleted)", "")) == os.path.realpath(want)
 
 
 def prune_bins(st):
@@ -690,7 +734,7 @@ def fw_open(port, proto):
         if "%d/%s" % (port, proto) in out.split():
             return k, "already_open"
         run(["firewall-cmd", "--permanent", "--add-port=%d/%s" % (port, proto)], check=True)
-        run(["firewall-cmd", "--reload"])
+        run(["firewall-cmd", "--reload"], check=True)
         atomic_write(STATE_DIR + "/fw-%d-%s" % (port, proto), "opened by homenet\n")
     elif k == "nft":
         run(["nft", "add", "table", "inet", "homenet"])
@@ -709,27 +753,30 @@ def fw_close(port, proto):
     k = fw_kind()
     tag = fw_tag(port, proto)
     removed = False
+    failed = False          # v2.4.0: a command that did not work keeps the marker (retried by the next sync)
     if k == "ufw":
         rc, out = run(["ufw", "status"])
         mine = os.path.exists(STATE_DIR + "/fw-%d-%s" % (port, proto))
         if mine and (FAKE or re.search(r"^%d/%s\s+ALLOW.*# %s\s*$" % (port, proto, re.escape(tag)), out, re.M)):
-            run(["ufw", "--force", "delete", "allow", "%d/%s" % (port, proto)])
-            removed = True
+            rc, _ = run(["ufw", "--force", "delete", "allow", "%d/%s" % (port, proto)])
+            removed, failed = rc == 0, rc != 0
     elif k == "firewalld":
         rc, out = run(["firewall-cmd", "--permanent", "--list-ports"])
         if "%d/%s" % (port, proto) in out.split() and os.path.exists(STATE_DIR + "/fw-%d-%s" % (port, proto)):
-            run(["firewall-cmd", "--permanent", "--remove-port=%d/%s" % (port, proto)])
-            run(["firewall-cmd", "--reload"])
-            removed = True
+            rc, _ = run(["firewall-cmd", "--permanent", "--remove-port=%d/%s" % (port, proto)])
+            rc2, _ = run(["firewall-cmd", "--reload"]) if rc == 0 else (1, "")
+            removed, failed = rc == 0 and rc2 == 0, rc != 0 or rc2 != 0
     elif k == "nft":
         rc, out = run(["nft", "-a", "list", "chain", "inet", "homenet", "input"])
         for m in re.finditer(r'comment "%s" # handle (\d+)' % re.escape(tag), out):
-            run(["nft", "delete", "rule", "inet", "homenet", "input", "handle", m.group(1)])
-            removed = True
+            rc, _ = run(["nft", "delete", "rule", "inet", "homenet", "input", "handle", m.group(1)])
+            removed, failed = removed or rc == 0, failed or rc != 0
     elif k == "iptables":
-        for t in ("iptables", "ip6tables"):
-            rc, _ = run([t, "-D", "INPUT", "-p", proto, "--dport", str(port), "-m", "comment", "--comment", tag, "-j", "ACCEPT"])
-            removed = removed or rc == 0
+        rc, _ = run(["iptables", "-D", "INPUT", "-p", proto, "--dport", str(port), "-m", "comment", "--comment", tag, "-j", "ACCEPT"])
+        removed, failed = rc == 0, rc != 0
+        run(["ip6tables", "-D", "INPUT", "-p", proto, "--dport", str(port), "-m", "comment", "--comment", tag, "-j", "ACCEPT"])  # IPv6 may be off
+    if failed:
+        return k, False
     try:
         os.unlink(STATE_DIR + "/fw-%d-%s" % (port, proto))
     except OSError:
@@ -1373,15 +1420,28 @@ def export_check(st, n, cleanup=None):
         die("node %s cannot be exported (missing %s); nothing saved" % (n["name"], e), 4)
 
 
+def undo_new(st, n):
+    """v2.4.0: a first create that did not start leaves nothing: container / service, config, record"""
+    try:
+        stop_node(n)
+    except SystemExit:
+        pass
+    if n in st["nodes"]:
+        st["nodes"].remove(n)
+    shutil.rmtree(node_dir(n), ignore_errors=True)
+    write_front(st)
+    prune_bins(st)
+
+
 def apply_nodes(st, vps_id, changed, before_ports):
     for n in changed:
         export_check(st, n)
         write_config(st, n)
-        start_node(n)
-        if not healthy(st, n):
+        if not start_node(n) or not healthy(st, n):
             if not is_host(n):
                 run(["docker", "logs", "--tail", "3", container(n)])
-            die("node %s did not start (port check failed)" % n["name"], 6)
+            undo_new(st, n)
+            die("node %s did not start (port check failed); nothing was kept" % n["name"], 6)
         say("node", n["name"], n["proto"], n["port"], "running")
         if n["proto"] == "vless-reality":
             cdn = cdn_of(n.get("dest", ""))
@@ -1406,7 +1466,19 @@ def fw_sync(st, before):
         say("firewall", "%s %d/%s %s" % (what, port, proto, k))
     for port, proto in sorted(before - after):
         k, removed = fw_close(port, proto)
-        say("firewall", "%s %d/%s %s" % ("closed" if removed else "not_ours_kept", port, proto, k))
+        mark = os.path.exists(STATE_DIR + "/fw-%d-%s" % (port, proto))
+        say("firewall", "%s %d/%s %s" % ("closed" if removed else ("close_failed" if mark else "not_ours_kept"), port, proto, k))
+    fw_retry(after | before)
+
+
+def fw_retry(skip):
+    """v2.4.0: a rule whose close failed earlier (marker kept, port no longer used) is closed again"""
+    for f in sorted(os.listdir(STATE_DIR)) if os.path.isdir(STATE_DIR) else []:
+        m = re.match(r"^fw-(\d+)-(tcp|udp)$", f)
+        if m and (int(m.group(1)), m.group(2)) not in skip:
+            k, removed = fw_close(int(m.group(1)), m.group(2))
+            if removed:
+                say("firewall", "closed %s/%s %s" % (m.group(1), m.group(2), k))
 
 
 # ------------------------------------------------------------------ takeover (a host node, or a whole third-party group)
@@ -1458,8 +1530,7 @@ def swap_in(st, vps_id, nodes, stop, start, label):
             write_config(st, n)
             if n["proto"] in TLS_SHARED and n["port"] == st["front_port"]:
                 n["sni_route"] = sni_route(n)
-            start_node(n)
-            if not healthy(st, n):
+            if not start_node(n) or not healthy(st, n):
                 ok = False
                 break
         if ok and front_routes(st) and write_front(st):
@@ -1657,14 +1728,13 @@ def act_edit(st, o, vps_id):
 
     export_check(st, m, back_to_previous)   # before the running container is touched
     # the new settings must start; otherwise the previous node is restored as it was
-    start_node(m)
-    if not healthy(st, m):
+    if not start_node(m) or not healthy(st, m):
         say("note", "the edited node did not start; previous settings restored")
         back_to_previous()
-        start_node(n, n.get("image"))
+        ok = start_node(n, n.get("image") if not is_host(n) else None)
         write_front(st)
         die("node %s did not start with the new settings; the previous settings are back%s"
-            % (n["name"], "" if healthy(st, n) else " but the node is not running"), 6)
+            % (n["name"], "" if ok and healthy(st, n) else " but the node is not running"), 6)
     say("node", m["name"], m["proto"], m["port"], "running")
     if m["proto"] == "vless-reality" and cdn_of(m.get("dest", "")):
         say("hint", "reality_target_cdn", m["name"], cdn_of(m["dest"]))
@@ -1676,7 +1746,7 @@ def act_remove(st, o, vps_id):
     n = find(st, name)
     if n:
         before = our_ports(st)
-        stop_node(n)
+        stop_node(n)               # dies, keeping the record, when the node may still run
         st["nodes"].remove(n)
         shutil.rmtree(node_dir(n), ignore_errors=True)
         prune_bins(st)
@@ -1771,12 +1841,11 @@ def act_upgrade(st, vps_id):
             say("node", n["name"], "current")
             continue
         run(["docker", "pull", want], check=True)
-        start_node(n, want)
-        if healthy(st, n):
+        if start_node(n, want) and healthy(st, n):
             say("node", n["name"], "upgraded", VERSIONS[ENGINE[n["proto"]]])
         elif old:
-            start_node(n, old)
-            say("node", n["name"], "upgrade_failed_rolled_back" if healthy(st, n) else "upgrade_failed_rollback_failed")
+            ok = start_node(n, old)
+            say("node", n["name"], "upgrade_failed_rolled_back" if ok and healthy(st, n) else "upgrade_failed_rollback_failed")
         else:
             say("node", n["name"], "upgrade_failed_no_previous_image")
     prune_bins(st)
@@ -1791,12 +1860,17 @@ def upgrade_host(st, n):
         say("node", n["name"], "current")
         return
     install_bin(eng, want)
-    start_host(n, want)
-    if healthy(st, n):
+    # v2.4.0: upgraded only when the service really runs the new binary (systemctl steps checked,
+    # main process executable compared); otherwise the record keeps the old version and its binary
+    started = start_host(n, want)
+    if started and healthy(st, n):
         say("node", n["name"], "upgraded", want)
-    elif old and os.path.exists(host_bin(eng, old)):
-        start_host(n, old)
-        say("node", n["name"], "upgrade_failed_rolled_back" if healthy(st, n) else "upgrade_failed_rollback_failed")
+        return
+    n["bin_version"] = old
+    if old and os.path.exists(host_bin(eng, old)):
+        ok = start_host(n, old)
+        n["bin_version"] = old
+        say("node", n["name"], "upgrade_failed_rolled_back" if ok and healthy(st, n) else "upgrade_failed_rollback_failed")
     else:
         say("node", n["name"], "upgrade_failed_no_previous_image")
 
@@ -1822,6 +1896,7 @@ def act_front(st, o, vps_id):
 
 
 def act_list(st, vps_id):
+    fw_retry(our_ports(st))
     for x in status_nodes(st):
         say("node", x["name"], x["protocol"], x["port"], x["source"], x["state"])
     write_status(st, vps_id)

@@ -313,7 +313,8 @@
       '</div>';
 
     $('btnPull').addEventListener('click', () => runTask('拉取节点状态', 'task_start_nezha_pull', {}).catch(showError));
-    /* v2.3.0: new nodes are Docker-managed; the host install stays only for routers without vps_nodes */
+    /* v2.3.0: new nodes are Docker-managed; the host install stays only for routers without vps_nodes.
+       v2.4.0: openNodeAdd reads the forms from a VPS that has none yet */
     $('btnDeploy').addEventListener('click', () => { if (nz.vps.length) H.openNodeAdd(nz.vps[0].id); });
     document.querySelectorAll('.btn-disc').forEach(b => b.addEventListener('click', () => H.openDiscover(Number(b.dataset.id))));
     H.bindNodes(); /* v2.3.0: page-vps.js */

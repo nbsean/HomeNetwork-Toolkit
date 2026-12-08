@@ -169,22 +169,31 @@ func curlRunBody(ctx context.Context, args []string, cfg io.Reader, body []byte)
 		}
 		cmd.ExtraFiles, pw = []*os.File{pr}, w
 		defer pr.Close()
-		defer pw.Close()
 	}
 	if err := cmd.Start(); err != nil {
 		return RPCReply{}, ErrCurlFailed
 	}
 	if pw != nil {
 		cmd.ExtraFiles[0].Close()
-		_, _ = pw.Write(body) // curl reads it once the stdin config is in; a curl that exits first ends the write
-		pw.Close()
 	}
+	// v2.4.0 review: the body is written by the goroutine that then waits for curl, so the
+	// select below stays responsive when curl never reads fd 3; on cancel curl is killed and
+	// the write end closed, which ends a pending write also when a child holds the read end
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() {
+		if pw != nil {
+			_, _ = pw.Write(body)
+			pw.Close()
+		}
+		done <- cmd.Wait()
+	}()
 	select {
 	case err = <-done:
 	case <-ctx.Done():
 		_ = cmd.Process.Kill()
+		if pw != nil {
+			pw.Close()
+		}
 		<-done
 		return RPCReply{}, ErrCurlFailed
 	}

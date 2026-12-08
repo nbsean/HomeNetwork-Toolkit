@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeCurl installs a curl stub on PATH that records argv, env and stdin,
@@ -134,5 +135,23 @@ func TestCurlJSONRPCSecretLargeBodyOverFD3(t *testing.T) {
 	stdin, _ = os.ReadFile(rec + ".stdin")
 	if !strings.Contains(string(stdin), "data-raw = ") {
 		t.Fatalf("small body not inline: %q", stdin)
+	}
+}
+
+// review 2026-12-08: a curl that never reads fd 3 must not hold the caller
+// past its context (the body is larger than a pipe buffer).
+func TestCurlJSONRPCSecretLargeBodyCancel(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "curl"), []byte("#!/bin/sh\ncat > /dev/null\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	body := []byte(`{"jsonrpc":"2.0","id":1,"params":{"content":"` + strings.Repeat("a", 400<<10) + `"}}`)
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	t0 := time.Now()
+	_, err := CurlJSONRPCSecret(ctx, rpcTestURL, []byte(rpcTestTok), body, false)
+	if err == nil || time.Since(t0) > 5*time.Second {
+		t.Fatalf("err %v after %v", err, time.Since(t0))
 	}
 }
