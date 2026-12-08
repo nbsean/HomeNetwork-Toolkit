@@ -508,17 +508,21 @@
      an untouched draft (equal to the intent read before the refresh) takes the new intent, an
      edited one is kept. The comparison runs after the reads return, so edits made while they ran
      count. keepDraft: a failed apply keeps the draft for a retry. */
+  let refreshSeq = 0;
   async function refreshAfterTask(opts) {
-    const prevSaved = S.saved;
+    const seq = ++refreshSeq, prevSaved = S.saved;
     try {
       const [st, ig] = await Promise.all([api.getStatus(), api.getIntent()]);
+      if (seq !== refreshSeq) return;   /* a newer refresh started: this answer is stale */
       const untouched = !S.draft || !prevSaved || diffCount(prevSaved, S.draft) === 0;
       S.status = st; S.saved = ig.intent; S.enums = ig.enums || {};
       if (untouched && !(opts && opts.keepDraft)) S.draft = S.saved ? clone(S.saved) : null;
-      else if (S.saved && prevSaved && diffCount(prevSaved, S.saved) > 0 && S.draft) toast('路由器上的配置已变化；尚未保存的修改已保留，生效前请核对');
+      /* edits kept over an intent that changed on the router: saving them would overwrite that
+         change, so check-and-apply asks first (S.staleDraft) */
+      else if (S.saved && prevSaved && diffCount(prevSaved, S.saved) > 0 && S.draft) S.staleDraft = true;
       await loadSide();
     } catch (e) { showError(e); }
-    renderSession(); render();
+    if (seq === refreshSeq) { renderSession(); render(); }
   }
   function secretOf(ref) { return S.secrets.find(s => s.ref === ref) || { ref: ref, configured: false }; }
 
@@ -623,7 +627,7 @@
         '</div>' +
       '</div>';
     $('btnDiscardDraft').addEventListener('click', () => {
-      S.draft = clone(S.saved);
+      S.draft = clone(S.saved); S.staleDraft = false;
       toast('已放弃未生效修改');
       render();
     });
@@ -699,6 +703,13 @@
   }
 
   function openApplyModal(startAt) {
+    if (S.staleDraft) {
+      openModal('路由器上的配置已变化',
+        '<div class="notice amber"><span>你有尚未保存的修改，而路由器上的配置在此期间被改过（例如另一个页面保存、导入或删除了节点）。直接保存会用你的版本覆盖那些变化。</span></div>',
+        '<button type="button" class="btn" data-close id="stReview">回去核对</button><button type="button" class="btn primary" id="stDrop">放弃我的修改，使用路由器上的配置</button>',
+        () => $('stDrop').addEventListener('click', () => { S.draft = clone(S.saved); S.staleDraft = false; closeModal(); toast('已改用路由器上的配置'); render(); }));
+      return;
+    }
     const d = S.draft;
     let report = null, cand = '', ack = false, saved = false, applying = false;
     let unsub = null;
@@ -736,7 +747,7 @@
       (async () => {
         try {
           await api.setIntent(clone(d));
-          saved = true; S.saved = clone(d);
+          saved = true; S.saved = clone(d); S.staleDraft = false;
           const r = await api.startTask('task_start_sync', {});
           unsub = api.subscribeTask(r.task_id, (snap, err) => {
             if (err) { const pe = $('pcErr'); if (pe) pe.innerHTML = errNotice(err); return; }

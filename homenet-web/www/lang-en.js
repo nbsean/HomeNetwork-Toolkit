@@ -4,8 +4,14 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
-    "生效前请核对": "check them before applying",
-    "尚未保存的修改已保留": "your unsaved changes were kept",
+    "你有尚未保存的修改": "You have unsaved changes",
+    "使用路由器上的配置": "use the configuration on the router",
+    "例如另一个页面保存、导入或删除了节点": "for example another page saved, or a node was imported or removed",
+    "回去核对": "Go back and check",
+    "已改用路由器上的配置": "Now using the configuration on the router",
+    "放弃我的修改": "Discard my changes",
+    "直接保存会用你的版本覆盖那些变化": "saving now would overwrite those changes with your version",
+    "而路由器上的配置在此期间被改过": "and the configuration on the router changed meanwhile",
     "路由器上的配置已变化": "The configuration on the router changed",
     "CA 指纹、地理数据、控制台入口、凭据": "CA fingerprint, geodata, console entry, credentials",
     "「检查并生效」前不会影响路由器": "nothing reaches the router before Check and apply",

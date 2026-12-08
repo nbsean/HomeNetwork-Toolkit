@@ -2213,7 +2213,8 @@ test('v2.4.x unsaved edits survive a refresh that brings a changed intent, with 
   await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();   // an unsaved edit
   await page.goto('/#/maintenance');
   await page.click('.btn-mn-imp[data-name="ws1"]');                 // the router intent changes meanwhile
-  await expect(page.locator('#toastHost')).toContainText('尚未保存的修改已保留');
+  await expect(page.locator('#toastHost')).toContainText('已导入');
+  await page.waitForTimeout(800);
   await page.goto('/#/routes');
   await expect(page.locator('input[value="weak"]')).toBeChecked();
   await expect(page.locator('.dirty-bar')).toBeVisible();
@@ -2237,4 +2238,64 @@ test('v2.4.x onDone runs when the task ends, before the refresh; onRefreshed onl
   await expect(page.locator('#taskNote')).toContainText('CDN', { timeout: 15000 });   // before the held refresh returns
   await expect(page.locator('#toastHost')).toContainText('新建节点完成');
   release();
+});
+
+/* ---------------------------------------------------------------- v2.4.x no overwrite of a newer router intent */
+test('v2.4.x edits kept over a changed router intent are not saved without a decision', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();   // an unsaved edit
+  await page.goto('/#/maintenance');
+  await page.click('.btn-mn-imp[data-name="ws1"]');                 // the router intent changes (refresh follows)
+  await expect(page.locator('#toastHost')).toContainText('已导入');
+  await page.waitForTimeout(800);
+  await page.click('#btnValidateApply');
+  await expect(page.locator('.modal-card')).toContainText('路由器上的配置已变化');
+  expect(sent.some((x) => x.m === 'intent_set')).toBe(false);       // nothing saved
+  await page.click('#stReview');
+  await expect(page.locator('.modal-card')).toHaveCount(0);
+  await page.click('#btnValidateApply');                            // still asks
+  await page.click('#stDrop');
+  await expect(page.locator('#dirtyBarHost')).toBeEmpty();         // the draft is the router intent now
+  expect(sent.some((x) => x.m === 'intent_set')).toBe(false);
+  await page.goto('/#/routes');
+  await expect(page.locator('#viewHost')).toContainText('ws1');
+});
+
+test('v2.4.x an older refresh answering late never puts the newer state back', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/maintenance' });
+  /* the first intent read from now on is answered with what the router said at that moment
+     (fetched at once), but delivered only after a newer read */
+  let n = 0, release: () => void = () => {};
+  const held = new Promise<void>((res) => { release = res; });
+  await page.route('**/ubus', async (route) => {
+    const b = route.request().postData() || '';
+    if (b.includes('"homenet","intent_get"') && ++n === 1) {
+      const old = await route.fetch();                              // revision 1, the intent before the import
+      await held;
+      await route.fulfill({ response: old });
+      return;
+    }
+    await route.continue();
+  });
+  await page.click('#btnPull');                                     // refresh 1 (its intent read is held)
+  await expect(page.locator('.task-banner')).toHaveAttribute('data-wire', 'succeeded', { timeout: 15000 });
+  await page.waitForTimeout(300);
+  await page.click('.btn-mn-imp[data-name="ws1"]');                 // intent changes; refresh 2 reads revision 2
+  await expect(page.locator('#toastHost')).toContainText('已导入');
+  await page.waitForTimeout(800);
+  const done = page.waitForResponse((r) => r.url().endsWith('/ubus') && (r.request().postData() || '').includes('"homenet","intent_get"'));
+  release();                                                        // refresh 1 answers last, with revision 1
+  await done;
+  await page.waitForTimeout(800);
+  await expect(page.locator('#dirtyBarHost')).toBeEmpty();         // no phantom changes
+  await page.goto('/#/routes');
+  await expect(page.locator('#viewHost')).toContainText('ws1');    // still the newer intent
+  /* the next save is based on the newer revision (an old one would be refused as a conflict) */
+  await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#vaApplyNow, #chkSpofAck').first()).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('.modal-card')).not.toContainText('配置已被其他会话修改');
 });

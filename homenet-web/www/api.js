@@ -594,13 +594,15 @@
     }
     const invoke = (m, p) => withAuth(() => transport.invoke(m, p || {}));
 
+    let readSeq = 0;
     async function getIntent() {
+      const seq = ++readSeq;
       const [ig, sl] = await Promise.all([invoke('intent_get'), invoke('secret_list')]);
-      secretsCache = sl.secrets || [];
-      rawDoc = ig.intent || {};
-      revision = ig.revision || 0;
-      origView = viewIntent(rawDoc, secretsCache);
-      return { revision: revision, intent: clone(origView), enums: ig.enums || {}, contract_max: ig.contract_max };
+      const view = viewIntent(ig.intent || {}, sl.secrets || []);
+      /* v2.4.x: only the newest read updates the cache the next save is based on (an older answer
+         arriving late would put an old revision and document back) */
+      if (seq === readSeq) { secretsCache = sl.secrets || []; rawDoc = ig.intent || {}; revision = ig.revision || 0; origView = view; }
+      return { revision: ig.revision || 0, intent: clone(view), enums: ig.enums || {}, contract_max: ig.contract_max };
     }
 
     const READ = {
