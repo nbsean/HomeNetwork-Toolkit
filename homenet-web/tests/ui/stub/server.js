@@ -237,8 +237,11 @@ function taskStatus(p) {
   if (t.action === 'apply') appliedRev = t.rev;
   if (t.action === 'vps_nodes' && t.node_action === 'upgrade' && scn.upgradeRollbackFailed) /* v2.4.0 */
     return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'VPS_NODES_FAILED', reason: 'remote_exit_7',
-      log_tail: ['[homenet] vps nodes: vps: homenet-nodes: node d1 upgraded 26.11.9', '[homenet] vps nodes: vps: homenet-nodes: node h1 upgrade_failed_rollback_failed',
-        '[homenet] vps nodes: vps: homenet-nodes: upgrade_summary upgraded=1 rolled_back=0 failed=1'] }));
+      /* review: the per-node failure line is cut off by the 8-line tail of stdout; the stderr line names the node */
+      log_tail: ['n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'n8'].map(n => '[homenet] vps nodes: vps: homenet-nodes: node ' + n + ' current')
+        .concat(['[homenet] vps nodes: vps: homenet-nodes: upgrade_summary upgraded=0 rolled_back=0 failed=1',
+          '[homenet] vps nodes: vps: homenet-nodes: error: upgrade_failed_nodes h1',
+          '[homenet][ERR] vps nodes: stage 3 failed (remote_exit_7)']) }));
   if (t.action === 'vps_nodes') {
     const o = t.options || {};
     if (!t.applied) {

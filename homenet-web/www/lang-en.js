@@ -4,6 +4,7 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "其余节点数": "other nodes",
     "升级失败已回到原版本": "failed to upgrade and back on the previous version",
     "先删除它": "remove it first",
     "升级失败且没能回到原版本": "failed to upgrade and could not go back to the previous version",

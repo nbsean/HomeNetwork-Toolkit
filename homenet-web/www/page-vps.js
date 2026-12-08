@@ -97,9 +97,17 @@
     if (!(d.events || []).some(x => /^upgrade_summary /.test(x))) return '';
     return '；已升级：' + upCount(d, 'upgraded') + (upCount(d, 'rolled_back') ? '，升级失败已回到原版本：' + upCount(d, 'rolled_back') : '');
   }
-  /* a failed task carries no result: the VPS lines are in the task log ("vps: homenet-nodes: node <n> upgrade_failed_...") */
+  /* a failed task carries no result: the VPS lines are in the task log. The last line
+     "homenet-nodes: error: upgrade_failed_nodes a,b[,+N]" names every node (it survives the log
+     tail); the per-node lines are a fallback */
   function upFail(snap) {
-    const bad = (snap.log_tail || []).map(l => /homenet-nodes: node ([a-z0-9_]{1,24}) upgrade_failed_(?:rollback_failed|no_previous_image)\b/.exec(l)).filter(Boolean).map(m => m[1]);
+    const logs = snap.log_tail || [];
+    let bad = [];
+    for (const l of logs) {
+      const m = /homenet-nodes: error: upgrade_failed_nodes ([a-z0-9_,+]{1,200})/.exec(l);
+      if (m) bad = m[1].split(',').map(x => /^\+\d+$/.test(x) ? '其余节点数：' + x.slice(1) : x);
+    }
+    if (!bad.length) bad = logs.map(l => /homenet-nodes: node ([a-z0-9_]{1,24}) upgrade_failed_(?:rollback_failed|no_previous_image)\b/.exec(l)).filter(Boolean).map(m => m[1]);
     return bad.length ? '：' + bad.join('、') + ' 升级失败且没能回到原版本，节点现在没有运行，请检查 VPS' : '';
   }
   function runNodes(vpsId, title, action, options, pat) {

@@ -625,6 +625,7 @@ def start_host(n, version=None):
         "WantedBy=multi-user.target",
         ""])
     atomic_write(UNIT_DIR + "/" + unit_name(n), unit, 0o644)
+    n["unit_version"] = ver      # v2.4.0: the binary this unit references, kept until the unit is gone
     # v2.4.0: every step must work; the caller's health check then also confirms the running binary
     for cmd in (["daemon-reload"], ["enable", unit_name(n)], ["restart", unit_name(n)]):
         rc, _ = run(["systemctl"] + cmd)
@@ -656,8 +657,23 @@ def host_running_version(n, ver):
 
 
 def prune_bins(st):
-    """remove binary versions no host node uses any more"""
-    used = {"%s-%s" % (ENGINE[n["proto"]], n.get("bin_version", "")) for n in st["nodes"] if is_host(n)}
+    """remove binary versions no host node uses any more: neither the verified running version nor the
+    version a still existing unit references (a node whose cleanup failed keeps its unit and binary)"""
+    used = set()
+    for n in st["nodes"]:
+        if is_host(n):
+            eng = ENGINE[n["proto"]]
+            for v in (n.get("bin_version", ""), n.get("unit_version", "")):
+                if v:
+                    used.add("%s-%s" % (eng, v))
+    for f in os.listdir(UNIT_DIR) if os.path.isdir(UNIT_DIR) else []:
+        if re.match(r"^homenet-node-[a-z0-9_]{1,24}\.service$", f):
+            try:
+                m = re.search(r"/homenet-nodes/((?:xray|sing-box)-[0-9][0-9.]*)/", open(UNIT_DIR + "/" + f).read())
+            except OSError:
+                m = None
+            if m:
+                used.add(m.group(1))
     try:
         names = os.listdir(BIN_DIR)
     except OSError:
@@ -1456,6 +1472,11 @@ def undo_new(st, n):
     except SystemExit:
         n["cleanup"] = "failed"
         save_state(st)
+        try:     # v2.4.0: published now, so a plain pull shows the node and its "remove"
+            write_status(st, VPS_ID[0])
+            say("exported", write_export(st, VPS_ID[0]))
+        except SystemExit:
+            pass
         die("node %s did not start, and its %s could not be removed; it stays in the list as "
             "cleanup_failed, remove it to retry" % (n["name"], "service" if is_host(n) else "container"), 6)
     if n in st["nodes"]:
@@ -1894,8 +1915,16 @@ def act_upgrade(st, vps_id):
     bad = [e for e in UPGRADE_EVENTS if e[1] in ("upgrade_failed_rollback_failed", "upgrade_failed_no_previous_image")]
     say("upgrade_summary", "upgraded=%d" % len(up), "rolled_back=%d" % len(back), "failed=%d" % len(bad))
     if bad:
-        die("upgrade: %s not running after a failed upgrade (rollback failed): %s"
-            % ("node" if len(bad) == 1 else "nodes", ",".join(e[0] for e in bad)), 7)
+        # v2.4.0: one fixed-format last line (stderr, its own tail on the router, under the 256-byte
+        # log line cut): upgrade_failed_nodes <name>,<name>... ; more than fit are counted
+        names, line = [e[0] for e in bad], ""
+        for i, nm in enumerate(names):
+            cand = (line + "," if line else "") + nm
+            if len(cand) > 160:
+                line += ",+%d" % (len(names) - i)
+                break
+            line = cand
+        die("upgrade_failed_nodes " + line, 7)
 
 
 UPGRADE_EVENTS = []
@@ -1958,9 +1987,13 @@ def act_list(st, vps_id):
 
 
 # ------------------------------------------------------------------ main
+VPS_ID = [""]
+
+
 def main():
     act, o = parse(ARGS)
     vps_id = o["vps-id"]
+    VPS_ID[0] = vps_id
     os.makedirs(os.path.dirname(LOCK), mode=0o700, exist_ok=True)
     if os.path.isdir(LOCK):          # the v2.3.0 / v2.3.1 lock directory (a crash could leave it behind)
         try:

@@ -552,27 +552,56 @@ class TestNodeManager(unittest.TestCase):
         self.assertFalse(os.path.exists(mark), "closed on the next run")
 
     def test_failed_first_create_whose_cleanup_fails_stays_retryable(self) -> None:
-        """review 2026-12-08 (2): start failed and stopping the service failed too: nothing may be
-        dropped while the service may still exist; remove finishes the cleanup"""
-        p = self._nm_env({"HOMENET_NODES_FAKE_UNHEALTHY": "k1", "HOMENET_NODES_FAKE_FAIL": "systemctl stop"},
+        """review 2026-12-08 (2, 3): acceptance chain. A VPS that already has a node list; a first
+        create fails at the start and stopping the service fails too ->
+        the published status (no extra list) shows the node as cleanup_failed with "remove" ->
+        a binary prune keeps the binary its unit references -> remove succeeds -> same name re-created"""
+        self.ok("add", "--vps-id", "29", "--method", "host", "--proto", "ss2022", "--name", "old1", "--region", "JP", "--port", "32000")
+        before = self.jload("etc/homenet-export/status.v1.json")
+        self.assertEqual([n["name"] for n in before["nodes"]], ["old1"])
+        # the restart fails (so no running version is ever recorded) and the stop fails too
+        p = self._nm_env({"HOMENET_NODES_FAKE_FAIL": "systemctl restart homenet-node-k1|systemctl stop homenet-node-k1"},
                          "add", "--vps-id", "29", "--method", "host", "--proto", "anytls", "--name", "k1", "--region", "JP", "--port", "32001")
         self.assertEqual(p.returncode, 6, p.stdout + p.stderr)
         self.assertIn("cleanup_failed", p.stderr)
         self.assertNotIn("nothing was kept", p.stderr)
+        # published at once: the file the router reads, without running "list"
+        status = {n["name"]: n for n in self.jload("etc/homenet-export/status.v1.json")["nodes"]}
+        self.assertEqual((status["k1"]["state"], status["k1"]["actions"], status["k1"]["blocked"]),
+                         ("cleanup_failed", ["remove"], {"edit": "cleanup_failed"}))
+        self.assertIn("old1", status)
+        exp = [n["name"] for n in self.jload("etc/homenet-export/nodes.v1.json")["nodes"]] if os.path.exists(
+            os.path.join(self.r, "etc/homenet-export/nodes.v1.json")) else []
+        self.assertNotIn("k1", exp)
         st = self.jload("etc/homenet-nodes/nodes.json")
-        self.assertEqual([(n["name"], n.get("cleanup")) for n in st["nodes"]], [("k1", "failed")])
+        k1 = next(n for n in st["nodes"] if n["name"] == "k1")
+        self.assertEqual((k1.get("cleanup"), k1.get("bin_version", ""), k1.get("unit_version")), ("failed", "", "1.14.5"))
+        unit = os.path.join(self.r, "etc/systemd/system/homenet-node-k1.service")
+        sbin = os.path.join(self.r, "usr/local/lib/homenet-nodes/sing-box-1.14.5/sing-box")
+        self.assertTrue(os.path.exists(unit) and os.path.exists(sbin))
         self.assertTrue(os.path.exists(os.path.join(self.r, "etc/homenet-nodes/k1/config.json")))
-        self.assertTrue(os.path.exists(os.path.join(self.r, "etc/systemd/system/homenet-node-k1.service")))
-        self.assertTrue(os.path.exists(os.path.join(self.r, "usr/local/lib/homenet-nodes/sing-box-1.14.5")))
-        self.ok("list", "--vps-id", "29")
-        n = self.jload("etc/homenet-export/status.v1.json")["nodes"][0]
-        self.assertEqual((n["state"], n["actions"], n["blocked"]), ("cleanup_failed", ["remove"], {"edit": "cleanup_failed"}))
-        self.assertFalse(os.path.exists(os.path.join(self.r, "etc/homenet-export/nodes.v1.json")), "not exported")
+        # an action that prunes binaries (remove of the other sing-box node) keeps the one k1's unit uses
+        self.ok("remove", "--vps-id", "29", "--name", "old1")
+        self.assertTrue(os.path.exists(sbin), "the binary the cleanup_failed unit references is kept")
         self.assertNotEqual(self.nm("edit", "--vps-id", "29", "--name", "k1", "--port", "32002").returncode, 0)
-        self.ok("remove", "--vps-id", "29", "--name", "k1")       # the retry finishes the cleanup
+        self.ok("remove", "--vps-id", "29", "--name", "k1")        # the console's "remove"
         self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["nodes"], [])
-        self.assertFalse(os.path.exists(os.path.join(self.r, "etc/systemd/system/homenet-node-k1.service")))
+        self.assertFalse(os.path.exists(unit))
+        self.assertFalse(os.path.exists(sbin), "pruned once no unit references it")
         self.ok("add", "--vps-id", "29", "--method", "host", "--proto", "anytls", "--name", "k1", "--region", "JP", "--port", "32001")
+        self.assertEqual([n["name"] for n in self.jload("etc/homenet-nodes/nodes.json")["nodes"]], ["k1"])
+
+    def test_upgrade_failure_names_every_node_in_one_last_line(self) -> None:
+        """review 2026-12-08 (3): the router keeps only the last lines of the VPS output; the failed
+        nodes are named in one fixed-format last line"""
+        for i in range(9):
+            self.ok("add", "--vps-id", "29", "--method", "host", "--proto", "ss2022", "--name", "n%d" % i, "--region", "JP",
+                    "--port", str(32200 + i))
+        self._old_bin("n0", "sing-box", "1.13.0")
+        p = self._nm_env({"HOMENET_NODES_FAKE_FAIL": "systemctl restart homenet-node-n0"}, "upgrade", "--vps-id", "29")
+        self.assertEqual(p.returncode, 7, p.stdout + p.stderr)
+        last = p.stderr.strip().splitlines()[-1]
+        self.assertEqual(last, "homenet-nodes: error: upgrade_failed_nodes n0")
 
     def test_firewalld_reload_failure_keeps_the_marker_until_runtime_is_closed(self) -> None:
         """review 2026-12-08 (2): the permanent rule was removed, --reload failed; the retry saw no
