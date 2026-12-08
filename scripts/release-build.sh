@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Reproducible release build. Run inside golang:1.24.13-bookworm (pinned by
+# Reproducible release build. Run inside golang:1.26.11-bookworm (pinned by
 # digest in .github/workflows/release.yml), offline, with a pre-filled module
 # cache at $GOMODCACHE:
 #   sh scripts/release-build.sh <source tree> <out dir> <SOURCE_DATE_EPOCH>

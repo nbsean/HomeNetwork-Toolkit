@@ -34,8 +34,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # golang:1.24.13-bookworm, pinned by digest (the image the releases were built with)
-  IMAGE: golang@sha256:1a6d4452c65dea36aac2e2d606b01b4a029ec90cc1ae53890540ce6173ea77ac
+  # golang:1.26.11-bookworm, pinned by digest (the image the releases were built with)
+  IMAGE: golang@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52
 
 jobs:
   build:
@@ -92,8 +92,17 @@ jobs:
           persist-credentials: false
       - name: Use the pull request's build script
         if: github.event_name == 'pull_request'
-        run: echo "PR_SCRIPT=1" >> "$GITHUB_ENV"
-
+        # the comparison proves the pull request's script still reproduces the published
+        # release, so it builds with the image that release was built with (named in the
+        # tag's own release.yml); a toolchain change in the pull request cannot match old
+        # assets byte for byte and is checked by the size gate, the tests and A == B on the tag
+        run: |
+          set -eu
+          echo "PR_SCRIPT=1" >> "$GITHUB_ENV"
+          img=$(sed -n 's/^  IMAGE: \(golang@sha256:[0-9a-f]\{64\}\)$/\1/p' .github/workflows/release.yml | head -n 1)
+          [ -n "$img" ] || { echo "FAIL: no pinned IMAGE in the tag's release.yml" >&2; exit 1; }
+          echo "IMAGE=$img" >> "$GITHUB_ENV"
+          echo "building the published tag with its own image: $img"
       - name: Source archive and timestamp of the tagged commit
         run: |
           set -eu
