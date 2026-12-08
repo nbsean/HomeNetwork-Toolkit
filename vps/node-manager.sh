@@ -911,6 +911,72 @@ def check_node(st, n, editing=None):
 
 
 # ------------------------------------------------------------------ Docker (installed on demand: Debian / Ubuntu)
+# Docker's apt signing key (https://download.docker.com/linux/{debian,ubuntu}/gpg, the same key):
+# the primary key fingerprint, checked before the key goes into /etc/apt/keyrings
+DOCKER_KEY_FPR = "9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
+
+
+def openpgp_fpr(text):
+    """v4 fingerprint of the only primary key in an ASCII-armored OpenPGP key block;
+    "" when it cannot be parsed or holds more than one primary key"""
+    body, state = [], 0
+    for ln in text.splitlines():
+        t = ln.strip()
+        if state == 0:
+            state = 1 if t == "-----BEGIN PGP PUBLIC KEY BLOCK-----" else 0
+        elif state == 1:
+            state = 2 if t == "" else 1          # armor headers end at the blank line
+        elif t.startswith("=") or t.startswith("-----END"):
+            break
+        else:
+            body.append(t)
+    try:
+        data = base64.b64decode("".join(body), validate=True)
+    except ValueError:
+        return ""
+    primaries, off = [], 0
+    while off < len(data):
+        b = data[off]
+        if b & 0xC0 == 0xC0:                    # new packet format
+            tag, o1 = b & 0x3F, data[off + 1] if off + 1 < len(data) else 255
+            if o1 < 192:
+                ln, hl = o1, 2
+            elif o1 < 224 and off + 2 < len(data):
+                ln, hl = ((o1 - 192) << 8) + data[off + 2] + 192, 3
+            elif o1 == 255 and off + 6 <= len(data):
+                ln, hl = int.from_bytes(data[off + 2:off + 6], "big"), 6
+            else:
+                return ""
+        elif b & 0x80:                          # old packet format
+            tag, lt = (b >> 2) & 0x0F, b & 0x03
+            if lt == 3:
+                return ""
+            k = (1, 2, 4)[lt]
+            ln, hl = int.from_bytes(data[off + 1:off + 1 + k], "big"), 1 + k
+        else:
+            return ""
+        pkt = data[off + hl:off + hl + ln]
+        if len(pkt) != ln:
+            return ""
+        if tag == 6:
+            primaries.append(pkt)
+        off += hl + ln
+    if len(primaries) != 1 or not primaries[0] or primaries[0][0] != 4:
+        return ""
+    pk = primaries[0]
+    return hashlib.sha1(b"\x99" + len(pk).to_bytes(2, "big") + pk).hexdigest().upper()
+
+
+
+if os.environ.get("HOMENET_NODES_CHECK_KEY"):
+    try:
+        _fpr = openpgp_fpr(open(os.environ["HOMENET_NODES_CHECK_KEY"]).read())
+    except OSError:
+        _fpr = ""
+    print("docker-key " + ("ok" if _fpr == DOCKER_KEY_FPR else "mismatch"))
+    sys.exit(0 if _fpr == DOCKER_KEY_FPR else 10)
+
+
 def ensure_docker():
     if FAKE or shutil.which("docker"):
         return
@@ -926,7 +992,21 @@ def ensure_docker():
     say("installing", "docker")
     run(["apt-get", "install", "-y", "-qq", "ca-certificates", "curl"], check=True, timeout=300)
     os.makedirs("/etc/apt/keyrings", mode=0o755, exist_ok=True)
-    run(["curl", "-fsSL", "https://download.docker.com/linux/%s/gpg" % dist, "-o", "/etc/apt/keyrings/docker.asc"], check=True)
+    # the key is trusted only with Docker's published fingerprint (one primary key, nothing appended)
+    key = "/etc/apt/keyrings/docker.asc"
+    run(["curl", "-fsSL", "--proto", "=https", "https://download.docker.com/linux/%s/gpg" % dist, "-o", key + ".new"], check=True)
+    try:
+        got = openpgp_fpr(open(key + ".new").read())
+    except OSError:
+        got = ""
+    if got != DOCKER_KEY_FPR:
+        try:
+            os.unlink(key + ".new")
+        except OSError:
+            pass
+        die("docker_key_mismatch", 10)
+    os.chmod(key + ".new", 0o644)
+    os.replace(key + ".new", key)
     rc, arch = run(["dpkg", "--print-architecture"])
     atomic_write("/etc/apt/sources.list.d/docker.list",
                  "deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n" % (arch.strip() or "amd64", dist, code), 0o644)
