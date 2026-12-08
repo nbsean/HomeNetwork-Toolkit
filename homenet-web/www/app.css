@@ -264,13 +264,22 @@ button, input, select, textarea { font-family: inherit; font-size: 13.5px; color
   overflow: hidden;
   margin-top: 9px;
 }
+/* v2.4.x: no progress is reported, so the bar only shows that the task is running */
 .task-progress-fill {
   height: 100%;
+  width: 30%;
+  border-radius: 99px;
   background: var(--accent);
-  transition: width 0.35s ease;
+  animation: taskRun 1.4s ease-in-out infinite;
 }
-.task-banner.ok .task-progress-fill { background: var(--green-dot); }
-.task-banner.warn .task-progress-fill { background: var(--amber-dot); }
+@keyframes taskRun {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(340%); }
+}
+.task-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.task-phase { color: var(--text-3); font-size: 12.5px; overflow-wrap: anywhere; }
+.task-note { margin-top: 10px; }
+.task-note li.bad { color: var(--red); font-weight: 600; }
 .task-log-tail {
   margin-top: 10px;
   padding: 10px 12px;
@@ -384,6 +393,10 @@ button, input, select, textarea { font-family: inherit; font-size: 13.5px; color
   max-width: 62vw;
 }
 .flow-chip {
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 4px 10px;
   border-radius: var(--radius-ctl);
   background: var(--subtle);
@@ -1008,5 +1021,37 @@ body[data-theme="argon-dark"] {
 .item-row.vps-row { align-items: flex-start; }
 .mn-head { margin-top: 10px; font-weight: 500; color: var(--text-2); }
 .mn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; padding: 6px 10px; background: var(--subtle); border: 1px solid var(--border); border-radius: var(--radius-ctl); line-height: 1.5; }
+/* v2.4.x: meta left, actions right; the actions wrap below on narrow screens */
+.mn-row { justify-content: space-between; }
+.mn-meta { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.mn-btns { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-left: auto; }
 .mn-row .btn.sm { padding: 2px 8px; }
 .mn-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+
+/* v2.4.x: subscription traffic bar; the action bar lines up with the content cards and leaves room below the page */
+.sub-bar { max-width: 320px; margin-top: 6px; }
+.dirty-bar { left: 50%; right: auto; width: min(1000px, calc(100% - 28px)); transform: translateX(-50%); bottom: 0;
+  border: 1px solid var(--border-strong); border-bottom: 0; border-radius: var(--radius-card) var(--radius-card) 0 0; animation: none; }
+body[data-theme="argon-dark"] .dirty-bar { box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.55); }
+body:has(.dirty-bar) .container { padding-bottom: 96px; }
+.btn .pill { background-color: var(--surface); background-image: linear-gradient(var(--red-soft), var(--red-soft)); }
+.btn .pill.green { background-image: linear-gradient(var(--green-soft), var(--green-soft)); }
+.btn .pill.amber { background-image: linear-gradient(var(--amber-soft), var(--amber-soft)); }
+.btn .pill:not(.red):not(.green):not(.amber) { background-image: none; }
+.item-row.vps-row > .item-main { flex-basis: 100%; }
+.vps-disc { margin-left: auto; font-weight: 400; }
+/* dark themes: native controls (radio, checkbox, scrollbars) follow the theme */
+body[data-theme="argon-dark"] { color-scheme: dark; }
+/* v2.4.x part 2: the low-frequency maintenance group, YAML tools, warning lines in the task note */
+.maint-more { margin: 0; }
+.maint-more > summary { cursor: pointer; list-style: none; display: flex; align-items: baseline; gap: 8px; padding: 12px var(--card-pad);
+  border: 1px dashed var(--border-strong); border-radius: var(--radius-card); color: var(--text-2); font-weight: 600; background: var(--surface); }
+.maint-more > summary::-webkit-details-marker { display: none; }
+.maint-more > summary::before { content: "▸"; flex-shrink: 0; transition: transform .15s; }
+.maint-more[open] > summary::before { transform: rotate(90deg); }
+.maint-more[open] > summary { margin-bottom: 14px; }
+.maint-more-body { display: flex; flex-direction: column; gap: 18px; }
+.yaml-tools { margin-bottom: 10px; }
+.task-note li.warn { color: var(--amber); font-weight: 600; }
+/* white text on the dark-theme red was 3.8:1; the action button uses the deeper red (4.8:1) */
+body[data-theme="argon-dark"] .btn.danger { background: #dc2626; border-color: #dc2626; }

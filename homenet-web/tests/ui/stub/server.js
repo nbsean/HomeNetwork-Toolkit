@@ -82,6 +82,8 @@ function reset(over) {
   lastSubUpdate = null; subUpdated = {};
   discovered = null; discImported = {}; lastDiscover = null; lastImport = null;
   mnodes = stubNodes(); lastNodes = null; vps9Listed = false;
+  /* v2.4.x: a node left by a failed first create */
+  if (scn.cleanupFailed) mnodes.push(stubNode('k1', 'anytls', 31001, 'host', { state: 'cleanup_failed', version: '', actions: ['remove'], blocked: { edit: 'cleanup_failed' } }));
   counts = {};
   rev = 1;
   intentDoc = fixtureIntent();
@@ -97,7 +99,7 @@ const biz = (method, code, extra) => Object.assign({ ok: false, schema_version: 
 function statusBody() {
   const s = env('status', {
     config: { present: true, state: 'configured', loaded_state: 'loaded' }, runtime: { state: 'running', pid: '1234', uptime_seconds: '93600', source: 'proc' },
-    memory: { state: 'loaded', total_kb: '262144', available_kb: '131072', source: '/proc/meminfo' },
+    memory: { state: 'loaded', total_kb: '262144', available_kb: String(scn.memFreeKb || 131072), source: '/proc/meminfo' },
     oom: { state: 'loaded', count: '0', source: 'dmesg' }, uci: { core_type: 'Meta' },
     /* v2.4.0: detected core (scn.core: 'meta' | 'alpha_smart' | 'none') */
     env: scn.core === 'none' ? undefined : { core: scn.core === 'alpha_smart' ? { version: null, flavor: 'alpha_smart' } : { version: 'v1.19.34', flavor: 'meta' } },
@@ -265,6 +267,7 @@ function taskStatus(p) {
     (t.removed || []).forEach(x => { rm[x] = 'removed'; });
     return env('task_status', Object.assign(base, { state: 'succeeded', exit_code: 0, result_code: 'VPS_NODES_OK', reason: null,
       result: { action: t.node_action, events: (t.removed || []).map(x => 'removed ' + x), exported: mnodes.length,
+        notices: scn.nodesCdn && t.node_action === 'add' ? ['reality_target_cdn ' + (t.options || {}).name + ' cloudflare'] : [],
         cloud_firewall_hint: t.node_action === 'add' ? ['443/tcp'] : [], router_nodes_removed: rm } }));
   }
   if (t.action === 'vps_discover') {
@@ -402,7 +405,12 @@ function homenet(method, p) {
         return env(method, { revision: rev, vps_id: p.vps_id, imported: (p.nodes || []).map(n => 'nz' + n.length), source: 'discovered' });
       }
       lastImport = p;
-      return env(method, { revision: rev, vps_id: p.vps_id, imported: [] });
+      /* v2.4.x: like the router, an import writes the intent (a self node per imported name) */
+      if (intentDoc) {
+        (p.nodes || []).forEach(n => { if (!intentDoc.self_nodes.some(x => x.id === 'nz' + p.vps_id + '_' + n)) intentDoc.self_nodes.push({ id: 'nz' + p.vps_id + '_' + n, region: 'US', node_ref: 'node_nz' + p.vps_id + '_' + n, mode: 'direct', via: null, label: n }); });
+        rev++;
+      }
+      return env(method, { revision: rev, vps_id: p.vps_id, imported: (p.nodes || []).map(n => 'nz' + p.vps_id + '_' + n) });
     case 'task_start_acme_renew':
       if (!scn.caps) return null;
       if (!/^nzp_[A-Za-z0-9_-]{16,256}$/.test(String(p.deploy_pat))) return biz(method, 'E_INVALID_PARAM');

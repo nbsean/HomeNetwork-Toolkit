@@ -38,18 +38,29 @@
   }
 
   /* ---------------------------------------------------------------- 2. modal (template pattern) */
-  let modalCleanup = null;
+  let modalCleanup = null, modalOpener = null;
   function closeModal() {
     if (typeof modalCleanup === 'function') { const fn = modalCleanup; modalCleanup = null; fn(); }
     const host = $('modalHost');
+    const had = !!host.firstChild;
     while (host.firstChild) host.removeChild(host.firstChild);
+    /* v2.4.x: focus goes back to what opened the dialog (when it is still on the page) */
+    const o = modalOpener; modalOpener = null;
+    if (had && o && document.contains(o) && typeof o.focus === 'function') o.focus();
+  }
+  const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  function modalFocusables() {
+    const card = document.querySelector('#modalHost .modal-card');
+    return card ? [...card.querySelectorAll(FOCUSABLE)].filter(el => el.offsetParent !== null) : [];
   }
   function openModal(title, bodyHtml, footHtml, onMount, onCleanup) {
+    const opener = modalOpener || (document.activeElement !== document.body ? document.activeElement : null);
     closeModal();
+    modalOpener = opener;
     modalCleanup = onCleanup || null;
     $('modalHost').innerHTML =
       '<div class="modal-mask" id="modalMask">' +
-        '<div class="modal-card" role="dialog" aria-modal="true">' +
+        '<div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle" tabindex="-1">' +
           '<div class="modal-head">' +
             '<h3 class="modal-title" id="modalTitle">' + esc(title) + '</h3>' +
             '<button type="button" class="modal-close" id="modalCloseBtn" aria-label="关闭">×</button>' +
@@ -62,9 +73,23 @@
     $('modalMask').addEventListener('click', (e) => { if (e.target.id === 'modalMask') closeModal(); });
     document.querySelectorAll('#modalFoot [data-close]').forEach(b => b.addEventListener('click', closeModal));
     if (typeof onMount === 'function') onMount();
+    /* v2.4.x: focus moves into the dialog unless onMount already placed it there */
+    const card = document.querySelector('#modalHost .modal-card');
+    if (card && !card.contains(document.activeElement)) {
+      const f = modalFocusables().find(el => el.id !== 'modalCloseBtn');
+      (f || card).focus();
+    }
   }
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && $('modalHost').firstChild && !$('authHost').firstChild) closeModal();
+    if (!$('modalHost').firstChild || $('authHost').firstChild) return;
+    if (e.key === 'Escape') { closeModal(); return; }
+    if (e.key !== 'Tab') return;
+    /* v2.4.x: Tab / Shift+Tab stay inside the dialog */
+    const f = modalFocusables();
+    if (!f.length) { e.preventDefault(); return; }
+    const first = f[0], last = f[f.length - 1], cur = document.activeElement;
+    if (e.shiftKey && (cur === first || !f.includes(cur))) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && (cur === last || !f.includes(cur))) { e.preventDefault(); first.focus(); }
   });
 
   /* ---------------------------------------------------------------- 3. api + state */
@@ -479,13 +504,25 @@
     S.web = hasCap('web_config') ? await soft(api.query('web_config'), null) : null;
     S.subStatus = hasCap('sub_update') ? await soft(api.query('sub_status'), null) : null; /* v2.1.3 */
   }
-  async function refreshAfterTask() {
+  /* v2.4.x: after every refresh the draft follows the saved intent unless the user changed it:
+     an untouched draft (equal to the intent read before the refresh) takes the new intent, an
+     edited one is kept. The comparison runs after the reads return, so edits made while they ran
+     count. keepDraft: a failed apply keeps the draft for a retry. */
+  let refreshSeq = 0;
+  async function refreshAfterTask(opts) {
+    const seq = ++refreshSeq, prevSaved = S.saved;
     try {
       const [st, ig] = await Promise.all([api.getStatus(), api.getIntent()]);
+      if (seq !== refreshSeq) return;   /* a newer refresh started: this answer is stale */
+      const untouched = !S.draft || !prevSaved || diffCount(prevSaved, S.draft) === 0;
       S.status = st; S.saved = ig.intent; S.enums = ig.enums || {};
+      if (untouched && !(opts && opts.keepDraft)) S.draft = S.saved ? clone(S.saved) : null;
+      /* edits kept over an intent that changed on the router: saving them would overwrite that
+         change, so check-and-apply asks first (S.staleDraft) */
+      else if (S.saved && prevSaved && diffCount(prevSaved, S.saved) > 0 && S.draft) S.staleDraft = true;
       await loadSide();
     } catch (e) { showError(e); }
-    renderSession(); render();
+    if (seq === refreshSeq) { renderSession(); render(); }
   }
   function secretOf(ref) { return S.secrets.find(s => s.ref === ref) || { ref: ref, configured: false }; }
 
@@ -494,13 +531,13 @@
     opts = opts || {};
     return api.startTask(method, params).then((r) => {
       if (S.taskUnsub) S.taskUnsub();
-      S.activeTask = { title: title, method: method, phase: '已提交', percent: 6, state: 'running',
-        elapsed: 0, timeout: 0, logs: [], logExpanded: false, result: null };
+      S.activeTask = { id: r.task_id, title: title, method: method, phase: '已提交', state: 'running', wire: 'queued',
+        elapsed: 0, timeout: 0, logs: [], logExpanded: false, result: null, note: null };
       renderTaskBanner(); renderDirtyBar(); lockTaskButtons();
       S.taskUnsub = api.subscribeTask(r.task_id, (snap, err) => {
         if (err) { showError(err); return; }
         const t = S.activeTask; if (!t) return;
-        t.phase = snap.phase; t.percent = snap.percent; t.state = snap.state;
+        t.phase = snap.phase; t.state = snap.state; t.wire = snap.wire_state;
         t.elapsed = snap.elapsed_s; t.timeout = snap.timeout_s; t.logs = snap.log_tail;
         if (snap.state !== 'running') {
           t.result = snap.result;
@@ -508,8 +545,14 @@
           if (snap.state === 'failed' && snap.reason) t.phase = snap.phase + ' · ' + reasonText(snap.reason);
           S.taskUnsub = null;
           if (snap.action === 'vps_renew') S.lastRenew = { state: snap.state, result_code: snap.result_code, reason: snap.reason, at: new Date().toISOString().slice(0, 16).replace('T', ' ') };
+          /* v2.4.x: onDone runs at once (toasts, notes, dialogs); onRefreshed runs after the refresh and only
+             while this task is still the one in the banner (a newer task or a closed banner stops it) */
           if (opts.onDone) opts.onDone(snap);
-          refreshAfterTask();
+          refreshAfterTask({ keepDraft: !!opts.keepDraft && opts.keepDraft(snap) }).then(() => {
+            if (!S.activeTask || S.activeTask.id !== r.task_id) return;
+            if (opts.onRefreshed) opts.onRefreshed(snap);
+            renderTaskBanner();
+          });
         }
         renderTaskBanner(); renderDirtyBar(); lockTaskButtons();
         if (opts.onUpdate) opts.onUpdate(snap);
@@ -518,30 +561,44 @@
     });
   }
 
+  /* v2.4.x: a running task shows an indeterminate bar (the router reports no progress, only the
+     log), the time so far and the latest log line; a finished one shows its end state: succeeded,
+     failed, recovered (failed, restored), recovery_failed, timed_out */
+  const TASK_END = { succeeded: ['ok', 'green'], recovered: ['warn', 'amber'], failed: ['fail', 'red'], recovery_failed: ['fail', 'red'], timed_out: ['fail', 'red'] };
   function renderTaskBanner() {
     const host = $('taskBannerHost');
     const t = S.activeTask;
     if (!t) { host.innerHTML = ''; return; }
-    const cls = t.state === 'ok' ? 'ok' : (t.state === 'failed' ? 'fail' : (t.state === 'warn' ? 'warn' : ''));
-    const dot = t.state === 'ok' ? 'green' : (t.state === 'failed' ? 'red' : 'gray');
+    const run = t.state === 'running';
+    const end = run ? ['run', 'gray'] : (TASK_END[t.wire] || (t.state === 'ok' ? TASK_END.succeeded : TASK_END.failed));
+    const n = t.note;
     host.innerHTML =
-      '<div class="task-banner ' + cls + '">' +
+      '<div class="task-banner ' + end[0] + '" data-wire="' + esc(t.wire || '') + '">' +
         '<div class="task-head">' +
-          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">' +
-            '<span class="dot ' + dot + '"></span><strong>' + esc(t.title) + '</strong>' +
-            '<span style="color:var(--text-3);font-size:12.5px;">' + esc(t.phase) + (t.timeout ? ' · ' + t.elapsed + 's / ' + t.timeout + 's' : '') + '</span>' +
+          '<div class="task-title-row">' +
+            '<span class="dot ' + end[1] + '"></span><strong>' + esc(t.title) + '</strong>' +
+            '<span class="task-phase">' + esc(t.phase) + (t.elapsed ? ' · 已用 ' + t.elapsed + ' 秒' : '') + '</span>' +
           '</div>' +
           '<div class="task-actions">' +
             '<button type="button" class="btn ghost sm" id="btnToggleTaskLog">' + (t.logExpanded ? '收起脱敏日志' : '展开脱敏日志 (' + t.logs.length + ')') + '</button>' +
             (t.state !== 'running' ? '<button type="button" class="btn ghost sm" id="btnDismissTask">关闭</button>' : '') +
           '</div>' +
         '</div>' +
-        '<div class="task-progress-track"><div class="task-progress-fill" style="width:' + t.percent + '%;"></div></div>' +
+        (run ? '<div class="task-progress-track"><div class="task-progress-fill"></div></div>' : '') +
+        (n && n.items.length ? '<div class="notice ' + n.cls + ' task-note" id="taskNote"><ul>' + n.items.map(x => '<li' + (x.bad ? ' class="bad"' : (x.warn ? ' class="warn"' : '')) + '>' + esc(x.text) + '</li>').join('') + '</ul></div>' : '') +
         (t.logExpanded ? '<div class="task-log-tail">' + esc(t.logs.join('\n')) + '</div>' : '') +
       '</div>';
     $('btnToggleTaskLog').addEventListener('click', () => { t.logExpanded = !t.logExpanded; renderTaskBanner(); });
     const d = $('btnDismissTask');
     if (d) d.addEventListener('click', () => { S.activeTask = null; renderTaskBanner(); });
+  }
+  /* v2.4.x: a lasting summary of a finished task in the banner (until closed); items: [{ text, bad }] */
+  function setTaskNote(items, taskId) {
+    const t = S.activeTask;
+    if (!t || (taskId && t.id !== taskId)) return;
+    items = items.filter(x => x && x.text);
+    t.note = items.length ? { cls: items.some(x => x.bad) ? 'red' : (items.some(x => x.warn) || t.state !== 'ok' ? 'amber' : 'green'), items: items } : null;
+    renderTaskBanner();
   }
   function taskRunning() { return !!(S.activeTask && S.activeTask.state === 'running'); }
   /* v2.1.3: buttons that start a task are locked while one runs (the page itself is not re-rendered) */
@@ -570,7 +627,7 @@
         '</div>' +
       '</div>';
     $('btnDiscardDraft').addEventListener('click', () => {
-      S.draft = clone(S.saved);
+      S.draft = clone(S.saved); S.staleDraft = false;
       toast('已放弃未生效修改');
       render();
     });
@@ -646,6 +703,13 @@
   }
 
   function openApplyModal(startAt) {
+    if (S.staleDraft) {
+      openModal('路由器上的配置已变化',
+        '<div class="notice amber"><span>你有尚未保存的修改，而路由器上的配置在此期间被改过（例如另一个页面保存、导入或删除了节点）。直接保存会用你的版本覆盖那些变化。</span></div>',
+        '<button type="button" class="btn" data-close id="stReview">回去核对</button><button type="button" class="btn primary" id="stDrop">放弃我的修改，使用路由器上的配置</button>',
+        () => $('stDrop').addEventListener('click', () => { S.draft = clone(S.saved); S.staleDraft = false; closeModal(); toast('已改用路由器上的配置'); render(); }));
+      return;
+    }
     const d = S.draft;
     let report = null, cand = '', ack = false, saved = false, applying = false;
     let unsub = null;
@@ -683,7 +747,7 @@
       (async () => {
         try {
           await api.setIntent(clone(d));
-          saved = true; S.saved = clone(d);
+          saved = true; S.saved = clone(d); S.staleDraft = false;
           const r = await api.startTask('task_start_sync', {});
           unsub = api.subscribeTask(r.task_id, (snap, err) => {
             if (err) { const pe = $('pcErr'); if (pe) pe.innerHTML = errNotice(err); return; }
@@ -742,13 +806,13 @@
         closeModal();
         renderDirtyBar();
         runTask('应用策略代际 ' + cand + '（task_start_apply）', 'task_start_apply', params, {
+          keepDraft: (snap) => !!(snap.result && snap.result.code === 'APPLY_FAILED_RESTORED'),
           onDone: (snap) => {
             if (snap.result && snap.result.code === 'APPLY_FAILED_RESTORED') {
               S.lastFailure = snap.result;
               openAttribution(snap.result);
             } else {
               S.lastFailure = null;
-              S.draft = null;            // re-cloned from fresh intent in refreshAfterTask
               if (snap.state === 'ok') toast('已应用 ' + cand);
               else if (snap.reason && REASON_ZH[snap.reason]) openModal('应用未成功 · 需要人工处理',
                 '<div class="notice red"><span><strong>' + esc(snap.result_code || snap.state) + '</strong>：' + esc(reasonText(snap.reason)) + '</span></div>' +
@@ -806,7 +870,7 @@
   const H = window.HomeNetUI = window.HomeNetUI || {};
   Object.defineProperty(H, 'api', { get: () => api });
   Object.defineProperty(H, 'transport', { get: () => transport });
-  Object.assign(H, { fmtBytes, fmtDay, $, Api, PRESETS, PROTO_ZH, REGION_ZH, ROLE_ZH, S, auditState, capList, caps, clone, closeModal, copyText, driftLines, errNotice, errText, esc, fieldHtml, fieldRead, findingText, fmtAt, formRead, freeRef, hasCap, openApplyModal, openAttribution, openModal, reasonText, refreshAfterTask, relaySpof, render, runTask, secretOf, showError, taskRunning, techDetails, toast });
+  Object.assign(H, { setTaskNote, fmtBytes, fmtDay, $, Api, PRESETS, PROTO_ZH, REGION_ZH, ROLE_ZH, S, auditState, capList, caps, clone, closeModal, copyText, driftLines, errNotice, errText, esc, fieldHtml, fieldRead, findingText, fmtAt, formRead, freeRef, hasCap, openApplyModal, openAttribution, openModal, reasonText, refreshAfterTask, relaySpof, render, runTask, secretOf, showError, taskRunning, techDetails, toast });
 
   /* ---------------------------------------------------------------- 18. router + render */
   const ROUTES = { overview: () => H.renderOverview(), routes: () => H.renderRoutes(), inbound: () => H.renderInbound(), maintenance: () => H.renderMaintenance() };

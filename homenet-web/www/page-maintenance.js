@@ -250,7 +250,7 @@
   }
 
   function renderMaintenance() {
-    const nz = S.nezha || { vps: [], lkg_at: '—', configured: false };
+    const nz = S.nezha || { vps: [], lkg_at: '', configured: false };
     const c = caps();
     const ac = acmeView();
     const pinCount = S.secrets.filter(s => s.type === 'node').length;
@@ -263,18 +263,19 @@
 
         nezhaCard() +
         '<section class="card"><div class="card-head"><div><h2 class="card-title">VPS 节点管理与同步</h2>' +
-            '<div class="card-sub">日常拉取仅用只读 PAT；部署使用一次性 PAT 内存直传 · 最近拉取 ' + esc(nz.lkg_at) + '</div></div>' +
+            '<div class="card-sub">日常拉取仅用只读 PAT；部署使用一次性 PAT 内存直传 · 最近拉取 ' + esc(nz.lkg_at ? fmtAt(nz.lkg_at) : '—') + '</div></div>' +
             '<div class="item-actions"><button type="button" class="btn sm" id="btnPull">立即拉取状态</button>' +
             '</div></div>' +
           (nz.vps.length ? '' : '<div class="card-sub">' + (nz.configured ? '白名单内暂无服务器。' : '尚未配置节点面板，或尚未拉取。') + '</div>') +
           '<div class="row-list">' + nz.vps.map(v =>
             '<div class="item-row vps-row"><div class="item-main"><div class="item-title"><span class="dot ' + ({ online: 'green', offline: 'red' }[v.status] || 'amber') + '"></span>' +
               '<span>#' + esc(v.id) + (v.name ? ' ' + esc(v.name) : '') + '</span><span class="pill ' + ({ online: 'green', offline: 'red' }[v.status] || 'amber') + '"' + (v.status === 'unknown' && v.reason ? ' title="' + esc(reasonText(v.reason)) + '"' : '') + '>' + ({ online: '在线', offline: '离线' }[v.status] || '状态未知') + '</span>' +
-                (v.status === 'unknown' && v.reason ? '<span class="item-meta">' + esc(reasonText(v.reason)) + '</span>' : '') + '</div>' +
-              '<div class="item-meta">' + esc(v.load) + ' · 受管服务：' + esc(v.managed.length ? v.managed.map(p => PROTO_ZH[p] || p).join('、') : '无') + '</div>' +
+                (v.status === 'unknown' && v.reason ? '<span class="item-meta">' + esc(reasonText(v.reason)) + '</span>' : '') +
+                  /* v2.4.x: the discover action at the end of the title line, so the node rows take the full width */
+                  (hasCap('vps_discover') ? '<button type="button" class="btn ghost sm btn-disc vps-disc" data-id="' + esc(v.id) + '">识别已有节点</button>' : '') + '</div>' +
+              '<div class="item-meta">' + esc(v.load ? '最近成功 ' + fmtAt(v.load) : '—') + ' · 受管服务：' + esc(v.managed.length ? v.managed.map(p => PROTO_ZH[p] || p).join('、') : '无') + '</div>' +
               H.nodesBlock(v) + '</div>' +
-              '<div class="item-actions">' + (hasCap('vps_discover') ? '<button type="button" class="btn ghost sm btn-disc" data-id="' + esc(v.id) + '">识别已有节点</button>' : '') +
-              '</div></div>').join('') + '</div>' +
+              '</div>').join('') + '</div>' +
         '</section>' +
 
         (ac
@@ -291,6 +292,15 @@
             '</section>'
           : '') +
 
+        '<section class="card"><div class="card-head"><div><h2 class="card-title">快照与回滚</h2><div class="card-sub">回滚会重启代理内核，断网约 13–19 秒</div></div></div>' +
+          (S.snapshots.length ? '' : '<div class="card-sub">暂无快照。</div>') +
+          '<div class="row-list">' + S.snapshots.map(s =>
+            '<div class="item-row"><div class="item-main"><div class="item-title"><span class="mono">' + esc(s.id) + '</span></div>' +
+              '<div class="item-meta">' + esc(s.at) + '</div></div>' +
+              '<div class="item-actions"><button type="button" class="btn sm btn-rb" data-id="' + esc(s.id) + '">回滚到此</button></div></div>').join('') + '</div>' +
+        '</section>' +
+        /* v2.4.x: low-frequency cards in one collapsed group (state only in S, never stored) */
+        '<details class="maint-more" id="maintMore"' + (S.maintMore ? ' open' : '') + '><summary class="maint-more-sum">更多维护项（CA 指纹、地理数据、控制台入口、凭据）</summary><div class="maint-more-body">' +
         (hasCap('ca_fingerprint')
           ? '<section class="card" id="cardCa"><div class="card-head"><div><h2 class="card-title">节点 CA 指纹（可选）</h2>' +
                 '<div class="card-sub">节点使用自签或私有 CA 时，在节点凭据中写入 ca_sha256 以固定 TLS 证书；只写不回显</div></div>' +
@@ -299,16 +309,10 @@
             '</section>'
           : '') +
 
-        '<section class="card"><div class="card-head"><div><h2 class="card-title">快照与回滚</h2><div class="card-sub">回滚会重启代理内核，断网约 13–19 秒</div></div></div>' +
-          (S.snapshots.length ? '' : '<div class="card-sub">暂无快照。</div>') +
-          '<div class="row-list">' + S.snapshots.map(s =>
-            '<div class="item-row"><div class="item-main"><div class="item-title"><span class="mono">' + esc(s.id) + '</span></div>' +
-              '<div class="item-meta">' + esc(s.at) + '</div></div>' +
-              '<div class="item-actions"><button type="button" class="btn sm btn-rb" data-id="' + esc(s.id) + '">回滚到此</button></div></div>').join('') + '</div>' +
-        '</section>' +
         refreshCard() +
         webCard() +
         secretsCard() +
+        '</div></details>' +
         techDetails() +
       '</div>';
 
@@ -320,6 +324,7 @@
     const cr = $('btnCaReplace'); if (cr) cr.addEventListener('click', openCaReplace);
     document.querySelectorAll('.btn-rb').forEach(b => b.addEventListener('click', () => openRollback(b.dataset.id)));
     $('btnNezhaCfg').addEventListener('click', openNezhaCfg);
+    $('maintMore').addEventListener('toggle', (e) => { S.maintMore = e.target.open; });
     const wc = $('btnWebCfg'); if (wc) wc.addEventListener('click', openWebCfg);
     const rn = $('btnRefreshNow'); if (rn) rn.addEventListener('click', () => runTask('更新地理数据与模型', 'task_start_data_refresh', {}, {
       onDone: (snap) => toast(snap.state === 'succeeded' || snap.result_code === 'DATA_REFRESH_OK' ? '地理数据已更新' : '更新未完成，现有文件保持不变' + (snap.reason ? '：' + (REFRESH_REASON_ZH[snap.reason] || snap.reason) : ''))

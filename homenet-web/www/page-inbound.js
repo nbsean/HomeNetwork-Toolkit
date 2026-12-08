@@ -191,10 +191,22 @@
               '<div class="field-hint">二维码由浏览器本地生成，白底 + 4 模块静区，零外链请求</div>' +
               '<div class="uri-box">' + esc(bundle.uri) + '</div>' +
               '<button type="button" class="btn primary sm" id="btnCopyUri">复制分享链接</button></div>'
-          : '<pre class="code-block">' + esc(bundle.client_yaml) + '</pre>') +
+          : '<div class="btn-row yaml-tools"><button type="button" class="btn primary sm" id="btnCopyYaml">复制 YAML</button>' +
+              '<button type="button" class="btn sm" id="btnDlYaml">下载 .yaml</button></div>' +
+            '<pre class="code-block">' + esc(bundle.client_yaml) + '</pre>') +
         (bundle.notice ? '<div class="field-hint" style="margin-top:12px;">' + esc(bundle.notice) + '</div>' : '');
       body.querySelectorAll('[data-t]').forEach(b => b.addEventListener('click', () => { tab = b.dataset.t; draw(); }));
       const c = $('btnCopyUri'); if (c) c.addEventListener('click', () => copyText(bundle.uri, '已复制分享链接'));
+      /* v2.4.x: copy works on plain-HTTP LAN addresses (copyText uses execCommand); the download is built locally */
+      const cy = $('btnCopyYaml'); if (cy) cy.addEventListener('click', () => copyText(bundle.client_yaml, '已复制 YAML'));
+      const dy = $('btnDlYaml');
+      if (dy) dy.addEventListener('click', () => {
+        const url = URL.createObjectURL(new Blob([bundle.client_yaml], { type: 'text/yaml' }));
+        const a = document.createElement('a');
+        a.href = url; a.download = 'homenet-' + ln.id + '.yaml';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);   /* Safari reads the URL after click() returns */
+      });
     }
     openModal('导出客户端配置：' + ln.label, '<div class="card-sub">正在生成…</div>',
       '<button type="button" class="btn primary" id="btnCloseExp">关闭并清除屏幕凭据</button>',
