@@ -10,7 +10,7 @@ redistribution.
 
 | Module | Version | License |
 |---|---|---|
-| Go standard library (https://go.dev/) | 1.24 (CI toolchain) | BSD-3-Clause |
+| Go standard library (https://go.dev/) | 1.26.11 (release toolchain) | BSD-3-Clause |
 | [`go.yaml.in/yaml/v3`](https://github.com/yaml/go-yaml) | v3.0.6 | MIT AND Apache-2.0 |
 
 ---
