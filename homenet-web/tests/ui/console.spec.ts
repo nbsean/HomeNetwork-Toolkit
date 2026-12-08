@@ -2451,3 +2451,45 @@ test('v2.4.x inbound: empty listener list shows onboarding card with quick add b
   await page.click('#btnAddLnEmpty');
   await expect(page.locator('#modalHost .modal-card')).toBeVisible();
 });
+
+/* ---------------------------------------------------------------- v2.4.x PR #150 follow-up */
+test('v2.4.x a failed node-status read is not "panel not configured": the pull stays available', async ({ page }) => {
+  await reset(page, { caps: true });
+  await page.route('**/ubus', async (route) => {
+    const b = route.request().postData() || '';
+    if (b.includes('"homenet","nezha_status"')) { const j = JSON.parse(b); await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ jsonrpc: '2.0', id: j.id, result: [7] }) }); return; }
+    await route.continue();
+  });
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('#nodesEmpty')).toContainText('读取节点状态失败');
+  await expect(page.locator('#btnPull')).toBeEnabled();
+  await expect(page.locator('#btnNezhaTop')).toBeVisible();          // the panel card stays in the collapsed group
+  await expect(page.locator('#viewHost')).not.toContainText('尚未配置节点面板');
+});
+
+test('v2.4.x logging out ends the session flags: no auto-open from an old pre-check error, no stale-draft question', async ({ page }) => {
+  await reset(page, { caps: true, valFailPath: 'general.health_interval_s' });
+  await login(page, { hash: '#/routes' });
+  await page.click('#btnAddRule');
+  await page.fill('#ruleValue', 'err.example.invalid');
+  await page.click('#ruleSave');
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#pcErr')).toContainText('general.health_interval_s');
+  await page.click('#vaCancel');
+  await expect(page.locator('#cardGeneral')).toBeVisible();          // opened by the error
+  /* an unsaved edit kept over a router-side change sets the stale-draft gate */
+  await page.goto('/#/maintenance');
+  await page.click('.btn-mn-imp[data-name="ws1"]');
+  await expect(page.locator('#toastHost')).toContainText('已导入');
+  await page.waitForTimeout(800);
+  expect(await page.evaluate(() => (window as any).HomeNetUI.S.staleDraft)).toBe(true);
+  await page.click('#btnLogout');
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  await expect(page.locator('#cardGeneral')).toBeHidden();           // no carried-over error
+  await openRoutesMore(page);
+  await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#modalTitle')).not.toHaveText('路由器上的配置已变化');
+  await expect(page.locator('#vaApplyNow, #chkSpofAck').first()).toBeVisible({ timeout: 15000 });
+});

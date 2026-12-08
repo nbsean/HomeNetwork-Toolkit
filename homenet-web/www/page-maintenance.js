@@ -269,7 +269,10 @@
         '</section>'
       : '';
     const acmeTop = !!(ac && ac.hosts.length);
-    const nezhaTop = !nz.configured;
+    /* v2.4.x: "set up" is the saved configuration (the router's own test: enabled with both
+       references), so a failed status read does not look like a missing panel */
+    const sn = (S.saved && S.saved.nezha) || {};
+    const nezhaTop = !(sn.enabled && sn.panel_ref && sn.pat_ref);
     const moreItems = [].concat(nezhaTop ? [] : ['节点面板设置'], ac && !acmeTop ? ['自有域名证书'] : [], ['CA 指纹', '地理数据', '控制台入口', '凭据']);
 
     $('viewHost').innerHTML =
@@ -284,7 +287,7 @@
             '<div class="item-actions">' + (nezhaTop ? '' : '<button type="button" class="btn ghost sm" id="btnNezhaTop">面板设置</button>') +
               '<button type="button" class="btn sm" id="btnPull"' + (nezhaTop ? ' disabled title="尚未配置节点面板"' : '') + '>立即拉取状态</button>' +
             '</div></div>' +
-          (nz.vps.length ? '' : '<div class="card-sub">' + (nz.configured ? '白名单内暂无服务器。' : '尚未配置节点面板。') + '</div>') +
+          (nz.vps.length ? '' : '<div class="card-sub" id="nodesEmpty">' + (nezhaTop ? '尚未配置节点面板。' : nz.read_failed ? '读取节点状态失败，可点「立即拉取状态」重试。' : '白名单内暂无服务器。') + '</div>') +
           '<div class="row-list">' + nz.vps.map(v =>
             '<div class="item-row vps-row"><div class="item-main"><div class="item-title"><span class="dot ' + ({ online: 'green', offline: 'red' }[v.status] || 'amber') + '"></span>' +
               '<span>#' + esc(v.id) + (v.name ? ' ' + esc(v.name) : '') + '</span><span class="pill ' + ({ online: 'green', offline: 'red' }[v.status] || 'amber') + '"' + (v.status === 'unknown' && v.reason ? ' title="' + esc(reasonText(v.reason)) + '"' : '') + '>' + ({ online: '在线', offline: '离线' }[v.status] || '状态未知') + '</span>' +

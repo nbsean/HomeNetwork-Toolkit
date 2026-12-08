@@ -4,6 +4,8 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "读取节点状态失败": "Could not read the node status",
+    "可点「立即拉取状态」重试": "use \"Pull status now\" to retry",
     "CA 指纹": "CA fingerprint",
     "内存溢出记录不可读": "OOM log unreadable",
     "可在「更多设置 → 常规设置」中开启": "it can be turned on in \"More settings → General settings\"",

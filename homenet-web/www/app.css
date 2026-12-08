@@ -1046,9 +1046,9 @@ body[data-theme="argon-dark"] { color-scheme: dark; }
 .maint-more { margin: 0; }
 .maint-more > summary { cursor: pointer; list-style: none; display: flex; align-items: baseline; gap: 8px; padding: 12px var(--card-pad);
   border: 1px dashed var(--border-strong); border-radius: var(--radius-card); color: var(--text-2); font-weight: 600; background: var(--surface); }
-.maint-more > summary::-webkit-details-marker { display: none; }
-.maint-more > summary::before { content: "▸"; flex-shrink: 0; transition: transform .15s; }
-.maint-more[open] > summary::before { transform: rotate(90deg); }
+:is(.maint-more, .nodes-more) > summary::-webkit-details-marker { display: none; }
+:is(.maint-more, .nodes-more) > summary::before { content: "▸"; flex-shrink: 0; transition: transform .15s; }
+:is(.maint-more, .nodes-more)[open] > summary::before { transform: rotate(90deg); }
 .maint-more[open] > summary { margin-bottom: 14px; }
 .maint-more-body { display: flex; flex-direction: column; gap: 18px; }
 .yaml-tools { margin-bottom: 10px; }
@@ -1058,9 +1058,7 @@ body[data-theme="argon-dark"] .btn.danger { background: #dc2626; border-color: #
 /* collapsible self-node list inside pools card & inbound empty-state prompt */
 .nodes-more { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
 .nodes-more > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--text-2); user-select: none; }
-.nodes-more > summary::-webkit-details-marker { display: none; }
-.nodes-more > summary::before { content: "▸"; font-size: 11px; color: var(--text-3); transition: transform .15s; }
-.nodes-more[open] > summary::before { transform: rotate(90deg); }
+.nodes-more > summary::before { font-size: 11px; color: var(--text-3); }
 .nodes-more[open] > summary { margin-bottom: 6px; }
 .empty-card { text-align: center; border-style: dashed; padding: 26px 22px; }
 .empty-title { font-size: 15px; font-weight: 600; color: var(--text); margin-bottom: 6px; }

@@ -133,9 +133,11 @@
     taskUnsub: null,
     lastRenew: null,        // latest task_start_acme_renew result read through task_status (memory only)
     lastFailure: null,
+    staleDraft: false,      // unsaved edits kept over a router-side change: check-and-apply asks first
+    maintMore: false,       // collapsed groups: open state for this page session only
     routesMore: false,
-    routesMoreClosed: false,
-    routesMoreErr: false,
+    routesMoreClosed: false, // the user closed an auto-opened #routesMore
+    routesMoreErr: false,    // the last pre-check failed on a field inside #routesMore
     routesNodesMore: false,
     enums: {}               // intent_get enums: the backend's closed value tables (form options)
   };
@@ -433,6 +435,7 @@
     try { await api.logout(); } catch (_) { /* ignore */ }
     if (S.taskUnsub) { S.taskUnsub(); S.taskUnsub = null; }
     S.status = null; S.saved = null; S.draft = null; S.activeTask = null; S.audit = null; S.auditOpen = false;
+    S.staleDraft = false; S.routesMoreErr = false; S.routesMoreClosed = false;
     closeModal(); renderTaskBanner(); renderDirtyBar(); lockTaskButtons(); renderSession();
     $('viewHost').innerHTML = '';
     openLogin(false);
@@ -497,7 +500,7 @@
     const auditOf = (p) => p.catch((e) => { if (e && e.code === 'E_AUTH') throw e; return { error: (e && e.code) || 'E_UNKNOWN' }; });
     const [au, sn, sl, nz] = await Promise.all([
       auditOf(api.query('audit_v4')), soft(api.query('snapshots'), { items: [] }),
-      soft(api.query('secret_list'), { items: [] }), soft(api.query('nezha_status'), { configured: false, vps: [], lkg_at: '—' })
+      soft(api.query('secret_list'), { items: [] }), soft(api.query('nezha_status'), { configured: false, vps: [], lkg_at: '', read_failed: true })
     ]);
     S.audit = au;
     S.findings = au.findings || [];
