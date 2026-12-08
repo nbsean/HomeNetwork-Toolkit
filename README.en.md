@@ -8,7 +8,7 @@
 [![License](https://img.shields.io/github/license/nbsean/HomeNetwork-Toolkit?style=flat-square&color=blue)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/nbsean/HomeNetwork-Toolkit/validate.yml?branch=main&style=flat-square&label=CI)](https://github.com/nbsean/HomeNetwork-Toolkit/actions/workflows/validate.yml)
 [![OpenWrt](https://img.shields.io/badge/OpenWrt-21.02%20%7C%2023.05%20%7C%2024.10-00B5E2?style=flat-square)](https://openwrt.org/)
-[![Go](https://img.shields.io/badge/Go-1.24-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
+[![Go](https://img.shields.io/badge/Go-1.24%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
 
 [简体中文](README.md) · **English**
 
@@ -43,13 +43,16 @@
 </p>
 
 <details>
-<summary>More screenshots (Routes &amp; Subscriptions · Maintenance &amp; Sync)</summary>
+<summary>More screenshots (Routes &amp; Subscriptions · Remote Access · Maintenance &amp; Sync)</summary>
 <br>
 <p align="center">
-  <img alt="Routes and subscriptions (status, network presets, policy controls)" src="docs/assets/console-routes.png" width="92%">
+  <img alt="Routes and subscriptions (traffic bars, landing pools, collapsible settings)" src="docs/assets/console-routes.png" width="92%">
 </p>
 <p align="center">
-  <img alt="Maintenance and sync (node panel, VPS node management, ACME renew, snapshots)" src="docs/assets/console-maintenance.png" width="92%">
+  <img alt="Remote access (inbound entries, client YAML and QR export)" src="docs/assets/console-inbound.png" width="92%">
+</p>
+<p align="center">
+  <img alt="Maintenance and sync (node management, own-domain ACME, snapshots)" src="docs/assets/console-maintenance.png" width="92%">
 </p>
 </details>
 
@@ -93,7 +96,7 @@ opkg install ./homenet_2.4.2-1_aarch64_cortex-a53.ipk \
 <details>
 <summary>Build IPKs from source (byte-for-byte reproducible with CI)</summary>
 
-Requires Go 1.24 (see [go.mod](go.mod)), POSIX `sh`, GNU `tar` (busybox tar fails explicitly), and `gzip`:
+Requires Go 1.24+ (see [go.mod](go.mod); official releases build with Go 1.26.11), POSIX `sh`, GNU `tar` (busybox tar fails explicitly), and `gzip`:
 
 ```sh
 # homenet: arm64 example (for x86_64 use GOARCH=amd64 GOAMD64=v1)
