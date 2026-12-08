@@ -106,7 +106,7 @@ sh luci-app-homenet/build-ipk.sh ./ipk
 sh homenet-web/build-ipk.sh ./ipk
 ```
 
-设置 `SOURCE_DATE_EPOCH` 可获得可复现产物（默认取最近一次提交时间）。正式 Release 由 `scripts/release-build.sh` 在固定镜像 `golang:1.24.13-bookworm` 中离线构建两次并逐字节比对一致后发布。
+设置 `SOURCE_DATE_EPOCH` 可获得可复现产物（默认取最近一次提交时间）。正式 Release 由 `scripts/release-build.sh` 在固定镜像 `golang:1.26.11-bookworm` 中离线构建两次并逐字节比对一致后发布。
 
 </details>
 

@@ -106,7 +106,7 @@ sh luci-app-homenet/build-ipk.sh ./ipk
 sh homenet-web/build-ipk.sh ./ipk
 ```
 
-Set `SOURCE_DATE_EPOCH` for reproducible builds (defaults to the latest commit timestamp). Official releases are built offline twice in pinned `golang:1.24.13-bookworm` via `scripts/release-build.sh` and published only when both builds are byte-identical.
+Set `SOURCE_DATE_EPOCH` for reproducible builds (defaults to the latest commit timestamp). Official releases are built offline twice in pinned `golang:1.26.11-bookworm` via `scripts/release-build.sh` and published only when both builds are byte-identical.
 
 </details>
 

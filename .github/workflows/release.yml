@@ -34,8 +34,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # golang:1.24.13-bookworm, pinned by digest (the image the releases were built with)
-  IMAGE: golang@sha256:1a6d4452c65dea36aac2e2d606b01b4a029ec90cc1ae53890540ce6173ea77ac
+  # golang:1.26.11-bookworm, pinned by digest (the image the releases were built with)
+  IMAGE: golang@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52
 
 jobs:
   build:
