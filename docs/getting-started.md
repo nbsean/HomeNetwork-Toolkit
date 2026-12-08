@@ -29,7 +29,7 @@ curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetw
 # 1. 预演：确认解析出的版本、架构与下载清单
 sh install-openwrt.sh --dry-run
 
-# 2. 正式安装（可选：--version v2.4.1 / --no-luci）
+# 2. 正式安装（可选：--version v2.4.2 / --no-luci）
 sh install-openwrt.sh
 ```
 
@@ -40,9 +40,9 @@ sh install-openwrt.sh
 ```sh
 # 确认架构：opkg print-architecture
 sha256sum -c sha256sums --ignore-missing
-opkg install ./homenet_2.4.1-1_<arch>.ipk \
-  ./homenet-web_2.4.1-1_all.ipk \
-  ./luci-app-homenet_2.4.1-1_all.ipk
+opkg install ./homenet_2.4.2-1_<arch>.ipk \
+  ./homenet-web_2.4.2-1_all.ipk \
+  ./luci-app-homenet_2.4.2-1_all.ipk
 ```
 
 - **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件）。
