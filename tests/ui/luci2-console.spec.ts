@@ -127,7 +127,7 @@ test('web server sending X-Frame-Options: DENY for .html (GL nginx): console sti
     await expect(f.locator(`a.nav-tab[data-tab="${tab}"]`)).toHaveClass(/active/);
     await expect(f.locator('a.nav-tab.active')).toHaveCount(1);
   }
-  await expect(f.locator('#cardWeb')).toBeVisible();     // content matches the highlighted tab
+  await expect(f.locator('#cardNezha')).toBeVisible();   // content matches the highlighted tab (#cardWeb is inside collapsed #maintMore)
   const l = await log(page);
   expect(l.log.every((e) => e.path === '/ubus/' && e.sidOk)).toBeTruthy();
 });
