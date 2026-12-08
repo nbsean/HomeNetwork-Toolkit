@@ -82,6 +82,8 @@ function reset(over) {
   lastSubUpdate = null; subUpdated = {};
   discovered = null; discImported = {}; lastDiscover = null; lastImport = null;
   mnodes = stubNodes(); lastNodes = null; vps9Listed = false;
+  /* v2.4.x: a node left by a failed first create */
+  if (scn.cleanupFailed) mnodes.push(stubNode('k1', 'anytls', 31001, 'host', { state: 'cleanup_failed', version: '', actions: ['remove'], blocked: { edit: 'cleanup_failed' } }));
   counts = {};
   rev = 1;
   intentDoc = fixtureIntent();
@@ -97,7 +99,7 @@ const biz = (method, code, extra) => Object.assign({ ok: false, schema_version: 
 function statusBody() {
   const s = env('status', {
     config: { present: true, state: 'configured', loaded_state: 'loaded' }, runtime: { state: 'running', pid: '1234', uptime_seconds: '93600', source: 'proc' },
-    memory: { state: 'loaded', total_kb: '262144', available_kb: '131072', source: '/proc/meminfo' },
+    memory: { state: 'loaded', total_kb: '262144', available_kb: String(scn.memFreeKb || 131072), source: '/proc/meminfo' },
     oom: { state: 'loaded', count: '0', source: 'dmesg' }, uci: { core_type: 'Meta' },
     /* v2.4.0: detected core (scn.core: 'meta' | 'alpha_smart' | 'none') */
     env: scn.core === 'none' ? undefined : { core: scn.core === 'alpha_smart' ? { version: null, flavor: 'alpha_smart' } : { version: 'v1.19.34', flavor: 'meta' } },

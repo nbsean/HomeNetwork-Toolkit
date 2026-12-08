@@ -53,6 +53,8 @@
     const eco = pools.find(p => p.id === it.general.low_cost_pool) || pools[0];
     const memKnown = st.mem_total_mib != null && st.mem_free_mib != null && st.mem_total_mib > 0;
     const memPct = memKnown ? Math.round((1 - st.mem_free_mib / st.mem_total_mib) * 100) : 0;
+    /* v2.4.x: below 48 MiB free an alpha / Smart core may skip its capability check; below 24 MiB it is critical */
+    const memCls = !memKnown ? '' : (st.mem_free_mib < 24 ? ' red' : (st.mem_free_mib < 48 ? ' amber' : ''));
     const au = auditState();
     const scopes = capList('probe_scope');
     const preset = hasCap('network_preset') ? (it.general.network_preset || 'standard') : '';
@@ -68,7 +70,8 @@
             (st.version ? '<span class="metric-meta" id="hnVersion">HomeNet ' + esc(st.version) + '</span>' : '') + '</div>' +
           '<div class="metric-card"><span class="metric-label">路由器内存</span>' +
             '<div class="metric-val">' + (memKnown ? st.mem_free_mib + ' / ' + st.mem_total_mib + ' MiB 可用' : '未知') + '</div>' +
-            '<div class="bar-track"><div class="bar-fill" style="width:' + memPct + '%;"></div></div>' +
+            '<div class="bar-track"><div class="bar-fill' + memCls + '" id="memBar" style="width:' + memPct + '%;"></div></div>' +
+            (memCls ? '<span class="metric-meta" id="memNote">可用内存低于 48 MiB：测试版 / Smart 内核可能跳过能力预检</span>' : '') +
             '<span class="metric-meta">' + st.oom_count + ' 次 OOM' + (preset ? ' · 网络预设：' + (preset === 'weak' ? '弱网' : '标准') : '') + '</span>' + '</div>' +
           '<div class="metric-card"><span class="metric-label">当前生效版本</span>' +
             '<div class="metric-val mono" style="font-size:15px;">' + esc(S.generation || '尚未生成') + '</div>' +
@@ -92,7 +95,9 @@
               : '') +
             '<button type="button" class="btn primary" id="btnProbeNow">立即探活</button>' +
             '<button type="button" class="btn" id="btnToggleAudit">' + (S.auditOpen ? '收起安全审计明细' : '展开安全审计明细') +
-              (au.error ? '（不可用）' : ((au.fail || au.warn) ? '（' + [au.fail ? au.fail + ' 项失败' : '', au.warn ? au.warn + ' 项告警' : ''].filter(Boolean).join(' · ') + '）' : '')) + '</button>' +
+              (au.error ? '（不可用）' : ((au.fail || au.warn) ? '（' + [au.fail ? au.fail + ' 项失败' : '', au.warn ? au.warn + ' 项告警' : ''].filter(Boolean).join(' · ') + '）' : '')) +
+              /* v2.4.x: the audit result as a badge on the button */
+              ' <span class="pill ' + (au.error ? '' : (au.fail ? 'red' : (au.warn ? 'amber' : 'green'))) + '" id="auditBadge">' + (au.error ? '未知' : (au.fail ? '失败' : (au.warn ? '告警' : '通过'))) + '</span></button>' +
           '</div>' +
           '<div class="notice amber" id="probeCdNote" style="margin-top:12px;display:none;"><span>路由器限制探活频率：60 秒内仅允许一次。冷却时间以路由器返回的 <span class="mono">retry_after_s</span> 为准。</span></div>' +
         '</section>' +

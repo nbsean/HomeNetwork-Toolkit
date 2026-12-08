@@ -494,13 +494,13 @@
     opts = opts || {};
     return api.startTask(method, params).then((r) => {
       if (S.taskUnsub) S.taskUnsub();
-      S.activeTask = { title: title, method: method, phase: '已提交', percent: 6, state: 'running',
-        elapsed: 0, timeout: 0, logs: [], logExpanded: false, result: null };
+      S.activeTask = { title: title, method: method, phase: '已提交', state: 'running', wire: 'queued',
+        elapsed: 0, timeout: 0, logs: [], logExpanded: false, result: null, note: null };
       renderTaskBanner(); renderDirtyBar(); lockTaskButtons();
       S.taskUnsub = api.subscribeTask(r.task_id, (snap, err) => {
         if (err) { showError(err); return; }
         const t = S.activeTask; if (!t) return;
-        t.phase = snap.phase; t.percent = snap.percent; t.state = snap.state;
+        t.phase = snap.phase; t.state = snap.state; t.wire = snap.wire_state;
         t.elapsed = snap.elapsed_s; t.timeout = snap.timeout_s; t.logs = snap.log_tail;
         if (snap.state !== 'running') {
           t.result = snap.result;
@@ -508,8 +508,8 @@
           if (snap.state === 'failed' && snap.reason) t.phase = snap.phase + ' · ' + reasonText(snap.reason);
           S.taskUnsub = null;
           if (snap.action === 'vps_renew') S.lastRenew = { state: snap.state, result_code: snap.result_code, reason: snap.reason, at: new Date().toISOString().slice(0, 16).replace('T', ' ') };
-          if (opts.onDone) opts.onDone(snap);
-          refreshAfterTask();
+          /* v2.4.x: the refresh first, so onDone sees the state the task produced */
+          refreshAfterTask().then(() => { if (opts.onDone) opts.onDone(snap); renderTaskBanner(); });
         }
         renderTaskBanner(); renderDirtyBar(); lockTaskButtons();
         if (opts.onUpdate) opts.onUpdate(snap);
@@ -518,30 +518,44 @@
     });
   }
 
+  /* v2.4.x: a running task shows an indeterminate bar (the router reports no progress, only the
+     log), the time so far and the latest log line; a finished one shows its end state: succeeded,
+     failed, recovered (failed, restored), recovery_failed, timed_out */
+  const TASK_END = { succeeded: ['ok', 'green'], recovered: ['warn', 'amber'], failed: ['fail', 'red'], recovery_failed: ['fail', 'red'], timed_out: ['fail', 'red'] };
   function renderTaskBanner() {
     const host = $('taskBannerHost');
     const t = S.activeTask;
     if (!t) { host.innerHTML = ''; return; }
-    const cls = t.state === 'ok' ? 'ok' : (t.state === 'failed' ? 'fail' : (t.state === 'warn' ? 'warn' : ''));
-    const dot = t.state === 'ok' ? 'green' : (t.state === 'failed' ? 'red' : 'gray');
+    const run = t.state === 'running';
+    const end = run ? ['run', 'gray'] : (TASK_END[t.wire] || (t.state === 'ok' ? TASK_END.succeeded : TASK_END.failed));
+    const n = t.note;
     host.innerHTML =
-      '<div class="task-banner ' + cls + '">' +
+      '<div class="task-banner ' + end[0] + '" data-wire="' + esc(t.wire || '') + '">' +
         '<div class="task-head">' +
-          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">' +
-            '<span class="dot ' + dot + '"></span><strong>' + esc(t.title) + '</strong>' +
-            '<span style="color:var(--text-3);font-size:12.5px;">' + esc(t.phase) + (t.timeout ? ' · ' + t.elapsed + 's / ' + t.timeout + 's' : '') + '</span>' +
+          '<div class="task-title-row">' +
+            '<span class="dot ' + end[1] + '"></span><strong>' + esc(t.title) + '</strong>' +
+            '<span class="task-phase">' + esc(t.phase) + (t.elapsed ? ' · 已用 ' + t.elapsed + ' 秒' : '') + '</span>' +
           '</div>' +
           '<div class="task-actions">' +
             '<button type="button" class="btn ghost sm" id="btnToggleTaskLog">' + (t.logExpanded ? '收起脱敏日志' : '展开脱敏日志 (' + t.logs.length + ')') + '</button>' +
             (t.state !== 'running' ? '<button type="button" class="btn ghost sm" id="btnDismissTask">关闭</button>' : '') +
           '</div>' +
         '</div>' +
-        '<div class="task-progress-track"><div class="task-progress-fill" style="width:' + t.percent + '%;"></div></div>' +
+        (run ? '<div class="task-progress-track"><div class="task-progress-fill"></div></div>' : '') +
+        (n && n.items.length ? '<div class="notice ' + n.cls + ' task-note" id="taskNote"><ul>' + n.items.map(x => '<li' + (x.bad ? ' class="bad"' : '') + '>' + esc(x.text) + '</li>').join('') + '</ul></div>' : '') +
         (t.logExpanded ? '<div class="task-log-tail">' + esc(t.logs.join('\n')) + '</div>' : '') +
       '</div>';
     $('btnToggleTaskLog').addEventListener('click', () => { t.logExpanded = !t.logExpanded; renderTaskBanner(); });
     const d = $('btnDismissTask');
     if (d) d.addEventListener('click', () => { S.activeTask = null; renderTaskBanner(); });
+  }
+  /* v2.4.x: a lasting summary of a finished task in the banner (until closed); items: [{ text, bad }] */
+  function setTaskNote(items) {
+    const t = S.activeTask;
+    if (!t) return;
+    items = items.filter(x => x && x.text);
+    t.note = items.length ? { cls: items.some(x => x.bad) ? 'red' : (t.state === 'ok' ? 'green' : 'amber'), items: items } : null;
+    renderTaskBanner();
   }
   function taskRunning() { return !!(S.activeTask && S.activeTask.state === 'running'); }
   /* v2.1.3: buttons that start a task are locked while one runs (the page itself is not re-rendered) */
@@ -806,7 +820,7 @@
   const H = window.HomeNetUI = window.HomeNetUI || {};
   Object.defineProperty(H, 'api', { get: () => api });
   Object.defineProperty(H, 'transport', { get: () => transport });
-  Object.assign(H, { fmtBytes, fmtDay, $, Api, PRESETS, PROTO_ZH, REGION_ZH, ROLE_ZH, S, auditState, capList, caps, clone, closeModal, copyText, driftLines, errNotice, errText, esc, fieldHtml, fieldRead, findingText, fmtAt, formRead, freeRef, hasCap, openApplyModal, openAttribution, openModal, reasonText, refreshAfterTask, relaySpof, render, runTask, secretOf, showError, taskRunning, techDetails, toast });
+  Object.assign(H, { setTaskNote, fmtBytes, fmtDay, $, Api, PRESETS, PROTO_ZH, REGION_ZH, ROLE_ZH, S, auditState, capList, caps, clone, closeModal, copyText, driftLines, errNotice, errText, esc, fieldHtml, fieldRead, findingText, fmtAt, formRead, freeRef, hasCap, openApplyModal, openAttribution, openModal, reasonText, refreshAfterTask, relaySpof, render, runTask, secretOf, showError, taskRunning, techDetails, toast });
 
   /* ---------------------------------------------------------------- 18. router + render */
   const ROUTES = { overview: () => H.renderOverview(), routes: () => H.renderRoutes(), inbound: () => H.renderInbound(), maintenance: () => H.renderMaintenance() };

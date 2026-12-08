@@ -306,7 +306,8 @@ test('A1 audit: a request error is "审计不可用", not green and not an empty
 test('A1 audit: pass only is green "全部合规通过"', async ({ page }) => {
   await reset(page, { audit: 'pass' });
   await login(page);
-  await expect(page.locator('#btnToggleAudit')).toHaveText('展开安全审计明细');
+  await expect(page.locator('#btnToggleAudit')).toHaveText('展开安全审计明细 通过');
+  await expect(page.locator('#auditBadge')).toHaveClass(/green/); /* v2.4.x: the result as a badge */
   await openAudit(page);
   await expect(page.locator('#auditPill')).toHaveText('全部合规通过');
   await expect(page.locator('#auditPill')).toHaveClass(/green/);
@@ -1844,4 +1845,105 @@ test('v2.4.0 an upgrade whose rollback failed is a failure that names the node',
   await page.click('#mnGo');
   await expect(page.locator('#toastHost')).toContainText('h1 升级失败且没能回到原版本', { timeout: 15000 });
   await expect(page.locator('#toastHost')).not.toContainText('升级内核完成');
+});
+
+/* ---------------------------------------------------------------- v2.4.x UI polish (PR-1) */
+test('v2.4.x task banner: indeterminate bar while running (no percent), elapsed and the end state after', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/maintenance' });
+  await page.click('#btnPull');
+  const banner = page.locator('.task-banner');
+  await expect(banner).toBeVisible();
+  await expect(page.locator('.task-progress-fill')).toHaveCount(1);
+  expect(await page.locator('.task-progress-fill').getAttribute('style')).toBeNull();   // no width = no fake percent
+  await expect(banner).toHaveClass(/\bok\b/, { timeout: 15000 });
+  await expect(banner).toHaveAttribute('data-wire', 'succeeded');
+  await expect(page.locator('.task-progress-fill')).toHaveCount(0);
+  await expect(page.locator('.task-phase')).toContainText('完成');
+});
+
+test('v2.4.x runNodes: the toast stays, the conclusions also stay in the banner until it is closed', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/maintenance' });
+  await page.click('.btn-mn-add[data-id="7"]');
+  await page.fill('#mnF_name', 'n7');
+  await page.fill('#mnF_sni', 'www.example.com');
+  await page.fill('#mnPat', 'nzp_' + 'a'.repeat(24));
+  await page.click('#mnGo');
+  await expect(page.locator('#toastHost')).toContainText('请放行 443/tcp', { timeout: 15000 });
+  await expect(page.locator('#taskNote')).toContainText('请放行 443/tcp');
+  await expect(page.locator('#taskNote')).toHaveClass(/green/);
+  await page.waitForTimeout(6000);                                    // toasts go, the note stays
+  await expect(page.locator('#taskNote')).toBeVisible();
+  await page.click('#btnDismissTask');
+  await expect(page.locator('#taskNote')).toHaveCount(0);
+});
+
+test('v2.4.x runNodes: an upgrade whose rollback failed is a red note naming the node', async ({ page }) => {
+  await reset(page, { caps: true, upgradeRollbackFailed: true });
+  await login(page, { hash: '#/maintenance' });
+  await page.locator('.btn-mn-up').first().click();
+  await page.fill('#mnPat', 'nzp_' + 'a'.repeat(24));
+  await page.click('#mnGo');
+  await expect(page.locator('#toastHost')).toContainText('h1 升级失败且没能回到原版本', { timeout: 15000 });
+  await expect(page.locator('#taskNote')).toHaveClass(/red/);
+  await expect(page.locator('#taskNote li.bad')).toContainText('h1 升级失败且没能回到原版本');
+  await expect(page.locator('.task-banner')).toHaveClass(/\bfail\b/);
+});
+
+test('v2.4.x node rows: meta left, actions right; cleanup_failed is red; 390px wraps without overflow', async ({ page }) => {
+  await reset(page, { caps: true, cleanupFailed: true });
+  await login(page, { hash: '#/maintenance' });
+  const k1 = page.locator('.mn-row[data-name="k1"]');
+  await expect(k1.locator('.mn-meta .pill').first()).toHaveText('清理未完成');
+  await expect(k1.locator('.mn-meta .pill').first()).toHaveClass(/red/);
+  await expect(page.locator('.mn-row[data-name="r1"] .mn-meta .pill').first()).toHaveClass(/green/);
+  const meta = await page.locator('.mn-row[data-name="r1"] .mn-meta').boundingBox();
+  const btns = await page.locator('.mn-row[data-name="r1"] .mn-btns').boundingBox();
+  expect(btns!.x).toBeGreaterThan(meta!.x + meta!.width - 1);
+  await page.setViewportSize({ width: 390, height: 900 });
+  await noHorizontalOverflow(page);
+});
+
+test('v2.4.x new node on a VPS without a list opens the form right after the refresh (no fixed delay)', async ({ page }) => {
+  await reset(page, { caps: true, vps9: true });
+  await login(page, { hash: '#/maintenance' });
+  await page.locator('.btn-mn-add[data-id="9"]').click();
+  await page.fill('#mnPat', 'nzp_' + 'a'.repeat(24));
+  await page.click('#mnGo');
+  await expect(page.locator('#mnMethod')).toBeVisible({ timeout: 15000 });
+  const src = await page.evaluate(() => fetch('/page-vps.js').then((r) => r.text()));
+  expect(src).not.toContain('setTimeout');
+});
+
+test('v2.4.x maintenance times are formatted; overview memory, audit badge and flow chips', async ({ page }) => {
+  await reset(page, { caps: true, memFreeKb: 40 * 1024, audit: 'failwarn' });
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('#viewHost')).not.toContainText('T00:00');
+  await expect(page.locator('#viewHost')).toContainText(/最近拉取 \d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
+  await page.goto('/#/overview');
+  await expect(page.locator('#memBar')).toHaveClass(/amber/);
+  await expect(page.locator('#memNote')).toContainText('48 MiB');
+  await expect(page.locator('#auditBadge')).toHaveClass(/red/);
+  for (const c of await page.locator('.flow-chip').all()) expect(await c.evaluate((e) => getComputedStyle(e).whiteSpace)).toBe('nowrap');
+  await reset(page, { caps: true, memFreeKb: 20 * 1024 });
+  await page.reload();
+  await login(page);
+  await expect(page.locator('#memBar')).toHaveClass(/red/);
+  await page.setViewportSize({ width: 390, height: 900 });
+  await noHorizontalOverflow(page);
+});
+
+test('v2.4.x routes: traffic bars (amber below 10 % left); the action bar lines up with the content', async ({ page }) => {
+  await reset(page, { caps: true, subStatus: true });
+  await login(page, { hash: '#/routes' });
+  await expect(page.locator('.sub-bar')).toHaveCount(2);
+  await expect(page.locator('.sub-bar .bar-fill.amber')).toHaveCount(1);
+  await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
+  const bar = await page.locator('.dirty-bar').boundingBox();
+  const box = await page.locator('.container').first().boundingBox();
+  expect(Math.abs(bar!.x - box!.x)).toBeLessThan(30);
+  expect(Math.abs(bar!.x + bar!.width - box!.x - box!.width)).toBeLessThan(30);
+  /* the page leaves room below the last card for the bar */
+  expect(await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.container')!).paddingBottom))).toBeGreaterThanOrEqual(90);
 });

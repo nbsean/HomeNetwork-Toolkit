@@ -4,6 +4,8 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "测试版 / Smart 内核可能跳过能力预检": "an alpha / Smart core may skip its capability check",
+    "可用内存低于 48 MiB": "Less than 48 MiB of memory free",
     "VPS 节点管理与同步": "VPS node management and sync",
     "其余节点数": "other nodes",
     "升级失败已回到原版本": "failed to upgrade and back on the previous version",

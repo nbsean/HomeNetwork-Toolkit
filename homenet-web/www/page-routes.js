@@ -93,7 +93,13 @@
       else if (days <= SUB_WARN_DAYS) pills.push(['amber', days + ' 天后到期']);
     }
     if (s.nodes === 0) pills.push(['red', '没有节点']);
-    return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '">' + pills.map(p => '<span class="pill ' + p[0] + '">' + esc(p[1]) + '</span> ').join('') + esc(parts.join(' · ')) + '</div>';
+    /* v2.4.x: a compact traffic bar when the provider reports a total (amber below 10 % left) */
+    let bar = '';
+    if (s.total > 0) {
+      const used = Math.max(0, (s.upload > 0 ? s.upload : 0) + (s.download > 0 ? s.download : 0));
+      bar = '<div class="bar-track sub-bar"><div class="bar-fill' + ((s.total - used) / s.total <= SUB_WARN_LEFT ? ' amber' : '') + '" style="width:' + Math.min(100, Math.round(used / s.total * 100)) + '%;"></div></div>';
+    }
+    return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '">' + pills.map(p => '<span class="pill ' + p[0] + '">' + esc(p[1]) + '</span> ').join('') + esc(parts.join(' · ')) + bar + '</div>';
   }
   function subUpdate(id) {
     const ap = S.draft.subs.find(a => a.id === id) || { label: id };

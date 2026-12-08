@@ -499,7 +499,6 @@
       task_id: t.task_id, action: t.action, wire_state: t.state,
       state: TASK_STATE[t.state] || 'failed',
       phase: running ? (logs.length ? String(logs[logs.length - 1]).replace(/^\[[^\]]*\]\s*/, '') : STATE_ZH[t.state]) : STATE_ZH[t.state] || t.state,
-      percent: running ? Math.min(95, deadline ? Math.round(elapsed / deadline * 100) + 5 : 30) : 100,
       elapsed_s: elapsed, timeout_s: deadline, log_tail: logs,
       result_code: t.result_code || null, reason: t.reason || null, generation_id: t.generation_id || null,
       wire_result: t.result || null
@@ -525,11 +524,11 @@
 
   function viewNezha(n) {
     return {
-      configured: n.configured !== false, lkg_at: n.pulled_at || '—', warnings: n.warnings || [],
+      configured: n.configured !== false, lkg_at: n.pulled_at || '', warnings: n.warnings || [],
       vps: (n.vps || []).map(v => ({
         /* v2.3.2: unknown (the pull could not read the VPS) is not offline */
         id: v.vps_id, name: '', status: v.status === 'online' || v.status === 'offline' ? v.status : 'unknown', reason: v.reason || '',
-        load: v.last_ok_at ? '最近成功 ' + v.last_ok_at : '—', ip_masked: '',
+        load: v.last_ok_at || '', ip_masked: '',
         managed: uniq(((v.export && v.export.nodes) || []).map(x => x.protocol).filter(Boolean)),
         hosts: uniq(((v.export && v.export.nodes) || []).filter(x => x.protocol === 'vless-ws-tls' && x.host).map(x => x.host)),
         /* v2.3.2: exported nodes (name, protocol, port, imported) for the list shown before the VPS reports its node list */
