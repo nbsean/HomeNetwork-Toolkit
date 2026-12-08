@@ -246,7 +246,7 @@ func parseNodesOut(action, out string) NodesResult {
 			if len(f) == 2 {
 				res.Hints = append(res.Hints, f[1])
 			}
-		case "node", "removed", "takeover", "restored", "firewall", "front", "front_port", "docker", "group", "host", "installing":
+		case "node", "removed", "takeover", "restored", "firewall", "front", "front_port", "docker", "group", "host", "installing", "upgrade_summary":
 			res.Events = append(res.Events, strings.Join(f, " "))
 		}
 	}

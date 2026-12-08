@@ -197,6 +197,8 @@ def port_ok(p):
 
 # ------------------------------------------------------------------ process helpers
 FAKED = ("docker", "ufw", "firewall-cmd", "nft", "iptables", "ip6tables", "systemctl", "apt-get", "curl", "kill-pid", "spawn")
+if os.environ.get("HOMENET_NODES_REAL_FW"):      # tests: that firewall command runs (a model on PATH)
+    FAKED = tuple(x for x in FAKED if x != "firewall-cmd")
 
 
 def run(argv, data=None, check=False, timeout=120):
@@ -206,6 +208,10 @@ def run(argv, data=None, check=False, timeout=120):
             f.write(line + "\n")
         # tests: HOMENET_NODES_FAKE_FAIL="<prefix>|<prefix>" makes matching commands fail (exit 1)
         fail = [x for x in os.environ.get("HOMENET_NODES_FAKE_FAIL", "").split("|") if x]
+        once = os.environ.get("HOMENET_NODES_FAKE_FAIL_ONCE", "")
+        if once and line.startswith(once) and not os.path.exists(ROOT + "/.fake-fail-once-used"):
+            open(ROOT + "/.fake-fail-once-used", "w").close()
+            fail = [once]
         if any(line.startswith(x) for x in fail):
             if check:
                 die("command failed: %s %s (exit 1)" % (argv[0], argv[1] if len(argv) > 1 else ""))
@@ -699,7 +705,7 @@ def write_front(st):
 # ------------------------------------------------------------------ firewall (homenet-tagged rules only)
 def fw_kind():
     if FAKE:
-        return "ufw"
+        return os.environ.get("HOMENET_NODES_REAL_FW") or "ufw"     # tests: a modelled firewalld
     rc, out = run(["ufw", "status"])
     if rc == 0 and out.startswith("Status: active"):
         return "ufw"
@@ -761,11 +767,25 @@ def fw_close(port, proto):
             rc, _ = run(["ufw", "--force", "delete", "allow", "%d/%s" % (port, proto)])
             removed, failed = rc == 0, rc != 0
     elif k == "firewalld":
-        rc, out = run(["firewall-cmd", "--permanent", "--list-ports"])
-        if "%d/%s" % (port, proto) in out.split() and os.path.exists(STATE_DIR + "/fw-%d-%s" % (port, proto)):
-            rc, _ = run(["firewall-cmd", "--permanent", "--remove-port=%d/%s" % (port, proto)])
-            rc2, _ = run(["firewall-cmd", "--reload"]) if rc == 0 else (1, "")
-            removed, failed = rc == 0 and rc2 == 0, rc != 0 or rc2 != 0
+        # v2.4.0: the permanent and the runtime rule are checked separately: a removal whose reload
+        # failed leaves the runtime rule, which the next try must still see and close
+        pp = "%d/%s" % (port, proto)
+        if os.path.exists(STATE_DIR + "/fw-%d-%s" % (port, proto)):
+            rcp, perm = run(["firewall-cmd", "--permanent", "--list-ports"])
+            rcr, live = run(["firewall-cmd", "--list-ports"])
+            if rcp != 0 or rcr != 0:
+                failed = True
+            else:
+                if pp in perm.split():
+                    rc, _ = run(["firewall-cmd", "--permanent", "--remove-port=" + pp])
+                    failed = failed or rc != 0
+                if not failed and (pp in live.split() or pp in perm.split()):
+                    rc, _ = run(["firewall-cmd", "--reload"])
+                    failed = failed or rc != 0
+                if not failed:
+                    rcr, live = run(["firewall-cmd", "--list-ports"])
+                    failed = rcr != 0 or pp in live.split()
+                removed = not failed
     elif k == "nft":
         rc, out = run(["nft", "-a", "list", "chain", "inet", "homenet", "input"])
         for m in re.finditer(r'comment "%s" # handle (\d+)' % re.escape(tag), out):
@@ -1179,6 +1199,8 @@ def write_export(st, vps_id):
     managed = {n["name"] for n in st["nodes"]}
     nodes = [dict(f) for p, f in host_nodes() if f["name"] not in managed]
     for n in st["nodes"]:
+        if n.get("cleanup") == "failed":
+            continue
         cn = client_node(st, n, server)
         if cn and cn.get("server"):
             nodes.append(cn)
@@ -1281,6 +1303,11 @@ def status_nodes(st):
     for n in st["nodes"]:
         eng = ENGINE[n["proto"]]
         acts = ["edit", "remove"] + (["restore"] if n.get("group") else [])
+        if n.get("cleanup") == "failed":     # v2.4.0: a failed first create whose cleanup did not finish
+            out.append({"name": n["name"], "protocol": n["proto"], "port": n["port"], "transport": "udp" if n["proto"] in UDP else "tcp",
+                        "shared": False, "source": "host" if is_host(n) else "docker", "engine": eng, "version": "",
+                        "state": "cleanup_failed", "group": "", "actions": ["remove"], "blocked": {"edit": "cleanup_failed"}})
+            continue
         if is_host(n):
             out.append({"name": n["name"], "protocol": n["proto"], "port": n["port"], "transport": "udp" if n["proto"] in UDP else "tcp",
                         "shared": False, "source": "host", "engine": eng,
@@ -1421,11 +1448,16 @@ def export_check(st, n, cleanup=None):
 
 
 def undo_new(st, n):
-    """v2.4.0: a first create that did not start leaves nothing: container / service, config, record"""
+    """v2.4.0: a first create that did not start leaves nothing: container / service, config, record.
+    When the container / service cannot be removed, nothing else is deleted either: the node stays in
+    the list as "cleanup_failed" (config, binary and record kept) so "remove" can finish the job."""
     try:
         stop_node(n)
     except SystemExit:
-        pass
+        n["cleanup"] = "failed"
+        save_state(st)
+        die("node %s did not start, and its %s could not be removed; it stays in the list as "
+            "cleanup_failed, remove it to retry" % (n["name"], "service" if is_host(n) else "container"), 6)
     if n in st["nodes"]:
         st["nodes"].remove(n)
     shutil.rmtree(node_dir(n), ignore_errors=True)
@@ -1665,6 +1697,8 @@ def deploy_node(args):
 def act_edit(st, o, vps_id):
     name = o.get("name", "")
     n = find(st, name)
+    if n and n.get("cleanup") == "failed":
+        die("node %s did not start and its cleanup did not finish; remove it first" % name, 4)
     if not n:
         taken = takeover(st, vps_id, name)      # host / third: into Docker first (same port and credentials)
         say("note", "taken over before the edit: " + ",".join(taken))
@@ -1832,6 +1866,9 @@ def act_upgrade(st, vps_id):
         ensure_docker()
     before = our_ports(st)
     for n in st["nodes"]:
+        if n.get("cleanup") == "failed":
+            say("node", n["name"], "skipped_cleanup_failed")
+            continue
         if is_host(n):
             upgrade_host(st, n)
             continue
@@ -1842,14 +1879,31 @@ def act_upgrade(st, vps_id):
             continue
         run(["docker", "pull", want], check=True)
         if start_node(n, want) and healthy(st, n):
-            say("node", n["name"], "upgraded", VERSIONS[ENGINE[n["proto"]]])
+            say_upgrade(n["name"], "upgraded", VERSIONS[ENGINE[n["proto"]]])
         elif old:
             ok = start_node(n, old)
-            say("node", n["name"], "upgrade_failed_rolled_back" if ok and healthy(st, n) else "upgrade_failed_rollback_failed")
+            say_upgrade(n["name"], "upgrade_failed_rolled_back" if ok and healthy(st, n) else "upgrade_failed_rollback_failed")
         else:
-            say("node", n["name"], "upgrade_failed_no_previous_image")
+            say_upgrade(n["name"], "upgrade_failed_no_previous_image")
     prune_bins(st)
     apply_nodes(st, vps_id, [], before)
+    # v2.4.0: one machine-read summary; a node whose rollback failed makes the action fail
+    # (every node was still handled) so the router and the console do not report success
+    up = [e for e in UPGRADE_EVENTS if e[1] == "upgraded"]
+    back = [e for e in UPGRADE_EVENTS if e[1] == "upgrade_failed_rolled_back"]
+    bad = [e for e in UPGRADE_EVENTS if e[1] in ("upgrade_failed_rollback_failed", "upgrade_failed_no_previous_image")]
+    say("upgrade_summary", "upgraded=%d" % len(up), "rolled_back=%d" % len(back), "failed=%d" % len(bad))
+    if bad:
+        die("upgrade: %s not running after a failed upgrade (rollback failed): %s"
+            % ("node" if len(bad) == 1 else "nodes", ",".join(e[0] for e in bad)), 7)
+
+
+UPGRADE_EVENTS = []
+
+
+def say_upgrade(name, what, *rest):
+    UPGRADE_EVENTS.append((name, what))
+    say("node", name, what, *rest)
 
 
 def upgrade_host(st, n):
@@ -1864,15 +1918,15 @@ def upgrade_host(st, n):
     # main process executable compared); otherwise the record keeps the old version and its binary
     started = start_host(n, want)
     if started and healthy(st, n):
-        say("node", n["name"], "upgraded", want)
+        say_upgrade(n["name"], "upgraded", want)
         return
     n["bin_version"] = old
     if old and os.path.exists(host_bin(eng, old)):
         ok = start_host(n, old)
         n["bin_version"] = old
-        say("node", n["name"], "upgrade_failed_rolled_back" if ok and healthy(st, n) else "upgrade_failed_rollback_failed")
+        say_upgrade(n["name"], "upgrade_failed_rolled_back" if ok and healthy(st, n) else "upgrade_failed_rollback_failed")
     else:
-        say("node", n["name"], "upgrade_failed_no_previous_image")
+        say_upgrade(n["name"], "upgrade_failed_no_previous_image")
 
 
 def act_front(st, o, vps_id):

@@ -235,6 +235,10 @@ function taskStatus(p) {
   if (t.action === 'apply' && scn.applyRecoveryFailed) /* v1.5.0 PR A: settled-health reason of a failed recovery */
     return env('task_status', Object.assign(base, { state: 'recovery_failed', exit_code: 3, result_code: 'RESTORE_FAILED', reason: scn.applyRecoveryFailed }));
   if (t.action === 'apply') appliedRev = t.rev;
+  if (t.action === 'vps_nodes' && t.node_action === 'upgrade' && scn.upgradeRollbackFailed) /* v2.4.0 */
+    return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'VPS_NODES_FAILED', reason: 'remote_exit_7',
+      log_tail: ['[homenet] vps nodes: vps: homenet-nodes: node d1 upgraded 26.11.9', '[homenet] vps nodes: vps: homenet-nodes: node h1 upgrade_failed_rollback_failed',
+        '[homenet] vps nodes: vps: homenet-nodes: upgrade_summary upgraded=1 rolled_back=0 failed=1'] }));
   if (t.action === 'vps_nodes') {
     const o = t.options || {};
     if (!t.applied) {

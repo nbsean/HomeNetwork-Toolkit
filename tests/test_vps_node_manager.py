@@ -469,15 +469,20 @@ class TestNodeManager(unittest.TestCase):
             with self.subTest(fail=fail):
                 p = self._nm_env({"HOMENET_NODES_FAKE_FAIL": fail, "HOMENET_NODES_FAKE_RUNNING_BIN": self.r + old_bin},
                                  "upgrade", "--vps-id", "29")
-                self.assertEqual(p.returncode, 0, p.stderr)
+                # the same command also fails for the rollback: the node is not running, the action fails
+                self.assertEqual(p.returncode, 7, p.stdout + p.stderr)
+                self.assertIn("upgrade_summary upgraded=0 rolled_back=0 failed=1", p.stdout)
+                self.assertIn("u2", p.stderr)
                 self.assertNotIn("node u2 upgraded", p.stdout)
                 self.assertIn("node u2 upgrade_failed_", p.stdout)
                 self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]["bin_version"], "26.1.0")
                 self.assertTrue(os.path.exists(self.r + old_bin), "the old binary is kept")
-        # every systemctl step works but the old process keeps running: still not upgraded
+        # every systemctl step works but the old process keeps running: not upgraded, back on the old version
         p = self._nm_env({"HOMENET_NODES_FAKE_RUNNING_BIN": self.r + old_bin}, "upgrade", "--vps-id", "29")
+        self.assertEqual(p.returncode, 0, p.stderr)
         self.assertNotIn("node u2 upgraded", p.stdout)
         self.assertIn("node u2 upgrade_failed_rolled_back", p.stdout)
+        self.assertIn("upgrade_summary upgraded=0 rolled_back=1 failed=0", p.stdout)
         self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]["bin_version"], "26.1.0")
         self.assertTrue(os.path.exists(self.r + old_bin))
 
@@ -523,13 +528,17 @@ class TestNodeManager(unittest.TestCase):
         self.ok("add", "--vps-id", "29", "--proto", "anytls", "--name", "e5", "--region", "US", "--port", "31801")
         d = os.path.join(self.r, "etc/homenet-nodes/e5")
         old = open(os.path.join(d, "config.json")).read()
-        env = {"HOMENET_NODES_FAKE_FAIL": "docker run -d --name hn-e5 --restart unless-stopped --network host --user 0 --label homenet.node=e5 -v " + d}
-        # only the first docker run fails: emulate by failing runs whose config is the new one (port 31802)
-        p = self._nm_env({"HOMENET_NODES_FAKE_FAIL": "docker run"}, "edit", "--vps-id", "29", "--name", "e5", "--port", "31802")
+        # only the first docker run (the new settings) fails; the previous container is started again
+        open(os.path.join(self.r, "fake-calls.log"), "w").close()
+        p = self._nm_env({"HOMENET_NODES_FAKE_FAIL_ONCE": "docker run"}, "edit", "--vps-id", "29", "--name", "e5", "--port", "31802")
         self.assertEqual(p.returncode, 6, p.stdout + p.stderr)
         self.assertIn("previous settings are back", p.stderr)
+        self.assertNotIn("but the node is not running", p.stderr)
         self.assertEqual(open(os.path.join(d, "config.json")).read(), old)
         self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]["port"], 31801)
+        runs = [c for c in self.calls() if c.startswith("docker run") and "--name hn-e5 " in c]
+        self.assertEqual(len(runs), 2, "the new container failed, the previous one was started again")
+        self.assertEqual(json.load(open(os.path.join(d, "config.json")))["inbounds"][0]["listen_port"], 31801)
 
     def test_firewall_close_failure_keeps_the_marker_and_is_retried(self) -> None:
         self.ok("add", "--vps-id", "29", "--proto", "vmess-ws", "--name", "f1", "--region", "US", "--port", "31901")
@@ -541,6 +550,73 @@ class TestNodeManager(unittest.TestCase):
         self.assertTrue(os.path.exists(mark), "the marker stays, so the rule is still ours")
         out = self.ok("list", "--vps-id", "29")
         self.assertFalse(os.path.exists(mark), "closed on the next run")
+
+    def test_failed_first_create_whose_cleanup_fails_stays_retryable(self) -> None:
+        """review 2026-12-08 (2): start failed and stopping the service failed too: nothing may be
+        dropped while the service may still exist; remove finishes the cleanup"""
+        p = self._nm_env({"HOMENET_NODES_FAKE_UNHEALTHY": "k1", "HOMENET_NODES_FAKE_FAIL": "systemctl stop"},
+                         "add", "--vps-id", "29", "--method", "host", "--proto", "anytls", "--name", "k1", "--region", "JP", "--port", "32001")
+        self.assertEqual(p.returncode, 6, p.stdout + p.stderr)
+        self.assertIn("cleanup_failed", p.stderr)
+        self.assertNotIn("nothing was kept", p.stderr)
+        st = self.jload("etc/homenet-nodes/nodes.json")
+        self.assertEqual([(n["name"], n.get("cleanup")) for n in st["nodes"]], [("k1", "failed")])
+        self.assertTrue(os.path.exists(os.path.join(self.r, "etc/homenet-nodes/k1/config.json")))
+        self.assertTrue(os.path.exists(os.path.join(self.r, "etc/systemd/system/homenet-node-k1.service")))
+        self.assertTrue(os.path.exists(os.path.join(self.r, "usr/local/lib/homenet-nodes/sing-box-1.14.5")))
+        self.ok("list", "--vps-id", "29")
+        n = self.jload("etc/homenet-export/status.v1.json")["nodes"][0]
+        self.assertEqual((n["state"], n["actions"], n["blocked"]), ("cleanup_failed", ["remove"], {"edit": "cleanup_failed"}))
+        self.assertFalse(os.path.exists(os.path.join(self.r, "etc/homenet-export/nodes.v1.json")), "not exported")
+        self.assertNotEqual(self.nm("edit", "--vps-id", "29", "--name", "k1", "--port", "32002").returncode, 0)
+        self.ok("remove", "--vps-id", "29", "--name", "k1")       # the retry finishes the cleanup
+        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["nodes"], [])
+        self.assertFalse(os.path.exists(os.path.join(self.r, "etc/systemd/system/homenet-node-k1.service")))
+        self.ok("add", "--vps-id", "29", "--method", "host", "--proto", "anytls", "--name", "k1", "--region", "JP", "--port", "32001")
+
+    def test_firewalld_reload_failure_keeps_the_marker_until_runtime_is_closed(self) -> None:
+        """review 2026-12-08 (2): the permanent rule was removed, --reload failed; the retry saw no
+        permanent rule, skipped the reload and dropped the marker while the runtime rule stayed"""
+        fb = os.path.join(self.r, "fakefw")
+        os.makedirs(fb, exist_ok=True)
+        state = os.path.join(self.r, "fw-state")
+        os.makedirs(state, exist_ok=True)
+        # a small firewall-cmd model: permanent and runtime port lists, --reload copies permanent -> runtime;
+        # FW_RELOAD_FAIL makes --reload fail
+        script = """#!/bin/sh
+S='%s'
+touch "$S/perm" "$S/live"
+case "$*" in
+  --state) echo running; exit 0 ;;
+  "--permanent --list-ports") tr '\n' ' ' < "$S/perm"; echo; exit 0 ;;
+  --list-ports) tr '\n' ' ' < "$S/live"; echo; exit 0 ;;
+  --permanent\ --add-port=*) echo "${2#--add-port=}" >> "$S/perm"; exit 0 ;;
+  --permanent\ --remove-port=*) grep -vx "${2#--remove-port=}" "$S/perm" > "$S/p.tmp"; mv "$S/p.tmp" "$S/perm"; exit 0 ;;
+  --reload) [ -f "$S/reload-fail" ] && exit 1; cp "$S/perm" "$S/live"; exit 0 ;;
+esac
+exit 1
+""" % state
+        with open(os.path.join(fb, "firewall-cmd"), "w") as f:
+            f.write(script)
+        os.chmod(os.path.join(fb, "firewall-cmd"), 0o755)
+        env = {"PATH": fb + ":" + os.environ["PATH"], "HOMENET_NODES_REAL_FW": "firewalld"}
+        p = self._nm_env(env, "add", "--vps-id", "29", "--proto", "vmess-ws", "--name", "w1", "--region", "US", "--port", "32101")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        live = lambda: open(os.path.join(state, "live")).read().split()
+        self.assertEqual(live(), ["32101/tcp"])
+        mark = os.path.join(self.r, "etc/homenet-nodes/fw-32101-tcp")
+        open(os.path.join(state, "reload-fail"), "w").close()
+        p = self._nm_env(env, "remove", "--vps-id", "29", "--name", "w1")
+        self.assertIn("firewall close_failed 32101/tcp firewalld", p.stdout)
+        self.assertTrue(os.path.exists(mark))
+        p = self._nm_env(env, "list", "--vps-id", "29")        # reload still failing: marker kept
+        self.assertTrue(os.path.exists(mark), "runtime rule still open, marker kept")
+        self.assertEqual(live(), ["32101/tcp"])
+        os.unlink(os.path.join(state, "reload-fail"))
+        p = self._nm_env(env, "list", "--vps-id", "29")
+        self.assertIn("firewall closed 32101/tcp firewalld", p.stdout)
+        self.assertFalse(os.path.exists(mark))
+        self.assertEqual(live(), [])
 
     def test_lock_refuses_concurrent_runs(self) -> None:
         """v2.3.2: an flock held by another process refuses; the lock is released with the process"""

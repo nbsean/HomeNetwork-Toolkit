@@ -44,10 +44,10 @@
      new-node and edit dialogs (typed fields with zh / en labels). New protocols, deploy methods or
      rules on the VPS need no change here. Every action runs node-manager.sh with a one-time PAT. */
   const SRC_ZH = { docker: 'Docker', host: '宿主机', third: '第三方' };
-  const STATE_ZH = { running: '运行中', active: '运行中', exited: '已停止', stopped: '已停止', inactive: '已停止', disabled: '已停用',
+  const STATE_ZH = { cleanup_failed: '清理未完成', running: '运行中', active: '运行中', exited: '已停止', stopped: '已停止', inactive: '已停止', disabled: '已停用',
     restarting: '重启中', created: '未启动', missing: '缺失', failed: '失败', unknown: '未知' };
   const ACT_ZH = { edit: '编辑', remove: '删除', takeover: '接管到 Docker', restore: '还原' };
-  const WHY_ZH = { multiple_users: '这个节点有多个用户，接管后只能保留一个，所以只能停用', disabled: '已停用，先还原', rediscover: '请重新识别已有节点', group_has_unsupported_inbounds: '同一进程中还有不支持的节点，只能整体停用',
+  const WHY_ZH = { cleanup_failed: '首次启动失败且没有清理干净，先删除它', multiple_users: '这个节点有多个用户，接管后只能保留一个，所以只能停用', disabled: '已停用，先还原', rediscover: '请重新识别已有节点', group_has_unsupported_inbounds: '同一进程中还有不支持的节点，只能整体停用',
     variant_not_supported: '这种写法不能托管，只能停用' };
   function T(l) { return l ? (window.HomeNetI18n && window.HomeNetI18n.lang() === 'en' ? l.en : l.zh) : ''; }
   function nodeView(v) { return v.nodes && v.nodes.version === 2 ? v.nodes : null; }
@@ -87,6 +87,21 @@
       (outdated ? '<button type="button" class="btn ghost sm btn-mn-up" data-id="' + esc(v.id) + '">升级内核</button>' : '') + '</div>';
   }
   function groupOf(s, gid) { return (s.groups || []).find(g => g.id === gid) || { members: [], others: [], type: '' }; }
+  /* v2.4.0: kernel upgrade summary, and the nodes whose upgrade and rollback both failed */
+  function upCount(d, k) {
+    const e = (d.events || []).find(x => /^upgrade_summary /.test(x));
+    const m = e && new RegExp(k + '=(\\d+)').exec(e);
+    return m ? Number(m[1]) : 0;
+  }
+  function upSum(d) {
+    if (!(d.events || []).some(x => /^upgrade_summary /.test(x))) return '';
+    return '；已升级：' + upCount(d, 'upgraded') + (upCount(d, 'rolled_back') ? '，升级失败已回到原版本：' + upCount(d, 'rolled_back') : '');
+  }
+  /* a failed task carries no result: the VPS lines are in the task log ("vps: homenet-nodes: node <n> upgrade_failed_...") */
+  function upFail(snap) {
+    const bad = (snap.log_tail || []).map(l => /homenet-nodes: node ([a-z0-9_]{1,24}) upgrade_failed_(?:rollback_failed|no_previous_image)\b/.exec(l)).filter(Boolean).map(m => m[1]);
+    return bad.length ? '：' + bad.join('、') + ' 升级失败且没能回到原版本，节点现在没有运行，请检查 VPS' : '';
+  }
   function runNodes(vpsId, title, action, options, pat) {
     return runTask(title, 'task_start_vps_nodes', { vps_id: vpsId, action: action, options: options, pat: pat }, {
       onDone: (snap) => {
@@ -99,7 +114,8 @@
         const cdnHint = cdn.length ? '；伪装目标由 CDN 提供（' + cdn.join('、') + '），服务器可能被人借去中转该 CDN 的其他网站，建议换一个不走 CDN 的网站' : '';
         const sync = d.router_synced === false ? '；VPS 已完成，路由器还没拉取到最新结果，请稍后点「立即拉取状态」' : '';
         toast(snap.state === 'ok' ? title + '完成' + sync + hint + cdnHint + (gone.length ? '；路由器上的 ' + gone.join('、') + ' 已删除，请检查并生效' : '') +
-          (kept.length ? '；' + kept.join('、') + ' 仍在落地池中，已保留' : '') : title + '未成功');
+          (kept.length ? '；' + kept.join('、') + ' 仍在落地池中，已保留' : '') + upSum(d)
+          : title + '未成功' + upFail(snap));
       }
     }).catch(showError);
   }

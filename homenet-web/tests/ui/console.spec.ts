@@ -1834,3 +1834,14 @@ test('v2.4.0 a VPS without a node list: new node reads the forms first (list wit
   await expect(page.locator('#mnMethod')).toBeVisible({ timeout: 15000 });
   await expect(page.locator('#mnMethod option')).toHaveCount(2);
 });
+
+test('v2.4.0 an upgrade whose rollback failed is a failure that names the node', async ({ page }) => {
+  await reset(page, { caps: true, upgradeRollbackFailed: true });
+  await login(page, { hash: '#/maintenance' });
+  const up = page.locator('.btn-mn-up').first();
+  await up.click();
+  await page.fill('#mnPat', 'nzp_' + 'a'.repeat(24));
+  await page.click('#mnGo');
+  await expect(page.locator('#toastHost')).toContainText('h1 升级失败且没能回到原版本', { timeout: 15000 });
+  await expect(page.locator('#toastHost')).not.toContainText('升级内核完成');
+});

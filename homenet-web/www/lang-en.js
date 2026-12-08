@@ -4,6 +4,14 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "升级失败已回到原版本": "failed to upgrade and back on the previous version",
+    "先删除它": "remove it first",
+    "升级失败且没能回到原版本": "failed to upgrade and could not go back to the previous version",
+    "已升级": "upgraded",
+    "清理未完成": "Cleanup incomplete",
+    "节点现在没有运行": "the node is not running now",
+    "请检查 VPS": "check the VPS",
+    "首次启动失败且没有清理干净": "The first start failed and its cleanup did not finish",
     "不会改动任何节点": "no node is changed",
     "先在 VPS 上读取一次节点情况和支持的协议": "first reads the nodes and the supported protocols on the VPS once",
     "准备新建节点": "Prepare a new node",
