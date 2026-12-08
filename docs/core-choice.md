@@ -30,7 +30,7 @@ HomeNet 不下载、不替换代理内核文件，用的是 OpenClash 里已经�
 **从官方正式版换回 Smart 测试版**
 
 1. 先在 OpenClash 里装好 Smart 内核。
-2. HomeNet「常规设置」把「Smart 内核模式」选「启用」，生效。
+2. HomeNet 控制台「线路与分流 → 更多设置 → 常规设置」，把「Smart 内核模式」选「启用」，生效。
 3. 概览页「代理内核」显示 `Mihomo Smart 测试版（版本号未知）`。
 
 如果 Smart 设置和内核对不上，HomeNet 会拒绝生成配置并提示「Smart 设置与已安装的代理内核不符」，不会改动正在运行的配置。

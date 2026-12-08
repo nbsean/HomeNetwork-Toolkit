@@ -33,12 +33,23 @@ features:
 
 ## 控制台预览
 
-![HomeNet 控制台总览](./assets/console-overview.png)
+<img class="hn-light-only" alt="HomeNet 控制台总览（浅色）" src="./assets/console-overview.png" />
+<img class="hn-dark-only" alt="HomeNet 控制台总览（深色）" src="./assets/console-overview-dark.png" />
 
 ### 线路与分流
 
-![线路与分流](./assets/console-routes.png)
+![线路与分流（订阅流量进度、自建节点与落地池、高低频折叠设置）](./assets/console-routes.png)
 
-### 维护与同步（统一 VPS 节点管理）
+### 外部回连
 
-![维护与同步](./assets/console-maintenance.png)
+![外部回连（入站入口、客户端 YAML 与二维码导出）](./assets/console-inbound.png)
+
+### 维护与同步（节点管理与同步）
+
+![维护与同步（节点管理与同步、自有域名证书、快照回滚）](./assets/console-maintenance.png)
+
+<style>
+.hn-dark-only { display: none; }
+.dark .hn-light-only { display: none; }
+.dark .hn-dark-only { display: block; }
+</style>
