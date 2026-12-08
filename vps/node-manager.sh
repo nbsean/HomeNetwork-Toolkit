@@ -669,7 +669,7 @@ def prune_bins(st):
     for f in os.listdir(UNIT_DIR) if os.path.isdir(UNIT_DIR) else []:
         if re.match(r"^homenet-node-[a-z0-9_]{1,24}\.service$", f):
             try:
-                m = re.search(r"/homenet-nodes/((?:xray|sing-box)-[0-9][0-9.]*)/", open(UNIT_DIR + "/" + f).read())
+                m = re.search(r"/homenet-nodes/((?:xray|sing-box)-[0-9][0-9.]*)/", open(UNIT_DIR + "/" + f, errors="replace").read())
             except OSError:
                 m = None
             if m:
@@ -916,22 +916,54 @@ def check_node(st, n, editing=None):
 DOCKER_KEY_FPR = "9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
 
 
-def openpgp_fpr(text):
-    """v4 fingerprint of the only primary key in an ASCII-armored OpenPGP key block;
-    "" when it cannot be parsed or holds more than one primary key"""
-    body, state = [], 0
-    for ln in text.splitlines():
-        t = ln.strip()
-        if state == 0:
-            state = 1 if t == "-----BEGIN PGP PUBLIC KEY BLOCK-----" else 0
-        elif state == 1:
-            state = 2 if t == "" else 1          # armor headers end at the blank line
-        elif t.startswith("=") or t.startswith("-----END"):
+def _crc24(data):
+    crc = 0xB704CE
+    for byte in data:
+        crc ^= byte << 16
+        for _ in range(8):
+            crc <<= 1
+            if crc & 0x1000000:
+                crc ^= 0x1864CFB
+    return crc & 0xFFFFFF
+
+
+def openpgp_fpr(raw):
+    """v4 fingerprint of the one primary key in raw (bytes): an ASCII file holding exactly one
+    complete armored public key block (blank lines only around it, checksum verified when
+    present) with exactly one primary key packet inside; "" for anything else. apt trusts every
+    key in the file, so a second block, a second primary key or anything outside is refused."""
+    try:
+        text = raw.decode("ascii")
+    except (UnicodeDecodeError, AttributeError):
+        return ""
+    lines = [ln.strip() for ln in text.splitlines()]
+    while lines and lines[0] == "":
+        lines.pop(0)
+    while lines and lines[-1] == "":
+        lines.pop()
+    if len(lines) < 4 or lines[0] != "-----BEGIN PGP PUBLIC KEY BLOCK-----" or lines[-1] != "-----END PGP PUBLIC KEY BLOCK-----":
+        return ""
+    inner = lines[1:-1]
+    if any(ln.startswith("-----") for ln in inner):
+        return ""                                # a second block (or a stray armor line) inside
+    i = 0
+    while i < len(inner) and inner[i] != "":     # armor headers ("Version: ...") end at a blank line
+        if ":" not in inner[i]:
             break
-        else:
-            body.append(t)
+        i += 1
+    if i < len(inner) and inner[i] == "":
+        i += 1
+    elif i != 0:
+        return ""
+    body, crc = inner[i:], None
+    if body and body[-1].startswith("="):
+        crc, body = body[-1][1:], body[:-1]
+    if not body or any(not ln or ln.startswith("=") for ln in body):
+        return ""
     try:
         data = base64.b64decode("".join(body), validate=True)
+        if crc is not None and base64.b64decode(crc, validate=True) != _crc24(data).to_bytes(3, "big"):
+            return ""
     except ValueError:
         return ""
     primaries, off = [], 0
@@ -967,12 +999,17 @@ def openpgp_fpr(text):
     return hashlib.sha1(b"\x99" + len(pk).to_bytes(2, "big") + pk).hexdigest().upper()
 
 
+def key_file_fpr(path):
+    """openpgp_fpr of a file; "" when it cannot be read"""
+    try:
+        with open(path, "rb") as f:
+            return openpgp_fpr(f.read(1 << 20))
+    except OSError:
+        return ""
+
 
 if os.environ.get("HOMENET_NODES_CHECK_KEY"):
-    try:
-        _fpr = openpgp_fpr(open(os.environ["HOMENET_NODES_CHECK_KEY"]).read())
-    except OSError:
-        _fpr = ""
+    _fpr = key_file_fpr(os.environ["HOMENET_NODES_CHECK_KEY"])
     print("docker-key " + ("ok" if _fpr == DOCKER_KEY_FPR else "mismatch"))
     sys.exit(0 if _fpr == DOCKER_KEY_FPR else 10)
 
@@ -994,17 +1031,14 @@ def ensure_docker():
     os.makedirs("/etc/apt/keyrings", mode=0o755, exist_ok=True)
     # the key is trusted only with Docker's published fingerprint (one primary key, nothing appended)
     key = "/etc/apt/keyrings/docker.asc"
-    run(["curl", "-fsSL", "--proto", "=https", "https://download.docker.com/linux/%s/gpg" % dist, "-o", key + ".new"], check=True)
-    try:
-        got = openpgp_fpr(open(key + ".new").read())
-    except OSError:
-        got = ""
-    if got != DOCKER_KEY_FPR:
+    rc, _ = run(["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "60",
+                 "https://download.docker.com/linux/%s/gpg" % dist, "-o", key + ".new"])
+    if rc != 0 or key_file_fpr(key + ".new") != DOCKER_KEY_FPR:
         try:
             os.unlink(key + ".new")
         except OSError:
             pass
-        die("docker_key_mismatch", 10)
+        die("docker_key_mismatch" if rc == 0 else "docker_key_download_failed", 10)
     os.chmod(key + ".new", 0o644)
     os.replace(key + ".new", key)
     rc, arch = run(["dpkg", "--print-architecture"])

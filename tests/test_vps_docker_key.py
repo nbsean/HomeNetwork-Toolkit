@@ -39,11 +39,47 @@ class DockerKeyTest(unittest.TestCase):
         p = self.check(f.name)
         self.assertEqual(p.returncode, 10)
 
+    def _tmp(self, data: bytes) -> str:
+        with tempfile.NamedTemporaryFile("wb", suffix=".asc", delete=False) as f:
+            f.write(data)
+        return f.name
+
+    def _read(self, name: str) -> bytes:
+        return open(os.path.join(FX, name), "rb").read()
+
+    def test_second_armor_block_refused(self) -> None:
+        """cat docker.asc other.asc: gpg / apt load both blocks"""
+        p = self.check(self._tmp(self._read("docker.asc") + b"\n" + self._read("other.asc")))
+        self.assertEqual(p.returncode, 10)
+
+    def test_text_outside_the_block_refused(self) -> None:
+        for data in (b"junk\n" + self._read("docker.asc"), self._read("docker.asc") + b"junk\n"):
+            self.assertEqual(self.check(self._tmp(data)).returncode, 10)
+
+    def test_missing_end_or_bad_checksum_refused(self) -> None:
+        d = self._read("docker.asc")
+        no_end = b"\n".join(x for x in d.split(b"\n") if not x.startswith(b"-----END"))
+        self.assertEqual(self.check(self._tmp(no_end)).returncode, 10)
+        lines = d.split(b"\n")
+        ci = max(i for i, x in enumerate(lines) if x.startswith(b"="))
+        lines[ci] = b"=AAAA"
+        self.assertEqual(self.check(self._tmp(b"\n".join(lines))).returncode, 10)
+
+    def test_binary_refused_cleanly(self) -> None:
+        p = self.check(self._tmp(b"\xff\xfe\x00\x99binary\xc3\x28"))
+        self.assertEqual(p.returncode, 10)
+        self.assertIn("docker-key mismatch", p.stdout)
+        self.assertNotIn("Traceback", p.stderr)
+
+    def test_blank_lines_around_and_crlf_accepted(self) -> None:
+        d = self._read("docker.asc")
+        self.assertEqual(self.check(self._tmp(b"\n\n" + d.replace(b"\n", b"\r\n") + b"\n\n")).returncode, 0)
+
     def test_install_path_checks_before_trusting(self) -> None:
         src = open(SCRIPT).read()
         i = src.index("def ensure_docker():")
         body = src[i:src.index("\ndef ", i + 10)]
-        self.assertLess(body.index("openpgp_fpr("), body.index("os.replace(key + \".new\", key)"))
+        self.assertLess(body.index("key_file_fpr("), body.index("os.replace(key + \".new\", key)"))
         self.assertLess(body.index("os.replace(key + \".new\", key)"), body.index("sources.list.d/docker.list"))
 
 
