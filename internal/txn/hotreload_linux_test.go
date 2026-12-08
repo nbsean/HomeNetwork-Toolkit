@@ -29,6 +29,7 @@ type ctlRec struct {
 	ver   string
 	puts  int
 	rules int
+	subs  string // v2.4.0: /providers/proxies body
 }
 
 func (c *ctlRec) call(method, path, data string) string {
@@ -44,6 +45,8 @@ func (c *ctlRec) call(method, path, data string) string {
 		return "{}\n" + c.ver
 	case path == "/providers/rules":
 		return strings.Repeat(`{"behavior":"domain"}`, c.rules) + "\n200"
+	case path == "/providers/proxies" && c.subs != "":
+		return c.subs + "\n200"
 	}
 	return "\n404"
 }
@@ -116,6 +119,35 @@ func TestHotReloadSuccessNoRestart(t *testing.T) {
 	}
 	if !strings.Contains(s.text(), "热重载完成") || c.puts != 1 {
 		t.Fatalf("calls %v\n%s", c.calls, s.text())
+	}
+}
+
+// v2.4.0: after a hot reload the LKG copy follows what the core reports: a
+// provider with nodes is copied (any format), one with 0 nodes is not.
+func TestHotReloadRefreshesLKGFromTheCore(t *testing.T) {
+	b, gen, run := hotBox(t)
+	pdir := filepath.Join(b.oc, "proxy_provider")
+	os.MkdirAll(pdir, 0o700)
+	os.WriteFile(filepath.Join(pdir, "sub_a.yaml"), []byte("dHJvamFuOi8vcEAyMDMuMC4xMTMuOTo0NDMjSEsK\n"), 0o600)
+	os.WriteFile(filepath.Join(pdir, "sub_b.yaml"), []byte("proxies: []\n"), 0o600)
+	c := &ctlRec{putOK: true, revOK: true, ver: "200",
+		subs: `{"providers":{"sub_a":{"vehicleType":"HTTP","proxies":[{"name":"x","alive":true}]},"sub_b":{"vehicleType":"HTTP","proxies":[]},"default":{"proxies":[]}}}`}
+	e, s := hotEngine(b, run, c)
+	e.GenerationID = gen
+	e.Verify = func(context.Context, string, runtime.CoreIdentity) bool { return true }
+	nextGen, _ := os.ReadFile(filepath.Join(compiler.StagingDir(b.staging), "generations", gen, compiler.ConfigName))
+	c.rules = strings.Count(string(nextGen), "\n    behavior: ")
+	code := e.Apply(context.Background())
+	e.Close()
+	if code != ExitOK {
+		t.Fatalf("hot apply: %d\n%s", code, s.text())
+	}
+	lkg := filepath.Join(b.sec, ".lkg")
+	if got, _ := os.ReadFile(filepath.Join(lkg, "sub_a.yaml")); !strings.HasPrefix(string(got), "dHJvamFu") {
+		t.Fatalf("the cache the core runs on must be backed up\n%s", s.text())
+	}
+	if _, err := os.Stat(filepath.Join(lkg, "sub_b.yaml")); err == nil {
+		t.Fatal("a provider with 0 nodes must not be backed up")
 	}
 }
 

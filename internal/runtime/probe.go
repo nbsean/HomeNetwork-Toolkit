@@ -71,6 +71,9 @@ func (p ProbeEnv) ProbeOnce(ctx context.Context, explicitCfg string) (CoreIdenti
 	if !r.allOK {
 		return CoreIdentity{}, false
 	}
+	if p.SubNodes != nil {
+		p.SubNodes(SubNodeCounts(apBody))
+	}
 	return r.id, true
 }
 

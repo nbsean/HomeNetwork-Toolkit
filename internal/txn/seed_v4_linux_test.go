@@ -76,23 +76,42 @@ func TestReadSeedRefusesSymlinkAndOversize(t *testing.T) {
 
 func TestLKGUsesProxyProvider(t *testing.T) {
 	b, e, s := lkgBox(t)
+	// v2.4.0: a base64 link list (not YAML) is a valid cache when the core reports nodes for it
+	const b64 = "dHJvamFuOi8vcHdAMjAzLjAuMTEzLjk6NDQzI0hLJTIwMDEK\n"
 	os.WriteFile(pp(b, "sub_a.yaml"), []byte(seedValid), 0o600)
+	os.WriteFile(pp(b, "sub_b.yaml"), []byte(b64), 0o600)
+	os.WriteFile(pp(b, "sub_c.yaml"), []byte(seedValid), 0o600)                // the core reports 0 nodes: not copied
 	os.WriteFile(filepath.Join(b.sec, "sub_z.yaml"), []byte(seedValid), 0o600) // not a cache dir
-	e.saveLKG()
+	e.saveLKG(map[string]int{"sub_a": 2, "sub_b": 1, "sub_c": 0, "sub_z": 3, "../x": 1})
 	lkg := filepath.Join(b.sec, ".lkg")
 	if got, _ := os.ReadFile(filepath.Join(lkg, "sub_a.yaml")); string(got) != seedValid {
 		t.Fatalf("LKG not saved from proxy_provider:\n%s", s.text())
 	}
-	if _, err := os.Stat(filepath.Join(lkg, "sub_z.yaml")); err == nil {
-		t.Fatal("LKG must not read sec_providers/")
+	if got, _ := os.ReadFile(filepath.Join(lkg, "sub_b.yaml")); string(got) != b64 {
+		t.Fatal("a base64 subscription the core runs on must be backed up")
 	}
-	if !strings.Contains(s.text(), "已备份 1 份有效订阅缓存至 LKG 目录") {
+	for _, n := range []string{"sub_c.yaml", "sub_z.yaml", "x.yaml"} {
+		if _, err := os.Stat(filepath.Join(lkg, n)); err == nil {
+			t.Fatalf("%s must not be backed up", n)
+		}
+	}
+	if !strings.Contains(s.text(), "已备份 2 份已被内核验证的订阅缓存至 LKG 目录") {
 		t.Fatalf("LKG log line:\n%s", s.text())
 	}
+	// restore: a missing and an empty cache come back; a non-empty one (any format) is the core's own
 	os.Remove(pp(b, "sub_a.yaml"))
+	os.WriteFile(pp(b, "sub_b.yaml"), nil, 0o600)
+	os.WriteFile(filepath.Join(lkg, "sub_c.yaml"), []byte(seedValid), 0o600)
+	os.WriteFile(pp(b, "sub_c.yaml"), []byte("proxies: []\n"), 0o600)
 	e.restoreLKGIfBroken()
 	if got, _ := os.ReadFile(pp(b, "sub_a.yaml")); string(got) != seedValid {
 		t.Fatalf("LKG not restored into proxy_provider:\n%s", s.text())
+	}
+	if got, _ := os.ReadFile(pp(b, "sub_b.yaml")); string(got) != b64 {
+		t.Fatal("an empty cache is restored")
+	}
+	if got, _ := os.ReadFile(pp(b, "sub_c.yaml")); string(got) != "proxies: []\n" {
+		t.Fatal("a non-empty cache is never replaced")
 	}
 	if fi, _ := os.Stat(pp(b, "sub_a.yaml")); fi.Mode().Perm() != 0o600 {
 		t.Fatal("restored cache must be 0600")

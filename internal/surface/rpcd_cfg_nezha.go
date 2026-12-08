@@ -50,7 +50,7 @@ func runNezhaStatus(_ map[string]any) map[string]any {
 	}
 	list := []any{}
 	for _, id := range sec.Whitelist {
-		list = append(list, vpsStatus(st, id))
+		list = append(list, vpsStatus(st, id, v.Loaded.Doc)) // v2.4.0: the config is read once per request
 	}
 	out["vps"] = list
 	return out
@@ -82,7 +82,7 @@ func discoveredMeta(id int, doc map[string]any) map[string]any {
 
 // vpsStatus is one whitelisted VPS: the cached state when present (never
 // pulled: unknown), plus whether a cached export still validates.
-func vpsStatus(st nezha.State, id int) map[string]any {
+func vpsStatus(st nezha.State, id int, doc map[string]any) map[string]any {
 	e, ok := st.Find(id)
 	if !ok {
 		e = nezha.VPS{VPSID: id, Status: nezha.StatusUnknown, Reason: "never_pulled"}
@@ -91,9 +91,9 @@ func vpsStatus(st nezha.State, id int) map[string]any {
 	return map[string]any{
 		"vps_id": id, "status": e.Status, "reason": nullable(e.Reason),
 		"last_pull_at": nullable(e.LastPullAt), "last_ok_at": nullable(e.LastOKAt),
-		"export_available": err == nil && reject == "", "export_reject": nullable(e.Reject), "export": exportView(id, e.Export, readCfgView().Loaded.Doc),
-		"discovered": discoveredMeta(id, readCfgView().Loaded.Doc),     // v2.2.0
-		"nodes":      nodesView(id, e.Nodes, readCfgView().Loaded.Doc), // v2.3.0: every node of the VPS (no credential)
+		"export_available": err == nil && reject == "", "export_reject": nullable(e.Reject), "export": exportView(id, e.Export, doc),
+		"discovered": discoveredMeta(id, doc),     // v2.2.0
+		"nodes":      nodesView(id, e.Nodes, doc), // v2.3.0: every node of the VPS (no credential)
 	}
 }
 

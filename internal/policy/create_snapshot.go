@@ -253,15 +253,14 @@ func (j *snapshotJob) buildAndPublish(ancestors []string, items []snapshotItem, 
 	if res, ok := j.selfCheck(p, restoreRoot); !ok {
 		return res
 	}
-	for _, step := range []func() error{
-		func() error { return os.Rename(p.tmpArch, p.finalArch) },
-		func() error { return os.Chmod(p.finalArch, 0o600) },
-		func() error { return os.Rename(p.tmpSha, p.finalSha) },
-		func() error { return os.Chmod(p.finalSha, 0o600) },
-	} {
-		if err := step(); err != nil {
-			return fail(err)
-		}
+	// v2.4.0: the checksum is published first, then the archive: a reader never
+	// sees an archive without its checksum (both temps are already 0600)
+	if err := os.Rename(p.tmpSha, p.finalSha); err != nil {
+		return fail(err)
+	}
+	if err := os.Rename(p.tmpArch, p.finalArch); err != nil {
+		_ = os.Remove(p.finalSha)
+		return fail(err)
 	}
 	success = true
 	return Result{OutText: p.finalArch + "\n", ErrText: j.stderr.String()}

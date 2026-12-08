@@ -18,9 +18,9 @@ func (e *Engine) BackupList() int {
 		return ExitOK
 	}
 	e.Out("[backup-mgr] === 快照列表 (" + e.Env.BackupDir + ") ===\n")
-	files := e.snapshotsNewestFirst("*.tar.gz")
+	files := e.snapshotsNewestFirst()
 	if len(files) == 0 {
-		e.Out("[backup-mgr] 暂无 .tar.gz 快照文件\n")
+		e.Out("[backup-mgr] 暂无快照文件\n")
 	}
 	for _, f := range files {
 		st, err := os.Stat(f.path)
@@ -67,29 +67,27 @@ func (e *Engine) BackupPrune(keep int) int {
 		e.Out("[backup-mgr] 备份目录不存在，无需清理\n")
 		return ExitOK
 	}
-	files := e.snapshotsNewestFirst("*.tar.gz")
+	files := e.snapshotsNewestFirst()
 	if len(files) <= keep {
 		e.Out("[backup-mgr] 当前共 " + strconv.Itoa(len(files)) + " 份快照（<= 保留数 " + strconv.Itoa(keep) + "），无需清理。\n")
 		return ExitOK
 	}
 	protected := e.protectedRefs()
-	kept := 0
 	for _, f := range files {
-		base := filepath.Base(f.path)
-		if protected[base] {
+		if base := filepath.Base(f.path); protected[base] {
 			e.Out("[backup-mgr] 受保护快照（pending/last 引用），跳过清理: " + base + "\n")
-			kept++
+		}
+	}
+	code := ExitOK
+	for _, f := range e.pruneList(keep) {
+		if !removeSnapshot(f.path) {
+			e.Err("[backup-mgr][ERR] 删除旧快照失败: " + f.path)
+			code = ExitErr
 			continue
 		}
-		if kept < keep {
-			kept++
-			continue
-		}
-		_ = os.Remove(f.path)
-		_ = os.Remove(f.path + ".sha256")
 		e.Out("[backup-mgr] 已清理旧快照: " + f.path + "\n")
 	}
-	return ExitOK
+	return code
 }
 
 func humanSize(n int64) string {

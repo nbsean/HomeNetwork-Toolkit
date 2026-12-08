@@ -77,7 +77,7 @@ func TestCLILocateCfg(t *testing.T) {
 // rejects a tampered one, prune keeps the newest N and never a protected one.
 func TestCLIBackupNative(t *testing.T) {
 	b := newCLIBox(t)
-	if o, _, c := cliRun(t, b.env, "backup", "list"); c != 0 || !strings.Contains(o, "暂无 .tar.gz 快照文件") {
+	if o, _, c := cliRun(t, b.env, "backup", "list"); c != 0 || !strings.Contains(o, "暂无快照文件") {
 		t.Fatalf("empty list: rc=%d %q", c, o)
 	}
 	snapRoot := filepath.Join(b.root, "sr")

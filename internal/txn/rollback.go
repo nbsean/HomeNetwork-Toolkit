@@ -86,8 +86,13 @@ func (e *Engine) selectImplicit(unfinished bool) (string, int, bool) {
 		}
 		snap = e.backup(ref)
 	default:
-		if files := e.snapshotsNewestFirst("openclash-backup-*.tar.gz"); len(files) > 0 {
-			snap = files[0].path
+		// v2.4.0: no marker names a snapshot: the newest one that has its checksum
+		// (an archive published without one is skipped, never restored unverified)
+		for _, f := range e.snapshotsNewestFirst() {
+			if isFile(f.path + ".sha256") {
+				snap = f.path
+				break
+			}
 		}
 	}
 	if snap == "" || !isFile(snap) {
