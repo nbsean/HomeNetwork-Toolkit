@@ -519,7 +519,7 @@
     opts = opts || {};
     return api.startTask(method, params).then((r) => {
       if (S.taskUnsub) S.taskUnsub();
-      S.activeTask = { title: title, method: method, phase: '已提交', state: 'running', wire: 'queued',
+      S.activeTask = { id: r.task_id, title: title, method: method, phase: '已提交', state: 'running', wire: 'queued',
         elapsed: 0, timeout: 0, logs: [], logExpanded: false, result: null, note: null };
       renderTaskBanner(); renderDirtyBar(); lockTaskButtons();
       S.taskUnsub = api.subscribeTask(r.task_id, (snap, err) => {
@@ -534,7 +534,9 @@
           S.taskUnsub = null;
           if (snap.action === 'vps_renew') S.lastRenew = { state: snap.state, result_code: snap.result_code, reason: snap.reason, at: new Date().toISOString().slice(0, 16).replace('T', ' ') };
           /* v2.4.x: the refresh first, so onDone sees the state the task produced */
-          refreshAfterTask().then(() => { if (opts.onDone) opts.onDone(snap); renderTaskBanner(); });
+          /* the deferred part belongs to this task: a newer task's banner is left alone */
+          const mine = () => !!S.activeTask && S.activeTask.id === r.task_id;
+          refreshAfterTask().then(() => { if (opts.onDone) opts.onDone(snap, mine()); if (mine()) renderTaskBanner(); });
         }
         renderTaskBanner(); renderDirtyBar(); lockTaskButtons();
         if (opts.onUpdate) opts.onUpdate(snap);
@@ -575,9 +577,9 @@
     if (d) d.addEventListener('click', () => { S.activeTask = null; renderTaskBanner(); });
   }
   /* v2.4.x: a lasting summary of a finished task in the banner (until closed); items: [{ text, bad }] */
-  function setTaskNote(items) {
+  function setTaskNote(items, taskId) {
     const t = S.activeTask;
-    if (!t) return;
+    if (!t || (taskId && t.id !== taskId)) return;
     items = items.filter(x => x && x.text);
     t.note = items.length ? { cls: items.some(x => x.bad) ? 'red' : (items.some(x => x.warn) || t.state !== 'ok' ? 'amber' : 'green'), items: items } : null;
     renderTaskBanner();
@@ -787,7 +789,8 @@
               openAttribution(snap.result);
             } else {
               S.lastFailure = null;
-              S.draft = null;            // re-cloned from fresh intent in refreshAfterTask
+              S.draft = S.saved ? clone(S.saved) : null;   // onDone runs after the refresh: S.saved is the applied intent
+              render();
               if (snap.state === 'ok') toast('已应用 ' + cand);
               else if (snap.reason && REASON_ZH[snap.reason]) openModal('应用未成功 · 需要人工处理',
                 '<div class="notice red"><span><strong>' + esc(snap.result_code || snap.state) + '</strong>：' + esc(reasonText(snap.reason)) + '</span></div>' +

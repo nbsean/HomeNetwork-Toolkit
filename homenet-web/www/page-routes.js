@@ -210,9 +210,10 @@
     /* v2.4.x: no re-render while an IME composes (it would break the pinyin); filter once the word is in */
     if (rq) {
       const apply = () => { RF.q = rq.value; const p = rq.selectionStart; render(); const n = $('ruleQ'); if (n) { n.focus(); n.setSelectionRange(p, p); } };
-      rq.addEventListener('compositionstart', () => { RF.ime = true; });
-      rq.addEventListener('compositionend', () => { RF.ime = false; apply(); });
-      rq.addEventListener('input', (e) => { if (!RF.ime && !e.isComposing) apply(); });
+      let ime = false;   /* per element: a field rebuilt during a composition starts clean */
+      rq.addEventListener('compositionstart', () => { ime = true; });
+      rq.addEventListener('compositionend', () => { ime = false; apply(); });
+      rq.addEventListener('input', (e) => { if (!ime && !e.isComposing) apply(); });
     }
     if (rt) rt.addEventListener('change', () => { RF.t = rt.value; render(); });
     if (rm) rm.addEventListener('click', () => { RF.open = true; render(); });

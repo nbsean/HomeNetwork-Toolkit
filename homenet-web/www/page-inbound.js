@@ -205,7 +205,7 @@
         const a = document.createElement('a');
         a.href = url; a.download = 'homenet-' + ln.id + '.yaml';
         document.body.appendChild(a); a.click(); a.remove();
-        URL.revokeObjectURL(url);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);   /* Safari reads the URL after click() returns */
       });
     }
     openModal('导出客户端配置：' + ln.label, '<div class="card-sub">正在生成…</div>',

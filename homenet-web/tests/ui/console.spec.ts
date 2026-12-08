@@ -2071,3 +2071,76 @@ test('v2.4.x task note levels: a reminder is amber, a node that is down is red',
   await page.click('#mnGo');
   await expect(page.locator('#taskNote')).toHaveClass(/red/, { timeout: 15000 });
 });
+
+/* ---------------------------------------------------------------- v2.4.x review fixes */
+test('v2.4.x after an apply the draft is rebuilt at once: 常规设置 → 编辑 opens without an error', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await reset(page);
+  await login(page, { hash: '#/routes' });
+  await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
+  await page.click('#btnValidateApply');
+  await page.check('#chkSpofAck');
+  await page.click('#vaApplyNow');
+  await expect(page.locator('.task-banner.ok')).toBeVisible();
+  await expect(page.locator('#toastHost')).toContainText('已应用');
+  await page.click('#btnGeneral');                           // still on the routes page, no navigation
+  await expect(page.locator('#genSave')).toBeVisible();
+  await expect(page.locator('#dirtyBarHost')).toBeEmpty();
+  expect(errors).toEqual([]);
+});
+
+test('v2.4.x a late refresh of task A never writes its note into the banner of task B', async ({ page }) => {
+  await reset(page, { caps: true, nodesCdn: true });
+  await login(page, { hash: '#/maintenance' });
+  /* hold back the post-task status read of task A */
+  let hold = true, release: () => void = () => {};
+  const held = new Promise<void>((res) => { release = res; });
+  await page.route('**/ubus', async (route) => {
+    const b = route.request().postData() || '';
+    if (hold && b.includes('"homenet","status"')) { hold = false; await held; }
+    await route.continue();
+  });
+  await page.click('.btn-mn-add[data-id="7"]');
+  await page.fill('#mnF_name', 'na');
+  await page.fill('#mnF_sni', 'www.example.com');
+  await page.fill('#mnPat', 'nzp_' + 'a'.repeat(24));
+  await page.click('#mnGo');
+  await expect(page.locator('.task-banner')).toHaveAttribute('data-wire', 'succeeded', { timeout: 15000 });
+  await expect(page.locator('#taskNote')).toHaveCount(0);       // A's note waits for its refresh
+  await page.click('#btnDismissTask');
+  await page.click('#btnPull');                                 // task B
+  await expect(page.locator('.task-title-row')).toContainText('拉取节点状态');
+  release();
+  await page.waitForTimeout(1500);
+  await expect(page.locator('.task-title-row')).toContainText('拉取节点状态');
+  await expect(page.locator('#taskNote')).toHaveCount(0);       // A's CDN note did not land in B's banner
+});
+
+test('v2.4.x rule search: a re-render during a composition leaves the new field working', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  for (let i = 0; i < 8; i++) {
+    await page.click('#btnAddRule');
+    await page.fill('#ruleValue', 'r' + i + '.example.invalid');
+    await page.click('#ruleSave');
+  }
+  await page.locator('#ruleQ').dispatchEvent('compositionstart');
+  await page.goto('/#/overview');                                // a re-render replaces the field mid-composition
+  await page.goto('/#/routes');
+  await page.locator('#ruleQ').pressSequentially('r3');
+  await expect(page.locator('#cardRules .rule-row')).toHaveCount(1);
+});
+
+test('v2.4.x YAML download keeps the object URL until the download has started', async ({ page }) => {
+  await reset(page);
+  await login(page, { hash: '#/inbound' });
+  await page.locator('.btn-exp').first().click();
+  await page.click('[data-t="yaml"]');
+  await page.evaluate(() => { (window as any).__rev = []; const o = URL.revokeObjectURL; URL.revokeObjectURL = (u: string) => { (window as any).__rev.push(u); o(u); }; });
+  const dl = page.waitForEvent('download');
+  await page.click('#btnDlYaml');
+  await dl;
+  expect(await page.evaluate(() => (window as any).__rev.length)).toBe(0);
+  await expect.poll(() => page.evaluate(() => (window as any).__rev.length), { timeout: 3000 }).toBe(1);
+});
