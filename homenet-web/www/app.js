@@ -133,6 +133,8 @@
     taskUnsub: null,
     lastRenew: null,        // latest task_start_acme_renew result read through task_status (memory only)
     lastFailure: null,
+    routesMore: false,
+    routesNodesMore: false,
     enums: {}               // intent_get enums: the backend's closed value tables (form options)
   };
 
@@ -231,7 +233,7 @@
   };
   /* task failure reasons (task_status.reason) */
   const REASON_ZH = {
-    action_busy: '该 VPS 有其他操作正在进行，请稍后再试',
+    action_busy: '该服务器有其他操作正在进行，请稍后再试',
     not_configured: '尚未完成节点面板配置',
     stale_generation: '预检结果已过期，请重新检查',
     /* v1.5.0: settled-health reasons of a failed recovery / rollback */
@@ -269,7 +271,7 @@
   /* v2.3.0: missing_dependency:<a,b> from a VPS script's dependency check */
   function reasonText(r) {
     if (r && /^(whoami|server_list)_/.test(r)) return '读取节点面板失败（' + r + '）';
-    if (r && /^missing_dependency:/.test(r)) return 'VPS 缺少依赖：' + r.slice(19).split(',').join('、') + '（未做任何改动；安装后重试）';
+    if (r && /^missing_dependency:/.test(r)) return '服务器缺少依赖：' + r.slice(19).split(',').join('、') + '（未做任何改动；安装后重试）';
     return r ? (REASON_ZH[r] || r) : '';
   }
   /* v4 compile findings that block a pre-check (code@path in the "[ERR] v4 编译未通过" log line) */

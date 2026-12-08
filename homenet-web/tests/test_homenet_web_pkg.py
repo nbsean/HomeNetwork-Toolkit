@@ -302,13 +302,13 @@ class TestHomenetWebPackage(unittest.TestCase):
         self.assertIn("S.status.contract >= 3", app)  # contract 3 gate (never an equality)
         self.assertIn("探测间隔下限 600 秒", app)
         self.assertIn("url-test 容差 100", app)
-        for s in ("lazy: true", "timeout 5000 ms", "max-failed-times 5"):
+        for s in ("延迟加载", "5 秒超时", "失败 5 次切换", "错峰探测"):
             self.assertIn(s, app)
         for gone in ("超时 8 s", "失败 3 次", "TCP 并发"):
             self.assertNotIn(gone, app)
         self.assertIn("技术详情", app)
         self.assertNotRegex(app, r"'contract ' \+")
-        self.assertIn("该 VPS 有其他操作正在进行，请稍后再试", app)
+        self.assertIn("该服务器有其他操作正在进行，请稍后再试", app)
         self.assertIn('id="inpUser" value="root"', app)
         self.assertIsNone(re.search(r"(?:S\.status|\bst|\bstatus\(\))\.acme\b|[\x27\"]acme_status", app), "status.acme must not be read")
         css = _read(os.path.join(WWW, "app.css"))

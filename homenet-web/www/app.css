@@ -1055,3 +1055,12 @@ body[data-theme="argon-dark"] { color-scheme: dark; }
 .task-note li.warn { color: var(--amber); font-weight: 600; }
 /* white text on the dark-theme red was 3.8:1; the action button uses the deeper red (4.8:1) */
 body[data-theme="argon-dark"] .btn.danger { background: #dc2626; border-color: #dc2626; }
+/* collapsible self-node list inside pools card & inbound empty-state prompt */
+.nodes-more { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.nodes-more > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--text-2); user-select: none; }
+.nodes-more > summary::-webkit-details-marker { display: none; }
+.nodes-more > summary::before { content: "▸"; font-size: 11px; color: var(--text-3); transition: transform .15s; }
+.nodes-more[open] > summary::before { transform: rotate(90deg); }
+.nodes-more[open] > summary { margin-bottom: 6px; }
+.empty-card { text-align: center; border-style: dashed; padding: 26px 22px; }
+.empty-title { font-size: 15px; font-weight: 600; color: var(--text); margin-bottom: 6px; }

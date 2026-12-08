@@ -20,32 +20,39 @@
             '<button type="button" class="btn sm" id="btnAddLn"' + (ib.listeners.length >= 4 ? ' disabled' : '') + '>+ 添加入口</button>' +
             '<label class="switch"><input type="checkbox" id="chkInbound" aria-label="启用外部回连"' + (ib.enabled ? ' checked' : '') + '><span class="switch-track"></span></label></div></div>' +
         '</section>' +
-        '<section class="listener-grid' + (ib.enabled ? '' : ' dimmed') + '">' +
-          ib.listeners.map((ln, i) => {
-            const wan = ln.mode === 'local' ? '<span class="pill">WAN：无需暴露</span>'
-              : '<span class="pill amber">需在防火墙手动放行</span>';
-            return '<div class="listener-card"><div>' +
-              '<div class="card-title-row" style="justify-content:space-between;margin-bottom:10px;"><div class="card-title-row"><h3 class="card-title">' + esc(ln.label) + '</h3>' +
-                '<span class="pill ' + (ln.mode === 'public' ? 'amber' : 'accent') + '">' + (ln.mode === 'public' ? '公网直连' : '本地 / VPN') + '</span></div>' + wan + '</div>' +
-              '<div class="listener-meta-grid">' +
-                '<div><span class="listener-meta-label">监听地址与端口</span><span class="mono">' + esc(ln.bind) + ':' + esc(ln.port) + '</span></div>' +
-                '<div><span class="listener-meta-label">传输协议</span>' + esc(PROTO_ZH[ln.protocol] || ln.protocol) + '</div>' +
-                '<div><span class="listener-meta-label">分流模式</span>' + (ln.routing === 'split_isolated' ? '完整分流并隔离管理口' : '仅回家直连') + '</div>' +
-                '<div><span class="listener-meta-label">外部访问入口</span>' + (ln.endpoint_masked ? '<span class="mono">' + esc(ln.endpoint_masked) + '</span>' : '<span>导出时临时填写</span>') + '</div>' +
-              '</div></div>' +
-              '<div>' + (ln.has_cred ? '' : '<div class="field-hint" id="rotHint' + i + '" style="text-align:right;margin:0 0 6px;">该入站未保存凭据引用，无法轮换</div>') +
-              '<div class="item-actions" style="justify-content:flex-end;">' +
-                '<button type="button" class="btn ghost danger-text sm btn-del-ln" data-idx="' + i + '">删除</button>' +
-                '<button type="button" class="btn sm btn-edit-ln" data-idx="' + i + '">编辑</button>' +
-                '<button type="button" class="btn primary sm btn-exp" data-idx="' + i + '">导出 / 扫码</button>' +
-                '<button type="button" class="btn sm btn-rot" data-idx="' + i + '"' + (ln.has_cred ? '' : ' disabled aria-describedby="rotHint' + i + '"') + '>轮换密钥</button>' +
-              '</div></div></div>';
-          }).join('') +
-        '</section>' +
+        (ib.listeners.length
+          ? '<section class="listener-grid' + (ib.enabled ? '' : ' dimmed') + '">' +
+              ib.listeners.map((ln, i) => {
+                const wan = ln.mode === 'local' ? '<span class="pill">WAN：无需暴露</span>'
+                  : '<span class="pill amber">需在防火墙手动放行</span>';
+                return '<div class="listener-card"><div>' +
+                  '<div class="card-title-row" style="justify-content:space-between;margin-bottom:10px;"><div class="card-title-row"><h3 class="card-title">' + esc(ln.label) + '</h3>' +
+                    '<span class="pill ' + (ln.mode === 'public' ? 'amber' : 'accent') + '">' + (ln.mode === 'public' ? '公网直连' : '本地 / VPN') + '</span></div>' + wan + '</div>' +
+                  '<div class="listener-meta-grid">' +
+                    '<div><span class="listener-meta-label">监听地址与端口</span><span class="mono">' + esc(ln.bind) + ':' + esc(ln.port) + '</span></div>' +
+                    '<div><span class="listener-meta-label">传输协议</span>' + esc(PROTO_ZH[ln.protocol] || ln.protocol) + '</div>' +
+                    '<div><span class="listener-meta-label">分流模式</span>' + (ln.routing === 'split_isolated' ? '完整分流并隔离管理口' : '仅回家直连') + '</div>' +
+                    '<div><span class="listener-meta-label">外部访问入口</span>' + (ln.endpoint_masked ? '<span class="mono">' + esc(ln.endpoint_masked) + '</span>' : '<span>导出时临时填写</span>') + '</div>' +
+                  '</div></div>' +
+                  '<div>' + (ln.has_cred ? '' : '<div class="field-hint" id="rotHint' + i + '" style="text-align:right;margin:0 0 6px;">该入站未保存凭据引用，无法轮换</div>') +
+                  '<div class="item-actions" style="justify-content:flex-end;">' +
+                    '<button type="button" class="btn ghost danger-text sm btn-del-ln" data-idx="' + i + '">删除</button>' +
+                    '<button type="button" class="btn sm btn-edit-ln" data-idx="' + i + '">编辑</button>' +
+                    '<button type="button" class="btn primary sm btn-exp" data-idx="' + i + '">导出 / 扫码</button>' +
+                    '<button type="button" class="btn sm btn-rot" data-idx="' + i + '"' + (ln.has_cred ? '' : ' disabled aria-describedby="rotHint' + i + '"') + '>轮换密钥</button>' +
+                  '</div></div></div>';
+              }).join('') +
+            '</section>'
+          : '<section class="card empty-card" id="inboundEmpty">' +
+              '<div class="empty-title">尚无外部回连入口</div>' +
+              '<div class="card-sub">点击下方或右上角「+ 添加入口」创建入站协议并「检查并生效」后，每个入口卡片上都会显示「导出 / 扫码」与「轮换密钥」按钮。</div>' +
+              '<div class="btn-row" style="justify-content:center;margin-top:12px;"><button type="button" class="btn primary sm" id="btnAddLnEmpty">+ 添加第一个入口</button></div>' +
+            '</section>') +
       '</div>';
     $('chkInbound').addEventListener('change', (e) => { ib.enabled = e.target.checked; render(); });
     $('btnLanAllow').addEventListener('click', openLanAllow);
     $('btnAddLn').addEventListener('click', () => openListener(-1));
+    const addEmpty = $('btnAddLnEmpty'); if (addEmpty) addEmpty.addEventListener('click', () => openListener(-1));
     document.querySelectorAll('.btn-edit-ln').forEach(b => b.addEventListener('click', () => openListener(Number(b.dataset.idx))));
     document.querySelectorAll('.btn-del-ln').forEach(b => b.addEventListener('click', () => {
       const ln = ib.listeners[Number(b.dataset.idx)];

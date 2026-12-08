@@ -4,10 +4,18 @@ import { test, expect, Page, Request } from '@playwright/test';
 
 const PASS = 'qa-fixture-pw';
 
-/* v2.4.x: CA fingerprint, geodata, console entry and credentials sit in the collapsed "更多维护项" group */
+/* v2.4.x: low-frequency groups collapsed in memory only */
 async function openMore(page: Page) {
   const d = page.locator('#maintMore');
   if (await d.count() && !(await d.evaluate((e) => (e as HTMLDetailsElement).open))) await page.click('#maintMore > summary');
+}
+async function openRoutesMore(page: Page) {
+  const d = page.locator('#routesMore');
+  if (await d.count() && !(await d.evaluate((e) => (e as HTMLDetailsElement).open))) await page.click('#routesMore > summary');
+}
+async function openNodesMore(page: Page) {
+  const d = page.locator('#routesNodesMore');
+  if (await d.count() && !(await d.evaluate((e) => (e as HTMLDetailsElement).open))) await page.click('#routesNodesMore > summary');
 }
 async function reset(page: Page, over: Record<string, unknown> = {}) {
   await page.request.post('/__ctl/reset', { data: over });
@@ -183,12 +191,13 @@ test('capabilities gating: capabilities show the optional controls', async ({ pa
 
 test('weak preset copy: interval floor + url-test tolerance, v4 defaults shown separately', async ({ page }) => {
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   const weak = page.locator('label.check-pill', { has: page.locator('input[value="weak"]') });
   await expect(weak).toContainText('探测间隔下限 600 秒');
   await expect(weak).toContainText('url-test 容差 100');
   for (const gone of ['超时 8 s', '失败 3 次', 'TCP']) await expect(weak).not.toContainText(gone);
   const defs = page.locator('#presetDefaults');
-  for (const s of ['lazy: true', 'timeout 5000 ms', 'max-failed-times 5', '错峰']) await expect(defs).toContainText(s);
+  for (const s of ['延迟加载', '5 秒超时', '失败 5 次切换', '错峰探测']) await expect(defs).toContainText(s);
   await weak.click();
   await expect(page.locator('#brandPill')).toHaveText('有待应用');
 });
@@ -216,8 +225,8 @@ test('ACME status comes from capabilities + node export + renew task result', as
   await page.locator('.btn-renew').first().click();
   await page.fill('#rnPat', 'nzp_qa-canary-renew-0123456789');
   await page.click('#rnGo');
-  await expect(page.locator('.task-banner')).toContainText('该 VPS 有其他操作正在进行，请稍后再试');
-  await expect(page.locator('#acmeState')).toContainText('该 VPS 有其他操作正在进行，请稍后再试');
+  await expect(page.locator('.task-banner')).toContainText('该服务器有其他操作正在进行，请稍后再试');
+  await expect(page.locator('#acmeState')).toContainText('该服务器有其他操作正在进行，请稍后再试');
   expect(calls).not.toContain('acme');
   expect(calls.filter((m) => /acme/.test(m || ''))).toEqual(['task_start_acme_renew']);
 });
@@ -242,6 +251,7 @@ test('apply flow: intent_set -> sync -> render_report -> apply with generation_i
     if (b.params?.[1] === 'homenet') sent.push({ m: b.params[2], p: b.params[3] });
   });
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
   await page.click('#btnValidateApply');
   await expect(page.locator('#vaApplyNow')).toBeVisible();
@@ -323,6 +333,7 @@ test('A2 drift: save + sync without apply, then reload shows "尚未生效", not
   await login(page);
   await expect(page.locator('#driftRun')).toHaveText('已生效（与运行中一致）');
   await page.goto('/#/routes');
+  await openRoutesMore(page);
   await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
   await page.goto('/#/overview');
   await expect(page.locator('#driftDraft')).toHaveText(/^\d+ 项未保存改动$/);
@@ -586,6 +597,7 @@ test('end to end: login -> overview -> routes edit -> check and apply -> task ba
   await expect(page.locator('#brandPill')).toHaveText('运行中');
   await page.click('.nav-tab[data-tab="routes"]');
   await expect(page).toHaveURL(/#\/routes$/);
+  await openRoutesMore(page);
   await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
   await expect(page.locator('#brandPill')).toHaveText('有待应用');
   await page.click('#btnValidateApply');
@@ -663,6 +675,7 @@ async function saveAndCapture(page: Page) {
 
 test('B1 general: IPv6 off -> on is the only change written; untouched keys round-trip byte-for-byte', async ({ page }) => {
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await expect(page.locator('#cardGeneral')).toContainText('IPv6 关');
   await page.click('#btnGeneral');
   await expect(page.locator('#gen0')).not.toBeChecked();
@@ -680,6 +693,7 @@ test('B1 general: IPv6 off -> on is the only change written; untouched keys roun
 
 test('B1 general: options come from intent_get enums; absent keys are not invented', async ({ page }) => {
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await page.click('#btnGeneral');
   expect(await page.locator('#gen1 option').evaluateAll((o) => o.map((x) => (x as HTMLOptionElement).value))).toEqual(['memconservative', 'standard']);
   expect(await page.locator('#gen2 option').evaluateAll((o) => o.map((x) => (x as HTMLOptionElement).value))).toEqual(['off', 'strict', 'always']);
@@ -693,6 +707,7 @@ test('B1 general: options come from intent_get enums; absent keys are not invent
 
 test('B1 general: an out-of-range interval is refused in the form and nothing is saved', async ({ page }) => {
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await page.click('#btnGeneral');
   await page.fill('#gen3', '30');
   await page.click('#genSave');
@@ -710,6 +725,7 @@ test('B1 general: cancel discards; layout fits at 1440x900 and 390x844 in both t
       const page = await browser.newPage({ viewport: { width: w, height: h } }); // fresh in-memory session per case
       await reset(page);
       await login(page, { hash: '#/routes', theme });
+      await openRoutesMore(page);
       await page.click('#btnGeneral');
       await expect(page.locator('#modalHost .modal-card')).toBeVisible();
       await noHorizontalOverflow(page);
@@ -837,6 +853,7 @@ test('B2 inbound: lan_allow edit validates CIDRs; delete removes a listener; unt
 
 test('B2 inbound: an unrelated edit leaves the inbound section byte-identical', async ({ page }) => {
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
   const doc = await saveAndCapture(page);
   expect(doc.inbound).toEqual({ enabled: true, lan_allow: ['192.0.2.0/24'], listeners: [
@@ -866,6 +883,7 @@ const QA_PAT = 'nzr_' + 'QAREADONLYTOKENCANARY0001';
 test('B3 nezha: card shows stored metadata only; empty secret fields send nothing; whitelist edit writes only that key', async ({ page }) => {
   const sent = homenetCalls(page);
   await login(page, { hash: '#/maintenance' });
+  await openMore(page);
   await expect(page.locator('#cardNezha')).toContainText('已启用');
   await expect(page.locator('#cardNezha')).toContainText('p***.invalid');
   await expect(page.locator('#cardNezha')).toContainText('7、8');
@@ -885,6 +903,7 @@ test('B3 nezha: card shows stored metadata only; empty secret fields send nothin
 test('B3 nezha: new URL + token go to secret_set once, are never kept, and refs stay', async ({ page }) => {
   const sent = homenetCalls(page);
   await login(page, { hash: '#/maintenance' });
+  await openMore(page);
   await page.click('#btnNezhaCfg');
   await page.fill('#nzUrl', 'https://panel.example.com');
   await page.fill('#nzTok', QA_PAT);
@@ -903,6 +922,7 @@ test('B3 nezha: enabling without URL/token is refused; a bad whitelist is refuse
   const sent = homenetCalls(page);
   await reset(page, { nezhaOff: true });
   await login(page, { hash: '#/maintenance' });
+  await openMore(page);
   await page.click('#btnNezhaCfg');
   await page.locator('label.switch', { has: page.locator('#nz0') }).click();
   await page.click('#nzSave');
@@ -938,6 +958,7 @@ test('B3 maintenance: nezha + credentials cards and modal fit at 1440x900 / 390x
       await login(page, { hash: '#/maintenance', theme });
       await noHorizontalOverflow(page);
       expect(await contrastFailures(page), `maintenance ${theme} ${w}`).toEqual([]);
+      await openMore(page);
       await page.click('#btnNezhaCfg');
       await noHorizontalOverflow(page);
       expect(await contrastFailures(page), `nezha modal ${theme} ${w}`).toEqual([]);
@@ -1026,8 +1047,9 @@ test('B5 en: every page and the main modals show no Chinese UI text; geometry ho
     await noHorizontalOverflow(page);
     expect(await contrastFailures(page), 'en contrast ' + route).toEqual([]);
   }
-  for (const [route, btn] of [['routes', '#btnGeneral'], ['inbound', '#btnAddLn'], ['maintenance', '#btnNezhaCfg'], ['maintenance', '.btn-mn-add']]) {
+  for (const [route, btn] of [['routes', '#btnGeneral'], ['inbound', '#btnAddLn'], ['maintenance', '#btnNezhaTop'], ['maintenance', '.btn-mn-add']]) {
     await page.goto('/#/' + route);
+    if (btn === '#btnGeneral') await openRoutesMore(page);
     await page.locator(btn).first().click();
     await expect(page.locator('#modalHost .modal-card')).toBeVisible();
     expect(await chineseLeft(page), 'en modal ' + btn).toEqual([]);
@@ -1039,6 +1061,7 @@ test('B5 en: every page and the main modals show no Chinese UI text; geometry ho
 
 test('B5 zh <-> en: switching back restores the Chinese text exactly; inputs and user labels never change', async ({ page }) => {
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await page.selectOption('#selLang', 'zh');
   const zh = await page.locator('#viewHost').innerText();
   await page.selectOption('#selLang', 'en');
@@ -1083,6 +1106,7 @@ test('v1.4.2 failed pre-check names the blocking finding and the core requiremen
     '[homenet][WARN] WAN 端口 24462 未见放行规则，须手动放行；本工具绝不修改防火墙',
     '[homenet][ERR] v4 编译未通过: inbound_core_version@core'] });
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await page.click('#btnGeneral');
   await page.fill('#gen3', '600');
   await page.click('#genSave');
@@ -1098,6 +1122,7 @@ test('v1.5.0 A: Smart core mode field only with the capability; keep / on / off 
   const p0 = await browser.newPage();
   await reset(p0, { caps: false });
   await login(p0, { hash: '#/routes' });
+  await openRoutesMore(p0);
   await p0.click('#btnGeneral');
   await expect(p0.locator('#modalHost')).not.toContainText('Smart 内核模式');
   await p0.close();
@@ -1105,6 +1130,7 @@ test('v1.5.0 A: Smart core mode field only with the capability; keep / on / off 
   await reset(page, { caps: true });
   const sent = homenetCalls(page);
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await page.click('#btnGeneral');
   await expect(page.locator('#modalHost')).toContainText('Smart 内核模式');
   await page.selectOption('#gen5', 'off');
@@ -1118,6 +1144,7 @@ test('v1.5.0 A: untouched General form never writes smart_core; keep after on re
   await reset(page, { caps: true });
   const sent = homenetCalls(page);
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await page.click('#btnGeneral');
   await page.fill('#gen3', '600');
   await page.click('#genSave');
@@ -1137,6 +1164,7 @@ test('v1.5.0 A: untouched General form never writes smart_core; keep after on re
 test('v1.5.0 A: smart_core_mismatch finding is explained in zh and en', async ({ page }) => {
   await reset(page, { caps: true, syncFailLog: ['[homenet][ERR] v4 编译未通过: smart_core_mismatch@core'] });
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await page.click('#btnGeneral');
   await page.fill('#gen3', '600');
   await page.click('#genSave');
@@ -1149,6 +1177,7 @@ test('v1.5.0 A: smart_core_mismatch finding is explained in zh and en', async ({
 test('v1.5.0 A: a failed recovery shows the settled-health reason, not a generic toast', async ({ page }) => {
   await reset(page, { caps: true, applyRecoveryFailed: 'proxy_disabled_after_restore' });
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await page.click('#btnGeneral');
   await page.fill('#gen3', '600');
   await page.click('#genSave');
@@ -1256,6 +1285,7 @@ test('v1.5.0 E: a pool in use as default / low-cost cannot be deleted; an unused
   await page.click('#poolSave');
   await page.locator('.btn-del-pool[data-id="p9"]').click();
   await expect(page.locator('#viewHost')).not.toContainText('p9');
+  await openRoutesMore(page);
   await page.click('#btnGeneral'); await page.fill('#gen3', '600'); await page.click('#genSave');
   await saveAll(page, sent);
   expect(intentOf(sent).self_pools.map((p: any) => p.id)).toEqual(['p1', 'p2']);
@@ -1280,6 +1310,7 @@ test('v1.5.0 E: node editor sets mode / upstream / region / label; only that nod
   await reset(page, { caps: true });
   const sent = homenetCalls(page);
   await login(page, { hash: '#/routes' });
+  await openNodesMore(page);
   await page.locator('.btn-edit-node[data-id="n1"]').click();
   await page.selectOption('#nodeMode', 'relay');
   await page.selectOption('#nodeVia', 's2');
@@ -1296,6 +1327,7 @@ test('v1.5.0 E: node set back to direct clears the upstream', async ({ page }) =
   await reset(page, { caps: true });
   const sent = homenetCalls(page);
   await login(page, { hash: '#/routes' });
+  await openNodesMore(page);
   await page.locator('.btn-edit-node[data-id="n2"]').click();
   await page.selectOption('#nodeMode', 'direct');
   await expect(page.locator('#nodeVia')).toBeDisabled();
@@ -1326,6 +1358,7 @@ test('v1.5.0 E: editors in English at 390 px have no overflow', async ({ page })
   await page.setViewportSize({ width: 390, height: 844 });
   await reset(page, { caps: true });
   await login(page, { hash: '#/routes' });
+  await openNodesMore(page);
   await page.selectOption('#selLang', 'en');
   for (const open of ['#btnAddPool', '.btn-edit-node[data-id="n1"]', '.btn-edit-ap[data-idx="0"]']) {
     await page.locator(open).first().click();
@@ -1482,6 +1515,7 @@ test('v2.0.0 onboarding: a blocker keeps the adoption disabled', async ({ page }
 test('v1.6.0 G: apply sends confirm_window only when ticked', async ({ page }) => {
   await reset(page, { caps: true });
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
   await page.click('#btnValidateApply');
   await expect(page.locator('#vaApplyNow')).toBeVisible();
@@ -1533,6 +1567,7 @@ test('v2.0.0 general settings: LightGBM toggle is stored only when on', async ({
   const sent: Array<{ m: string; p: any }> = [];
   page.on('request', (r) => { if (r.url().endsWith('/ubus') && r.postData()) { const b = JSON.parse(r.postData()!); sent.push({ m: b.params[2], p: b.params[3] }); } });
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await page.click('#btnGeneral');
   const lg = page.getByRole('checkbox', { name: 'Smart 组使用 LightGBM 模型' });
   await expect(lg).not.toBeChecked();
@@ -1554,6 +1589,7 @@ test('v2.1.0 rule sets: add (public inline, private to vault), batch import, del
   await reset(page, { caps: true });
   const sent = homenetCalls(page);
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await page.click('#btnRsAdd');
   await page.fill('#rsUrl', 'https://rules.example.invalid/List/non_ip/ai.conf');
   await expect(page.locator('#rsId')).toHaveValue('ai');
@@ -1611,6 +1647,7 @@ test('v2.1.0 relay via: auto failover is the default; auto + region writes {regi
   await reset(page, { caps: true });
   const sent = homenetCalls(page);
   await login(page, { hash: '#/routes' });
+  await openNodesMore(page);
   await page.click('.btn-edit-node[data-id="n2"]');
   await expect(page.locator('#nodeVia')).toHaveValue('s1');
   await page.selectOption('#nodeVia', 'role:standard');
@@ -1669,6 +1706,7 @@ test('v2.1.3 while an apply runs, the bottom bar is locked (no second check-and-
     if (b.params?.[1] === 'homenet' && String(b.params[2]).startsWith('task_start_')) starts.push(b.params[2]);
   });
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
   await page.click('#btnValidateApply');
   await page.check('#chkSpofAck');
@@ -1953,6 +1991,7 @@ test('v2.4.x routes: traffic bars (amber below 10 % left); the action bar lines 
   await login(page, { hash: '#/routes' });
   await expect(page.locator('.sub-bar')).toHaveCount(2);
   await expect(page.locator('.sub-bar .bar-fill.amber')).toHaveCount(1);
+  await openRoutesMore(page);
   await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
   const bar = await page.locator('.dirty-bar').boundingBox();
   const box = await page.locator('.container').first().boundingBox();
@@ -1966,11 +2005,11 @@ test('v2.4.x routes: traffic bars (amber below 10 % left); the action bar lines 
 test('v2.4.x maintenance: low-frequency cards collapsed in one group, high-frequency ones open; the state is kept in memory only', async ({ page }) => {
   await reset(page, { caps: true });
   await login(page, { hash: '#/maintenance' });
-  for (const id of ['#cardNezha', '#btnPull', '#cardAcme']) await expect(page.locator(id)).toBeVisible();
+  for (const id of ['#cardNodes', '#btnNezhaTop', '#btnPull', '#cardAcme']) await expect(page.locator(id)).toBeVisible();
   await expect(page.locator('.card-title', { hasText: '快照与回滚' })).toBeVisible();
-  for (const id of ['#cardCa', '#cardRefresh', '#cardWeb', '#cardSecrets']) await expect(page.locator(id)).toBeHidden();
+  for (const id of ['#cardNezha', '#cardCa', '#cardRefresh', '#cardWeb', '#cardSecrets']) await expect(page.locator(id)).toBeHidden();
   await page.click('#maintMore > summary');
-  for (const id of ['#cardCa', '#cardRefresh', '#cardWeb', '#cardSecrets']) await expect(page.locator(id)).toBeVisible();
+  for (const id of ['#cardNezha', '#cardCa', '#cardRefresh', '#cardWeb', '#cardSecrets']) await expect(page.locator(id)).toBeVisible();
   await page.goto('/#/overview');
   await page.goto('/#/maintenance');
   await expect(page.locator('#cardWeb')).toBeVisible();          // still open after a re-render
@@ -2078,6 +2117,7 @@ test('v2.4.x after an apply the draft is rebuilt at once: 常规设置 → 编�
   page.on('pageerror', (e) => errors.push(String(e)));
   await reset(page);
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
   await page.click('#btnValidateApply');
   await page.check('#chkSpofAck');
@@ -2155,6 +2195,7 @@ test('v2.4.x a draft edited while the apply refresh is slow is kept', async ({ p
     if (hold && b.includes('"homenet","status"')) { hold = false; await held; }
     await route.continue();
   });
+  await openRoutesMore(page);
   await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
   await page.click('#btnValidateApply');
   await page.check('#chkSpofAck');
@@ -2210,6 +2251,7 @@ test('v2.4.x an import changes the router intent: the untouched draft follows it
 test('v2.4.x unsaved edits survive a refresh that brings a changed intent, with a notice', async ({ page }) => {
   await reset(page, { caps: true });
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();   // an unsaved edit
   await page.goto('/#/maintenance');
   await page.click('.btn-mn-imp[data-name="ws1"]');                 // the router intent changes meanwhile
@@ -2245,6 +2287,7 @@ test('v2.4.x edits kept over a changed router intent are not saved without a dec
   await reset(page, { caps: true });
   const sent = homenetCalls(page);
   await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
   await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();   // an unsaved edit
   await page.goto('/#/maintenance');
   await page.click('.btn-mn-imp[data-name="ws1"]');                 // the router intent changes (refresh follows)
@@ -2294,8 +2337,68 @@ test('v2.4.x an older refresh answering late never puts the newer state back', a
   await page.goto('/#/routes');
   await expect(page.locator('#viewHost')).toContainText('ws1');    // still the newer intent
   /* the next save is based on the newer revision (an old one would be refused as a conflict) */
+  await openRoutesMore(page);
   await page.locator('label.check-pill', { has: page.locator('input[value="weak"]') }).click();
   await page.click('#btnValidateApply');
   await expect(page.locator('#vaApplyNow, #chkSpofAck').first()).toBeVisible({ timeout: 15000 });
   await expect(page.locator('.modal-card')).not.toContainText('配置已被其他会话修改');
+});
+
+/* ---------------------------------------------------------------- v2.4.x console layout & copy polish */
+test('v2.4.x overview: runtime card splits uptime / core / version into 3 lines; memory card renders clean OOM status', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/overview' });
+  await expect(page.locator('#hnUptime')).toContainText('已运行');
+  await expect(page.locator('#hnCore')).toContainText('v1.19.34');
+  await expect(page.locator('#hnVersion')).toHaveText('HomeNet 2.1.0-1');
+  await expect(page.locator('#hnOom')).toHaveText('无内存溢出');
+  await page.click('#btnLogout');
+  await reset(page, { caps: true, oomCount: 2 });
+  await login(page, { hash: '#/overview' });
+  await expect(page.locator('#hnOom .pill.red')).toHaveText('2 次内存溢出');
+});
+
+test('v2.4.x routes: low-frequency cards collapse in #routesMore and self-nodes in #routesNodesMore; state is memory only', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  await expect(page.locator('#cardRules')).toBeVisible();
+  for (const id of ['#cardGeneral', '#cardPreset', '#cardRuleSets']) await expect(page.locator(id)).toBeHidden();
+  await expect(page.locator('.btn-edit-node').first()).toBeHidden();
+  await page.click('#routesNodesMore > summary');
+  await expect(page.locator('.btn-edit-node').first()).toBeVisible();
+  await page.click('#routesMore > summary');
+  for (const id of ['#cardGeneral', '#cardPreset', '#cardRuleSets']) await expect(page.locator(id)).toBeVisible();
+  await page.goto('/#/overview');
+  await page.goto('/#/routes');
+  await expect(page.locator('#cardGeneral')).toBeVisible();
+  await expect(page.locator('.btn-edit-node').first()).toBeVisible();
+});
+
+test('v2.4.x maintenance: nodes card on top without VPS wording, quick panel button works, empty ACME folds into #maintMore', async ({ page }) => {
+  await reset(page, { caps: true, noAcmeHosts: true });
+  await login(page, { hash: '#/maintenance' });
+  await expect(page.locator('#cardNodes .card-title')).toHaveText('节点管理与同步');
+  await expect(page.locator('#viewHost')).not.toContainText('VPS');
+  await expect(page.locator('#cardAcme')).toBeHidden();
+  await page.click('#btnNezhaTop');
+  await expect(page.locator('#modalTitle')).toHaveText('节点面板设置');
+  await page.keyboard.press('Escape');
+  await openMore(page);
+  await expect(page.locator('#cardNezha')).toBeVisible();
+  await expect(page.locator('#cardAcme')).toBeVisible();
+  await expect(page.locator('#viewHost')).not.toContainText('VPS');
+});
+
+test('v2.4.x inbound: empty listener list shows onboarding card with quick add button', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/inbound' });
+  for (let i = 0; i < 2; i++) {
+    await page.locator('.btn-del-ln').first().click();
+    await page.click('#lnDelGo');
+  }
+  await expect(page.locator('#inboundEmpty')).toBeVisible();
+  await expect(page.locator('#inboundEmpty')).toContainText('尚无外部回连入口');
+  await expect(page.locator('#inboundEmpty')).toContainText('导出 / 扫码');
+  await page.click('#btnAddLnEmpty');
+  await expect(page.locator('#modalHost .modal-card')).toBeVisible();
 });
