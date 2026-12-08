@@ -31,7 +31,7 @@ body:
     attributes:
       label: "软件包与内核版本 / Package & Core Versions"
       description: "homenet / homenet-web / luci-app-homenet 及 Mihomo 内核版本"
-      placeholder: "e.g. homenet 2.3.2-1, homenet-web 2.3.2-1, mihomo v1.19.x"
+      placeholder: "e.g. homenet 2.4.0-1, homenet-web 2.4.0-1, mihomo v1.19.x"
     validations:
       required: true
   - type: textarea
