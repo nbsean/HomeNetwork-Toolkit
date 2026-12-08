@@ -44,10 +44,10 @@
      new-node and edit dialogs (typed fields with zh / en labels). New protocols, deploy methods or
      rules on the VPS need no change here. Every action runs node-manager.sh with a one-time PAT. */
   const SRC_ZH = { docker: 'Docker', host: '宿主机', third: '第三方' };
-  const STATE_ZH = { running: '运行中', active: '运行中', exited: '已停止', stopped: '已停止', inactive: '已停止', disabled: '已停用',
+  const STATE_ZH = { cleanup_failed: '清理未完成', running: '运行中', active: '运行中', exited: '已停止', stopped: '已停止', inactive: '已停止', disabled: '已停用',
     restarting: '重启中', created: '未启动', missing: '缺失', failed: '失败', unknown: '未知' };
   const ACT_ZH = { edit: '编辑', remove: '删除', takeover: '接管到 Docker', restore: '还原' };
-  const WHY_ZH = { multiple_users: '这个节点有多个用户，接管后只能保留一个，所以只能停用', disabled: '已停用，先还原', rediscover: '请重新识别已有节点', group_has_unsupported_inbounds: '同一进程中还有不支持的节点，只能整体停用',
+  const WHY_ZH = { cleanup_failed: '首次启动失败且没有清理干净，先删除它', multiple_users: '这个节点有多个用户，接管后只能保留一个，所以只能停用', disabled: '已停用，先还原', rediscover: '请重新识别已有节点', group_has_unsupported_inbounds: '同一进程中还有不支持的节点，只能整体停用',
     variant_not_supported: '这种写法不能托管，只能停用' };
   function T(l) { return l ? (window.HomeNetI18n && window.HomeNetI18n.lang() === 'en' ? l.en : l.zh) : ''; }
   function nodeView(v) { return v.nodes && v.nodes.version === 2 ? v.nodes : null; }
@@ -78,15 +78,38 @@
       return '<div class="item-meta mn-row" data-name="' + esc(n.name) + '"><span class="pill ' + (ok ? 'green' : 'amber') + '">' + esc(STATE_ZH[n.state] || n.state) + '</span> ' +
         '<span class="pill">' + esc(SRC_ZH[n.source] || n.source) + '</span> <span class="mono">' + esc(n.name) + '</span> · ' + esc(NODE_PROTO_ZH[n.protocol] || n.protocol) +
         ' · ' + esc(n.port) + '/' + esc(n.transport) + (n.shared ? ' · 共享' : '') +
-        (n.source === 'docker' ? ' · ' + esc(n.engine) + ' ' + esc(n.version === 'outdated' ? '待升级' : n.version) : '') +
+        (n.version ? ' · ' + esc(n.engine) + ' ' + esc(n.version === 'outdated' ? '待升级' : n.version) : '') +
         (n.group ? ' · 同组节点 ' + esc(groupOf(s, n.group).members.length) : '') + ' ' + imp + btns + '</div>';
     }).join('');
-    const outdated = s.nodes.some(n => n.source === 'docker' && n.version === 'outdated');
+    const outdated = s.nodes.some(n => (n.source === 'docker' || n.source === 'host') && n.version === 'outdated');
     return '<div class="item-meta mn-head">节点（共享端口 ' + esc(s.front_port) + '/tcp，防火墙 ' + esc(s.firewall) + '）</div>' + rows +
       '<div class="item-meta mn-actions"><button type="button" class="btn sm btn-mn-add" data-id="' + esc(v.id) + '">+ 新建节点</button>' +
       (outdated ? '<button type="button" class="btn ghost sm btn-mn-up" data-id="' + esc(v.id) + '">升级内核</button>' : '') + '</div>';
   }
   function groupOf(s, gid) { return (s.groups || []).find(g => g.id === gid) || { members: [], others: [], type: '' }; }
+  /* v2.4.0: kernel upgrade summary, and the nodes whose upgrade and rollback both failed */
+  function upCount(d, k) {
+    const e = (d.events || []).find(x => /^upgrade_summary /.test(x));
+    const m = e && new RegExp(k + '=(\\d+)').exec(e);
+    return m ? Number(m[1]) : 0;
+  }
+  function upSum(d) {
+    if (!(d.events || []).some(x => /^upgrade_summary /.test(x))) return '';
+    return '；已升级：' + upCount(d, 'upgraded') + (upCount(d, 'rolled_back') ? '，升级失败已回到原版本：' + upCount(d, 'rolled_back') : '');
+  }
+  /* a failed task carries no result: the VPS lines are in the task log. The last line
+     "homenet-nodes: error: upgrade_failed_nodes a,b[,+N]" names every node (it survives the log
+     tail); the per-node lines are a fallback */
+  function upFail(snap) {
+    const logs = snap.log_tail || [];
+    let bad = [];
+    for (const l of logs) {
+      const m = /homenet-nodes: error: upgrade_failed_nodes ([a-z0-9_,+]{1,200})/.exec(l);
+      if (m) bad = m[1].split(',').map(x => /^\+\d+$/.test(x) ? '其余节点数：' + x.slice(1) : x);
+    }
+    if (!bad.length) bad = logs.map(l => /homenet-nodes: node ([a-z0-9_]{1,24}) upgrade_failed_(?:rollback_failed|no_previous_image)\b/.exec(l)).filter(Boolean).map(m => m[1]);
+    return bad.length ? '：' + bad.join('、') + ' 升级失败且没能回到原版本，节点现在没有运行，请检查 VPS' : '';
+  }
   function runNodes(vpsId, title, action, options, pat) {
     return runTask(title, 'task_start_vps_nodes', { vps_id: vpsId, action: action, options: options, pat: pat }, {
       onDone: (snap) => {
@@ -99,7 +122,8 @@
         const cdnHint = cdn.length ? '；伪装目标由 CDN 提供（' + cdn.join('、') + '），服务器可能被人借去中转该 CDN 的其他网站，建议换一个不走 CDN 的网站' : '';
         const sync = d.router_synced === false ? '；VPS 已完成，路由器还没拉取到最新结果，请稍后点「立即拉取状态」' : '';
         toast(snap.state === 'ok' ? title + '完成' + sync + hint + cdnHint + (gone.length ? '；路由器上的 ' + gone.join('、') + ' 已删除，请检查并生效' : '') +
-          (kept.length ? '；' + kept.join('、') + ' 仍在落地池中，已保留' : '') : title + '未成功');
+          (kept.length ? '；' + kept.join('、') + ' 仍在落地池中，已保留' : '') + upSum(d)
+          : title + '未成功' + upFail(snap));
       }
     }).catch(showError);
   }
@@ -155,7 +179,24 @@
     const v = (S.nezha.vps || []).find(x => x.id === vpsId);
     const s = v && nodeView(v);
     const methods = s && s.forms ? s.forms.methods : [];
-    if (!methods.length) { toast('请先「立即拉取状态」以获取 VPS 支持的协议'); return; }
+    if (!methods.length) {
+      /* v2.4.0: a VPS that node management never ran on has no status file yet, so no form: run
+         the read-only `list` action there with the one-time PAT (it writes the status file and
+         the forms), then open the form from the refreshed status */
+      patModal('准备新建节点 · VPS #' + vpsId, '这台 VPS 还没有运行过节点管理，先在 VPS 上读取一次节点情况和支持的协议（不会改动任何节点），完成后自动打开新建表单。', '', null,
+        (o, pat) => runTask('读取 VPS 节点情况', 'task_start_vps_nodes', { vps_id: vpsId, action: 'list', options: {}, pat: pat }, {
+          onDone: (snap) => {
+            if (snap.state !== 'ok') { toast('读取 VPS 节点情况未成功'); return; }
+            setTimeout(() => {
+              const v2 = (S.nezha.vps || []).find(x => x.id === vpsId);
+              const s2 = v2 && nodeView(v2);
+              if (s2 && s2.forms && s2.forms.methods.length) openNodeAdd(vpsId);
+              else toast('VPS 已完成，路由器还没拉取到最新结果，请稍后点「立即拉取状态」再新建');
+            }, 1500);
+          }
+        }).catch(showError), { label: '读取' });
+      return;
+    }
     let mi = 0, pi = 0;
     function body() {
       const m = methods[mi], p = m.protocols[Math.min(pi, m.protocols.length - 1)];
@@ -194,18 +235,19 @@
     if (act === 'edit') {
       const fields = (s.forms && s.forms.edit && s.forms.edit[n.protocol]) || [];
       const intro = n.source === 'third' ? groupWarning(s, n, '编辑前会先把它接管进 Docker（沿用原端口、原凭据）再修改。')
-        : (n.source === 'host' ? '这是宿主机方式部署的节点，编辑前会先接管进 Docker（沿用原端口、原凭据），之后可随时还原。' : '');
+        : (n.source === 'host' && n.actions.indexOf('takeover') >= 0 ? '这是旧版一键部署的宿主机节点，编辑前会先接管进 Docker（沿用原端口、原凭据），之后可随时还原。'
+          : (n.source === 'host' ? '直接修改宿主机上的服务；新设置起不来时自动恢复原设置。' : ''));
       patModal(title, intro, fieldsHtml(fields, 'mnE_'), () => {
         const r = readFields(fields, 'mnE_');
         if (!r.ok) return r;
         if (!Object.keys(r.options).length) return { ok: false, err: '没有要修改的内容' };
         return { ok: true, options: Object.assign({ name: name }, r.options) };
-      }, (o, pat) => runNodes(vpsId, '编辑节点', 'edit', o, pat), { warn: n.source !== 'docker' });
+      }, (o, pat) => runNodes(vpsId, '编辑节点', 'edit', o, pat), { warn: n.source === 'third' || (n.source === 'host' && n.actions.indexOf('takeover') >= 0) });
       return;
     }
     const intro = {
       remove: n.source === 'third' ? groupWarning(s, n, '删除会停用运行它的程序（不删除任何文件）。')
-        : (n.source === 'host' ? '停止并删除这个宿主机服务及其配置；路由器上导入的同名节点一并删除。' : '删除 VPS 上的容器与配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除（仍在落地池中的会保留并提示）。'),
+        : (n.source === 'host' ? '停止并删除这个宿主机服务及其配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除。' : '删除 VPS 上的容器与配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除（仍在落地池中的会保留并提示）。'),
       takeover: n.source === 'third' ? groupWarning(s, n, '接管会先停止原程序，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原程序。')
         : '先停止原服务，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原服务。之后可随时还原。',
       restore: '删除托管容器（如有），重新启用并启动原来的服务、容器或进程。'
@@ -213,7 +255,7 @@
     patModal(title, intro, '', null, (o, pat) => runNodes(vpsId, title, act, { name: name }, pat), { warn: act !== 'restore' && n.source !== 'docker' });
   }
   function openNodeUpgrade(vpsId) {
-    patModal('升级内核 · VPS #' + vpsId, '逐个以本版本固定的镜像重建容器并检查端口；失败的节点回到原镜像。', '', null,
+    patModal('升级内核 · VPS #' + vpsId, '逐个以本版本固定的镜像重建容器、换上固定版本的宿主机内核，并检查端口；失败的节点回到原版本。', '', null,
       (o, pat) => runNodes(vpsId, '升级内核', 'upgrade', {}, pat));
   }
   async function importNode(vpsId, name, from) {

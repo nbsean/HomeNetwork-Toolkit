@@ -10,7 +10,9 @@
 #
 # Node sources (one list, status.v1.json):
 #   docker  nodes this script runs, one container each (pinned images)
-#   host    nodes of the one-click host deploy (deploy-node.sh, systemd)
+#   host    nodes this script runs as systemd services (v2.4.0, pinned and
+#           sha256-checked Xray / sing-box binaries, one port each), and the
+#           older one-click host nodes of deploy-node.sh (kept as they are)
 #   third   nodes found by discover-nodes.sh (panels, scripts, by hand,
 #           other containers), grouped by the service / container /
 #           process that runs them
@@ -18,19 +20,24 @@
 #   list                    refresh status.v1.json and the export
 #   add     --method docker|host --proto P --name N --region R [--port P]
 #           [--sni S] [--dest H:P] [--host H] [--path /P] [--transport T]
+#           (host: every protocol, own port required, no Docker needed)
 #   edit    --name N [--port P] [--sni S] [--dest H:P] [--region R]
-#           [--rotate yes]   docker: in place; host / third: taken over into
-#           Docker first (same port, name and credentials), then changed
-#   remove  --name N         docker: container and config deleted; host:
-#           deploy-node.sh --remove; third: its whole group disabled (unit
+#           [--rotate yes]   docker / host: in place; one-click host and
+#           third: taken over into Docker first (same port, name and
+#           credentials), then changed
+#   remove  --name N         docker / host: container or service and config
+#           deleted; one-click host: deploy-node.sh --remove; third: its
+#           whole group disabled (unit
 #           stopped and disabled / container stopped, restart policy no /
 #           process stopped), nothing deleted
 #   takeover --name N        a host / third node (with its group) into Docker
 #   restore --name N         undo a takeover or a disable
-#   upgrade                  every container onto the pinned images
+#   upgrade                  every container onto the pinned images and every
+#                            host node onto the pinned binaries (rollback)
 #   front   --port P         the shared TLS port (default 443)
-# Missing dependencies (python3, iproute2, openssl, Docker) are installed
-# on Debian / Ubuntu; elsewhere they are listed, exit 10, nothing changed.
+# Missing dependencies (python3, iproute2, openssl; Docker only when a Docker
+# node or a takeover needs it) are installed on Debian / Ubuntu; elsewhere
+# they are listed, exit 10, nothing changed.
 # Firewall: only rules this script added (comment homenet:<port>/<proto>
 # plus a marker file) are added or removed; SSH and foreign rules never.
 # Output: "homenet-nodes: <event> ..." lines without secrets, then
@@ -47,7 +54,6 @@ FAKE="${HOMENET_NODES_FAKE:-}"
 
 # ---- dependencies: install on Debian / Ubuntu, otherwise list and exit 10
 need_cmds="python3 ip ss openssl"
-case "${1:-}" in list|front|"") ;; *) [ "$FAKE" = 1 ] || need_cmds="$need_cmds docker" ;; esac
 missing=""
 for c in $need_cmds; do command -v "$c" >/dev/null 2>&1 || missing="$missing $c"; done
 py_ok() { python3 -c 'import sys, base64, fcntl, hashlib, json, os, re, secrets, shutil, signal, subprocess, time, uuid; sys.exit(sys.version_info < (3, 7))' 2>/dev/null; }
@@ -68,7 +74,6 @@ if [ -n "$missing" ]; then
 			DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $pkgs >/dev/null 2>&1 \
 				|| { echo "homenet-nodes: missing_dependency$missing" >&2; exit 10; }
 		fi
-		case " $missing " in *" docker "*) INSTALL_DOCKER=1 ;; esac
 		;;
 	*)
 		echo "homenet-nodes: missing_dependency$missing" >&2
@@ -76,7 +81,14 @@ if [ -n "$missing" ]; then
 		;;
 	esac
 fi
-export INSTALL_DOCKER="${INSTALL_DOCKER:-}"
+# v2.4.0: Docker is installed on demand (Docker nodes, takeovers), never for the host method
+INSTALL_DOCKER=""
+if [ "$FAKE" != 1 ] && ! command -v docker >/dev/null 2>&1 && [ "$(id -u)" = 0 ]; then
+	case "$(sed -n 's/^ID="\{0,1\}\([a-z]*\)"\{0,1\}$/\1/p' "${HOMENET_OS_RELEASE:-/etc/os-release}" 2>/dev/null)" in
+	debian|ubuntu) INSTALL_DOCKER=1 ;;
+	esac
+fi
+export INSTALL_DOCKER
 for c in python3 ip ss openssl; do command -v "$c" >/dev/null 2>&1 || { echo "homenet-nodes: missing_dependency $c" >&2; exit 10; }; done
 py_ok || { echo "homenet-nodes: missing_dependency python3>=3.7" >&2; exit 10; }
 
@@ -95,7 +107,23 @@ IMAGES = {
 VERSIONS = {"xray": "26.11.9", "sing-box": "1.14.5", "nginx": "1.28"}
 ENGINE = {"vless-reality": "xray", "vless-ws-tls": "xray", "vmess-ws": "xray", "hysteria2": "xray",
           "anytls": "sing-box", "ss2022": "sing-box"}
-HOST_PROTOS = ("vless-reality", "hysteria2", "vless-ws-tls")     # deploy-node.sh
+HOST_PROTOS = ("vless-reality", "hysteria2", "vless-ws-tls")     # deploy-node.sh (one-click, kept)
+# v2.4.0: host runtime binaries (pinned like the images; sha256 of the release asset as GitHub
+# publishes it). (url, sha256, member) per engine and machine.
+BIN_SRC = {
+    "xray": {
+        "x86_64": ("https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip",
+                   "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82", "xray"),
+        "aarch64": ("https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-arm64-v8a.zip",
+                    "64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be", "xray"),
+    },
+    "sing-box": {
+        "x86_64": ("https://github.com/SagerNet/sing-box/releases/download/v1.14.5/sing-box-1.14.5-linux-amd64.tar.gz",
+                   "ca57e405be6b7dc79a0efa91823a0cc4d81138cbe4a9aacbfd749c65e6fca3b2", "sing-box-1.14.5-linux-amd64/sing-box"),
+        "aarch64": ("https://github.com/SagerNet/sing-box/releases/download/v1.14.5/sing-box-1.14.5-linux-arm64.tar.gz",
+                    "1bd0560b1afd4695fb29a28f86131f8426f6cd3ac5f6e844cafae0ab6f493023", "sing-box-1.14.5-linux-arm64/sing-box"),
+    },
+}
 TLS_SHARED = {"vless-reality", "vless-ws-tls", "anytls"}   # SNI-routable over the front port
 UDP = {"hysteria2"}
 REGIONS = ("HK", "TW", "JP", "SG", "US", "KR", "GB", "DE")
@@ -121,6 +149,8 @@ OWNERS = DEPLOY_DIR + "/discovered-owners.json"
 DEPLOY_SCRIPT = DEPLOY_DIR + "/deploy-node.sh"
 LOCK = DEPLOY_DIR + "/nodes.lock"
 TLS_DIR = ROOT + "/etc/homenet-xray/tls"
+BIN_DIR = ROOT + "/usr/local/lib/homenet-nodes"        # v2.4.0: <engine>-<version>/<engine>
+UNIT_DIR = ROOT + "/etc/systemd/system"
 HOST_UNITS = {"vless-reality": "homenet-xray-reality.service", "hysteria2": "homenet-xray-hy2.service",
               "vless-ws-tls": "homenet-xray-wstls.service"}
 CLIENT_PROTO = {"vless-reality": "vless-reality", "vless-ws-tls": "vless-ws-tls", "anytls": "anytls",
@@ -167,12 +197,27 @@ def port_ok(p):
 
 # ------------------------------------------------------------------ process helpers
 FAKED = ("docker", "ufw", "firewall-cmd", "nft", "iptables", "ip6tables", "systemctl", "apt-get", "curl", "kill-pid", "spawn")
+if os.environ.get("HOMENET_NODES_REAL_FW"):      # tests: that firewall command runs (a model on PATH)
+    FAKED = tuple(x for x in FAKED if x != "firewall-cmd")
 
 
 def run(argv, data=None, check=False, timeout=120):
     if FAKE and argv[0] in FAKED:
+        line = " ".join(argv)
         with open(ROOT + "/fake-calls.log", "a") as f:
-            f.write(" ".join(argv) + "\n")
+            f.write(line + "\n")
+        # tests: HOMENET_NODES_FAKE_FAIL="<prefix>|<prefix>" makes matching commands fail (exit 1)
+        fail = [x for x in os.environ.get("HOMENET_NODES_FAKE_FAIL", "").split("|") if x]
+        once = os.environ.get("HOMENET_NODES_FAKE_FAIL_ONCE", "")
+        if once and line.startswith(once) and not os.path.exists(ROOT + "/.fake-fail-once-used"):
+            open(ROOT + "/.fake-fail-once-used", "w").close()
+            fail = [once]
+        if any(line.startswith(x) for x in fail):
+            if check:
+                die("command failed: %s %s (exit 1)" % (argv[0], argv[1] if len(argv) > 1 else ""))
+            return 1, ""
+        if argv[:2] == ["systemctl", "show"] and "MainPID" in line:
+            return 0, "MainPID=4242\n"
         return 0, ""
     try:
         r = subprocess.run(argv, input=data, capture_output=True, text=True, timeout=timeout)
@@ -264,11 +309,14 @@ def public_ipv4():
 
 
 # ------------------------------------------------------------------ credentials (created on the VPS, kept)
-def x25519():
-    """(private, public) from the pinned xray image; never printed"""
+def x25519(host=False):
+    """(private, public) from the pinned xray image (host nodes: the pinned binary); never printed"""
     if FAKE:
         return "P" * 43, "Q" * 43
-    rc, out = run(["docker", "run", "--rm", "--network", "none", IMAGES["xray"], "x25519"], check=True)
+    if host:
+        rc, out = run([install_bin("xray", VERSIONS["xray"]), "x25519"], check=True)
+    else:
+        rc, out = run(["docker", "run", "--rm", "--network", "none", IMAGES["xray"], "x25519"], check=True)
     priv = pub = ""
     for line in out.splitlines():
         k, _, v = line.partition(":")
@@ -310,7 +358,7 @@ def new_creds(n):
     if p in ("vless-reality", "vless-ws-tls", "vmess-ws"):
         c["uuid"] = str(uuid.uuid4())
     if p == "vless-reality":
-        c["private_key"], c["public_key"] = x25519()
+        c["private_key"], c["public_key"] = x25519(is_host(n))
         c["short_id"] = secrets.token_hex(8)
     if p in ("anytls", "hysteria2"):
         c["password"] = secrets.token_urlsafe(24)
@@ -324,9 +372,19 @@ def node_dir(n):
     return STATE_DIR + "/" + n["name"]
 
 
+def is_host(n):
+    """v2.4.0: the node runs as a systemd service on the host (no Docker)"""
+    return n.get("runtime") == "host"
+
+
+def cfg_dir(n):
+    """the node directory as its process sees it"""
+    return node_dir(n) if is_host(n) else "/etc/hn"
+
+
 def listen_of(st, n):
     """(address, port) the node's own process listens on"""
-    if n["proto"] in TLS_SHARED and n["port"] == st["front_port"]:
+    if not is_host(n) and n["proto"] in TLS_SHARED and n["port"] == st["front_port"]:
         return "127.0.0.1", n["private_port"]
     return "0.0.0.0", n["port"]
 
@@ -345,6 +403,8 @@ def tls_pair(n, d, own=True):
                 os.unlink(d + "/" + f)
             except OSError:
                 pass
+        if is_host(n):
+            return TLS_DIR + "/%s.crt" % host, TLS_DIR + "/%s.key" % host
         return "/etc/hn-tls/%s.crt" % host, "/etc/hn-tls/%s.key" % host
     elif n.get("cert") not in ("self", "own_copy") or not os.path.exists(d + "/tls.crt"):
         name = n.get("sni") or neutral_host()
@@ -352,7 +412,7 @@ def tls_pair(n, d, own=True):
         n["pin"] = self_signed(name, d)
         n["cert"] = "self"
         n.pop("cert_host", None)
-    return "/etc/hn/tls.crt", "/etc/hn/tls.key"
+    return cfg_dir(n) + "/tls.crt", cfg_dir(n) + "/tls.key"
 
 
 def write_config(st, n):
@@ -398,6 +458,9 @@ def container(n):
 
 
 def start_node(n, image=None):
+    """start the node; False when the start itself failed (the caller rolls back)"""
+    if is_host(n):
+        return start_host(n)
     img = image or IMAGES[ENGINE[n["proto"]]]
     name = container(n)
     run(["docker", "rm", "-f", name])
@@ -407,8 +470,11 @@ def start_node(n, image=None):
         argv += ["--label", "homenet.cert=" + n["cert_host"], "-v", TLS_DIR + ":/etc/hn-tls:ro"]
     argv.append(img)
     argv += ["run", "-c", "/etc/hn/config.json"]
-    run(argv, check=True)
+    rc, _ = run(argv)
+    if rc != 0:
+        return False      # v2.4.0: no die here, so edit / add / takeover roll back
     n["image"] = img
+    return True
 
 
 def healthy(st, n, tries=10):
@@ -417,16 +483,204 @@ def healthy(st, n, tries=10):
         if bad and bad == n["name"] and not os.path.exists(STATE_DIR + "/.fake-unhealthy-used"):
             atomic_write(STATE_DIR + "/.fake-unhealthy-used", "1\n")   # only the first check fails (tests)
             return False
-        return True
+        # host nodes: the running binary must be the recorded version also in tests
+        # (HOMENET_NODES_FAKE_RUNNING_BIN stands for the main process executable)
+        return not is_host(n) or host_running_version(n, n.get("bin_version", ""))
     addr, port = listen_of(st, n)
     flag = "-Hlun" if n["proto"] in UDP else "-Hltn"
     for _ in range(tries):
-        rc, state = run(["docker", "inspect", "-f", "{{.State.Running}}", container(n)])
+        if is_host(n):
+            rc, state = run(["systemctl", "is-active", unit_name(n)])
+            up = state.strip() == "active" and host_running_version(n, n.get("bin_version", ""))
+        else:
+            rc, state = run(["docker", "inspect", "-f", "{{.State.Running}}", container(n)])
+            up = state.strip() == "true"
         rc2, out = run(["ss", flag])
-        if state.strip() == "true" and re.search(r"[:\]]%d\s" % port, out + " "):
+        if up and re.search(r"[:\]]%d\s" % port, out + " "):
             return True
         time.sleep(1)
     return False
+
+
+def stop_node(n):
+    """stop and delete the node's container or service (its files stay; the caller removes them).
+    v2.4.0: dies (nothing else changed) unless the container is gone / the service is stopped and
+    disabled, so a node is never dropped from the list while it may still run."""
+    if not is_host(n):
+        rc, _ = run(["docker", "rm", "-f", container(n)])
+        if rc != 0 and not FAKE:
+            rc2, out = run(["docker", "ps", "-a", "-q", "--filter", "name=^/%s$" % container(n)])
+            if rc2 != 0 or out.strip():
+                die("the container of %s could not be removed; nothing else changed, try again" % n["name"], 6)
+        return
+    u = unit_name(n)
+    if os.path.exists(UNIT_DIR + "/" + u):
+        rc1, _ = run(["systemctl", "stop", u])
+        rc2, _ = run(["systemctl", "disable", u])
+        if rc1 != 0 or rc2 != 0:
+            die("the service of %s could not be stopped and disabled; nothing else changed, try again" % n["name"], 6)
+        os.unlink(UNIT_DIR + "/" + u)
+        run(["systemctl", "daemon-reload"])
+
+
+# ------------------------------------------------------------------ host runtime (v2.4.0): systemd services, pinned binaries
+def unit_name(n):
+    return "homenet-node-%s.service" % n["name"]
+
+
+def host_bin(eng, ver):
+    return "%s/%s-%s/%s" % (BIN_DIR, eng, ver, eng)
+
+
+def install_bin(eng, ver):
+    """the pinned binary of eng at ver, downloaded once and sha256-checked (fail closed)"""
+    path = host_bin(eng, ver)
+    if os.path.exists(path):
+        return path
+    if ver != VERSIONS[eng]:
+        die("%s %s is not installed and is not the pinned version; nothing changed" % (eng, ver), 4)
+    d = os.path.dirname(path)
+    os.makedirs(d, mode=0o755, exist_ok=True)
+    if FAKE:
+        with open(ROOT + "/fake-calls.log", "a") as f:
+            f.write("install %s %s\n" % (eng, ver))
+        atomic_write(path, "#!/bin/sh\nexit 0\n", 0o755)
+        return path
+    src = BIN_SRC[eng].get(os.uname().machine)
+    if not src:
+        die("no %s build for this machine (%s)" % (eng, os.uname().machine), 10)
+    url, want, member = src
+    import urllib.request
+    tmp = d + "/.download"
+    h = hashlib.sha256()
+    try:
+        with urllib.request.urlopen(url, timeout=120) as r, open(tmp, "wb") as f:
+            total = 0
+            while True:
+                b = r.read(1 << 16)
+                if not b:
+                    break
+                total += len(b)
+                if total > 96 << 20:
+                    raise OSError("too large")
+                h.update(b)
+                f.write(b)
+    except (OSError, ValueError) as e:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        die("%s download failed (%s); nothing changed" % (eng, type(e).__name__), 6)
+    if h.hexdigest() != want:
+        os.unlink(tmp)
+        die("%s sha256 mismatch (fail closed, nothing installed)" % eng, 6)
+    data = None
+    if url.endswith(".zip"):
+        import zipfile
+        with zipfile.ZipFile(tmp) as z:
+            data = z.read(member)
+    else:
+        import tarfile
+        with tarfile.open(tmp, "r:gz") as t:
+            m = t.getmember(member)
+            if not m.isfile():
+                die("%s archive has no binary" % eng, 6)
+            data = t.extractfile(m).read()
+    os.unlink(tmp)
+    with open(path + ".new", "wb") as f:
+        f.write(data)
+    os.chmod(path + ".new", 0o755)
+    os.replace(path + ".new", path)
+    rc, out = run([path, "version"])
+    if rc != 0:
+        shutil.rmtree(d, ignore_errors=True)
+        die("%s %s does not run on this VPS; removed" % (eng, ver), 6)
+    say("installed", eng, ver, "sha256 verified")
+    return path
+
+
+def start_host(n, version=None):
+    """(re)write the node's unit for its binary version and restart it"""
+    eng = ENGINE[n["proto"]]
+    ver = version or n.get("bin_version") or VERSIONS[eng]
+    binp = install_bin(eng, ver)
+    cfg = node_dir(n) + "/config.json"
+    unit = "\n".join([
+        "[Unit]",
+        "Description=HomeNetwork Toolkit node %s (%s)" % (n["name"], n["proto"]),
+        "After=network-online.target",
+        "Wants=network-online.target",
+        "",
+        "[Service]",
+        "ExecStart=%s run -c %s" % (binp[len(ROOT):] if ROOT else binp, cfg[len(ROOT):] if ROOT else cfg),
+        "Restart=on-failure",
+        "RestartSec=3",
+        "NoNewPrivileges=true",
+        "ProtectSystem=full",
+        "ProtectHome=true",
+        "PrivateTmp=true",
+        "LimitNOFILE=65535",
+        "",
+        "[Install]",
+        "WantedBy=multi-user.target",
+        ""])
+    atomic_write(UNIT_DIR + "/" + unit_name(n), unit, 0o644)
+    n["unit_version"] = ver      # v2.4.0: the binary this unit references, kept until the unit is gone
+    # v2.4.0: every step must work; the caller's health check then also confirms the running binary
+    for cmd in (["daemon-reload"], ["enable", unit_name(n)], ["restart", unit_name(n)]):
+        rc, _ = run(["systemctl"] + cmd)
+        if rc != 0:
+            return False
+    n["bin_version"] = ver
+    return True
+
+
+def running_bin(n):
+    """the executable of the service's main process ("" when it is not running)"""
+    rc, out = run(["systemctl", "show", "-p", "MainPID", unit_name(n)])
+    pid = out.strip().partition("=")[2] if rc == 0 else ""
+    if not pid.isdigit() or pid == "0":
+        return ""
+    if FAKE:
+        return os.environ.get("HOMENET_NODES_FAKE_RUNNING_BIN", "") or host_bin(ENGINE[n["proto"]], n.get("bin_version", ""))
+    try:
+        return os.readlink("/proc/%s/exe" % pid)
+    except OSError:
+        return ""
+
+
+def host_running_version(n, ver):
+    """the service runs the binary of ver (its main process executes that file)"""
+    want = host_bin(ENGINE[n["proto"]], ver)
+    got = running_bin(n)
+    return bool(got) and os.path.realpath(got.replace(" (deleted)", "")) == os.path.realpath(want)
+
+
+def prune_bins(st):
+    """remove binary versions no host node uses any more: neither the verified running version nor the
+    version a still existing unit references (a node whose cleanup failed keeps its unit and binary)"""
+    used = set()
+    for n in st["nodes"]:
+        if is_host(n):
+            eng = ENGINE[n["proto"]]
+            for v in (n.get("bin_version", ""), n.get("unit_version", "")):
+                if v:
+                    used.add("%s-%s" % (eng, v))
+    for f in os.listdir(UNIT_DIR) if os.path.isdir(UNIT_DIR) else []:
+        if re.match(r"^homenet-node-[a-z0-9_]{1,24}\.service$", f):
+            try:
+                m = re.search(r"/homenet-nodes/((?:xray|sing-box)-[0-9][0-9.]*)/", open(UNIT_DIR + "/" + f).read())
+            except OSError:
+                m = None
+            if m:
+                used.add(m.group(1))
+    try:
+        names = os.listdir(BIN_DIR)
+    except OSError:
+        return
+    for d in names:
+        if re.match(r"^(xray|sing-box)-[0-9][0-9.]*$", d) and d not in used:
+            shutil.rmtree(BIN_DIR + "/" + d, ignore_errors=True)
 
 
 # ------------------------------------------------------------------ SNI front (nginx stream, ssl_preread, never terminates TLS)
@@ -467,7 +721,7 @@ def write_front(st):
 # ------------------------------------------------------------------ firewall (homenet-tagged rules only)
 def fw_kind():
     if FAKE:
-        return "ufw"
+        return os.environ.get("HOMENET_NODES_REAL_FW") or "ufw"     # tests: a modelled firewalld
     rc, out = run(["ufw", "status"])
     if rc == 0 and out.startswith("Status: active"):
         return "ufw"
@@ -502,7 +756,7 @@ def fw_open(port, proto):
         if "%d/%s" % (port, proto) in out.split():
             return k, "already_open"
         run(["firewall-cmd", "--permanent", "--add-port=%d/%s" % (port, proto)], check=True)
-        run(["firewall-cmd", "--reload"])
+        run(["firewall-cmd", "--reload"], check=True)
         atomic_write(STATE_DIR + "/fw-%d-%s" % (port, proto), "opened by homenet\n")
     elif k == "nft":
         run(["nft", "add", "table", "inet", "homenet"])
@@ -521,27 +775,44 @@ def fw_close(port, proto):
     k = fw_kind()
     tag = fw_tag(port, proto)
     removed = False
+    failed = False          # v2.4.0: a command that did not work keeps the marker (retried by the next sync)
     if k == "ufw":
         rc, out = run(["ufw", "status"])
         mine = os.path.exists(STATE_DIR + "/fw-%d-%s" % (port, proto))
         if mine and (FAKE or re.search(r"^%d/%s\s+ALLOW.*# %s\s*$" % (port, proto, re.escape(tag)), out, re.M)):
-            run(["ufw", "--force", "delete", "allow", "%d/%s" % (port, proto)])
-            removed = True
+            rc, _ = run(["ufw", "--force", "delete", "allow", "%d/%s" % (port, proto)])
+            removed, failed = rc == 0, rc != 0
     elif k == "firewalld":
-        rc, out = run(["firewall-cmd", "--permanent", "--list-ports"])
-        if "%d/%s" % (port, proto) in out.split() and os.path.exists(STATE_DIR + "/fw-%d-%s" % (port, proto)):
-            run(["firewall-cmd", "--permanent", "--remove-port=%d/%s" % (port, proto)])
-            run(["firewall-cmd", "--reload"])
-            removed = True
+        # v2.4.0: the permanent and the runtime rule are checked separately: a removal whose reload
+        # failed leaves the runtime rule, which the next try must still see and close
+        pp = "%d/%s" % (port, proto)
+        if os.path.exists(STATE_DIR + "/fw-%d-%s" % (port, proto)):
+            rcp, perm = run(["firewall-cmd", "--permanent", "--list-ports"])
+            rcr, live = run(["firewall-cmd", "--list-ports"])
+            if rcp != 0 or rcr != 0:
+                failed = True
+            else:
+                if pp in perm.split():
+                    rc, _ = run(["firewall-cmd", "--permanent", "--remove-port=" + pp])
+                    failed = failed or rc != 0
+                if not failed and (pp in live.split() or pp in perm.split()):
+                    rc, _ = run(["firewall-cmd", "--reload"])
+                    failed = failed or rc != 0
+                if not failed:
+                    rcr, live = run(["firewall-cmd", "--list-ports"])
+                    failed = rcr != 0 or pp in live.split()
+                removed = not failed
     elif k == "nft":
         rc, out = run(["nft", "-a", "list", "chain", "inet", "homenet", "input"])
         for m in re.finditer(r'comment "%s" # handle (\d+)' % re.escape(tag), out):
-            run(["nft", "delete", "rule", "inet", "homenet", "input", "handle", m.group(1)])
-            removed = True
+            rc, _ = run(["nft", "delete", "rule", "inet", "homenet", "input", "handle", m.group(1)])
+            removed, failed = removed or rc == 0, failed or rc != 0
     elif k == "iptables":
-        for t in ("iptables", "ip6tables"):
-            rc, _ = run([t, "-D", "INPUT", "-p", proto, "--dport", str(port), "-m", "comment", "--comment", tag, "-j", "ACCEPT"])
-            removed = removed or rc == 0
+        rc, _ = run(["iptables", "-D", "INPUT", "-p", proto, "--dport", str(port), "-m", "comment", "--comment", tag, "-j", "ACCEPT"])
+        removed, failed = rc == 0, rc != 0
+        run(["ip6tables", "-D", "INPUT", "-p", proto, "--dport", str(port), "-m", "comment", "--comment", tag, "-j", "ACCEPT"])  # IPv6 may be off
+    if failed:
+        return k, False
     try:
         os.unlink(STATE_DIR + "/fw-%d-%s" % (port, proto))
     except OSError:
@@ -617,6 +888,8 @@ def check_node(st, n, editing=None):
         die("invalid path")
     if p in ("vmess-ws", "ss2022") and n["port"] == st["front_port"]:
         die("this protocol has no SNI and cannot share the front port; choose another --port")
+    if is_host(n) and n["port"] == st["front_port"]:
+        die("host nodes use their own port, not the shared port %d; choose another --port" % st["front_port"])
     udp = p in UDP
     for o in st["nodes"]:
         if editing and o["name"] == editing:
@@ -626,7 +899,8 @@ def check_node(st, n, editing=None):
         same = o["port"] == n["port"] and (o["proto"] in UDP) == udp
         if not same:
             continue
-        shared = n["port"] == st["front_port"] and p in TLS_SHARED and o["proto"] in TLS_SHARED
+        shared = (n["port"] == st["front_port"] and p in TLS_SHARED and o["proto"] in TLS_SHARED
+                  and not is_host(n) and not is_host(o))
         if not shared:
             die("port %d/%s is used by node %s" % (n["port"], "udp" if udp else "tcp", o["name"]))
         if sni_route(o) == sni_route(n):
@@ -941,6 +1215,8 @@ def write_export(st, vps_id):
     managed = {n["name"] for n in st["nodes"]}
     nodes = [dict(f) for p, f in host_nodes() if f["name"] not in managed]
     for n in st["nodes"]:
+        if n.get("cleanup") == "failed":
+            continue
         cn = client_node(st, n, server)
         if cn and cn.get("server"):
             nodes.append(cn)
@@ -998,10 +1274,13 @@ def forms():
         "vmess-ws": [F_NAME, F_REGION, F_PORT, F_PATH],
         "ss2022": [F_NAME, F_REGION, F_PORT],
     }
-    host_fields = {
+    host_fields = {     # v2.4.0: every protocol, each node on its own port (no shared port on the host)
         "vless-reality": [F_NAME, F_REGION, F_PORT, F_SNI, F_DEST],
-        "hysteria2": [F_NAME, F_REGION, F_PORT],
         "vless-ws-tls": [F_NAME, F_REGION, F_PORT, F_HOST, F_PATH, F_TRANSPORT],
+        "anytls": [F_NAME, F_REGION, F_PORT, F_SNI_OPT],
+        "hysteria2": [F_NAME, F_REGION, F_PORT, F_SNI_OPT],
+        "vmess-ws": [F_NAME, F_REGION, F_PORT, F_PATH],
+        "ss2022": [F_NAME, F_REGION, F_PORT],
     }
     edit_fields = {
         "vless-reality": ["port", "sni", "dest", "region", "rotate"], "anytls": ["port", "sni", "region", "rotate"],
@@ -1016,8 +1295,8 @@ def forms():
                        "One container per node; TLS nodes can share a port; firewall opened automatically; one-click core upgrade."),
              "protocols": [{"id": p, "label": lab(p), "fields": fs} for p, fs in docker_fields.items()]},
             {"id": "host", "label": L("\u5bbf\u4e3b\u673a", "Host"),
-             "note": L("\u76f4\u63a5\u5b89\u88c5\u5728\u7cfb\u7edf\u91cc\uff0c\u4e0d\u9700\u8981 Docker\uff1b\u6bcf\u4e2a\u8282\u70b9\u5355\u72ec\u7aef\u53e3\uff1b\u5347\u7ea7\u9700\u91cd\u65b0\u90e8\u7f72\u3002",
-                       "Installed on the system, no Docker needed; one port per node; upgrade by redeploying."),
+             "note": L("\u76f4\u63a5\u5b89\u88c5\u5728\u7cfb\u7edf\u91cc\uff0c\u4e0d\u9700\u8981 Docker\uff1b\u6bcf\u4e2a\u8282\u70b9\u5355\u72ec\u7aef\u53e3\uff1b\u81ea\u52a8\u653e\u884c\u9632\u706b\u5899\uff1b\u53ef\u4e00\u952e\u5347\u7ea7\u5185\u6838\u3002",
+                       "Installed on the system, no Docker needed; one port per node; firewall opened automatically; one-click core upgrade."),
              "protocols": [{"id": p, "label": lab(p), "fields": fs} for p, fs in host_fields.items()]},
         ],
         "edit": {p: [dict(all_fields[k], required=False) if k != "port" else dict(F_PORT, required=False) for k in ks]
@@ -1040,6 +1319,17 @@ def status_nodes(st):
     for n in st["nodes"]:
         eng = ENGINE[n["proto"]]
         acts = ["edit", "remove"] + (["restore"] if n.get("group") else [])
+        if n.get("cleanup") == "failed":     # v2.4.0: a failed first create whose cleanup did not finish
+            out.append({"name": n["name"], "protocol": n["proto"], "port": n["port"], "transport": "udp" if n["proto"] in UDP else "tcp",
+                        "shared": False, "source": "host" if is_host(n) else "docker", "engine": eng, "version": "",
+                        "state": "cleanup_failed", "group": "", "actions": ["remove"], "blocked": {"edit": "cleanup_failed"}})
+            continue
+        if is_host(n):
+            out.append({"name": n["name"], "protocol": n["proto"], "port": n["port"], "transport": "udp" if n["proto"] in UDP else "tcp",
+                        "shared": False, "source": "host", "engine": eng,
+                        "version": VERSIONS[eng] if n.get("bin_version") == VERSIONS[eng] else "outdated",
+                        "state": unit_state(unit_name(n)), "group": "", "actions": ["edit", "remove"], "blocked": {}})
+            continue
         out.append({"name": n["name"], "protocol": n["proto"], "port": n["port"], "transport": "udp" if n["proto"] in UDP else "tcp",
                     "shared": n["port"] == st["front_port"] and n["proto"] in TLS_SHARED, "source": "docker",
                     "engine": eng, "version": VERSIONS[eng] if n.get("image") == IMAGES[eng] else "outdated",
@@ -1173,14 +1463,38 @@ def export_check(st, n, cleanup=None):
         die("node %s cannot be exported (missing %s); nothing saved" % (n["name"], e), 4)
 
 
+def undo_new(st, n):
+    """v2.4.0: a first create that did not start leaves nothing: container / service, config, record.
+    When the container / service cannot be removed, nothing else is deleted either: the node stays in
+    the list as "cleanup_failed" (config, binary and record kept) so "remove" can finish the job."""
+    try:
+        stop_node(n)
+    except SystemExit:
+        n["cleanup"] = "failed"
+        save_state(st)
+        try:     # v2.4.0: published now, so a plain pull shows the node and its "remove"
+            write_status(st, VPS_ID[0])
+            say("exported", write_export(st, VPS_ID[0]))
+        except SystemExit:
+            pass
+        die("node %s did not start, and its %s could not be removed; it stays in the list as "
+            "cleanup_failed, remove it to retry" % (n["name"], "service" if is_host(n) else "container"), 6)
+    if n in st["nodes"]:
+        st["nodes"].remove(n)
+    shutil.rmtree(node_dir(n), ignore_errors=True)
+    write_front(st)
+    prune_bins(st)
+
+
 def apply_nodes(st, vps_id, changed, before_ports):
     for n in changed:
         export_check(st, n)
         write_config(st, n)
-        start_node(n)
-        if not healthy(st, n):
-            run(["docker", "logs", "--tail", "3", container(n)])
-            die("node %s did not start (port check failed)" % n["name"], 6)
+        if not start_node(n) or not healthy(st, n):
+            if not is_host(n):
+                run(["docker", "logs", "--tail", "3", container(n)])
+            undo_new(st, n)
+            die("node %s did not start (port check failed); nothing was kept" % n["name"], 6)
         say("node", n["name"], n["proto"], n["port"], "running")
         if n["proto"] == "vless-reality":
             cdn = cdn_of(n.get("dest", ""))
@@ -1205,7 +1519,19 @@ def fw_sync(st, before):
         say("firewall", "%s %d/%s %s" % (what, port, proto, k))
     for port, proto in sorted(before - after):
         k, removed = fw_close(port, proto)
-        say("firewall", "%s %d/%s %s" % ("closed" if removed else "not_ours_kept", port, proto, k))
+        mark = os.path.exists(STATE_DIR + "/fw-%d-%s" % (port, proto))
+        say("firewall", "%s %d/%s %s" % ("closed" if removed else ("close_failed" if mark else "not_ours_kept"), port, proto, k))
+    fw_retry(after | before)
+
+
+def fw_retry(skip):
+    """v2.4.0: a rule whose close failed earlier (marker kept, port no longer used) is closed again"""
+    for f in sorted(os.listdir(STATE_DIR)) if os.path.isdir(STATE_DIR) else []:
+        m = re.match(r"^fw-(\d+)-(tcp|udp)$", f)
+        if m and (int(m.group(1)), m.group(2)) not in skip:
+            k, removed = fw_close(int(m.group(1)), m.group(2))
+            if removed:
+                say("firewall", "closed %s/%s %s" % (m.group(1), m.group(2), k))
 
 
 # ------------------------------------------------------------------ takeover (a host node, or a whole third-party group)
@@ -1257,8 +1583,7 @@ def swap_in(st, vps_id, nodes, stop, start, label):
             write_config(st, n)
             if n["proto"] in TLS_SHARED and n["port"] == st["front_port"]:
                 n["sni_route"] = sni_route(n)
-            start_node(n)
-            if not healthy(st, n):
+            if not start_node(n) or not healthy(st, n):
                 ok = False
                 break
         if ok and front_routes(st) and write_front(st):
@@ -1280,6 +1605,7 @@ def swap_in(st, vps_id, nodes, stop, start, label):
 
 def takeover(st, vps_id, name):
     """a host node or the whole group of a third-party node into Docker (same names, ports, credentials)"""
+    ensure_docker()
     host = dict(host_nodes())
     hp = next((p for p, f in host.items() if f["name"] == name), None)
     if hp:
@@ -1321,14 +1647,17 @@ def takeover(st, vps_id, name):
 # ------------------------------------------------------------------ actions
 def act_add(st, o, vps_id):
     method = o.get("method", "docker")
-    if method == "host":
-        add_host(o, vps_id)
-        return
-    if method != "docker":
+    if method not in ("docker", "host"):
         die("invalid --method")
-    ensure_docker()
+    host = method == "host"
+    if not host:
+        ensure_docker()
     p = o.get("proto", "")
     n = {"name": o.get("name", ""), "proto": p, "region": o.get("region", ""), "origin": "created"}
+    if host:
+        n["runtime"] = "host"      # v2.4.0: a systemd service, every protocol, its own port
+        if "port" not in o:
+            die("--port is required for the host method")
     if p in ("vmess-ws", "ss2022") and "port" not in o:
         die("--port is required for " + p)
     try:
@@ -1350,7 +1679,7 @@ def act_add(st, o, vps_id):
         if o.get("host"):
             n["host"] = o["host"]
     check_node(st, n)
-    if p in TLS_SHARED and n["port"] == st["front_port"]:
+    if not host and p in TLS_SHARED and n["port"] == st["front_port"]:
         n["private_port"] = free_private(st)
     n["creds"] = new_creds(n)
     if p == "anytls" and not n.get("sni") and not n.get("host"):
@@ -1360,7 +1689,7 @@ def act_add(st, o, vps_id):
     existed = os.path.isdir(node_dir(n))
     drop = (lambda: None) if existed else (lambda: shutil.rmtree(node_dir(n), ignore_errors=True))
     write_config(st, n)          # creates certificates first, so the SNI route is known
-    if p in TLS_SHARED and n["port"] == st["front_port"]:
+    if not host and p in TLS_SHARED and n["port"] == st["front_port"]:
         n["sni_route"] = sni_route(n)
         if any(o2 is not n and o2.get("sni_route") == n["sni_route"] for o2 in st["nodes"]):
             st["nodes"].remove(n)
@@ -1386,40 +1715,11 @@ def deploy_node(args):
         die("the host deploy failed (exit %d)" % r.returncode, 6)
 
 
-def add_host(o, vps_id):
-    p = o.get("proto", "")
-    if p not in HOST_PROTOS:
-        die("the host method supports vless-reality, hysteria2 and vless-ws-tls")
-    name, region, port = o.get("name", ""), o.get("region", ""), o.get("port", "")
-    if not NAME.match(name) or region not in REGIONS or not re.match(r"^[1-9][0-9]{2,4}$", port) or not port_ok(int(port)):
-        die("invalid name, region or port")
-    args = ["--protocol", p, "--port", port, "--node-name", name, "--region", region, "--vps-id", vps_id]
-    if p == "vless-reality":
-        sni = o.get("sni", "")
-        dest = o.get("dest") or (sni + ":443")
-        if not host_ok(sni) or not dest_ok(dest):
-            die("reality needs --sni (and --dest host:port)")
-        args += ["--sni", sni, "--dest", dest]
-    elif p == "hysteria2":
-        args += ["--sni", "", "--dest", ""]
-    else:
-        if not host_ok(o.get("host", "")) or not path_ok(o.get("path", "")) or o.get("transport") not in ("ws", "xhttp"):
-            die("vless-ws-tls needs --host, --path and --transport ws|xhttp")
-        args += ["--host", o["host"], "--path", o["path"], "--transport", o["transport"]]
-    st = load_state()
-    before = our_ports(st)
-    deploy_node(args)
-    say("node", name, p, port, "host")
-    fw_sync(st, before)
-    for pt, pr in sorted(our_ports(st) - before):
-        say("cloud_firewall_hint", "%d/%s" % (pt, pr))
-    write_status(st, vps_id)
-    say("exported", write_export(st, vps_id))
-
-
 def act_edit(st, o, vps_id):
     name = o.get("name", "")
     n = find(st, name)
+    if n and n.get("cleanup") == "failed":
+        die("node %s did not start and its cleanup did not finish; remove it first" % name, 4)
     if not n:
         taken = takeover(st, vps_id, name)      # host / third: into Docker first (same port and credentials)
         say("note", "taken over before the edit: " + ",".join(taken))
@@ -1442,7 +1742,7 @@ def act_edit(st, o, vps_id):
         if m.get("cert") in ("self", "own_copy"):
             m.pop("pin", None)
             m["cert"] = ""
-    if m["proto"] in TLS_SHARED and m["port"] == st["front_port"]:
+    if not is_host(m) and m["proto"] in TLS_SHARED and m["port"] == st["front_port"]:
         m.setdefault("private_port", free_private(st))
     else:
         m.pop("private_port", None)
@@ -1473,7 +1773,7 @@ def act_edit(st, o, vps_id):
 
     st["nodes"][st["nodes"].index(n)] = m
     write_config(st, m)
-    if m["proto"] in TLS_SHARED and m["port"] == st["front_port"]:
+    if not is_host(m) and m["proto"] in TLS_SHARED and m["port"] == st["front_port"]:
         m["sni_route"] = sni_route(m)
 
     def back_to_previous():
@@ -1483,14 +1783,13 @@ def act_edit(st, o, vps_id):
 
     export_check(st, m, back_to_previous)   # before the running container is touched
     # the new settings must start; otherwise the previous node is restored as it was
-    start_node(m)
-    if not healthy(st, m):
+    if not start_node(m) or not healthy(st, m):
         say("note", "the edited node did not start; previous settings restored")
         back_to_previous()
-        start_node(n, n.get("image"))
+        ok = start_node(n, n.get("image") if not is_host(n) else None)
         write_front(st)
         die("node %s did not start with the new settings; the previous settings are back%s"
-            % (n["name"], "" if healthy(st, n) else " but the node is not running"), 6)
+            % (n["name"], "" if ok and healthy(st, n) else " but the node is not running"), 6)
     say("node", m["name"], m["proto"], m["port"], "running")
     if m["proto"] == "vless-reality" and cdn_of(m.get("dest", "")):
         say("hint", "reality_target_cdn", m["name"], cdn_of(m["dest"]))
@@ -1502,9 +1801,10 @@ def act_remove(st, o, vps_id):
     n = find(st, name)
     if n:
         before = our_ports(st)
-        run(["docker", "rm", "-f", container(n)])
+        stop_node(n)               # dies, keeping the record, when the node may still run
         st["nodes"].remove(n)
         shutil.rmtree(node_dir(n), ignore_errors=True)
+        prune_bins(st)
         say("removed", n["name"])
         gid = n.get("group")
         if gid and gid in st["groups"] and not any(x.get("group") == gid for x in st["nodes"]):
@@ -1583,24 +1883,79 @@ def act_restore(st, o, vps_id):
 
 
 def act_upgrade(st, vps_id):
-    ensure_docker()
+    if any(not is_host(n) for n in st["nodes"]):
+        ensure_docker()
     before = our_ports(st)
     for n in st["nodes"]:
+        if n.get("cleanup") == "failed":
+            say("node", n["name"], "skipped_cleanup_failed")
+            continue
+        if is_host(n):
+            upgrade_host(st, n)
+            continue
         want = IMAGES[ENGINE[n["proto"]]]
         old = n.get("image", "")
         if old == want:
             say("node", n["name"], "current")
             continue
         run(["docker", "pull", want], check=True)
-        start_node(n, want)
-        if healthy(st, n):
-            say("node", n["name"], "upgraded", VERSIONS[ENGINE[n["proto"]]])
+        if start_node(n, want) and healthy(st, n):
+            say_upgrade(n["name"], "upgraded", VERSIONS[ENGINE[n["proto"]]])
         elif old:
-            start_node(n, old)
-            say("node", n["name"], "upgrade_failed_rolled_back" if healthy(st, n) else "upgrade_failed_rollback_failed")
+            ok = start_node(n, old)
+            say_upgrade(n["name"], "upgrade_failed_rolled_back" if ok and healthy(st, n) else "upgrade_failed_rollback_failed")
         else:
-            say("node", n["name"], "upgrade_failed_no_previous_image")
+            say_upgrade(n["name"], "upgrade_failed_no_previous_image")
+    prune_bins(st)
     apply_nodes(st, vps_id, [], before)
+    # v2.4.0: one machine-read summary; a node whose rollback failed makes the action fail
+    # (every node was still handled) so the router and the console do not report success
+    up = [e for e in UPGRADE_EVENTS if e[1] == "upgraded"]
+    back = [e for e in UPGRADE_EVENTS if e[1] == "upgrade_failed_rolled_back"]
+    bad = [e for e in UPGRADE_EVENTS if e[1] in ("upgrade_failed_rollback_failed", "upgrade_failed_no_previous_image")]
+    say("upgrade_summary", "upgraded=%d" % len(up), "rolled_back=%d" % len(back), "failed=%d" % len(bad))
+    if bad:
+        # v2.4.0: one fixed-format last line (stderr, its own tail on the router, under the 256-byte
+        # log line cut): upgrade_failed_nodes <name>,<name>... ; more than fit are counted
+        names, line = [e[0] for e in bad], ""
+        for i, nm in enumerate(names):
+            cand = (line + "," if line else "") + nm
+            if len(cand) > 160:
+                line += ",+%d" % (len(names) - i)
+                break
+            line = cand
+        die("upgrade_failed_nodes " + line, 7)
+
+
+UPGRADE_EVENTS = []
+
+
+def say_upgrade(name, what, *rest):
+    UPGRADE_EVENTS.append((name, what))
+    say("node", name, what, *rest)
+
+
+def upgrade_host(st, n):
+    """v2.4.0: a host node onto the pinned binary; the previous version stays until the new one runs"""
+    eng = ENGINE[n["proto"]]
+    want, old = VERSIONS[eng], n.get("bin_version", "")
+    if old == want:
+        say("node", n["name"], "current")
+        return
+    install_bin(eng, want)
+    # v2.4.0: upgraded only when the service really runs the new binary (systemctl steps checked,
+    # main process executable compared); otherwise the record keeps the old version and its binary
+    started = start_host(n, want)
+    if started and healthy(st, n):
+        say_upgrade(n["name"], "upgraded", want)
+        return
+    n["bin_version"] = old
+    if old and os.path.exists(host_bin(eng, old)):
+        ok = start_host(n, old)
+        n["bin_version"] = old
+        say_upgrade(n["name"], "upgrade_failed_rolled_back" if ok and healthy(st, n) else "upgrade_failed_rollback_failed")
+    else:
+        say_upgrade(n["name"], "upgrade_failed_no_previous_image")
 
 
 def act_front(st, o, vps_id):
@@ -1624,6 +1979,7 @@ def act_front(st, o, vps_id):
 
 
 def act_list(st, vps_id):
+    fw_retry(our_ports(st))
     for x in status_nodes(st):
         say("node", x["name"], x["protocol"], x["port"], x["source"], x["state"])
     write_status(st, vps_id)
@@ -1631,9 +1987,13 @@ def act_list(st, vps_id):
 
 
 # ------------------------------------------------------------------ main
+VPS_ID = [""]
+
+
 def main():
     act, o = parse(ARGS)
     vps_id = o["vps-id"]
+    VPS_ID[0] = vps_id
     os.makedirs(os.path.dirname(LOCK), mode=0o700, exist_ok=True)
     if os.path.isdir(LOCK):          # the v2.3.0 / v2.3.1 lock directory (a crash could leave it behind)
         try:

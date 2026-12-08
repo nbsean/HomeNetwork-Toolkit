@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 )
@@ -95,55 +96,104 @@ var curlRPCLongArgs = []string{
 // slice (T-C V2-5, one-click deploy): the token is copied only into the
 // curl stdin config buffer, which is overwritten with clear() once curl
 // exits. The token must be [A-Za-z0-9_-] only. long selects curlRPCLongArgs.
+//
+// v2.4.0: a body whose quoted config line would pass curlConfigLineMax
+// (curl 7.x reads a -K line into a fixed buffer: 102,385 value bytes on
+// OpenWrt's curl 7.83, "error encountered when reading a file" beyond) is
+// not put in the config: curl reads it from an anonymous pipe on fd 3
+// (data-binary "@/proc/self/fd/3"), so it never touches argv, the
+// environment or a file.
 func CurlJSONRPCSecret(ctx context.Context, url string, token, body []byte, long bool) (RPCReply, error) {
-	cfg, err := curlRPCConfigSecret(url, token, body)
-	if err != nil {
-		return RPCReply{}, err
-	}
-	defer clear(cfg)
 	args := curlRPCArgs
 	if long {
 		args = curlRPCLongArgs
 	}
-	return curlRun(ctx, args, bytes.NewReader(cfg))
+	cfg, big, err := curlRPCConfigSecret(url, token, body)
+	if err != nil {
+		return RPCReply{}, err
+	}
+	defer clear(cfg)
+	if !big {
+		body = nil
+	}
+	return curlRunBody(ctx, args, bytes.NewReader(cfg), body)
 }
 
+// curlConfigLineMax keeps a quoted data-raw value well under curl 7.x's
+// config line buffer (102,385 value bytes measured on OpenWrt curl 7.83).
+const curlConfigLineMax = 96 << 10
+
 // curlRPCConfigSecret is curlRPCConfig with the token appended as raw bytes
-// (its closed charset needs no escaping).
-func curlRPCConfigSecret(url string, token, body []byte) ([]byte, error) {
+// (its closed charset needs no escaping). big: the body is too long for one
+// config line and is named as fd 3 instead (data-binary).
+func curlRPCConfigSecret(url string, token, body []byte) (cfg []byte, big bool, err error) {
 	u, ok1 := curlQuote(url)
 	d, ok2 := curlQuote(string(body))
 	if !ok1 || !ok2 || !strings.HasPrefix(url, "https://") || len(token) == 0 || len(body) == 0 {
-		return nil, ErrCurlConfig
+		return nil, false, ErrCurlConfig
 	}
 	for _, c := range token {
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
-			return nil, ErrCurlConfig
+			return nil, false, ErrCurlConfig
 		}
 	}
-	cfg := make([]byte, 0, len(u)+len(d)+len(token)+256)
+	data := "data-raw = " + d
+	if big = len(d) > curlConfigLineMax; big {
+		data = `data-binary = "@/proc/self/fd/3"`
+	}
+	cfg = make([]byte, 0, len(u)+len(data)+len(token)+256)
 	cfg = append(cfg, "silent\nurl = "+u+"\nheader = \"Authorization: Bearer "...)
 	cfg = append(cfg, token...)
 	cfg = append(cfg, "\"\nheader = \"Content-Type: application/json\"\nheader = \"Accept: application/json\"\n"+
-		"data-raw = "+d+"\nwrite-out = \"\\n%{http_code}\\n%{content_type}\"\n"...)
-	return cfg, nil
+		data+"\nwrite-out = \"\\n%{http_code}\\n%{content_type}\"\n"...)
+	return cfg, big, nil
 }
 
 // curlRun runs curl with a fixed argv and the stdin config.
 func curlRun(ctx context.Context, args []string, cfg io.Reader) (RPCReply, error) {
+	return curlRunBody(ctx, args, cfg, nil)
+}
+
+// curlRunBody is curlRun with body (when not nil) written to a pipe that
+// curl inherits as fd 3.
+func curlRunBody(ctx context.Context, args []string, cfg io.Reader, body []byte) (RPCReply, error) {
 	var out limitedBuffer
 	out.max = curlRPCMaxReply + 512
 	cmd := newCmd("curl", args, nil, "", cfg, &out, io.Discard)
 	var err error
+	var pw *os.File
+	if body != nil {
+		pr, w, perr := os.Pipe()
+		if perr != nil {
+			return RPCReply{}, ErrCurlFailed
+		}
+		cmd.ExtraFiles, pw = []*os.File{pr}, w
+		defer pr.Close()
+	}
 	if err := cmd.Start(); err != nil {
 		return RPCReply{}, ErrCurlFailed
 	}
+	if pw != nil {
+		cmd.ExtraFiles[0].Close()
+	}
+	// v2.4.0 review: the body is written by the goroutine that then waits for curl, so the
+	// select below stays responsive when curl never reads fd 3; on cancel curl is killed and
+	// the write end closed, which ends a pending write also when a child holds the read end
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() {
+		if pw != nil {
+			_, _ = pw.Write(body)
+			pw.Close()
+		}
+		done <- cmd.Wait()
+	}()
 	select {
 	case err = <-done:
 	case <-ctx.Done():
 		_ = cmd.Process.Kill()
+		if pw != nil {
+			pw.Close()
+		}
 		<-done
 		return RPCReply{}, ErrCurlFailed
 	}

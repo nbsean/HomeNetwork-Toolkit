@@ -7,7 +7,7 @@ VPS 侧脚本是 [`vps/node-manager.sh`](../vps/node-manager.sh)，随 `homenet`
 ## 支持的系统与依赖
 
 - **系统**：Debian、Ubuntu（使用 systemd）。
-- **依赖**：`python3`（≥ 3.7，仅标准库）、`iproute2`（`ip`、`ss`）、`openssl`，Docker 方式另需 Docker。
+- **依赖**：`python3`（≥ 3.7，仅标准库）、`iproute2`（`ip`、`ss`）、`openssl`；Docker 只在 Docker 方式和接管时需要，宿主机方式不需要（v2.4.0 起）。
 - **自动安装**：在 Debian / Ubuntu 上，缺少的依赖会自动安装；Docker 从 Docker 官方软件源安装（校验签名）。首次安装 Docker 可能超过单次执行时限，此时重试即可，会接着装完。
 - **其他系统**：列出缺少的依赖，以退出码 10 结束，**不做任何改动**。路由器显示「VPS 缺少依赖：…（未做任何改动；安装后重试）」，结果码为 `missing_dependency:<名称,…>`；手动安装后重试。
 
@@ -16,7 +16,7 @@ VPS 侧脚本是 [`vps/node-manager.sh`](../vps/node-manager.sh)，随 `homenet`
 | 来源 | 说明 |
 |---|---|
 | Docker | 本脚本创建，每个节点一个容器，镜像按校验值固定 |
-| 宿主机 | 一键部署（`deploy-node.sh`）安装在系统里的节点，systemd 服务 |
+| 宿主机 | 本脚本以 systemd 服务直接运行在系统里的节点（v2.4.0 起，六种协议，不需要 Docker）；以及旧版一键部署（`deploy-node.sh`）的节点，继续按原方式工作 |
 | 第三方 | 「识别已有节点」找到的节点：第三方面板、脚本、手工部署，或别人的 Docker 容器 |
 
 第三方节点按**运行它的程序**分组（一个 systemd 服务、一个容器或一个进程）。同一组里的节点只能一起接管、一起停用或一起还原；操作前，界面会列出受影响的全部节点。
@@ -25,12 +25,12 @@ VPS 侧脚本是 [`vps/node-manager.sh`](../vps/node-manager.sh)，随 `homenet`
 
 | 操作 | Docker | 宿主机 | 第三方 |
 |---|---|---|---|
-| 新建 `add` | `--method docker`（默认） | `--method host`（只有 Reality、Hysteria2、VLESS+TLS） | — |
-| 编辑 `edit` | 直接修改（端口、SNI、回落目标、地区，或更换凭据） | 先接管进 Docker（原端口、原凭据），再修改 | 先提示，整组接管进 Docker，再修改 |
-| 删除 `remove` | 删除容器与配置 | `deploy-node.sh --remove` | 提示后**停用**整组：服务停止并禁止开机启动 / 容器停止并取消自动重启 / 进程结束；**不删除任何文件** |
-| 接管 `takeover` | — | 重建进 Docker，原服务停用但保留 | 整组重建进 Docker，原程序停用但保留 |
+| 新建 `add` | `--method docker`（默认） | `--method host`：六种协议都可以，同一协议可建多个，每个节点单独端口（必填，不能用共享端口） | — |
+| 编辑 `edit` | 直接修改（端口、SNI、回落目标、地区，或更换凭据） | 直接修改服务，新设置起不来时恢复原设置；旧版一键部署的节点先接管进 Docker 再修改 | 先提示，整组接管进 Docker，再修改 |
+| 删除 `remove` | 删除容器与配置 | 停止并删除服务与配置，关闭它的端口；旧版一键部署的节点用 `deploy-node.sh --remove` | 提示后**停用**整组：服务停止并禁止开机启动 / 容器停止并取消自动重启 / 进程结束；**不删除任何文件** |
+| 接管 `takeover` | — | 只对旧版一键部署的节点：重建进 Docker，原服务停用但保留 | 整组重建进 Docker，原程序停用但保留 |
 | 还原 `restore` | 被接管的节点：删除托管容器，重新启动原服务 / 容器 / 进程 | — | 停用的组：重新启动 |
-| 升级 `upgrade` | 逐个用本版本固定的镜像重建并检查端口，失败的退回原镜像 | 重新部署 | — |
+| 升级 `upgrade` | 逐个用本版本固定的镜像重建并检查端口，失败的退回原镜像 | 逐个换上本版本固定的内核并检查端口，失败的退回原内核；旧版一键部署的节点重新部署 | — |
 | `front --port P` | 共享端口（默认 443），只在没有节点共享当前端口时可改 | | |
 
 - **删除时路由器同步**：VPS 上删除或停用的节点，路由器上导入的同名节点一并删除；仍在落地池中的保留并提示。之后要「检查并生效」。
@@ -63,6 +63,15 @@ VPS 侧脚本是 [`vps/node-manager.sh`](../vps/node-manager.sh)，随 `homenet`
 - **镜像**：Xray 26.11.9、sing-box 1.14.5、nginx 1.28，按多架构镜像索引的 sha256 固定（amd64 / arm64），随 HomeNet 版本更新；「升级内核」即切换到当前版本固定的镜像。
 - **自有域名证书**：容器直接读取 `/etc/homenet-xray/tls/` 里的证书（只读挂载，不复制），并带标签 `homenet.cert=<域名>`。`acme-renew.sh` 安装新证书后**不重启**这些容器（v2.3.2 起）：sing-box 在证书文件被替换后立即换用新证书，Xray 每小时重新读取一次证书文件；续期时旧证书还有约 30 天有效期，所以最多晚一小时生效也没有影响（2026-12-07 实机验证）。
 
+## 宿主机方式（v2.4.0）
+
+- **运行方式**：每个节点一个 systemd 服务 `homenet-node-<名称>.service`，配置在 `/etc/homenet-nodes/<名称>/config.json`。服务启用 `NoNewPrivileges`、`ProtectSystem=full`、`ProtectHome`、`PrivateTmp`。
+- **内核**：Xray 26.11.9（Reality、VLESS+TLS、VMess、Hysteria2）和 sing-box 1.14.5（AnyTLS、SS2022），与 Docker 镜像同版本。从官方 GitHub Release 下载，按发布文件的 sha256 校验，对不上就不安装、不做任何改动；装在 `/usr/local/lib/homenet-nodes/<内核>-<版本>/`，同一版本只下载一次，不再使用的版本自动删除。支持 x86_64 和 aarch64。
+- **端口**：每个节点单独端口，不使用共享端口（共享端口的 SNI 分流只在 Docker 方式下提供）。防火墙规则和 Docker 节点一样自动放行、删除时关闭。
+- **证书**：Hysteria2、AnyTLS 默认自签证书并固定指纹；VLESS+TLS 和带自有域名的 AnyTLS 直接读取 `/etc/homenet-xray/tls/` 里的证书，续期后不重启（内核自己重新读取）。
+- **升级**：「升级内核」时，新版本起不来就换回原版本，原版本在新版本确认运行后才删除。
+- **旧版一键部署的节点**（`deploy-node.sh` 安装的 `homenet-xray-*.service`）不受影响，照旧工作；它们仍可接管进 Docker、删除或重新部署。
+
 ## 防火墙
 
 - **只改自己加的规则**：只增删 node-manager 自己添加的规则（Docker 和宿主机节点的端口）：
@@ -79,8 +88,10 @@ VPS 侧脚本是 [`vps/node-manager.sh`](../vps/node-manager.sh)，随 `homenet`
 
 | 路径 | 内容 |
 |---|---|
-| `/etc/homenet-nodes/nodes.json`（0600，目录 0700） | Docker 节点和被接管 / 停用的组，**含凭据，只留在 VPS** |
-| `/etc/homenet-nodes/<名称>/` | 各节点的容器配置（只读挂载进容器） |
+| `/etc/homenet-nodes/nodes.json`（0600，目录 0700） | Docker 和宿主机方式的节点、被接管 / 停用的组，**含凭据，只留在 VPS** |
+| `/etc/homenet-nodes/<名称>/` | 各节点的配置（Docker 节点只读挂载进容器；宿主机节点由服务直接读取） |
+| `/etc/systemd/system/homenet-node-<名称>.service` | 宿主机方式节点的服务（v2.4.0） |
+| `/usr/local/lib/homenet-nodes/<内核>-<版本>/` | 宿主机方式使用的 Xray / sing-box（校验后安装） |
 | `/etc/homenet-nodes/front/nginx.conf` | 共享端口的 SNI 分流配置 |
 | `/var/lib/homenet-deploy/discovered-owners.json`（0600） | 识别时记录的节点归属（服务 / 容器 / 进程、配置文件位置），**只留在 VPS，不含凭据** |
 | `/etc/homenet-export/nodes.v1.json`（0600） | 客户端导出（homenet.node-export v1）：一键部署和 Docker 的节点，每个节点只出现一次 |

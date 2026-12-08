@@ -249,8 +249,8 @@
   }
   /* v4 compile findings that block a pre-check (code@path in the "[ERR] v4 编译未通过" log line) */
   const FINDING_ZH = {
-    inbound_core_version: '代理内核版本过低或无法识别：外部回连入口使用的协议需要更新的 Mihomo 正式版内核（如 trojan 入站需 v1.19.3 及以上，AnyTLS 需 v1.19.34 及以上）。请在代理插件中切换到满足要求的正式版内核，或改用 ss2022 等基础协议',
-    outbound_core_version: '代理内核版本过低或无法识别：节点使用的协议需要更新的 Mihomo 正式版内核。请在代理插件中切换到满足要求的正式版内核',
+    inbound_core_version: '代理内核版本过低或无法识别：外部回连入口使用的协议需要更新的 Mihomo 正式版内核（如 trojan 入站需 v1.19.3 及以上，AnyTLS 需 v1.19.34 及以上）。请在代理插件中切换到满足要求的正式版内核，或改用 ss2022 等基础协议。测试版 / Smart 内核读不出版本号，需要实际检查一遍配置，路由器可用内存不足 48 MiB 时会跳过这一步，也会出现这个提示：可稍后重试或释放内存',
+    outbound_core_version: '代理内核版本过低或无法识别：节点使用的协议需要更新的 Mihomo 正式版内核。请在代理插件中切换到满足要求的正式版内核。测试版 / Smart 内核读不出版本号，需要实际检查一遍配置，路由器可用内存不足 48 MiB 时会跳过这一步，也会出现这个提示：可稍后重试或释放内存',
     inbound_rule: '外部回连入口的分流规则不完整',
     inbound_proxy_key: '外部回连入口不应直接指定出口',
     /* v1.5.0 F: every compiler / audit code (audit_v4, render_report, pre-check) */
@@ -439,7 +439,7 @@
     const st = S.status || {}, r = st.data_refresh, l = r && r.last;
     const rows = [
       ['HomeNet 版本', st.version || '未知'],
-      ['代理内核', st.device ? st.device.replace(/^内核 /, '') : '未知'],
+      ['代理内核', st.core || (st.device ? st.device.replace(/^内核 /, '') : '未知')],
       ['控制台连接', routeB() ? '经独立服务' : '经路由器管理接口' + (HOST ? '（同一登录会话）' : '')],
       ['接口版本', st.contract >= 3 ? '与后端匹配' : '需要升级后端'],
       ['当前生效版本', S.generation || '尚未生成'],

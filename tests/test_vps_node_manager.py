@@ -221,14 +221,96 @@ class TestNodeManager(unittest.TestCase):
         self.assertEqual(p.returncode, 4, p.stderr)
         self.assertFalse(any(c.startswith("systemctl") for c in self.calls()))
 
-    def test_host_method_add_runs_deploy_node(self) -> None:
-        os.makedirs(os.path.join(self.r, "var/lib/homenet-deploy"), exist_ok=True)
-        with open(os.path.join(self.r, "var/lib/homenet-deploy/deploy-node.sh"), "w") as f:
-            f.write("#!/bin/sh\n")
-        self.ok("add", "--vps-id", "29", "--method", "host", "--proto", "hysteria2", "--name", "h9", "--region", "JP", "--port", "8443")
-        self.assertIn("deploy-node.sh --protocol hysteria2 --port 8443 --node-name h9 --region JP --vps-id 29 --sni  --dest ", self.calls())
-        self.assertNotEqual(self.nm("add", "--vps-id", "29", "--method", "host", "--proto", "anytls", "--name", "a9", "--region", "JP",
-                                   "--port", "8443").returncode, 0)
+    def test_host_method_runs_every_protocol_as_a_service(self) -> None:
+        """v2.4.0: the host method is node-manager's own systemd runtime (no Docker, no deploy-node.sh),
+        every protocol, several nodes of one protocol, each on its own port"""
+        specs = [("vless-reality", "hr1", "31101", ["--sni", "www.example.com"]),
+                 ("vless-ws-tls", "hw1", "31102", ["--host", "edge.example.net", "--path", "/w1", "--transport", "ws"]),
+                 ("vmess-ws", "hv1", "31103", ["--path", "/v1"]),
+                 ("hysteria2", "hh1", "31104", []),
+                 ("anytls", "ha1", "31105", []),
+                 ("anytls", "ha2", "31106", []),
+                 ("ss2022", "hs1", "31107", [])]
+        for proto, name, port, extra in specs:
+            self.ok("add", "--vps-id", "29", "--method", "host", "--proto", proto, "--name", name, "--region", "JP", "--port", port, *extra)
+        calls = self.calls()
+        self.assertFalse(any(c.startswith("docker ") and "hn-front" not in c for c in calls), calls)
+        self.assertFalse(any(c.startswith("deploy-node.sh") for c in calls))
+        self.assertEqual([c for c in calls if c.startswith("install ")], ["install xray 26.11.9", "install sing-box 1.14.5"])
+        st = self.jload("etc/homenet-nodes/nodes.json")
+        self.assertEqual({n["runtime"] for n in st["nodes"]}, {"host"})
+        for proto, name, port, _ in specs:
+            unit = open(os.path.join(self.r, "etc/systemd/system/homenet-node-%s.service" % name)).read()
+            eng = "sing-box" if proto in ("anytls", "ss2022") else "xray"
+            ver = "1.14.5" if eng == "sing-box" else "26.11.9"
+            self.assertIn("ExecStart=/usr/local/lib/homenet-nodes/%s-%s/%s run -c /etc/homenet-nodes/%s/config.json" % (eng, ver, eng, name), unit)
+            self.assertIn("NoNewPrivileges=true", unit)
+            self.assertIn("systemctl restart homenet-node-%s.service" % name, calls)
+            cfg = json.load(open(os.path.join(self.r, "etc/homenet-nodes/%s/config.json" % name)))
+            ib = cfg["inbounds"][0]
+            self.assertEqual(ib.get("port", ib.get("listen_port")), int(port))
+            self.assertNotIn("/etc/hn/", json.dumps(cfg), "host configs use real paths")
+            self.assertIn("ufw allow %s/%s comment homenet:%s/%s" % (port, "udp" if proto == "hysteria2" else "tcp", port,
+                                                                     "udp" if proto == "hysteria2" else "tcp"), calls)
+        status = {n["name"]: n for n in self.jload("etc/homenet-export/status.v1.json")["nodes"]}
+        self.assertEqual((status["ha2"]["source"], status["ha2"]["engine"], status["ha2"]["version"], status["ha2"]["actions"]),
+                         ("host", "sing-box", "1.14.5", ["edit", "remove"]))
+        exp = {n["name"] for n in self.jload("etc/homenet-export/nodes.v1.json")["nodes"]}
+        self.assertEqual(exp, {"hr1", "hw1", "hv1", "hh1", "ha1", "ha2"})   # ss2022 is not a router node protocol
+
+    def test_host_method_needs_its_own_port(self) -> None:
+        p = self.nm("add", "--vps-id", "29", "--method", "host", "--proto", "anytls", "--name", "a9", "--region", "JP")
+        self.assertNotEqual(p.returncode, 0)
+        p = self.nm("add", "--vps-id", "29", "--method", "host", "--proto", "anytls", "--name", "a9", "--region", "JP", "--port", "443")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("own port", p.stderr)
+
+    def test_host_node_edit_remove_upgrade(self) -> None:
+        self.ok("add", "--vps-id", "29", "--method", "host", "--proto", "hysteria2", "--name", "h1", "--region", "JP", "--port", "31201")
+        self.ok("edit", "--vps-id", "29", "--name", "h1", "--port", "31202")
+        n = self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]
+        self.assertEqual((n["port"], n["runtime"]), (31202, "host"))
+        self.assertFalse(any(c.startswith("docker run") for c in self.calls()), "edited in place, not taken over")
+        # an older binary version: upgrade moves it onto the pinned one, the old one is pruned
+        st = self.jload("etc/homenet-nodes/nodes.json")
+        st["nodes"][0]["bin_version"] = "26.1.1"
+        os.makedirs(os.path.join(self.r, "usr/local/lib/homenet-nodes/xray-26.1.1"), exist_ok=True)
+        open(os.path.join(self.r, "usr/local/lib/homenet-nodes/xray-26.1.1/xray"), "w").close()
+        json.dump(st, open(os.path.join(self.r, "etc/homenet-nodes/nodes.json"), "w"))
+        self.ok("list", "--vps-id", "29")
+        self.assertEqual(self.jload("etc/homenet-export/status.v1.json")["nodes"][0]["version"], "outdated")
+        out = self.ok("upgrade", "--vps-id", "29")
+        self.assertIn("node h1 upgraded 26.11.9", out)
+        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]["bin_version"], "26.11.9")
+        self.assertFalse(os.path.exists(os.path.join(self.r, "usr/local/lib/homenet-nodes/xray-26.1.1")))
+        out = self.ok("remove", "--vps-id", "29", "--name", "h1")
+        self.assertIn("systemctl disable homenet-node-h1.service", self.calls())
+        self.assertFalse(os.path.exists(os.path.join(self.r, "etc/systemd/system/homenet-node-h1.service")))
+        self.assertFalse(os.path.exists(os.path.join(self.r, "etc/homenet-nodes/h1")))
+        self.assertFalse(os.path.exists(os.path.join(self.r, "usr/local/lib/homenet-nodes/xray-26.11.9")), "unused binary pruned")
+        self.assertIn("ufw --force delete allow 31202/udp", self.calls())
+
+    def test_host_node_upgrade_rolls_back(self) -> None:
+        self.ok("add", "--vps-id", "29", "--method", "host", "--proto", "anytls", "--name", "u1", "--region", "JP", "--port", "31301")
+        st = self.jload("etc/homenet-nodes/nodes.json")
+        st["nodes"][0]["bin_version"] = "1.13.0"
+        os.makedirs(os.path.join(self.r, "usr/local/lib/homenet-nodes/sing-box-1.13.0"), exist_ok=True)
+        open(os.path.join(self.r, "usr/local/lib/homenet-nodes/sing-box-1.13.0/sing-box"), "w").close()
+        json.dump(st, open(os.path.join(self.r, "etc/homenet-nodes/nodes.json"), "w"))
+        env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.r, HOMENET_NODES_FAKE="1", HOMENET_NODES_FAKE_UNHEALTHY="u1")
+        p = subprocess.run(["sh", SCRIPT, "upgrade", "--vps-id", "29"], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("node u1 upgrade_failed_rolled_back", p.stdout)
+        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]["bin_version"], "1.13.0")
+        unit = open(os.path.join(self.r, "etc/systemd/system/homenet-node-u1.service")).read()
+        self.assertIn("/sing-box-1.13.0/sing-box run", unit)
+        self.assertFalse(os.path.exists(os.path.join(self.r, "usr/local/lib/homenet-nodes/sing-box-1.14.5")), "unused new binary pruned")
+
+    def test_host_method_without_docker_installs_no_docker(self) -> None:
+        """the host method never needs Docker; edits of host nodes neither"""
+        self.ok("add", "--vps-id", "29", "--method", "host", "--proto", "ss2022", "--name", "s1", "--region", "JP", "--port", "31401")
+        self.ok("edit", "--vps-id", "29", "--name", "s1", "--rotate", "yes")
+        self.assertFalse(any(c.startswith("docker") or c.startswith("apt-get") for c in self.calls() if "hn-front" not in c))
 
     def _third_party(self, members=("ex_vr_9443", "ex_vm_38080"), others=()):
         """a discovered third-party group (one systemd service running two inbounds)"""
@@ -307,7 +389,10 @@ class TestNodeManager(unittest.TestCase):
         self.assertEqual([m["id"] for m in f["methods"]], ["docker", "host"])
         types = {fl["type"] for m in f["methods"] for p in m["protocols"] for fl in p["fields"]}
         self.assertTrue(types <= {"name", "region", "port", "host", "dest", "path", "enum", "flag"}, types)
-        self.assertEqual([p["id"] for p in f["methods"][1]["protocols"]], ["vless-reality", "hysteria2", "vless-ws-tls"])
+        self.assertEqual([p["id"] for p in f["methods"][1]["protocols"]],
+                         ["vless-reality", "vless-ws-tls", "anytls", "hysteria2", "vmess-ws", "ss2022"])   # v2.4.0: every protocol
+        self.assertTrue(all(fl["key"] != "port" or fl["required"] for p in f["methods"][1]["protocols"] for fl in p["fields"]),
+                        "host nodes need their own port")
     def _runs(self, name: str) -> int:
         return sum(1 for c in self.calls() if c.startswith("docker run") and "--name hn-" + name + " " in c + " ")
 
@@ -359,6 +444,208 @@ class TestNodeManager(unittest.TestCase):
         self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.r, "etc/homenet-nodes/x1")))
         self.assertFalse(any(c.startswith("docker run") for c in self.calls()))
+
+    def _nm_env(self, extra: dict, *args: str) -> subprocess.CompletedProcess:
+        env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.r, HOMENET_NODES_FAKE="1", **extra)
+        return subprocess.run(["sh", SCRIPT, *args], env=env, capture_output=True, text=True, timeout=60)
+
+    def _old_bin(self, name: str, eng: str, ver: str) -> None:
+        st = self.jload("etc/homenet-nodes/nodes.json")
+        for n in st["nodes"]:
+            if n["name"] == name:
+                n["bin_version"] = ver
+        json.dump(st, open(os.path.join(self.r, "etc/homenet-nodes/nodes.json"), "w"))
+        d = os.path.join(self.r, "usr/local/lib/homenet-nodes/%s-%s" % (eng, ver))
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, eng), "w").close()
+
+    def test_host_upgrade_is_not_reported_when_the_new_binary_does_not_run(self) -> None:
+        """review 2026-12-08: systemctl failed, the old process still listened, yet 'upgraded' was
+        reported and the new version recorded (and the old binary pruned)"""
+        self.ok("add", "--vps-id", "29", "--method", "host", "--proto", "hysteria2", "--name", "u2", "--region", "JP", "--port", "31501")
+        self._old_bin("u2", "xray", "26.1.0")
+        old_bin = "/usr/local/lib/homenet-nodes/xray-26.1.0/xray"
+        for fail in ("systemctl daemon-reload", "systemctl enable", "systemctl restart"):
+            with self.subTest(fail=fail):
+                p = self._nm_env({"HOMENET_NODES_FAKE_FAIL": fail, "HOMENET_NODES_FAKE_RUNNING_BIN": self.r + old_bin},
+                                 "upgrade", "--vps-id", "29")
+                # the same command also fails for the rollback: the node is not running, the action fails
+                self.assertEqual(p.returncode, 7, p.stdout + p.stderr)
+                self.assertIn("upgrade_summary upgraded=0 rolled_back=0 failed=1", p.stdout)
+                self.assertIn("u2", p.stderr)
+                self.assertNotIn("node u2 upgraded", p.stdout)
+                self.assertIn("node u2 upgrade_failed_", p.stdout)
+                self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]["bin_version"], "26.1.0")
+                self.assertTrue(os.path.exists(self.r + old_bin), "the old binary is kept")
+        # every systemctl step works but the old process keeps running: not upgraded, back on the old version
+        p = self._nm_env({"HOMENET_NODES_FAKE_RUNNING_BIN": self.r + old_bin}, "upgrade", "--vps-id", "29")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("node u2 upgraded", p.stdout)
+        self.assertIn("node u2 upgrade_failed_rolled_back", p.stdout)
+        self.assertIn("upgrade_summary upgraded=0 rolled_back=1 failed=0", p.stdout)
+        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]["bin_version"], "26.1.0")
+        self.assertTrue(os.path.exists(self.r + old_bin))
+
+    def test_host_remove_keeps_the_record_when_the_service_does_not_stop(self) -> None:
+        """review 2026-12-08: a failed stop / disable still dropped the node and its files"""
+        self.ok("add", "--vps-id", "29", "--method", "host", "--proto", "anytls", "--name", "r1", "--region", "JP", "--port", "31601")
+        for fail in ("systemctl stop", "systemctl disable"):
+            with self.subTest(fail=fail):
+                p = self._nm_env({"HOMENET_NODES_FAKE_FAIL": fail}, "remove", "--vps-id", "29", "--name", "r1")
+                self.assertEqual(p.returncode, 6, p.stdout)
+                self.assertIn("try again", p.stderr)
+                self.assertEqual([n["name"] for n in self.jload("etc/homenet-nodes/nodes.json")["nodes"]], ["r1"])
+                self.assertTrue(os.path.exists(os.path.join(self.r, "etc/homenet-nodes/r1/config.json")))
+                self.assertTrue(os.path.exists(os.path.join(self.r, "etc/systemd/system/homenet-node-r1.service")))
+                self.assertTrue(os.path.exists(os.path.join(self.r, "usr/local/lib/homenet-nodes/sing-box-1.14.5")))
+        self.ok("remove", "--vps-id", "29", "--name", "r1")      # a retry works
+        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["nodes"], [])
+
+    def test_failed_first_create_leaves_nothing_and_can_be_retried(self) -> None:
+        """review 2026-12-08: a first start that failed left an enabled unit and the config behind"""
+        for method, extra in (("host", {"HOMENET_NODES_FAKE_UNHEALTHY": "c1"}), ("host", {"HOMENET_NODES_FAKE_FAIL": "systemctl restart"}),
+                              ("docker", {"HOMENET_NODES_FAKE_UNHEALTHY": "c1"}), ("docker", {"HOMENET_NODES_FAKE_FAIL": "docker run"})):
+            with self.subTest(method=method, extra=extra):
+                try:
+                    os.unlink(os.path.join(self.r, "etc/homenet-nodes/.fake-unhealthy-used"))
+                except OSError:
+                    pass
+                p = self._nm_env(extra, "add", "--vps-id", "29", "--method", method, "--proto", "anytls", "--name", "c1",
+                                 "--region", "JP", "--port", "31701")
+                self.assertEqual(p.returncode, 6, p.stdout + p.stderr)
+                self.assertIn("nothing was kept", p.stderr)
+                st = self.jload("etc/homenet-nodes/nodes.json") if os.path.exists(os.path.join(self.r, "etc/homenet-nodes/nodes.json")) else {"nodes": []}
+                self.assertEqual(st["nodes"], [])
+                self.assertFalse(os.path.exists(os.path.join(self.r, "etc/homenet-nodes/c1")))
+                self.assertFalse(os.path.exists(os.path.join(self.r, "etc/systemd/system/homenet-node-c1.service")))
+                if method == "docker":
+                    self.assertIn("docker rm -f hn-c1", self.calls())
+        self.ok("add", "--vps-id", "29", "--method", "host", "--proto", "anytls", "--name", "c1", "--region", "JP", "--port", "31701")
+        self.assertEqual([n["name"] for n in self.jload("etc/homenet-nodes/nodes.json")["nodes"]], ["c1"])
+
+    def test_docker_edit_rolls_back_when_docker_run_fails(self) -> None:
+        """review 2026-12-08: a failing docker run exited before the rollback"""
+        self.ok("add", "--vps-id", "29", "--proto", "anytls", "--name", "e5", "--region", "US", "--port", "31801")
+        d = os.path.join(self.r, "etc/homenet-nodes/e5")
+        old = open(os.path.join(d, "config.json")).read()
+        # only the first docker run (the new settings) fails; the previous container is started again
+        open(os.path.join(self.r, "fake-calls.log"), "w").close()
+        p = self._nm_env({"HOMENET_NODES_FAKE_FAIL_ONCE": "docker run"}, "edit", "--vps-id", "29", "--name", "e5", "--port", "31802")
+        self.assertEqual(p.returncode, 6, p.stdout + p.stderr)
+        self.assertIn("previous settings are back", p.stderr)
+        self.assertNotIn("but the node is not running", p.stderr)
+        self.assertEqual(open(os.path.join(d, "config.json")).read(), old)
+        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]["port"], 31801)
+        runs = [c for c in self.calls() if c.startswith("docker run") and "--name hn-e5 " in c]
+        self.assertEqual(len(runs), 2, "the new container failed, the previous one was started again")
+        self.assertEqual(json.load(open(os.path.join(d, "config.json")))["inbounds"][0]["listen_port"], 31801)
+
+    def test_firewall_close_failure_keeps_the_marker_and_is_retried(self) -> None:
+        self.ok("add", "--vps-id", "29", "--proto", "vmess-ws", "--name", "f1", "--region", "US", "--port", "31901")
+        mark = os.path.join(self.r, "etc/homenet-nodes/fw-31901-tcp")
+        self.assertTrue(os.path.exists(mark))
+        p = self._nm_env({"HOMENET_NODES_FAKE_FAIL": "ufw --force delete"}, "remove", "--vps-id", "29", "--name", "f1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("firewall close_failed 31901/tcp", p.stdout)
+        self.assertTrue(os.path.exists(mark), "the marker stays, so the rule is still ours")
+        out = self.ok("list", "--vps-id", "29")
+        self.assertFalse(os.path.exists(mark), "closed on the next run")
+
+    def test_failed_first_create_whose_cleanup_fails_stays_retryable(self) -> None:
+        """review 2026-12-08 (2, 3): acceptance chain. A VPS that already has a node list; a first
+        create fails at the start and stopping the service fails too ->
+        the published status (no extra list) shows the node as cleanup_failed with "remove" ->
+        a binary prune keeps the binary its unit references -> remove succeeds -> same name re-created"""
+        self.ok("add", "--vps-id", "29", "--method", "host", "--proto", "ss2022", "--name", "old1", "--region", "JP", "--port", "32000")
+        before = self.jload("etc/homenet-export/status.v1.json")
+        self.assertEqual([n["name"] for n in before["nodes"]], ["old1"])
+        # the restart fails (so no running version is ever recorded) and the stop fails too
+        p = self._nm_env({"HOMENET_NODES_FAKE_FAIL": "systemctl restart homenet-node-k1|systemctl stop homenet-node-k1"},
+                         "add", "--vps-id", "29", "--method", "host", "--proto", "anytls", "--name", "k1", "--region", "JP", "--port", "32001")
+        self.assertEqual(p.returncode, 6, p.stdout + p.stderr)
+        self.assertIn("cleanup_failed", p.stderr)
+        self.assertNotIn("nothing was kept", p.stderr)
+        # published at once: the file the router reads, without running "list"
+        status = {n["name"]: n for n in self.jload("etc/homenet-export/status.v1.json")["nodes"]}
+        self.assertEqual((status["k1"]["state"], status["k1"]["actions"], status["k1"]["blocked"]),
+                         ("cleanup_failed", ["remove"], {"edit": "cleanup_failed"}))
+        self.assertIn("old1", status)
+        exp = [n["name"] for n in self.jload("etc/homenet-export/nodes.v1.json")["nodes"]] if os.path.exists(
+            os.path.join(self.r, "etc/homenet-export/nodes.v1.json")) else []
+        self.assertNotIn("k1", exp)
+        st = self.jload("etc/homenet-nodes/nodes.json")
+        k1 = next(n for n in st["nodes"] if n["name"] == "k1")
+        self.assertEqual((k1.get("cleanup"), k1.get("bin_version", ""), k1.get("unit_version")), ("failed", "", "1.14.5"))
+        unit = os.path.join(self.r, "etc/systemd/system/homenet-node-k1.service")
+        sbin = os.path.join(self.r, "usr/local/lib/homenet-nodes/sing-box-1.14.5/sing-box")
+        self.assertTrue(os.path.exists(unit) and os.path.exists(sbin))
+        self.assertTrue(os.path.exists(os.path.join(self.r, "etc/homenet-nodes/k1/config.json")))
+        # an action that prunes binaries (remove of the other sing-box node) keeps the one k1's unit uses
+        self.ok("remove", "--vps-id", "29", "--name", "old1")
+        self.assertTrue(os.path.exists(sbin), "the binary the cleanup_failed unit references is kept")
+        self.assertNotEqual(self.nm("edit", "--vps-id", "29", "--name", "k1", "--port", "32002").returncode, 0)
+        self.ok("remove", "--vps-id", "29", "--name", "k1")        # the console's "remove"
+        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["nodes"], [])
+        self.assertFalse(os.path.exists(unit))
+        self.assertFalse(os.path.exists(sbin), "pruned once no unit references it")
+        self.ok("add", "--vps-id", "29", "--method", "host", "--proto", "anytls", "--name", "k1", "--region", "JP", "--port", "32001")
+        self.assertEqual([n["name"] for n in self.jload("etc/homenet-nodes/nodes.json")["nodes"]], ["k1"])
+
+    def test_upgrade_failure_names_every_node_in_one_last_line(self) -> None:
+        """review 2026-12-08 (3): the router keeps only the last lines of the VPS output; the failed
+        nodes are named in one fixed-format last line"""
+        for i in range(9):
+            self.ok("add", "--vps-id", "29", "--method", "host", "--proto", "ss2022", "--name", "n%d" % i, "--region", "JP",
+                    "--port", str(32200 + i))
+        self._old_bin("n0", "sing-box", "1.13.0")
+        p = self._nm_env({"HOMENET_NODES_FAKE_FAIL": "systemctl restart homenet-node-n0"}, "upgrade", "--vps-id", "29")
+        self.assertEqual(p.returncode, 7, p.stdout + p.stderr)
+        last = p.stderr.strip().splitlines()[-1]
+        self.assertEqual(last, "homenet-nodes: error: upgrade_failed_nodes n0")
+
+    def test_firewalld_reload_failure_keeps_the_marker_until_runtime_is_closed(self) -> None:
+        """review 2026-12-08 (2): the permanent rule was removed, --reload failed; the retry saw no
+        permanent rule, skipped the reload and dropped the marker while the runtime rule stayed"""
+        fb = os.path.join(self.r, "fakefw")
+        os.makedirs(fb, exist_ok=True)
+        state = os.path.join(self.r, "fw-state")
+        os.makedirs(state, exist_ok=True)
+        # a small firewall-cmd model: permanent and runtime port lists, --reload copies permanent -> runtime;
+        # FW_RELOAD_FAIL makes --reload fail
+        script = """#!/bin/sh
+S='%s'
+touch "$S/perm" "$S/live"
+case "$*" in
+  --state) echo running; exit 0 ;;
+  "--permanent --list-ports") tr '\n' ' ' < "$S/perm"; echo; exit 0 ;;
+  --list-ports) tr '\n' ' ' < "$S/live"; echo; exit 0 ;;
+  --permanent\ --add-port=*) echo "${2#--add-port=}" >> "$S/perm"; exit 0 ;;
+  --permanent\ --remove-port=*) grep -vx "${2#--remove-port=}" "$S/perm" > "$S/p.tmp"; mv "$S/p.tmp" "$S/perm"; exit 0 ;;
+  --reload) [ -f "$S/reload-fail" ] && exit 1; cp "$S/perm" "$S/live"; exit 0 ;;
+esac
+exit 1
+""" % state
+        with open(os.path.join(fb, "firewall-cmd"), "w") as f:
+            f.write(script)
+        os.chmod(os.path.join(fb, "firewall-cmd"), 0o755)
+        env = {"PATH": fb + ":" + os.environ["PATH"], "HOMENET_NODES_REAL_FW": "firewalld"}
+        p = self._nm_env(env, "add", "--vps-id", "29", "--proto", "vmess-ws", "--name", "w1", "--region", "US", "--port", "32101")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        live = lambda: open(os.path.join(state, "live")).read().split()
+        self.assertEqual(live(), ["32101/tcp"])
+        mark = os.path.join(self.r, "etc/homenet-nodes/fw-32101-tcp")
+        open(os.path.join(state, "reload-fail"), "w").close()
+        p = self._nm_env(env, "remove", "--vps-id", "29", "--name", "w1")
+        self.assertIn("firewall close_failed 32101/tcp firewalld", p.stdout)
+        self.assertTrue(os.path.exists(mark))
+        p = self._nm_env(env, "list", "--vps-id", "29")        # reload still failing: marker kept
+        self.assertTrue(os.path.exists(mark), "runtime rule still open, marker kept")
+        self.assertEqual(live(), ["32101/tcp"])
+        os.unlink(os.path.join(state, "reload-fail"))
+        p = self._nm_env(env, "list", "--vps-id", "29")
+        self.assertIn("firewall closed 32101/tcp firewalld", p.stdout)
+        self.assertFalse(os.path.exists(mark))
+        self.assertEqual(live(), [])
 
     def test_lock_refuses_concurrent_runs(self) -> None:
         """v2.3.2: an flock held by another process refuses; the lock is released with the process"""

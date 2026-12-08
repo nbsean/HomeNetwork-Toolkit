@@ -1810,3 +1810,38 @@ test('v2.3.2 VPS status unknown is not offline; without a node list the known no
   const imp = sent.filter((x) => x.m === 'nezha_import').pop()!;
   expect(imp.p).toEqual({ vps_id: 9, nodes: ['ex_vr_443'], source: 'discovered' });
 });
+test('v2.4.0 the overview shows the detected proxy core (release / Smart alpha)', async ({ page }) => {
+  await reset(page, { caps: true });
+  await login(page);
+  await expect(page.locator('#viewHost')).toContainText('Mihomo v1.19.34（正式版）');
+  await reset(page, { caps: true, core: 'alpha_smart' });
+  await page.reload();
+  await login(page);
+  await expect(page.locator('#viewHost')).toContainText('Mihomo Smart 测试版（版本号未知）');
+});
+
+test('v2.4.0 a VPS without a node list: new node reads the forms first (list with the one-time PAT), then opens the form', async ({ page }) => {
+  await reset(page, { caps: true, vps9: true });
+  const sent = await nodeCalls(page);
+  await login(page, { hash: '#/maintenance' });
+  await page.locator('.btn-mn-add[data-id="9"]').click();
+  await expect(page.locator('.modal-card')).toContainText('还没有运行过节点管理');
+  await page.fill('#mnPat', 'nzp_' + 'a'.repeat(24));
+  await page.click('#mnGo');
+  await expect.poll(() => sent.filter((x) => x.m === 'task_start_vps_nodes').length).toBe(1);
+  const t = sent.find((x) => x.m === 'task_start_vps_nodes')!;
+  expect([t.p.vps_id, t.p.action, JSON.stringify(t.p.options)]).toEqual([9, 'list', '{}']);
+  await expect(page.locator('#mnMethod')).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('#mnMethod option')).toHaveCount(2);
+});
+
+test('v2.4.0 an upgrade whose rollback failed is a failure that names the node', async ({ page }) => {
+  await reset(page, { caps: true, upgradeRollbackFailed: true });
+  await login(page, { hash: '#/maintenance' });
+  const up = page.locator('.btn-mn-up').first();
+  await up.click();
+  await page.fill('#mnPat', 'nzp_' + 'a'.repeat(24));
+  await page.click('#mnGo');
+  await expect(page.locator('#toastHost')).toContainText('h1 升级失败且没能回到原版本', { timeout: 15000 });
+  await expect(page.locator('#toastHost')).not.toContainText('升级内核完成');
+});

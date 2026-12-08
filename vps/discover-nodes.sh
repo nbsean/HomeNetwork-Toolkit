@@ -33,7 +33,8 @@
 #     reached through /proc/<pid>/root of its process;
 #   - files homenet's own deploy wrote are skipped (deploy-node.sh already
 #     exports them as nodes.v1.json), and so are HomeNet's own Docker nodes
-#     (node-manager.sh containers, config /etc/hn/config.json).
+#     (node-manager.sh containers, config /etc/hn/config.json) and host nodes
+#     (v2.4.0, config /etc/homenet-nodes/<name>/config.json).
 # Supported inbounds (anything else is listed as skipped with a reason):
 #   xray / v2ray: vless + reality (tcp, vision or none), vless + tls over
 #     ws / xhttp, vmess (tcp / ws / http, tls or none), hysteria2;
@@ -202,7 +203,7 @@ def load_json_files(base, paths):
             continue
     return docs
 
-HOMENET_CONF = ("/etc/homenet-xray/",)
+HOMENET_CONF = ("/etc/homenet-xray/", "/etc/homenet-nodes/")   # one-click deploy; v2.4.0 host nodes of node-manager.sh
 
 def unit_of(pid):
     """the systemd service owning pid ("" when none)"""

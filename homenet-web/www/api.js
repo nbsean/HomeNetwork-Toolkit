@@ -256,6 +256,12 @@
     return { scheduled: d.scheduled === true, last: l ? { at: String(l.at || ''), geo: l.geo || 'skipped', lgbm: l.lgbm || 'skipped', reason: l.reason || '' } : null };
   }
 
+  function coreLabel(c) {
+    if (!c) return '';
+    const v = typeof c.version === 'string' && /^v\d+\.\d+\.\d+$/.test(c.version) ? c.version : '';
+    const f = { meta: '正式版', alpha: '测试版', alpha_smart: 'Smart 测试版' }[c.flavor] || '';
+    return v ? 'Mihomo ' + v + (f && c.flavor !== 'meta' ? '（' + f + '）' : '（正式版）') : (f ? 'Mihomo ' + f + '（版本号未知）' : '');
+  }
   function viewStatus(r) {
     const rt = r.runtime || {}, mem = r.memory || {}, oom = r.oom || {}, tx = r.tx || {}, uci = r.uci || {};
     const tot = num(mem.total_kb), av = num(mem.available_kb);
@@ -272,6 +278,8 @@
       data_refresh: viewRefresh(r.data_refresh),
       version: typeof r.homenet_version === 'string' ? r.homenet_version : '',
       device: uci.core_type ? '内核 ' + uci.core_type : '',
+      /* v2.4.0: the detected proxy core (status env.core: vX.Y.Z or null, flavor meta / alpha / alpha_smart / unknown) */
+      core: coreLabel(r.env && r.env.core),
       last_probe: null
     };
   }

@@ -45,6 +45,7 @@ export default defineConfig({
         text: '控制台与运维',
         items: [
           { text: '独立控制台 homenet-web', link: '/homenet-web' },
+          { text: '代理内核：正式版与 Smart', link: '/core-choice' },
           { text: '故障排查与诊断', link: '/troubleshooting' }
         ]
       },
