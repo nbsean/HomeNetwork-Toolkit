@@ -11,11 +11,13 @@ async function openMore(page: Page) {
 }
 async function openRoutesMore(page: Page) {
   const d = page.locator('#routesMore');
-  if (await d.count() && !(await d.evaluate((e) => (e as HTMLDetailsElement).open))) await page.click('#routesMore > summary');
+  await d.waitFor({ state: 'attached' });
+  if (!(await d.evaluate((e) => (e as HTMLDetailsElement).open))) await page.click('#routesMore > summary');
 }
 async function openNodesMore(page: Page) {
   const d = page.locator('#routesNodesMore');
-  if (await d.count() && !(await d.evaluate((e) => (e as HTMLDetailsElement).open))) await page.click('#routesNodesMore > summary');
+  await d.waitFor({ state: 'attached' });
+  if (!(await d.evaluate((e) => (e as HTMLDetailsElement).open))) await page.click('#routesNodesMore > summary');
 }
 async function reset(page: Page, over: Record<string, unknown> = {}) {
   await page.request.post('/__ctl/reset', { data: over });
