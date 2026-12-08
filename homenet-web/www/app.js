@@ -775,7 +775,8 @@
       if (pe) pe.innerHTML = (extra ? extra : errNotice(e)) + (e.code === 'E_VALIDATION' ? '<div class="field-hint">请在「线路与分流」修正字段 <span class="mono">' + esc(e.path) + '</span> 后重试。</div>' : '');
       const f = $('modalFoot'); if (f) f.innerHTML = '<button type="button" class="btn" id="vaCancel">关闭</button>';
       const c = $('vaCancel'); if (c) c.addEventListener('click', closeModal);
-      if ((e && e.code === 'E_VALIDATION' && /^(general|rule_sets)\b/.test(String(e.path || ''))) ||
+      const morePath = (p) => /^(general|rule_sets)\b/.test(String(p || ''));
+      if ((e && e.code === 'E_VALIDATION' && (morePath(e.path) || (Array.isArray(e.errors) && e.errors.some(x => morePath(x && x.path))))) ||
           (Array.isArray(logs) && logs.some(l => /smart_core_mismatch/.test(String(l))))) {
         S.routesMoreErr = true; S.routesMoreClosed = false;
         if (S.route === 'routes') render();

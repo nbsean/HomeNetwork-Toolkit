@@ -332,7 +332,7 @@ function homenet(method, p) {
     case 'snapshots': return env('snapshots', { total: 1, snapshots: [{ name: 'openclash-backup-20260101-000000-1-aaaaaaaa.tar.gz', size: 2048, mtime: scn.snapMtime || '2026-01-01 03:04:05' }] });
     case 'nezha_status': return nezhaStatus();
     case 'intent_set':
-      if (scn.valFailPath) return biz(method, 'E_VALIDATION', { path: scn.valFailPath, message: 'invalid field' });
+      if (scn.valFailPath) return biz(method, 'E_VALIDATION', { errors: [{ path: scn.valFailPath, message: 'invalid field' }] });
       if (p.base_revision !== rev) return biz(method, 'E_CONFLICT');
       intentDoc = p.intent; rev++;
       return env(method, { revision: rev });
