@@ -53,7 +53,7 @@ exec '/var/lib/homenet-deploy/deploy-node.sh' --protocol 'vless-ws-tls' --port '
 导入后，编译器为该节点生成：
 
 ```yaml
-  - name: "JP-Self-Direct-<id>"
+  - name: "JP-Self-Direct-<显示名称>"   # 节点显示名称；重名时回退内部 id
     type: vless
     server: "edge.example.net"
     port: 443

@@ -2493,3 +2493,19 @@ test('v2.4.x logging out ends the session flags: no auto-open from an old pre-ch
   await expect(page.locator('#modalTitle')).not.toHaveText('路由器上的配置已变化');
   await expect(page.locator('#vaApplyNow, #chkSpofAck').first()).toBeVisible({ timeout: 15000 });
 });
+
+test('v2.4.x a disabled third-party node says why, and can be restored or its record removed', async ({ page }) => {
+  await reset(page, { caps: true, disabledNode: true });
+  await login(page, { hash: '#/maintenance' });
+  const row = page.locator('.mn-row[data-name="k2"]');
+  await expect(row.locator('.pill').first()).toHaveText('已停用');
+  await expect(row.locator('.mn-why')).toContainText('原程序已停止');
+  await expect(row.locator('.btn-mn-act[data-act="restore"]')).toBeEnabled();
+  await expect(row.locator('.btn-mn-act[data-act="remove"]')).toBeEnabled();
+  await expect(row.locator('button', { hasText: '编辑' })).toBeDisabled();
+  await expect(row.locator('button', { hasText: '接管到 Docker' })).toBeDisabled();
+  /* the confirmation must describe what removing a disabled record really does */
+  await row.locator('.btn-mn-act[data-act="remove"]').click();
+  await expect(page.locator('#modalBody .notice')).toContainText('已经停用');
+  await expect(page.locator('#modalBody .notice')).not.toContainText('会停用运行它的程序');
+});

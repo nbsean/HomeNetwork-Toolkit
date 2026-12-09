@@ -370,9 +370,89 @@ class TestNodeManager(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.r, "panel/config.json")))   # nothing deleted
         st = self.jload("etc/homenet-export/status.v1.json")
         states = {n["name"]: (n["state"], n["actions"]) for n in st["nodes"]}
-        self.assertEqual(states["ex_vr_9443"], ("disabled", ["restore"]))
+        self.assertEqual(states["ex_vr_9443"], ("disabled", ["restore", "remove"]))   # v2.5.0: the record can be removed too
         self.ok("restore", "--vps-id", "29", "--name", "ex_vr_9443")
         self.assertIn("systemctl enable x-ui.service", self.calls())
+
+    def test_disabled_third_party_node_can_be_removed_and_is_importable_after_a_restart(self) -> None:
+        """v2.5.0: a disabled group is stopped; removing the node drops the record only,
+        and a program started again is found (and importable) by the next discovery"""
+        self._third_party()
+        self.ok("remove", "--vps-id", "29", "--name", "ex_vr_9443")
+        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["groups"]["g0123456789"]["state"], "disabled")
+        self.assertTrue(os.path.exists(os.path.join(self.r, "panel/config.json")))    # nothing deleted
+        before = len(self.calls())
+        self.ok("remove", "--vps-id", "29", "--name", "ex_vr_9443")
+        calls = self.calls()[before:]
+        self.assertFalse([c for c in calls if c.startswith("systemctl start")], calls)  # the program stays stopped
+        st = self.jload("etc/homenet-nodes/nodes.json")
+        self.assertNotIn("ex_vr_9443", (st["groups"].get("g0123456789") or {}).get("member_info") or {})
+        self.assertNotIn("ex_vr_9443", [x["name"] for x in self.jload("etc/homenet-export/discovered.v1.json")["nodes"]])
+        owners = self.jload("var/lib/homenet-deploy/discovered-owners.json")
+        self.assertNotIn("ex_vr_9443", owners["nodes"])
+        status = self.jload("etc/homenet-export/status.v1.json")
+        self.assertNotIn("ex_vr_9443", [n["name"] for n in status["nodes"]])
+        self.assertTrue(os.path.exists(os.path.join(self.r, "panel/config.json")))
+        # the program started again: the next discovery lists it and it can be imported
+        self._third_party(members=["ex_vr_9443"])
+        self.ok("list", "--vps-id", "29")
+        row = next(n for n in self.jload("etc/homenet-export/status.v1.json")["nodes"] if n["name"] == "ex_vr_9443")
+        self.assertNotEqual(row["state"], "disabled")          # the stale record is dropped: a normal node again
+        self.assertIn("takeover", row["actions"])
+        self.assertEqual(row["blocked"], {})
+
+    def test_restore_works_after_a_discovery_cleared_the_owner_map(self) -> None:
+        """v2.5.0 review: a disable recorded before the last discovery is only in member_info"""
+        self._third_party()
+        self.ok("remove", "--vps-id", "29", "--name", "ex_vr_9443")
+        # a later discovery found something else running: the owner map no longer has the node
+        with open(os.path.join(self.r, "var/lib/homenet-deploy/discovered-owners.json"), "w") as f:
+            json.dump({"nodes": {"other_node": {"group": "gOTHER", "kind": "xray"}},
+                       "groups": {"gOTHER": {"type": "systemd", "id": "other.service", "members": ["other_node"]}}}, f)
+        self.assertTrue(os.path.exists(os.path.join(self.r, "etc/homenet-nodes/nodes.json")))
+        out = self.ok("restore", "--vps-id", "29", "--name", "ex_vr_9443")
+        self.assertIn("restored ex_vr_9443", out)
+        self.assertIn("systemctl start x-ui.service", self.calls())
+        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["groups"], {})
+
+    def test_removing_one_disabled_member_keeps_the_others(self) -> None:
+        """v2.5.0 review: members and member_info stay in step; the group goes with its last member"""
+        self._third_party()
+        self.ok("remove", "--vps-id", "29", "--name", "ex_vr_9443")
+        self.ok("remove", "--vps-id", "29", "--name", "ex_vr_9443")
+        st = self.jload("etc/homenet-nodes/nodes.json")
+        grp = st["groups"]["g0123456789"]
+        self.assertEqual(sorted(grp.get("members") or []), ["ex_vm_38080"])
+        self.assertEqual(sorted(grp.get("member_info") or {}), ["ex_vm_38080"])
+        status = self.jload("etc/homenet-export/status.v1.json")
+        self.assertEqual([n["name"] for n in status["nodes"]], ["ex_vm_38080"])
+        self.assertEqual(status["groups"][0]["members"], ["ex_vm_38080"])     # no stale member
+        self.assertEqual([n["actions"] for n in status["nodes"]], [["restore", "remove"]])
+        self.ok("remove", "--vps-id", "29", "--name", "ex_vm_38080")
+        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["groups"], {})
+
+    def test_removing_the_last_member_drops_the_group_record(self) -> None:
+        self._third_party(members=["ex_vr_9443"])
+        self.ok("remove", "--vps-id", "29", "--name", "ex_vr_9443")
+        self.ok("remove", "--vps-id", "29", "--name", "ex_vr_9443")
+        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["groups"], {})
+
+    def test_ws_paths_are_generated_when_omitted(self) -> None:
+        """v2.5.0: the path field is optional for both WS protocols"""
+        self.ok("add", "--vps-id", "29", "--method", "host", "--proto", "vless-ws-tls", "--name", "w1", "--region", "US",
+                "--port", "31101", "--host", "edge.example.net", "--transport", "ws")
+        self.ok("add", "--vps-id", "29", "--proto", "vmess-ws", "--name", "v1", "--region", "US", "--port", "30081")
+        nodes = {n["name"]: n for n in self.jload("etc/homenet-nodes/nodes.json")["nodes"]}
+        for name in ("w1", "v1"):
+            self.assertRegex(nodes[name]["path"], r"^/[0-9a-f]{8}$")
+            self.assertNotRegex(nodes[name]["path"], r"(//|\.\.)")
+        self.assertNotEqual(nodes["w1"]["path"], nodes["v1"]["path"])
+        exp = {n["name"]: n for n in self.jload("etc/homenet-export/nodes.v1.json")["nodes"]}
+        self.assertEqual(exp["w1"]["path"], nodes["w1"]["path"])       # the client config carries it
+        self.assertEqual(exp["v1"]["path"], nodes["v1"]["path"])
+        # an explicit path still wins
+        self.ok("add", "--vps-id", "29", "--proto", "vmess-ws", "--name", "v2", "--region", "US", "--port", "30082", "--path", "/mine")
+        self.assertEqual({n["name"]: n for n in self.jload("etc/homenet-nodes/nodes.json")["nodes"]}["v2"]["path"], "/mine")
 
     def test_group_with_unsupported_inbounds_can_only_be_disabled(self) -> None:
         self._third_party(others=[{"protocol": "trojan", "port": "2443", "reason": "unsupported_trojan"}])

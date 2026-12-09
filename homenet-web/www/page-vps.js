@@ -81,7 +81,10 @@
         '<span class="pill">' + esc(SRC_ZH[n.source] || n.source) + '</span> <span class="mono">' + esc(n.name) + '</span> · ' + esc(NODE_PROTO_ZH[n.protocol] || n.protocol) +
         ' · ' + esc(n.port) + '/' + esc(n.transport) + (n.shared ? ' · 共享' : '') +
         (n.version ? ' · ' + esc(n.engine) + ' ' + esc(n.version === 'outdated' ? '待升级' : n.version) : '') +
-        (n.group ? ' · 同组节点 ' + esc(groupOf(s, n.group).members.length) : '') + '</div><div class="mn-btns">' + imp + btns + '</div></div>';
+          (n.group ? ' · 同组节点 ' + esc(groupOf(s, n.group).members.length) : '') +
+          /* v2.5.0: a disabled third-party node explains itself instead of only a hover title */
+          (n.state === 'disabled' ? '<span class="field-hint mn-why">已停用（原程序已停止）：可还原，或移除这条记录</span>' : '') +
+          '</div><div class="mn-btns">' + imp + btns + '</div></div>';
     }).join('');
     const outdated = s.nodes.some(n => (n.source === 'docker' || n.source === 'host') && n.version === 'outdated');
     return '<div class="item-meta mn-head">节点（共享端口 ' + esc(s.front_port) + '/tcp，防火墙 ' + esc(s.firewall) + '）</div>' + rows +
@@ -257,7 +260,9 @@
       return;
     }
     const intro = {
-      remove: n.source === 'third' ? groupWarning(s, n, '删除会停用运行它的程序（不删除任何文件）。')
+      remove: n.source === 'third' && n.state === 'disabled'
+        ? '这条记录对应的程序已经停用（不会启动它，也不会删除任何文件）：只移除这条记录与路由器上已导入的同名节点。移除这一组的最后一条记录后，界面上不再有它；需要它时先在服务器上启动原程序，再重新识别即可。'
+        : n.source === 'third' ? groupWarning(s, n, '删除会停用运行它的程序（不删除任何文件）。')
         : (n.source === 'host' ? '停止并删除这个宿主机服务及其配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除。' : '删除服务器上的容器与配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除（仍在落地池中的会保留并提示）。'),
       takeover: n.source === 'third' ? groupWarning(s, n, '接管会先停止原程序，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原程序。')
         : '先停止原服务，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原服务。之后可随时还原。',

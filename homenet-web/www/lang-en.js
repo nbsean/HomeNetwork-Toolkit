@@ -4,6 +4,17 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "不会启动它": "it is not started",
+    "也不会删除任何文件": "and no file is deleted",
+    "再重新识别即可": "start the original program on the server and discover again",
+    "只移除这条记录与路由器上已导入的同名节点": "only this record and the same-named node imported on the router are removed",
+    "界面上不再有它": "it no longer appears here",
+    "移除这一组的最后一条记录后": "after the last record of this group is removed",
+    "这条记录对应的程序已经停用": "the program behind this record is already disabled",
+    "需要它时先在服务器上启动原程序": "to get it back, start the original program on the server",
+    "原程序已停止": "its program is stopped",
+    "可还原": "Restore it",
+    "或移除这条记录": "or remove this record",
     "读取节点状态失败": "Could not read the node status",
     "可点「立即拉取状态」重试": "use \"Pull status now\" to retry",
     "CA 指纹": "CA fingerprint",
