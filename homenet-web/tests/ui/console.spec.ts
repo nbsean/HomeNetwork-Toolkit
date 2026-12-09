@@ -2504,4 +2504,8 @@ test('v2.4.x a disabled third-party node says why, and can be restored or its re
   await expect(row.locator('.btn-mn-act[data-act="remove"]')).toBeEnabled();
   await expect(row.locator('button', { hasText: '编辑' })).toBeDisabled();
   await expect(row.locator('button', { hasText: '接管到 Docker' })).toBeDisabled();
+  /* the confirmation must describe what removing a disabled record really does */
+  await row.locator('.btn-mn-act[data-act="remove"]').click();
+  await expect(page.locator('#modalBody .notice')).toContainText('已经停用');
+  await expect(page.locator('#modalBody .notice')).not.toContainText('会停用运行它的程序');
 });

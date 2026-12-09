@@ -401,6 +401,36 @@ class TestNodeManager(unittest.TestCase):
         self.assertIn("takeover", row["actions"])
         self.assertEqual(row["blocked"], {})
 
+    def test_restore_works_after_a_discovery_cleared_the_owner_map(self) -> None:
+        """v2.5.0 review: a disable recorded before the last discovery is only in member_info"""
+        self._third_party()
+        self.ok("remove", "--vps-id", "29", "--name", "ex_vr_9443")
+        # a later discovery found something else running: the owner map no longer has the node
+        with open(os.path.join(self.r, "var/lib/homenet-deploy/discovered-owners.json"), "w") as f:
+            json.dump({"nodes": {"other_node": {"group": "gOTHER", "kind": "xray"}},
+                       "groups": {"gOTHER": {"type": "systemd", "id": "other.service", "members": ["other_node"]}}}, f)
+        self.assertTrue(os.path.exists(os.path.join(self.r, "etc/homenet-nodes/nodes.json")))
+        out = self.ok("restore", "--vps-id", "29", "--name", "ex_vr_9443")
+        self.assertIn("restored ex_vr_9443", out)
+        self.assertIn("systemctl start x-ui.service", self.calls())
+        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["groups"], {})
+
+    def test_removing_one_disabled_member_keeps_the_others(self) -> None:
+        """v2.5.0 review: members and member_info stay in step; the group goes with its last member"""
+        self._third_party()
+        self.ok("remove", "--vps-id", "29", "--name", "ex_vr_9443")
+        self.ok("remove", "--vps-id", "29", "--name", "ex_vr_9443")
+        st = self.jload("etc/homenet-nodes/nodes.json")
+        grp = st["groups"]["g0123456789"]
+        self.assertEqual(sorted(grp.get("members") or []), ["ex_vm_38080"])
+        self.assertEqual(sorted(grp.get("member_info") or {}), ["ex_vm_38080"])
+        status = self.jload("etc/homenet-export/status.v1.json")
+        self.assertEqual([n["name"] for n in status["nodes"]], ["ex_vm_38080"])
+        self.assertEqual(status["groups"][0]["members"], ["ex_vm_38080"])     # no stale member
+        self.assertEqual([n["actions"] for n in status["nodes"]], [["restore", "remove"]])
+        self.ok("remove", "--vps-id", "29", "--name", "ex_vm_38080")
+        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["groups"], {})
+
     def test_removing_the_last_member_drops_the_group_record(self) -> None:
         self._third_party(members=["ex_vr_9443"])
         self.ok("remove", "--vps-id", "29", "--name", "ex_vr_9443")

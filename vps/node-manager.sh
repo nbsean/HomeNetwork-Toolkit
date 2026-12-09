@@ -1978,30 +1978,15 @@ def act_remove(st, o, vps_id):
     for gid, sg in list(st["groups"].items()):
         if sg.get("state") != "disabled" or name not in (sg.get("member_info") or {}):
             continue
-        before = our_ports(st)
-        info = dict(sg.get("member_info") or {})
-        info.pop(name, None)
-        if info:
-            sg["member_info"] = info
-            st["groups"][gid] = sg
-        else:
-            st["groups"].pop(gid, None)
-        drop_records([name])
-        say("removed", name)
-        apply_nodes(st, vps_id, [], before)
-        say("exported", write_export(st, vps_id))
+        remove_disabled_member(st, vps_id, gid, name)
         return
     if name not in onodes:
+        # a disabled record can outlive the owner map; only remove what we can prove
         die("no such node", 3)
     gid = onodes[name]["group"]
     sg = st["groups"].get(gid) or {}
     if sg.get("state") == "disabled":
-        before = our_ports(st)
-        st["groups"].pop(gid, None)
-        drop_records([name])
-        say("removed", name)
-        apply_nodes(st, vps_id, [], before)
-        say("exported", write_export(st, vps_id))
+        remove_disabled_member(st, vps_id, gid, name)
         return
     g = ogroups.get(gid)
     if not g:
@@ -2031,6 +2016,13 @@ def act_restore(st, o, vps_id):
     n = find(st, name)
     onodes, ogroups = owners()
     gid = n.get("group") if n else onodes.get(name, {}).get("group", "")
+    if not gid:
+        # v2.5.0: the owner map is rebuilt by every discovery, so a node disabled
+        # before the last discovery is only recorded in its group's member list
+        for cand, g in st["groups"].items():
+            if name in (g.get("member_info") or {}) or name in (g.get("members") or []):
+                gid = cand
+                break
     if n and n.get("origin", "").startswith("host:"):
         proto = n["origin"].split(":", 1)[1]
         unit = HOST_UNITS.get(proto)
@@ -2154,6 +2146,33 @@ def act_front(st, o, vps_id):
     save_state(st)
     say("front_port", port)
     write_status(st, vps_id)
+
+
+def remove_disabled_member(st, vps_id, gid, name):
+    """v2.5.0: drop one record of a stopped, disabled group. member_info and members are
+    kept in step; the group entry itself goes only with its last member, so the other
+    nodes of the same program keep their rows. Nothing is started and no file is deleted."""
+    sg = dict(st["groups"].get(gid) or {})
+    before = our_ports(st)
+    info = dict(sg.get("member_info") or {})
+    info.pop(name, None)
+    members = [m for m in (sg.get("members") or []) if m != name]
+    if info or members:
+        if info:
+            sg["member_info"] = info
+        else:
+            sg.pop("member_info", None)
+        if members:
+            sg["members"] = members
+        else:
+            sg.pop("members", None)
+        st["groups"][gid] = sg
+    else:
+        st["groups"].pop(gid, None)
+    drop_records([name])
+    say("removed", name)
+    apply_nodes(st, vps_id, [], before)
+    say("exported", write_export(st, vps_id))
 
 
 def reconcile_disabled(st):

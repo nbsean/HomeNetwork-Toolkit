@@ -109,6 +109,12 @@ func newPlan(doc map[string]any) *plan {
 	}
 	sort.SliceStable(p.subs, func(i, j int) bool { return p.subs[i].priority < p.subs[j].priority })
 	p.regions = planRegions(doc)
+	var raw []selfNode // the id-based names are reserved before any label is applied
+	for _, n := range asList(doc["self_nodes"]) {
+		m := asMap(n)
+		raw = append(raw, selfNode{id: asStr(m["id"]), region: asStr(m["region"]), mode: asStr(m["mode"])})
+	}
+	p.registerSelfFallbacks(raw)
 	for _, n := range asList(doc["self_nodes"]) {
 		p.nodes = append(p.nodes, p.selfNode(asMap(n)))
 	}
@@ -171,14 +177,30 @@ func proxyLabel(label string) string {
 }
 
 // selfNodeName (v2.5.0) names the proxy after the node label the console shows
-// (US-ex_vr_443 instead of US-Self-Direct-nz5f63b4c69d); a label that is empty,
+// (US-Self-Direct-ex_vr_443 instead of US-Self-Direct-nz5f63b4c69d). The
+// -Self-Direct- / -Self-Relay- markers stay: the probe logging and the subscription
+// exclusion regexes match on them. A label that is empty,
 // equal to the id or already used falls back to the id, so names stay unique and
 // unlabelled documents keep the previous names byte for byte.
-func (p *plan) selfNodeName(n selfNode, label string) string {
-	base := n.region + "-Self-Direct-"
-	if n.mode == "relay" {
-		base = n.region + "-Self-Relay-"
+// selfBase is the name prefix of a self node (region, mode).
+func selfBase(region, mode string) string {
+	if mode == "relay" {
+		return region + "-Self-Relay-"
 	}
+	return region + "-Self-Direct-"
+}
+
+// registerSelfFallbacks marks every id-based name as taken before any label is
+// resolved, so a label can never occupy the name another node falls back to
+// (two proxies with the same name would fail the core's duplicate check).
+func (p *plan) registerSelfFallbacks(nodes []selfNode) {
+	for _, n := range nodes {
+		p.nameUsed[selfBase(n.region, n.mode)+n.id] = true
+	}
+}
+
+func (p *plan) selfNodeName(n selfNode, label string) string {
+	base := selfBase(n.region, n.mode)
 	if l := proxyLabel(label); l != "" && l != n.id {
 		if cand := base + l; !p.nameUsed[cand] {
 			p.nameUsed[cand] = true

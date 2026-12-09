@@ -1,6 +1,9 @@
 package compiler
 
-import "testing"
+import (
+	"sort"
+	"testing"
+)
 
 // v2.5.0: the proxy name shows the node label the console shows, so the generated
 // config is readable (US-ex_vr_443 instead of US-Self-Direct-nz5f63b4c69d).
@@ -45,5 +48,27 @@ func TestSelfNodeNameUsesTheLabel(t *testing.T) {
 	// a label that sanitises to nothing also falls back to the id
 	if got := p.selfNodeName(direct("us9"), "节点"); got != "US-Self-Direct-us9" {
 		t.Errorf("empty-after-sanitise label = %q", got)
+	}
+}
+
+// v2.5.0 review: a label must never occupy the name another node falls back to,
+// in either insertion order (two identical proxy names fail the core's check).
+func TestSelfNodeNamesStayUniqueWhenALabelMatchesAnotherID(t *testing.T) {
+	labelled := selfNode{id: "nz1", region: "US", mode: "direct"}
+	byID := selfNode{id: "hk2", region: "US", mode: "direct"}
+	for _, order := range [][2]selfNode{{labelled, byID}, {byID, labelled}} {
+		p := &plan{nameUsed: map[string]bool{}}
+		p.registerSelfFallbacks([]selfNode{order[0], order[1]})
+		a := p.selfNodeName(order[0], "hk2")
+		b := p.selfNodeName(order[1], "")
+		if a == b {
+			t.Fatalf("duplicate proxy name %q (order %s first)", a, order[0].id)
+		}
+		got := []string{a, b}
+		sort.Strings(got)
+		want := []string{"US-Self-Direct-hk2", "US-Self-Direct-nz1"}
+		if got[0] != want[0] || got[1] != want[1] {
+			t.Errorf("names = %v, want %v", got, want)
+		}
 	}
 }
