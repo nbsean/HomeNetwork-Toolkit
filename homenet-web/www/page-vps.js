@@ -81,7 +81,10 @@
         '<span class="pill">' + esc(SRC_ZH[n.source] || n.source) + '</span> <span class="mono">' + esc(n.name) + '</span> · ' + esc(NODE_PROTO_ZH[n.protocol] || n.protocol) +
         ' · ' + esc(n.port) + '/' + esc(n.transport) + (n.shared ? ' · 共享' : '') +
         (n.version ? ' · ' + esc(n.engine) + ' ' + esc(n.version === 'outdated' ? '待升级' : n.version) : '') +
-        (n.group ? ' · 同组节点 ' + esc(groupOf(s, n.group).members.length) : '') + '</div><div class="mn-btns">' + imp + btns + '</div></div>';
+          (n.group ? ' · 同组节点 ' + esc(groupOf(s, n.group).members.length) : '') +
+          /* v2.5.0: a disabled third-party node explains itself instead of only a hover title */
+          (n.state === 'disabled' ? '<span class="field-hint mn-why">已停用（原程序已停止）：可还原，或移除这条记录</span>' : '') +
+          '</div><div class="mn-btns">' + imp + btns + '</div></div>';
     }).join('');
     const outdated = s.nodes.some(n => (n.source === 'docker' || n.source === 'host') && n.version === 'outdated');
     return '<div class="item-meta mn-head">节点（共享端口 ' + esc(s.front_port) + '/tcp，防火墙 ' + esc(s.firewall) + '）</div>' + rows +

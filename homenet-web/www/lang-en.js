@@ -4,6 +4,9 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "原程序已停止": "its program is stopped",
+    "可还原": "Restore it",
+    "或移除这条记录": "or remove this record",
     "读取节点状态失败": "Could not read the node status",
     "可点「立即拉取状态」重试": "use \"Pull status now\" to retry",
     "CA 指纹": "CA fingerprint",

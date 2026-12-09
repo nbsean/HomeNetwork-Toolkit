@@ -1073,6 +1073,39 @@ def discovered_nodes():
     return {n["name"]: n for n in d.get("nodes", []) if isinstance(n, dict) and n.get("name")}
 
 
+def drop_records(names):
+    """v2.5.0: forget nodes in the cached discovery export and in the owner map (no credential
+    anywhere). The next discovery run rebuilds both from what actually runs, so a program that
+    is started again can be imported again."""
+    drop = set(names)
+    d = read_json(DISCOVERED, {}) or {}
+    if isinstance(d.get("nodes"), list):
+        keep = [n for n in d["nodes"] if not (isinstance(n, dict) and n.get("name") in drop)]
+        if len(keep) != len(d["nodes"]):
+            d["nodes"] = keep
+            canon = json.dumps(keep, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            d["nodes_sha256"] = hashlib.sha256(canon.encode()).hexdigest()
+            atomic_write(DISCOVERED, json.dumps(d, indent=1, sort_keys=True, ensure_ascii=True) + "\n")
+    o = read_json(OWNERS, {}) or {}
+    onodes, ogroups = o.get("nodes", {}), o.get("groups", {})
+    changed = False
+    for name in sorted(drop):
+        if onodes.pop(name, None) is not None:
+            changed = True
+    for gid in list(ogroups):
+        g = ogroups[gid]
+        members = [m for m in g.get("members", []) if m not in drop]
+        if members == g.get("members", []):
+            continue
+        changed = True
+        if members:
+            g["members"] = members
+        else:
+            ogroups.pop(gid, None)
+    if changed:
+        atomic_write(OWNERS, json.dumps(o, indent=1, sort_keys=True, ensure_ascii=True) + "\n")
+
+
 def unit_state(unit):
     if FAKE:
         return "active"
@@ -1366,7 +1399,7 @@ F_SNI = {"key": "sni", "type": "host", "required": True, "label": L("\u4f2a\u88c
 F_SNI_OPT = {"key": "sni", "type": "host", "required": False, "label": L("\u8bc1\u4e66\u57df\u540d\uff08\u7559\u7a7a = \u81ea\u52a8\u751f\u6210\uff09", "Certificate name (empty = generated)")}
 F_DEST = {"key": "dest", "type": "dest", "required": False, "label": L("\u56de\u843d\u76ee\u6807\uff08\u7559\u7a7a = \u4f2a\u88c5\u57df\u540d:443\uff09", "Fallback target (empty = domain:443)")}
 F_HOST = {"key": "host", "type": "host", "required": True, "label": L("\u81ea\u6709\u57df\u540d\uff08\u8bc1\u4e66\u5728 /etc/homenet-xray/tls/\uff09", "Own domain (certificate in /etc/homenet-xray/tls/)")}
-F_PATH = {"key": "path", "type": "path", "required": True, "label": L("\u8def\u5f84", "Path")}
+F_PATH = {"key": "path", "type": "path", "required": False, "label": L("\u8def\u5f84\uff08\u7559\u7a7a = \u81ea\u52a8\u751f\u6210\uff09", "Path (empty = generated)")}
 F_TRANSPORT = {"key": "transport", "type": "enum", "required": True, "options": ["ws", "xhttp"], "label": L("\u4f20\u8f93", "Transport")}
 F_ROTATE = {"key": "rotate", "type": "flag", "required": False, "label": L("\u66f4\u6362\u51ed\u636e\uff08\u5ba2\u6237\u7aef\u9700\u91cd\u65b0\u5bfc\u5165\uff09", "Rotate credentials (clients must import again)")}
 
@@ -1466,7 +1499,8 @@ def status_nodes(st):
         state = "disabled" if sg.get("state") == "disabled" else ("running" if g and owner_running(g) else "stopped")
         acts, blocked = ["edit", "remove", "takeover"], {}
         if sg.get("state") == "disabled":
-            acts, blocked = ["restore"], {"edit": "disabled", "remove": "disabled", "takeover": "disabled"}
+            # v2.5.0: nothing is running, so the record can be removed (restore still available)
+            acts, blocked = ["restore", "remove"], {"edit": "disabled", "takeover": "disabled"}
         elif not g:
             acts, blocked = [], {"edit": "rediscover", "remove": "rediscover", "takeover": "rediscover"}
         else:
@@ -1489,7 +1523,7 @@ def status_nodes(st):
             proto = mi.get("protocol", "")
             out.append({"name": m, "protocol": proto, "port": int(mi.get("port") or 0), "transport": "udp" if proto == "hysteria2" else "tcp",
                         "shared": False, "source": "third", "engine": mi.get("kind", ""), "version": "", "state": "disabled", "group": gid,
-                        "actions": ["restore"], "blocked": {"edit": "disabled", "remove": "disabled", "takeover": "disabled"}})
+                        "actions": ["restore", "remove"], "blocked": {"edit": "disabled", "takeover": "disabled"}})
     return out
 
 
@@ -1784,7 +1818,8 @@ def act_add(st, o, vps_id):
         n["sni"] = o.get("sni", "")
         n["dest"] = o.get("dest") or (n["sni"] + ":443")
     elif p == "vless-ws-tls":
-        n["host"], n["path"], n["transport"] = o.get("host", ""), o.get("path", ""), o.get("transport", "")
+        n["host"], n["transport"] = o.get("host", ""), o.get("transport", "")
+        n["path"] = o.get("path") or ("/" + secrets.token_hex(4))   # v2.5.0: empty = generated, like vmess-ws
     elif p == "vmess-ws":
         n["path"] = o.get("path") or ("/" + secrets.token_hex(4))
     elif p in ("anytls", "hysteria2"):
@@ -1936,9 +1971,38 @@ def act_remove(st, o, vps_id):
         return
     disc = discovered_nodes()
     onodes, ogroups = owners()
+    # v2.5.0: a group that is already stopped and disabled keeps its members only in
+    # member_info (a later discovery rebuilds the owner map), so the record is removed
+    # from there first. The files and the program stay exactly as they are, and a
+    # program started again is found and importable by the next discovery.
+    for gid, sg in list(st["groups"].items()):
+        if sg.get("state") != "disabled" or name not in (sg.get("member_info") or {}):
+            continue
+        before = our_ports(st)
+        info = dict(sg.get("member_info") or {})
+        info.pop(name, None)
+        if info:
+            sg["member_info"] = info
+            st["groups"][gid] = sg
+        else:
+            st["groups"].pop(gid, None)
+        drop_records([name])
+        say("removed", name)
+        apply_nodes(st, vps_id, [], before)
+        say("exported", write_export(st, vps_id))
+        return
     if name not in onodes:
         die("no such node", 3)
     gid = onodes[name]["group"]
+    sg = st["groups"].get(gid) or {}
+    if sg.get("state") == "disabled":
+        before = our_ports(st)
+        st["groups"].pop(gid, None)
+        drop_records([name])
+        say("removed", name)
+        apply_nodes(st, vps_id, [], before)
+        say("exported", write_export(st, vps_id))
+        return
     g = ogroups.get(gid)
     if not g:
         die("the owner of this node is unknown; run the discovery again", 3)
@@ -2092,7 +2156,26 @@ def act_front(st, o, vps_id):
     write_status(st, vps_id)
 
 
+def reconcile_disabled(st):
+    """v2.5.0: a disabled group record only means "we stopped it". Once the program shows up
+    in the owner map again (a fresh discovery found it running, e.g. it was started outside
+    HomeNet), the record is stale: it is dropped so the node is a normal third-party node
+    again and can be imported."""
+    if not st.get("groups"):
+        return
+    _, ogroups = owners()
+    drop = [gid for gid, g in st["groups"].items() if g.get("state") == "disabled" and gid in ogroups]
+    if not drop:
+        return
+    for gid in drop:
+        st["groups"].pop(gid, None)
+    save_state(st)
+    for gid in drop:
+        say("note", "owner is running again, disabled record dropped", gid)
+
+
 def act_list(st, vps_id):
+    reconcile_disabled(st)
     fw_retry(our_ports(st))
     for x in status_nodes(st):
         say("node", x["name"], x["protocol"], x["port"], x["source"], x["state"])

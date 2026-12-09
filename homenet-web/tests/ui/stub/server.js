@@ -84,6 +84,8 @@ function reset(over) {
   mnodes = stubNodes(); lastNodes = null; vps9Listed = false;
   /* v2.4.x: a node left by a failed first create */
   if (scn.cleanupFailed) mnodes.push(stubNode('k1', 'anytls', 31001, 'host', { state: 'cleanup_failed', version: '', actions: ['remove'], blocked: { edit: 'cleanup_failed' } }));
+  /* v2.5.0: a third-party node whose program was stopped and disabled */
+  if (scn.disabledNode) mnodes.push(stubNode('k2', 'vless-reality', 443, 'third', { state: 'disabled', version: '', actions: ['restore', 'remove'], blocked: { edit: 'disabled', takeover: 'disabled' } }));
   counts = {};
   rev = 1;
   intentDoc = fixtureIntent();

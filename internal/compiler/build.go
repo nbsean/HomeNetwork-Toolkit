@@ -30,8 +30,9 @@ type plan struct {
 	sensitive map[string]any
 	profile   string
 	health    int
-	tolerance string // url-test tolerance ("" = urlTestTolerance)
-	lgbm      bool   // v2.0.0: general.smart_lightgbm on a detected Smart core
+	tolerance string          // url-test tolerance ("" = urlTestTolerance)
+	lgbm      bool            // v2.0.0: general.smart_lightgbm on a detected Smart core
+	nameUsed  map[string]bool // v2.5.0: proxy names already taken (label naming)
 }
 
 // v1.6.0 byte budget: kept out of line (called from many sites; inlining
@@ -83,7 +84,7 @@ func regionRow(code string) int {
 }
 
 func newPlan(doc map[string]any) *plan {
-	p := &plan{general: asMap(doc["general"]), sensitive: asMap(doc["sensitive"])}
+	p := &plan{general: asMap(doc["general"]), sensitive: asMap(doc["sensitive"]), nameUsed: map[string]bool{}}
 	if p.profile = asStr(p.general["rule_profile"]); p.profile == "" {
 		p.profile = "standard"
 	}
@@ -150,10 +151,48 @@ func regionGroup(region, id string) string {
 	return regionTable[regionRow(region)].flag + " " + region + "-" + id
 }
 
+// proxyLabel (v2.5.0) turns a node label into the readable part of the proxy name:
+// letters, digits, '_', '-' and '.' are kept, anything else becomes '_', at most 24
+// bytes. "" for an empty label (the caller then uses the node id).
+func proxyLabel(label string) string {
+	var b strings.Builder
+	for _, r := range label {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+		if b.Len() >= 24 {
+			break
+		}
+	}
+	return strings.Trim(b.String(), "_")
+}
+
+// selfNodeName (v2.5.0) names the proxy after the node label the console shows
+// (US-ex_vr_443 instead of US-Self-Direct-nz5f63b4c69d); a label that is empty,
+// equal to the id or already used falls back to the id, so names stay unique and
+// unlabelled documents keep the previous names byte for byte.
+func (p *plan) selfNodeName(n selfNode, label string) string {
+	base := n.region + "-Self-Direct-"
+	if n.mode == "relay" {
+		base = n.region + "-Self-Relay-"
+	}
+	if l := proxyLabel(label); l != "" && l != n.id {
+		if cand := base + l; !p.nameUsed[cand] {
+			p.nameUsed[cand] = true
+			return cand
+		}
+	}
+	return base + n.id
+}
+
 func (p *plan) selfNode(m map[string]any) selfNode {
 	n := selfNode{id: asStr(m["id"]), region: asStr(m["region"]), mode: asStr(m["mode"]), ref: asStr(m["node_ref"])}
+	label := asStr(m["label"])
 	if n.mode == "relay" {
-		n.name = n.region + "-Self-Relay-" + n.id
+		n.name = p.selfNodeName(n, label)
 		via := asMap(m["via"])
 		switch {
 		case asStr(via["role"]) == "low_cost":
@@ -168,7 +207,7 @@ func (p *plan) selfNode(m map[string]any) selfNode {
 			n.dialer = subGroupPrefix + asStr(via["airport"])
 		}
 	} else {
-		n.name = n.region + "-Self-Direct-" + n.id
+		n.name = p.selfNodeName(n, label)
 	}
 	return n
 }
