@@ -1991,7 +1991,7 @@ def act_remove(st, o, vps_id):
     g = ogroups.get(gid)
     if not g:
         die("the owner of this node is unknown; run the discovery again", 3)
-    grp = dict(g, members=list(g["members"]), state="disabled",
+    grp = dict(g, members=list(g["members"]), state="disabled", disabled_at=time.time(),
                member_info={m: {"protocol": disc.get(m, {}).get("protocol", ""), "port": disc.get(m, {}).get("port", "0"),
                                 "kind": onodes.get(m, {}).get("kind", "")} for m in g["members"]})
     say("group", gid, g["type"], "members=" + ",".join(g["members"]))
@@ -2176,14 +2176,26 @@ def remove_disabled_member(st, vps_id, gid, name):
 
 
 def reconcile_disabled(st):
-    """v2.5.0: a disabled group record only means "we stopped it". Once the program shows up
-    in the owner map again (a fresh discovery found it running, e.g. it was started outside
-    HomeNet), the record is stale: it is dropped so the node is a normal third-party node
-    again and can be imported."""
+    """v2.5.0: a disabled group record only means "we stopped it". It is dropped only when a
+    discovery that ran *after* the disable found the owning program running again (started
+    outside HomeNet): the owner map written before the disable still names the group, so its
+    mere presence proves nothing and must never clear the record (v2.4.4 review)."""
     if not st.get("groups"):
         return
     _, ogroups = owners()
-    drop = [gid for gid, g in st["groups"].items() if g.get("state") == "disabled" and gid in ogroups]
+    try:
+        discovered_at = os.path.getmtime(OWNERS)     # the owner map is written by every discovery
+    except OSError:
+        discovered_at = 0.0
+    drop = []
+    for gid, g in st["groups"].items():
+        if g.get("state") != "disabled" or gid not in ogroups:
+            continue
+        if discovered_at <= float(g.get("disabled_at") or 0.0):
+            continue                                  # the map is older than the disable: stale
+        if not owner_running(ogroups[gid]):
+            continue                                  # discovered, but not actually running
+        drop.append(gid)
     if not drop:
         return
     for gid in drop:

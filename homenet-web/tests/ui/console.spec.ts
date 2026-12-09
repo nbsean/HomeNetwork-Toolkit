@@ -2508,4 +2508,5 @@ test('v2.4.x a disabled third-party node says why, and can be restored or its re
   await row.locator('.btn-mn-act[data-act="remove"]').click();
   await expect(page.locator('#modalBody .notice')).toContainText('已经停用');
   await expect(page.locator('#modalBody .notice')).not.toContainText('会停用运行它的程序');
+  await expect(page.locator('#modalBody .notice')).toContainText('若仍被落地池引用，会保留并提示');
 });

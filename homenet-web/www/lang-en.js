@@ -4,10 +4,12 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "会保留并提示": "it is kept and reported",
+    "只移除这条停用记录": "only this disabled record is removed",
+    "路由器上已导入的同名节点若仍被落地池引用": "a same-named node imported on the router is kept if a landing pool still references it",
     "不会启动它": "it is not started",
     "也不会删除任何文件": "and no file is deleted",
     "再重新识别即可": "start the original program on the server and discover again",
-    "只移除这条记录与路由器上已导入的同名节点": "only this record and the same-named node imported on the router are removed",
     "界面上不再有它": "it no longer appears here",
     "移除这一组的最后一条记录后": "after the last record of this group is removed",
     "这条记录对应的程序已经停用": "the program behind this record is already disabled",
