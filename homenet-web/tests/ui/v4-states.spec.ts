@@ -29,14 +29,14 @@ test('v4: stopped node, archive and candidate states use the existing components
   await expect(archive).toBeVisible();
   await archive.click();
   const dialog = page.locator('.modal-card');
-  await expect(dialog).toContainText('停止并归档独占的配置与 unit 文件');
+  await expect(dialog).toContainText('停止它，把独占的配置与 unit 文件移入可恢复归档');
   await expect(dialog).toContainText('/srv/x-ui/config.json');
   await expect(dialog).toContainText('/etc/systemd/system/x-ui.service');
   await dialog.locator('.modal-close').click();
   const archives = page.locator('.btn-mn-unarchive').first();
   await expect(page.locator('.mn-head').filter({ hasText: '可恢复归档' })).toBeVisible();
   await archives.click();
-  await expect(page.locator('.modal-card')).toContainText('文件移回原位置并恢复权限');
+  await expect(page.locator('.modal-card')).toContainText('删除托管容器（如有），重新启用并启动原来的服务');
   await page.locator('.modal-card .modal-close').click();
   const candidates = page.locator('.mn-row').filter({ hasText: 'v2ray-config.json' });
   await expect(candidates).toContainText('候选');

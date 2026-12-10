@@ -74,14 +74,19 @@ type ArchiveStatus struct {
 
 // NodeLabels are the bilingual labels the VPS supplies for the v4.0.0 states.
 type NodeLabels struct {
-	CandidatesTitle Label `json:"candidates_title"`
-	ArchivesTitle   Label `json:"archives_title"`
-	Candidate       Label `json:"candidate"`
-	Archive         Label `json:"archive"`
-	RestoreArchive  Label `json:"restore_archive"`
-	Files           Label `json:"files"`
-	ArchiveHint     Label `json:"archive_hint"`
-	RestoreHint     Label `json:"restore_hint"`
+	CandidatesTitle Label            `json:"candidates_title"`
+	ArchivesTitle   Label            `json:"archives_title"`
+	Candidate       Label            `json:"candidate"`
+	Archive         Label            `json:"archive"`
+	RestoreArchive  Label            `json:"restore_archive"`
+	Files           Label            `json:"files"`
+	ArchiveHint     Label            `json:"archive_hint"`
+	RestoreHint     Label            `json:"restore_hint"`
+	States          map[string]Label `json:"states,omitempty"`
+	Actions         map[string]Label `json:"actions,omitempty"`
+	Whys            map[string]Label `json:"whys,omitempty"`
+	Hints           map[string]Label `json:"hints,omitempty"`
+	Texts           map[string]Label `json:"texts,omitempty"`
 }
 
 // GroupStatus is the owner of third-party nodes (a service, a container or
@@ -340,9 +345,19 @@ func ParseStatus(raw []byte, vpsID int) (NodesStatus, bool) {
 	}
 	if d.Labels != nil {
 		for _, l := range []Label{d.Labels.CandidatesTitle, d.Labels.ArchivesTitle, d.Labels.Candidate,
-			d.Labels.Archive, d.Labels.RestoreArchive, d.Labels.Files, d.Labels.ArchiveHint, d.Labels.RestoreHint} {
+			d.Labels.Archive, d.Labels.RestoreArchive, d.Labels.Files} {
 			if !labelOK(l) {
 				return NodesStatus{}, false
+			}
+		}
+		for _, m := range []map[string]Label{d.Labels.States, d.Labels.Actions, d.Labels.Whys, d.Labels.Hints, d.Labels.Texts} {
+			if len(m) > 32 {
+				return NodesStatus{}, false
+			}
+			for k, l := range m {
+				if !reStatusTok.MatchString(k) || !labelOK(l) {
+					return NodesStatus{}, false
+				}
 			}
 		}
 	}

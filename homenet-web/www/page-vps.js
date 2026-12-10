@@ -44,23 +44,25 @@
      new-node and edit dialogs (typed fields with zh / en labels). New protocols, deploy methods or
      rules on the VPS need no change here. Every action runs node-manager.sh with a one-time PAT. */
   const SRC_ZH = { docker: 'Docker', host: '宿主机', third: '第三方' };
-  const STATE_ZH = { cleanup_failed: '清理未完成', running: '运行中', active: '运行中', exited: '已停止', stopped: '已停止', inactive: '已停止', disabled: '已停用',
-    restarting: '重启中', created: '未启动', missing: '缺失', failed: '失败', unknown: '未知' };
   const STATE_RED = { cleanup_failed: 1, failed: 1 };
-  const ACT_ZH = { edit: '编辑', remove: '删除', takeover: '接管到 Docker', restore: '还原', ignore: '忽略记录', archive: '归档' };
+  /* v4.0.0: every display text of this page comes from the VPS status labels
+     (zh / en), so a new protocol or state needs no change in this package. */
+  function LB(s) { return (s && s.labels) || {}; }
+  function TX(s) { return LB(s).texts || {}; }
+  function TM(m, k, fb) { const l = m && m[k]; return T(l) || fb || ''; }
   /* v3.0.x: the three kinds of removal say what they do instead of a bare 删除 */
-  function actLabel(n, a) {
-    if (a !== 'remove') return ACT_ZH[a];
-    if (n.source !== 'third') return '删除节点';
-    return n.state === 'disabled' ? '移除记录' : '停用服务／整组';
+  function actLabel(s, n, a) {
+    const A = LB(s).actions || {};
+    if (a !== 'remove') return TM(A, a, a);
+    if (n.source !== 'third') return TM(A, 'remove_node', 'Delete node');
+    return TM(A, n.state === 'disabled' ? 'remove_record' : 'remove_group', 'Remove record');
   }
-  const WHY_ZH = { cleanup_failed: '首次启动失败且没有清理干净，先删除它', multiple_users: '这个节点有多个用户，接管后只能保留一个，所以只能停用', disabled: '已停用，先还原', rediscover: '请重新识别已有节点', group_has_unsupported_inbounds: '同一进程中还有不支持的节点，只能整体停用',
-    variant_not_supported: '这种写法不能托管，只能停用', stopped: '已停止，可接管或忽略记录' };
   function T(l) { return l ? (window.HomeNetI18n && window.HomeNetI18n.lang() === 'en' ? l.en : l.zh) : ''; }
   function nodeView(v) { return v.nodes && v.nodes.version === 2 ? v.nodes : null; }
   function nodesBlock(v) {
     if (!hasCap('vps_nodes')) return '';
     const s = nodeView(v);
+    const L = LB(s);
     if (!s) {
       /* v2.3.2: no node list from the VPS yet (node management has not run there): show what the
          router already has, the one-click export and the discovery result, each importable */
@@ -78,18 +80,18 @@
       const ok = n.state === 'running' || n.state === 'active';
       const btns = ['edit', 'remove', 'takeover', 'restore', 'ignore', 'archive'].filter(a => n.actions.indexOf(a) >= 0 || (n.blocked && n.blocked[a]))
         .map(a => n.actions.indexOf(a) >= 0
-          ? '<button type="button" class="btn ghost sm btn-mn-act' + (a === 'remove' ? ' danger-text' : '') + '" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '" data-act="' + a + '">' + esc(actLabel(n, a)) + '</button>'
-          : '<button type="button" class="btn ghost sm" disabled title="' + esc(WHY_ZH[n.blocked[a]] || n.blocked[a]) + '">' + esc(actLabel(n, a)) + '</button>').join('');
+          ? '<button type="button" class="btn ghost sm btn-mn-act' + (a === 'remove' ? ' danger-text' : '') + '" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '" data-act="' + a + '">' + esc(actLabel(s, n, a)) + '</button>'
+          : '<button type="button" class="btn ghost sm" disabled title="' + esc(TM(L.whys || {}, n.blocked[a], n.blocked[a])) + '">' + esc(actLabel(s, n, a)) + '</button>').join('');
       const imp = n.imported ? '<span class="pill green">已导入</span>'
         : (n.import_from ? '<button type="button" class="btn ghost sm btn-mn-imp" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '" data-from="' + esc(n.import_from) + '">导入</button>' : '');
       /* v2.4.x: meta on the left, actions on the right (below on narrow screens) */
-      return '<div class="item-meta mn-row" data-name="' + esc(n.name) + '"><div class="mn-meta"><span class="pill ' + (ok ? 'green' : (STATE_RED[n.state] ? 'red' : 'amber')) + '">' + esc(STATE_ZH[n.state] || n.state) + '</span> ' +
+      return '<div class="item-meta mn-row" data-name="' + esc(n.name) + '"><div class="mn-meta"><span class="pill ' + (ok ? 'green' : (STATE_RED[n.state] ? 'red' : 'amber')) + '">' + esc(TM(L.states || {}, n.state, n.state)) + '</span> ' +
         '<span class="pill">' + esc(SRC_ZH[n.source] || n.source) + '</span> <span class="mono">' + esc(n.name) + '</span> · ' + esc(NODE_PROTO_ZH[n.protocol] || n.protocol) +
         ' · ' + esc(n.port) + '/' + esc(n.transport) + (n.shared ? ' · 共享' : '') +
         (n.version ? ' · ' + esc(n.engine) + ' ' + esc(n.version === 'outdated' ? '待升级' : n.version) : '') +
           (n.group ? ' · 同组节点 ' + esc(groupOf(s, n.group).members.length) : '') +
           /* v2.5.0: a disabled third-party node explains itself instead of only a hover title */
-          (n.state === 'disabled' ? '<span class="field-hint mn-why">已停用（原程序已停止）：可还原，或移除这条记录</span>' : '') +
+          (n.state === 'disabled' ? '<span class="field-hint mn-why">' + esc(TM(TX(s), 'disabled_note', '')) + '</span>' : '') +
           '</div><div class="mn-btns">' + imp + btns + '</div></div>';
     }).join('');
     const outdated = s.nodes.some(n => (n.source === 'docker' || n.source === 'host') && n.version === 'outdated');
@@ -97,9 +99,6 @@
       '<div class="item-meta mn-actions"><button type="button" class="btn sm btn-mn-add" data-id="' + esc(v.id) + '">+ 新建节点</button>' +
       (outdated ? '<button type="button" class="btn ghost sm btn-mn-up" data-id="' + esc(v.id) + '">升级内核</button>' : '') + '</div>';
   }
-  const CAND_WHY_ZH = { shared_config: '同一配置被多个程序使用', stopped_container: '容器已停止，配置不可读',
-    config_not_accessible: '配置不在可见路径', no_runtime_or_owner_evidence: '只有配置文件，没有运行与归属证据',
-    too_many_nodes: '超出在线节点上限', explicit_subdir_required: '需要显式选定子目录' };
   function candBlock(s) {
     const lb = s.labels || {};
     const cs = (s.candidates || []).slice(0, 16);
@@ -269,21 +268,23 @@
   function groupWarning(s, n, what) {
     const g = groupOf(s, n.group);
     const others = g.members.filter(m => m !== n.name);
-    return '这不是 HomeNet 部署的节点（第三方面板、脚本或手工部署）。' + what +
-      (others.length ? '它和以下节点由同一个' + ({ systemd: '服务', docker: '容器', process: '进程' }[g.type] || '程序') + '运行，会一起处理：' + esc(others.join('、')) + '。' : '') +
-      (g.others && g.others.length ? '该程序里还有不能托管的节点（' + g.others.length + '），也会一起停止。' : '') +
-      '原有文件不会删除，可随时「还原」；如果是面板管理的节点，面板可能会把它重新拉起。';
+    const X = TX(s), kind = TM(X, { systemd: 'service', docker: 'container', process: 'process' }[g.type] || 'program', '');
+    return TM(X, 'third_prefix', '') + what +
+      (others.length ? TM(X, 'same_program', '') + kind + TM(X, 'same_program_tail', '') + esc(others.join('、')) + '。' : '') +
+      (g.others && g.others.length ? TM(X, 'others_prefix', '') + g.others.length + TM(X, 'others_tail', '') : '') +
+      TM(X, 'keep_files', '');
   }
   function openNodeAct(vpsId, name, act) {
     const v = (S.nezha.vps || []).find(x => x.id === vpsId);
     const s = v && nodeView(v);
     const n = s && s.nodes.find(x => x.name === name);
     if (!n) return;
-    const title = actLabel(n, act) + ' ' + name;
+    const title = actLabel(s, n, act) + ' ' + name;
     if (act === 'edit') {
       const fields = (s.forms && s.forms.edit && s.forms.edit[n.protocol]) || [];
-      const intro = n.source === 'third' ? groupWarning(s, n, '编辑前会先把它接管进 Docker（沿用原端口、原凭据）再修改。')
-        : (n.source === 'host' ? '直接修改宿主机上的服务；新设置起不来时自动恢复原设置。' : '');
+      const H = LB(s).hints || {};
+      const intro = n.source === 'third' ? groupWarning(s, n, TM(H, 'edit_third', ''))
+        : (n.source === 'host' ? TM(H, 'edit_host', '') : '');
       patModal(title, intro, fieldsHtml(fields, 'mnE_', true), () => {
         const r = readFields(fields, 'mnE_', true);
         if (!r.ok) return r;
@@ -292,27 +293,29 @@
       }, (o, pat) => runNodes(vpsId, '编辑节点', 'edit', o, pat), { warn: n.source === 'third' || (n.source === 'host' && n.actions.indexOf('takeover') >= 0) });
       return;
     }
+    const H = LB(s).hints || {};
     const intro = {
       remove: n.source === 'third' && n.state === 'disabled'
-        ? '这条记录对应的程序已经停用（不会启动它，也不会删除任何文件）：只移除这条停用记录。路由器上已导入的同名节点若仍被落地池引用，会保留并提示。移除这一组的最后一条记录后，界面上不再有它；需要它时先在服务器上启动原程序，再重新识别即可。'
-        : n.source === 'third' ? groupWarning(s, n, '删除会停用运行它的程序（不删除任何文件）。')
-        : (n.source === 'host' ? '停止并删除这个宿主机服务及其配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除（仍在落地池中的会保留并提示）。' : '删除服务器上的容器与配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除（仍在落地池中的会保留并提示）。'),
-      takeover: n.source === 'third' ? groupWarning(s, n, '接管会先停止原程序，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原程序。')
-        : '先停止原服务，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原服务。之后可随时还原。',
-      restore: '删除托管容器（如有），重新启用并启动原来的服务、容器或进程。',
-      ignore: '只从本列表隐藏这条已停止的记录，不启动、停止或删除任何东西；下次重新识别时若组件仍在，它会再次出现。',
-      archive: '停止它，把独占的配置与 unit 文件移入可恢复归档；共享文件、证书、镜像、卷与容器本体保留，可随时还原。' 
+        ? TM(H, 'remove_disabled', '')
+        : n.source === 'third' ? groupWarning(s, n, TM(H, 'remove_third_what', ''))
+        : (n.source === 'host' ? TM(H, 'remove_host', '') : TM(H, 'remove_docker', '')),
+      takeover: n.source === 'third' ? groupWarning(s, n, TM(H, 'takeover_third_what', ''))
+        : TM(H, 'takeover_host', ''),
+      restore: TM(H, 'restore', ''),
+      ignore: TM(H, 'ignore', ''),
+      archive: TM(H, 'archive', '')
     }[act];
     if (act === 'archive') {
       const pv = n.archive_preview;
       if (!pv) return;
       const lb = s.labels || {};
-      patModal(title, groupWarning(s, n, T(lb.archive_hint)) +
+      const X = TX(s);
+      patModal(title, groupWarning(s, n, TM(LB(s).hints || {}, 'archive', '')) +
         '<div><strong>' + esc(T(lb.files)) + '：</strong><span class="mono">' + esc((pv.files || []).join('、') || '—') + '</span></div>' +
-        (pv.unit ? '<div><strong>unit：</strong><span class="mono">' + esc(pv.unit) + '</span></div>' : '') +
-        (pv.container ? '<div><strong>container：</strong><span class="mono">' + esc(pv.container) + '</span></div>' : '') +
+        (pv.unit ? '<div><strong>' + esc(TM(X, 'unit', 'unit')) + '：</strong><span class="mono">' + esc(pv.unit) + '</span></div>' : '') +
+        (pv.container ? '<div><strong>' + esc(TM(X, 'container_field', 'container')) + '：</strong><span class="mono">' + esc(pv.container) + '</span></div>' : '') +
         ((pv.warnings || []).length ? '<div class="notice amber"><span class="mono">' + esc((pv.warnings || []).join('；')) + '</span></div>' : ''),
-        '', null, (o, pat) => runNodes(vpsId, '归档节点', 'archive', { name: name, confirm: pv.id }, pat), { warn: true });
+        '', null, (o, pat) => runNodes(vpsId, TM(LB(s).actions || {}, 'archive', 'Archive'), 'archive', { name: name, confirm: pv.id }, pat), { warn: true });
       return;
     }
     patModal(title, intro, '', null, (o, pat) => runNodes(vpsId, title, act, { name: name }, pat), { warn: act !== 'restore' && n.source !== 'docker' });
@@ -331,7 +334,7 @@
   function openUnarchive(vpsId, aid) {
     const v = (S.nezha.vps || []).find(x => x.id === vpsId);
     const lb = (v && nodeView(v) && v.nodes.labels) || {};
-    patModal((T(lb.restore_archive) || 'Restore') + ' ' + aid, T(lb.restore_hint), '', null,
+    patModal((T(lb.restore_archive) || 'Restore') + ' ' + aid, TM(LB(v && nodeView(v) || {}).hints || {}, 'restore', ''), '', null,
       (o, pat) => runNodes(vpsId, 'unarchive', 'unarchive', { id: aid }, pat), { warn: true });
   }
   function bindNodes() {
