@@ -510,7 +510,7 @@ class TestNodeManager(unittest.TestCase):
         self.assertNotIn("systemctl start stopped.service", calls, "a stopped original must not be started on failure")
         self.assertEqual(self.nm("takeover", "--vps-id", "29", "--name", "nope").returncode, 3)
 
-    def test_stopped_third_party_takeover_then_restore_starts_the_unit_again(self) -> None:
+    def test_stopped_third_party_takeover_then_restore_keeps_the_unit_stopped(self) -> None:
         name = self._stopped_third_party()
         self.ok("takeover", "--vps-id", "29", "--name", name)
         calls = self.calls()
@@ -521,7 +521,7 @@ class TestNodeManager(unittest.TestCase):
         st = self.jload("etc/homenet-export/status.v1.json")
         self.assertEqual({n["name"]: n["state"] for n in st["nodes"]}[name], "running")
         self.ok("restore", "--vps-id", "29", "--name", name)
-        self.assertIn("systemctl start stopped.service", self.calls())
+        self.assertNotIn("systemctl start stopped.service", self.calls(), "an originally stopped unit stays stopped")
 
     def test_archive_preview_execute_and_restore_without_starting_stopped_unit(self) -> None:
         name = self._stopped_third_party()

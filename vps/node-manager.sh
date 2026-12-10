@@ -1975,7 +1975,16 @@ def takeover(st, vps_id, name):
         n["group"] = gid
         nodes.append(n)
     originals_running = any(disc.get(m, {}).get("state", "running") == "running" for m in members)
-    grp = dict(g, members=list(members), state="taken_over")
+    orig = {}
+    for m in members:
+        mst = disc.get(m, {}).get("state", "running")
+        orig[m] = {"running": mst == "running"}
+    if g.get("type") == "systemd":
+        rc, en = run(["systemctl", "is-enabled", g.get("id", "")])
+        orig["_enabled"] = en.strip() == "enabled"
+    if g.get("type") == "docker":
+        orig["_restart"] = g.get("restart", "")
+    grp = dict(g, members=list(members), state="taken_over", orig=orig)
     say("group", gid, g["type"], "members=" + ",".join(members))
     swap_in(st, vps_id, nodes, lambda: stop_owner(grp), lambda: start_owner(grp), "group:" + gid,
             restore_original=originals_running)
@@ -2176,23 +2185,41 @@ def act_remove(st, o, vps_id):
 def act_archive(st, o, vps_id):
     """v4.0.0: move the exclusive config/unit files of a stopped or running
     third-party group into a manifest-backed archive; images, volumes,
-    certificates, containers and shared files are kept."""
+    certificates, containers and shared files are kept. A failed archive is
+    resumed from its manifest with the same confirmation id."""
     name, confirm = o.get("name", ""), o.get("confirm", "")
-    pv, why = archive_preview(name)
-    if not pv:
-        die(why or "this node cannot be archived", 4)
-    if confirm != pv["id"]:
-        die("the preview is stale; refresh the page and retry", 4)
-    aid = pv["id"]
+    m = read_archive(confirm) if confirm else None
+    resume = bool(m and m.get("status") in ("archiving", "failed") and m.get("name") == name)
+    if resume:
+        aid = confirm
+        m["status"] = "archiving"
+        save_archive(aid, m)
+        # revalidate every object that has not been moved yet: the archive must
+        # still describe the same files (a replaced/removed file is a stale
+        # preview and must be re-previewed by the operator).
+        for f in m.get("files", []):
+            if f.get("moved"):
+                continue
+            target = archive_path(aid) + "/files" + f["path"]
+            if not os.path.exists(f["path"]) and not os.path.exists(target):
+                die("the preview is stale; refresh the page and retry", 4)
+    else:
+        pv, why = archive_preview(name)
+        if not pv:
+            die(why or "this node cannot be archived", 4)
+        if confirm != pv["id"]:
+            die("the preview is stale; refresh the page and retry", 4)
+        aid = pv["id"]
+        m = {"schema": "homenet.archive", "version": 1, "id": aid, "name": name,
+             "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+             "status": "archiving", "type": pv["type"], "group": pv["group"],
+             "members": pv["members"], "unit": pv["unit"], "container": pv["container"],
+             "files": [dict(f, moved=False) for f in pv["files"]],
+             "warnings": pv["warnings"], "steps": []}
+        os.makedirs(archive_path(aid) + "/files", mode=0o700, exist_ok=True)
+        save_archive(aid, m)
+
     adir = archive_path(aid)
-    m = read_archive(aid) or {"schema": "homenet.archive", "version": 1, "id": aid,
-                              "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                              "status": "archiving", "type": pv["type"], "group": pv["group"],
-                              "members": pv["members"], "unit": pv["unit"], "container": pv["container"],
-                              "files": [dict(f, moved=False) for f in pv["files"]],
-                              "warnings": pv["warnings"], "steps": []}
-    os.makedirs(adir + "/files", mode=0o700, exist_ok=True)
-    save_archive(aid, m)
 
     def step(label, fn):
         if any(x.get("name") == label and x.get("ok") for x in m["steps"]):
@@ -2203,32 +2230,32 @@ def act_archive(st, o, vps_id):
 
     try:
         def do_stop():
-            g = dict(pv["unit"] and owners()[1][pv["group"]] or owners()[1][pv["group"]])
-            g["members"] = pv["members"]
+            g = dict(owners()[1][m["group"]])
+            g["members"] = m["members"]
             stop_owner(g)
-            if pv["type"] == "docker":
+            if m["type"] == "docker":
                 m["container"]["restart"] = g.get("restart_policy", m["container"].get("restart", ""))
                 m["container"]["stopped"] = True
-            elif pv["type"] == "systemd":
+            elif m["type"] == "systemd":
                 m["unit"]["active"] = False
                 m["unit"]["enabled"] = False
             save_archive(aid, m)
-        step("stop", do_stop)
+        if m.get("type") != "process":
+            step("stop", do_stop)
         for f in m["files"]:
+            if f.get("moved"):
+                continue
             src, dst = f["path"], adir + "/files" + f["path"]
-            try:
-                if not f.get("moved"):
-                    os.makedirs(os.path.dirname(dst), mode=0o700, exist_ok=True)
-                    shutil.move(src, dst)
-                    os.chmod(dst, f["mode"])
-                    f["moved"] = True
-                    save_archive(aid, m)
-            except OSError:
-                m["status"] = "failed"
+            if not os.path.exists(src) and os.path.exists(dst):
+                f["moved"] = True
                 save_archive(aid, m)
-                print("homenet-nodes: archive_failed", file=sys.stderr, flush=True)
-                die("could not archive " + os.path.basename(src) + "; retry to continue", 7)
-        step("drop", lambda: drop_records(pv["members"]))
+                continue
+            os.makedirs(os.path.dirname(dst), mode=0o700, exist_ok=True)
+            shutil.move(src, dst)
+            os.chmod(dst, f["mode"])
+            f["moved"] = True
+            save_archive(aid, m)
+        step("drop", lambda: drop_records(m["members"]))
         m["status"] = "archived"
         save_archive(aid, m)
         write_status(st, vps_id)
@@ -2237,12 +2264,12 @@ def act_archive(st, o, vps_id):
         m["status"] = "failed"
         save_archive(aid, m)
         print("homenet-nodes: archive_failed", file=sys.stderr, flush=True)
-        die("archive failed; retry to continue", 7)
-    except OSError:
+        die("archive stopped before completion; retry to continue", 7)
+    except OSError as e:
         m["status"] = "failed"
         save_archive(aid, m)
         print("homenet-nodes: archive_failed", file=sys.stderr, flush=True)
-        die("archive failed; retry to continue", 7)
+        die("archive failed (%s); retry to continue" % os.path.basename(getattr(e, "filename", "") or "io"), 7)
 
 
 def act_unarchive(st, o, vps_id):
@@ -2330,7 +2357,19 @@ def act_restore(st, o, vps_id):
         st["nodes"].remove(m)
         shutil.rmtree(node_dir(m), ignore_errors=True)
     write_front(st)
-    start_owner(g)
+    orig = g.get("orig") or {}
+    if not orig:
+        start_owner(g)
+    elif g.get("type") == "systemd":
+        if orig.get("_enabled"):
+            run(["systemctl", "enable", g["id"]])
+        if any(v.get("running") for k, v in orig.items() if not k.startswith("_")):
+            run(["systemctl", "start", g["id"]], check=True)
+    elif g.get("type") == "docker":
+        run(["docker", "update", "--restart", orig.get("_restart") or "no", g["id"]])
+        if any(v.get("running") for k, v in orig.items() if not k.startswith("_")):
+            run(["docker", "start", g["id"]], check=True)
+    # process owners cannot be restarted safely; the record is kept and reported below
     del st["groups"][gid]
     for m in g.get("members", []):
         say("restored", m)

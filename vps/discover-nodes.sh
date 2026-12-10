@@ -897,6 +897,10 @@ for o in dobs:
                 "info": {"name": o["name"], "ports": o["ports"], "mounts": o["mounts"],
                          "mounts_map": o["mounts_map"], "restart": o.get("restart", "")}})
 
+# a container is seen twice (its /proc process and docker inspect): handle the
+# docker observation first, so the owner record keeps the host-readable config
+# path and the mount map instead of a /proc/<pid>/root path.
+obs.sort(key=lambda o: 0 if o["source"] == "docker" else 1)
 seen_obs = set()
 for o in obs:
     ok = (o["owner"][0], o["owner"][1], tuple(o["cfgs"]), o["state"])
@@ -1055,6 +1059,10 @@ if scan:
     for v in owners["nodes"].values():
         if v.get("cfg"):
             owned.add(file_id(v["cfg"]))
+    owned.discard(None)
+    for c in candidates:                   # conflict/candidate records already name these files
+        if c.get("file"):
+            owned.add(file_id(c["file"]))
     owned.discard(None)
     for c in scan.pop("candidates", []):
         if c.get("file") and file_id(c["file"]) in owned:
