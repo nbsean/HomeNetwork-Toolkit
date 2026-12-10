@@ -8,7 +8,7 @@ v1.3 B3c 起，`vless-ws-tls` 节点使用的自有域名证书可以在 VPS 上
 ## 准备
 
 1. 证书与节点两种顺序都可以，但现在只有一条可行的执行路径：
-   - **先签发**：在 VPS 上运行 `sh acme-renew.sh issue --host <域名>`（见下方用法），证书装到 `/etc/homenet-xray/tls/<域名>.crt|.key`；
+   - **先签发**：在 VPS 上运行 `sh acme-renew.sh issue --host <域名> --method dns --dns-provider <插件名>`（DNS 是默认方式，必须给出客户端的 DNS 插件名，例如 acme.sh 的 `dns_cf`、lego 的 `cloudflare`；有 80 端口可用时也可以改用 `--method http`，那时不需要 provider），证书装到 `/etc/homenet-xray/tls/<域名>.crt|.key`；
    - 然后到控制台「节点管理」新建 `vless-ws-tls` 节点，主机名填同一个域名（Docker 或宿主机方式均可），节点会用这份证书对外服务；
    - 也可以先建节点再签发证书，但节点首次启动会因为没有证书而失败，签发后需重新启动该节点。
    > v3.0.0：一键部署入口（`deploy-node.sh --protocol ...`、`homenet vps deploy`、`task_start_vps_deploy`）已退役，不要再用旧命令创建节点；`deploy-node.sh` 只保留 `--remove` / `--uninstall` 两个清理模式。

@@ -190,10 +190,14 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 	}
 	req := nezha.DeployRequest{}
 	if method == vpsCleanupMethod {
-		req = nezha.DeployRequest{VPSID: num("vps_id"), Protocol: str("protocol"), Mode: str("mode")}
-		if req.Mode == "" {
-			return req, nil, "mode", true
+		// v3.0.0: this entry only runs the two cleanup modes. renew / discover /
+		// nodes are valid modes elsewhere, but a cleanup request carrying them
+		// (or an unknown mode) must never be dispatched as another action.
+		mode := str("mode")
+		if mode != nezha.CleanupRemove && mode != nezha.CleanupUninstall {
+			return nezha.DeployRequest{VPSID: num("vps_id")}, nil, "mode", true
 		}
+		req = nezha.DeployRequest{VPSID: num("vps_id"), Protocol: str("protocol"), Mode: mode}
 	} else if method == vpsRenewMethod {
 		force, _ := vals["force"].(bool)
 		req = nezha.DeployRequest{VPSID: num("vps_id"), Mode: nezha.RenewMode, Host: str("host"), Force: force}

@@ -688,7 +688,7 @@ esac
         self.assertTrue(again.stdout.rstrip().endswith("homenet-deploy: done"))
         self.assertEqual(self._snapshot(), snap, "second --uninstall changed files")
         self.assertFalse(os.path.exists(state))
-        with open(FIXTURE_SCRIPT, encoding="utf-8") as fh:
+        with open(SCRIPT, encoding="utf-8") as fh:  # v3.0.0: assertions read the script under test
             text = fh.read()
         body = text[text.index("remove_shared() {"):text.index("do_remove() {")]
         self.assertIn('rm -rf "$STATE_DIR"/.dl.*', body)
@@ -945,7 +945,7 @@ exec %s "$@"
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertTrue(res.stdout.rstrip().endswith("homenet-deploy: done"))
         self.assertFalse(os.path.exists(state))
-        with open(FIXTURE_SCRIPT, encoding="utf-8") as fh:
+        with open(SCRIPT, encoding="utf-8") as fh:  # v3.0.0: assertions read the script under test
             text = fh.read()
         body = text[text.index("remove_shared() {"):text.index("do_remove() {")]
         self.assertIn('rm -rf "$STATE_DIR"/cleanup.lock.stale.*', body)
@@ -975,7 +975,7 @@ exec %s "$@"
         again = self._run_cleanup(["--uninstall"])
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(self._snapshot(), snap)
-        with open(FIXTURE_SCRIPT, encoding="utf-8") as fh:
+        with open(SCRIPT, encoding="utf-8") as fh:  # v3.0.0: assertions read the script under test
             text = fh.read()
         body = text[text.index("remove_shared() {"):text.index("do_remove() {")]
         line = 'rm -f "$STATE_DIR/deploy-node.sh.new" "$STATE_DIR/acme-renew.sh.new"'
