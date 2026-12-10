@@ -48,6 +48,12 @@
     restarting: '重启中', created: '未启动', missing: '缺失', failed: '失败', unknown: '未知' };
   const STATE_RED = { cleanup_failed: 1, failed: 1 };
   const ACT_ZH = { edit: '编辑', remove: '删除', takeover: '接管到 Docker', restore: '还原' };
+  /* v3.0.x: the three kinds of removal say what they do instead of a bare 删除 */
+  function actLabel(n, a) {
+    if (a !== 'remove') return ACT_ZH[a];
+    if (n.source !== 'third') return '删除节点';
+    return n.state === 'disabled' ? '移除记录' : '停用服务／整组';
+  }
   const WHY_ZH = { cleanup_failed: '首次启动失败且没有清理干净，先删除它', multiple_users: '这个节点有多个用户，接管后只能保留一个，所以只能停用', disabled: '已停用，先还原', rediscover: '请重新识别已有节点', group_has_unsupported_inbounds: '同一进程中还有不支持的节点，只能整体停用',
     variant_not_supported: '这种写法不能托管，只能停用' };
   function T(l) { return l ? (window.HomeNetI18n && window.HomeNetI18n.lang() === 'en' ? l.en : l.zh) : ''; }
@@ -72,8 +78,8 @@
       const ok = n.state === 'running' || n.state === 'active';
       const btns = ['edit', 'remove', 'takeover', 'restore'].filter(a => n.actions.indexOf(a) >= 0 || (n.blocked && n.blocked[a]))
         .map(a => n.actions.indexOf(a) >= 0
-          ? '<button type="button" class="btn ghost sm btn-mn-act' + (a === 'remove' ? ' danger-text' : '') + '" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '" data-act="' + a + '">' + ACT_ZH[a] + '</button>'
-          : '<button type="button" class="btn ghost sm" disabled title="' + esc(WHY_ZH[n.blocked[a]] || n.blocked[a]) + '">' + ACT_ZH[a] + '</button>').join('');
+          ? '<button type="button" class="btn ghost sm btn-mn-act' + (a === 'remove' ? ' danger-text' : '') + '" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '" data-act="' + a + '">' + esc(actLabel(n, a)) + '</button>'
+          : '<button type="button" class="btn ghost sm" disabled title="' + esc(WHY_ZH[n.blocked[a]] || n.blocked[a]) + '">' + esc(actLabel(n, a)) + '</button>').join('');
       const imp = n.imported ? '<span class="pill green">已导入</span>'
         : (n.import_from ? '<button type="button" class="btn ghost sm btn-mn-imp" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '" data-from="' + esc(n.import_from) + '">导入</button>' : '');
       /* v2.4.x: meta on the left, actions on the right (below on narrow screens) */
@@ -156,7 +162,11 @@
         $(px + 'Pat').addEventListener('input', (e) => { pat = e.target.value; $(px + 'Go').disabled = !patOk(pat); });
         $(px + 'Go').addEventListener('click', () => {
           const r = read ? read() : { ok: true, options: {} };
-          if (!r.ok) { const e = $(px + 'Err'); e.style.display = ''; e.textContent = r.err; return; }
+          if (!r.ok) {
+            const e = $(px + 'Err'); e.style.display = ''; e.textContent = r.err;
+            if (r.focus) { const f = $(r.focus); if (f) { f.focus(); if (f.select) f.select(); } }  /* keep the value */
+            return;
+          }
           const p = pat; pat = '';
           closeModal();
           go(r.options, p);
@@ -164,27 +174,35 @@
       }, () => { pat = ''; });
   }
   /* typed fields (the closed set the router checks: name region port host dest path enum flag) */
-  function fieldInput(f, idp) {
+  function fieldInput(f, idp, edit) {
     const id = idp + f.key;
-    if (f.type === 'region') return '<select class="select" id="' + id + '">' + REGION_CODES.map(r => '<option value="' + r + '"' + (r === 'US' ? ' selected' : '') + '>' + esc(REGION_ZH[r] || r) + '</option>').join('') + '</select>';
+    if (f.type === 'region') return '<select class="select" id="' + id + '">' +
+      (edit ? '<option value="" selected>保持原地区</option>' : '') +
+      REGION_CODES.map(r => '<option value="' + r + '"' + (!edit && r === 'US' ? ' selected' : '') + '>' + esc(REGION_ZH[r] || r) + '</option>').join('') + '</select>';
     if (f.type === 'enum') return '<select class="select" id="' + id + '">' + f.options.map(x => '<option value="' + esc(x) + '">' + esc(x) + '</option>').join('') + '</select>';
     if (f.type === 'flag') return '<label class="check-pill block"><input type="checkbox" id="' + id + '"><span>' + esc(T(f.label)) + '</span></label>';
     return '<input class="input' + (f.type === 'port' ? '' : ' mono') + '" id="' + id + '"' + (f.type === 'port' ? ' inputmode="numeric"' : '') + ' autocomplete="off">';
   }
-  function fieldsHtml(fields, idp) {
-    return fields.map(f => f.type === 'flag' ? '<div class="field">' + fieldInput(f, idp) + '</div>'
-      : '<div class="field"><label class="field-label" for="' + idp + f.key + '">' + esc(T(f.label)) + (f.required ? '' : '（可选）') + '</label>' + fieldInput(f, idp) + '</div>').join('');
+  function fieldsHtml(fields, idp, edit) {
+    return fields.map(f => f.type === 'flag' ? '<div class="field">' + fieldInput(f, idp, edit) + '</div>'
+      : '<div class="field"><label class="field-label" for="' + idp + f.key + '">' + esc(T(f.label)) + (f.required ? '' : '（可选）') + '</label>' + fieldInput(f, idp, edit) + '</div>').join('');
   }
-  const FIELD_RE = { name: /^[a-z0-9_]{1,24}$/, port: /^(443|[1-9][0-9]{3,4})$/, host: /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/,
+  const FIELD_RE = { name: /^[a-z0-9_]{1,24}$/, host: /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/,
     dest: /^[A-Za-z0-9.-]{3,128}:[1-9][0-9]{0,4}$/, path: /^\/[A-Za-z0-9._/-]{0,63}$/ };
-  function readFields(fields, idp) {
+  function readFields(fields, idp, edit) {
     const o = {};
     for (const f of fields) {
       const el = $(idp + f.key);
       if (!el) continue;
       const v = f.type === 'flag' ? (el.checked ? 'yes' : '') : String(el.value || '').trim();
-      if (!v) { if (f.required) return { ok: false, err: '请填写' + T(f.label) }; continue; }
-      if (FIELD_RE[f.type] && !FIELD_RE[f.type].test(v)) return { ok: false, err: T(f.label) + '格式不正确' };
+      if (!v) { if (f.required && !(edit && f.type === 'region')) return { ok: false, err: '请填写' + T(f.label), focus: idp + f.key }; continue; }
+      if (f.type === 'port') {                       /* the router accepts 443 or 1024-65535 */
+        const n = Number(v);
+        if (!(n === 443 || (n >= 1024 && n <= 65535))) return { ok: false, err: '请输入 443 或 1024–65535', focus: idp + f.key };
+        o[f.key] = v;
+        continue;
+      }
+      if (FIELD_RE[f.type] && !FIELD_RE[f.type].test(v)) return { ok: false, err: T(f.label) + '格式不正确', focus: idp + f.key };
       o[f.key] = v;
     }
     return { ok: true, options: o };
@@ -245,14 +263,14 @@
     const s = v && nodeView(v);
     const n = s && s.nodes.find(x => x.name === name);
     if (!n) return;
-    const title = ACT_ZH[act] + ' ' + name;
+    const title = actLabel(n, act) + ' ' + name;
     if (act === 'edit') {
       const fields = (s.forms && s.forms.edit && s.forms.edit[n.protocol]) || [];
       const intro = n.source === 'third' ? groupWarning(s, n, '编辑前会先把它接管进 Docker（沿用原端口、原凭据）再修改。')
         : (n.source === 'host' && n.actions.indexOf('takeover') >= 0 ? '这是旧版一键部署的宿主机节点，编辑前会先接管进 Docker（沿用原端口、原凭据），之后可随时还原。'
           : (n.source === 'host' ? '直接修改宿主机上的服务；新设置起不来时自动恢复原设置。' : ''));
-      patModal(title, intro, fieldsHtml(fields, 'mnE_'), () => {
-        const r = readFields(fields, 'mnE_');
+      patModal(title, intro, fieldsHtml(fields, 'mnE_', true), () => {
+        const r = readFields(fields, 'mnE_', true);
         if (!r.ok) return r;
         if (!Object.keys(r.options).length) return { ok: false, err: '没有要修改的内容' };
         return { ok: true, options: Object.assign({ name: name }, r.options) };
@@ -263,7 +281,7 @@
       remove: n.source === 'third' && n.state === 'disabled'
         ? '这条记录对应的程序已经停用（不会启动它，也不会删除任何文件）：只移除这条停用记录。路由器上已导入的同名节点若仍被落地池引用，会保留并提示。移除这一组的最后一条记录后，界面上不再有它；需要它时先在服务器上启动原程序，再重新识别即可。'
         : n.source === 'third' ? groupWarning(s, n, '删除会停用运行它的程序（不删除任何文件）。')
-        : (n.source === 'host' ? '停止并删除这个宿主机服务及其配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除。' : '删除服务器上的容器与配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除（仍在落地池中的会保留并提示）。'),
+        : (n.source === 'host' ? '停止并删除这个宿主机服务及其配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除（仍在落地池中的会保留并提示）。' : '删除服务器上的容器与配置，并关闭只为它放行的端口；路由器上导入的同名节点一并删除（仍在落地池中的会保留并提示）。'),
       takeover: n.source === 'third' ? groupWarning(s, n, '接管会先停止原程序，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原程序。')
         : '先停止原服务，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原服务。之后可随时还原。',
       restore: '删除托管容器（如有），重新启用并启动原来的服务、容器或进程。'

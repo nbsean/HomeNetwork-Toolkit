@@ -4,6 +4,13 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "保持原地区": "keep the current region",
+    "停用服务／整组": "stop the service / whole group",
+    "删除节点": "delete node",
+    "移除记录": "remove record",
+    "当前显示的是": "showing the state read at",
+    "读取的状态": "(the numbers are from that read)",
+    "请输入 443 或": "enter 443 or",
     "路由器无法读取本次操作所需的脚本": "the script this operation needs cannot be read",
     "路由器无法读取删除操作所需的 deploy-node.sh": "the deploy-node.sh this removal needs cannot be read",
     "请重新安装 homenet 包后重试": "reinstall the homenet package and try again",
