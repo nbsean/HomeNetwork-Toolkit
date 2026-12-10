@@ -85,3 +85,13 @@ func TestParseStatusV4States(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeLabelCaps(t *testing.T) {
+	long := Label{ZH: "这是一个较长的说明", EN: strings.Repeat("a", 300)}
+	if !labelLongOK(long) || labelOK(long) {
+		t.Fatalf("long hint cap: long=%v short=%v", labelLongOK(long), labelOK(long))
+	}
+	if labelLongOK(Label{ZH: "x", EN: "<script>"}) {
+		t.Fatal("long labels must keep the closed alphabet")
+	}
+}

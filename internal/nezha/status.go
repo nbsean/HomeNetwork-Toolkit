@@ -173,9 +173,15 @@ var (
 	statusProto = append(append([]string(nil), NodeProtos...), "vmess")
 )
 
-func labelOK(l Label) bool {
+func labelOK(l Label) bool { return labelOKCap(l, 160) }
+
+// labelLongOK is labelOK for a hint or dialog sentence: the same alphabet,
+// but long enough for one or two full explanations (the VPS sends both zh/en).
+func labelLongOK(l Label) bool { return labelOKCap(l, 512) }
+
+func labelOKCap(l Label, max int) bool {
 	ok := func(s string) bool {
-		return s != "" && len(s) <= 160 && utf8.ValidString(s) && !containsAny(s, "<>\"'`\\")
+		return s != "" && len(s) <= max && utf8.ValidString(s) && !containsAny(s, "<>\"'`\\")
 	}
 	return ok(l.ZH) && ok(l.EN)
 }
@@ -350,12 +356,22 @@ func ParseStatus(raw []byte, vpsID int) (NodesStatus, bool) {
 				return NodesStatus{}, false
 			}
 		}
-		for _, m := range []map[string]Label{d.Labels.States, d.Labels.Actions, d.Labels.Whys, d.Labels.Hints, d.Labels.Texts} {
+		for _, m := range []map[string]Label{d.Labels.States, d.Labels.Actions, d.Labels.Whys} {
 			if len(m) > 32 {
 				return NodesStatus{}, false
 			}
 			for k, l := range m {
 				if !reStatusTok.MatchString(k) || !labelOK(l) {
+					return NodesStatus{}, false
+				}
+			}
+		}
+		for _, m := range []map[string]Label{d.Labels.Hints, d.Labels.Texts} {
+			if len(m) > 32 {
+				return NodesStatus{}, false
+			}
+			for k, l := range m {
+				if !reStatusTok.MatchString(k) || !labelLongOK(l) {
 					return NodesStatus{}, false
 				}
 			}
