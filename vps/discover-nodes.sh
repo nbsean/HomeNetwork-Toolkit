@@ -973,8 +973,12 @@ for r in records:
     if r["cfg"] in shared:
         conflicts.append({"reason": "shared_config", "cfg": r["cfg"], "owner": {"type": r["owner"][0], "id": r["owner"][1]},
                           "protocol": r["f"]["protocol"], "port": str(r["f"].get("port", ""))})
+        try:
+            cport = int(r["f"].get("port", 0))
+        except (TypeError, ValueError):
+            cport = 0
         candidates.append({"source": r["source"], "owner": {"type": r["owner"][0], "id": r["owner"][1]},
-                           "protocol": r["f"]["protocol"], "port": r["f"].get("port", 0), "reason": "shared_config",
+                           "protocol": r["f"]["protocol"], "port": cport, "reason": "shared_config",
                            "file": r["cfg"]})
         continue
     uniq.append(r)
