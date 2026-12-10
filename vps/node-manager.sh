@@ -1103,7 +1103,19 @@ def drop_records(names):
         else:
             ogroups.pop(gid, None)
     if changed:
+        # the mtime of this file means "when a discovery last ran" (reconcile_disabled relies on
+        # it), so a record rewrite must not make it look fresh
+        try:
+            before = os.stat(OWNERS)
+            keep_times = (before.st_atime, before.st_mtime)
+        except OSError:
+            keep_times = None
         atomic_write(OWNERS, json.dumps(o, indent=1, sort_keys=True, ensure_ascii=True) + "\n")
+        if keep_times:
+            try:
+                os.utime(OWNERS, keep_times)
+            except OSError:
+                pass
 
 
 def unit_state(unit):
@@ -1123,10 +1135,21 @@ def owner_running(g):
         rc, out = run(["docker", "inspect", "-f", "{{.State.Running}}", g["id"]])
         return out.strip() == "true"
     try:
-        os.kill(int(g["id"]), 0)
-        return True
+        pid = int(g["id"])
+        os.kill(pid, 0)
     except (OSError, ValueError):
         return False
+    # a plain process owner is identified by its PID only, and PIDs get reused: require the
+    # command line to still name the kind of program (xray / sing-box) before believing it
+    kind = (g.get("kind") or "").strip()
+    if kind:
+        try:
+            argv = open("/proc/%d/cmdline" % pid, "rb").read().decode("utf-8", "replace").split("\x00")
+        except OSError:
+            return True
+        if not any(kind in a for a in argv if a):
+            return False
+    return True
 
 
 def stop_owner(g):
