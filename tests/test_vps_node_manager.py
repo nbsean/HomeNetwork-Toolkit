@@ -415,6 +415,37 @@ class TestNodeManager(unittest.TestCase):
         self.assertIn("systemctl start x-ui.service", self.calls())
         self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["groups"], {})
 
+    def test_listing_again_does_not_clear_the_disabled_state(self) -> None:
+        """v2.4.4 review: the owner map still names the group right after a disable, so a
+        plain `list` must not treat that as "the program started again" — the restore
+        button would vanish while the program is still stopped"""
+        self._third_party()
+        self.ok("remove", "--vps-id", "29", "--name", "ex_vr_9443")
+        for _ in range(2):
+            self.ok("list", "--vps-id", "29")
+            st = self.jload("etc/homenet-nodes/nodes.json")
+            self.assertEqual(st["groups"]["g0123456789"]["state"], "disabled")
+            row = next(n for n in self.jload("etc/homenet-export/status.v1.json")["nodes"] if n["name"] == "ex_vr_9443")
+            self.assertEqual((row["state"], row["actions"]), ("disabled", ["restore", "remove"]))
+        # and the program really is still stopped: restore starts it
+        out = self.ok("restore", "--vps-id", "29", "--name", "ex_vr_9443")
+        self.assertIn("systemctl start x-ui.service", self.calls())
+        self.assertIn("restored ex_vr_9443", out)
+
+    def test_removing_another_record_does_not_clear_a_disabled_one(self) -> None:
+        """v2.4.4 review: rewriting the owner map for an unrelated removal must not look like a
+        fresh discovery (its mtime means "a discovery ran"), or the next list would drop the
+        disabled record and the restore entry would vanish again"""
+        self._third_party()
+        self.ok("remove", "--vps-id", "29", "--name", "ex_vr_9443")      # disable the group
+        self.ok("remove", "--vps-id", "29", "--name", "ex_vm_38080")     # drop one record: owner map rewritten
+        self.ok("list", "--vps-id", "29")
+        grp = self.jload("etc/homenet-nodes/nodes.json")["groups"]["g0123456789"]
+        self.assertEqual(grp["state"], "disabled")
+        self.assertEqual(sorted(grp.get("member_info") or {}), ["ex_vr_9443"])
+        row = next(n for n in self.jload("etc/homenet-export/status.v1.json")["nodes"] if n["name"] == "ex_vr_9443")
+        self.assertEqual((row["state"], row["actions"]), ("disabled", ["restore", "remove"]))
+
     def test_removing_one_disabled_member_keeps_the_others(self) -> None:
         """v2.5.0 review: members and member_info stay in step; the group goes with its last member"""
         self._third_party()
