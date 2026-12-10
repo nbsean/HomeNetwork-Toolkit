@@ -510,3 +510,8 @@ if [ "$MODE" = cleanup ]; then
 	fi
 	exit 0
 fi
+
+# v3.0.0: the deploy modes were retired with the one-click entry points. Anything
+# that reaches this point carries no --remove / --uninstall, so fail loudly instead
+# of exiting 0 for a no-op that a caller could mistake for a successful deploy.
+die "the one-click deploy entry was retired in v3.0.0; create nodes in the console or with node-manager.sh (this script only accepts --remove / --uninstall)"

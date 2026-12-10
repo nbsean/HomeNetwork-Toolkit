@@ -6,14 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/redact"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
@@ -88,16 +86,6 @@ const (
 // ReasonBudget is the failure reason of an exhausted deploy budget.
 const ReasonBudget = "deploy_budget"
 
-// deployCommand is the only command ever sent to server.exec (as
-// `/bin/sh -c <command>`). It is a compile-time constant; renderCommand
-// fills each %s with one shell-quoted, whitelist-validated field.
-const deployCommand = "exec '" + RemoteScript + "' --protocol %s --port %s --sni %s --dest %s --node-name %s --region %s --vps-id %s"
-
-// deployCommandWSTLS is the vless-ws-tls template (v1.3 B2): host, path
-// and transport replace sni and dest; the TLS pair stays at the script's
-// default location for --host (the router never sends a path for it).
-const deployCommandWSTLS = "exec '" + RemoteScript + "' --protocol %s --port %s --host %s --path %s --transport %s --node-name %s --region %s --vps-id %s"
-
 // Deploy result codes.
 const (
 	DeployOK       = "VPS_DEPLOY_OK"
@@ -159,36 +147,29 @@ func neutralName(s string) bool {
 // never echoed. The protocol fields are checked by the protocol's row of
 // the closed dispatch table (protocols.go).
 func (r DeployRequest) Validate() string {
-	switch {
-	case r.VPSID < 1 || r.VPSID > 1<<31-1:
+	if r.VPSID < 1 || r.VPSID > 1<<31-1 {
 		return "vps_id"
-	case r.Mode == RenewMode:
+	}
+	// v3.0.0: the one-click deploy mode (empty Mode) is retired; only the modes
+	// below may pass. Anything else - the old create request or a typo - is a
+	// mode error, never silently routed to another action.
+	switch r.Mode {
+	case RenewMode:
 		return r.validateRenew()
-	case r.Mode == DiscoverMode: // v2.2.0
+	case DiscoverMode: // v2.2.0
 		return r.validateDiscover()
-	case r.Mode == NodesMode: // v2.3.0
+	case NodesMode: // v2.3.0
 		return r.validateNodes(r.Opts())
-	case r.NodeAction != "" || r.NodeArgs != "":
-		return "mode"
-	case r.Force:
-		return "force"
-	case r.Mode != "":
+	case CleanupRemove, CleanupUninstall:
+		if r.NodeAction != "" || r.NodeArgs != "" {
+			return "mode"
+		}
+		if r.Force {
+			return "force"
+		}
 		return r.validateCleanup()
 	}
-	p, ok := lookupProto(r.Protocol)
-	if !ok {
-		return "protocol"
-	}
-	if f := p.validate(r); f != "" {
-		return f
-	}
-	switch {
-	case !reNodeName.MatchString(r.NodeName):
-		return "node_name"
-	case !slices.Contains(intent.Regions, r.Region):
-		return "region"
-	}
-	return ""
+	return "mode"
 }
 
 // Params is the task-file form (no credential).
@@ -277,11 +258,9 @@ func renderCommand(r DeployRequest) (string, bool) {
 	case CleanupRemove:
 		return "exec '" + RemoteScript + "' --remove " + q(r.Protocol) + " --vps-id " + q(strconv.Itoa(r.VPSID)), true
 	}
-	if r.Protocol == DeployWSTLS {
-		return fmt.Sprintf(deployCommandWSTLS, q(r.Protocol), q(strconv.Itoa(r.Port)), q(r.Host), q(r.Path), q(r.Transport),
-			q(r.NodeName), q(r.Region), q(strconv.Itoa(r.VPSID))), true
-	}
-	return fmt.Sprintf(deployCommand, q(r.Protocol), q(strconv.Itoa(r.Port)), q(r.SNI), q(r.Dest), q(r.NodeName), q(r.Region), q(strconv.Itoa(r.VPSID))), true
+	// v3.0.0: unreachable through Validate (the deploy mode is gone); kept as a
+	// defensive false so a future mode cannot fall back to a deploy command.
+	return "", false
 }
 
 // SecretCaller is the deploy transport (platform.CurlJSONRPCSecret).

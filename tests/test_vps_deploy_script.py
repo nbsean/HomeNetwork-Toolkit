@@ -360,7 +360,7 @@ esac
     def _run_cleanup(self, args) -> subprocess.CompletedProcess:
         env = {"PATH": self.bin + ":" + os.environ.get("PATH", "/usr/bin:/bin"),
                "HOMENET_DEPLOY_ROOT": self.root, "FAKE_LOG": self.log, "LC_ALL": "C"}
-        return subprocess.run(["sh", FIXTURE_SCRIPT, *args], env=env, capture_output=True, text=True, timeout=60)
+        return subprocess.run(["sh", SCRIPT, *args], env=env, capture_output=True, text=True, timeout=60)
 
     def _deploy_both(self) -> None:
         self._exe(os.path.join(self.bin, "systemctl"), FAKES["systemctl"])  # a cleanup fake may be installed
@@ -591,6 +591,17 @@ esac
             self.assertEqual(res2.returncode, 0, res2.stderr)
             self.assertEqual([n["protocol"] for n in self._export()["nodes"]], ["vless-reality"])
             self.assertFalse(os.path.exists(os.path.join(state, "node.hysteria2.json")))
+
+    def test_retired_deploy_arguments_fail_and_change_nothing(self) -> None:
+        """v3.0.0: the deploy modes are gone; old creation arguments must fail loudly
+        (exit != 0) instead of exiting 0 for a no-op, and must not touch the tree."""
+        self._deploy_both()                     # a v2.4.5-deployed state, fixture-built
+        before = self._snapshot()
+        for args in (ARGS, ["--protocol", "hysteria2"], [], ["--bogus"], ["--protocol", "vless-ws-tls"]):
+            res = self._run_cleanup(args)
+            self.assertNotEqual(res.returncode, 0, "retired arguments must fail: %r" % (args,))
+            self.assertIn("retired", res.stderr, res.stderr)
+        self.assertEqual(self._snapshot(), before, "a retired call must not change the tree")
 
     def test_cleanup_bad_usage_unchanged(self) -> None:
         """(9) unknown proto, mixed flags, extra args and bad --vps-id: rc != 0,

@@ -31,7 +31,11 @@ func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
 		clear(pat)
 		return nil, false
 	}
-	verb, action, failed := "cleanup", "vps_cleanup", "VPS_CLEANUP_FAILED"
+	verb, action, failed := "cleanup", vpsActionOf(req.Mode), "VPS_CLEANUP_FAILED"
+	if action == "" { // v3.0.0: retired one-click deploy / unknown mode
+		clear(pat)
+		return nil, false
+	}
 	switch vpsActionOf(req.Mode) {
 	case "vps_renew": // B3b: its own lock only (a deploy or CLI deploy may run beside it)
 		verb, action, failed = "renew", "vps_renew", "VPS_RENEW_FAILED"

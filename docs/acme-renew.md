@@ -7,7 +7,11 @@ v1.3 B3c 起，`vless-ws-tls` 节点使用的自有域名证书可以在 VPS 上
 
 ## 准备
 
-1. 先用 `deploy-node.sh --protocol vless-ws-tls ...` 部署节点（见 [vless-ws-tls.md](vless-ws-tls.md)），或者先签发证书再部署，两种顺序都可以。
+1. 证书与节点两种顺序都可以，但现在只有一条可行的执行路径：
+   - **先签发**：在 VPS 上运行 `sh acme-renew.sh issue --host <域名>`（见下方用法），证书装到 `/etc/homenet-xray/tls/<域名>.crt|.key`；
+   - 然后到控制台「节点管理」新建 `vless-ws-tls` 节点，主机名填同一个域名（Docker 或宿主机方式均可），节点会用这份证书对外服务；
+   - 也可以先建节点再签发证书，但节点首次启动会因为没有证书而失败，签发后需重新启动该节点。
+   > v3.0.0：一键部署入口（`deploy-node.sh --protocol ...`、`homenet vps deploy`、`task_start_vps_deploy`）已退役，不要再用旧命令创建节点；`deploy-node.sh` 只保留 `--remove` / `--uninstall` 两个清理模式。
 2. **自行安装** ACME 客户端：[acme.sh](https://github.com/acmesh-official/acme.sh)（`~/.acme.sh/acme.sh` 或在 `PATH` 中）或 [lego](https://go-acme.github.io/lego/)（在 `PATH` 中）。脚本只检测、从不下载或更新客户端；找不到时退出码非零，并给出安装提示，不改任何文件。
 3. 把脚本复制到 VPS。路由器上的副本在 `/usr/share/homenet/vps/acme-renew.sh`（随 `homenet` 1.0.0-28 起的 IPK 安装），也可以直接从仓库 `vps/acme-renew.sh` 取。
 
@@ -20,7 +24,7 @@ sh acme-renew.sh status
 sh acme-renew.sh install-timer
 ```
 
-- `issue`：为 `<域名>` 签发证书，安装到 `/etc/homenet-xray/tls/<域名>.crt`（0644）与 `.key`（0600），然后安装定时器。`--host` 的规则与 `deploy-node.sh --host` 完全相同（仅小写、至少两级、不能是 IP、不含敏感词；脚本内逐字复制了 `hy2_name` 规则）。
+- `issue`：为 `<域名>` 签发证书，安装到 `/etc/homenet-xray/tls/<域名>.crt`（0644）与 `.key`（0600），然后安装定时器。`--host` 的规则与已退役的一键部署 `--host` 完全相同（仅小写、至少两级、不能是 IP、不含敏感词；脚本内逐字复制了 `hy2_name` 规则）。
 - `renew`：幂等。只有已安装的证书**和**客户端自己保存的证书都在 N 天（默认 30）内到期时，才调用客户端续期；客户端那份更新（例如客户端自己的 cron 已续期）时不调用客户端，只把它安装上。续期得到的证书与已安装的**字节完全相同**时不重启服务。
 - `renew --force`：仅供管理员手动使用，未到期也立即续期（acme.sh `--renew --force`；lego 重新执行 `run`）。定时器**从不**带 `--force`：CA 对重复签发同一组域名的证书有频率限制（如 Let's Encrypt 每周 5 张），每天强制续期很快就会触发。不带 `--force` 时 acme.sh 用 `--renew`（未到期由它自己跳过），lego 用 `renew --days N`。
 - `status`：只输出非机密信息（客户端、域名、验证方式、到期时间、上次结果、定时器是否安装）。

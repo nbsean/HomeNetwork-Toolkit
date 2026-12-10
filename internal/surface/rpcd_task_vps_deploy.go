@@ -213,6 +213,9 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 	} else {
 		return nezha.DeployRequest{}, nil, "", false
 	}
+	if vpsActionOf(req.Mode) == "" { // v3.0.0: retired / unknown modes never run
+		return req, nil, "mode", true
+	}
 	if f := req.Validate(); f != "" {
 		return req, nil, f, true
 	}
@@ -230,7 +233,9 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 
 const codePendingTx = "E_PENDING_TX"
 
-// vpsActionOf is the task action (and action lock) of a request mode.
+// vpsActionOf is the task action (and action lock) of a request mode, or "" for
+// a mode this build does not run: the v3.0.0 retired one-click deploy mode is
+// the empty string, so it can never be routed to a cleanup action by accident.
 func vpsActionOf(mode string) string {
 	switch mode {
 	case nezha.RenewMode:
@@ -239,8 +244,10 @@ func vpsActionOf(mode string) string {
 		return "vps_discover"
 	case nezha.NodesMode: // v2.3.0
 		return "vps_nodes"
+	case nezha.CleanupRemove, nezha.CleanupUninstall:
+		return "vps_cleanup"
 	}
-	return "vps_cleanup"
+	return ""
 }
 
 // renewNodes returns the router node ids (intent self_nodes ids) of the

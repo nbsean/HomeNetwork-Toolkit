@@ -17,6 +17,7 @@
 路由器（LuCI 之外，命令行或 ubus）：
 
 ```sh
+# 历史示例（v3.0.0 起该命令已退役，仅作旧命令格式参考）
 homenet vps deploy --protocol vless-ws-tls --vps-id 7 --port 443 \
   --host edge.example.net --path /edge-a1 --transport ws \
   --node-name jp3 --region JP [--auto-import]   # 一次性部署 PAT 从标准输入读取
