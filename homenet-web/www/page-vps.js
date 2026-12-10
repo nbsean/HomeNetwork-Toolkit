@@ -47,7 +47,7 @@
   const STATE_ZH = { cleanup_failed: '清理未完成', running: '运行中', active: '运行中', exited: '已停止', stopped: '已停止', inactive: '已停止', disabled: '已停用',
     restarting: '重启中', created: '未启动', missing: '缺失', failed: '失败', unknown: '未知' };
   const STATE_RED = { cleanup_failed: 1, failed: 1 };
-  const ACT_ZH = { edit: '编辑', remove: '删除', takeover: '接管到 Docker', restore: '还原', ignore: '忽略记录' };
+  const ACT_ZH = { edit: '编辑', remove: '删除', takeover: '接管到 Docker', restore: '还原', ignore: '忽略记录', archive: '归档' };
   /* v3.0.x: the three kinds of removal say what they do instead of a bare 删除 */
   function actLabel(n, a) {
     if (a !== 'remove') return ACT_ZH[a];
@@ -76,7 +76,7 @@
         '<div class="item-meta mn-actions"><button type="button" class="btn sm btn-mn-add" data-id="' + esc(v.id) + '">+ 新建节点</button></div>';
     }    const rows = s.nodes.map(n => {
       const ok = n.state === 'running' || n.state === 'active';
-      const btns = ['edit', 'remove', 'takeover', 'restore', 'ignore'].filter(a => n.actions.indexOf(a) >= 0 || (n.blocked && n.blocked[a]))
+      const btns = ['edit', 'remove', 'takeover', 'restore', 'ignore', 'archive'].filter(a => n.actions.indexOf(a) >= 0 || (n.blocked && n.blocked[a]))
         .map(a => n.actions.indexOf(a) >= 0
           ? '<button type="button" class="btn ghost sm btn-mn-act' + (a === 'remove' ? ' danger-text' : '') + '" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '" data-act="' + a + '">' + esc(actLabel(n, a)) + '</button>'
           : '<button type="button" class="btn ghost sm" disabled title="' + esc(WHY_ZH[n.blocked[a]] || n.blocked[a]) + '">' + esc(actLabel(n, a)) + '</button>').join('');
@@ -90,25 +90,27 @@
           (n.group ? ' · 同组节点 ' + esc(groupOf(s, n.group).members.length) : '') +
           /* v2.5.0: a disabled third-party node explains itself instead of only a hover title */
           (n.state === 'disabled' ? '<span class="field-hint mn-why">已停用（原程序已停止）：可还原，或移除这条记录</span>' : '') +
-          (n.state === 'stopped' && n.source === 'third' ? '<span class="field-hint mn-why">已停止（未运行）：可接管到 Docker（会新启动容器），或忽略这条记录</span>' : '') +
           '</div><div class="mn-btns">' + imp + btns + '</div></div>';
     }).join('');
     const outdated = s.nodes.some(n => (n.source === 'docker' || n.source === 'host') && n.version === 'outdated');
-    return '<div class="item-meta mn-head">节点（共享端口 ' + esc(s.front_port) + '/tcp，防火墙 ' + esc(s.firewall) + '）</div>' + rows + candBlock(s) +
+    return '<div class="item-meta mn-head">节点（共享端口 ' + esc(s.front_port) + '/tcp，防火墙 ' + esc(s.firewall) + '）</div>' + rows + archivesBlock(v, s) + candBlock(s) +
       '<div class="item-meta mn-actions"><button type="button" class="btn sm btn-mn-add" data-id="' + esc(v.id) + '">+ 新建节点</button>' +
       (outdated ? '<button type="button" class="btn ghost sm btn-mn-up" data-id="' + esc(v.id) + '">升级内核</button>' : '') + '</div>';
   }
   const CAND_WHY_ZH = { shared_config: '同一配置被多个程序使用', stopped_container: '容器已停止，配置不可读',
     config_not_accessible: '配置不在可见路径', no_runtime_or_owner_evidence: '只有配置文件，没有运行与归属证据',
     too_many_nodes: '超出在线节点上限', explicit_subdir_required: '需要显式选定子目录' };
+  function archivesBlock(v, s) {
+    const as = s.archives || [];
+    if (!as.length) return '';
+    const rows = as.map(a => '<div class="item-meta mn-row"><div class="mn-meta"><span class="pill amber">归档</span> <span class="mono">' + esc(a.id) + '</span> ' + esc((a.members || []).join('、')) + ' · 文件 ' + esc(a.files) + '</div><div class="mn-btns"><button type="button" class="btn ghost sm btn-mn-unarchive" data-id="' + esc(v.id) + '" data-aid="' + esc(a.id) + '">还原归档</button></div></div>').join('');
+    return '<div class="item-meta mn-head">可恢复归档</div>' + rows;
+  }
+  const CAND_WHY_ZH = { shared_config: '共享配置', stopped_container: '容器已停止', config_not_accessible: '配置不可读', no_runtime_or_owner_evidence: '无运行证据', too_many_nodes: '超出上限' };
   function candBlock(s) {
-    const cs = s.candidates || [];
+    const cs = (s.candidates || []).slice(0, 16);
     if (!cs.length) return '';
-    const rows = cs.slice(0, 32).map(c =>
-      '<div class="item-meta mn-row"><div class="mn-meta"><span class="pill amber">候选</span> <span class="mono">' +
-      esc(c.file || c.name || '') + '</span>' + (c.protocol ? ' · ' + esc(NODE_PROTO_ZH[c.protocol] || c.protocol) + ' · ' + esc(c.port) : '') +
-      ' · ' + esc(CAND_WHY_ZH[c.reason] || c.reason || '') + '</div></div>').join('');
-    return '<div class="item-meta mn-head">仅配置候选（不可导入，不占在线节点名额）</div>' + rows;
+    return '<div class="item-meta mn-head">仅配置候选（不可导入）</div>' + cs.map(c => '<div class="item-meta mn-row"><div class="mn-meta"><span class="pill amber">候选</span> <span class="mono">' + esc(c.file || c.name || '') + '</span>' + (c.protocol ? ' · ' + esc(NODE_PROTO_ZH[c.protocol] || c.protocol) + ' · ' + esc(c.port) : '') + ' · ' + esc(CAND_WHY_ZH[c.reason] || c.reason || '') + '</div></div>').join('');
   }
   function groupOf(s, gid) { return (s.groups || []).find(g => g.id === gid) || { members: [], others: [], type: '' }; }
   /* v2.4.0: kernel upgrade summary, and the nodes whose upgrade and rollback both failed */
@@ -297,8 +299,20 @@
       takeover: n.source === 'third' ? groupWarning(s, n, '接管会先停止原程序，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原程序。')
         : '先停止原服务，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原服务。之后可随时还原。',
       restore: '删除托管容器（如有），重新启用并启动原来的服务、容器或进程。',
-      ignore: '只从本列表隐藏这条已停止的记录，不启动、停止或删除任何东西；下次重新识别时若组件仍在，它会再次出现。'
+      ignore: '只从本列表隐藏这条已停止的记录，不启动、停止或删除任何东西；下次重新识别时若组件仍在，它会再次出现。',
+      archive: '停止它，把独占的配置与 unit 文件移入可恢复归档；共享文件、证书、镜像、卷与容器本体保留，可随时还原。' 
     }[act];
+    if (act === 'archive') {
+      const pv = n.archive_preview;
+      if (!pv) return;
+      patModal(title, groupWarning(s, n, '停止并归档独占的配置与 unit 文件；镜像、卷、证书与容器保留，可随时还原。') +
+        '<div><strong>文件：</strong><span class="mono">' + esc((pv.files || []).join('、') || '—') + '</span></div>' +
+        (pv.unit ? '<div><strong>unit：</strong><span class="mono">' + esc(pv.unit) + '</span></div>' : '') +
+        (pv.container ? '<div><strong>容器：</strong><span class="mono">' + esc(pv.container) + '</span></div>' : '') +
+        ((pv.warnings || []).length ? '<div class="notice amber"><span>' + esc((pv.warnings || []).join('；')) + '</span></div>' : ''),
+        '', null, (o, pat) => runNodes(vpsId, '归档节点', 'archive', { name: name, confirm: pv.id }, pat), { warn: true });
+      return;
+    }
     patModal(title, intro, '', null, (o, pat) => runNodes(vpsId, title, act, { name: name }, pat), { warn: act !== 'restore' && n.source !== 'docker' });
   }
   function openNodeUpgrade(vpsId) {
@@ -312,11 +326,15 @@
       await refreshAfterTask();
     } catch (e) { showError(e); }
   }
+  function openUnarchive(vpsId, aid) {
+    patModal('还原归档 ' + aid, '文件移回原位置并恢复权限与 unit/容器的原状态；原路径被占用时会停止并报告。', '', null, (o, pat) => runNodes(vpsId, '还原归档', 'unarchive', { id: aid }, pat), { warn: true });
+  }
   function bindNodes() {
     document.querySelectorAll('.btn-mn-add').forEach(b => b.addEventListener('click', () => openNodeAdd(Number(b.dataset.id))));
     document.querySelectorAll('.btn-mn-act').forEach(b => b.addEventListener('click', () => openNodeAct(Number(b.dataset.id), b.dataset.name, b.dataset.act)));
     document.querySelectorAll('.btn-mn-up').forEach(b => b.addEventListener('click', () => openNodeUpgrade(Number(b.dataset.id))));
     document.querySelectorAll('.btn-mn-imp').forEach(b => b.addEventListener('click', () => importNode(Number(b.dataset.id), b.dataset.name, b.dataset.from)));
+    document.querySelectorAll('.btn-mn-unarchive').forEach(b => b.addEventListener('click', () => openUnarchive(Number(b.dataset.id), b.dataset.aid)));
   }
 
   Object.assign(H, { REGION_CODES, patField, patOk, patModal, NODE_PROTO_ZH, nodesBlock, bindNodes, openNodeAdd, openDiscover });

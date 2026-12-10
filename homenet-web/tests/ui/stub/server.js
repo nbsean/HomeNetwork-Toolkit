@@ -105,9 +105,9 @@ function statusBody() {
     oom: scn.oomUnknown ? { state: 'unknown', count: '' } : { state: 'loaded', count: String(scn.oomCount || 0), source: 'dmesg' }, uci: { core_type: 'Meta' },
     /* v2.4.0: detected core (scn.core: 'meta' | 'alpha_smart' | 'none') */
     env: scn.core === 'none' ? undefined : { core: scn.core === 'alpha_smart' ? { version: null, flavor: 'alpha_smart' } : { version: 'v1.19.34', flavor: 'meta' } },
-    candidates: [],
+    candidates: [], archives: [],
     tx: { state_present: !!scn.pendingTx, pending_present: !!scn.pendingTx, state: 'unknown', phase: null, generation_id: GEN }, warnings: [], contract: scn.contract,
-    homenet_version: '2.1.0-1',
+    homenet_version: '4.0.0-1',
     data_refresh: { scheduled: true, last: scn.refreshFail ? { at: '2026-12-06T03:12:00Z', geo: 'failed', lgbm: 'skipped', pid_same: true, reason: 'download_failed' } : null }
   });
   if (scn.contract_max) s.contract_max = scn.contract_max;
