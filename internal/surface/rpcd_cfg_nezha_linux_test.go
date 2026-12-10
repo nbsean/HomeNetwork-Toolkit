@@ -362,3 +362,35 @@ func TestNezhaPullTaskNotConfigured(t *testing.T) {
 	}
 	b.wantErr("task_start_nezha_pull", `{"vps_id":"7"}`, "E_INVALID_PARAM")
 }
+
+// v4.0.0: the console sees the stable discovery id, the archive preview and
+// the candidate / archive / bilingual-label sections on the VPS node view.
+func TestNodesViewV4States(t *testing.T) {
+	s := &nezha.NodesStatus{
+		Version: 2, GeneratedAt: "2026-12-10T00:00:00Z", FrontPort: 443, Firewall: "ufw",
+		Nodes: []nezha.NodeStatus{{Name: "ex_vm_1", Protocol: "vmess", Port: 38080, Transport: "tcp", Source: "third",
+			State: "stopped", Group: "g0123456789", Actions: []string{"takeover", "ignore", "archive"},
+			ID: "0123456789abcdef",
+			Preview: &nezha.ArchivePreview{ID: "a0123456789ab", Members: []string{"ex_vm_1"}, Type: "systemd",
+				Unit: "/etc/systemd/system/x.service", Files: []string{"/srv/x/config.json"}}}},
+		Candidates: []nezha.CandidateStatus{{Source: "disk", File: "/srv/legacy.json", Protocol: "vmess",
+			Port: 12000, Reason: "no_runtime_or_owner_evidence", ReasonText: nezha.Label{ZH: "无运行证据", EN: "no runtime evidence"}}},
+		Labels: &nezha.NodeLabels{CandidatesTitle: nezha.Label{ZH: "候选", EN: "Candidates"},
+			ArchivesTitle: nezha.Label{ZH: "归档", EN: "Archives"}, Candidate: nezha.Label{ZH: "候选", EN: "Candidate"},
+			Archive: nezha.Label{ZH: "归档", EN: "Archive"}, RestoreArchive: nezha.Label{ZH: "还原", EN: "Restore"},
+			Files: nezha.Label{ZH: "文件", EN: "files"}, ArchiveHint: nezha.Label{ZH: "提示", EN: "hint"},
+			RestoreHint: nezha.Label{ZH: "提示", EN: "hint"}},
+	}
+	v := nodesView(29, s, map[string]any{})
+	list, _ := v["nodes"].([]any)
+	if len(list) != 1 {
+		t.Fatalf("nodes %+v", v["nodes"])
+	}
+	n := list[0].(map[string]any)
+	if n["id"] != "0123456789abcdef" || n["archive_preview"] == nil {
+		t.Fatalf("node view lost the v4 fields: %+v", n)
+	}
+	if v["candidates"] == nil || v["labels"] == nil {
+		t.Fatalf("vps view lost candidates/labels: %+v", v)
+	}
+}
