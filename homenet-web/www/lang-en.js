@@ -4,6 +4,7 @@
 (function (g) {
   'use strict';
   g.HomeNetI18n.setDict({
+    "证书续期、CA 指纹与网络预设入口已隐藏": "certificate renewal, CA fingerprint and network preset entries are hidden",
     "保持原地区": "keep the current region",
     "停用服务／整组": "stop the service / whole group",
     "删除节点": "delete node",
@@ -12,7 +13,10 @@
     "读取的状态": "(the numbers are from that read)",
     "请输入 443 或": "enter 443 or",
     "路由器无法读取本次操作所需的脚本": "the script this operation needs cannot be read",
-    "路由器无法读取删除操作所需的 deploy-node.sh": "the deploy-node.sh this removal needs cannot be read",
+    "该服务器正在续期": "the VPS is renewing a certificate",
+    "旧组件清理失败": "the old components could not be retired",
+    "请稍后重试": "retry in a moment",
+    "请重试": "retry",
     "请重新安装 homenet 包后重试": "reinstall the homenet package and try again",
     "会保留并提示": "it is kept and reported",
     "只移除这条停用记录": "only this disabled record is removed",
@@ -130,7 +134,6 @@
     "版本号未知": "version unknown",
     "直接修改宿主机上的服务": "Changes the service on the host directly",
     "路由器可用内存不足 48 MiB 时会跳过这一步": "this is skipped when the router has less than 48 MiB of free memory",
-    "这是旧版一键部署的宿主机节点": "This is a host node of the older one-click deploy",
     "逐个以本版本固定的镜像重建容器、换上固定版本的宿主机内核": "Rebuilds every container from this release's pinned image, puts host nodes onto the pinned core",
     "需要实际检查一遍配置": "so the configuration is checked by a real run",
     "一次性 PAT 权限不够": "the one-time PAT lacks permissions",
@@ -194,7 +197,6 @@
     "第三方": "Third party",
     "第三方面板、脚本或手工部署": "third-party panel, script or manual setup",
     "编辑前会先把它接管进 Docker": "Before the edit it is moved into Docker",
-    "编辑前会先接管进 Docker": "Before the edit it is moved into Docker",
     "缺失": "missing",
     "节点列表": "Node list",
     "请先「立即拉取状态」或在下方「新建节点」": "pull the status first, or create a node below",
@@ -416,7 +418,6 @@
     "更新未完成": "Update not completed",
     "现有文件保持不变": "existing files are unchanged",
     "需要接口版本": "interface version",
-    "部署、清理、证书续期、CA 指纹与网络预设入口已隐藏": "deploy, cleanup, certificate renewal, CA fingerprint and network preset entries are hidden",
     "路由器上的 homenet 软件包版本过旧": "The homenet package on the router is too old",
     "请先升级 homenet": "upgrade homenet first",
     "启动失败": "Failed to start",

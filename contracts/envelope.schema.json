@@ -4,7 +4,7 @@
   "$id": "envelope.schema.json",
   "title": "Contract 3 result envelope (mandatory top-level key `envelope` on every rpcd reply and CLI JSON document that carries `ok`)",
   "description": "Contract 3 (v2.0.0): derived from the finished reply body, so it never disagrees with it. Bodies carry no free-text error / detail / reason; failures carry `code` and, where known, `detail_code` (and `errors` for E_VALIDATION). State values inside bodies (status.*.state) use the #/$defs/state codes.",
-  "x-contract-version": 3,
+  "x-contract-version": 4,
   "$ref": "#/$defs/plain_envelope",
   "$defs": {
     "code": {

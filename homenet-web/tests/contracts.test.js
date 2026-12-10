@@ -43,7 +43,7 @@ function schemaFor(method, body) {
 }
 
 test('contracts: dialect, version and the validator rejects bad bodies', () => {
-  for (const [f, doc] of Object.entries(C.set)) assert.strictEqual(doc['x-contract-version'], 3, f);
+  for (const [f, doc] of Object.entries(C.set)) assert.strictEqual(doc['x-contract-version'], 4, f);
   assert.match(C.check('audit_v4.schema.json', { ok: true, method: 'audit_v4', mode: 'v4', pass: true, intent_drift: false,
     generation_id: null, findings: [{ code: 'x', severity: 'odd', path: '' }], summary: { fail: 0, warn: 0, info: 0 } }), /not in enum/);
   assert.match(C.check('error.schema.json', { ok: false, code: 'E_NEW_UNLISTED', envelope: { v: 1, ok: false, code: 'E_BUSY' } }), /not in enum/);
@@ -78,7 +78,7 @@ const seen = new Set();
 let envChecked = 0;
 // strict envelope check, by method (contracts/envelope.schema.json $defs)
 function checkEnvelope(method, body) {
-  assert.ok('envelope' in body, method + ': contract 3 requires the envelope');
+  assert.ok('envelope' in body, method + ': contract 4 requires the envelope');
   for (const k of ['error', 'detail']) assert.ok(!(k in body), method + ': contract-2 key ' + k);
   const e = body.envelope;
   const msg = C.checkNode('envelope.schema.json', { $ref: '#/$defs/plain_envelope' }, e);
@@ -108,10 +108,10 @@ test.before(async () => {
 });
 test.after(() => { if (child) child.kill(); });
 
-test('stub: status / intent_get carry contract 3 and the capabilities', async () => {
+test('stub: status / intent_get carry contract 4 and the capabilities', async () => {
   await reset();
   const st = await checked('status');
-  assert.strictEqual(st.contract, 3);
+  assert.strictEqual(st.contract, 4);
   assert.strictEqual(C.check('capabilities.schema.json', st.capabilities), '');
   const ig = await checked('intent_get');
   assert.strictEqual(C.check('capabilities.schema.json', ig.capabilities), '');
@@ -168,7 +168,7 @@ test('mock transport: wire-shaped audit_v4, error codes and capability names', a
   const st = await t.invoke('status');
   const capKeys = Object.keys(C.set['capabilities.schema.json'].properties);
   for (const k of Object.keys(st.capabilities)) assert.ok(capKeys.includes(k), 'mock capability not in the contract: ' + k);
-  assert.ok(st.contract_max >= 3);
+  assert.ok(st.contract_max >= 4);
 });
 
 /* ---------------------------------------------------------------- 3. api.js adapter expectations */
@@ -286,7 +286,7 @@ test('api.js: the READS derivation catches a planted new read', () => {
   assert.ok(bad.some((m) => m.includes('reads runtime.pid')), 'planted read not caught: ' + JSON.stringify(bad));
 });
 
-test('api.js: contract 3 envelope is mandatory; status states are ASCII codes', async () => {
+test('api.js: contract 4 envelope is mandatory; status states are ASCII codes', async () => {
   const A = loadApi()._adapter;
   await reset();
   const on = await checked('status');
@@ -311,7 +311,7 @@ test('api.js: schema-valid stub replies map to the expected view', async () => {
   const A = loadApi()._adapter;
   await reset({ audit: 'failwarn' });
   const st = A.viewStatus(await checked('status'));
-  assert.strictEqual(st.contract_max, 3);
+  assert.strictEqual(st.contract_max, 4);
   assert.deepStrictEqual(Array.from(st.capabilities.vps_protocols), ['hysteria2', 'vless-reality', 'vless-ws-tls']); /* v2.3.0: backend names passed through */
   assert.strictEqual(st.running, true);
   const au = A.viewAudit(await checked('audit_v4'));

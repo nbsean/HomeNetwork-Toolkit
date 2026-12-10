@@ -74,7 +74,7 @@ func (p *deployPanel) call(ctx context.Context, url string, tok, body []byte, lo
 		p.wrote, _ = req.Params.Args["path"].(string)
 		// S2-A: only the staging names are ever written; the final paths
 		// are reached through the stage 3 mv -f alone.
-		if long || (p.wrote != RemoteScript+StageSuffix && p.wrote != RemoteAcme+StageSuffix && p.wrote != RemoteDiscover+StageSuffix && p.wrote != RemoteNodes+StageSuffix) || req.Params.Args["mode"] != "0700" {
+		if long || (p.wrote != RemoteAcme+StageSuffix && p.wrote != RemoteDiscover+StageSuffix && p.wrote != RemoteNodes+StageSuffix) || req.Params.Args["mode"] != "0700" {
 			return toolErr(req.ID), nil
 		}
 		sum := ScriptSHA256([]byte(c))

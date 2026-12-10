@@ -18,35 +18,21 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
-// task_start_vps_cleanup (B4,
-// Contract v2), admin group only. This rpcd entry file must not import txn.
-// It validates the closed, typed parameter whitelist, requires the VPS to
-// be in intent.nezha.vps_whitelist, and starts the vps_cleanup task. The one-time deploy_pat is read as raw bytes from stdin
-// (never decoded into a Go string), handed to the runner only through an
+// The VPS task entries (renew / discover / nodes), admin group only. This rpcd
+// entry file must not import txn. It validates the closed, typed parameter
+// whitelist, requires the VPS to be in intent.nezha.vps_whitelist, and starts
+// the corresponding task. The one-time deploy_pat is read as raw bytes from
+// stdin (never decoded into a Go string), handed to the runner only through an
 // anonymous pipe (task.StartSpec.Secret, fd 4) and overwritten with clear();
 // it never reaches the task file, argv, the environment, a log or a reply.
 // The runner is taskrun_nezha_deploy.go.
-//
-// task_start_vps_cleanup params: vps_id, mode ("remove" | "uninstall"),
-// protocol (required for remove, rejected for uninstall), confirm,
-// deploy_pat. confirm is the typed confirmation: a string exactly equal to
-// the decimal form of vps_id (strconv.Itoa: "7"; no whitespace, sign or
-// leading zero); missing or different is E_CONFIRM. An unwhitelisted
-// vps_id is E_NOT_FOUND. The VPS script never touches the firewall;
-// nothing is applied and router-side nodes are kept (router_nodes_left).
 
 const (
-	vpsCleanupMethod  = "task_start_vps_cleanup"
 	vpsRenewMethod    = "task_start_acme_renew"
 	vpsDiscoverMethod = "task_start_vps_discover" // v2.2.0
 	vpsNodesMethod    = "task_start_vps_nodes"    // v2.3.0
 	codeConfirm       = "E_CONFIRM"
 )
-
-var vpsCleanupParams = map[string]paramSpec{
-	"vps_id": {kindInt, true}, "mode": {kindString, true}, "protocol": {kindString, false},
-	"confirm": {kindString, false}, "deploy_pat": {kindString, true},
-}
 
 // vpsRenewParams (v1.3 B3b, task_start_acme_renew, admin): vps_id
 // (whitelisted, else E_NOT_FOUND), host (optional: the issued host by
@@ -74,7 +60,6 @@ var vpsRenewParams = map[string]paramSpec{
 
 func vpsDeploySignatures() map[string]any {
 	return map[string]any{
-		vpsCleanupMethod:  map[string]any{"vps_id": 0, "mode": "string", "protocol": "string", "confirm": "string", "deploy_pat": "string"},
 		vpsRenewMethod:    map[string]any{"vps_id": 0, "host": "string", "force": true, "deploy_pat": "string"},                 // B3b
 		vpsDiscoverMethod: map[string]any{"vps_id": 0, "region": "string", "deploy_pat": "string"},                              // v2.2.0
 		vpsNodesMethod:    map[string]any{"vps_id": 0, "action": "string", "options": map[string]any{}, "deploy_pat": "string"}} // v2.3.0
@@ -160,7 +145,7 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 		return nezha.DeployRequest{}, nil, "", false
 	}
 	vals["deploy_pat"] = ""
-	spec := vpsCleanupParams
+	spec := map[string]paramSpec(nil)
 	switch method {
 	case vpsRenewMethod:
 		spec = vpsRenewParams
@@ -189,16 +174,7 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 		return i
 	}
 	req := nezha.DeployRequest{}
-	if method == vpsCleanupMethod {
-		// v3.0.0: this entry only runs the two cleanup modes. renew / discover /
-		// nodes are valid modes elsewhere, but a cleanup request carrying them
-		// (or an unknown mode) must never be dispatched as another action.
-		mode := str("mode")
-		if mode != nezha.CleanupRemove && mode != nezha.CleanupUninstall {
-			return nezha.DeployRequest{VPSID: num("vps_id")}, nil, "mode", true
-		}
-		req = nezha.DeployRequest{VPSID: num("vps_id"), Protocol: str("protocol"), Mode: mode}
-	} else if method == vpsRenewMethod {
+	if method == vpsRenewMethod {
 		force, _ := vals["force"].(bool)
 		req = nezha.DeployRequest{VPSID: num("vps_id"), Mode: nezha.RenewMode, Host: str("host"), Force: force}
 	} else if method == vpsDiscoverMethod {
@@ -228,10 +204,6 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 		clear(pat)
 		return req, nil, "deploy_pat", true
 	}
-	if method == vpsCleanupMethod && str("confirm") != strconv.Itoa(req.VPSID) {
-		clear(pat)
-		return req, nil, codeConfirm, true
-	}
 	return req, pat, "", true
 }
 
@@ -248,8 +220,6 @@ func vpsActionOf(mode string) string {
 		return "vps_discover"
 	case nezha.NodesMode: // v2.3.0
 		return "vps_nodes"
-	case nezha.CleanupRemove, nezha.CleanupUninstall:
-		return "vps_cleanup"
 	}
 	return ""
 }
@@ -298,7 +268,7 @@ func vpsDeployWhitelisted(id int) string {
 
 // emitVPSValidation is the closed E_VALIDATION envelope (path + code only).
 func emitVPSValidation(path, code string) int {
-	return emitVPSFieldError(vpsCleanupMethod, path, code)
+	return writeJSON(map[string]any{"ok": false, "schema_version": policy.SchemaVersion, "code": codeValidation, "errors": []vault.FieldError{{Path: path, Code: code}}})
 }
 
 func emitVPSFieldError(method, path, code string) int {

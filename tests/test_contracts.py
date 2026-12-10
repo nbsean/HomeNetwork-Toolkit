@@ -167,7 +167,7 @@ class TestNoVersionEquality(unittest.TestCase):
                     "2 == status.contract", "r['contract'] === 2", "if (x.contract_max==3)"):
             self.assertTrue(version_equality(bad), bad)
         for ok in ("S.status.contract_max >= 3", "typeof st.contract_max === 'number'", "contract: r.contract",
-                   "caps.vps_cleanup === true", "st.contract == null ? '-' : st.contract"):
+                   "caps.vps_nodes === true", "st.contract == null ? '-' : st.contract"):
             self.assertEqual(version_equality(ok), [], ok)
 
 

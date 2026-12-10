@@ -25,8 +25,8 @@ define Package/homenet-web
   CATEGORY:=Network
   TITLE:=HomeNetwork Toolkit standalone web console (LAN only)
   DEPENDS:=+uhttpd +uhttpd-mod-ubus +rpcd +homenet
-  # v2.0.0: contract 3 backend (the version goes to the IPK Depends line)
-  EXTRA_DEPENDS:=homenet (>= 2.3.2)
+  # v4.0.0: contract 4 backend (the version goes to the IPK Depends line)
+  EXTRA_DEPENDS:=homenet (>= 4.0.0)
   PKGARCH:=all
 endef
 

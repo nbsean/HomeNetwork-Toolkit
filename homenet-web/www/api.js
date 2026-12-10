@@ -228,7 +228,7 @@
 
   function num(x) { const n = parseInt(x, 10); return isFinite(n) ? n : null; }
 
-  /* contract 3 envelope (contracts/envelope.schema.json): mandatory on every
+  /* contract 4 envelope (contracts/envelope.schema.json): mandatory on every
      reply; a reply without a well-formed envelope that agrees with `ok` is
      malformed. */
   function envelopeOf(r) {
@@ -239,7 +239,7 @@
   /* one reply -> data, or an ApiError from code / detail_code / errors */
   function checkReply(data) {
     const env = envelopeOf(data);
-    if (!env) throw new ApiError('E_MALFORMED', 'reply without a contract 3 envelope');
+    if (!env) throw new ApiError('E_MALFORMED', 'reply without a contract 4 envelope');
     if (data.ok !== false) return data;
     const code = typeof data.code === 'string' && data.code ? data.code : env.code;
     const errs = Array.isArray(data.errors) ? data.errors.filter(e => e && typeof e.path === 'string') : [];

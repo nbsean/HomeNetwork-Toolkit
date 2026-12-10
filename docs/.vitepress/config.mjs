@@ -53,7 +53,6 @@ export default defineConfig({
         items: [
           { text: 'VPS 统一节点管理', link: '/vps-nodes' },
           { text: 'Nezha 同步与导出格式', link: '/nezha-export' },
-          { text: 'VLESS + WS + TLS', link: '/vless-ws-tls' },
           { text: '自有域名证书自动续期', link: '/acme-renew' },
           { text: '自定义 CA 指纹', link: '/ca-fingerprint' }
         ]

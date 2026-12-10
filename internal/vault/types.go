@@ -57,7 +57,7 @@ var nodeFingerprints = map[string]bool{
 // NodeProtocols is the closed node protocol set (v1.3 B2: + vless-ws-tls).
 var NodeProtocols = []string{"vless-reality", "anytls", "hysteria2", "vless-ws-tls", "vmess"} // v1.6.0 PR V: + vmess
 
-// ValidWSPath is a vless-ws-tls request path, the syntax of deploy-node.sh
+// ValidWSPath is a vless-ws-tls request path, the syntax of the node templates
 // ws_path: '/' then at most 63 bytes of [A-Za-z0-9._-] segments joined by
 // single '/', no "..".
 func ValidWSPath(s string) bool {

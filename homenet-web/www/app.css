@@ -827,7 +827,7 @@ button, input, select, textarea { font-family: inherit; font-size: 13.5px; color
   color: var(--text-2);
 }
 
-/* 动画进度步骤列表（预检 / 5 步一键部署） */
+/* 动画进度步骤列表（预检 / 任务步骤） */
 .step-list { display: flex; flex-direction: column; gap: 10px; margin: 10px 0 14px; }
 .step-row {
   display: flex;

@@ -128,7 +128,7 @@ func wsOnly(r DeployRequest) string {
 
 // validateWSTLS (v1.3 B2): host is the CDN / own domain, with the hy2Name
 // rule (lowercase DNS name of 2+ labels, no IP literal, neutral); path is
-// vault.ValidWSPath and neutral (deploy-node.sh ws_path); transport is ws
+// vault.ValidWSPath and neutral; transport is ws
 // or xhttp; sni and dest are never sent.
 func validateWSTLS(r DeployRequest) string {
 	switch {

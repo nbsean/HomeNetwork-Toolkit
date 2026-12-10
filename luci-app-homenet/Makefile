@@ -25,7 +25,7 @@ define Package/luci-app-homenet
   TITLE:=HomeNetwork Toolkit console in LuCI
   DEPENDS:=+luci-base +rpcd +homenet
   # v2.0.0: contract 3 backend (the version goes to the IPK Depends line)
-  EXTRA_DEPENDS:=homenet (>= 2.1.0)
+  EXTRA_DEPENDS:=homenet (>= 4.0.0)
   PKGARCH:=all
 endef
 

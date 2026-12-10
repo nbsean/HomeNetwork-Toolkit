@@ -13,14 +13,9 @@ import (
 // Per-action locks (v1.3 B1). The task slot lock ($HOMENET_RUN_DIR/
 // task.lock, internal/task) still serialises every task and alone decides
 // E_BUSY for the task_start_* methods, unchanged. Each VPS action also
-// owns a separate lock in the run directory (deploy / cleanup / (B3)
-// renew never share a lock name), held for the whole remote action. The
-// foreground CLI (`homenet vps deploy`, which takes no task.lock) holds
-// only the deploy lock, so a CLI deploy never overlaps a vps_deploy task.
-// A vps_cleanup task holds the cleanup lock and, since B2 (B1 review P2
-// 1), the deploy lock as well: without it a CLI deploy and a cleanup task
-// could act on the same VPS at the same time (different lock names, and
-// the CLI is outside task.lock). A runner that finds an action lock held
+// owns a separate lock in the run directory, held for the whole remote
+// action, so two VPS tasks never act on the same VPS at the same time.
+// A runner that finds an action lock held
 // settles the task as the action's FAILED result code with reason
 // action_busy; the CLI answers E_BUSY. The locks are flock()s on 0600
 // files; os.OpenFile sets O_CLOEXEC, so no child (curl) inherits them.
@@ -33,7 +28,6 @@ import (
 // and renamed atomically, so that overlap is harmless (the VPS-side script
 // serialises renew and cleanup itself).
 var actionLockNames = map[string]string{
-	"vps_cleanup":  "vps-cleanup.lock",
 	"vps_renew":    "vps-renew.lock",
 	"vps_discover": "vps-discover.lock", // v2.2.0
 	"vps_nodes":    "vps-nodes.lock",    // v2.3.0

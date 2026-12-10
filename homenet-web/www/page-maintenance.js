@@ -278,7 +278,7 @@
     $('viewHost').innerHTML =
       '<div class="stack">' +
         (!c
-          ? '<div class="notice" id="noCapsNotice"><span>路由器上的 homenet 软件包版本过旧（需要接口版本 3）：请先升级 homenet，部署、清理、证书续期、CA 指纹与网络预设入口已隐藏。</span></div>'
+          ? '<div class="notice" id="noCapsNotice"><span>路由器上的 homenet 软件包版本过旧（需要接口版本 4）：请先升级 homenet，证书续期、CA 指纹与网络预设入口已隐藏。</span></div>'
           : '') +
 
         (nezhaTop ? nezhaCard() : '') +

@@ -59,14 +59,14 @@ local function count(x)
 	return nil
 end
 
--- contract 3: every reply carries the envelope; a reply without it is an
+-- contract 4: every reply carries the envelope; a reply without it is an
 -- incompatible backend (never read as data).
 local function c3(x)
 	return type(x) == "table" and type(x.envelope) == "table" and x.envelope.v == 1 and x.envelope.ok == x.ok
 end
 
 local s, s_err = homenet_call("status")
-if s and not (c3(s) and type(s.contract) == "number" and s.contract >= 3) then s, s_err = nil, "contract" end
+if s and not (c3(s) and type(s.contract) == "number" and s.contract >= 4) then s, s_err = nil, "contract" end
 local a = homenet_call("audit_v4")
 local a_ok = c3(a) and a.ok == true and type(a.summary) == "table"
 	and count(a.summary.fail) ~= nil and count(a.summary.warn) ~= nil

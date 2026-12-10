@@ -19,7 +19,7 @@
 
   /* ---------------------------------------------------------------- v2.2.0: discover existing nodes
      识别已有节点 pushes a read-only discovery script to the VPS (one-time PAT, same safeguards as the
-     one-click deploy). It reads the proxies already running there (third-party scripts, hand-made
+     ). It reads the proxies already running there (third-party scripts, hand-made
      services, Docker containers) and exports only their client side; private keys never leave the
      VPS. The nodes found appear in the node list below; importing them is a separate, explicit step. */
   const NODE_PROTO_ZH = { 'vless-reality': 'VLESS-Reality', anytls: 'AnyTLS', hysteria2: 'Hysteria2', 'vless-ws-tls': 'VLESS + TLS（WS / XHTTP）', vmess: 'VMess', 'vmess-ws': 'VMess（WS）', ss2022: 'Shadowsocks 2022' };
@@ -267,8 +267,7 @@
     if (act === 'edit') {
       const fields = (s.forms && s.forms.edit && s.forms.edit[n.protocol]) || [];
       const intro = n.source === 'third' ? groupWarning(s, n, '编辑前会先把它接管进 Docker（沿用原端口、原凭据）再修改。')
-        : (n.source === 'host' && n.actions.indexOf('takeover') >= 0 ? '这是旧版一键部署的宿主机节点，编辑前会先接管进 Docker（沿用原端口、原凭据），之后可随时还原。'
-          : (n.source === 'host' ? '直接修改宿主机上的服务；新设置起不来时自动恢复原设置。' : ''));
+        : (n.source === 'host' ? '直接修改宿主机上的服务；新设置起不来时自动恢复原设置。' : '');
       patModal(title, intro, fieldsHtml(fields, 'mnE_', true), () => {
         const r = readFields(fields, 'mnE_', true);
         if (!r.ok) return r;

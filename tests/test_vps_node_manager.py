@@ -179,48 +179,6 @@ class TestNodeManager(unittest.TestCase):
             json.dump(cfg, f)
         return uid
 
-    def test_one_click_node_listed_taken_over_and_restored(self) -> None:
-        uid = self._one_click_ws()
-        self.ok("list", "--vps-id", "29")
-        st = self.jload("etc/homenet-export/status.v1.json")
-        self.assertEqual(st["version"], 2)
-        ws = next(n for n in st["nodes"] if n["name"] == "ws1")
-        self.assertEqual((ws["source"], ws["actions"]), ("host", ["edit", "remove", "takeover"]))
-        self.assertEqual([x["name"] for x in self.jload("etc/homenet-export/nodes.v1.json")["nodes"]], ["ws1"])
-        out = self.ok("takeover", "--vps-id", "29", "--name", "ws1")
-        self.assertIn("takeover host -> ws1", out)
-        calls = self.calls()
-        self.assertIn("systemctl stop homenet-xray-wstls.service", calls)
-        self.assertIn("systemctl disable homenet-xray-wstls.service", calls)
-        n = self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]
-        self.assertEqual((n["name"], n["port"], n["creds"]["uuid"], n["origin"]), ("ws1", 2083, uid, "host:vless-ws-tls"))
-        st = self.jload("etc/homenet-export/status.v1.json")
-        self.assertEqual([(x["name"], x["source"]) for x in st["nodes"]], [("ws1", "docker")])
-        self.assertEqual([x["name"] for x in self.jload("etc/homenet-export/nodes.v1.json")["nodes"]], ["ws1"])  # exported once
-        self.assertNotIn(uid, out)
-        self.ok("restore", "--vps-id", "29", "--name", "ws1")
-        self.assertIn("systemctl start homenet-xray-wstls.service", self.calls())
-        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["nodes"], [])
-
-    def test_one_click_node_removed_through_deploy_node(self) -> None:
-        self._one_click_ws()
-        out = self.ok("remove", "--vps-id", "29", "--name", "ws1")
-        self.assertIn("removed ws1", out)
-        self.assertIn("deploy-node.sh --remove vless-ws-tls --vps-id 29", self.calls())
-
-    def test_edit_of_one_click_node_takes_it_over_first(self) -> None:
-        self._one_click_ws()
-        out = self.ok("edit", "--vps-id", "29", "--name", "ws1", "--port", "30443")
-        self.assertIn("taken over before the edit: ws1", out)
-        n = self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]
-        self.assertEqual((n["name"], n["port"]), ("ws1", 30443))
-
-    def test_takeover_refuses_unusable_original_before_stopping(self) -> None:
-        self._one_click_ws(host="Bad_Host.example.com")
-        p = self.nm("takeover", "--vps-id", "29", "--name", "ws1")
-        self.assertEqual(p.returncode, 4, p.stderr)
-        self.assertFalse(any(c.startswith("systemctl") for c in self.calls()))
-
     def test_host_method_runs_every_protocol_as_a_service(self) -> None:
         """v2.4.0: the host method is node-manager's own systemd runtime (no Docker, no deploy-node.sh),
         every protocol, several nodes of one protocol, each on its own port"""
@@ -492,7 +450,7 @@ class TestNodeManager(unittest.TestCase):
         self.assertEqual((n["actions"], n["blocked"]["edit"]), (["remove"], "group_has_unsupported_inbounds"))
         p = self.nm("takeover", "--vps-id", "29", "--name", "ex_vr_9443")
         self.assertEqual(p.returncode, 4)
-        self.assertEqual(self.calls(), [])
+        self.assertEqual([c for c in self.calls() if c != "systemctl is-active homenet-acme-renew.service"], [])
 
     def test_status_forms_are_typed(self) -> None:
         self.ok("list", "--vps-id", "29")
@@ -807,7 +765,7 @@ exit 1
 
     def test_vps_scripts_are_printable_ascii(self) -> None:
         """the router uploads only printable ASCII scripts (nezha.scriptOK)"""
-        for name in ("node-manager.sh", "deploy-node.sh", "discover-nodes.sh", "acme-renew.sh"):
+        for name in ("node-manager.sh", "discover-nodes.sh", "acme-renew.sh"):
             with open(os.path.join(ROOT, "vps", name), "rb") as f:
                 data = f.read()
             bad = [i for i, c in enumerate(data) if c >= 0x7f or (c < 0x20 and c not in (9, 10))]
@@ -820,6 +778,96 @@ exit 1
         for bad in ("ufw reset", "ufw disable", "iptables -F", "nft flush ruleset", "--dport 22", "22/tcp", "ufw default"):
             self.assertNotIn(bad, text)
         self.assertIn('"homenet:%d/%s"', text)
+
+    # ---- v4.0.0: one-time handover of the previous major's files ----
+    def nm_env(self, env: dict, *args: str) -> subprocess.CompletedProcess:
+        base = dict(os.environ, HOMENET_DEPLOY_ROOT=self.r, HOMENET_NODES_FAKE="1")
+        base.update(env)
+        return subprocess.run(["sh", SCRIPT, *args], env=base, capture_output=True, text=True, timeout=60)
+
+    def ddir(self, *p: str) -> str:
+        return os.path.join(self.r, "var/lib/homenet-deploy", *p)
+
+    def unit(self, name: str) -> str:
+        return os.path.join(self.r, "etc/systemd/system", name)
+
+    def add_reality(self) -> subprocess.CompletedProcess:
+        return self.nm("add", "--vps-id", "29", "--proto", "vless-reality", "--name", "r1",
+                       "--region", "US", "--sni", "www.example.com", "--dest", "www.example.com:443")
+
+    def test_handover_archives_retired_script_and_cleans_pending_verify(self) -> None:
+        import glob
+        os.makedirs(self.ddir(), exist_ok=True)
+        open(self.ddir("deploy-node.sh"), "w").write("#!/bin/sh\n")
+        open(self.ddir("deploy-node.sh.new"), "w").write("new\n")
+        os.makedirs(os.path.dirname(self.unit("x")), exist_ok=True)
+        for u in ("homenet-acme-verify.timer", "homenet-acme-verify.service"):
+            open(self.unit(u), "w").write("[Unit]\n")
+        self.reality()
+        self.assertFalse(os.path.exists(self.ddir("deploy-node.sh")))
+        self.assertFalse(os.path.exists(self.ddir("deploy-node.sh.new")))
+        for u in ("homenet-acme-verify.timer", "homenet-acme-verify.service"):
+            self.assertFalse(os.path.exists(self.unit(u)), u)
+        calls = self.calls()
+        self.assertIn("systemctl stop homenet-acme-verify.timer", calls)
+        self.assertIn("systemctl disable homenet-acme-verify.service", calls)
+        self.assertIn("systemctl daemon-reload", calls)
+        self.assertFalse([c for c in calls if c.startswith("systemctl restart") or c.startswith("systemctl start")])
+        self.assertFalse(os.path.isdir(self.ddir("cleanup.lock")))
+        arch = glob.glob(os.path.join(self.ddir("archive"), "handover-*", "*"))
+        self.assertEqual({os.path.basename(p) for p in arch}, {"deploy-node.sh", "deploy-node.sh.staged"})
+
+    def test_list_is_read_only_and_does_not_handover(self) -> None:
+        os.makedirs(self.ddir(), exist_ok=True)
+        open(self.ddir("deploy-node.sh"), "w").write("#!/bin/sh\n")
+        self.ok("list", "--vps-id", "29")
+        self.assertTrue(os.path.exists(self.ddir("deploy-node.sh")))
+        self.assertFalse(os.path.isdir(os.path.join(self.ddir(), "archive")))
+
+    def test_handover_busy_is_retryable(self) -> None:
+        os.makedirs(self.ddir(), exist_ok=True)
+        os.mkdir(self.ddir("cleanup.lock"))
+        with open(self.ddir("cleanup.lock", "pid"), "w") as f:
+            f.write("%d\n" % os.getpid())
+        p = self.add_reality()
+        self.assertEqual(p.returncode, 5, p.stderr)
+        self.assertIn("homenet-nodes: handover_busy", p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.r, "etc/homenet-nodes/nodes.json")))
+        self.assertTrue(os.path.isdir(self.ddir("cleanup.lock")))
+        shutil.rmtree(self.ddir("cleanup.lock"))
+        self.ok("add", "--vps-id", "29", "--proto", "vless-reality", "--name", "r1", "--region", "US",
+                "--sni", "www.example.com", "--dest", "www.example.com:443")
+
+    def test_active_renewal_blocks_writes(self) -> None:
+        p = self.nm_env({"HOMENET_NODES_FAKE_ACTIVE": "1"}, "add", "--vps-id", "29", "--proto", "vless-reality",
+                        "--name", "r1", "--region", "US", "--sni", "www.example.com", "--dest", "www.example.com:443")
+        self.assertEqual(p.returncode, 5, p.stderr)
+        self.assertIn("homenet-nodes: handover_busy", p.stderr)
+        self.assertFalse(os.path.isdir(self.ddir("cleanup.lock")))
+
+    def test_handover_failure_retries_and_keeps_pending_verify(self) -> None:
+        os.makedirs(os.path.dirname(self.unit("x")), exist_ok=True)
+        u = self.unit("homenet-acme-verify.timer")
+        open(u, "w").write("[Unit]\n")
+        args = ("add", "--vps-id", "29", "--proto", "vless-reality", "--name", "r1", "--region", "US",
+                "--sni", "www.example.com", "--dest", "www.example.com:443")
+        p = self.nm_env({"HOMENET_NODES_FAKE_FAIL": "systemctl stop"}, *args)
+        self.assertEqual(p.returncode, 6, p.stderr)
+        self.assertIn("homenet-nodes: handover_failed", p.stderr)
+        self.assertTrue(os.path.exists(u))
+        self.assertFalse(os.path.exists(os.path.join(self.r, "etc/homenet-nodes/nodes.json")))
+        self.assertFalse(os.path.isdir(self.ddir("cleanup.lock")))
+        self.ok(*args)
+        self.assertFalse(os.path.exists(u))
+
+    def test_stale_cleanup_lock_is_recovered(self) -> None:
+        os.makedirs(self.ddir(), exist_ok=True)
+        os.mkdir(self.ddir("cleanup.lock"))
+        with open(self.ddir("cleanup.lock", "pid"), "w") as f:
+            f.write("999999\n")
+        self.ok("add", "--vps-id", "29", "--proto", "vless-reality", "--name", "r1", "--region", "US",
+                "--sni", "www.example.com", "--dest", "www.example.com:443")
+        self.assertFalse(os.path.isdir(self.ddir("cleanup.lock")))
 
 
 if __name__ == "__main__":

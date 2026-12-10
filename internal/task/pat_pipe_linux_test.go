@@ -32,7 +32,7 @@ func TestSecretPipeFD4KeepsLockOnFD3(t *testing.T) {
 		t.Fatal(err)
 	}
 	secret := []byte(secretCanary)
-	rec, err := Start(StartSpec{Dir: dir, Action: "vps_cleanup", Params: map[string]string{"vps_id": "7"}, Exe: exe, Env: os.Environ(), Secret: secret})
+	rec, err := Start(StartSpec{Dir: dir, Action: "vps_nodes", Params: map[string]string{"vps_id": "7"}, Exe: exe, Env: os.Environ(), Secret: secret})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,10 +104,10 @@ func TestReadSecretFDRejectsNonPipeAndOversize(t *testing.T) {
 }
 
 func TestVPSDeployDeadlineNoWindDown(t *testing.T) {
-	if d, ok := Deadline("vps_cleanup"); !ok || d != 300*time.Second {
+	if d, ok := Deadline("vps_nodes"); !ok || d != 300*time.Second {
 		t.Fatalf("vps_deploy deadline %v %v", d, ok)
 	}
-	if w, ok := windDown["vps_cleanup"]; !ok || w != 0 {
+	if w, ok := windDown["vps_nodes"]; !ok || w != 0 {
 		t.Fatalf("vps_deploy wind-down %v %v", w, ok)
 	}
 	if LockFD != 3 || SecretFD != 4 || SecretArg != "--pat-fd=4" {

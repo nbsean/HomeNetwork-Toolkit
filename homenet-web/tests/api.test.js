@@ -39,7 +39,7 @@ function fakeUbus(handler) {
 }
 
 const OK = (data) => ({ result: [0, data] });
-/* a homenet reply: contract 3 adds the envelope derived from the body */
+/* a homenet reply: contract 4 adds the envelope derived from the body */
 const H = (data) => {
   const e = { v: 1, ok: data.ok !== false, code: data.ok === false ? data.code : 'ok' };
   if (data.ok === false && data.detail_code) e.detail_code = data.detail_code;
@@ -59,7 +59,7 @@ test('login keeps the session in memory and logout destroys it', async () => {
   const u = fakeUbus((sid, obj, m, p) => {
     if (obj === 'session' && m === 'login') return p.password === 'pw' ? OK({ ubus_rpc_session: 'S1', expires: 300 }) : { result: [6] };
     if (obj === 'session' && m === 'destroy') return OK({});
-    if (obj === 'homenet' && m === 'status') return sid === 'S1' ? H({ ok: true, contract: 3, contract_max: 3, capabilities: { acme: true } }) : DENIED;
+    if (obj === 'homenet' && m === 'status') return sid === 'S1' ? H({ ok: true, contract: 4, contract_max: 4, capabilities: { acme: true } }) : DENIED;
     return { result: [3] };
   });
   const t = Api.createRpcTransport({ fetch: u.fetch });
@@ -69,7 +69,7 @@ test('login keeps the session in memory and logout destroys it', async () => {
   await api.login('root', 'pw');
   assert.strictEqual(api.isAuthed(), true);
   const st = await api.getStatus();
-  assert.strictEqual(st.contract_max, 3);
+  assert.strictEqual(st.contract_max, 4);
   assert.deepStrictEqual(Object.keys(t).sort(), ['embedded', 'invoke', 'isAuthed', 'kind', 'login', 'logout']);
   assert.strictEqual(t.embedded, false);
   const login = u.calls.find((c) => c.body.params[2] === 'login');
@@ -88,7 +88,7 @@ test('-32002 with a dead session asks for re-login and retries exactly once', as
   const u = fakeUbus((sid, obj, m) => {
     if (obj === 'session' && m === 'login') { valid = valid === 'S1' && statusCalls ? 'S2' : valid; return OK({ ubus_rpc_session: valid }); }
     if (obj === 'session' && m === 'access') return sid === valid ? OK({ access: false }) : DENIED;
-    if (m === 'status') { statusCalls++; return sid === valid ? H({ ok: true, contract: 3 }) : DENIED; }
+    if (m === 'status') { statusCalls++; return sid === valid ? H({ ok: true, contract: 4 }) : DENIED; }
     return { result: [3] };
   });
   const t = Api.createRpcTransport({ fetch: u.fetch });
@@ -98,7 +98,7 @@ test('-32002 with a dead session asks for re-login and retries exactly once', as
   valid = 'EXPIRED';
   statusCalls = 1;
   const st = await api.getStatus();
-  assert.strictEqual(st.contract, 3);
+  assert.strictEqual(st.contract, 4);
   assert.strictEqual(prompts, 1);
   assert.strictEqual(statusCalls, 3); // first (denied) + retry, counter started at 1
 });
@@ -189,11 +189,11 @@ test('business errors map to ApiError codes', async () => {
   await assert.rejects(api.startTask('status'), (e) => e.code === 'E_INVALID_PARAM');
 });
 
-test('contract 3: a reply without a valid envelope is E_MALFORMED (no legacy fallback)', async () => {
+test('contract 4: a reply without a valid envelope is E_MALFORMED (no legacy fallback)', async () => {
   const Api = load();
   const u = fakeUbus((sid, obj, m) => {
     if (obj === 'session') return OK({ ubus_rpc_session: 'S1' });
-    if (m === 'status') return OK({ ok: true, contract: 3 });                                  // no envelope
+    if (m === 'status') return OK({ ok: true, contract: 4 });                                  // no envelope
     if (m === 'intent_get') return OK({ ok: false, error: 'E_BUSY', detail: 'another task is active' }); // contract-2 shape
     return { result: [3] };
   });
@@ -277,16 +277,16 @@ test('adapter: task status, failure reason and restored apply', () => {
 
 test('adapter: viewStatus distinguishes loaded OOM count from unknown / unreadable', () => {
   const A = load()._adapter;
-  const loaded0 = A.viewStatus({ contract: 3, oom: { state: 'loaded', count: '0' } });
+  const loaded0 = A.viewStatus({ contract: 4, oom: { state: 'loaded', count: '0' } });
   assert.strictEqual(loaded0.oom_known, true);
   assert.strictEqual(loaded0.oom_count, 0);
-  const loaded2 = A.viewStatus({ contract: 3, oom: { state: 'loaded', count: '2' } });
+  const loaded2 = A.viewStatus({ contract: 4, oom: { state: 'loaded', count: '2' } });
   assert.strictEqual(loaded2.oom_known, true);
   assert.strictEqual(loaded2.oom_count, 2);
-  const unk = A.viewStatus({ contract: 3, oom: { state: 'unknown', count: '' } });
+  const unk = A.viewStatus({ contract: 4, oom: { state: 'unknown', count: '' } });
   assert.strictEqual(unk.oom_known, false);
   assert.strictEqual(unk.oom_count, null);
-  const emptyLoaded = A.viewStatus({ contract: 3, oom: { state: 'loaded', count: '' } });
+  const emptyLoaded = A.viewStatus({ contract: 4, oom: { state: 'loaded', count: '' } });
   assert.strictEqual(emptyLoaded.oom_known, false);
   assert.strictEqual(emptyLoaded.oom_count, null);
 });
@@ -302,7 +302,7 @@ test('v1.5.0 embedded transport: host session read per call, host ubus path, log
   const Api = load();
   let host = 'H1';
   const u = fakeUbus((sid, obj, m) => {
-    if (obj === 'homenet' && m === 'status') return sid === host && sid ? H({ ok: true, contract: 3, contract_max: 3 }) : DENIED;
+    if (obj === 'homenet' && m === 'status') return sid === host && sid ? H({ ok: true, contract: 4, contract_max: 4 }) : DENIED;
     if (obj === 'session' && m === 'access') return DENIED;
     if (obj === 'session' && m === 'destroy') return OK({});
     return { result: [3] };

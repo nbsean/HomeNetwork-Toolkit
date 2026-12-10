@@ -34,7 +34,7 @@ The reply schemas are **permissive for additive fields**: their objects keep `ad
 
 ## Versioning (contract 3, v2.0.0)
 
-- Every file carries `"x-contract-version": 3`, equal to the backend's `contract` and `contract_max` (`internal/surface/rpcd_ro_contract.go`).
+- Every file carries `"x-contract-version": 4`, equal to the backend's `contract` and `contract_max` (`internal/surface/rpcd_ro_contract.go`).
 - Contract 3 is the v2.0.0 production baseline. There is no compatibility shape for earlier development contracts: bodies carry no free-text `error` / `detail` / `reason`, state values are ASCII codes, and the envelope is mandatory.
 - An additive change (a new optional key, capability, error code, detail code or method) updates the schema in the same PR that changes the backend output.
 - A breaking change needs a new contract generation; the three packages then move together (`Depends: homenet (>= …)` on both frontends).
@@ -45,7 +45,7 @@ The reply schemas are **permissive for additive fields**: their objects keep `ad
 // a reply without a valid envelope is malformed (never read as data)
 if (!r.envelope || r.envelope.v !== 1 || r.envelope.ok !== (r.ok !== false)) throw malformed();
 // features are detected through capabilities
-if (st.capabilities && st.capabilities.vps_cleanup === true) showCleanup();
+if (st.capabilities && st.capabilities.vps_nodes === true) showNodes();
 ```
 
 Rules:

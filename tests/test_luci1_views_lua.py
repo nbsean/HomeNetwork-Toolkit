@@ -118,7 +118,7 @@ end
 -- contract 3: every homenet reply carries the envelope
 local ENV_OK = { v = 1, ok = true, code = "ok" }
 local DATA = {
-	status = { ok = true, envelope = ENV_OK, contract = 3, config = { state = "configured", loaded_state = "loaded" },
+	status = { ok = true, envelope = ENV_OK, contract = 4, config = { state = "configured", loaded_state = "loaded" },
 		runtime = { state = "running", pid = 4242 }, memory = {}, oom = { count = 0 },
 		uci = {}, tx = { state = "unknown", generation_id = "TXGEN_MARK" }, homenet_version = "9.8.7-6" },
 	audit_v4 = { ok = true, envelope = ENV_OK, mode = "v4", generation_id = "GEN_MARK",

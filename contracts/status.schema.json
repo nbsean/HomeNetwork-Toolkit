@@ -4,7 +4,7 @@
   "$id": "status.schema.json",
   "title": "homenet status (ok:true reply)",
   "description": "Read-only runtime summary (contract 3). Every state is an ASCII code (envelope.schema.json $defs/state). Runtime values are strings or null exactly as read from /proc.",
-  "x-contract-version": 3,
+  "x-contract-version": 4,
   "type": "object",
   "required": ["ok", "method", "schema_version", "config", "runtime", "memory", "oom", "tx", "uci", "warnings", "envelope", "contract", "contract_max", "capabilities"],
   "properties": {
@@ -14,8 +14,8 @@
     "schema_version": { "const": 1 },
     "source": { "type": "string" },
     "collected_at": { "type": "string" },
-    "contract": { "const": 3 },
-    "contract_max": { "const": 3 },
+    "contract": { "const": 4 },
+    "contract_max": { "const": 4 },
     "capabilities": { "$ref": "capabilities.schema.json" },
     "config": {
       "type": "object",

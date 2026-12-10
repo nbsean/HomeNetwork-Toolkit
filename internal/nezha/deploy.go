@@ -49,10 +49,6 @@ import (
 
 // Deploy constants.
 const (
-	// RemoteScript is the VPS-side path of the deploy script.
-	RemoteScript = "/var/lib/homenet-deploy/deploy-node.sh"
-	// ScriptRel is the packaged script below the share directory.
-	ScriptRel = "vps/deploy-node.sh"
 	// DeployProtocol is the default protocol (CLI without --protocol).
 	DeployProtocol = "vless-reality"
 	// DeployHy2 is the second protocol: the VPS script generates the
@@ -104,8 +100,9 @@ var (
 	reDeployHost = regexp.MustCompile(`^[a-zA-Z0-9.-]{3,128}$`)
 )
 
-// DeployRequest is the validated whitelist of task_start_vps_deploy, and
-// with Mode set (B4) of task_start_vps_cleanup (cleanup.go).
+// DeployRequest is the validated whitelist of the VPS task methods:
+// renewal, discovery and node management. The retired one-click deploy and
+// cleanup modes have no request shape any more.
 type DeployRequest struct {
 	VPSID, Port                                 int
 	Protocol, SNI, Dest, NodeName, Region, Mode string
@@ -122,7 +119,7 @@ func ValidPAT(tok []byte) bool { return vault.ValidPAT(tok) }
 
 func validHost(s string) bool { return reDeployHost.MatchString(s) && vault.ValidDomain(s) }
 
-// hy2Name mirrors deploy-node.sh hy2_name (B4): vault.ValidDomain (labels
+// hy2Name mirrors the node templates' hy2_name rule (B4): vault.ValidDomain (labels
 // 1-63, total <= 253, no empty label, no '-' at a label edge) plus
 // lowercase only, 2+ labels, a non-numeric last label (no IP literal) and
 // neutral (no acme/cert/priv/key/fullchain/begin). ValidDomain's character
@@ -132,7 +129,7 @@ func hy2Name(s string) bool {
 	return i >= 0 && vault.ValidDomain(s) && strings.ToLower(s) == s && strings.Trim(s[i+1:], "0123456789") != "" && neutralName(s)
 }
 
-// neutralName mirrors deploy-node.sh neutral (case-insensitive).
+// neutralName mirrors the node templates' neutral word list (case-insensitive).
 func neutralName(s string) bool {
 	s = strings.ToLower(s)
 	for _, w := range []string{"acme", "cert", "priv", "key", "fullchain", "begin"} {
@@ -160,14 +157,6 @@ func (r DeployRequest) Validate() string {
 		return r.validateDiscover()
 	case NodesMode: // v2.3.0
 		return r.validateNodes(r.Opts())
-	case CleanupRemove, CleanupUninstall:
-		if r.NodeAction != "" || r.NodeArgs != "" {
-			return "mode"
-		}
-		if r.Force {
-			return "force"
-		}
-		return r.validateCleanup()
 	}
 	return "mode"
 }
@@ -237,6 +226,22 @@ func ParseDeployParams(p map[string]string) (DeployRequest, bool) {
 	return r, e1 == nil && e2 == nil && e3 == nil && len(p) == n && r.Validate() == ""
 }
 
+func (r DeployRequest) stage3() string {
+	if r.Mode == RenewMode {
+		return "stage 3: remote renew finished"
+	}
+	if r.Mode == DiscoverMode {
+		return "stage 3: remote discovery finished (read-only)"
+	}
+	if r.Mode == NodesMode {
+		return "stage 3: remote node operation finished"
+	}
+	if r.Mode != "" {
+		return "stage 3: remote cleanup finished"
+	}
+	return "stage 3/4: remote deploy finished, export written"
+}
+
 // shellQuote single-quotes s for /bin/sh.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
@@ -245,7 +250,6 @@ func renderCommand(r DeployRequest) (string, bool) {
 	if r.Validate() != "" {
 		return "", false
 	}
-	q := shellQuote
 	switch r.Mode {
 	case RenewMode:
 		return renewCommand(r), true
@@ -253,10 +257,6 @@ func renderCommand(r DeployRequest) (string, bool) {
 		return discoverCommand(r), true
 	case NodesMode: // v2.3.0
 		return nodesCommand(r), true
-	case CleanupUninstall:
-		return "exec '" + RemoteScript + "' --uninstall", true
-	case CleanupRemove:
-		return "exec '" + RemoteScript + "' --remove " + q(r.Protocol) + " --vps-id " + q(strconv.Itoa(r.VPSID)), true
 	}
 	// v3.0.0: unreachable through Validate (the deploy mode is gone); kept as a
 	// defensive false so a future mode cannot fall back to a deploy command.
@@ -271,13 +271,10 @@ type DeploySpec struct {
 	Req    DeployRequest
 	PAT    []byte // deploy PAT; cleared by Deploy before it returns
 	Script []byte // packaged script content
-	// Companion (v2.3.0 nodes mode): deploy-node.sh, uploaded next to the
-	// main script (same staging and sha256 check) for host-method nodes.
-	Companion []byte
-	Call      SecretCaller
-	Pull      PullSpec      // read-only pull of stage 5 (Token = persisted PAT)
-	Import    func() string // auto_import write ("" ok, else a closed reason)
-	Log       func(string)
+	Call   SecretCaller
+	Pull   PullSpec      // read-only pull of stage 5 (Token = persisted PAT)
+	Import func() string // auto_import write ("" ok, else a closed reason)
+	Log    func(string)
 	// Budget caps the whole deploy (0 = DeployBudget); Now is the clock of
 	// the per-stage budget checks (nil = time.Now). Test seams.
 	Budget time.Duration
@@ -311,16 +308,13 @@ func pullBudget(left time.Duration) time.Duration {
 	return min(left, PullBudget)
 }
 
-// DeployOutcome is the task result of one deploy or cleanup. Data is the
+// DeployOutcome is the task result of one VPS task. Data is the
 // structured task result (B4): closed tokens and counts only.
 type DeployOutcome struct {
 	ResultCode, Reason string
 	Stage              int
 	Data               map[string]any
-	// Cleanup is the typed model behind Data of a successful cleanup
-	// (results.go); nil otherwise.
-	Cleanup *CleanupResult
-	Renew   *RenewResult // a successful renew (B3b); nil otherwise
+	Renew              *RenewResult // a successful renew (B3b); nil otherwise
 }
 
 func deployFail(stage int, reason string) DeployOutcome {
@@ -356,24 +350,9 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 	}{
 		{needPreflight, func() string { return d.preflight(ctx, s.Req.VPSID, s.Req.Mode == DiscoverMode) },
 			"stage 1: deploy token limited to vps " + strconv.Itoa(s.Req.VPSID) + " with exec+write scope"},
-		{needUpload, func() string {
-			if len(s.Companion) > 0 {
-				if !scriptOK(s.Companion) {
-					return "script"
-				}
-				if r := d.uploadTo(ctx, s.Req.VPSID, RemoteScript, s.Companion); r != "" {
-					return r
-				}
-			}
-			return d.upload(ctx, s.Req.VPSID, s.Script)
-		}, "stage 2: script written to the vps (sha256 verified)"},
-		{needExec, func() string {
-			pre := installPrefix(d.path)
-			if len(s.Companion) > 0 {
-				pre = installPrefix(RemoteScript) + pre
-			}
-			return d.exec(ctx, s.Req.VPSID, pre+cmd)
-		}, s.Req.stage3()},
+		{needUpload, func() string { return d.upload(ctx, s.Req.VPSID, s.Script) },
+			"stage 2: script written to the vps (sha256 verified)"},
+		{needExec, func() string { return d.exec(ctx, s.Req.VPSID, installPrefix(d.path)+cmd) }, s.Req.stage3()},
 	}
 	for i, st := range steps {
 		if b.short(ctx, st.need) {
@@ -397,18 +376,7 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 	if s.Req.Mode == RenewMode {
 		return renewDone(d.out)
 	}
-	if s.Req.Mode != "" {
-		return s.cleanupDone(d.out)
-	}
-	// B4: a regenerated hysteria2 set (new certificate name, pin and auth)
-	// means every client must re-import the node.
-	data := DeployResult{SNIChanged: strings.Contains(d.out, "replaced by a new hysteria2")}.Data()
-	if b.short(ctx, needPull) {
-		return DeployOutcome{ResultCode: DeployFailed, Reason: ReasonBudget, Stage: 5, Data: data}
-	}
-	out := finishDeploy(ctx, s, pullBudget(b.left()))
-	out.Data = data
-	return out
+	return deployFail(0, "request")
 }
 
 func (s DeploySpec) budget() (budget, time.Duration) {
@@ -651,6 +619,10 @@ func (d *deployer) exec(ctx context.Context, id int, cmd string) string {
 			return "missing_dependency:" + m
 		}
 		return "remote_exit_10"
+	case r.ExitCode == 5 && strings.Contains(r.ErrOut, "homenet-nodes: handover_busy"):
+		return "handover_busy"
+	case r.ExitCode == 6 && strings.Contains(r.ErrOut, "homenet-nodes: handover_failed"):
+		return "handover_failed"
 	case r.ExitCode != 0:
 		return "remote_exit_" + strconv.Itoa(r.ExitCode)
 	case !strings.Contains(r.Out, d.done):

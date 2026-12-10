@@ -31,16 +31,10 @@ func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
 		clear(pat)
 		return nil, false
 	}
-	verb, action, failed := "cleanup", vpsActionOf(req.Mode), "VPS_CLEANUP_FAILED"
-	if action == "" { // v3.0.0: retired one-click deploy / unknown mode
-		clear(pat)
-		return nil, false
-	}
-	switch vpsActionOf(req.Mode) {
-	case "vps_renew": // B3b: its own lock only (a deploy or CLI deploy may run beside it)
-		verb, action, failed = "renew", "vps_renew", "VPS_RENEW_FAILED"
-	case "vps_cleanup":
-		verb, action, failed = "cleanup", "vps_cleanup", "VPS_CLEANUP_FAILED"
+	verb, action, failed := "", vpsActionOf(req.Mode), ""
+	switch action {
+	case "vps_renew":
+		verb, failed = "renew", "VPS_RENEW_FAILED"
 	case "vps_discover": // v2.2.0: its own lock only (reads; writes one export file)
 		verb, action, failed = "discover", "vps_discover", "VPS_DISCOVER_FAILED"
 	case "vps_nodes": // v2.3.0
@@ -61,14 +55,6 @@ func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
 			code = 1
 			fmt.Fprintf(log, "[homenet][ERR] vps %s: stage %d failed (%s)\n", verb, out.Stage, out.Reason)
 			out.ResultCode = failed
-		} else if out.Cleanup != nil {
-			// B4: router-side imported nodes are never deleted; count them.
-			n := routerNodesLeft(req.VPSID, req.Protocol) // "" for uninstall: every node
-			out.Cleanup.RouterNodesLeft = &n
-			if n > 0 {
-				out.Cleanup.Hint = "delete_router_nodes_in_luci"
-			}
-			out.Data = out.Cleanup.Data()
 		} else if names := removedOf(out); len(names) > 0 && out.ResultCode == nezha.NodesOK {
 			// v2.3.0: nodes deleted or disabled on the VPS leave the router too
 			// (vault + intent, same lock and write order; check-and-apply still needed)
@@ -140,17 +126,6 @@ func renewPins(id int, host string) []string {
 	return pins
 }
 
-// needsDeployCompanion reports whether this request must carry the packaged
-// deploy-node.sh next to the node manager: only removing a legacy one-click host
-// node makes node-manager.sh run that script. Every other node action (list, add,
-// edit, takeover, restore, front, upgrade) uses the node manager alone, so the
-// ~49 KiB companion is not read or uploaded for them.
-const deployCompanionNodeAction = "remove"
-
-func needsDeployCompanion(req nezha.DeployRequest) bool {
-	return req.Mode == nezha.NodesMode && req.NodeAction == deployCompanionNodeAction
-}
-
 // runVPSDeploy resolves the persisted read-only configuration and the
 // packaged script, then runs the state machine (shared with the CLI).
 func runVPSDeploy(ctx context.Context, req nezha.DeployRequest, pat []byte, logf func(string)) nezha.DeployOutcome {
@@ -165,18 +140,8 @@ func runVPSDeploy(ctx context.Context, req nezha.DeployRequest, pat []byte, logf
 		clear(pat)
 		return nezha.DeployOutcome{ResultCode: nezha.DeployFailed, Reason: "script_missing"}
 	}
-	var companion []byte
-	if needsDeployCompanion(req) {
-		companion, err = platform.ReadRegularFile(filepath.Join(platform.ShareDir(), filepath.FromSlash(nezha.ScriptRel)), nezha.MaxScriptBytes)
-		if err != nil {
-			clear(pat)
-			// distinct from script_missing: the node manager itself is fine, only the
-			// legacy deploy script that removing an old one-click node needs is absent
-			return nezha.DeployOutcome{ResultCode: nezha.DeployFailed, Reason: "companion_missing"}
-		}
-	}
 	out := nezha.Deploy(ctx, nezha.DeploySpec{
-		Req: req, PAT: pat, Script: script, Companion: companion, Call: deployCaller, Log: logf,
+		Req: req, PAT: pat, Script: script, Call: deployCaller, Log: logf,
 		Pull: nezha.PullSpec{Etc: etc, URL: cfg.URL, Token: cfg.Token, Whitelist: cfg.Whitelist, Tools: cfg.Tools,
 			Call: nezhaCaller, Log: logf},
 		Import: func() string { return deployImport(req.VPSID, req.NodeName) },

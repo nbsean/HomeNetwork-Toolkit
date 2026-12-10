@@ -145,7 +145,7 @@ func (c *client) pullOne(ctx context.Context, s PullSpec, prev State, id int, on
 	}
 	raw, reason := c.readExport(ctx, id)
 	if reason == "fs_read_"+FailNotFound {
-		// v2.3.1: no export file = no node on this VPS (deploy-node.sh and
+		// v2.3.1: no export file = no node on this VPS (the node manager and
 		// node-manager.sh delete it with the last node): the cached export
 		// goes too, so nothing removed on the VPS stays importable here.
 		if err := removeExport(s.Etc, id); err != nil {

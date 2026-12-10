@@ -2,7 +2,7 @@
 /* ==========================================================================
    HomeNet web console · app.js (homenet-web, views only)
    Views talk exclusively to `api` (HomeNetApi.createApiClient). They contain
-   no wire / RPC details. The backend must speak contract 3; every optional
+   no wire / RPC details. The backend must speak contract 4; every optional
    control is gated on status.capabilities.
    ========================================================================== */
 (function () {
@@ -150,10 +150,10 @@
     mixed: 'Mixed（带认证）', socks: 'SOCKS5（带认证）'
   };
 
-  /* capability helpers: the backend speaks contract 3 and lists each
+  /* capability helpers: the backend speaks contract 4 and lists each
      optional feature in capabilities. */
-  function contract3() { return !!(S.status && typeof S.status.contract === 'number' && S.status.contract >= 3); }
-  function caps() { return (contract3() && S.status.capabilities) || null; }
+  function contract4() { return !!(S.status && typeof S.status.contract === 'number' && S.status.contract >= 4); }
+  function caps() { return (contract4() && S.status.capabilities) || null; }
   function hasCap(k) { const c = caps(); return !!(c && c[k]); }
   function capList(k) { const c = caps(); return (c && Array.isArray(c[k])) ? c[k] : []; }
 
@@ -238,10 +238,11 @@
   /* task failure reasons (task_status.reason) */
   const REASON_ZH = {
     action_busy: '该服务器有其他操作正在进行，请稍后再试',
+    handover_busy: '该服务器正在续期，请稍后重试',
+    handover_failed: '旧组件清理失败，请重试',
     not_configured: '尚未完成节点面板配置',
-    /* Eval PR 1: the node manager script and the legacy deploy script are told apart */
+    /* the packaged node-manager script of this task */
     script_missing: '路由器无法读取本次操作所需的脚本。请重新安装 homenet 包后重试。',
-    companion_missing: '路由器无法读取删除操作所需的 deploy-node.sh。请重新安装 homenet 包后重试。',
     stale_generation: '预检结果已过期，请重新检查',
     /* v1.5.0: settled-health reasons of a failed recovery / rollback */
     proxy_disabled_after_restore: '恢复后代理插件被自身停用（通常是代理内核启动失败）；本工具不会自动重新启用，请检查内核与 Smart 设置后在插件中手动启动',
@@ -478,7 +479,7 @@
       ['HomeNet 版本', st.version || '未知'],
       ['代理内核', st.core || (st.device ? st.device.replace(/^内核 /, '') : '未知')],
       ['控制台连接', routeB() ? '经独立服务' : '经路由器管理接口' + (HOST ? '（同一登录会话）' : '')],
-      ['接口版本', st.contract >= 3 ? '与后端匹配' : '需要升级后端'],
+      ['接口版本', st.contract >= 4 ? '与后端匹配' : '需要升级后端'],
       ['当前生效版本', S.generation || '尚未生成'],
       ['地理数据上次更新', l ? fmtAt(l.at) + (l.reason ? ' · 未完成' : ' · 成功') : '尚未运行']
     ];

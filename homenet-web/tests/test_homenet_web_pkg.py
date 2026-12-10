@@ -224,8 +224,8 @@ class TestHomenetWebPackage(unittest.TestCase):
             self.assertEqual(set(entry[mode]) - {"ubus"}, set(extras.get(group, {})) - {"ubus"}, group)
         self.assertEqual(acl["homenet-web"]["read"]["ubus"]["session"], ["access", "destroy"])
         methods = [m for rule in spec["groups"].values() for m in rule["methods"]]
-        self.assertEqual(len(methods), 31)  # v3.0.0: - task_start_vps_deploy  # v2.3.0: + task_start_vps_nodes;  # v2.2.0: + task_start_vps_discover; v2.1.3: + sub_status, task_start_sub_update; v2.0.0: - audit, + task_start_data_refresh
-        self.assertEqual(len(set(methods)), 31)  # v3.0.0: - task_start_vps_deploy
+        self.assertEqual(len(methods), 30)  # v4.0.0: - task_start_vps_cleanup  # v3.0.0: - task_start_vps_deploy  # v2.3.0: + task_start_vps_nodes;  # v2.2.0: + task_start_vps_discover; v2.1.3: + sub_status, task_start_sub_update; v2.0.0: - audit, + task_start_data_refresh
+        self.assertEqual(len(set(methods)), 30)  # v4.0.0: - task_start_vps_cleanup
 
     # ---------------------------------------------------------------- UCI / init vs contracts/uci-homenet_web.json
     def test_uci_and_init_match_config_contract(self) -> None:
@@ -299,7 +299,7 @@ class TestHomenetWebPackage(unittest.TestCase):
     def test_spa_gating_and_copy(self) -> None:
         # v2.1.2: the console is app.js plus the page-*.js files; the checks cover all of them
         app = "\n".join(_read(os.path.join(WWW, f)) for f in SPA_FILES if f.endswith(".js") and f not in ("api.js", "qr.js", "lang.js", "lang-en.js"))
-        self.assertIn("S.status.contract >= 3", app)  # contract 3 gate (never an equality)
+        self.assertIn("S.status.contract >= 4", app)  # contract 4 gate (never an equality)
         self.assertIn("探测间隔下限 600 秒", app)
         self.assertIn("url-test 容差 100", app)
         for s in ("延迟加载", "5 秒超时", "失败 5 次切换", "错峰探测"):

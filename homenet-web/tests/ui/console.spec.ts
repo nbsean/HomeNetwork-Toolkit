@@ -177,7 +177,7 @@ test('capabilities gating: no capabilities object hides every optional control',
   await expect(page.locator('input[name="preset"]')).toHaveCount(0);
 });
 
-test('contract 3: a reply without a valid envelope is refused, never read as data', async ({ page }) => {
+test('contract 4: a reply without a valid envelope is refused, never read as data', async ({ page }) => {
   await reset(page, { envelope: 'bad' });
   await page.goto('/#/overview');
   await page.fill('#inpPass', PASS);

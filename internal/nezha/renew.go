@@ -27,7 +27,7 @@ const (
 	RenewMode = "renew"
 	RenewOK   = "VPS_RENEW_OK"
 	// RemoteAcme is the VPS-side path of acme-renew.sh (the path its
-	// renewal timer runs and deploy-node.sh's cleanup removes).
+	// renewal timer runs; the node manager re-reads the files).
 	RemoteAcme = "/var/lib/homenet-deploy/acme-renew.sh"
 	// AcmeScriptRel is the packaged script below the share directory.
 	AcmeScriptRel = "vps/acme-renew.sh"
@@ -75,7 +75,7 @@ func (r DeployRequest) remote() string {
 	case NodesMode: // v2.3.0
 		return RemoteNodes
 	}
-	return RemoteScript
+	return ""
 }
 
 // ScriptPath is the packaged script (below the share directory) of the
@@ -89,7 +89,7 @@ func (r DeployRequest) ScriptPath() string {
 	case NodesMode: // v2.3.0
 		return NodesScriptRel
 	}
-	return ScriptRel
+	return ""
 }
 
 func (r DeployRequest) done() string {

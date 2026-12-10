@@ -18,7 +18,6 @@ func TestRetiredOrUnknownVPSModeHasNoAction(t *testing.T) {
 		}
 	}
 	for mode, want := range map[string]string{
-		nezha.CleanupRemove: "vps_cleanup", nezha.CleanupUninstall: "vps_cleanup",
 		nezha.RenewMode: "vps_renew", nezha.DiscoverMode: "vps_discover", nezha.NodesMode: "vps_nodes",
 	} {
 		if got := vpsActionOf(mode); got != want {
