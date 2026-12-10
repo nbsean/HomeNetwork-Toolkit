@@ -29,7 +29,7 @@ curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetw
 # 1. 预演：确认解析出的版本、架构与下载清单
 sh install-openwrt.sh --dry-run
 
-# 2. 正式安装（可选：--version v2.4.3 / --no-luci）
+# 2. 正式安装（可选：--version v2.4.4 / --no-luci）
 sh install-openwrt.sh
 ```
 
@@ -42,9 +42,9 @@ sh install-openwrt.sh
 # BusyBox 的 sha256sum 不支持 --ignore-missing，先过滤出已下载的三个包再校验
 ARCH=aarch64_cortex-a53
 grep -E " (homenet_2\.4\.2-1_${ARCH}|homenet-web_2\.4\.2-1_all|luci-app-homenet_2\.4\.2-1_all)\.ipk$" sha256sums | sha256sum -c -
-opkg install "./homenet_2.4.3-1_${ARCH}.ipk" \
-  ./homenet-web_2.4.3-1_all.ipk \
-  ./luci-app-homenet_2.4.3-1_all.ipk
+opkg install "./homenet_2.4.4-1_${ARCH}.ipk" \
+  ./homenet-web_2.4.4-1_all.ipk \
+  ./luci-app-homenet_2.4.4-1_all.ipk
 ```
 
 - **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件）。
