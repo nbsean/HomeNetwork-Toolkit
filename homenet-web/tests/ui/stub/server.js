@@ -353,7 +353,7 @@ function homenet(method, p) {
     case 'task_start_sub_update': /* v2.1.3: one subscription re-fetched through the controller */
       if (!/^[a-z][a-z0-9_]{0,15}$/.test(String(p.sub || ''))) return biz('task_start_sub_update', 'E_INVALID_PARAM');
       lastSubUpdate = p.sub; return newTask('sub_update', { sub: p.sub });
-    case 'sub_status': return env('sub_status', subStatus()); /* v2.1.3 */
+    case 'sub_status': return scn.subStatus === 'error' ? biz('sub_status', 'E_CTL_UNREACHABLE') : env('sub_status', subStatus()); /* v2.1.3 */
     case 'inbound_export':
       if (p.listener_id !== 'l1') return biz(method, 'E_NOT_FOUND');
       return env(method, { export_bundle: { uri: 'hnqa://export/qa-fixture-not-a-real-key@192.0.2.1:24443#l1',
@@ -475,6 +475,13 @@ http.createServer(async (req, res) => {
   if (url.pathname === '/__ctl/health') return json(res, { ok: true });
   if (url.pathname === '/__ctl/state') return json(res, { counts: counts, sessions: sessions.size, adoptConfirm: lastAdoptConfirm, lastApply: lastApplyParams });
   if (url.pathname === '/__ctl/reset' && req.method === 'POST') { const b = await readBody(req); reset(b ? JSON.parse(b) : {}); return json(res, { ok: true }); }
+  if (url.pathname === '/__ctl/substatus' && req.method === 'POST') {
+    const b = await readBody(req);
+    const m = b ? (JSON.parse(b).mode || '') : '';
+    if (m) scn.subStatus = m === 'ok' ? true : m;      // 'ok' | 'down' | 'error'
+    subUpdated.s1 = '2026-12-06T14:06:30Z';
+    return json(res, { ok: true, mode: scn.subStatus });
+  }
   if (url.pathname === '/__ctl/expire' && req.method === 'POST') { sessions.clear(); expireAgain = url.searchParams.get('again') || ''; return json(res, { ok: true }); }
   /* Route B emulation (scn.routeB): the homenet-serve REST + SSE surface over the same fixture */
   if (url.pathname === '/api/v1/health') {

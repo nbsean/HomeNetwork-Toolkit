@@ -423,6 +423,7 @@
           const r = authResolve; authResolve = null;
           renderSession();
           if (!isRelogin) await loadAll();
+          if (H.subPollStart) H.subPollStart();   /* v2.4.5: logout stopped the subscription poll */
           if (r) r(true);
         } catch (e) {
           btn.disabled = false; btn.textContent = isRelogin ? '重新登录并重试' : '登录';
@@ -437,6 +438,7 @@
   async function logout() {
     try { await api.logout(); } catch (_) { /* ignore */ }
     if (S.taskUnsub) { S.taskUnsub(); S.taskUnsub = null; }
+    if (H.subPollStop) H.subPollStop();   /* v2.4.5: stop the subscription status poll */
     S.status = null; S.saved = null; S.draft = null; S.activeTask = null; S.audit = null; S.auditOpen = false;
     S.staleDraft = false; S.routesMoreErr = false; S.routesMoreClosed = false;
     closeModal(); renderTaskBanner(); renderDirtyBar(); lockTaskButtons(); renderSession();

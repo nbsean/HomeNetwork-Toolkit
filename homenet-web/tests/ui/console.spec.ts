@@ -25,6 +25,11 @@ async function reset(page: Page, over: Record<string, unknown> = {}) {
 async function state(page: Page) {
   return (await (await page.request.get('/__ctl/state')).json()) as { counts: Record<string, number>; sessions: number };
 }
+async function subPolls(page: Page): Promise<number> {
+  const st = (await (await page.request.get('/__ctl/state')).json()) as { counts: Record<string, number> };
+  return st.counts.sub_status || 0;
+}
+
 async function login(page: Page, opts: { theme?: string; hash?: string } = {}) {
   await page.goto('/' + (opts.hash || '#/overview'));
   await expect(page.locator('#inpUser')).toHaveValue('root');
@@ -1725,6 +1730,71 @@ test('v2.1.3 while an apply runs, the bottom bar is locked (no second check-and-
   await expect(page.locator('#dirtyBarHost')).toBeEmpty(); /* applied: no pending changes left */
 });
 
+test('one unreadable poll answer does not stop the refresh', async ({ page }) => {
+  await page.clock.install();
+  await reset(page, { caps: true, subStatus: 'down' });
+  await login(page, { hash: '#/routes' });
+  await page.clock.runFor(10);
+  const line = page.locator('#subSt_s1');
+  await expect(line).toContainText('状态暂不可读');
+  const first = await subPolls(page);
+  await page.clock.runFor(46000);                     // one tick answered "unreadable"
+  await expect.poll(() => subPolls(page)).toBeGreaterThan(first);
+  await page.request.post('/__ctl/substatus', { data: { mode: 'ok' } });   // the controller answers again
+  const second = await subPolls(page);
+  await page.clock.runFor(46000);                     // and the next tick must still run
+  await expect.poll(() => subPolls(page)).toBeGreaterThan(second);
+  await expect(line).toContainText('节点 92（在线 85）');
+});
+
+test('a failed first status read recovers on the next poll', async ({ page }) => {
+  await page.clock.install();
+  await reset(page, { caps: true, subStatus: 'error' });
+  await login(page, { hash: '#/routes' });
+  await page.clock.runFor(10);
+  const line = page.locator('#subSt_s1');
+  await expect(line).toContainText('状态暂不可读');    // the row stays, so it can fill in later
+  const before = await subPolls(page);
+  await page.request.post('/__ctl/substatus', { data: { mode: 'ok' } });
+  await page.clock.runFor(46000);
+  await expect.poll(() => subPolls(page)).toBeGreaterThan(before);
+  await expect(line).toContainText('节点 92（在线 85）');
+});
+
+test('logging out and back in keeps the poll running', async ({ page }) => {
+  await page.clock.install();
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  await page.clock.runFor(10);
+  const line = page.locator('#subSt_s1');
+  await expect(line).toContainText('节点 90（在线 80）');
+  await page.click('#btnLogout');
+  await expect(page.locator('#inpPass')).toBeVisible();
+  await page.fill('#inpPass', PASS);
+  await page.click('#btnLogin');
+  await expect(page.locator('#viewHost .stack')).toBeVisible();
+  await page.clock.runFor(10);
+  const before = await subPolls(page);
+  await page.request.post('/__ctl/substatus', { data: { mode: 'ok' } });
+  await page.clock.runFor(46000);                     // the poll must be running again
+  await expect.poll(() => subPolls(page)).toBeGreaterThan(before);
+  await expect(line).toContainText('节点 92（在线 85）');
+});
+
+test('the subscription status refreshes on its own while the page stays open', async ({ page }) => {
+  await page.clock.install();
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  await page.clock.runFor(10);                        // let the boot timer settle under the mocked clock
+  const line = page.locator('#subSt_s1');
+  await expect(line).toContainText('节点 90（在线 80）');
+  await page.request.post('/__ctl/substatus');       // the core now knows newer numbers
+  await page.clock.runFor(46000);                    // one poll tick
+  await expect(line).toContainText('节点 92（在线 85）');
+  await expect(line).toContainText('更新于');
+  const st = (await (await page.request.get('/__ctl/state')).json()) as { counts: Record<string, number> };
+  expect(st.counts.task_start_sub_update || 0, 'the poll must not start a task').toBe(0);
+});
 test('v2.1.3 subscription status per row (nodes, update time, traffic, expiry warnings) and 立即更新 through a task', async ({ page }) => {
   await reset(page, { caps: true });
   const sent: Array<{ m: string; p: Record<string, unknown> }> = [];
