@@ -434,6 +434,7 @@
   async function logout() {
     try { await api.logout(); } catch (_) { /* ignore */ }
     if (S.taskUnsub) { S.taskUnsub(); S.taskUnsub = null; }
+    if (H.subPollStop) H.subPollStop();   /* v2.4.5: stop the subscription status poll */
     S.status = null; S.saved = null; S.draft = null; S.activeTask = null; S.audit = null; S.auditOpen = false;
     S.staleDraft = false; S.routesMoreErr = false; S.routesMoreClosed = false;
     closeModal(); renderTaskBanner(); renderDirtyBar(); lockTaskButtons(); renderSession();

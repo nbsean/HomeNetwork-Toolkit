@@ -475,6 +475,7 @@ http.createServer(async (req, res) => {
   if (url.pathname === '/__ctl/health') return json(res, { ok: true });
   if (url.pathname === '/__ctl/state') return json(res, { counts: counts, sessions: sessions.size, adoptConfirm: lastAdoptConfirm, lastApply: lastApplyParams });
   if (url.pathname === '/__ctl/reset' && req.method === 'POST') { const b = await readBody(req); reset(b ? JSON.parse(b) : {}); return json(res, { ok: true }); }
+  if (url.pathname === '/__ctl/substatus' && req.method === 'POST') { subUpdated.s1 = '2026-12-06T14:06:30Z'; return json(res, { ok: true }); }
   if (url.pathname === '/__ctl/expire' && req.method === 'POST') { sessions.clear(); expireAgain = url.searchParams.get('again') || ''; return json(res, { ok: true }); }
   /* Route B emulation (scn.routeB): the homenet-serve REST + SSE surface over the same fixture */
   if (url.pathname === '/api/v1/health') {

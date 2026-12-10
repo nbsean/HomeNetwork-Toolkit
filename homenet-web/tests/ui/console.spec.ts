@@ -1725,6 +1725,20 @@ test('v2.1.3 while an apply runs, the bottom bar is locked (no second check-and-
   await expect(page.locator('#dirtyBarHost')).toBeEmpty(); /* applied: no pending changes left */
 });
 
+test('the subscription status refreshes on its own while the page stays open', async ({ page }) => {
+  await page.clock.install();
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  await page.clock.runFor(10);                        // let the boot timer settle under the mocked clock
+  const line = page.locator('#subSt_s1');
+  await expect(line).toContainText('节点 90（在线 80）');
+  await page.request.post('/__ctl/substatus');       // the core now knows newer numbers
+  await page.clock.runFor(46000);                    // one poll tick
+  await expect(line).toContainText('节点 92（在线 85）');
+  await expect(line).toContainText('更新于');
+  const st = (await (await page.request.get('/__ctl/state')).json()) as { counts: Record<string, number> };
+  expect(st.counts.task_start_sub_update || 0, 'the poll must not start a task').toBe(0);
+});
 test('v2.1.3 subscription status per row (nodes, update time, traffic, expiry warnings) and 立即更新 through a task', async ({ page }) => {
   await reset(page, { caps: true });
   const sent: Array<{ m: string; p: Record<string, unknown> }> = [];

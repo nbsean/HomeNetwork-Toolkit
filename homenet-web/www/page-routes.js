@@ -101,6 +101,34 @@
     }
     return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '">' + pills.map(p => '<span class="pill ' + p[0] + '">' + esc(p[1]) + '</span> ').join('') + esc(parts.join(' · ')) + bar + '</div>';
   }
+  /* v2.4.5: while the routes page is open, re-read the subscription status on its own so the
+     numbers (online nodes, traffic, expiry) do not stay frozen from the moment the page loaded.
+     Read-only: only sub_status is queried, never a task; skipped while a task runs (that path
+     re-reads everything anyway), while the tab is hidden, and when the panel is not on screen.
+     The core refreshes health checks every 10 min and pulls a subscription every 24 h (or on
+     立即更新), so this only makes the panel catch up with what the core already knows. */
+  const SUB_POLL_MS = 45000;
+  let subPoll = 0, subPollBusy = false;
+  async function subRefresh() {
+    if (!hasCap('sub_update') || subPollBusy || document.hidden) return;
+    if (S.activeTask && S.activeTask.state === 'running') return;
+    if (!document.querySelector('.sub-status')) return;      // the routes page is not on screen
+    if (!H.api.isAuthed() || !S.draft) return;
+    subPollBusy = true;
+    try {
+      const st = await H.api.query('sub_status');
+      if (!st || st.available === false) return;             // keep the last readable numbers
+      S.subStatus = st;
+      (S.draft.subs || []).forEach(ap => {
+        const el = $('subSt_' + ap.id), html = subLine(ap.id);
+        if (el && html) el.outerHTML = html;
+      });
+    } catch (_) { /* transient: the next tick retries */ }
+    subPollBusy = false;
+  }
+  function subPollStart() { if (!subPoll) subPoll = setInterval(subRefresh, SUB_POLL_MS); }
+  function subPollStop() { if (subPoll) { clearInterval(subPoll); subPoll = 0; } }
+  subPollStart();
   function subUpdate(id) {
     const ap = S.draft.subs.find(a => a.id === id) || { label: id };
     runTask('更新订阅 ' + ap.label, 'task_start_sub_update', { sub: id }, {
@@ -717,5 +745,5 @@
   }
 
 
-  Object.assign(H, { V4_DEFAULTS, GEN_ZH, generalSpec, GEN_DEF, generalValue, generalCard, openGeneral, renderRoutes, RULE_TYPE_ZH, RULE_IP, TARGET_ZH, ruleTargetText, ruleTargets, ruleValueErr, RS_BEH, rsPrivate, rsGuess, rsTarget, ruleSetsCard, wireRuleSets, putRuleSet, openRuleSet, openRuleSetBatch, RF, ruleMatch, rulesCard, openRule, STRAT_ZH, poolInUse, USES, USE_TITLE, usePools, poolUses, useFail, usesBlock, openUse, viaOptions, nodeViaText, fieldErr, openPool, openNode, openEditSub, openAddSub });
+  Object.assign(H, { V4_DEFAULTS, GEN_ZH, generalSpec, GEN_DEF, generalValue, generalCard, openGeneral, renderRoutes, RULE_TYPE_ZH, RULE_IP, TARGET_ZH, ruleTargetText, ruleTargets, ruleValueErr, RS_BEH, rsPrivate, rsGuess, rsTarget, ruleSetsCard, wireRuleSets, putRuleSet, openRuleSet, openRuleSetBatch, RF, ruleMatch, rulesCard, openRule, STRAT_ZH, poolInUse, USES, USE_TITLE, usePools, poolUses, useFail, usesBlock, openUse, viaOptions, nodeViaText, fieldErr, openPool, openNode, openEditSub, openAddSub, subRefresh, subPollStart, subPollStop });
 })();
