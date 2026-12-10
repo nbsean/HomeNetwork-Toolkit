@@ -1695,11 +1695,11 @@ def status_groups(st):
     return out
 
 
-CAND_WHY = {"shared_config": L("共享配置", "shared configuration"),
-            "stopped_container": L("容器已停止", "the container is stopped"),
-            "config_not_accessible": L("配置不可读", "the configuration is not readable"),
-            "no_runtime_or_owner_evidence": L("无运行证据", "no runtime evidence"),
-            "too_many_nodes": L("超出上限", "over the limit")}
+CAND_WHY = {"shared_config": L("\u5171\u4eab\u914d\u7f6e", "shared configuration"),
+            "stopped_container": L("\u5bb9\u5668\u5df2\u505c\u6b62", "the container is stopped"),
+            "config_not_accessible": L("\u914d\u7f6e\u4e0d\u53ef\u8bfb", "the configuration is not readable"),
+            "no_runtime_or_owner_evidence": L("\u65e0\u8fd0\u884c\u8bc1\u636e", "no runtime evidence"),
+            "too_many_nodes": L("\u8d85\u51fa\u4e0a\u9650", "over the limit")}
 
 
 def status_candidates():
@@ -1714,13 +1714,13 @@ def status_candidates():
 
 
 def status_labels():
-    return {"candidates_title": L("仅配置候选（不可导入，不占在线节点名额）", "Config-only candidates (not importable)"),
-            "archives_title": L("可恢复归档（文件已移出原位，可还原）", "Recoverable archives"),
-            "candidate": L("候选", "Candidate"), "archive": L("归档", "Archive"),
-            "restore_archive": L("还原归档", "Restore archive"), "files": L("文件", "files"),
-            "archive_hint": L("停止并归档独占的配置与 unit 文件；镜像、卷、证书与容器保留，可随时还原。",
+    return {"candidates_title": L("\u4ec5\u914d\u7f6e\u5019\u9009\uff08\u4e0d\u53ef\u5bfc\u5165\uff0c\u4e0d\u5360\u5728\u7ebf\u8282\u70b9\u540d\u989d\uff09", "Config-only candidates (not importable)"),
+            "archives_title": L("\u53ef\u6062\u590d\u5f52\u6863\uff08\u6587\u4ef6\u5df2\u79fb\u51fa\u539f\u4f4d\uff0c\u53ef\u8fd8\u539f\uff09", "Recoverable archives"),
+            "candidate": L("\u5019\u9009", "Candidate"), "archive": L("\u5f52\u6863", "Archive"),
+            "restore_archive": L("\u8fd8\u539f\u5f52\u6863", "Restore archive"), "files": L("\u6587\u4ef6", "files"),
+            "archive_hint": L("\u505c\u6b62\u5e76\u5f52\u6863\u72ec\u5360\u7684\u914d\u7f6e\u4e0e unit \u6587\u4ef6\uff1b\u955c\u50cf\u3001\u5377\u3001\u8bc1\u4e66\u4e0e\u5bb9\u5668\u4fdd\u7559\uff0c\u53ef\u968f\u65f6\u8fd8\u539f\u3002",
                               "stop it and archive its exclusive configuration and unit files; images, volumes, certificates and the container are kept and it can be restored later."),
-            "restore_hint": L("文件移回原位置并恢复权限与 unit/容器的原状态；原路径被占用时会停止并报告。",
+            "restore_hint": L("\u6587\u4ef6\u79fb\u56de\u539f\u4f4d\u7f6e\u5e76\u6062\u590d\u6743\u9650\u4e0e unit/\u5bb9\u5668\u7684\u539f\u72b6\u6001\uff1b\u539f\u8def\u5f84\u88ab\u5360\u7528\u65f6\u4f1a\u505c\u6b62\u5e76\u62a5\u544a\u3002",
                               "move the files back and restore permissions and the original unit/container state; it stops and reports when the original path is occupied.")}
 
 
