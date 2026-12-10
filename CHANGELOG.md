@@ -1,5 +1,33 @@
 # 更新记录
 
+## 3.0.0（2026-12-11）
+
+包版本：`homenet` 3.0.0-1，`homenet-web` 3.0.0-1，`luci-app-homenet` 3.0.0-1。`homenet-web` 仍依赖 `homenet (>= 2.3.2)`，`luci-app-homenet` 仍依赖 `homenet (>= 2.1.0)`。升级不重启代理插件与 dnsmasq。
+
+这是**破坏性版本**：撤销了 v2.x 的「一键部署」创建入口。控制台管理节点、识别已有节点、证书续期、LuCI 1 都不受影响。
+
+### 移除（破坏性）
+
+- CLI `homenet vps deploy` 与 RPC `task_start_vps_deploy` 一起移除；`homenet vps discover` 保留。用旧命令建节点的脚本或习惯需要改为控制台「节点管理」新建（Docker 或宿主机方式）。
+- `vps/deploy-node.sh` 只保留 `--remove` / `--uninstall` 两个清理模式：删除创建节点、生成密钥/证书、写配置与单元、写导出等代码，脚本 1122 → 497 行（49,660 → 20,541 字节，−58.6%）。它仍随包发布，路由器删除旧的一键宿主机节点时仍会上传并执行它。
+- 对旧创建参数、无参数或未知参数，脚本现在**明确失败**（非零退出并提示入口已退役），不再静默返回成功。
+- 清理 RPC `task_start_vps_cleanup` 只接受 `remove` / `uninstall`；任务请求的模式只允许 `remove` / `uninstall` / `renew` / `discover` / `nodes`，空模式与未知模式一律拒绝。
+- 控制台/`list` 合约中的方法数由 32 降为 31（`homenet-web-admin` 组 17 → 16）。
+
+### 保留
+
+控制台节点新建与删除、Docker / 宿主机节点管理、`discover`、自有域名证书续期、LuCI 1、共享的上传/校验/执行流程、`node-manager remove` 与旧 `--remove` / `--uninstall` 清理路径。
+
+### 体积
+
+- `deploy-node.sh`：49,660 → 20,541 字节（gzip 16,248 → 7,079）。
+- `homenet` arm64 5,243,042 字节（不变）、amd64 5,652,642 → 5,636,258 字节；arm64 预警线维持 5,275,810 字节。
+- IPK 各架构约小 15.7 KB。
+
+### 测试
+
+清理路径改用冻结的 `tests/fixtures/deploy-node-2.4.5.sh` 构造 v2.4.5 状态、由新脚本执行删除/卸载；新增「旧创建参数必须失败且不改文件」「清理 RPC 拒绝非清理模式」回归。Go 全通过、Python 253、前端 40、Playwright 142、提交前检查通过。
+
 ## 2.4.5（2026-12-10）
 
 包版本：`homenet` 2.4.5-1，`homenet-web` 2.4.5-1，`luci-app-homenet` 2.4.5-1。`homenet-web` 仍依赖 `homenet (>= 2.3.2)`，`luci-app-homenet` 仍依赖 `homenet (>= 2.1.0)`。升级不重启代理插件与 dnsmasq。
