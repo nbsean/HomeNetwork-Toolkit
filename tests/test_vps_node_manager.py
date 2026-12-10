@@ -443,6 +443,78 @@ class TestNodeManager(unittest.TestCase):
         self.ok("add", "--vps-id", "29", "--proto", "vmess-ws", "--name", "v2", "--region", "US", "--port", "30082", "--path", "/mine")
         self.assertEqual({n["name"]: n for n in self.jload("etc/homenet-nodes/nodes.json")["nodes"]}["v2"]["path"], "/mine")
 
+    def _stopped_third_party(self) -> str:
+        """a stopped systemd service (v4.0.0 discovery.v2 model): visible, not exportable"""
+        uid = "11111111-2222-4333-" + "8444-666666666666"
+        cfg_dir = os.path.join(self.r, "panel")
+        os.makedirs(cfg_dir, exist_ok=True)
+        cfg = os.path.join(cfg_dir, "stopped.json")
+        with open(cfg, "w") as f:
+            json.dump({"inbounds": [{"port": 38081, "protocol": "vmess",
+                                     "settings": {"clients": [{"id": uid, "alterId": 0}]},
+                                     "streamSettings": {"network": "ws", "wsSettings": {"path": "/s"}}}]}, f)
+        name, gid = "ex_vm_38081", "g012345678a"
+        os.makedirs(os.path.join(self.r, "var/lib/homenet-deploy"), exist_ok=True)
+        disc = {"schema": "homenet.discovery", "version": 2, "vps_id": 29, "nodes": [
+            {"name": name, "id": "0123456789abcdef", "state": "stopped", "source": "systemd",
+             "owner": {"type": "systemd", "id": "stopped.service"}, "cfg": cfg, "kind": "xray", "exportable": False,
+             "fields": {"protocol": "vmess", "port": "38081", "uuid": uid, "network": "ws", "path": "/s",
+                        "region": "US", "server": "192.0.2.1"}}],
+            "stopped": [name], "candidates": [{"source": "disk", "file": "/srv/other.json", "protocol": "vmess",
+                                               "port": 9000, "reason": "no_runtime_or_owner_evidence"}],
+            "conflicts": [], "scan": {"requested": True, "partial": False, "reasons": []}}
+        with open(os.path.join(self.r, "var/lib/homenet-deploy/discovery.v2.json"), "w") as f:
+            json.dump(disc, f)
+        with open(os.path.join(self.r, "var/lib/homenet-deploy/discovered-owners.json"), "w") as f:
+            json.dump({"schema": "homenet.discovered-owners", "version": 2,
+                       "nodes": {name: {"group": gid, "kind": "xray", "cfg": cfg, "base": "", "port": "38081",
+                                        "protocol": "vmess", "id": "0123456789abcdef", "state": "stopped"}},
+                       "groups": {gid: {"type": "systemd", "id": "stopped.service", "kind": "xray",
+                                        "members": [], "stopped": [name], "others": [], "state": "stopped"}},
+                       "candidates": [], "conflicts": []}, f)
+        return name
+
+    def test_stopped_third_party_is_visible_and_ignore_touches_nothing(self) -> None:
+        name = self._stopped_third_party()
+        self.ok("list", "--vps-id", "29")
+        st = self.jload("etc/homenet-export/status.v1.json")
+        row = {n["name"]: n for n in st["nodes"]}[name]
+        self.assertEqual((row["state"], row["source"], row["actions"]), ("stopped", "third", ["takeover", "ignore"]))
+        self.assertTrue(st["candidates"])
+        self.assertNotIn(name, [n["name"] for n in (self.jload("etc/homenet-export/nodes.v1.json")["nodes"]
+                                                   if os.path.exists(os.path.join(self.r, "etc/homenet-export/nodes.v1.json")) else [])])
+        self.ok("ignore", "--vps-id", "29", "--name", name)
+        st = self.jload("etc/homenet-export/status.v1.json")
+        self.assertNotIn(name, [n["name"] for n in st["nodes"]])
+        self.assertFalse(any(c.startswith("docker ") or (c.startswith("systemctl ") and c != "systemctl is-active homenet-acme-renew.service")
+                             for c in self.calls()), "ignore must not touch the host")
+        disc = self.jload("var/lib/homenet-deploy/discovery.v2.json")
+        self.assertNotIn(name, [n.get("name") for n in disc["nodes"]])
+        own = self.jload("var/lib/homenet-deploy/discovered-owners.json")
+        self.assertNotIn(name, own["nodes"])
+
+    def test_stopped_third_party_takeover_failure_keeps_it_stopped(self) -> None:
+        name = self._stopped_third_party()
+        p = self.nm_env({"HOMENET_NODES_FAKE_UNHEALTHY": "ex_vm_38081"}, "takeover", "--vps-id", "29", "--name", name)
+        self.assertNotEqual(p.returncode, 0)
+        calls = self.calls()
+        self.assertIn("systemctl stop stopped.service", calls)
+        self.assertNotIn("systemctl start stopped.service", calls, "a stopped original must not be started on failure")
+        self.assertEqual(self.nm("takeover", "--vps-id", "29", "--name", "nope").returncode, 3)
+
+    def test_stopped_third_party_takeover_then_restore_starts_the_unit_again(self) -> None:
+        name = self._stopped_third_party()
+        self.ok("takeover", "--vps-id", "29", "--name", name)
+        calls = self.calls()
+        self.assertIn("systemctl stop stopped.service", calls)
+        self.assertNotIn("systemctl start stopped.service", calls)
+        managed = self.jload("etc/homenet-nodes/nodes.json")["nodes"]
+        self.assertIn(name, [n["name"] for n in managed])
+        st = self.jload("etc/homenet-export/status.v1.json")
+        self.assertEqual({n["name"]: n["state"] for n in st["nodes"]}[name], "running")
+        self.ok("restore", "--vps-id", "29", "--name", name)
+        self.assertIn("systemctl start stopped.service", self.calls())
+
     def test_group_with_unsupported_inbounds_can_only_be_disabled(self) -> None:
         self._third_party(others=[{"protocol": "trojan", "port": "2443", "reason": "unsupported_trojan"}])
         self.ok("list", "--vps-id", "29")

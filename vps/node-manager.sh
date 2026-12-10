@@ -144,6 +144,7 @@ EXPORT = EXPORT_DIR + "/nodes.v1.json"
 STATUS = EXPORT_DIR + "/status.v1.json"
 DISCOVERED = EXPORT_DIR + "/discovered.v1.json"
 DEPLOY_DIR = ROOT + "/var/lib/homenet-deploy"
+DISCOVERY2 = DEPLOY_DIR + "/discovery.v2.json"
 OWNERS = DEPLOY_DIR + "/discovered-owners.json"
 LOCK = DEPLOY_DIR + "/nodes.lock"
 CLEANUP_LOCK = DEPLOY_DIR + "/cleanup.lock"      # acme-renew.sh uses this path and protocol
@@ -254,7 +255,7 @@ ALLOWED = {
     "list": set(), "upgrade": set(), "front": {"port"},
     "add": {"method", "proto", "name", "region", "port", "sni", "dest", "host", "path", "transport"},
     "edit": {"name", "port", "sni", "dest", "region", "rotate"},
-    "remove": {"name"}, "takeover": {"name"}, "restore": {"name"},
+    "remove": {"name"}, "takeover": {"name"}, "restore": {"name"}, "ignore": {"name"},
 }
 
 
@@ -1059,9 +1060,45 @@ def owners():
     return o.get("nodes", {}), o.get("groups", {})
 
 
+def discovery_doc():
+    """discovery.v2 (running + stopped + candidates); the v1 export is the fallback"""
+    d = read_json(DISCOVERY2, {}) or {}
+    if d.get("schema") == "homenet.discovery" and d.get("version") == 2:
+        return d
+    legacy = read_json(DISCOVERED, {}) or {}
+    out = []
+    for n in legacy.get("nodes", []) or []:
+        if isinstance(n, dict) and n.get("name"):
+            r = dict(n)
+            r["state"] = "running"
+            out.append(r)
+    return {"schema": "homenet.discovery", "version": 2, "nodes": out, "candidates": [],
+            "conflicts": [], "scan": {"requested": False}}
+
+
 def discovered_nodes():
-    d = read_json(DISCOVERED, {}) or {}
-    return {n["name"]: n for n in d.get("nodes", []) if isinstance(n, dict) and n.get("name")}
+    """every discovered node (running or stopped), by name; stopped ones are not exportable"""
+    out = {}
+    for rec in discovery_doc().get("nodes", []) or []:
+        if not isinstance(rec, dict) or not rec.get("name"):
+            continue
+        fields = rec.get("fields") if isinstance(rec.get("fields"), dict) else {}
+        if not fields:
+            fields = {k: v for k, v in rec.items()
+                      if k not in ("name", "state", "id", "owner", "cfg", "kind", "source", "exportable")}
+        f = dict(fields)
+        f.update({"name": rec["name"], "state": rec.get("state", "running"), "id": rec.get("id", ""),
+                  "owner": rec.get("owner", {}) if isinstance(rec.get("owner"), dict) else {},
+                  "cfg": rec.get("cfg", ""), "kind": rec.get("kind", ""), "source": rec.get("source", ""),
+                  "exportable": bool(rec.get("exportable", rec.get("state", "running") == "running"))})
+        out[rec["name"]] = f
+    return out
+
+
+def discovery_candidates():
+    d = discovery_doc()
+    c = d.get("candidates")
+    return c if isinstance(c, list) else []
 
 
 def drop_records(names):
@@ -1077,6 +1114,13 @@ def drop_records(names):
             canon = json.dumps(keep, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
             d["nodes_sha256"] = hashlib.sha256(canon.encode()).hexdigest()
             atomic_write(DISCOVERED, json.dumps(d, indent=1, sort_keys=True, ensure_ascii=True) + "\n")
+    d2 = read_json(DISCOVERY2, {}) or {}
+    if isinstance(d2.get("nodes"), list):
+        keep2 = [n for n in d2["nodes"] if not (isinstance(n, dict) and n.get("name") in drop)]
+        if len(keep2) != len(d2["nodes"]):
+            d2["nodes"] = keep2
+            d2["stopped"] = [n.get("name") for n in keep2 if isinstance(n, dict) and n.get("state") == "stopped"]
+            atomic_write(DISCOVERY2, json.dumps(d2, indent=1, sort_keys=True) + "\n")
     o = read_json(OWNERS, {}) or {}
     onodes, ogroups = o.get("nodes", {}), o.get("groups", {})
     changed = False
@@ -1478,6 +1522,12 @@ def status_nodes(st):
         if sg.get("state") == "disabled":
             # v2.5.0: nothing is running, so the record can be removed (restore still available)
             acts, blocked = ["restore", "remove"], {"edit": "disabled", "takeover": "disabled"}
+        elif d.get("state") == "stopped":
+            state = "stopped"        # discovery evidence wins over the fake/unknown runtime probe
+            # v4.0.0: a stopped third-party service is visible, can be taken over
+            # (a new container starts, the original stays stopped) or ignored
+            # until the next discovery; it is never exported or imported.
+            acts, blocked = ["takeover", "ignore"], {"edit": "stopped", "remove": "stopped"}
         elif not g:
             acts, blocked = [], {"edit": "rediscover", "remove": "rediscover", "takeover": "rediscover"}
         else:
@@ -1489,7 +1539,7 @@ def status_nodes(st):
         out.append({"name": name, "protocol": "vmess-ws" if proto == "vmess" and d.get("network") == "ws" and d.get("tls") != "true" else proto,
                     "port": int(d.get("port", 0)), "transport": "udp" if proto == "hysteria2" else "tcp", "shared": False,
                     "source": "third", "engine": info.get("kind", ""), "version": "", "state": state, "group": gid,
-                    "actions": acts, "blocked": blocked})
+                    "actions": acts, "blocked": blocked, "id": d.get("id", "")})
     listed = {x["name"] for x in out}
     for gid, sg in sorted(st["groups"].items()):
         if sg.get("state") != "disabled":
@@ -1522,7 +1572,8 @@ def status_groups(st):
 def write_status(st, vps_id):
     doc = {"schema": "homenet.node-status", "version": 2, "vps_id": int(vps_id),
            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "front_port": st["front_port"],
-           "firewall": fw_kind(), "images": VERSIONS, "nodes": status_nodes(st), "groups": status_groups(st), "forms": forms()}
+           "firewall": fw_kind(), "images": VERSIONS, "nodes": status_nodes(st), "groups": status_groups(st),
+           "candidates": discovery_candidates(), "forms": forms()}
     text = json.dumps(doc, indent=1, sort_keys=True) + "\n"
     low = text.lower()
     for n in st["nodes"]:
@@ -1685,7 +1736,7 @@ def inbound_users(ib, kind):
     return len((ib.get("settings") or {}).get("clients") or [])
 
 
-def swap_in(st, vps_id, nodes, stop, start, label):
+def swap_in(st, vps_id, nodes, stop, start, label, restore_original=True):
     """stop the originals, start the managed nodes; on any failure undo and start the originals"""
     for n in nodes:
         reason = check_imported(st, n)
@@ -1721,8 +1772,9 @@ def swap_in(st, vps_id, nodes, stop, start, label):
             st["nodes"].remove(n)
             shutil.rmtree(node_dir(n), ignore_errors=True)
         write_front(st)
-        start()
-        die("the managed node did not start; the original was started again", 6)
+        if restore_original:
+            start()
+        die("the managed node did not start; the original state was kept", 6)
     for n in nodes:
         say("takeover", label, "->", n["name"])
     apply_nodes(st, vps_id, [], before)
@@ -1742,16 +1794,19 @@ def takeover(st, vps_id, name):
     reason = group_takeover_blocker(st, gid, g, disc, onodes)
     if reason:
         die("this node's group cannot be rebuilt in Docker (%s); it can only be disabled" % reason, 4)
+    members = list(g["members"]) + [m for m in g.get("stopped", []) if m not in g["members"]]
     nodes = []
-    for m in g["members"]:
+    for m in members:
         n, why = managed_from_third(m, disc[m], onodes[m])
         if not n:
             die("%s: %s" % (m, why), 4)
         n["group"] = gid
         nodes.append(n)
-    grp = dict(g, members=list(g["members"]), state="taken_over")
-    say("group", gid, g["type"], "members=" + ",".join(g["members"]))
-    swap_in(st, vps_id, nodes, lambda: stop_owner(grp), lambda: start_owner(grp), "group:" + gid)
+    originals_running = any(disc.get(m, {}).get("state", "running") == "running" for m in members)
+    grp = dict(g, members=list(members), state="taken_over")
+    say("group", gid, g["type"], "members=" + ",".join(members))
+    swap_in(st, vps_id, nodes, lambda: stop_owner(grp), lambda: start_owner(grp), "group:" + gid,
+            restore_original=originals_running)
     st["groups"][gid] = grp
     save_state(st)
     write_status(st, vps_id)
@@ -1944,6 +1999,20 @@ def act_remove(st, o, vps_id):
     say("note", "disabled, nothing deleted; restore starts it again")
     write_status(st, vps_id)
     say("exported", write_export(st, vps_id))
+
+
+def act_ignore(st, o, vps_id):
+    """v4.0.0: hide one stopped third-party record; files, units and containers
+    stay exactly as they are (the next discovery rebuilds the record)."""
+    name = o.get("name", "")
+    disc = discovered_nodes()
+    if name not in disc:
+        die("no such node; run the discovery again", 3)
+    if disc[name].get("state") != "stopped":
+        die("only a stopped node can be ignored", 4)
+    drop_records([name])
+    write_status(st, vps_id)
+    say("ignored", name)
 
 
 def act_takeover(st, o, vps_id):
@@ -2263,7 +2332,7 @@ def main():
     try:
         st = load_state()
         {"list": lambda: act_list(st, vps_id), "add": lambda: act_add(st, o, vps_id), "edit": lambda: act_edit(st, o, vps_id),
-         "remove": lambda: act_remove(st, o, vps_id), "upgrade": lambda: act_upgrade(st, vps_id),
+         "remove": lambda: act_remove(st, o, vps_id), "ignore": lambda: act_ignore(st, o, vps_id), "upgrade": lambda: act_upgrade(st, vps_id),
          "takeover": lambda: act_takeover(st, o, vps_id), "front": lambda: act_front(st, o, vps_id),
          "restore": lambda: act_restore(st, o, vps_id)}[act]()
     finally:
