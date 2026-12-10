@@ -66,9 +66,10 @@ build_and_check() {
   pkgarch="$1"; bin="$2"
   out="$TMP/ipk-$pkgarch"
   sh "$PKG/build-ipk.sh" "$pkgarch" "$bin" "$out"
-  ipk="$out/homenet_3.0.1-1_${pkgarch}.ipk"
+  ipk=$(ls "$out"/homenet_*_"${pkgarch}".ipk 2>/dev/null | head -n 1)
+  [ -n "$ipk" ] || { echo "FAIL: $pkgarch IPK not found in $out"; exit 1; }
   sz=$(stat -c%s "$ipk")
-  echo "homenet_3.0.1-1_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
+  echo "$(basename "$ipk") size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
   [ "$sz" -le "$HOMENET_IPK_MAX" ] || { echo "FAIL: $pkgarch IPK exceeds $HOMENET_IPK_MAX B"; exit 1; }
   x="$out/x"; mkdir -p "$x/outer" "$x/root" "$x/ctrl"
   tar -xzf "$ipk" -C "$x/outer"
