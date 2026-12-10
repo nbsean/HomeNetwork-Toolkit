@@ -105,7 +105,7 @@ function statusBody() {
     oom: scn.oomUnknown ? { state: 'unknown', count: '' } : { state: 'loaded', count: String(scn.oomCount || 0), source: 'dmesg' }, uci: { core_type: 'Meta' },
     /* v2.4.0: detected core (scn.core: 'meta' | 'alpha_smart' | 'none') */
     env: scn.core === 'none' ? undefined : { core: scn.core === 'alpha_smart' ? { version: null, flavor: 'alpha_smart' } : { version: 'v1.19.34', flavor: 'meta' } },
-    candidates: [], archives: [],
+    candidates: [], archives: [], labels: {"candidates_title":{"zh":"仅配置候选（不可导入，不占在线节点名额）","en":"Config-only candidates (not importable)"},"archives_title":{"zh":"可恢复归档（文件已移出原位，可还原）","en":"Recoverable archives"},"candidate":{"zh":"候选","en":"Candidate"},"archive":{"zh":"归档","en":"Archive"},"restore_archive":{"zh":"还原归档","en":"Restore archive"},"files":{"zh":"文件","en":"files"},"archive_hint":{"zh":"停止并归档独占的配置与 unit 文件；镜像、卷、证书与容器保留，可随时还原。","en":"stop it and archive its exclusive configuration and unit files; images, volumes, certificates and the container are kept and it can be restored later."},"restore_hint":{"zh":"文件移回原位置并恢复权限与 unit/容器的原状态；原路径被占用时会停止并报告。","en":"move the files back and restore permissions and the original unit/container state; it stops and reports when the original path is occupied."}},
     tx: { state_present: !!scn.pendingTx, pending_present: !!scn.pendingTx, state: 'unknown', phase: null, generation_id: GEN }, warnings: [], contract: scn.contract,
     homenet_version: '4.0.0-1',
     data_refresh: { scheduled: true, last: scn.refreshFail ? { at: '2026-12-06T03:12:00Z', geo: 'failed', lgbm: 'skipped', pid_same: true, reason: 'download_failed' } : null }

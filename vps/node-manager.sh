@@ -1695,11 +1695,41 @@ def status_groups(st):
     return out
 
 
+CAND_WHY = {"shared_config": L("共享配置", "shared configuration"),
+            "stopped_container": L("容器已停止", "the container is stopped"),
+            "config_not_accessible": L("配置不可读", "the configuration is not readable"),
+            "no_runtime_or_owner_evidence": L("无运行证据", "no runtime evidence"),
+            "too_many_nodes": L("超出上限", "over the limit")}
+
+
+def status_candidates():
+    out = []
+    for c in discovery_candidates():
+        if not isinstance(c, dict):
+            continue
+        c = dict(c)
+        c["reason_text"] = CAND_WHY.get(c.get("reason"), {"zh": str(c.get("reason", "")), "en": str(c.get("reason", ""))})
+        out.append(c)
+    return out
+
+
+def status_labels():
+    return {"candidates_title": L("仅配置候选（不可导入，不占在线节点名额）", "Config-only candidates (not importable)"),
+            "archives_title": L("可恢复归档（文件已移出原位，可还原）", "Recoverable archives"),
+            "candidate": L("候选", "Candidate"), "archive": L("归档", "Archive"),
+            "restore_archive": L("还原归档", "Restore archive"), "files": L("文件", "files"),
+            "archive_hint": L("停止并归档独占的配置与 unit 文件；镜像、卷、证书与容器保留，可随时还原。",
+                              "stop it and archive its exclusive configuration and unit files; images, volumes, certificates and the container are kept and it can be restored later."),
+            "restore_hint": L("文件移回原位置并恢复权限与 unit/容器的原状态；原路径被占用时会停止并报告。",
+                              "move the files back and restore permissions and the original unit/container state; it stops and reports when the original path is occupied.")}
+
+
 def write_status(st, vps_id):
     doc = {"schema": "homenet.node-status", "version": 2, "vps_id": int(vps_id),
            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "front_port": st["front_port"],
            "firewall": fw_kind(), "images": VERSIONS, "nodes": status_nodes(st), "groups": status_groups(st),
-           "candidates": discovery_candidates(), "archives": archives_list(), "forms": forms()}
+           "candidates": status_candidates(), "archives": archives_list(), "labels": status_labels(),
+           "forms": forms()}
     text = json.dumps(doc, indent=1, sort_keys=True) + "\n"
     low = text.lower()
     for n in st["nodes"]:

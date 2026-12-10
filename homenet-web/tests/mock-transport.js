@@ -102,7 +102,7 @@ module.exports = function (ApiError) {
 
     function status() {
       const s = {
-        contract: 4, running: true, kernel: 'mihomo', generation_id: generation, candidates: [], archives: [],
+        contract: 4, running: true, kernel: 'mihomo', generation_id: generation, candidates: [], archives: [], labels: {"candidates_title":{"zh":"仅配置候选（不可导入，不占在线节点名额）","en":"Config-only candidates (not importable)"},"archives_title":{"zh":"可恢复归档（文件已移出原位，可还原）","en":"Recoverable archives"},"candidate":{"zh":"候选","en":"Candidate"},"archive":{"zh":"归档","en":"Archive"},"restore_archive":{"zh":"还原归档","en":"Restore archive"},"files":{"zh":"文件","en":"files"},"archive_hint":{"zh":"停止并归档独占的配置与 unit 文件；镜像、卷、证书与容器保留，可随时还原。","en":"stop it and archive its exclusive configuration and unit files; images, volumes, certificates and the container are kept and it can be restored later."},"restore_hint":{"zh":"文件移回原位置并恢复权限与 unit/容器的原状态；原路径被占用时会停止并报告。","en":"move the files back and restore permissions and the original unit/container state; it stops and reports when the original path is occupied."}},
         uptime_s: 311040, mem_free_mib: 156, mem_total_mib: 378, oom_count: 0,
         pending_tx: !!pendingTx, network_preset: intent.general.network_preset,
         device: 'OpenWrt 21.02 (LuCI 1 / fw3)', last_probe: { at: '2026-12-03 10:40', ok: 7, fail: 0 }

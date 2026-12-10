@@ -100,17 +100,18 @@
   const CAND_WHY_ZH = { shared_config: '同一配置被多个程序使用', stopped_container: '容器已停止，配置不可读',
     config_not_accessible: '配置不在可见路径', no_runtime_or_owner_evidence: '只有配置文件，没有运行与归属证据',
     too_many_nodes: '超出在线节点上限', explicit_subdir_required: '需要显式选定子目录' };
-  function archivesBlock(v, s) {
-    const as = s.archives || [];
-    if (!as.length) return '';
-    const rows = as.map(a => '<div class="item-meta mn-row"><div class="mn-meta"><span class="pill amber">归档</span> <span class="mono">' + esc(a.id) + '</span> ' + esc((a.members || []).join('、')) + ' · 文件 ' + esc(a.files) + '</div><div class="mn-btns"><button type="button" class="btn ghost sm btn-mn-unarchive" data-id="' + esc(v.id) + '" data-aid="' + esc(a.id) + '">还原归档</button></div></div>').join('');
-    return '<div class="item-meta mn-head">可恢复归档</div>' + rows;
-  }
-  const CAND_WHY_ZH = { shared_config: '共享配置', stopped_container: '容器已停止', config_not_accessible: '配置不可读', no_runtime_or_owner_evidence: '无运行证据', too_many_nodes: '超出上限' };
   function candBlock(s) {
+    const lb = s.labels || {};
     const cs = (s.candidates || []).slice(0, 16);
     if (!cs.length) return '';
-    return '<div class="item-meta mn-head">仅配置候选（不可导入）</div>' + cs.map(c => '<div class="item-meta mn-row"><div class="mn-meta"><span class="pill amber">候选</span> <span class="mono">' + esc(c.file || c.name || '') + '</span>' + (c.protocol ? ' · ' + esc(NODE_PROTO_ZH[c.protocol] || c.protocol) + ' · ' + esc(c.port) : '') + ' · ' + esc(CAND_WHY_ZH[c.reason] || c.reason || '') + '</div></div>').join('');
+    return '<div class="item-meta mn-head">' + esc(T(lb.candidates_title)) + '</div>' + cs.map(c => '<div class="item-meta mn-row"><div class="mn-meta"><span class="pill amber">' + esc(T(lb.candidate)) + '</span> <span class="mono">' + esc(c.file || c.name || '') + '</span>' + (c.protocol ? ' · ' + esc(NODE_PROTO_ZH[c.protocol] || c.protocol) + ' · ' + esc(c.port) : '') + ' · ' + esc(T(c.reason_text) || c.reason || '') + '</div></div>').join('');
+  }
+  function archivesBlock(v, s) {
+    const lb = s.labels || {};
+    const as = s.archives || [];
+    if (!as.length) return '';
+    const rows = as.map(a => '<div class="item-meta mn-row"><div class="mn-meta"><span class="pill amber">' + esc(T(lb.archive)) + '</span> <span class="mono">' + esc(a.id) + '</span> ' + esc((a.members || []).join('、')) + ' · ' + esc(T(lb.files)) + ' ' + esc(a.files) + '</div><div class="mn-btns"><button type="button" class="btn ghost sm btn-mn-unarchive" data-id="' + esc(v.id) + '" data-aid="' + esc(a.id) + '">' + esc(T(lb.restore_archive)) + '</button></div></div>').join('');
+    return '<div class="item-meta mn-head">' + esc(T(lb.archives_title)) + '</div>' + rows;
   }
   function groupOf(s, gid) { return (s.groups || []).find(g => g.id === gid) || { members: [], others: [], type: '' }; }
   /* v2.4.0: kernel upgrade summary, and the nodes whose upgrade and rollback both failed */
@@ -305,11 +306,12 @@
     if (act === 'archive') {
       const pv = n.archive_preview;
       if (!pv) return;
-      patModal(title, groupWarning(s, n, '停止并归档独占的配置与 unit 文件；镜像、卷、证书与容器保留，可随时还原。') +
-        '<div><strong>文件：</strong><span class="mono">' + esc((pv.files || []).join('、') || '—') + '</span></div>' +
+      const lb = s.labels || {};
+      patModal(title, groupWarning(s, n, T(lb.archive_hint)) +
+        '<div><strong>' + esc(T(lb.files)) + '：</strong><span class="mono">' + esc((pv.files || []).join('、') || '—') + '</span></div>' +
         (pv.unit ? '<div><strong>unit：</strong><span class="mono">' + esc(pv.unit) + '</span></div>' : '') +
-        (pv.container ? '<div><strong>容器：</strong><span class="mono">' + esc(pv.container) + '</span></div>' : '') +
-        ((pv.warnings || []).length ? '<div class="notice amber"><span>' + esc((pv.warnings || []).join('；')) + '</span></div>' : ''),
+        (pv.container ? '<div><strong>container：</strong><span class="mono">' + esc(pv.container) + '</span></div>' : '') +
+        ((pv.warnings || []).length ? '<div class="notice amber"><span class="mono">' + esc((pv.warnings || []).join('；')) + '</span></div>' : ''),
         '', null, (o, pat) => runNodes(vpsId, '归档节点', 'archive', { name: name, confirm: pv.id }, pat), { warn: true });
       return;
     }
@@ -327,7 +329,10 @@
     } catch (e) { showError(e); }
   }
   function openUnarchive(vpsId, aid) {
-    patModal('还原归档 ' + aid, '文件移回原位置并恢复权限与 unit/容器的原状态；原路径被占用时会停止并报告。', '', null, (o, pat) => runNodes(vpsId, '还原归档', 'unarchive', { id: aid }, pat), { warn: true });
+    const v = (S.nezha.vps || []).find(x => x.id === vpsId);
+    const lb = (v && nodeView(v) && v.nodes.labels) || {};
+    patModal((T(lb.restore_archive) || 'Restore') + ' ' + aid, T(lb.restore_hint), '', null,
+      (o, pat) => runNodes(vpsId, 'unarchive', 'unarchive', { id: aid }, pat), { warn: true });
   }
   function bindNodes() {
     document.querySelectorAll('.btn-mn-add').forEach(b => b.addEventListener('click', () => openNodeAdd(Number(b.dataset.id))));
