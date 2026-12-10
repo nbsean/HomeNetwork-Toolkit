@@ -55,7 +55,7 @@ LAN 接口重新启动（`ifup lan`，例如地址变化）时，`/etc/hotplug.d
 
 `/usr/share/rpcd/acl.d/homenet-web.json` 定义三个组，方法划分与 `luci-app-homenet` 相同，另加 `session.access` / `session.destroy`（测试 `homenet-web/tests/test_homenet_web_pkg.py` 逐项比对）：
 
-| 组 | 方法（共 32 个，以 `contracts/acl-groups.json` 为准） |
+| 组 | 方法（共 31 个，以 `contracts/acl-groups.json` 为准） |
 |---|---|
 | `homenet-web`（只读，11） | `status`、`snapshots`、`task_status`、`intent_get`、`secret_list`、`audit_v4`、`render_report`、`nezha_status`、`web_config`、`adopt_preview`、`sub_status`；以及 `session.access`、`session.destroy`（判断会话是否仍然有效、退出登录） |
 | `homenet-web-diag`（4） | `task_start_probe`、`task_start_nezha_pull`、`task_start_data_refresh`、`task_start_sub_update` |
@@ -82,9 +82,10 @@ config login
 
 - 登录得到的 `ubus_rpc_session` 只保存在页面内存（闭包变量）中，刷新或关闭页面即失效；不使用 localStorage / sessionStorage / Cookie，也不写入 URL。
 - 会话过期（rpcd `-32002` 且会话已失效）时弹出重新登录框，登录后**只重试一次**原来的请求。
+- 「线路与分流」的订阅状态每 45 秒在后台刷新一次：后台刷新遇到会话过期时不弹登录框，等你下一次实际操作时再提示；超过 4 分钟没有键鼠、触控或切换页面就暂停刷新，让无人看管的页面按 rpcd 的 5 分钟空闲超时正常失效，回到页面后立即补刷一次。
 - 退出登录调用 `session.destroy`。
 - 页面没有任何外部请求；`www/` 只含真实的 `/ubus` 传输。测试用的模拟传输位于 `homenet-web/tests/`，不会进入 IPK（`build-ipk.sh` 发现即拒绝打包）。
-- v1.3 功能（CDN 部署、VPS 清理、证书续期、CA 指纹、网络预设、探测范围）只在后端同时声明 `contract_max >= 3` 与 `capabilities` 中对应的键时显示，从不比较 `contract` 的取值。响应结构、ACL 分组与 `homenet_web` UCI 规则以仓库的 [contracts/](../contracts/README.md) 为准（其中说明了按 `capabilities` / `contract_max >=` 判定功能的方法）。
+- v1.3 功能（CDN 部署、VPS 清理、证书续期、CA 指纹、网络预设、探测范围）只在后端同时声明 `contract_max >= 3` 与 `capabilities` 中对应的键时显示，从不比较 `contract` 的取值。响应结构、ACL 分组与 `homenet_web` UCI 规则以仓库的 [contracts/](https://github.com/nbsean/HomeNetwork-Toolkit/blob/main/contracts/README.md) 为准（其中说明了按 `capabilities` / `contract_max >=` 判定功能的方法）。
 - 证书状态没有单独的后端方法：由 `capabilities.acme`、节点导出中的自有域名，以及最近一次 `task_start_acme_renew` 经 `task_status` 读到的结果推导。
 - 交互与草稿保护（v2.4.1 起）：顶部任务条执行中显示流动进度条与已耗时，不猜测假百分比，关键提示（云防火墙端口、CDN 警告、升级汇总与失败节点）同步常驻在任务条直至关闭；维护页低频项收入原生 `<details>` 分组（展开状态仅存内存）；任何刷新仅在草稿未被编辑时同步最新配置，避免覆盖用户未保存修改或误删刚导入/删除的节点。
 - 布局（v2.4.2 起）：「线路与分流」的常规设置、全局网络预设与自定义规则集收在「更多设置」分组，有未生效修改或预检指向这些字段时自动展开；自建节点列表收在「自建节点明细」。「维护与同步」以「节点管理与同步」开头（顶部「面板设置」快捷入口），节点面板未配置时面板卡片置顶。退出登录会清除本次会话的所有页面状态。
@@ -98,7 +99,7 @@ config login
 
 v1.4 起提供一个可选的独立服务程序 `homenet-serve`：不经过 uhttpd 与 rpcd，直接提供同一套控制台页面，并把每个调用转给 `homenet __rpcd call <方法>`（与 rpcd 使用的同一条契约路径），因此路由器上的 `homenet` 程序本身不含任何 HTTP 代码。它**不在任何 IPK 中**，以单独的二进制随 Release 发布，适合在路由器上临时启用，或在开发机上对接测试数据。
 
-*English summary: `homenet-serve` is an optional standalone binary (not packaged in any IPK). It serves the same console and forwards each call to `homenet __rpcd call <method>`. REST: `POST /api/v1/call/<method>` (only the 32 contract methods in `contracts/acl-groups.json`), task progress as SSE at `GET /api/v1/tasks/<id>/events`, `GET /api/v1/health` without auth. One in-memory Bearer token (generated per run and printed once to stderr, or `HOMENET_SERVE_TOKEN`), constant-time comparison, never logged. Default bind `127.0.0.1:8091`; a non-loopback address needs `--allow-remote`. No RBAC, no TLS/ACME, no database.*
+*English summary: `homenet-serve` is an optional standalone binary (not packaged in any IPK). It serves the same console and forwards each call to `homenet __rpcd call <method>`. REST: `POST /api/v1/call/<method>` (only the 31 contract methods in `contracts/acl-groups.json`), task progress as SSE at `GET /api/v1/tasks/<id>/events`, `GET /api/v1/health` without auth. One in-memory Bearer token (generated per run and printed once to stderr, or `HOMENET_SERVE_TOKEN`), constant-time comparison, never logged. Default bind `127.0.0.1:8091`; a non-loopback address needs `--allow-remote`. No RBAC, no TLS/ACME, no database.*
 
 ```sh
 homenet-serve --homenet /usr/bin/homenet --www /usr/share/homenet/www          # 默认 127.0.0.1:8091
@@ -108,7 +109,7 @@ ssh -L 8091:127.0.0.1:8091 root@<路由器>                                     
 
 - 只监听回环地址；绑定其它地址必须显式加 `--allow-remote`，且请求为明文 HTTP，只应在可信网络内使用。
 - 令牌：每次启动随机生成 32 字节（64 位十六进制），只保存在进程内存，只在启动时输出到标准错误一次；也可用环境变量 `HOMENET_SERVE_TOKEN`（至少 32 个字符）指定。浏览器端只保存在页面内存中，不写入存储、Cookie 或 URL。
-- 接口：`POST /api/v1/call/<方法>`（只接受 `contracts/acl-groups.json` 中的 32 个方法，请求体为参数 JSON，最大 64 KiB），`GET /api/v1/tasks/<task_id>/events`（SSE，任务结束或客户端断开即关闭，最多 8 路），`GET /api/v1/health`（无需令牌）。未认证返回 401 `E_AUTH`。
+- 接口：`POST /api/v1/call/<方法>`（只接受 `contracts/acl-groups.json` 中的 31 个方法，请求体为参数 JSON，最大 64 KiB），`GET /api/v1/tasks/<task_id>/events`（SSE，任务结束或客户端断开即关闭，最多 8 路），`GET /api/v1/health`（无需令牌）。未认证返回 401 `E_AUTH`。
 - 控制台页面在启动时探测 `api/v1/health`：由 `homenet-serve` 提供时使用令牌登录与 REST/SSE；由 uhttpd 提供时照旧使用 `/ubus`。
 - 不做的事（按设计）：没有多用户与权限分级、没有 TLS 证书申请、没有数据库；需要这些能力时请使用 Route A。
 

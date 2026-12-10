@@ -14,7 +14,7 @@ This directory is the one place the clients (`luci-app-homenet`, `homenet-web`) 
 | `capabilities.schema.json` | the feature map |
 | `envelope.schema.json` | the mandatory result envelope (top-level `envelope` on every rpcd reply and CLI JSON document that carries `ok`): `{v: 1, ok, code: "ok" \| E_*, detail_code?, path?}`. Strict (`additionalProperties: false`), closed code sets; also the `state` code set used inside bodies. |
 | `error.schema.json` | the failure reply: `ok:false`, `code`, `envelope`, optional `detail_code`, optional `errors[]{path, code}` |
-| `acl-groups.json` | the 32 `homenet` methods in the read / diag / admin groups, per-package group names and package extras (homenet-web: `session` `access` / `destroy` in read; luci: `uci get` on `homenet_web`) |
+| `acl-groups.json` | the 31 `homenet` methods in the read / diag / admin groups, per-package group names and package extras (homenet-web: `session` `access` / `destroy` in read; luci: `uci get` on `homenet_web`) |
 | `uci-homenet_web.json` | `/etc/config/homenet_web` `main`: `port` (default 8090, 1024–65535, reserved 80 / 443 / 9090) and `enabled` (default 1). The file is not called `config.json` because the repository's sensitive-filename guard refuses that name. |
 
 ## Schema dialect

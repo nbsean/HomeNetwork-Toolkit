@@ -71,22 +71,23 @@
       return j || {};
     }
 
-    /* true when the current session is still alive (the -32002 was an ACL refusal) */
-    async function sessionAlive() {
-      if (!sid) return false;
+    /* true when session s is still alive (the -32002 was an ACL refusal) */
+    async function sessionAlive(s) {
+      if (!s || s === NULL_SID) return false;
       try {
-        const j = await raw(sid, 'session', 'access', { scope: 'ubus', object: 'homenet', 'function': 'status' });
+        const j = await raw(s, 'session', 'access', { scope: 'ubus', object: 'homenet', 'function': 'status' });
         return !j.error && Array.isArray(j.result) && j.result[0] === 0;
       } catch (_) { return false; }
     }
 
-    async function rpc(object, method, params) {
+    async function rpc(object, method, params, silent) {
       if (hostSid) sid = hostSid() || null;
-      const j = await raw(sid || NULL_SID, object, method, params);
+      const s = sid || NULL_SID;
+      const j = await raw(s, object, method, params);
       if (j.error) {
         if (j.error.code === -32002) {
-          if (await sessionAlive()) throw new ApiError('E_DENIED', 'access denied by ACL', { ref: method });
-          sid = null;
+          if (await sessionAlive(s)) throw new ApiError('E_DENIED', 'access denied by ACL', { ref: method });
+          if (!silent && sid === s) sid = null;
           throw new ApiError('E_AUTH', 'session expired');
         }
         throw new ApiError('E_TRANSPORT', j.error.message || 'rpc error', { rpc_code: j.error.code });
@@ -114,7 +115,7 @@
         try { await raw(sid, 'session', 'destroy', {}); } finally { sid = null; }
       },
       isAuthed() { return !!sid; },
-      invoke(method, params) { return rpc('homenet', method, params); }
+      invoke(method, params, opts) { return rpc('homenet', method, params, !!(opts && opts.silent)); }
     };
   }
 
@@ -128,17 +129,18 @@
     const doFetch = opts.fetch || ((u, i) => g.fetch(u, i));
     let token = null;
 
-    async function call(method, params) {
-      if (!token) throw new ApiError('E_AUTH', 'not logged in');
+    async function call(method, params, silent) {
+      const t = token;
+      if (!t) throw new ApiError('E_AUTH', 'not logged in');
       let res, data;
       try {
         res = await doFetch(base + 'call/' + encodeURIComponent(method), {
           method: 'POST', credentials: 'omit', cache: 'no-store',
-          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify(params || {})
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: JSON.stringify(params || {})
         });
         data = await res.json();
       } catch (e) { throw new ApiError('E_TRANSPORT', 'network error'); }
-      if (res.status === 401) { token = null; throw new ApiError('E_AUTH', 'token rejected'); }
+      if (res.status === 401) { if (!silent && token === t) token = null; throw new ApiError('E_AUTH', 'token rejected'); }
       if (!data || typeof data !== 'object') throw new ApiError('E_MALFORMED', 'malformed reply');
       return checkReply(data);
     }
@@ -191,7 +193,7 @@
       },
       async logout() { token = null; },
       isAuthed() { return !!token; },
-      invoke(method, params) { return call(method, params); },
+      invoke(method, params, opts) { return call(method, params, !!(opts && opts.silent)); },
       subscribe: subscribe
     };
   }
@@ -700,8 +702,8 @@
         try { wire = wireTask(method, params); } catch (e) { return Promise.reject(e); }
         return invoke(method, wire);
       },
-      /* read-only methods: audit_v4, snapshots, secret_list, render_report, nezha_status */
-      query: (method, params) => invoke(method, params).then(r => (READ[method] ? READ[method](r) : r)),
+      /* read-only methods: audit_v4, snapshots, secret_list, render_report, nezha_status, sub_status */
+      query: (method, params, opts) => (opts && opts.silent ? transport.invoke(method, params || {}, opts) : invoke(method, params)).then(r => (READ[method] ? READ[method](r) : r)),
       /* non-task admin methods: secret_set / secret_delete, inbound_rotate / inbound_export, nezha_import */
       mutate: (method, params) => {
         let wire;

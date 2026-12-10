@@ -440,7 +440,7 @@
     if (S.taskUnsub) { S.taskUnsub(); S.taskUnsub = null; }
     if (H.subPollStop) H.subPollStop();   /* v2.4.5: stop the subscription status poll */
     S.status = null; S.saved = null; S.draft = null; S.activeTask = null; S.audit = null; S.auditOpen = false;
-    S.staleDraft = false; S.routesMoreErr = false; S.routesMoreClosed = false;
+    S.staleDraft = false; S.routesMoreErr = false; S.routesMoreClosed = false; S.subReadAt = 0;
     closeModal(); renderTaskBanner(); renderDirtyBar(); lockTaskButtons(); renderSession();
     $('viewHost').innerHTML = '';
     openLogin(false);
@@ -515,6 +515,7 @@
     S.nezha = nz;
     S.web = hasCap('web_config') ? await soft(api.query('web_config'), null) : null;
     S.subStatus = hasCap('sub_update') ? await soft(api.query('sub_status'), null) : null; /* v2.1.3 */
+    S.subReadAt = Date.now();
   }
   /* v2.4.x: after every refresh the draft follows the saved intent unless the user changed it:
      an untouched draft (equal to the intent read before the refresh) takes the new intent, an

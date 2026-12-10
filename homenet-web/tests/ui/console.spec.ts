@@ -1795,6 +1795,114 @@ test('the subscription status refreshes on its own while the page stays open', a
   const st = (await (await page.request.get('/__ctl/state')).json()) as { counts: Record<string, number> };
   expect(st.counts.task_start_sub_update || 0, 'the poll must not start a task').toBe(0);
 });
+
+test('subscription poll pauses after 4 min without user activity and wakes on interaction', async ({ page }) => {
+  await page.clock.install();
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  await page.clock.runFor(10);
+  await page.clock.runFor(241000);                   // cross the 4-min idle cutoff without any interaction
+  await new Promise((r) => setTimeout(r, 60));       // let the 225 s tick settle
+  const idleBase = await subPolls(page);
+  await page.request.post('/__ctl/substatus');       // newer numbers exist on the core
+  await page.clock.runFor(95000);                    // two more 45 s ticks pass while unattended
+  await new Promise((r) => setTimeout(r, 60));
+  expect(await subPolls(page), 'unattended tab must stop keeping the rpcd session alive').toBe(idleBase);
+  await expect(page.locator('#subSt_s1')).toContainText('节点 90（在线 80）');
+  await page.locator('#viewHost').dispatchEvent('pointerdown');  // user returns and touches the page
+  await expect.poll(() => subPolls(page)).toBeGreaterThan(idleBase);
+  await expect(page.locator('#subSt_s1')).toContainText('节点 92（在线 85）');
+});
+
+test('returning to a tab hidden for over 4 min refreshes immediately without clicking', async ({ page }) => {
+  await page.clock.install();
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  await page.clock.runFor(10);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.runFor(300000);                   // hidden for 5 min (> 4-min idle cutoff)
+  await new Promise((r) => setTimeout(r, 60));
+  const hiddenBase = await subPolls(page);
+  await page.request.post('/__ctl/substatus');
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect.poll(() => subPolls(page)).toBeGreaterThan(hiddenBase);
+  await expect(page.locator('#subSt_s1')).toContainText('节点 92（在线 85）');
+  const afterWake = await subPolls(page);
+  await page.clock.runFor(46000);                    // periodic ticks also resume in the fresh active window
+  await expect.poll(() => subPolls(page)).toBeGreaterThan(afterWake);
+});
+
+test('a late E_AUTH from an older session poll cannot disable polling in the new session', async ({ page }) => {
+  await page.clock.install();
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  await page.clock.runFor(10);
+  let holdNext = true;
+  let heldSeen!: () => void;
+  let releaseHeld!: () => void;
+  const heldReady = new Promise<void>((r) => { heldSeen = r; });
+  const releaseGate = new Promise<void>((r) => { releaseHeld = r; });
+  await page.route('**/ubus', async (route) => {
+    const b = JSON.parse(route.request().postData() || '{}');
+    if (holdNext && b.params?.[1] === 'homenet' && b.params?.[2] === 'sub_status') {
+      holdNext = false;
+      heldSeen();
+      await releaseGate;
+    }
+    await route.continue();
+  });
+  await page.clock.runFor(46000);                    // start an in-flight poll under session 1
+  await heldReady;
+  await page.click('#btnLogout');                    // destroys session 1 on rpcd
+  await expect(page.locator('#inpPass')).toBeVisible();
+  await page.fill('#inpPass', PASS);
+  await page.click('#btnLogin');                     // logs in as session 2 and restarts polling
+  await expect(page.locator('#viewHost .stack')).toBeVisible();
+  await page.clock.runFor(10);
+  releaseHeld();                                     // now the old session-1 poll returns -32002 -> E_AUTH
+  await new Promise((r) => setTimeout(r, 80));
+  const before = await subPolls(page);
+  await page.request.post('/__ctl/substatus');
+  await page.clock.runFor(46000);                    // session-2 polling must still be alive
+  await expect.poll(() => subPolls(page)).toBeGreaterThan(before);
+  await expect(page.locator('#subSt_s1')).toContainText('节点 92（在线 85）');
+});
+
+test('an expired session during background subscription polling does not pop re-login until user acts', async ({ page }) => {
+  await page.clock.install();
+  await reset(page, { caps: true });
+  let subReqs = 0;
+  page.on('request', (r: Request) => {
+    if (!r.url().endsWith('/ubus')) return;
+    const b = JSON.parse(r.postData() || '{}');
+    if (b.params?.[1] === 'homenet' && b.params?.[2] === 'sub_status') subReqs++;
+  });
+  await login(page, { hash: '#/routes' });
+  await page.clock.runFor(10);
+  await page.request.post('/__ctl/expire');
+  const before = subReqs;
+  await page.clock.runFor(46000);                    // background poll hits -32002 silently
+  await expect.poll(() => subReqs).toBe(before + 1);
+  await new Promise((r) => setTimeout(r, 60));
+  await expect(page.locator('#authHost')).toBeEmpty();
+  await page.clock.runFor(46000);                    // does not hammer ubus once known expired
+  await new Promise((r) => setTimeout(r, 60));
+  expect(subReqs).toBe(before + 1);
+  await page.evaluate(() => { location.hash = '#/overview'; });
+  await expect(page.locator('#viewHost')).not.toContainText('请先登录以读取路由器状态');
+  await page.evaluate(() => { location.hash = '#/routes'; });
+  await page.locator('.btn-sub-update[data-id="s1"]').click();   // real user action prompts re-login
+  await expect(page.locator('#authHost')).toContainText('会话已过期');
+  await page.fill('#inpPass', PASS);
+  await page.click('#btnLogin');
+  await expect(page.locator('#authHost')).toBeEmpty();
+});
 test('v2.1.3 subscription status per row (nodes, update time, traffic, expiry warnings) and 立即更新 through a task', async ({ page }) => {
   await reset(page, { caps: true });
   const sent: Array<{ m: string; p: Record<string, unknown> }> = [];

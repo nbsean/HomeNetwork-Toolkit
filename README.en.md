@@ -188,7 +188,7 @@ flowchart TD
 |---|---|
 | `luci-app-homenet` / `homenet-web` | Read-only: status, audit, snapshots, task status, intent & credential metadata, Nezha status, `homenet_web` port (`homenet-web` also includes `session.access` / `session.destroy`) |
 | `*-diag` | Start probe tasks and Nezha fetch tasks |
-| `*-admin` | sync / apply / rollback tasks, intent & credential writes, inbound rotate/export, Nezha import, VPS deploy |
+| `*-admin` | sync / apply / rollback tasks, intent & credential writes, inbound rotate/export, Nezha import, VPS node management |
 
 #### Repository Layout & Boundaries
 
@@ -203,7 +203,7 @@ flowchart TD
 | [openclash/](openclash/README.md) | v4 skeleton `HomeNet-v4.skeleton.yaml` |
 | [backup/](backup/README.md) | Snapshot and rollback specification |
 | [security/](security/README.md) | VPS-side TLS certificate utilities |
-| [vps/](vps) | Run on the VPS only: `node-manager.sh` (manages every node on the VPS: Docker, one-click host, third party; see [docs/vps-nodes.md](docs/vps-nodes.md)), `discover-nodes.sh` (discover existing nodes), `deploy-node.sh` and `acme-renew.sh` (one-click deploy and certificate renewal, see [docs/nezha-export.md](docs/nezha-export.md)) |
+| [vps/](vps) | Run on the VPS only: `node-manager.sh` (manages every node on the VPS: Docker, host, third party; see [docs/vps-nodes.md](docs/vps-nodes.md)), `discover-nodes.sh` (discover existing nodes), `deploy-node.sh` (legacy one-click host node cleanup, see [docs/nezha-export.md](docs/nezha-export.md)), and `acme-renew.sh` (certificate renewal, see [docs/acme-renew.md](docs/acme-renew.md)) |
 | [scripts/](scripts/README.md) | Release build, CI gates, and rootfs smoke scripts |
 | [tests/](tests) | Python, JS, and Playwright UI tests |
 | [docs/](docs/ROADMAP.md) | Roadmap, guides, and troubleshooting |

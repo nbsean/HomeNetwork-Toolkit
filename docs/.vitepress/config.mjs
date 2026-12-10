@@ -6,7 +6,6 @@ export default defineConfig({
   title: 'HomeNetwork-Toolkit',
   description: '面向 OpenWrt 家庭路由器的声明式 OpenClash / Mihomo 运维工具',
   base: '/HomeNetwork-Toolkit/',
-  ignoreDeadLinks: true,
   cleanUrls: true,
 
   themeConfig: {

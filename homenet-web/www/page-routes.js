@@ -103,31 +103,50 @@
   }
   /* v2.4.5: while the routes page is open, re-read the subscription status on its own so the
      numbers (online nodes, traffic, expiry) do not stay frozen from the moment the page loaded.
-     Read-only: only sub_status is queried, never a task; skipped while a task runs (that path
-     re-reads everything anyway), while the tab is hidden, and when the panel is not on screen.
-     The core refreshes health checks every 10 min and pulls a subscription every 24 h (or on
-     立即更新), so this only makes the panel catch up with what the core already knows. */
-  const SUB_POLL_MS = 45000;
-  let subPoll = 0, subPollBusy = false;
+     Read-only and silent: only sub_status is queried (never a task, never prompts for re-login
+     when a session expired in the background), and polling pauses after 4 min without user
+     activity so rpcd's 5 min idle session timeout still works when the page is left unattended. */
+  const SUB_POLL_MS = 45000, SUB_IDLE_MS = 240000;
+  let subPoll = 0, subPollBusy = false, subActiveAt = Date.now(), subAuthDead = false, subEpoch = 0;
   async function subRefresh() {
-    if (!hasCap('sub_update') || subPollBusy || document.hidden) return;
+    if (!hasCap('sub_update') || subPollBusy || subAuthDead || document.hidden) return;
+    if (Date.now() - subActiveAt >= SUB_IDLE_MS) return;     // unattended: let the rpcd session expire naturally
     if (S.activeTask && S.activeTask.state === 'running') return;
     if (S.route !== 'routes') return;                        // the routes page is not on screen
     if (!H.api.isAuthed() || !S.draft) return;
+    const ep = subEpoch;
     subPollBusy = true;
     try {
-      const st = await H.api.query('sub_status');
+      const st = await H.api.query('sub_status', null, { silent: true });
+      if (ep !== subEpoch) return;                           // finished after logout / re-login
+      S.subReadAt = Date.now();
       if (!st || st.available === false) return;             // keep the last readable numbers
       S.subStatus = st;
       (S.draft.subs || []).forEach(ap => {
         const el = $('subSt_' + ap.id), html = subLine(ap.id);
         if (el && html) el.outerHTML = html;
       });
-    } catch (_) { /* transient: the next tick retries */ }
-    finally { subPollBusy = false; }                         // one bad read must not stop the poll
+    } catch (e) {
+      if (ep !== subEpoch) return;                           // stale failure from an earlier session
+      S.subReadAt = Date.now();
+      if (e && e.code === 'E_AUTH') subAuthDead = true;      // wait for a user-initiated action to ask for re-login
+    }
+    finally { if (ep === subEpoch) subPollBusy = false; }    // one bad read must not stop the poll
   }
-  function subPollStart() { if (!subPoll) subPoll = setInterval(subRefresh, SUB_POLL_MS); }
-  function subPollStop() { if (subPoll) { clearInterval(subPoll); subPoll = 0; } }
+  function subMarkActive() {
+    const now = Date.now(), wasIdle = now - subActiveAt >= SUB_IDLE_MS;
+    subActiveAt = now;
+    if (wasIdle && now - (S.subReadAt || 0) >= SUB_POLL_MS) subRefresh();
+  }
+  ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(ev => document.addEventListener(ev, subMarkActive, { passive: true }));
+  window.addEventListener('hashchange', subMarkActive);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    subActiveAt = Date.now();
+    if (subActiveAt - (S.subReadAt || 0) >= SUB_POLL_MS) subRefresh();
+  });
+  function subPollStart() { ++subEpoch; subPollBusy = false; subActiveAt = Date.now(); subAuthDead = false; if (!subPoll) subPoll = setInterval(subRefresh, SUB_POLL_MS); }
+  function subPollStop() { ++subEpoch; subPollBusy = false; if (subPoll) { clearInterval(subPoll); subPoll = 0; } }
   subPollStart();
   function subUpdate(id) {
     const ap = S.draft.subs.find(a => a.id === id) || { label: id };
@@ -307,6 +326,7 @@
       render();
     }));
     document.querySelectorAll('.sel-via').forEach(s => s.addEventListener('change', () => { d.self_pools[Number(s.dataset.idx)].via = s.value; render(); }));
+    if (Date.now() - (S.subReadAt || 0) >= SUB_POLL_MS) subRefresh();
   }
 
   /* ---------------------------------------------------------------- v1.5.0 F: custom rules (ordered; first match wins) */

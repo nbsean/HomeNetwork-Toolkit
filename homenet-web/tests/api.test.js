@@ -103,6 +103,61 @@ test('-32002 with a dead session asks for re-login and retries exactly once', as
   assert.strictEqual(statusCalls, 3); // first (denied) + retry, counter started at 1
 });
 
+test('silent query on a dead session rejects with E_AUTH without prompting or clearing isAuthed', async () => {
+  const Api = load();
+  let valid = 'S1';
+  const u = fakeUbus((sid, obj, m) => {
+    if (obj === 'session' && m === 'login') return OK({ ubus_rpc_session: valid });
+    if (obj === 'session' && m === 'access') return sid === valid ? OK({ access: true }) : DENIED;
+    if (m === 'sub_status') return sid === valid ? H({ ok: true, available: true, subs: [] }) : DENIED;
+    return { result: [3] };
+  });
+  const t = Api.createRpcTransport({ fetch: u.fetch });
+  let prompts = 0;
+  const api = Api.createApiClient(t, { onAuthRequired: async () => { prompts++; valid = 'S2'; await t.login('root', 'pw'); } });
+  await api.login('root', 'pw');
+  valid = 'EXPIRED';
+  await assert.rejects(api.query('sub_status', null, { silent: true }), (e) => e.code === 'E_AUTH');
+  assert.strictEqual(prompts, 0, 'silent background poll must never open the login dialog');
+  assert.strictEqual(api.isAuthed(), true, 'keeps session state intact so draft rendering stays visible');
+  const r = await api.query('sub_status');
+  assert.strictEqual(r.available, true);
+  assert.strictEqual(prompts, 1, 'an explicit call still prompts once and retries');
+});
+
+test('a stale in-flight call from an old session rejects with E_AUTH without wiping a newer session', async () => {
+  const Api = load();
+  let releaseOld;
+  const oldGate = new Promise((r) => { releaseOld = r; });
+  const live = new Set(['S1']);
+  let nextLogin = 'S2';
+  const calls = [];
+  const fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    const [sid, obj, m] = body.params;
+    calls.push([sid, obj, m]);
+    if (obj === 'homenet' && m === 'sub_status' && sid === 'S1') await oldGate;
+    let out = { result: [3] };
+    if (obj === 'session' && m === 'login') { live.add(nextLogin); out = OK({ ubus_rpc_session: nextLogin }); }
+    else if (obj === 'session' && m === 'destroy') { live.delete(sid); out = OK({}); }
+    else if (obj === 'session' && m === 'access') out = live.has(sid) ? OK({ access: true }) : DENIED;
+    else if (obj === 'homenet' && m === 'sub_status') out = live.has(sid) ? H({ ok: true, available: true, subs: [] }) : DENIED;
+    return { json: async () => Object.assign({ jsonrpc: '2.0', id: body.id }, out) };
+  };
+  const t = Api.createRpcTransport({ fetch });
+  nextLogin = 'S1';
+  await t.login('root', 'pw');
+  const stale = t.invoke('sub_status', {});
+  await t.logout();
+  nextLogin = 'S2';
+  await t.login('root', 'pw');
+  releaseOld();
+  await assert.rejects(stale, (e) => e.code === 'E_AUTH');
+  assert.strictEqual(t.isAuthed(), true, 'new session S2 must not be cleared by stale S1 failure');
+  const fresh = await t.invoke('sub_status', {});
+  assert.strictEqual(fresh.available, true);
+});
+
 test('-32002 with a live session is an ACL refusal: no re-login', async () => {
   const Api = load();
   const u = fakeUbus((sid, obj, m) => {
