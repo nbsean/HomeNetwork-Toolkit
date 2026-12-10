@@ -240,8 +240,8 @@
     action_busy: '该服务器有其他操作正在进行，请稍后再试',
     not_configured: '尚未完成节点面板配置',
     /* Eval PR 1: the node manager script and the legacy deploy script are told apart */
-    script_missing: '路由器缺少节点管理脚本（homenet 安装不完整，请重新安装这个包）',
-    companion_missing: '路由器缺少旧部署脚本，删除旧一键节点需要它；请先接管该节点再删除',
+    script_missing: '路由器无法读取本次操作所需的脚本。请重新安装 homenet 包后重试。',
+    companion_missing: '路由器无法读取删除操作所需的 deploy-node.sh。请重新安装 homenet 包后重试。',
     stale_generation: '预检结果已过期，请重新检查',
     /* v1.5.0: settled-health reasons of a failed recovery / rollback */
     proxy_disabled_after_restore: '恢复后代理插件被自身停用（通常是代理内核启动失败）；本工具不会自动重新启用，请检查内核与 Smart 设置后在插件中手动启动',

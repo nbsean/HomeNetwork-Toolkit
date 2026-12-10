@@ -2,7 +2,7 @@
 
 v2.3.0 起，路由器经哪吒（Nezha V2 MCP）统一管理 VPS 上的**全部**代理节点：HomeNet 用 Docker 部署的、一键部署（宿主机）的，以及第三方面板、脚本或手工部署的。控制台对每台 VPS 只有一个节点列表，每个节点能做什么、新建和编辑表单有哪些字段，都由 VPS 上报，界面按上报内容生成。每次操作都使用**一次性部署 PAT**（只在内存中传递，任务结束即可在面板吊销）；日常状态由只读 PAT 的定时拉取读取。
 
-VPS 侧脚本是 [`vps/node-manager.sh`](../vps/node-manager.sh)，随 `homenet` 包安装在路由器的 `/usr/share/homenet/vps/`。每次任务把它和一键部署脚本 `deploy-node.sh` 一起上传到 VPS 的 `/var/lib/homenet-deploy/`（逐个 sha256 校验、暂存后改名），然后以固定命令模板执行一次。
+VPS 侧脚本是 [`vps/node-manager.sh`](../vps/node-manager.sh)，随 `homenet` 包安装在路由器的 `/usr/share/homenet/vps/`。节点管理任务通常只上传 `node-manager.sh`；删除节点时额外上传一键部署脚本 `deploy-node.sh`（删除旧的一键部署宿主机节点要靠它）。两者都上传到 VPS 的 `/var/lib/homenet-deploy/`（逐个 sha256 校验、暂存后改名），然后以固定命令模板执行一次。
 
 ## 支持的系统与依赖
 

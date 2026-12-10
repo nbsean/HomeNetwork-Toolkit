@@ -22,7 +22,7 @@ func TestNeedsDeployCompanion(t *testing.T) {
 			t.Fatalf("node action %q: needsDeployCompanion = %v, want %v", action, got, want)
 		}
 	}
-	for _, mode := range []string{"", nezha.DiscoverMode, nezha.RenewMode, nezha.CleanupUninstall, "cleanup"} {
+	for _, mode := range []string{"", nezha.DiscoverMode, nezha.RenewMode, nezha.CleanupUninstall, nezha.CleanupRemove} {
 		req := nezha.DeployRequest{VPSID: 7, Mode: mode, NodeAction: "remove"}
 		if needsDeployCompanion(req) {
 			t.Fatalf("mode %q: needsDeployCompanion = true, want false", mode)
