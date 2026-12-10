@@ -1369,6 +1369,22 @@ def copy_pair(base, crt, key, d):
     os.chmod(d + "/tls.key", 0o600)
 
 
+def owner_path(info, p):
+    """map a certificate path seen inside a third-party container back to the host"""
+    if not isinstance(p, str) or not p.startswith("/"):
+        return p
+    base = info.get("base", "")
+    if base:
+        return base + p
+    for m in info.get("mounts_map") or []:
+        dst = (m.get("destination") or "").rstrip("/")
+        if p == dst:
+            return m["source"]
+        if dst and p.startswith(dst + "/"):
+            return m["source"] + p[len(dst):]
+    return p
+
+
 def managed_from_third(name, disc, info):
     """a managed node with the original port, name and credentials, or (None, reason)"""
     kind, port = info["kind"], int(info["port"])
@@ -1402,7 +1418,7 @@ def managed_from_third(name, disc, info):
         else:
             return None, "this variant can only be disabled"
         if proto in ("anytls", "hysteria2", "vless-ws-tls") and tls.get("certificate_path") and tls.get("key_path"):
-            copy_pair(base, tls["certificate_path"], tls["key_path"], d)
+            copy_pair("", owner_path(info, tls["certificate_path"]), owner_path(info, tls["key_path"]), d)
     else:
         ss = ib.get("streamSettings") or {}
         st_ = ib.get("settings") or {}
@@ -1431,7 +1447,7 @@ def managed_from_third(name, disc, info):
             return None, "this variant can only be disabled"
         certs = (ss.get("tlsSettings") or {}).get("certificates") or []
         if proto in ("vless-ws-tls", "hysteria2") and certs and certs[0].get("certificateFile") and certs[0].get("keyFile"):
-            copy_pair(base, certs[0]["certificateFile"], certs[0]["keyFile"], d)
+            copy_pair("", owner_path(info, certs[0]["certificateFile"]), owner_path(info, certs[0]["keyFile"]), d)
     if n["proto"] in ("anytls", "hysteria2", "vless-ws-tls"):
         if not os.path.exists(d + "/tls.crt"):
             return None, "the original certificate is not readable"

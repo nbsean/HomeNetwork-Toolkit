@@ -265,8 +265,7 @@ class TestDiscoverScript(unittest.TestCase):
              "HostConfig": {"PortBindings": {}, "RestartPolicy": {"Name": "always"}}},
             {"Id": stopped, "Name": "/stopped-xray", "State": {"Running": False, "Pid": 0},
              "Config": {"Entrypoint": ["xray", "run", "-c", "/data/config.json"], "Cmd": []},
-             "Mounts": [{"Source": os.path.join(self.host, "srv/docker"), "Destination": "/data", "Type": "bind"}],
-             "NetworkSettings": {"Ports": {}}, "HostConfig": {"RestartPolicy": {"Name": "no"}}},
+             "Mounts": [], "NetworkSettings": {"Ports": {}}, "HostConfig": {"RestartPolicy": {"Name": "no"}}},
         ]
         docker_json = os.path.join(self.tmp, "docker.json")
         with open(docker_json, "w") as fh:
@@ -282,6 +281,34 @@ class TestDiscoverScript(unittest.TestCase):
         self.assertEqual(len(cand), 1)
         self.assertEqual(cand[0]["reason"], "stopped_container")
         self.assertEqual(cand[0]["restart"], "no")
+
+    def test_docker_mount_view_reads_certificates_and_skips_homenet_containers(self) -> None:
+        d = os.path.join(self.host, "srv/tls")
+        os.makedirs(d, exist_ok=True)
+        crt = make_cert(d, "edge.hn-t04.invalid")
+        cfg = os.path.join(d, "config.json")
+        self.write_json(cfg, {"inbounds": [{"port": 39103, "protocol": "vless", "settings": {"clients": [{"id": UUID}], "decryption": "none"},
+                                             "streamSettings": {"network": "ws", "security": "tls",
+                                                                "wsSettings": {"path": "/hn-t04", "host": "edge.hn-t04.invalid"},
+                                                                "tlsSettings": {"certificates": [{"certificateFile": "/data/c.pem",
+                                                                                                  "keyFile": "/data/k.pem"}]}}}]})
+        docs = [{"Id": "c" * 64, "Name": "/third-xray", "State": {"Running": True, "Pid": 0},
+                 "Config": {"Entrypoint": ["/usr/local/bin/xray", "run", "-c", "/data/config.json"], "Cmd": [], "Labels": {}},
+                 "Mounts": [{"Source": d, "Destination": "/data", "Type": "bind"}],
+                 "NetworkSettings": {"Ports": {}}, "HostConfig": {"RestartPolicy": {"Name": "no"}}},
+                {"Id": "d" * 64, "Name": "/hn-front", "State": {"Running": True, "Pid": 0},
+                 "Config": {"Entrypoint": ["nginx"], "Cmd": [], "Labels": {"homenet.front": "1"}},
+                 "Mounts": [], "NetworkSettings": {"Ports": {}}, "HostConfig": {"RestartPolicy": {"Name": "no"}}}]
+        docker_json = os.path.join(self.tmp, "docker-tls.json")
+        with open(docker_json, "w") as fh:
+            json.dump(docs, fh)
+        res = self.run_script("", "--vps-id", "29", "--region", "US", env_extra={"HOMENET_DISCOVER_DOCKER": docker_json})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        nodes = self.export_nodes()
+        self.assertEqual(len(nodes), 1, res.stdout)
+        self.assertEqual(nodes[0]["ca_sha256"], leaf_sha256(crt), "the mounted certificate is read through the mount view")
+        self.assertEqual(nodes[0]["protocol"], "vless-ws-tls")
+        self.assertNotIn("hn-front", res.stdout)
 
     def test_shared_config_between_owners_is_a_candidate(self) -> None:
         cfg = self.hy2_config("etc/xray/shared.json", 38444)

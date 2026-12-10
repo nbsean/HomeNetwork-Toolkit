@@ -112,7 +112,7 @@ HOMENET_SERVER="$SERVER" HOMENET_VPS_ID="$VPS_ID" HOMENET_REGION="$REGION" HOMEN
 HOMENET_MAX="$MAX_NODES" HOMENET_OWNERS="$R/var/lib/homenet-deploy/discovered-owners.json" \
 HOMENET_DISCOVERY="$R/var/lib/homenet-deploy/discovery.v2.json" HOMENET_OLD_DISCOVERED="$OUT" \
 HOMENET_DISK_SPEC="$DISK_SPEC" python3 - "$TMP" <<'PY' || rc=$?
-import hashlib, json, os, re, shlex, shutil, subprocess, sys, time
+import hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 
 root = os.environ.get("HOMENET_ROOT", "")
 server = os.environ.get("HOMENET_SERVER", "")
@@ -644,10 +644,31 @@ def docker_obs(alias):
                 argv.append(part)
             elif isinstance(part, list):
                 argv.extend(str(x) for x in part)
+        labels = ((d.get("Config") or {}).get("Labels") or {})
+        if any(str(k).startswith("homenet.") for k in labels):
+            continue                      # homeNet's own containers (node / front)
         mounts = d.get("Mounts") or []
-        if any((m.get("Destination") or "") == "/etc/hn/config.json" for m in mounts):
-            continue                      # homeNet's own Docker node
+        if any((m.get("Destination") or "") == "/etc/hn" or (m.get("Destination") or "").startswith("/etc/hn/")
+               for m in mounts):
+            continue                      # homeNet's own Docker node (state dir mounted at /etc/hn)
         base = ("/proc/%s/root" % pid) if running and pid else ""
+        mounts_map = [{"destination": (m.get("Destination") or ""), "source": (m.get("Source") or "")}
+                      for m in mounts if m.get("Destination") and m.get("Source")]
+        view = ""
+        try:
+            view = tempfile.mkdtemp(prefix="hn-docker-view-")
+            for m in mounts_map:
+                dst = m["destination"].rstrip("/")
+                if not dst:
+                    continue
+                target = view + dst
+                try:
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    os.symlink(m["source"], target)
+                except OSError:
+                    pass
+        except OSError:
+            view = ""
         raw = config_args(argv) or ["/usr/local/etc/xray/config.json", "/etc/xray/config.json"]
         mapped = []
         for c in raw:
@@ -681,8 +702,8 @@ def docker_obs(alias):
                 ports[spec] = str(lst[0].get("HostPort") or "")
         out.append({"source": "docker", "container": cid, "name": name,
                     "state": "running" if running else "stopped", "kind": kind_of(argv, argv[0] if argv else ""),
-                    "base": base, "cfgs": mapped, "cfg_raw": raw, "binary": binary, "ports": ports,
-                    "pid": pid, "mounts": len(mounts),
+                    "base": base, "cfgs": mapped, "cfg_raw": raw, "cfg_container": raw, "binary": binary, "ports": ports,
+                    "pid": pid, "mounts": len(mounts), "mounts_map": mounts_map, "view": view,
                     "restart": str(((d.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name") or "")})
     return out
 
@@ -864,19 +885,17 @@ for o in sobs:
                 "owner": ("systemd", o["unit"]), "state": "running" if o["state"] == "active" else "stopped",
                 "info": {"unit": o["unit"], "cwd": o["cwd"], "unit_path": o.get("unit_path", "")}})
 for o in dobs:
-    if o["state"] == "stopped":
-        candidates.append({"source": "docker", "owner": {"type": "docker", "id": o["container"]},
-                           "name": o["name"], "protocol": "", "port": 0, "reason": "stopped_container",
-                           "restart": o["restart"], "mounts": o["mounts"]})
-        continue
     if not o["cfgs"]:
         candidates.append({"source": "docker", "owner": {"type": "docker", "id": o["container"]},
-                           "name": o["name"], "protocol": "", "port": 0, "reason": "config_not_accessible"})
+                           "name": o["name"], "protocol": "", "port": 0,
+                           "reason": "config_not_accessible" if o["state"] == "running" else "stopped_container",
+                           "restart": o["restart"], "mounts": o["mounts"]})
         continue
-    obs.append({"source": "docker", "kind": o["kind"] or "xray", "base": "", "cfgs": o["cfgs"],
-                "binary": o["binary"], "pid": o["pid"], "owner": ("docker", o["container"]), "state": "running",
+    obs.append({"source": "docker", "kind": o["kind"] or "xray", "base": o["view"] or "", "cfgs": o["cfg_container"],
+                "host_cfgs": o["cfgs"], "mounts_map": o["mounts_map"], "binary": o["binary"], "pid": o["pid"],
+                "owner": ("docker", o["container"]), "state": o["state"],
                 "info": {"name": o["name"], "ports": o["ports"], "mounts": o["mounts"],
-                         "restart": o.get("restart", "")}})
+                         "mounts_map": o["mounts_map"], "restart": o.get("restart", "")}})
 
 seen_obs = set()
 for o in obs:
@@ -885,7 +904,8 @@ for o in obs:
         continue
     seen_obs.add(ok)
     others = []
-    for path, doc in load_json_files(o["base"], o["cfgs"]):
+    parse_base, parse_cfgs = o.get("base", ""), o.get("cfgs", [])
+    for path, doc in load_json_files(parse_base, parse_cfgs):
         gen = singbox_inbounds(doc, o["base"], o["binary"]) if o["kind"] == "sing-box" else xray_inbounds(doc, o["base"], o["binary"], o["kind"])
         for f, skip in gen:
             if skip:
@@ -907,10 +927,24 @@ for o in obs:
                     f["port"] = int(hp)
             ffd = {k: v for k, v in f.items() if k not in ("name", "region")}
             ident = hashlib.sha256(json.dumps(ffd, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
-            full = path if not o["base"] else (o["base"] + path if path.startswith("/") else path)
+            if o["source"] == "docker" and o.get("mounts_map"):
+                full = ""
+                for m in o["mounts_map"]:
+                    d_ = m["destination"].rstrip("/")
+                    if path == d_:
+                        full = m["source"]
+                        break
+                    if d_ and path.startswith(d_ + "/"):
+                        full = m["source"] + path[len(d_):]
+                        break
+                full = full or path
+                base = ""
+            else:
+                full = path if not o["base"] else (o["base"] + path if path.startswith("/") else path)
+                base = o["base"]
             records.append({"f": f, "owner": o["owner"], "cfg": full, "identity": ident, "state": o["state"],
                             "source": o["source"], "kind": o["kind"], "info": o["info"], "others": others,
-                            "base": o["base"]})
+                            "base": base, "mounts_map": o.get("mounts_map") or []})
             if others:
                 pass
 
@@ -981,6 +1015,7 @@ for r in records:
         grp["stopped"].append(r["name"])
     f = {k: str(v) for k, v in r["f"].items()}
     owners["nodes"][r["name"]] = {"group": gid, "kind": r["kind"], "cfg": r["cfg"], "base": r.get("base", ""),
+                                  "mounts_map": r.get("mounts_map") or [],
                                   "port": f.get("port", ""), "protocol": f.get("protocol", ""), "id": r["id"],
                                   "state": r["state"], "owner": {"type": ot, "id": oi}}
     r["fields"] = f
@@ -1003,9 +1038,28 @@ for r in exportable:
     nodes.append(node)
     say("node", r["name"], r["f"]["protocol"], r["f"].get("port", 0), r["source"])
 
+def file_id(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
 scan = disk_scan()
 if scan:
-    candidates.extend(scan.pop("candidates", []))
+    owned = set()
+    for r in records:
+        if r.get("cfg"):
+            owned.add(file_id(r["cfg"]))
+    for v in owners["nodes"].values():
+        if v.get("cfg"):
+            owned.add(file_id(v["cfg"]))
+    owned.discard(None)
+    for c in scan.pop("candidates", []):
+        if c.get("file") and file_id(c["file"]) in owned:
+            continue                       # this file already has a runtime/owner record (bind mounts share the inode)
+        candidates.append(c)
     say("scan", "partial" if scan.get("partial") else "complete", "files=%d" % scan.get("files", 0))
 owners["candidates"] = candidates
 owners["conflicts"] = conflicts
@@ -1020,6 +1074,9 @@ disc = {"schema": "homenet.discovery", "version": 2, "vps_id": vps_id, "region":
                    "fields": r["fields"], "exportable": r in exportable} for r in running + stopped],
         "stopped": [r["name"] for r in stopped], "candidates": candidates, "conflicts": conflicts,
         "scan": scan or {"requested": False}}
+for o in dobs:
+    if o.get("view"):
+        shutil.rmtree(o["view"], ignore_errors=True)
 disc_path = os.environ.get("HOMENET_DISCOVERY", "")
 if disc_path:
     write_json(disc_path, disc)
