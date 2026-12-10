@@ -1,19 +1,25 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # 自有域名证书自动续期：`vps/acme-renew.sh`
 
-v1.3 B3c 起，`vless-ws-tls` 节点使用的自有域名证书可以在 VPS 上由 `acme-renew.sh` 签发并每天检查续期；路由器控制台也已提供「立即续期」（`task_start_acme_renew`）触发同一脚本。脚本只在 VPS 上运行，路由器本身不执行 ACME 客户端。首次签发后会重启宿主机的 `homenet-xray-wstls.service` 并检查；之后的续期（v2.3.2 起）**不重启**：Xray 每小时会重新读取证书文件，所以续期只安装新证书，并在约 70 分钟后由一次性定时器 `homenet-acme-verify.timer` 运行 `acme-renew.sh verify` 检查服务给出的是否已是新证书；不是的话才重启，仍不行就恢复旧证书。引用该证书的 Docker 节点容器（v2.3.0 起）也不重启：sing-box 立即、Xray 在一小时内换用新证书。
+`vps/acme-renew.sh` 仅在 **VPS 侧**运行（路由器本身不执行 ACME 客户端），用于为 `vless-ws-tls` / 自有域名节点签发证书并每天自动检查续期；路由器控制台也可通过「立即续期」（`task_start_acme_renew`）远程触发同一脚本。
 
-*English summary: `acme-renew.sh` runs on the VPS only (via its systemd timer, manual invocation, or the router's `task_start_acme_renew` task). It drives an ACME client that the operator installed (acme.sh or lego), writes the pair to `/etc/homenet-xray/tls/<host>.crt|.key`, on the first issue restarts `homenet-xray-wstls.service`, verifies port ownership and the TLS handshake, and restores the previous pair if that fails. From v2.3.2 a renewal restarts nothing: the unit and any Docker node containers using that certificate load the new pair themselves (sing-box at once, Xray within an hour); a one-shot `homenet-acme-verify.timer` about 70 minutes later checks that the unit serves the new certificate, restarts it only if it does not, and restores the previous pair if the restart fails too. It never downloads a client, never opens firewall ports and never exports ACME account keys.*
+- **首次签发**：写入 `/etc/homenet-xray/tls/<域名>.crt|.key`，重启宿主机旧服务（如有）并做端口与 TLS 握手校验，失败自动回滚。
+- **日常续期不中断（v2.3.2 起）**：默认**不重启服务与 Docker 容器**（sing-box 立即生效，Xray 一小时内重载），约 70 分钟后由一次性定时器 `homenet-acme-verify.timer` 校验新证书是否已生效，仅在未生效时才重启。
+
+*English summary: `acme-renew.sh` runs on the VPS only (via systemd timer, manual CLI, or router `task_start_acme_renew`). It drives an operator-installed ACME client (acme.sh or lego), writes `/etc/homenet-xray/tls/<host>.crt|.key`, and since v2.3.2 renews without restarting services/containers (verified ~70 min later by `homenet-acme-verify.timer`, with automatic rollback on failure). It never downloads clients, opens firewall ports, or exports ACME account keys.*
 
 ## 准备
 
-1. 证书与节点两种顺序都可以，但现在只有一条可行的执行路径：
-   - **先签发**：在 VPS 上运行 `sh acme-renew.sh issue --host <域名> --method dns --dns-provider <插件名>`（DNS 是默认方式，必须给出客户端的 DNS 插件名，例如 acme.sh 的 `dns_cf`、lego 的 `cloudflare`；有 80 端口可用时也可以改用 `--method http`，那时不需要 provider），证书装到 `/etc/homenet-xray/tls/<域名>.crt|.key`；
-   - 然后到控制台「节点管理」新建 `vless-ws-tls` 节点，主机名填同一个域名（Docker 或宿主机方式均可），节点会用这份证书对外服务；
-   - 也可以先建节点再签发证书，但节点首次启动会因为没有证书而失败，签发后需重新启动该节点。
-   > v3.0.0：一键部署入口（`deploy-node.sh --protocol ...`、`homenet vps deploy`、`task_start_vps_deploy`）已退役，不要再用旧命令创建节点；`deploy-node.sh` 只保留 `--remove` / `--uninstall` 两个清理模式。
-2. **自行安装** ACME 客户端：[acme.sh](https://github.com/acmesh-official/acme.sh)（`~/.acme.sh/acme.sh` 或在 `PATH` 中）或 [lego](https://go-acme.github.io/lego/)（在 `PATH` 中）。脚本只检测、从不下载或更新客户端；找不到时退出码非零，并给出安装提示，不改任何文件。
-3. 把脚本复制到 VPS。路由器上的副本在 `/usr/share/homenet/vps/acme-renew.sh`（随 `homenet` 1.0.0-28 起的 IPK 安装），也可以直接从仓库 `vps/acme-renew.sh` 取。
+1. **安装 ACME 客户端（自行准备）**：[acme.sh](https://github.com/acmesh-official/acme.sh)（`~/.acme.sh/acme.sh` 或 `PATH` 中）或 [lego](https://go-acme.github.io/lego/)（`PATH` 中）。脚本只检测、从不下载或更新客户端。
+2. **获取脚本**：从路由器 `/usr/share/homenet/vps/acme-renew.sh` 或仓库 `vps/acme-renew.sh` 复制到 VPS。
+3. **签发证书并创建节点**：
+   - 推荐先在 VPS 上签发证书（DNS-01 为默认方式，例如 acme.sh 用 `dns_cf`、lego 用 `cloudflare`；80 端口可达时可用 `--method http`），装到 `/etc/homenet-xray/tls/<域名>.crt|.key`；
+   - 再到控制台「维护与同步 → 节点管理」新建 `vless-ws-tls` 节点（Docker 或宿主机方式均可），主机名填同一域名；
+   - 先建节点再签发也可以，首次启动会因缺证书失败，签发后重启该节点即可。
+
+::: info v3.0.0 变更
+旧版一键部署入口（`deploy-node.sh --protocol ...`、`homenet vps deploy`、`task_start_vps_deploy`）已退役，请统一在控制台「节点管理」新建节点；`deploy-node.sh` 仅保留 `--remove` / `--uninstall` 清理模式。
+:::
 
 ## 用法
 
@@ -36,47 +42,45 @@ sh acme-renew.sh install-timer
 - **HTTP-01**（`--method http`）：客户端在 tcp/80 上临时监听（acme.sh `--standalone` / lego `--http`）。**80 端口能否从公网访问由管理员负责**：脚本从不修改防火墙，也不检查安全组。
 - **域名前面有 CDN 时，通常必须用 DNS-01**：HTTP-01 的验证请求会先到 CDN，一般到不了 VPS 的 80 端口。
 
-## 与 vless-ws-tls 的关系
+## 证书安装、校验与续期不重启机制
 
-- 证书写入的位置正是 `deploy-node.sh` 中 `tls_cert_hook` 读取的默认路径，因此部署脚本无需任何改动；部署脚本仍只检查证书，从不创建、复制或删除。
-- 安装新证书时先写到同目录的临时文件，再用 `mv` 原子替换。注意证书和私钥是**各自**原子替换，而不是作为一对：两次 `mv` 之间极短的时间内，磁盘上可能是新私钥 + 旧证书。服务只在两个文件都替换完成之后才重启，因此正在运行的服务不受影响；只有恰好在这一瞬间启动的进程可能读到不配对的文件（启动失败后重试即可）。只有当已部署的 `vless-ws-tls` 配置使用的正是这对证书、且字节发生了变化时，才重启 `homenet-xray-wstls.service`，随后执行与部署脚本相同的端口归属检查（`ss -p` 中该端口的 pid 必须等于该单元的 `MainPID`）。
-- 配对与握手检查（`homenet` 1.0.0-31 起）：客户端交出的证书公钥与私钥公钥不一致时拒绝安装，以非零退出，不写文件、不重启、不改状态；重启后除端口归属检查外，还用 `timeout 5 openssl s_client` 与 `127.0.0.1:<端口>`（SNI 为该域名）握手，对端证书须与已安装证书一致（比对 DER 的 sha256，不依赖 CA 信任），不一致或握手失败按下一条处理。`openssl` 与 `timeout` 为必需工具。
-- 重启失败或检查不通过：恢复旧证书对、再次重启，脚本以非零退出码结束，状态记为 `rolled_back`。
-- **续期不重启（v2.3.2 起）**：续期得到新证书时，如果正在运行的服务给出的还是旧证书（即服务正常、只是还没读到新证书），就不重启：旧证书对保留为 `.<域名>.crt.prev` / `.<域名>.key.prev`，并启动一次性定时器 `homenet-acme-verify.timer`（约 70 分钟后，`OnActiveSec=70min`）。到时 `acme-renew.sh verify` 检查：
-  - 服务已给出新证书：删除旧证书对，记录 `wstls.tls`，完成（这是正常情况，全程没有断连）；
-  - 仍是旧证书：重启服务并做端口归属和握手检查，通过即完成；
-  - 重启后仍不通过：恢复旧证书对、再次重启，状态记为 `rolled_back`，以非零退出。
-  续期时服务连旧证书也没给出（例如服务没在运行），仍按原方式立即重启并检查。首次签发（`issue`）也照旧重启。
-  续期后新证书最多晚约一小时生效；续期时旧证书还有约 30 天有效期，所以没有影响。`deploy-node.sh --remove` / `--uninstall` 会一并删除这个定时器和保留的旧证书对。
-- 续期成功并重启后，脚本把新证书对的 sha256 写入部署脚本的 `wstls.tls`（与 `deploy-node.sh` 相同的格式），之后同一证书对的部署不会再次重启服务。
-- **与部署同时运行**：见下文“部署与续期的并发”。
-- 客户端失败：已安装的证书不变，状态记为 `client_failed`。
-- **`renew --force` 后回滚不会自愈**：对**未到期**的证书执行 `renew --force` 时若发生上面的回滚（`rolled_back`），旧证书仍在有效期内超过 `--days`，此后定时器的 `renew` 判为未到期（`not_due`）而不再安装新证书。新签发的证书留在客户端目录中未被使用。需要时再次手动执行 `renew --force`（注意 CA 频率限制）。
-- 中断的安装（证书与私钥两次 `mv` 之间被终止）：下次运行先检查已安装的证书与私钥是否配对，不配对时从 `.prev` 恢复上一对；仍不配对则视为到期并续期。
+### 原子替换与配对校验
+- 证书与私钥写入同目录临时文件后各自 `mv` 原子替换（路径 `/etc/homenet-xray/tls/<域名>.crt|.key`）。
+- 写入前先核对证书与私钥公钥一致（不一致直接失败退出，不写文件、不重启）；需要 `openssl` 与 `timeout`。
+- 若上次安装恰好在两次 `mv` 之间被中断，下次运行会自动检测到不配对并从 `.prev` 恢复（仍不配对则触发续期）。
 
-## 部署与续期的并发
+### 续期不重启（v2.3.2 起）
+- 续期得到新证书且当前服务仍在正常给出旧证书时，**不重启服务**：保留旧对为 `.<域名>.crt.prev` / `.key.prev`，并启动 70 分钟后的一次性定时器 `homenet-acme-verify.timer` 运行 `acme-renew.sh verify`：
+  - **已给出新证书**（常态，全程不断连）：删除 `.prev` 并记录 `wstls.tls`，完成；
+  - **仍是旧证书**：重启服务并校验端口归属（`ss -p` 匹配 `MainPID`）与本地 TLS 握手（`127.0.0.1:<端口>` 证书 DER sha256 一致）；
+  - **重启后仍失败**：恢复旧证书对并再次重启，状态记为 `rolled_back` 并以非零退出。
+- 首次签发（`issue`）或续期时服务未运行，仍立即重启并校验；`deploy-node.sh --remove` / `--uninstall` 会一并清理该定时器与 `.prev` 文件。
 
-`deploy-node.sh` 的部署模式与 `acme-renew.sh` 不共用锁：续期与清理模式（`--remove` / `--uninstall`）共用 `cleanup.lock`，部署模式不持这把锁。路由器一侧所有任务共用 `task.lock`，路由器触发的部署与路由器触发的续期不会同时运行；仍可能重叠的是以下几种情况：
+### 异常与特殊情况
+- **客户端失败**：保留现有证书不变，状态记为 `client_failed`。
+- **`renew --force` 回滚不自愈**：对未到期证书强制续期若触发 `rolled_back`，旧证书因仍在有效期内，后续定时器会判为 `not_due`；需在排查后再次手动 `renew --force`（注意 CA 频控）。
 
-- VPS 上的续期定时器（`homenet-acme-renew.timer`）与路由器触发的部署或前台 CLI 部署；
-- 操作者在 VPS 上手动执行的 `deploy-node.sh` 与任一续期。
+<details>
+<summary>历史说明：旧版 deploy-node.sh 部署模式与续期并发（v3.0.0 已退役部署模式）</summary>
 
-重叠时可能出现的结果（均不留下损坏的证书对）：
+旧版 `deploy-node.sh` 的清理模式（`--remove` / `--uninstall`）与 `acme-renew.sh` 共用 `/var/lib/homenet-deploy/cleanup.lock`。若在极少数情况下手动并发触发旧脚本与续期定时器，不会留下损坏的证书对；续期校验失败会自动回滚到旧证书并在下次定时续期恢复。
 
-- **部署在续期“重启 → 端口归属 / 握手检查”窗口内也重启了同一单元**：续期的检查可能短暂失败，续期会恢复旧证书对、再次重启并以非零退出（`rolled_back`）。服务仍在运行，只是暂时使用旧证书；下一次定时器运行（或手动 `renew`）会重新安装新证书，可以自愈。例外见上文 `renew --force` 一条。
-- **续期在部署读取证书之后、重启之前替换了证书对**：部署重启后服务加载的是新证书，部署脚本的握手检查比对的是磁盘上的当前证书，因此通过；部署写入 `wstls.tls` 的是它开始时计算的旧摘要，下一次部署会再重启一次单元（无害）。续期成功时也会更新 `wstls.tls`，以最后写入者为准。
-- **部署的握手检查失败**：部署以非零退出，单元保持运行、证书对不变、不记录 `wstls.tls`；修正后重新部署即可。
-
-避免方法：不要在续期定时器的时段内（每日一次，随机延迟最多 1 小时）手动部署；或在部署完成后手动执行一次 `renew`，确认 `last_result`。
+</details>
 
 ## 路由器触发的续期
 
-路由器管理员可在 LuCI 或通过 rpcd 调用 `task_start_acme_renew`（admin 组）触发一次续期：
+路由器管理员可在控制台点击「立即续期」或通过 rpcd 调用 `task_start_acme_renew`（admin 组）：
 
-- 参数（闭集）：`vps_id`（必须在 Nezha 白名单中，否则 `E_NOT_FOUND`）、`host`（可选；省略时用已签发的域名；必须符合域名规则，且是该 VPS 缓存导出中 `vless-ws-tls` 节点的 `host`，否则 `E_VALIDATION`，路径 `host`）、`force`（布尔，即 `renew --force`，仅供手动使用）、`deploy_pat`（一次性部署令牌，经管道传给任务进程，从不写入任务文件）。**没有 `confirm`**：续期不破坏现有配置（新证书对不完整时保留旧证书对）。
-- 过程与「节点管理」任务相同的前三步：令牌权限预检、上传本脚本（sha256 校验）到 `/var/lib/homenet-deploy/acme-renew.sh`、执行固定命令 `acme-renew.sh renew [--host '<域名>'] [--force]`。不拉取、不导入、不同步、不应用。
-- 结果 `VPS_RENEW_OK`，`result` 为 `{renewed, not_after, fingerprint_match, fingerprint, last_result}`：`fingerprint` 是已安装证书链第一张（服务器证书）sha256 的前 16 位十六进制；`fingerprint_match` 表示路由器上该域名的 `vless-ws-tls` 节点所设的 `ca_sha256` 是否都在新证书链中（`null` = 没有节点设置 `ca_sha256`；`false` = 该节点在重新设置指纹前握手会失败）。失败为 `VPS_RENEW_FAILED`。
-- 锁：任务进程持有自己的 `vps-renew.lock`，与部署 / 清理的锁互不相同；所有任务仍共用 `task.lock`（同一时间只运行一个任务）。VPS 上续期与清理仍共用 `cleanup.lock`。
+| 参数 | 说明 |
+|---|---|
+| `vps_id` | 必须在 Nezha 白名单内（否则 `E_NOT_FOUND`） |
+| `host` | 可选（省略则用已签发域名）；须符合域名规则且存在于该 VPS 缓存导出的 `vless-ws-tls` 节点中 |
+| `force` | 布尔值，对应 `renew --force`（仅供手动强制使用） |
+| `deploy_pat` | 一次性部署令牌，经匿名管道传入任务进程，不落盘 |
+
+- **执行流程**：与「节点管理」共用前三步——令牌预检 → 上传并校验 `acme-renew.sh` → 执行 `acme-renew.sh renew [--host '<域名>'] [--force]`。不拉取、不导入、不同步、不应用；无需 `confirm`。
+- **返回结果**：成功为 `VPS_RENEW_OK`（`{renewed, not_after, fingerprint_match, fingerprint, last_result}`，其中 `fingerprint` 为服务器证书 sha256 前 16 位，`fingerprint_match=false` 表示路由器上配置的 `ca_sha256` 需更新）；失败为 `VPS_RENEW_FAILED`。
+- **锁**：路由器侧持 `vps-renew.lock` + 全局 `task.lock`；VPS 侧与清理共用 `cleanup.lock`。
 
 ## 定时器
 

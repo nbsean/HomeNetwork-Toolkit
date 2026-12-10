@@ -58,8 +58,16 @@
 |---|---|
 | `name` | `^[a-z0-9_]{1,24}$` |
 | `region` | `HK` `TW` `JP` `SG` `US` `KR` `GB` `DE` 之一 |
-| `protocol` | 只允许 `vless-reality`、`anytls`、`hysteria2` 或 `vless-ws-tls`（v1.3 B2） |
-| 其余字段 | 与路由器 vault 的 `node` 凭据字段完全一致：`vless-reality` 需要 `server` `port` `uuid` `public_key`，可选 `short_id` `sni` `fingerprint` `flow` `mlkem`（`on` / `off`，缺省为 `on`：Xray 26.9.8 起的 REALITY 服务端要求客户端携带 X25519MLKEM768 密钥交换，需要代理内核 1.19.9 及以上；仅很老的 Xray 1.8 服务端需要 `off`）；`anytls` 需要 `server` `port` `password`，可选 `sni` `fingerprint`；`hysteria2` 需要 `server` `port` `password` `fingerprint`（证书 DER 的 SHA-256，64 位小写十六进制），可选 `sni` `up` `down`；`vless-ws-tls` 需要 `server` `port` `uuid` `host` `path`（以 `/` 开头的请求路径）`transport`（`ws` 或 `xhttp`），可选 `sni` `fingerprint`（见 [vless-ws-tls.md](vless-ws-tls.md)）。`server` 不接受带 zone 的 IPv6（如 `fe80::1%eth0`）。出现未知字段即拒绝 |
+| `protocol` | 只允许 `vless-reality`、`anytls`、`hysteria2` 或 `vless-ws-tls` |
+
+按协议区分的其余字段（与路由器 vault 的 `node` 凭据字段完全一致；`server` 不接受带 zone 的 IPv6 如 `fe80::1%eth0`；出现未知字段即整体拒绝）：
+
+| 协议 | 必填字段 | 可选字段与说明 |
+|---|---|---|
+| `vless-reality` | `server` `port` `uuid` `public_key` | `short_id` `sni` `fingerprint` `flow` `mlkem`（`on`/`off`，缺省 `on`：Xray 26.9.8+ 需内核 ≥ 1.19.9，仅老旧 Xray 1.8 需设 `off`） |
+| `anytls` | `server` `port` `password` | `sni` `fingerprint` |
+| `hysteria2` | `server` `port` `password` `fingerprint`（证书 DER SHA-256，64 位小写十六进制） | `sni` `up` `down` |
+| `vless-ws-tls` | `server` `port` `uuid` `host` `path`（以 `/` 开头）`transport`（`ws` 或 `xhttp`） | `sni` `fingerprint`（详见 [vless-ws-tls.md](vless-ws-tls.md)） |
 
 ## 3. `nodes_sha256` 算法
 
@@ -127,17 +135,24 @@ doc["nodes_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
 >
 > `vps/deploy-node.sh` 仍随包发布，但只保留 `--remove` / `--uninstall` 两个清理模式；路由器删除既有的一键宿主机节点时仍会上传并执行它（`--remove <proto> --vps-id <id>`）。本节其余内容已随入口一起删除。
 
-## 8. 手动清理（VPS 侧 `deploy-node.sh --remove` / `--uninstall`）
+## 8. 清理旧版一键节点（VPS 侧 `deploy-node.sh --remove` / `--uninstall`）
 
-部署脚本还提供两个**仅限操作员在 VPS 上手动执行**的清理模式（路由器从不发送这些参数，LuCI 暂不暴露；脚本经 `fs.write` 固定在 `/var/lib/homenet-deploy/deploy-node.sh`）：
+`deploy-node.sh`（位于 `/var/lib/homenet-deploy/deploy-node.sh`）保留两个清理模式，供路由器删除旧版一键宿主机节点时自动调用，或在 VPS 上手动执行：
 
-- `deploy-node.sh --remove vless-reality|hysteria2|vless-ws-tls [--vps-id ID]`：按协议移除单个节点。先在需要时执行第 7 节的旧导出迁移（当 `node.migrating` 存在或没有任何 `node.<协议>.json` 时，把导出中的节点原样写成各协议状态，避免丢失另一协议节点），再 `systemctl stop` / `disable` 并删除**恰好**该协议的单元（只碰 `homenet-xray-reality.service` / `homenet-xray-hy2.service` / `homenet-xray-wstls.service` 中对应的这一个单元名，从不使用通配符或其它单元），用剩余协议状态原子重建 `nodes.v1.json`（临时文件 + `chmod 600` + `mv`，`nodes_sha256` 与部署路径一致；`vps_id` 取自已校验的现有导出或 `--vps-id`；**最后一个节点时删除导出文件**而不是写入空数组，因为 schema 要求 1–16 个节点），最后删除该协议的配置、凭据与状态文件（含脚本自身产生的 `.bak` / `.tmp`）。只要另一协议仍在部署，共享的 Xray 二进制、`xray.installed`、脚本与目录都保留。幂等：协议已不存在时输出「nothing to remove」并返回 0，不改任何文件（含 mtime）。重复给出 `--vps-id` 报错 `duplicate --vps-id`（退出码 1，不改任何文件）。
-- `deploy-node.sh --uninstall`：对每个协议各执行一次 `--remove`（同样的安全顺序），再删除其余托管文件（`/usr/local/lib/homenet-xray/{xray,xray.new}`、`/etc/homenet-export/nodes.v1.json(.tmp)`、状态目录里的 `deploy-node.sh`、旧版 `deploy-vless-reality.sh`、`xray.installed`、`node.migrating`、`.dl.*`、清理锁及中断回收遗留的 `cleanup.lock.stale.*`），最后对 `/var/lib/homenet-deploy`、`/etc/homenet-xray`、`/etc/homenet-export`、`/usr/local/lib/homenet-xray` 逐个 `rmdir`，**仅在目录为空时删除**；有未托管文件残留时保留目录并报告（绝不 `rm -rf` 顶层目录）。重复执行返回 0、无操作。
-- 两个模式都持有一把**排它锁**（状态目录内用 `mkdir` 原子创建的锁目录，内含 pid；pid 已死的陈旧锁通过 `mv` 原子改名后回收——只有一个清理能改名成功，且改名后的锁仍须带着先前观察到的同一个死 pid，否则报错退出：放回时先用 `mkdir` 新建锁目录再移回 pid 文件，从不把目录 `mv` 到已存在的锁目录里（那样会嵌套），`mkdir` 失败说明已有更新的锁，被改名的旧锁直接删除；活的锁直接报错退出且不改任何文件；pid 文件缺失、为空或不是数字的锁视为被占用，同样报错退出，确认没有清理在运行后由操作员手动删除该锁目录；释放时只删除仍写着自身 pid 的锁）。**不得在路由器触发的部署进行期间运行清理，也不得同时运行两个清理**（锁只串行化清理，部署路径不取锁）。
-  - 已知竞态（本来就禁止的用法）：三个及以上清理同时回收同一把陈旧锁时，极少数情况下两个清理可能都认为自己持有锁。因此**任何时候都不要并发运行清理**。
-  - 若这种竞态留下一个没有 pid 文件的空 `cleanup.lock` 目录，之后的清理都会以「no valid pid」拒绝执行；确认没有清理在运行后，由操作员手动删除该目录即可（如 `rmdir /var/lib/homenet-deploy/cleanup.lock`）。
-- 清理**从不修改防火墙**（不调用 `ufw` / `nft` / `iptables` / `ip6tables` / `firewall-cmd`，即使只读），也不会关闭已手工放行的端口；只删除本脚本家族创建的文件，不触碰其它单元或文件（如 `xray.service`、`xray@.service`、`/usr/local/bin/xray`、`/etc/xray/*`）。
-- **路由器侧的已导入节点 / LKG 缓存不会被清理**：`--remove` / `--uninstall` 只改 VPS。已通过 `nezha_import` 导入该节点的凭据与意图、以及拉取的 LKG 缓存仍留在路由器上，需要时在 LuCI 中手动删除该节点后再 `sync` / `apply`。
+### `--remove vless-reality|hysteria2|vless-ws-tls [--vps-id ID]`
+- 精确停止、禁用并删除该协议对应的单个 systemd 单元（仅限 `homenet-xray-reality/hy2/wstls.service`，不用通配符）。
+- 用剩余协议状态原子重建 `nodes.v1.json`（`chmod 600` + `mv`）；移除**最后一个节点时删除导出文件**（schema 要求 1–16 个节点）。
+- 删除该协议的配置、凭据与状态文件；只要仍有其他旧协议存在，共享的 Xray 二进制与目录均保留。
+- **幂等**：协议已不存在时输出 `nothing to remove` 并返回 0，不改任何文件；重复传 `--vps-id` 报错 `duplicate --vps-id`（退出码 1）。
+
+### `--uninstall`
+- 按协议依次执行 `--remove`，再删除共享的旧版托管文件（`/usr/local/lib/homenet-xray/xray*`、导出文件、脚本与状态文件）。
+- 对 `/var/lib/homenet-deploy`、`/etc/homenet-xray`、`/etc/homenet-export`、`/usr/local/lib/homenet-xray` 逐个 `rmdir`（**仅空目录才删除**，有未托管文件时保留并报告，绝不 `rm -rf`）。重复执行返回 0。
+
+### 锁与安全边界
+- **排它锁**：两种清理模式共用 `/var/lib/homenet-deploy/cleanup.lock`（`mkdir` 原子锁目录 + pid 校验；死进程陈旧锁通过原子改名回收，活锁或缺失有效 pid 时直接报错退出）。**任何时候都不要并发运行多个清理**；若极端竞态留下空锁目录导致报错 `no valid pid`，确认无清理进程后执行 `rmdir /var/lib/homenet-deploy/cleanup.lock` 即可。
+- **不动防火墙与其他程序**：从不调用 `ufw` / `nft` / `iptables` / `firewall-cmd`，不触碰非本脚本创建的单元或 `/etc/xray/*`。
+- **仅作用于 VPS**：手动执行 `--remove` / `--uninstall` 不会清理路由器上已导入的节点或缓存，需在控制台删除对应节点后再「检查并生效」。
 
 ---
 
