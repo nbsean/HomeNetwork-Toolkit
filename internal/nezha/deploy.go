@@ -17,9 +17,10 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
-// One-click VPS deploy (T-C V2-5). The deploy state machine runs in the
-// __task-run process with a one-time operator token (deploy PAT) that
-// arrives through an anonymous pipe and lives only in a byte slice:
+// Shared Nezha task state machine (T-C V2-5). It runs in the __task-run
+// process with a one-time operator token (the deploy PAT) that arrives
+// through an anonymous pipe and lives only in a byte slice. The same stages
+// serve the node-management, discovery, renewal and cleanup actions:
 //
 //  1. meta.whoami + tools/list with the deploy PAT: the token must be
 //     limited to exactly the target server and hold nezha:server:exec and
@@ -28,9 +29,9 @@ import (
 //  2. fs.write of the packaged script to the staging name RemoteScript +
 //     StageSuffix (0700) and a sha256 check of the panel's reply (on a
 //     mismatch the staging file is removed and nothing is renamed).
-//  3. server.exec of installPrefix (mv -f onto RemoteScript) followed by
-//     the compile-time command template deployCommand; every argument is
-//     a whitelisted request field, shell-quoted.
+//  3. server.exec of installPrefix (mv -f onto RemoteScript) followed by a
+//     compile-time command template (one per mode, see renderCommand); every
+//     argument is a whitelisted request field, shell-quoted.
 //  4. (VPS side) the script writes ExportPath.
 //  5. the deploy PAT is cleared; the persisted read-only PAT pulls the
 //     export back through Pull (schema + sha256 checked LKG cache). With
@@ -104,8 +105,9 @@ var (
 	reDeployHost = regexp.MustCompile(`^[a-zA-Z0-9.-]{3,128}$`)
 )
 
-// DeployRequest is the validated whitelist of task_start_vps_deploy, and
-// with Mode set (B4) of task_start_vps_cleanup (cleanup.go).
+// DeployRequest is the validated whitelist of the Nezha task methods: node
+// management (`nodes.go`), discovery (`discover.go`), renewal (`renew.go`) and
+// cleanup (`cleanup.go`). The retired one-click deploy mode has no request shape.
 type DeployRequest struct {
 	VPSID, Port                                 int
 	Protocol, SNI, Dest, NodeName, Region, Mode string
@@ -240,7 +242,8 @@ func ParseDeployParams(p map[string]string) (DeployRequest, bool) {
 // shellQuote single-quotes s for /bin/sh.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// renderCommand fills deployCommand; ok=false for an invalid request.
+// renderCommand builds the fixed stage-3 command of the request's mode;
+// ok=false for an invalid request or a mode without a command.
 func renderCommand(r DeployRequest) (string, bool) {
 	if r.Validate() != "" {
 		return "", false

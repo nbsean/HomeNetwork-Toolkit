@@ -32,7 +32,7 @@ func (r DeployRequest) validateCleanup() string {
 	case r.Mode != CleanupRemove:
 		return "mode"
 	default:
-		if _, ok := lookupProto(r.Protocol); !ok {
+		if !knownProto(r.Protocol) {
 			return "protocol"
 		}
 	}

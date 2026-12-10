@@ -11,14 +11,10 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 )
 
-// T-C V2-5: one-click deploy state machine against a synthetic panel.
+// Shared stage machine against a synthetic panel (node management, discovery,
+// renewal, cleanup). The v3.0.0 retired one-click deploy cases were removed.
 
 var deployTok = "nzp_" + "DEPLOYCANARY0005abcdefgh"
-
-func goodReq() DeployRequest {
-	return DeployRequest{VPSID: 7, Port: 443, Protocol: DeployProtocol, SNI: "www.example.com",
-		Dest: "www.example.com:443", NodeName: "jp1", Region: "JP"}
-}
 
 // deployPanel answers the deploy calls (deploy PAT) and records them.
 type deployPanel struct {
@@ -155,8 +151,4 @@ func mustCmd(t *testing.T, r DeployRequest) string {
 		t.Fatal("render")
 	}
 	return c
-}
-
-func hy2Req() DeployRequest {
-	return DeployRequest{VPSID: 7, Port: 8443, Protocol: DeployHy2, NodeName: "jp2", Region: "JP"}
 }

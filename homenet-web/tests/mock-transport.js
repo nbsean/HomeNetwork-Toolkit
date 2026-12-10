@@ -213,12 +213,6 @@ module.exports = function (ApiError) {
         { phase: '读取白名单服务器', log: '[nezha] server.list 3 · whitelist 3' },
         { phase: '刷新缓存', log: '[nezha] lkg cache updated' }], final_phase: '拉取完成',
         result: () => ({ servers: 3 }), onDone: () => { nezha.lkg_at = '2026-12-03 11:02'; } }),
-      task_start_vps_deploy: (p) => ({ duration_ms: 4200, timeout_s: 600, sim_scale: 20, steps: [
-        { phase: '校验参数与一次性 PAT', log: '[deploy] vps=#' + p.vps_id + ' protocol=' + p.protocol },
-        { phase: p.acme ? '签发 ACME 证书' : '准备 TLS / Reality 参数', log: p.acme ? '[deploy] acme http-01 for ' + (p.domain || 'example.invalid') + ' ok' : '[deploy] tls params ready' },
-        { phase: '安装并启动服务', log: '[deploy] service active' },
-        { phase: '回读候选节点', log: '[deploy] candidate node ready (not applied)' }],
-        final_phase: '部署完成（未自动应用）', result: () => ({ candidate_node: 'vps' + p.vps_id + '_' + p.protocol }) }),
       task_start_vps_cleanup: (p) => ({ duration_ms: 3000, timeout_s: 300, sim_scale: 10, steps: [
         { phase: '核对 VPS ID 与模式', log: '[cleanup] vps=#' + p.vps_id + ' mode=' + p.mode },
         { phase: p.mode === 'uninstall' ? '停止并卸载服务与二进制' : '停止服务并移除配置', log: '[cleanup] ' + p.mode + ' done' },
@@ -293,7 +287,6 @@ module.exports = function (ApiError) {
       if (backend === 'v13') return;
       const v13only = { task_start_vps_cleanup: 1, task_start_acme_renew: 1 };
       if (v13only[method]) throw new ApiError('E_NOT_FOUND', 'method not found on this backend', { ref: method });
-      if (method === 'task_start_vps_deploy' && /cdn/.test(params.protocol || '')) throw new ApiError('E_INVALID_PARAM', 'protocol not supported', { param: 'protocol' });
       if (method === 'secret_set' && params.ref === 'nezha.ca_fingerprint') throw new ApiError('E_INVALID_PARAM', 'unknown ref', { param: 'ref' });
     }
 

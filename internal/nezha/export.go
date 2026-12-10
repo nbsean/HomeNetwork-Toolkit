@@ -18,7 +18,7 @@ import (
 )
 
 // homenet.node-export v1 (docs/nezha-export.md). The VPS side writes it to
-// ExportPath (the same path the one-click deploy writes); this side reads
+// ExportPath (the path the legacy one-click deploy wrote); this side reads
 // it through fs.read only. Anything outside the closed schema, any private
 // key, ACME or certificate material, a non-whitelisted protocol or a
 // nodes_sha256 mismatch rejects the whole file.

@@ -7,7 +7,7 @@
 
 | 项 | 值 |
 |---|---|
-| VPS 侧路径 | `/etc/homenet-export/nodes.v1.json`（固定常量，不可配置；VPS 一键部署也写这个路径） |
+| VPS 侧路径 | `/etc/homenet-export/nodes.v1.json`（固定常量，不可配置；旧版一键部署也写这个路径） |
 | 文件权限 | `0600`，属主为运行 Nezha agent 的用户（agent 需能读取） |
 | 上限 | 64 KiB（65,536 字节），超过即整体拒绝 |
 | 编码 | UTF-8 JSON，只允许可打印 ASCII 与换行/制表符 |

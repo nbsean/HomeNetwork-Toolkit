@@ -74,7 +74,7 @@ sh acme-renew.sh install-timer
 路由器管理员可在 LuCI 或通过 rpcd 调用 `task_start_acme_renew`（admin 组）触发一次续期：
 
 - 参数（闭集）：`vps_id`（必须在 Nezha 白名单中，否则 `E_NOT_FOUND`）、`host`（可选；省略时用已签发的域名；必须符合域名规则，且是该 VPS 缓存导出中 `vless-ws-tls` 节点的 `host`，否则 `E_VALIDATION`，路径 `host`）、`force`（布尔，即 `renew --force`，仅供手动使用）、`deploy_pat`（一次性部署令牌，经管道传给任务进程，从不写入任务文件）。**没有 `confirm`**：续期不破坏现有配置（新证书对不完整时保留旧证书对）。
-- 过程与一键部署相同的前三步：令牌权限预检、上传本脚本（sha256 校验）到 `/var/lib/homenet-deploy/acme-renew.sh`、执行固定命令 `acme-renew.sh renew [--host '<域名>'] [--force]`。不拉取、不导入、不同步、不应用。
+- 过程与「节点管理」任务相同的前三步：令牌权限预检、上传本脚本（sha256 校验）到 `/var/lib/homenet-deploy/acme-renew.sh`、执行固定命令 `acme-renew.sh renew [--host '<域名>'] [--force]`。不拉取、不导入、不同步、不应用。
 - 结果 `VPS_RENEW_OK`，`result` 为 `{renewed, not_after, fingerprint_match, fingerprint, last_result}`：`fingerprint` 是已安装证书链第一张（服务器证书）sha256 的前 16 位十六进制；`fingerprint_match` 表示路由器上该域名的 `vless-ws-tls` 节点所设的 `ca_sha256` 是否都在新证书链中（`null` = 没有节点设置 `ca_sha256`；`false` = 该节点在重新设置指纹前握手会失败）。失败为 `VPS_RENEW_FAILED`。
 - 锁：任务进程持有自己的 `vps-renew.lock`，与部署 / 清理的锁互不相同；所有任务仍共用 `task.lock`（同一时间只运行一个任务）。VPS 上续期与清理仍共用 `cleanup.lock`。
 

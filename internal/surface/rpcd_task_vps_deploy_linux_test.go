@@ -13,8 +13,9 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/nezha"
 )
 
-// T-C V2-5: task_start_vps_deploy through the real `__rpcd call` path, the
-// detached `__task-run <id> --pat-fd=4` runner and a fake curl on PATH.
+// T-C V2-5: the shared rpcd VPS task entry (`task_start_*`) through the real
+// `__rpcd call` path, the detached `__task-run <id> --pat-fd=4` runner and a
+// fake curl on PATH.
 // The deploy PAT canary is assembled at run time; it must have zero hits
 // in every file, argv, environment and reply (V25 negative #1).
 

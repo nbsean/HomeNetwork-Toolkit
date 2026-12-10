@@ -48,7 +48,7 @@ const (
 	kindInt
 	kindObject
 	kindArray // T-C V2-4: nezha_import nodes
-	kindBool  // T-C V2-5: task_start_vps_deploy auto_import
+	kindBool  // boolean parameter (e.g. renew force, web config enabled)
 )
 
 type paramSpec struct {
