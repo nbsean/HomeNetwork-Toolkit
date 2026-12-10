@@ -74,8 +74,8 @@
   function subLine(id) {
     if (!hasCap('sub_update')) return '';
     const st = S.subStatus;
-    if (!st) return '';
-    if (!st.available) return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '"><span class="pill">状态暂不可读</span> 代理内核未运行或控制器不可达</div>';
+    /* v2.4.5: keep the row when the first read failed, so the poll can fill it in later */
+    if (!st || !st.available) return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '"><span class="pill">状态暂不可读</span> 代理内核未运行或控制器不可达</div>';
     const s = (st.subs || []).find(x => x.id === id);
     if (!s) return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '"><span class="pill amber">尚未生效</span> 保存并生效后才会拉取这个订阅</div>';
     const pills = [], parts = [];
@@ -112,7 +112,7 @@
   async function subRefresh() {
     if (!hasCap('sub_update') || subPollBusy || document.hidden) return;
     if (S.activeTask && S.activeTask.state === 'running') return;
-    if (!document.querySelector('.sub-status')) return;      // the routes page is not on screen
+    if (S.route !== 'routes') return;                        // the routes page is not on screen
     if (!H.api.isAuthed() || !S.draft) return;
     subPollBusy = true;
     try {
@@ -124,7 +124,7 @@
         if (el && html) el.outerHTML = html;
       });
     } catch (_) { /* transient: the next tick retries */ }
-    subPollBusy = false;
+    finally { subPollBusy = false; }                         // one bad read must not stop the poll
   }
   function subPollStart() { if (!subPoll) subPoll = setInterval(subRefresh, SUB_POLL_MS); }
   function subPollStop() { if (subPoll) { clearInterval(subPoll); subPoll = 0; } }

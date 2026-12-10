@@ -420,6 +420,7 @@
           const r = authResolve; authResolve = null;
           renderSession();
           if (!isRelogin) await loadAll();
+          if (H.subPollStart) H.subPollStart();   /* v2.4.5: logout stopped the subscription poll */
           if (r) r(true);
         } catch (e) {
           btn.disabled = false; btn.textContent = isRelogin ? '重新登录并重试' : '登录';
