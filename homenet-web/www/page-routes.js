@@ -108,27 +108,40 @@
      activity so rpcd's 5 min idle session timeout still works when the page is left unattended. */
   const SUB_POLL_MS = 45000, SUB_IDLE_MS = 240000;
   let subPoll = 0, subPollBusy = false, subActiveAt = Date.now(), subAuthDead = false, subEpoch = 0;
+  let subFails = 0, subLastOk = 0;   // v3.0.x: remember when the console last read the status
+  function hhmm(ts) { const d = new Date(ts), z = (n) => (n < 10 ? '0' : '') + n; return z(d.getHours()) + ':' + z(d.getMinutes()); }
+  function subStale() {
+    const el = $('subStale');
+    if (!el) return;
+    const show = subFails >= 2 && subLastOk > 0 && !document.hidden && S.route === 'routes';
+    el.style.display = show ? '' : 'none';
+    if (show) el.textContent = '当前显示的是 ' + hhmm(subLastOk) + ' 读取的状态';
+  }
   async function subRefresh() {
     if (!hasCap('sub_update') || subPollBusy || subAuthDead || document.hidden) return;
     if (Date.now() - subActiveAt >= SUB_IDLE_MS) return;     // unattended: let the rpcd session expire naturally
     if (S.activeTask && S.activeTask.state === 'running') return;
     if (S.route !== 'routes') return;                        // the routes page is not on screen
     if (!H.api.isAuthed() || !S.draft) return;
+    if (!subLastOk && S.subStatus) subLastOk = S.subReadAt || Date.now();   // the initial load is a read too
     const ep = subEpoch;
     subPollBusy = true;
     try {
       const st = await H.api.query('sub_status', null, { silent: true });
       if (ep !== subEpoch) return;                           // finished after logout / re-login
       S.subReadAt = Date.now();
-      if (!st || st.available === false) return;             // keep the last readable numbers
+      if (!st || st.available === false) { subFails++; subStale(); return; }   // keep the last readable numbers
+      subFails = 0; subLastOk = Date.now();
       S.subStatus = st;
       (S.draft.subs || []).forEach(ap => {
         const el = $('subSt_' + ap.id), html = subLine(ap.id);
         if (el && html) el.outerHTML = html;
       });
+      subStale();
     } catch (e) {
       if (ep !== subEpoch) return;                           // stale failure from an earlier session
       S.subReadAt = Date.now();
+      subFails++; subStale();
       if (e && e.code === 'E_AUTH') subAuthDead = true;      // wait for a user-initiated action to ask for re-login
     }
     finally { if (ep === subEpoch) subPollBusy = false; }    // one bad read must not stop the poll
@@ -143,9 +156,10 @@
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
     subActiveAt = Date.now();
+    subStale();
     if (subActiveAt - (S.subReadAt || 0) >= SUB_POLL_MS) subRefresh();
   });
-  function subPollStart() { ++subEpoch; subPollBusy = false; subActiveAt = Date.now(); subAuthDead = false; if (!subPoll) subPoll = setInterval(subRefresh, SUB_POLL_MS); }
+  function subPollStart() { ++subEpoch; subPollBusy = false; subActiveAt = Date.now(); subAuthDead = false; subFails = 0; subLastOk = 0; if (!subPoll) subPoll = setInterval(subRefresh, SUB_POLL_MS); }
   function subPollStop() { ++subEpoch; subPollBusy = false; if (subPoll) { clearInterval(subPoll); subPoll = 0; } }
   subPollStart();
   function subUpdate(id) {
@@ -206,7 +220,7 @@
                   '<div class="item-actions">' + (hasCap('sub_update') ? '<button type="button" class="btn ghost sm btn-sub-update" data-id="' + esc(ap.id) + '"' + (subBusy() ? ' disabled' : '') + '>立即更新</button>' : '') +
                   '<button type="button" class="btn ghost sm btn-edit-ap" data-idx="' + i + '">编辑</button>' +
                   '<button type="button" class="btn ghost danger-text sm btn-del-ap" data-idx="' + i + '">删除</button></div></div>';
-              }).join('') + '</div>') +
+              }).join('') + '</div>' + '<div class="item-meta field-hint" id="subStale" style="display:none;"></div>') +
         '</section>' +
 
         '<section class="card"><div class="card-head"><div><h2 class="card-title">自建节点与落地池</h2>' +

@@ -215,8 +215,8 @@ const STUB_FORMS = {
     { id: 'host', label: L2('宿主机', 'Host'), note: L2('直接安装在系统里，不需要 Docker；每个节点单独端口；升级需重新部署。', 'Installed on the system, no Docker needed; one port per node; upgrade by redeploying.'),
       protocols: [{ id: 'hysteria2', label: L2('Hysteria2', 'Hysteria2'), fields: [FN, FR, FPR] }] }
   ],
-  edit: { 'vless-reality': [Object.assign({}, FPR, { required: false }), { key: 'rotate', type: 'flag', required: false, label: L2('更换凭据（客户端需重新导入）', 'Rotate credentials (clients must import again)') }],
-    'vmess-ws': [Object.assign({}, FPR, { required: false })], 'vless-ws-tls': [Object.assign({}, FPR, { required: false })] }
+  edit: { 'vless-reality': [Object.assign({}, FR, { required: false }), Object.assign({}, FPR, { required: false }), { key: 'rotate', type: 'flag', required: false, label: L2('更换凭据（客户端需重新导入）', 'Rotate credentials (clients must import again)') }],
+    'vmess-ws': [Object.assign({}, FR, { required: false }), Object.assign({}, FPR, { required: false })], 'vless-ws-tls': [Object.assign({}, FR, { required: false }), Object.assign({}, FPR, { required: false })] }
 };
 function subStatus() {
   if (scn.subStatus === 'down') return { available: false, reason: 'controller_unreachable', subs: [], at: NOW };

@@ -2030,6 +2030,97 @@ test('v2.3.0 third-party node: edit warns about the whole group, takes it over f
   expect(imp.p).toEqual({ vps_id: 7, nodes: ['ws1'] });
 });
 
+test('v3.0.x node edit: region stays unless chosen, empty edit starts nothing, ports match the router', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent = await nodeCalls(page);
+  await login(page, { hash: '#/maintenance' });
+  const starts = () => sent.filter((x) => x.m === 'task_start_vps_nodes').length;
+
+  // a port-only edit must not submit the region (the form defaults to "keep")
+  let before = starts();
+  await page.click('.btn-mn-act[data-name="ex_vr_9443"][data-act="edit"]');
+  await expect(page.locator('#mnE_region option').first()).toHaveText('保持原地区');
+  await page.fill('#mnE_port', '9444');
+  await page.fill('#mnPat', NPAT);
+  await page.click('#mnGo');
+  await expect.poll(starts).toBe(before + 1);
+  let call = sent.filter((x) => x.m === 'task_start_vps_nodes').pop()!;
+  expect(call.p).toMatchObject({ action: 'edit', options: { name: 'ex_vr_9443', port: '9444' } });
+  expect(call.p.options).not.toHaveProperty('region');
+
+  // an untouched edit submits nothing at all
+  before = starts();
+  await page.click('.btn-mn-act[data-name="ex_vr_9443"][data-act="edit"]');
+  await page.fill('#mnPat', NPAT);
+  await page.click('#mnGo');
+  await expect(page.locator('#mnErr')).toContainText('没有要修改的内容');
+  expect(starts()).toBe(before);
+  await page.click('.modal-card .modal-close');
+
+  // an explicitly chosen region is sent
+  before = starts();
+  await page.click('.btn-mn-act[data-name="ex_vr_9443"][data-act="edit"]');
+  await page.selectOption('#mnE_region', 'US');
+  await page.fill('#mnPat', NPAT);
+  await page.click('#mnGo');
+  await expect.poll(starts).toBe(before + 1);
+  call = sent.filter((x) => x.m === 'task_start_vps_nodes').pop()!;
+  expect(call.p.options).toEqual({ name: 'ex_vr_9443', region: 'US' });
+
+  // ports: only 443 or 1024-65535 pass the dialog, and the value is kept for correction
+  before = starts();
+  await page.click('.btn-mn-act[data-name="ex_vr_9443"][data-act="edit"]');
+  for (const bad of ['1000', '1023', '65536', '99999']) {
+    await page.fill('#mnE_port', bad);
+    await page.fill('#mnPat', NPAT);
+    await page.click('#mnGo');
+    await expect(page.locator('#mnErr')).toContainText('443 或 1024');
+    await expect(page.locator('#mnE_port')).toHaveValue(bad);
+  }
+  expect(starts()).toBe(before);
+  await page.fill('#mnE_port', '1024');
+  await page.click('#mnGo');
+  await expect.poll(starts).toBe(before + 1);
+  call = sent.filter((x) => x.m === 'task_start_vps_nodes').pop()!;
+  expect(call.p.options).toEqual({ name: 'ex_vr_9443', port: '1024' });
+});
+
+test('v3.0.x VPS removal buttons name the three consequences', async ({ page }) => {
+  await reset(page, { caps: true, disabledNode: true });
+  await login(page, { hash: '#/maintenance' });
+  const removeBtn = (name: string) => page.locator(`.mn-row[data-name="${name}"] .btn-mn-act[data-act="remove"]`);
+  await expect(removeBtn('r1'), 'docker node').toHaveText('删除节点');
+  await expect(removeBtn('ws1'), 'host node').toHaveText('删除节点');
+  await expect(removeBtn('ex_vr_9443'), 'third-party node').toHaveText('停用服务／整组');
+  await expect(removeBtn('k2'), 'disabled record').toHaveText('移除记录');
+  await removeBtn('ex_vr_9443').click();
+  await expect(page.locator('#modalTitle')).toContainText('停用服务／整组 ex_vr_9443');
+  await page.click('.modal-card .modal-close');
+  await removeBtn('k2').click();
+  await expect(page.locator('#modalTitle')).toContainText('移除记录 k2');
+  await page.click('.modal-card .modal-close');
+  await removeBtn('ws1').click();
+  await expect(page.locator('.modal-card .notice')).toContainText('仍在落地池中的会保留并提示');
+});
+
+test('v3.0.x subscription status keeps the last numbers and says when they were read after two failures', async ({ page }) => {
+  await page.clock.install();
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  await page.clock.runFor(10);
+  await expect(page.locator('#subSt_s1')).toContainText('节点 90（在线 80）');
+  await page.request.post('/__ctl/substatus', { data: { mode: 'down' } });
+  await page.clock.runFor(46000);                     // first failed read
+  await page.clock.runFor(45000);                     // second failed read
+  await expect(page.locator('#subSt_s1')).toContainText('节点 90（在线 80）');
+  await expect(page.locator('#subStale')).toBeVisible();
+  await expect(page.locator('#subStale')).toContainText('读取的状态');
+  await page.request.post('/__ctl/substatus', { data: { mode: 'ok' } });
+  await page.clock.runFor(45000);                     // a good read again
+  await expect(page.locator('#subStale')).toBeHidden();
+  await expect(page.locator('#subSt_s1')).toContainText('节点 92（在线 85）');
+});
+
 test('v2.3.2 VPS status unknown is not offline; without a node list the known nodes are listed and importable', async ({ page }) => {
   await reset(page, { caps: true, vps9: true });
   const sent = await nodeCalls(page);
