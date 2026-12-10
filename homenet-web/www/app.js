@@ -516,6 +516,7 @@
     S.web = hasCap('web_config') ? await soft(api.query('web_config'), null) : null;
     S.subStatus = hasCap('sub_update') ? await soft(api.query('sub_status'), null) : null; /* v2.1.3 */
     S.subReadAt = Date.now();
+    if (H.subSyncFresh) H.subSyncFresh(S.subStatus);
   }
   /* v2.4.x: after every refresh the draft follows the saved intent unless the user changed it:
      an untouched draft (equal to the intent read before the refresh) takes the new intent, an

@@ -123,7 +123,7 @@
     if (S.activeTask && S.activeTask.state === 'running') return;
     if (S.route !== 'routes') return;                        // the routes page is not on screen
     if (!H.api.isAuthed() || !S.draft) return;
-    if (!subLastOk && S.subStatus) subLastOk = S.subReadAt || Date.now();   // the initial load is a read too
+    if (!subLastOk && S.subStatus && S.subStatus.available !== false) subLastOk = S.subReadAt || Date.now();   // only a readable initial load counts
     const ep = subEpoch;
     subPollBusy = true;
     try {
@@ -159,6 +159,7 @@
     subStale();
     if (subActiveAt - (S.subReadAt || 0) >= SUB_POLL_MS) subRefresh();
   });
+  function subSyncFresh(st) { if (st && st.available !== false) { subFails = 0; subLastOk = S.subReadAt || Date.now(); } subStale(); }
   function subPollStart() { ++subEpoch; subPollBusy = false; subActiveAt = Date.now(); subAuthDead = false; subFails = 0; subLastOk = 0; if (!subPoll) subPoll = setInterval(subRefresh, SUB_POLL_MS); }
   function subPollStop() { ++subEpoch; subPollBusy = false; if (subPoll) { clearInterval(subPoll); subPoll = 0; } }
   subPollStart();
@@ -340,6 +341,7 @@
       render();
     }));
     document.querySelectorAll('.sel-via').forEach(s => s.addEventListener('change', () => { d.self_pools[Number(s.dataset.idx)].via = s.value; render(); }));
+    subStale();
     if (Date.now() - (S.subReadAt || 0) >= SUB_POLL_MS) subRefresh();
   }
 
@@ -779,5 +781,5 @@
   }
 
 
-  Object.assign(H, { V4_DEFAULTS, GEN_ZH, generalSpec, GEN_DEF, generalValue, generalCard, openGeneral, renderRoutes, RULE_TYPE_ZH, RULE_IP, TARGET_ZH, ruleTargetText, ruleTargets, ruleValueErr, RS_BEH, rsPrivate, rsGuess, rsTarget, ruleSetsCard, wireRuleSets, putRuleSet, openRuleSet, openRuleSetBatch, RF, ruleMatch, rulesCard, openRule, STRAT_ZH, poolInUse, USES, USE_TITLE, usePools, poolUses, useFail, usesBlock, openUse, viaOptions, nodeViaText, fieldErr, openPool, openNode, openEditSub, openAddSub, subRefresh, subPollStart, subPollStop });
+  Object.assign(H, { V4_DEFAULTS, GEN_ZH, generalSpec, GEN_DEF, generalValue, generalCard, openGeneral, renderRoutes, RULE_TYPE_ZH, RULE_IP, TARGET_ZH, ruleTargetText, ruleTargets, ruleValueErr, RS_BEH, rsPrivate, rsGuess, rsTarget, ruleSetsCard, wireRuleSets, putRuleSet, openRuleSet, openRuleSetBatch, RF, ruleMatch, rulesCard, openRule, STRAT_ZH, poolInUse, USES, USE_TITLE, usePools, poolUses, useFail, usesBlock, openUse, viaOptions, nodeViaText, fieldErr, openPool, openNode, openEditSub, openAddSub, subRefresh, subSyncFresh, subPollStart, subPollStop });
 })();
