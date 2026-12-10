@@ -231,7 +231,6 @@ func TestEnvelopeLiveRepliesStrict(t *testing.T) {
 	if au["ok"] != false || au["code"] != "E_USAGE" || au["detail_code"] != "unsupported_method" {
 		t.Fatalf("removed audit RPC must be unsupported: %v", au)
 	}
-	vps := call("task_start_vps_deploy", js(t, vdParams(map[string]any{"port": 80})))
 	cb := newCfgBox(t)
 	cb.seed()
 	cb.ok("intent_set", map[string]any{"base_revision": 0, "intent": minimalIntent()})
@@ -239,7 +238,7 @@ func TestEnvelopeLiveRepliesStrict(t *testing.T) {
 	bad["CANARY"] = 1
 	cfgM, _, _ := cb.call("intent_set", js(t, map[string]any{"base_revision": 1, "intent": bad}))
 	checkEnvelope(t, set, "intent_set", cfgM)
-	for name, m := range map[string]map[string]any{"vps": vps, "cfg": cfgM} {
+	for name, m := range map[string]map[string]any{"cfg": cfgM} {
 		errs := asList(m["errors"])
 		if m["ok"] != false || m["code"] != "E_VALIDATION" || len(errs) == 0 {
 			t.Fatalf("%s: expected E_VALIDATION with errors, got %v / %v", name, m["code"], m["errors"])
@@ -249,9 +248,6 @@ func TestEnvelopeLiveRepliesStrict(t *testing.T) {
 		if env["code"] != "E_VALIDATION" || env["path"] != e0["path"] || env["detail_code"] != e0["code"] {
 			t.Fatalf("%s envelope %v vs errors[0] %v", name, env, e0)
 		}
-	}
-	if vps["envelope"].(map[string]any)["path"] != "port" {
-		t.Fatalf("vps path %v", vps["envelope"])
 	}
 	if n < 40 {
 		t.Fatalf("only %d live replies checked", n)

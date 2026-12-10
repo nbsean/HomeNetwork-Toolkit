@@ -18,11 +18,10 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
-// task_start_vps_deploy (T-C V2-5) and task_start_vps_cleanup (B4,
+// task_start_vps_cleanup (B4,
 // Contract v2), admin group only. This rpcd entry file must not import txn.
 // It validates the closed, typed parameter whitelist, requires the VPS to
-// be in intent.nezha.vps_whitelist, and starts the vps_deploy /
-// vps_cleanup task. The one-time deploy_pat is read as raw bytes from stdin
+// be in intent.nezha.vps_whitelist, and starts the vps_cleanup task. The one-time deploy_pat is read as raw bytes from stdin
 // (never decoded into a Go string), handed to the runner only through an
 // anonymous pipe (task.StartSpec.Secret, fd 4) and overwritten with clear();
 // it never reaches the task file, argv, the environment, a log or a reply.
@@ -37,39 +36,12 @@ import (
 // nothing is applied and router-side nodes are kept (router_nodes_left).
 
 const (
-	vpsDeployMethod   = "task_start_vps_deploy"
 	vpsCleanupMethod  = "task_start_vps_cleanup"
 	vpsRenewMethod    = "task_start_acme_renew"
 	vpsDiscoverMethod = "task_start_vps_discover" // v2.2.0
 	vpsNodesMethod    = "task_start_vps_nodes"    // v2.3.0
 	codeConfirm       = "E_CONFIRM"
 )
-
-// vpsDeployCommon are the deploy keys shared by every protocol; each
-// protocol adds its own closed key set from the nezha dispatch table
-// (nezha.DeployProtoParams: all required strings), see vpsDeploySpec.
-var vpsDeployCommon = map[string]paramSpec{
-	"vps_id": {kindInt, true}, "protocol": {kindString, true}, "port": {kindInt, true},
-	"node_name": {kindString, true}, "region": {kindString, true}, "auto_import": {kindBool, false},
-	"deploy_pat": {kindString, true},
-}
-
-// vpsDeploySpec is the closed parameter whitelist of one deploy request:
-// the common keys plus the required keys of its protocol row (an unknown
-// or non-string protocol gets the union as optional keys, so it still
-// fails as path protocol).
-func vpsDeploySpec(protocol any) map[string]paramSpec {
-	s, _ := protocol.(string)
-	spec := make(map[string]paramSpec, len(vpsDeployCommon)+5)
-	for k, v := range vpsDeployCommon {
-		spec[k] = v
-	}
-	keys, known := nezha.DeployProtoParams(s)
-	for _, k := range keys {
-		spec[k] = paramSpec{kindString, known}
-	}
-	return spec
-}
 
 var vpsCleanupParams = map[string]paramSpec{
 	"vps_id": {kindInt, true}, "mode": {kindString, true}, "protocol": {kindString, false},
@@ -101,17 +73,12 @@ var vpsRenewParams = map[string]paramSpec{
 }
 
 func vpsDeploySignatures() map[string]any {
-	return map[string]any{vpsDeployMethod: map[string]any{
-		"vps_id": 0, "protocol": "string", "port": 0, "sni": "string", "dest": "string",
-		"host": "string", "path": "string", "transport": "string", // B2: vless-ws-tls
-		"node_name": "string", "region": "string", "auto_import": true, "deploy_pat": "string"},
+	return map[string]any{
 		vpsCleanupMethod:  map[string]any{"vps_id": 0, "mode": "string", "protocol": "string", "confirm": "string", "deploy_pat": "string"},
 		vpsRenewMethod:    map[string]any{"vps_id": 0, "host": "string", "force": true, "deploy_pat": "string"},                 // B3b
 		vpsDiscoverMethod: map[string]any{"vps_id": 0, "region": "string", "deploy_pat": "string"},                              // v2.2.0
 		vpsNodesMethod:    map[string]any{"vps_id": 0, "action": "string", "options": map[string]any{}, "deploy_pat": "string"}} // v2.3.0
 }
-
-func callVPSDeploy() int { return callVPSTask(vpsDeployMethod) }
 
 // callVPSTask is the shared rpcd entry of the VPS task methods.
 func callVPSTask(method string) int {
@@ -161,10 +128,6 @@ func callVPSTask(method string) int {
 	})
 }
 
-func parseVPSDeploy(raw []byte) (nezha.DeployRequest, []byte, string, bool) {
-	return parseVPSTask(vpsDeployMethod, raw)
-}
-
 // parseVPSTask applies the typed whitelist of method. ok=false is
 // E_INVALID_PARAM (shape, unknown key, wrong type, non-string session);
 // field names the first value that fails validation (E_VALIDATION, never
@@ -205,8 +168,6 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 		spec = vpsDiscoverParams
 	case vpsNodesMethod: // v2.3.0
 		spec = vpsNodesParams
-	case vpsDeployMethod:
-		spec = vpsDeploySpec(vals["protocol"])
 	}
 	for k, v := range vals {
 		if ps, known := spec[k]; !known || !kindOK(ps.kind, v) {
@@ -227,10 +188,7 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 		}
 		return i
 	}
-	auto, _ := vals["auto_import"].(bool)
-	req := nezha.DeployRequest{VPSID: num("vps_id"), Port: num("port"), Protocol: str("protocol"), SNI: str("sni"),
-		Dest: str("dest"), NodeName: str("node_name"), Region: str("region"), AutoImport: auto,
-		Host: str("host"), Path: str("path"), Transport: str("transport")}
+	req := nezha.DeployRequest{}
 	if method == vpsCleanupMethod {
 		req = nezha.DeployRequest{VPSID: num("vps_id"), Protocol: str("protocol"), Mode: str("mode")}
 		if req.Mode == "" {
@@ -252,6 +210,8 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 			opts[k] = s
 		}
 		req = nezha.NodesRequest(num("vps_id"), str("action"), opts)
+	} else {
+		return nezha.DeployRequest{}, nil, "", false
 	}
 	if f := req.Validate(); f != "" {
 		return req, nil, f, true
@@ -273,8 +233,6 @@ const codePendingTx = "E_PENDING_TX"
 // vpsActionOf is the task action (and action lock) of a request mode.
 func vpsActionOf(mode string) string {
 	switch mode {
-	case "":
-		return "vps_deploy"
 	case nezha.RenewMode:
 		return "vps_renew"
 	case nezha.DiscoverMode: // v2.2.0
@@ -329,7 +287,7 @@ func vpsDeployWhitelisted(id int) string {
 
 // emitVPSValidation is the closed E_VALIDATION envelope (path + code only).
 func emitVPSValidation(path, code string) int {
-	return emitVPSFieldError(vpsDeployMethod, path, code)
+	return emitVPSFieldError(vpsCleanupMethod, path, code)
 }
 
 func emitVPSFieldError(method, path, code string) int {
