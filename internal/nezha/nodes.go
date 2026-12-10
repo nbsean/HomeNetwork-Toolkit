@@ -53,13 +53,13 @@ var nodeActions = map[string][]string{
 	"edit":     {"name", "port", "sni", "dest", "region", "rotate"},
 	"remove":   {"name"},
 	"takeover": {"name"},
-	"restore":  {"name"},
-	"front":    {"port"},
+	"restore":  {"name"}, "ignore": {"name"},
+	"front": {"port"},
 }
 
 var nodeRequired = map[string][]string{
 	"add": {"proto", "name", "region"}, "edit": {"name"}, "remove": {"name"},
-	"takeover": {"name"}, "restore": {"name"}, "front": {"port"},
+	"takeover": {"name"}, "restore": {"name"}, "ignore": {"name"}, "front": {"port"},
 }
 
 // NodeOptions is the closed option map of a nodes request.
