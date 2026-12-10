@@ -98,10 +98,40 @@ class TestDiscoverScript(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def run_script(self, sources: str, *args: str) -> subprocess.CompletedProcess:
+    def run_script(self, sources: str, *args: str, env_extra: dict | None = None) -> subprocess.CompletedProcess:
         env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.out, HOMENET_DISCOVER_SOURCES=sources,
                    PATH=self.tmp + "/bin:" + os.environ.get("PATH", ""))
+        if env_extra:
+            env.update(env_extra)
         return subprocess.run(["sh", SCRIPT] + list(args), env=env, capture_output=True, text=True, timeout=60)
+
+    def write_json(self, path: str, doc: dict) -> None:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            json.dump(doc, fh)
+
+    def discovery(self) -> dict:
+        with open(os.path.join(self.out, "var/lib/homenet-deploy/discovery.v2.json")) as fh:
+            return json.load(fh)
+
+    def owners(self) -> dict:
+        with open(os.path.join(self.out, "var/lib/homenet-deploy/discovered-owners.json")) as fh:
+            return json.load(fh)
+
+    def export_nodes(self) -> list:
+        path = os.path.join(self.out, "etc/homenet-export/discovered.v1.json")
+        if not os.path.exists(path):
+            return []
+        with open(path) as fh:
+            return json.load(fh)["nodes"]
+
+    def hy2_config(self, rel: str, port: int) -> str:
+        """a config with no TLS material: VMess over ws (parsed without any binary)"""
+        path = os.path.join(self.host, rel)
+        self.write_json(path, {"inbounds": [{"port": port, "protocol": "vmess",
+                                             "settings": {"clients": [{"id": UUID, "alterId": 0}]},
+                                             "streamSettings": {"network": "ws", "wsSettings": {"path": "/d"}}}]})
+        return path
 
     def sources(self) -> str:
         return "\n".join([
@@ -201,6 +231,127 @@ class TestDiscoverScript(unittest.TestCase):
             text = fh.read()
         for bad in ("systemctl ", "docker run", "docker rm", "docker stop", "ufw ", "iptables", "nft ", "rm -rf /", "> /etc/"):
             self.assertNotIn(bad, text)
+
+    # ---- v4.0.0 PR②: systemd / Docker / disk sources and the split model ----
+    def test_stopped_systemd_unit_is_discovered_but_not_exported(self) -> None:
+        cfg = self.hy2_config("etc/xray/stopped.json", 38443)
+        units = "stopped.service|inactive|/|%s/bin/xray run -c %s" % (self.tmp, cfg)
+        res = self.run_script("", "--vps-id", "29", "--region", "US", env_extra={"HOMENET_DISCOVER_UNITS": units})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.export_nodes(), [], "a stopped service must never enter the importable export")
+        disc = self.discovery()
+        self.assertEqual(len(disc["nodes"]), 1)
+        row = disc["nodes"][0]
+        self.assertEqual((row["state"], row["exportable"]), ("stopped", False))
+        self.assertIn(row["name"], disc["stopped"])
+        self.assertEqual(row["owner"], {"type": "systemd", "id": "stopped.service"})
+        own = self.owners()
+        self.assertEqual(own["schema"], "homenet.discovered-owners")
+        self.assertEqual(own["nodes"][row["name"]]["state"], "stopped")
+        self.assertEqual(own["nodes"][row["name"]]["id"], row["id"])
+        self.assertEqual(own["groups"]["g" + hashlib.sha256(b"systemd:stopped.service").hexdigest()[:10]]["stopped"], [row["name"]])
+        self.assertNotIn("PRIVATE", res.stdout + res.stderr)
+
+    def test_docker_running_is_mapped_to_host_port_and_stopped_is_a_candidate(self) -> None:
+        cfg = os.path.join(self.host, "srv/docker/config.json")
+        self.write_json(cfg, {"inbounds": [{"port": 2083, "protocol": "vmess", "settings": {"clients": [{"id": UUID, "alterId": 0}]},
+                                            "streamSettings": {"network": "ws", "wsSettings": {"path": "/d"}}}]})
+        running, stopped = "a" * 64, "b" * 64
+        docs = [
+            {"Id": running, "Name": "/other-xray", "State": {"Running": True, "Pid": 0},
+             "Config": {"Entrypoint": ["/usr/local/bin/xray", "run", "-c", "/data/config.json"], "Cmd": []},
+             "Mounts": [{"Source": os.path.join(self.host, "srv/docker"), "Destination": "/data", "Type": "bind"}],
+             "NetworkSettings": {"Ports": {"2083/tcp": [{"HostPort": "12083"}]}},
+             "HostConfig": {"PortBindings": {}, "RestartPolicy": {"Name": "always"}}},
+            {"Id": stopped, "Name": "/stopped-xray", "State": {"Running": False, "Pid": 0},
+             "Config": {"Entrypoint": ["xray", "run", "-c", "/data/config.json"], "Cmd": []},
+             "Mounts": [{"Source": os.path.join(self.host, "srv/docker"), "Destination": "/data", "Type": "bind"}],
+             "NetworkSettings": {"Ports": {}}, "HostConfig": {"RestartPolicy": {"Name": "no"}}},
+        ]
+        docker_json = os.path.join(self.tmp, "docker.json")
+        with open(docker_json, "w") as fh:
+            json.dump(docs, fh)
+        res = self.run_script("", "--vps-id", "29", "--region", "US", env_extra={"HOMENET_DISCOVER_DOCKER": docker_json})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        nodes = self.export_nodes()
+        self.assertEqual(len(nodes), 1)
+        self.assertEqual((nodes[0]["protocol"], nodes[0]["port"]), ("vmess", "12083"))
+        disc = self.discovery()
+        self.assertEqual(disc["nodes"][0]["owner"], {"type": "docker", "id": running})
+        cand = [c for c in disc["candidates"] if c.get("owner", {}).get("id") == stopped]
+        self.assertEqual(len(cand), 1)
+        self.assertEqual(cand[0]["reason"], "stopped_container")
+        self.assertEqual(cand[0]["restart"], "no")
+
+    def test_shared_config_between_owners_is_a_candidate(self) -> None:
+        cfg = self.hy2_config("etc/xray/shared.json", 38444)
+        units = "\n".join(["a.service|active|/|%s/bin/xray run -c %s" % (self.tmp, cfg),
+                           "b.service|active|/|%s/bin/xray run -c %s" % (self.tmp, cfg)])
+        res = self.run_script("", "--vps-id", "29", "--region", "US", env_extra={"HOMENET_DISCOVER_UNITS": units})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.export_nodes(), [])
+        disc = self.discovery()
+        self.assertEqual(len(disc["nodes"]), 0)
+        self.assertTrue(any(x["reason"] == "shared_config" for x in disc["conflicts"]))
+        self.assertTrue(any(c["reason"] == "shared_config" for c in disc["candidates"]))
+
+    def test_identity_and_id_survive_an_unchanged_rerun(self) -> None:
+        cfg = self.hy2_config("etc/xray/stable.json", 38445)
+        units = "stable.service|active|/|%s/bin/xray run -c %s" % (self.tmp, cfg)
+        env = {"HOMENET_DISCOVER_UNITS": units}
+        self.assertEqual(self.run_script("", "--vps-id", "29", "--region", "US", env_extra=env).returncode, 0)
+        first = self.export_nodes()[0]["name"]
+        first_id = self.owners()["nodes"][first]["id"]
+        self.assertEqual(self.run_script("", "--vps-id", "29", "--region", "US", env_extra=env).returncode, 0)
+        self.assertEqual(self.export_nodes()[0]["name"], first, "an unchanged owner+config+inbound keeps its name")
+        self.assertEqual(self.owners()["nodes"][first]["id"], first_id)
+        self.hy2_config("etc/xray/stable.json", 38446)   # inbound changed: no name/inference reuse
+        self.assertEqual(self.run_script("", "--vps-id", "29", "--region", "US", env_extra=env).returncode, 0)
+        second = self.export_nodes()[0]["name"]
+        self.assertNotEqual(second, first)
+
+    def test_manual_disk_scan_budgets_and_exclusions(self) -> None:
+        scan = os.path.join(self.tmp, "scan")
+        self.write_json(os.path.join(scan, "a.json"), {"inbounds": [{"port": 12000, "protocol": "vmess", "settings": {}}]})
+        self.write_json(os.path.join(scan, "b.json"), {"inbounds": [{"port": 12001, "protocol": "vmess", "settings": {}}]})
+        self.write_json(os.path.join(scan, "homenet-nodes", "own.json"), {"inbounds": [{"port": 12002, "protocol": "vmess", "settings": {}}]})
+        os.symlink(os.path.join(scan, "a.json"), os.path.join(scan, "link.json"))
+        spec = os.path.join(self.tmp, "spec.json")
+        self.write_json(spec, {"roots": [scan], "budgets": {"max_files": 1, "max_depth": 3}})
+        res = self.run_script("", "--vps-id", "29", "--region", "US", "--scan-json", spec)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        disc = self.discovery()
+        self.assertTrue(disc["scan"]["requested"])
+        self.assertTrue(disc["scan"]["partial"])
+        self.assertIn("max_files", disc["scan"]["reasons"])
+        files = [c.get("file") for c in disc["candidates"] if c.get("source") == "disk"]
+        self.assertTrue(files)
+        self.assertFalse(any("homenet-nodes" in (f or "") for f in files))
+        self.assertFalse(any((f or "").endswith("link.json") for f in files))
+        self.assertEqual(self.export_nodes(), [], "disk candidates are never exported")
+
+    def test_disk_scan_is_opt_in_and_refuses_implicit_var_lib(self) -> None:
+        self.assertEqual(self.run_script("", "--vps-id", "29", "--region", "US").returncode, 0)
+        self.assertFalse(self.discovery()["scan"]["requested"])
+        spec = os.path.join(self.tmp, "spec2.json")
+        self.write_json(spec, {"roots": ["/root", "/var/lib"]})
+        self.assertEqual(self.run_script("", "--vps-id", "29", "--region", "US", "--scan-json", spec).returncode, 0)
+        disc = self.discovery()
+        self.assertTrue(disc["scan"]["partial"])
+        self.assertIn("explicit_subdir_required", disc["scan"]["reasons"])
+
+    def test_same_port_different_owners_get_distinct_stable_names(self) -> None:
+        a = self.hy2_config("etc/xray/a.json", 38447)
+        b = self.hy2_config("etc/xray/b.json", 38447)
+        units = "\n".join(["a.service|active|/|%s/bin/xray run -c %s" % (self.tmp, a),
+                           "b.service|active|/|%s/bin/xray run -c %s" % (self.tmp, b)])
+        res = self.run_script("", "--vps-id", "29", "--region", "US", env_extra={"HOMENET_DISCOVER_UNITS": units})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        names = sorted(n["name"] for n in self.export_nodes())
+        self.assertEqual(len(names), 2)
+        self.assertEqual(len(set(names)), 2)
+        ids = {self.owners()["nodes"][n]["id"] for n in names}
+        self.assertEqual(len(ids), 2)
 
 
 if __name__ == "__main__":

@@ -66,11 +66,13 @@ MAX_NODES=16
 
 die() { echo "homenet-discover: error: $*" >&2; exit 1; }
 
-VPS_ID="" REGION=""
+VPS_ID="" REGION="" SCAN_DISK=0 SCAN_JSON=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--vps-id) [ $# -ge 2 ] || die "--vps-id needs a value"; VPS_ID=$2; shift 2 ;;
 	--region) [ $# -ge 2 ] || die "--region needs a value"; REGION=$2; shift 2 ;;
+	--scan-disk) SCAN_DISK=1; shift ;;
+	--scan-json) [ $# -ge 2 ] || die "--scan-json needs a value"; SCAN_JSON=$2; shift 2 ;;
 	*) die "unknown argument" ;;
 	esac
 done
@@ -96,10 +98,21 @@ mkdir -p "$OUT_DIR"
 chmod 700 "$OUT_DIR"
 TMP="$OUT.tmp"
 
+# v4.0.0: the disk scan is manual (--scan-disk = default roots, --scan-json = a
+# user-supplied JSON spec). Without a switch no disk is walked at all.
+DISK_SPEC=""
+if [ -n "$SCAN_JSON" ]; then
+	[ -r "$SCAN_JSON" ] || die "cannot read --scan-json file"
+	DISK_SPEC=$(cat "$SCAN_JSON")
+elif [ "$SCAN_DISK" = 1 ]; then
+	DISK_SPEC='{"roots":["/etc","/opt","/usr/local/etc","/srv"]}'
+fi
 rc=0
 HOMENET_SERVER="$SERVER" HOMENET_VPS_ID="$VPS_ID" HOMENET_REGION="$REGION" HOMENET_ROOT="${HOMENET_DISCOVER_ROOT:-}" \
-HOMENET_MAX="$MAX_NODES" HOMENET_OWNERS="$R/var/lib/homenet-deploy/discovered-owners.json" python3 - "$TMP" <<'PY' || rc=$?
-import hashlib, json, os, re, shutil, subprocess, sys, time
+HOMENET_MAX="$MAX_NODES" HOMENET_OWNERS="$R/var/lib/homenet-deploy/discovered-owners.json" \
+HOMENET_DISCOVERY="$R/var/lib/homenet-deploy/discovery.v2.json" HOMENET_OLD_DISCOVERED="$OUT" \
+HOMENET_DISK_SPEC="$DISK_SPEC" python3 - "$TMP" <<'PY' || rc=$?
+import hashlib, json, os, re, shlex, shutil, subprocess, sys, time
 
 root = os.environ.get("HOMENET_ROOT", "")
 server = os.environ.get("HOMENET_SERVER", "")
@@ -531,54 +544,478 @@ def singbox_inbounds(doc, base, binary):
         else:
             yield None, (t or "?", port, "unsupported_" + (t or "unknown"))
 
+# ---------------------------------------------------------------- systemd / docker / disk sources
+def parse_execstart(value):
+    m = re.search(r"argv\[\]=(.*?)(?:\s*;\s*|$)", value)
+    if not m:
+        return []
+    try:
+        return shlex.split(m.group(1))
+    except ValueError:
+        return []
+
+
+def norm_cfg(cfg, cwd):
+    if not cfg.startswith("/"):
+        cfg = os.path.normpath(os.path.join(cwd or "/", cfg))
+    return cfg
+
+
+def systemd_obs():
+    """every service unit with its effective start command (running or not)"""
+    fixed = os.environ.get("HOMENET_DISCOVER_UNITS", "")
+    if fixed:
+        for line in fixed.splitlines():
+            parts = line.split("|")
+            if len(parts) < 4:
+                continue
+            unit, state, cwd, argv = parts[0], parts[1], parts[2], parts[3]
+            try:
+                av = shlex.split(argv)
+            except ValueError:
+                av = argv.split()
+            yield {"source": "systemd", "unit": unit, "state": state, "cwd": cwd, "argv": av,
+                   "kind": kind_of(av, av[0] if av else "")}
+        return
+    rc, out = run(["systemctl", "list-unit-files", "--type=service", "--no-legend", "--no-pager"])
+    if rc != 0 or not out.strip():
+        return
+    for line in out.splitlines():
+        name = (line.split() or [""])[0]
+        if not name.endswith(".service") or name.startswith(("homenet-node-", "homenet-acme-")):
+            continue
+        rc, show = run(["systemctl", "show", name, "-p", "ActiveState", "-p", "WorkingDirectory", "-p", "ExecStart"])
+        if rc != 0:
+            continue
+        vals = {}
+        for l in show.splitlines():
+            k, sep, v = l.partition("=")
+            if sep:
+                vals.setdefault(k, v)
+        av = parse_execstart(vals.get("ExecStart", ""))
+        if not av:
+            continue
+        yield {"source": "systemd", "unit": name,
+               "state": "running" if vals.get("ActiveState") == "active" else "stopped",
+               "cwd": vals.get("WorkingDirectory", ""), "argv": av, "kind": kind_of(av, av[0])}
+
+
+def docker_obs(alias):
+    """all containers (running and stopped): identity, entrypoint, mounts, ports"""
+    fixed = os.environ.get("HOMENET_DISCOVER_DOCKER", "")
+    docs = []
+    if fixed:
+        try:
+            with open(fixed) as fh:
+                docs = json.load(fh)
+        except (OSError, ValueError):
+            docs = []
+        if isinstance(docs, dict):
+            docs = [docs]
+    else:
+        rc, out = run(["docker", "ps", "-a", "--no-trunc", "--format", "{{.ID}}"])
+        if rc != 0:
+            return []
+        for cid in out.split():
+            rc, js = run(["docker", "inspect", cid])
+            if rc != 0:
+                continue
+            try:
+                d = json.loads(js)
+            except ValueError:
+                continue
+            docs.extend(d if isinstance(d, list) else [d])
+    out = []
+    for d in docs:
+        cid = str(d.get("Id") or "")
+        if not cid:
+            continue
+        alias[cid[:12]] = cid
+        name = str(d.get("Name") or "").lstrip("/")
+        state = d.get("State") or {}
+        running = bool(state.get("Running"))
+        pid = state.get("Pid") or 0
+        cfg = d.get("Config") or {}
+        argv = []
+        for part in (cfg.get("Entrypoint"), cfg.get("Cmd")):
+            if isinstance(part, str):
+                argv.append(part)
+            elif isinstance(part, list):
+                argv.extend(str(x) for x in part)
+        mounts = d.get("Mounts") or []
+        if any((m.get("Destination") or "") == "/etc/hn/config.json" for m in mounts):
+            continue                      # homeNet's own Docker node
+        base = ("/proc/%s/root" % pid) if running and pid else ""
+        raw = config_args(argv) or ["/usr/local/etc/xray/config.json", "/etc/xray/config.json"]
+        mapped = []
+        for c in raw:
+            if not c.startswith("/"):
+                c = "/" + c
+            host = ""
+            for m in mounts:
+                dst = (m.get("Destination") or "").rstrip("/")
+                src = m.get("Source") or ""
+                if not dst:
+                    continue
+                if c == dst:
+                    host = src
+                    break
+                if c.startswith(dst + "/"):
+                    host = src + c[len(dst):]
+                    break
+            if not host and base and os.path.exists(base + c):
+                host = base + c
+            if host:
+                mapped.append(host)
+        binary = ""
+        if base and argv and argv[0].startswith("/") and os.path.exists(base + argv[0]):
+            binary = base + argv[0]
+        ports = {}
+        for spec, lst in ((d.get("NetworkSettings") or {}).get("Ports") or {}).items():
+            if isinstance(lst, list) and lst and isinstance(lst[0], dict):
+                ports[spec] = str(lst[0].get("HostPort") or "")
+        for spec, lst in ((d.get("HostConfig") or {}).get("PortBindings") or {}).items():
+            if isinstance(lst, list) and lst and isinstance(lst[0], dict) and spec not in ports:
+                ports[spec] = str(lst[0].get("HostPort") or "")
+        out.append({"source": "docker", "container": cid, "name": name,
+                    "state": "running" if running else "stopped", "kind": kind_of(argv, argv[0] if argv else ""),
+                    "base": base, "cfgs": mapped, "cfg_raw": raw, "binary": binary, "ports": ports,
+                    "pid": pid, "mounts": len(mounts),
+                    "restart": str(((d.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name") or "")})
+    return out
+
+
+EXCLUDE_DIRS = {"homenet-nodes", "homenet-export", "homenet-deploy", "archive", "archives", "backups",
+                "backup", "cache", "docker", "containers", "node_modules", ".git"}
+
+
+def disk_scan():
+    """manual JSON/disk candidate scan with hard budgets; None when not requested"""
+    raw = os.environ.get("HOMENET_DISK_SPEC", "")
+    if not raw:
+        return None
+    try:
+        spec = json.loads(raw)
+    except ValueError:
+        return {"requested": True, "partial": True, "reasons": ["bad_spec"], "roots": [], "budgets": {},
+                "files": 0, "bytes": 0, "candidates": []}
+    roots = [str(x) for x in (spec.get("roots") or [])]
+    b = spec.get("budgets") or {}
+    max_depth = int(b.get("max_depth", 4))
+    max_files = int(b.get("max_files", 2000))
+    max_bytes = int(b.get("max_bytes", 8 << 20))
+    max_file = int(b.get("max_file_bytes", 1 << 20))
+    max_sec = float(b.get("max_seconds", 20))
+    started = time.monotonic()
+    files = read = 0
+    partial = False
+    reasons = []
+    cands = []
+    for root in roots:
+        if root in ("/root", "/var/lib"):
+            partial = True
+            reasons.append("explicit_subdir_required")
+            continue
+        if not os.path.isdir(root):
+            continue
+        base_depth = root.rstrip("/").count("/")
+        stop = False
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            if files >= max_files or time.monotonic() - started > max_sec or read >= max_bytes:
+                partial = True
+                reasons.append("budget")
+                stop = True
+                break
+            dirnames[:] = [d for d in sorted(dirnames)
+                           if d not in EXCLUDE_DIRS and not os.path.islink(os.path.join(dirpath, d))]
+            if dirpath.rstrip("/").count("/") - base_depth >= max_depth:
+                dirnames[:] = []
+            for fn in sorted(filenames):
+                if files >= max_files:
+                    partial = True
+                    reasons.append("max_files")
+                    stop = True
+                    break
+                if not fn.endswith(".json"):
+                    continue
+                fp = os.path.join(dirpath, fn)
+                try:
+                    if os.path.islink(fp):
+                        continue
+                    sz = os.path.getsize(fp)
+                except OSError:
+                    continue
+                if sz > max_file:
+                    continue
+                if read + sz > max_bytes:
+                    partial = True
+                    reasons.append("max_bytes")
+                    stop = True
+                    break
+                try:
+                    with open(fp, encoding="utf-8", errors="replace") as fh:
+                        text = fh.read(max_file)
+                except OSError:
+                    continue
+                read += len(text)
+                files += 1
+                try:
+                    doc = json.loads(text)
+                except ValueError:
+                    continue
+                if not isinstance(doc, dict) or not isinstance(doc.get("inbounds"), list):
+                    continue
+                for ib in doc["inbounds"][:16]:
+                    if not isinstance(ib, dict):
+                        continue
+                    proto = str(ib.get("protocol") or ib.get("type") or "")
+                    try:
+                        port = int(ib.get("port") or ib.get("listen_port") or ib.get("listen") or 0)
+                    except (TypeError, ValueError):
+                        port = 0
+                    if proto not in ("vless", "vmess", "hysteria2", "anytls", "trojan"):
+                        continue
+                    cands.append({"source": "disk", "file": fp, "protocol": proto, "port": port,
+                                  "reason": "no_runtime_or_owner_evidence"})
+        if stop:
+            break
+    return {"requested": True, "roots": roots,
+            "budgets": {"max_depth": max_depth, "max_files": max_files, "max_bytes": max_bytes,
+                        "max_file_bytes": max_file, "max_seconds": max_sec},
+            "partial": partial, "reasons": sorted(set(reasons)), "files": files, "bytes": read,
+            "candidates": cands}
+
+
+def read_json(path, default):
+    try:
+        with open(path) as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else default
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, obj, mode=0o600):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w") as fh:
+        json.dump(obj, fh, indent=1, sort_keys=True)
+        fh.write("\n")
+    os.replace(path + ".tmp", path)
+
+
+def rec_id(owner, cfg, ident):
+    return hashlib.sha256(("%s|%s|%s|%s" % (owner[0], owner[1], cfg, ident)).encode()).hexdigest()[:16]
+
+
 # ---------------------------------------------------------------- main
-nodes, names = [], set()
+SHORT = {"vless-reality": "vr", "vless-ws-tls": "vw", "vmess": "vm", "vmess-ws": "vm", "hysteria2": "hy",
+         "anytls": "at"}
+nodes = []
+candidates = []
+conflicts = []
+owners = {"schema": "homenet.discovered-owners", "version": 2, "nodes": {}, "groups": {},
+          "candidates": [], "conflicts": []}
+records = []
 skipped = 0
-SHORT = {"vless-reality": "vr", "vless-ws-tls": "vw", "vmess": "vm", "hysteria2": "hy", "anytls": "at"}
-# v2.3.0: who keeps each node running (VPS-local, no credential): node-manager.sh
-# groups the nodes of one owner (a systemd service, a container or a plain
-# process), lists them before a takeover / disable and reads the original
-# inbound from cfg when it takes a node over.
-owners = {"schema": "homenet.discovered-owners", "version": 1, "nodes": {}, "groups": {}}
+node_seen = set()
+alias = {}
+
+# old evidence is read BEFORE anything is rewritten: it lets an unchanged
+# owner+config+inbound keep its previous name (and never guesses by port).
+old_export = read_json(os.environ.get("HOMENET_OLD_DISCOVERED", ""), {})
+old_owners = read_json(os.environ.get("HOMENET_OWNERS", ""), {})
+old_groups = old_owners.get("groups", {}) if isinstance(old_owners.get("groups"), dict) else {}
+old_nodes = old_owners.get("nodes", {}) if isinstance(old_owners.get("nodes"), dict) else {}
+old_export_nodes = {n.get("name"): n for n in (old_export.get("nodes") or []) if isinstance(n, dict)}
+old_index = {}
+for name, info in old_nodes.items():
+    if not isinstance(info, dict):
+        continue
+    g = old_groups.get(info.get("group"), {}) if isinstance(old_groups.get(info.get("group")), dict) else {}
+    en = old_export_nodes.get(name) or {}
+    ident = ""
+    if en:
+        ffd = {k: v for k, v in en.items() if k not in ("name", "region")}
+        ident = hashlib.sha256(json.dumps(ffd, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+    old_index.setdefault((g.get("type", ""), g.get("id", ""), info.get("cfg", ""), ident), []).append(name)
+
+dobs = docker_obs(alias)
+sobs = list(systemd_obs())
+obs = []
 for kind, cont, base, cfgs, binary, pid, owner in sources():
-    src = ("docker" if cont else "host") + ":" + kind
     ot, oi, oinfo = owner
-    gid = "g" + hashlib.sha256(("%s:%s" % (ot, oi)).encode()).hexdigest()[:10]
-    grp = owners["groups"].setdefault(gid, {"type": ot, "id": oi, "pid": pid, "kind": kind, "members": [], "others": []})
-    grp.update(oinfo)
-    for path, doc in load_json_files(base, cfgs):
-        gen = singbox_inbounds(doc, base, binary) if kind == "sing-box" else xray_inbounds(doc, base, binary, kind)
+    if cont and len(oi) == 12:
+        oi = alias.get(oi, oi)
+    obs.append({"source": "proc", "kind": kind, "base": base, "cfgs": cfgs, "binary": binary, "pid": pid,
+                "owner": (ot, oi), "state": "running", "info": oinfo})
+for o in sobs:
+    kind = o["kind"]
+    if not kind:
+        continue
+    cfgs = [norm_cfg(c, o["cwd"]) for c in (config_args(o["argv"]) or [])]
+    if not cfgs:
+        if kind == "sing-box":
+            continue
+        cfgs = ["/usr/local/etc/xray/config.json", "/etc/xray/config.json"]
+    obs.append({"source": "systemd", "kind": kind, "base": "", "cfgs": cfgs, "binary": o["argv"][0], "pid": "",
+                "owner": ("systemd", o["unit"]), "state": "running" if o["state"] == "active" else "stopped",
+                "info": {"unit": o["unit"], "cwd": o["cwd"]}})
+for o in dobs:
+    if o["state"] == "stopped":
+        candidates.append({"source": "docker", "owner": {"type": "docker", "id": o["container"]},
+                           "name": o["name"], "protocol": "", "port": 0, "reason": "stopped_container",
+                           "restart": o["restart"], "mounts": o["mounts"]})
+        continue
+    if not o["cfgs"]:
+        candidates.append({"source": "docker", "owner": {"type": "docker", "id": o["container"]},
+                           "name": o["name"], "protocol": "", "port": 0, "reason": "config_not_accessible"})
+        continue
+    obs.append({"source": "docker", "kind": o["kind"] or "xray", "base": "", "cfgs": o["cfgs"],
+                "binary": o["binary"], "pid": o["pid"], "owner": ("docker", o["container"]), "state": "running",
+                "info": {"name": o["name"], "ports": o["ports"], "mounts": o["mounts"]}})
+
+seen_obs = set()
+for o in obs:
+    ok = (o["owner"][0], o["owner"][1], tuple(o["cfgs"]), o["state"])
+    if ok in seen_obs:
+        continue
+    seen_obs.add(ok)
+    others = []
+    for path, doc in load_json_files(o["base"], o["cfgs"]):
+        gen = singbox_inbounds(doc, o["base"], o["binary"]) if o["kind"] == "sing-box" else xray_inbounds(doc, o["base"], o["binary"], o["kind"])
         for f, skip in gen:
             if skip:
                 skipped += 1
-                say("skip", skip[0], skip[1], skip[2], src)
-                grp["others"].append({"protocol": str(skip[0]), "port": str(skip[1]), "reason": str(skip[2])})
+                say("skip", skip[0], skip[1], skip[2], o["source"])
+                others.append({"protocol": str(skip[0]), "port": str(skip[1]), "reason": str(skip[2])})
                 continue
             if "server" not in f:
-                if not server:
-                    say("skip", f["protocol"], f["port"], "no_public_ipv4", src); skipped += 1; continue
-                f["server"] = server
-            name = "%s_%s_%s" % ("dk" if cont else "ex", SHORT[f["protocol"]], f["port"])
-            if name in names:
-                continue
-            if len(nodes) >= max_nodes:
-                say("skip", f["protocol"], f["port"], "too_many_nodes", src); skipped += 1; continue
-            names.add(name)
-            f["name"], f["region"] = name, region
-            nodes.append(f)
-            grp["members"].append(name)
-            full = base + path if path.startswith("/") else path
-            owners["nodes"][name] = {"group": gid, "kind": kind, "cfg": full, "base": base, "port": f["port"], "protocol": f["protocol"]}
-            say("node", name, f["protocol"], f["port"], src)
+                if server:
+                    f["server"] = server
+                elif o["state"] == "running":
+                    say("skip", f["protocol"], f["port"], "no_public_ipv4", o["source"])
+                    skipped += 1
+                    continue
+            if o["source"] == "docker":
+                proto = "udp" if f["protocol"] in ("hysteria2",) else "tcp"
+                hp = (o["info"].get("ports") or {}).get("%s/%s" % (f["port"], proto), "")
+                if hp.isdigit():
+                    f["port"] = int(hp)
+            ffd = {k: v for k, v in f.items() if k not in ("name", "region")}
+            ident = hashlib.sha256(json.dumps(ffd, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+            full = path if not o["base"] else (o["base"] + path if path.startswith("/") else path)
+            records.append({"f": f, "owner": o["owner"], "cfg": full, "identity": ident, "state": o["state"],
+                            "source": o["source"], "kind": o["kind"], "info": o["info"], "others": others,
+                            "base": o["base"]})
+            if others:
+                pass
 
+# the same owner+config+inbound seen through /proc and Docker (short id vs full
+# id) is one node: prefer the host-readable configuration of the Docker record.
+best = {}
+for r in records:
+    k = (r["owner"][0], r["owner"][1], r["identity"])
+    cur = best.get(k)
+    if cur is None or (cur.get("base") and not r.get("base")):
+        best[k] = r
+records = list(best.values())
+
+# one owner may not claim a config file another owner also claims: both become
+# candidates (never silently imported) and the conflict stays visible.
+cfg_owners = {}
+for r in records:
+    cfg_owners.setdefault(r["cfg"], set()).add(r["owner"][1])
+shared = {c for c, o in cfg_owners.items() if len(o) > 1}
+uniq = []
+for r in records:
+    if r["cfg"] in shared:
+        conflicts.append({"reason": "shared_config", "cfg": r["cfg"], "owner": {"type": r["owner"][0], "id": r["owner"][1]},
+                          "protocol": r["f"]["protocol"], "port": str(r["f"].get("port", ""))})
+        candidates.append({"source": r["source"], "owner": {"type": r["owner"][0], "id": r["owner"][1]},
+                           "protocol": r["f"]["protocol"], "port": r["f"].get("port", 0), "reason": "shared_config",
+                           "file": r["cfg"]})
+        continue
+    uniq.append(r)
+records = uniq
+
+names = set()
+for r in records:
+    ot, oi = r["owner"]
+    key = (ot, oi, r["cfg"], r["identity"])
+    old = old_index.get(key, [])
+    if len(old) > 1:
+        conflicts.append({"reason": "ambiguous_identity", "cfg": r["cfg"], "owner": {"type": ot, "id": oi},
+                          "protocol": r["f"]["protocol"], "port": str(r["f"].get("port", ""))})
+        old = []
+    r["id"] = (old_nodes.get(old[0], {}).get("id") if old else "") or rec_id(r["owner"], r["cfg"], r["identity"])
+    if old and old[0] not in names:
+        r["name"] = old[0]
+    else:
+        proto = r["f"]["protocol"]
+        base = "%s_%s_%s" % ("dk" if ot == "docker" else "ex", SHORT.get(proto, proto[:2]), r["f"].get("port", 0))
+        name, i = base, 1
+        while name in names:
+            i += 1
+            name = base + "_%d" % i
+        r["name"] = name
+    names.add(r["name"])
+
+for r in records:
+    ot, oi = r["owner"]
+    gid = "g" + hashlib.sha256(("%s:%s" % (ot, oi)).encode()).hexdigest()[:10]
+    grp = owners["groups"].setdefault(gid, {"type": ot, "id": oi, "kind": r["kind"], "members": [], "stopped": [],
+                                            "others": [], "state": "stopped"})
+    grp["others"] = grp["others"] or r["others"]
+    if r["state"] == "running":
+        grp["members"].append(r["name"])
+        grp["state"] = "running"
+    else:
+        grp["stopped"].append(r["name"])
+    f = {k: str(v) for k, v in r["f"].items()}
+    owners["nodes"][r["name"]] = {"group": gid, "kind": r["kind"], "cfg": r["cfg"], "base": r.get("base", ""),
+                                  "port": f.get("port", ""), "protocol": f.get("protocol", ""), "id": r["id"],
+                                  "state": r["state"], "owner": {"type": ot, "id": oi}}
+    r["fields"] = f
+    r["gid"] = gid
+
+running = [r for r in records if r["state"] == "running"]
+stopped = [r for r in records if r["state"] == "stopped"]
+exportable = []
+for r in running:
+    if len(exportable) >= max_nodes:
+        candidates.append({"source": r["source"], "owner": {"type": r["owner"][0], "id": r["owner"][1]},
+                           "protocol": r["f"]["protocol"], "port": r["f"].get("port", 0), "reason": "too_many_nodes"})
+        say("skip", r["f"]["protocol"], r["f"].get("port", ""), "too_many_nodes", r["source"])
+        skipped += 1
+        continue
+    exportable.append(r)
+for r in exportable:
+    node = dict(r["fields"])
+    node["name"], node["region"] = r["name"], region
+    nodes.append(node)
+    say("node", r["name"], r["f"]["protocol"], r["f"].get("port", 0), r["source"])
+
+scan = disk_scan()
+if scan:
+    candidates.extend(scan.pop("candidates", []))
+    say("scan", "partial" if scan.get("partial") else "complete", "files=%d" % scan.get("files", 0))
+owners["candidates"] = candidates
+owners["conflicts"] = conflicts
 owners_path = os.environ.get("HOMENET_OWNERS", "")
 if owners_path:
-    owners["groups"] = {k: v for k, v in owners["groups"].items() if v["members"] or v["others"]}
-    os.makedirs(os.path.dirname(owners_path), mode=0o700, exist_ok=True)
-    fd = os.open(owners_path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fo:
-        json.dump(owners, fo, indent=1, sort_keys=True)
-    os.replace(owners_path + ".tmp", owners_path)
+    owners["groups"] = {k: v for k, v in owners["groups"].items() if v["members"] or v["stopped"] or v["others"]}
+    write_json(owners_path, owners)
+disc = {"schema": "homenet.discovery", "version": 2, "vps_id": vps_id, "region": region,
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "nodes": [{"name": r["name"], "id": r["id"], "state": r["state"], "source": r["source"],
+                   "owner": {"type": r["owner"][0], "id": r["owner"][1]}, "cfg": r["cfg"], "kind": r["kind"],
+                   "fields": r["fields"], "exportable": r in exportable} for r in running + stopped],
+        "stopped": [r["name"] for r in stopped], "candidates": candidates, "conflicts": conflicts,
+        "scan": scan or {"requested": False}}
+disc_path = os.environ.get("HOMENET_DISCOVERY", "")
+if disc_path:
+    write_json(disc_path, disc)
 if not nodes:
     say("exported 0")
     try:
@@ -586,9 +1023,6 @@ if not nodes:
     except OSError:
         pass
     sys.exit(0)
-for f in nodes:
-    for k in list(f):
-        f[k] = str(f[k])
 canon = json.dumps(nodes, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 doc = {"schema": "homenet.node-export", "version": 1, "vps_id": vps_id,
        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "nodes": nodes,
