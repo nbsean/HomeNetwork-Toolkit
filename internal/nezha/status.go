@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -33,6 +34,54 @@ type NodeStatus struct {
 	Group     string            `json:"group"`
 	Actions   []string          `json:"actions"`
 	Blocked   map[string]string `json:"blocked"`
+	ID        string            `json:"id,omitempty"`              // v4.0.0 stable discovery id (third party)
+	Preview   *ArchivePreview   `json:"archive_preview,omitempty"` // v4.0.0 archive confirmation
+}
+
+// ArchivePreview is the read-only preview shown before archiving a third-party node.
+type ArchivePreview struct {
+	ID        string   `json:"id"`
+	Members   []string `json:"members"`
+	Type      string   `json:"type"`
+	Unit      string   `json:"unit,omitempty"`
+	Container string   `json:"container,omitempty"`
+	Files     []string `json:"files"`
+	Warnings  []string `json:"warnings,omitempty"`
+}
+
+// CandidateStatus is a config-only candidate (v4.0.0): never importable.
+type CandidateStatus struct {
+	Source     string `json:"source"`
+	File       string `json:"file,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Protocol   string `json:"protocol,omitempty"`
+	Port       int    `json:"port"`
+	Reason     string `json:"reason"`
+	ReasonText Label  `json:"reason_text"`
+}
+
+// ArchiveStatus is one recoverable archive (v4.0.0); restoring it is a task.
+type ArchiveStatus struct {
+	ID        string   `json:"id"`
+	CreatedAt string   `json:"created_at"`
+	Status    string   `json:"status"`
+	Type      string   `json:"type"`
+	Members   []string `json:"members"`
+	Files     int      `json:"files"`
+	Unit      string   `json:"unit,omitempty"`
+	Container string   `json:"container,omitempty"`
+}
+
+// NodeLabels are the bilingual labels the VPS supplies for the v4.0.0 states.
+type NodeLabels struct {
+	CandidatesTitle Label `json:"candidates_title"`
+	ArchivesTitle   Label `json:"archives_title"`
+	Candidate       Label `json:"candidate"`
+	Archive         Label `json:"archive"`
+	RestoreArchive  Label `json:"restore_archive"`
+	Files           Label `json:"files"`
+	ArchiveHint     Label `json:"archive_hint"`
+	RestoreHint     Label `json:"restore_hint"`
 }
 
 // GroupStatus is the owner of third-party nodes (a service, a container or
@@ -90,13 +139,16 @@ type Forms struct {
 
 // NodesStatus is the validated status document.
 type NodesStatus struct {
-	Version     int           `json:"version"`
-	GeneratedAt string        `json:"generated_at"`
-	FrontPort   int           `json:"front_port"`
-	Firewall    string        `json:"firewall"`
-	Nodes       []NodeStatus  `json:"nodes"`
-	Groups      []GroupStatus `json:"groups"`
-	Forms       *Forms        `json:"forms,omitempty"`
+	Version     int               `json:"version"`
+	GeneratedAt string            `json:"generated_at"`
+	FrontPort   int               `json:"front_port"`
+	Firewall    string            `json:"firewall"`
+	Nodes       []NodeStatus      `json:"nodes"`
+	Groups      []GroupStatus     `json:"groups"`
+	Forms       *Forms            `json:"forms,omitempty"`
+	Candidates  []CandidateStatus `json:"candidates,omitempty"`
+	Archives    []ArchiveStatus   `json:"archives,omitempty"`
+	Labels      *NodeLabels       `json:"labels,omitempty"`
 }
 
 // FieldTypes are the input types the router can check (CheckField).
@@ -107,9 +159,12 @@ const maxStatusBytes = 48 << 10
 var (
 	reStatusTok = regexp.MustCompile(`^[a-z0-9_.-]{0,40}$`)
 	reGroupID   = regexp.MustCompile(`^g[0-9a-f]{10}$`)
+	reNodeID    = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	reArchiveID = regexp.MustCompile(`^a[0-9a-f]{12}$`)
+	reHex64     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	reFieldKey  = regexp.MustCompile(`^[a-z]{1,12}$`)
 	nodeSources = []string{"docker", "host", "third"}
-	nodeActs    = []string{"edit", "remove", "takeover", "restore"}
+	nodeActs    = []string{"edit", "remove", "takeover", "restore", "ignore", "archive"}
 	statusProto = append(append([]string(nil), NodeProtos...), "vmess")
 )
 
@@ -184,6 +239,45 @@ func formsOK(f *Forms) bool {
 }
 
 // ParseStatus validates raw for vpsID; ok=false for anything unexpected.
+func containsControl(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func previewOK(p ArchivePreview) bool {
+	if !reArchiveID.MatchString(p.ID) || len(p.Members) > MaxExportNodes || len(p.Files) > 8 || len(p.Warnings) > 8 ||
+		(p.Type != "systemd" && p.Type != "docker" && p.Type != "process") ||
+		len(p.Unit) > 512 || (p.Unit != "" && !filePathOK(p.Unit)) ||
+		(p.Container != "" && !reHex64.MatchString(p.Container)) {
+		return false
+	}
+	for _, m := range p.Members {
+		if !reNodeName.MatchString(m) {
+			return false
+		}
+	}
+	for _, f := range p.Files {
+		if !filePathOK(f) {
+			return false
+		}
+	}
+	for _, w := range p.Warnings {
+		if !reStatusTok.MatchString(w) && !strings.HasPrefix(w, "missing:") {
+			return false
+		}
+	}
+	return true
+}
+
+func filePathOK(s string) bool {
+	return len(s) > 0 && len(s) <= 512 && strings.HasPrefix(s, "/") && !strings.Contains(s, "..") &&
+		!containsControl(s) && !containsAny(s, "<>\"'`\\")
+}
+
 func ParseStatus(raw []byte, vpsID int) (NodesStatus, bool) {
 	var d struct {
 		Schema string `json:"schema"`
@@ -201,7 +295,8 @@ func ParseStatus(raw []byte, vpsID int) (NodesStatus, bool) {
 		if !reNodeName.MatchString(n.Name) || !slices.Contains(statusProto, n.Protocol) || n.Port < 0 || n.Port > 65535 ||
 			(n.Transport != "tcp" && n.Transport != "udp") || !slices.Contains(nodeSources, n.Source) ||
 			!reStatusTok.MatchString(n.Engine) || !reStatusTok.MatchString(n.Version) || !reStatusTok.MatchString(n.State) ||
-			(n.Group != "" && !reGroupID.MatchString(n.Group)) || len(n.Actions) > len(nodeActs) || len(n.Blocked) > len(nodeActs) {
+			(n.Group != "" && !reGroupID.MatchString(n.Group)) || len(n.Actions) > len(nodeActs) || len(n.Blocked) > len(nodeActs) ||
+			(n.ID != "" && !reNodeID.MatchString(n.ID)) {
 			return NodesStatus{}, false
 		}
 		for _, a := range n.Actions {
@@ -211,6 +306,42 @@ func ParseStatus(raw []byte, vpsID int) (NodesStatus, bool) {
 		}
 		for a, why := range n.Blocked {
 			if !slices.Contains(nodeActs, a) || !reStatusTok.MatchString(why) {
+				return NodesStatus{}, false
+			}
+		}
+		if n.Preview != nil && !previewOK(*n.Preview) {
+			return NodesStatus{}, false
+		}
+	}
+	for _, c := range d.Candidates {
+		if c.Source != "docker" && c.Source != "disk" && c.Source != "systemd" && c.Source != "proc" ||
+			!reStatusTok.MatchString(c.Protocol) || c.Port < 0 || c.Port > 65535 ||
+			!reStatusTok.MatchString(c.Reason) || !labelOK(c.ReasonText) ||
+			len(c.File) > 512 || len(c.Name) > 80 || containsControl(c.File) || containsControl(c.Name) {
+			return NodesStatus{}, false
+		}
+	}
+	if len(d.Candidates) > MaxExportNodes*2 || len(d.Archives) > 64 {
+		return NodesStatus{}, false
+	}
+	for _, a := range d.Archives {
+		if !reArchiveID.MatchString(a.ID) || !reStamp.MatchString(a.CreatedAt) ||
+			(a.Status != "archived" && a.Status != "failed") ||
+			(a.Type != "systemd" && a.Type != "docker" && a.Type != "process") ||
+			a.Files < 0 || a.Files > 100 || len(a.Unit) > 512 || (a.Unit != "" && !filePathOK(a.Unit)) ||
+			(a.Container != "" && !reHex64.MatchString(a.Container)) || len(a.Members) > MaxExportNodes {
+			return NodesStatus{}, false
+		}
+		for _, m := range a.Members {
+			if !reNodeName.MatchString(m) {
+				return NodesStatus{}, false
+			}
+		}
+	}
+	if d.Labels != nil {
+		for _, l := range []Label{d.Labels.CandidatesTitle, d.Labels.ArchivesTitle, d.Labels.Candidate,
+			d.Labels.Archive, d.Labels.RestoreArchive, d.Labels.Files, d.Labels.ArchiveHint, d.Labels.RestoreHint} {
+			if !labelOK(l) {
 				return NodesStatus{}, false
 			}
 		}
