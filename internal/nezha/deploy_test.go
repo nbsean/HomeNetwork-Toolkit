@@ -151,6 +151,38 @@ func touchedVPS(calls []string) bool {
 	return false
 }
 
+// Eval PR 1: the companion is optional. With it the run writes two scripts (the
+// legacy deploy script first, then its own); without it exactly one fs.write is
+// made, which is what every node action except "remove" now relies on.
+func TestDeployUploadsCompanionOnlyWhenPresent(t *testing.T) {
+	etc := t.TempDir()
+	for _, c := range []struct {
+		name      string
+		companion []byte
+		writes    int
+	}{{"without", nil, 1}, {"with", []byte("#!/bin/sh\necho companion\n"), 2}} {
+		dp := goodDeployPanel()
+		out := Deploy(context.Background(), DeploySpec{
+			Req: goodReq(), PAT: []byte(deployTok), Script: []byte("#!/bin/sh\necho ok\n"),
+			Companion: c.companion, Call: dp.call,
+			Pull: PullSpec{Etc: etc, URL: testURL, Token: testTok, Whitelist: []int{7}, Call: goodPanel(t).call},
+			Log:  func(string) {},
+		})
+		if out.ResultCode != DeployOK {
+			t.Fatalf("%s: %+v", c.name, out)
+		}
+		n := 0
+		for _, call := range dp.calls {
+			if call == "fs.write" {
+				n++
+			}
+		}
+		if n != c.writes {
+			t.Fatalf("%s companion: %d fs.write, want %d (%v)", c.name, n, c.writes, dp.calls)
+		}
+	}
+}
+
 func TestDeployOKPullsBackReadOnlyAndClearsPAT(t *testing.T) {
 	etc := t.TempDir()
 	r := runDeploy(t, etc, goodReq(), goodDeployPanel(), goodPanel(t))

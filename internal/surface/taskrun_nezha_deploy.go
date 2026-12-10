@@ -144,6 +144,17 @@ func renewPins(id int, host string) []string {
 	return pins
 }
 
+// needsDeployCompanion reports whether this request must carry the packaged
+// deploy-node.sh next to the node manager: only removing a legacy one-click host
+// node makes node-manager.sh run that script. Every other node action (list, add,
+// edit, takeover, restore, front, upgrade) uses the node manager alone, so the
+// ~49 KiB companion is not read or uploaded for them.
+const deployCompanionNodeAction = "remove"
+
+func needsDeployCompanion(req nezha.DeployRequest) bool {
+	return req.Mode == nezha.NodesMode && req.NodeAction == deployCompanionNodeAction
+}
+
 // runVPSDeploy resolves the persisted read-only configuration and the
 // packaged script, then runs the state machine (shared with the CLI).
 func runVPSDeploy(ctx context.Context, req nezha.DeployRequest, pat []byte, logf func(string)) nezha.DeployOutcome {
@@ -159,11 +170,13 @@ func runVPSDeploy(ctx context.Context, req nezha.DeployRequest, pat []byte, logf
 		return nezha.DeployOutcome{ResultCode: nezha.DeployFailed, Reason: "script_missing"}
 	}
 	var companion []byte
-	if req.Mode == nezha.NodesMode { // v2.3.0: host-method nodes run deploy-node.sh on the VPS
+	if needsDeployCompanion(req) {
 		companion, err = platform.ReadRegularFile(filepath.Join(platform.ShareDir(), filepath.FromSlash(nezha.ScriptRel)), nezha.MaxScriptBytes)
 		if err != nil {
 			clear(pat)
-			return nezha.DeployOutcome{ResultCode: nezha.DeployFailed, Reason: "script_missing"}
+			// distinct from script_missing: the node manager itself is fine, only the
+			// legacy deploy script that removing an old one-click node needs is absent
+			return nezha.DeployOutcome{ResultCode: nezha.DeployFailed, Reason: "companion_missing"}
 		}
 	}
 	out := nezha.Deploy(ctx, nezha.DeploySpec{
