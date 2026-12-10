@@ -3,18 +3,9 @@
 package nezha
 
 // Per-action result models (v1.3 B1). Each VPS action has its own result
-// struct; Data() renders the task_status "result" object. The deploy and
-// cleanup shapes are frozen by the v2-compat golden (luci 1.0.0-18 reads
-// them); only additive keys may ever be added. RenewResult (B3b) is
-// produced by the vps_renew runner.
-
-// DeployResult is the result of a vps_deploy task.
-type DeployResult struct {
-	SNIChanged bool // a regenerated hysteria2 set: clients must re-import
-}
-
-// Data is the frozen v2 shape {sni_changed}.
-func (r DeployResult) Data() map[string]any { return map[string]any{"sni_changed": r.SNIChanged} }
+// struct; Data() renders the task_status "result" object. The cleanup shape
+// is frozen by the v2-compat golden; only additive keys may ever be added.
+// RenewResult (B3b) is produced by the vps_renew runner.
 
 // CleanupResult is the result of a vps_cleanup task. Protocol is "" for
 // uninstall (rendered null); ExportNodesLeft < 0 means the script output

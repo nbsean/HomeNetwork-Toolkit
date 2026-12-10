@@ -16,7 +16,6 @@ func TestActionResultModelsRenderFrozenShapes(t *testing.T) {
 		data map[string]any
 		want string
 	}{
-		{DeployResult{SNIChanged: true}.Data(), `{"sni_changed":true}`},
 		{CleanupResult{Mode: CleanupRemove, Protocol: DeployHy2, Removed: []string{DeployHy2}, ExportNodesLeft: 1}.Data(),
 			`{"export_deleted":false,"export_nodes_left":1,"mode":"remove","protocol":"hysteria2","removed":["hysteria2"]}`},
 		{CleanupResult{Mode: CleanupUninstall, Removed: []string{DeployHy2, "shared"}, ExportDeleted: true, RouterNodesLeft: &n, Hint: "delete_router_nodes_in_luci"}.Data(),

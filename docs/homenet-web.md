@@ -82,7 +82,7 @@ config login
 
 - 登录得到的 `ubus_rpc_session` 只保存在页面内存（闭包变量）中，刷新或关闭页面即失效；不使用 localStorage / sessionStorage / Cookie，也不写入 URL。
 - 会话过期（rpcd `-32002` 且会话已失效）时弹出重新登录框，登录后**只重试一次**原来的请求。
-- 「线路与分流」的订阅状态每 45 秒在后台刷新一次：后台刷新遇到会话过期时不弹登录框，等你下一次实际操作时再提示；超过 4 分钟没有键鼠、触控或切换页面就暂停刷新，让无人看管的页面按 rpcd 的 5 分钟空闲超时正常失效，回到页面后立即补刷一次。
+- 「线路与分流」的订阅状态每 45 秒在后台刷新一次：后台刷新遇到会话过期时不弹登录框，等你下一次实际操作时再提示；超过 4 分钟没有键鼠、触控或切换页面就暂停刷新，让无人看管的页面按 rpcd 的 5 分钟空闲超时正常失效，回到页面后立即补刷一次。连续两次读取失败时页面保留上一次的数字，并显示「当前显示的是 HH:MM 读取的状态」，下一次成功读取后自动消失，方便判断看到的是不是旧数据。
 - 退出登录调用 `session.destroy`。
 - 页面没有任何外部请求；`www/` 只含真实的 `/ubus` 传输。测试用的模拟传输位于 `homenet-web/tests/`，不会进入 IPK（`build-ipk.sh` 发现即拒绝打包）。
 - v1.3 功能（CDN 部署、VPS 清理、证书续期、CA 指纹、网络预设、探测范围）只在后端同时声明 `contract_max >= 3` 与 `capabilities` 中对应的键时显示，从不比较 `contract` 的取值。响应结构、ACL 分组与 `homenet_web` UCI 规则以仓库的 [contracts/](https://github.com/nbsean/HomeNetwork-Toolkit/blob/main/contracts/README.md) 为准（其中说明了按 `capabilities` / `contract_max >=` 判定功能的方法）。

@@ -2,12 +2,10 @@ package surface
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
 	"slices"
-	"strconv"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/nezha"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
@@ -179,21 +177,9 @@ func runVPSDeploy(ctx context.Context, req nezha.DeployRequest, pat []byte, logf
 		Req: req, PAT: pat, Script: script, Companion: companion, Call: deployCaller, Log: logf,
 		Pull: nezha.PullSpec{Etc: etc, URL: cfg.URL, Token: cfg.Token, Whitelist: cfg.Whitelist, Tools: cfg.Tools,
 			Call: nezhaCaller, Log: logf},
-		Import: func() string { return deployImport(req.VPSID, req.NodeName) },
 	})
 	cfg.Token = ""
 	return out
-}
-
-// deployImport is nezha_import for the deployed node (same lock, same
-// secrets-then-intent write order and rollback).
-func deployImport(id int, node string) string {
-	res := runNezhaImport(map[string]any{"vps_id": json.Number(strconv.Itoa(id)), "nodes": []any{node}})
-	if res["ok"] == false {
-		code, _ := res["code"].(string)
-		return code
-	}
-	return ""
 }
 
 // removedOf reads the removed node names of a nodes-mode result.
