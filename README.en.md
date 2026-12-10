@@ -21,12 +21,12 @@
 **HomeNetwork-Toolkit** brings **declarative intent management** to OpenClash (Mihomo core) on OpenWrt routers. Describe the policy you want; `homenet` compiles and verifies it, then publishes it to your router inside a **snapshot-backed, probed, auto-rolling-back transaction**.
 
 > [!IMPORTANT]
-> Built for individuals running OpenClash on low-memory OpenWrt routers. It is **not** a proxy core, subscription service, or general firewall manager: it never replaces OpenClash or Mihomo, and **never modifies router firewall rules** (VPS node management only adds/removes the port rules it created for its Docker and one-click host nodes, leaving SSH and all other rules untouched).
+> Built for individuals running OpenClash on low-memory OpenWrt routers. It is **not** a proxy core, subscription service, or general firewall manager: it never replaces OpenClash or Mihomo, and **never modifies router firewall rules** (VPS node management only adds/removes the port rules it created for its Docker and host nodes, leaving SSH and all other rules untouched).
 
 ## ✨ Highlights
 
 - **Declarative Compilation, Zero Hand-Edited YAML**: Maintain `intent.json` and `secrets.yaml` only. The compiler verifies cycle-free graphs, dialer constraints, and sensitive-group isolation before staging an immutable generation.
-- **Transactional Apply & Auto-Rollback**: `apply` locks, takes a allowlisted snapshot (with `.sha256`), publishes atomically, and probes health—automatically restoring on any failure or signal. Routine subscription/rule edits **hot-reload without dropping connections**.
+- **Transactional Apply & Auto-Rollback**: `apply` locks, takes an allowlisted snapshot (with `.sha256`), publishes atomically, and probes health—automatically restoring on any failure or signal. Routine subscription/rule edits **hot-reload without dropping connections**.
 - **Lightweight Standalone Console (`homenet-web`)**: Zero-build offline SPA served by a LAN-only `uhttpd` instance (default port `8090`). Requires **no Python, Node.js, or bash** on the router; supports Light/Dark themes and Chinese/English UI.
 - **Out-of-the-Box Adopt or Create**: Already using OpenClash? Preview every migrated item read-only and adopt in one click (fully reversible). Starting fresh? Paste a subscription link to generate a working setup immediately.
 

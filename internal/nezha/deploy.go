@@ -73,26 +73,19 @@ const (
 // Minimum remaining budget checked before each stage starts: stage 1 is
 // two 15 s calls, stage 2 one 15 s call (fs.write uses the read-side
 // argv), stage 3 the single 170 s server.exec (the only exception to the
-// read-side --max-time 15: remote exec timeout 150 s + margin), stage 5
-// needs at least needPull for the read-only pull, which then gets the
-// remaining time capped at PullBudget. Worst case 30+15+170 = 215 s leaves
-// >= 55 s within DeployBudget.
+// read-side --max-time 15: remote exec timeout 150 s + margin). Worst
+// case 30+15+170 = 215 s leaves >= 55 s within DeployBudget.
 const (
 	needPreflight = 30 * time.Second
 	needUpload    = 15 * time.Second
 	needExec      = 170 * time.Second
-	needPull      = 10 * time.Second
 )
 
 // ReasonBudget is the failure reason of an exhausted deploy budget.
 const ReasonBudget = "deploy_budget"
 
-// Deploy result codes.
-const (
-	DeployOK       = "VPS_DEPLOY_OK"
-	DeployImported = "VPS_DEPLOY_IMPORTED"
-	DeployFailed   = "VPS_DEPLOY_FAILED"
-)
+// DeployFailed is the shared failure result code of the Nezha stage machine.
+const DeployFailed = "VPS_DEPLOY_FAILED"
 
 // Required scopes of the deploy PAT.
 const (
@@ -278,8 +271,7 @@ type DeploySpec struct {
 	// main script (same staging and sha256 check) for host-method nodes.
 	Companion []byte
 	Call      SecretCaller
-	Pull      PullSpec      // read-only pull of stage 5 (Token = persisted PAT)
-	Import    func() string // auto_import write ("" ok, else a closed reason)
+	Pull      PullSpec // read-only pull of stage 5 (Token = persisted PAT)
 	Log       func(string)
 	// Budget caps the whole deploy (0 = DeployBudget); Now is the clock of
 	// the per-stage budget checks (nil = time.Now). Test seams.
@@ -306,12 +298,6 @@ func stageFail(ctx context.Context, stage int, reason string) DeployOutcome {
 		reason = ReasonBudget
 	}
 	return deployFail(stage, reason)
-}
-
-// pullBudget is the read-only pull budget: the remaining deploy time,
-// never more than PullBudget.
-func pullBudget(left time.Duration) time.Duration {
-	return min(left, PullBudget)
 }
 
 // DeployOutcome is the task result of one deploy or cleanup. Data is the
@@ -400,18 +386,7 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 	if s.Req.Mode == RenewMode {
 		return renewDone(d.out)
 	}
-	if s.Req.Mode != "" {
-		return s.cleanupDone(d.out)
-	}
-	// B4: a regenerated hysteria2 set (new certificate name, pin and auth)
-	// means every client must re-import the node.
-	data := DeployResult{SNIChanged: strings.Contains(d.out, "replaced by a new hysteria2")}.Data()
-	if b.short(ctx, needPull) {
-		return DeployOutcome{ResultCode: DeployFailed, Reason: ReasonBudget, Stage: 5, Data: data}
-	}
-	out := finishDeploy(ctx, s, pullBudget(b.left()))
-	out.Data = data
-	return out
+	return s.cleanupDone(d.out)
 }
 
 func (s DeploySpec) budget() (budget, time.Duration) {
@@ -424,38 +399,6 @@ func (s DeploySpec) budget() (budget, time.Duration) {
 		total = DeployBudget
 	}
 	return budget{end: now().Add(total), now: now}, total
-}
-
-// finishDeploy is stage 5: read-only pull (given at most the remaining
-// deploy time), validation, optional import.
-func finishDeploy(ctx context.Context, s DeploySpec, left time.Duration) DeployOutcome {
-	s.Pull.Budget = left
-	out := Pull(ctx, s.Pull)
-	if out.Reason == "pull_budget" && left < PullBudget {
-		return deployFail(5, ReasonBudget) // cut short by the deploy budget
-	}
-	v, _ := out.State.Find(s.Req.VPSID)
-	if !v.ExportFresh || v.Export == nil {
-		return deployFail(5, "pull_"+firstNonEmpty(firstNonEmpty(v.Reject, v.Reason), "unknown"))
-	}
-	found := false
-	for _, n := range v.Export.Nodes {
-		found = found || (n.Name == s.Req.NodeName && n.Protocol == s.Req.Protocol && n.Region == s.Req.Region)
-	}
-	if !found {
-		return deployFail(5, "export_node_missing")
-	}
-	s.logf("stage 5: export pulled and validated (read-only token)")
-	if !s.Req.AutoImport {
-		return DeployOutcome{ResultCode: DeployOK, Stage: 5}
-	}
-	if s.Import == nil {
-		return deployFail(5, "import_unavailable")
-	}
-	if reason := s.Import(); reason != "" {
-		return deployFail(5, "import_"+reason)
-	}
-	return DeployOutcome{ResultCode: DeployImported, Stage: 5}
 }
 
 // scriptOK: non-empty printable ASCII text within MaxScriptBytes.
