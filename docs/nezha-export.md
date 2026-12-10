@@ -59,7 +59,7 @@
 | `name` | `^[a-z0-9_]{1,24}$` |
 | `region` | `HK` `TW` `JP` `SG` `US` `KR` `GB` `DE` 之一 |
 | `protocol` | 只允许 `vless-reality`、`anytls`、`hysteria2` 或 `vless-ws-tls`（v1.3 B2） |
-| 其余字段 | 与路由器 vault 的 `node` 凭据字段完全一致：`vless-reality` 需要 `server` `port` `uuid` `public_key`，可选 `short_id` `sni` `fingerprint` `flow` `mlkem`（`on` / `off`，缺省为 `on`：Xray 26.9.8 起的 REALITY 服务端要求客户端携带 X25519MLKEM768 密钥交换，需要代理内核 1.19.9 及以上；仅很老的 Xray 1.8 服务端需要 `off`）；`anytls` 需要 `server` `port` `password`，可选 `sni` `fingerprint`；`hysteria2` 需要 `server` `port` `password` `fingerprint`（证书 DER 的 SHA-256，64 位小写十六进制），可选 `sni` `up` `down`；`vless-ws-tls` 需要 `server` `port` `uuid` `host` `path`（以 `/` 开头的请求路径）`transport`（`ws` 或 `xhttp`），可选 `sni` `fingerprint`（见 [vless-ws-tls.md](vless-ws-tls.md)）。`server` 不接受带 zone 的 IPv6（如 `fe80::1%eth0`）。出现未知字段即拒绝 |
+| 其余字段 | 与路由器 vault 的 `node` 凭据字段完全一致：`vless-reality` 需要 `server` `port` `uuid` `public_key`，可选 `short_id` `sni` `fingerprint` `flow` `mlkem`（`on` / `off`，缺省为 `on`：Xray 26.9.8 起的 REALITY 服务端要求客户端携带 X25519MLKEM768 密钥交换，需要代理内核 1.19.9 及以上；仅很老的 Xray 1.8 服务端需要 `off`）；`anytls` 需要 `server` `port` `password`，可选 `sni` `fingerprint`；`hysteria2` 需要 `server` `port` `password` `fingerprint`（证书 DER 的 SHA-256，64 位小写十六进制），可选 `sni` `up` `down`；`vless-ws-tls` 需要 `server` `port` `uuid` `host` `path`（以 `/` 开头的请求路径）`transport`（`ws` 或 `xhttp`），可选 `sni` `fingerprint`（见 vless-ws-tls）。`server` 不接受带 zone 的 IPv6（如 `fe80::1%eth0`）。出现未知字段即拒绝 |
 
 ## 3. `nodes_sha256` 算法
 
