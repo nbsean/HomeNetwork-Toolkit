@@ -158,6 +158,10 @@ func checkNodeOpt(k, v string) string {
 		if v != "docker" && v != "host" {
 			return k
 		}
+	case "confirm", "id": // v4.0.0: archive preview / archive id
+		if !reArchiveRef.MatchString(v) {
+			return k
+		}
 	default:
 		return k
 	}
@@ -165,6 +169,8 @@ func checkNodeOpt(k, v string) string {
 }
 
 var reWSPathNode = regexp.MustCompile(`^/[A-Za-z0-9._/-]{0,63}$`)
+
+var reArchiveRef = regexp.MustCompile(`^a[0-9a-f]{12}$`)
 
 // nodesCommand renders the fixed template; options in sorted key order.
 func nodesCommand(r DeployRequest) string {
