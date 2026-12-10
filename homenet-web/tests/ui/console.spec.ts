@@ -1814,6 +1814,66 @@ test('subscription poll pauses after 4 min without user activity and wakes on in
   await expect(page.locator('#subSt_s1')).toContainText('节点 92（在线 85）');
 });
 
+test('returning to a tab hidden for over 4 min refreshes immediately without clicking', async ({ page }) => {
+  await page.clock.install();
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  await page.clock.runFor(10);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.runFor(300000);                   // hidden for 5 min (> 4-min idle cutoff)
+  await new Promise((r) => setTimeout(r, 60));
+  const hiddenBase = await subPolls(page);
+  await page.request.post('/__ctl/substatus');
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect.poll(() => subPolls(page)).toBeGreaterThan(hiddenBase);
+  await expect(page.locator('#subSt_s1')).toContainText('节点 92（在线 85）');
+  const afterWake = await subPolls(page);
+  await page.clock.runFor(46000);                    // periodic ticks also resume in the fresh active window
+  await expect.poll(() => subPolls(page)).toBeGreaterThan(afterWake);
+});
+
+test('a late E_AUTH from an older session poll cannot disable polling in the new session', async ({ page }) => {
+  await page.clock.install();
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  await page.clock.runFor(10);
+  let holdNext = true;
+  let heldSeen!: () => void;
+  let releaseHeld!: () => void;
+  const heldReady = new Promise<void>((r) => { heldSeen = r; });
+  const releaseGate = new Promise<void>((r) => { releaseHeld = r; });
+  await page.route('**/ubus', async (route) => {
+    const b = JSON.parse(route.request().postData() || '{}');
+    if (holdNext && b.params?.[1] === 'homenet' && b.params?.[2] === 'sub_status') {
+      holdNext = false;
+      heldSeen();
+      await releaseGate;
+    }
+    await route.continue();
+  });
+  await page.clock.runFor(46000);                    // start an in-flight poll under session 1
+  await heldReady;
+  await page.click('#btnLogout');                    // destroys session 1 on rpcd
+  await expect(page.locator('#inpPass')).toBeVisible();
+  await page.fill('#inpPass', PASS);
+  await page.click('#btnLogin');                     // logs in as session 2 and restarts polling
+  await expect(page.locator('#viewHost .stack')).toBeVisible();
+  await page.clock.runFor(10);
+  releaseHeld();                                     // now the old session-1 poll returns -32002 -> E_AUTH
+  await new Promise((r) => setTimeout(r, 80));
+  const before = await subPolls(page);
+  await page.request.post('/__ctl/substatus');
+  await page.clock.runFor(46000);                    // session-2 polling must still be alive
+  await expect.poll(() => subPolls(page)).toBeGreaterThan(before);
+  await expect(page.locator('#subSt_s1')).toContainText('节点 92（在线 85）');
+});
+
 test('an expired session during background subscription polling does not pop re-login until user acts', async ({ page }) => {
   await page.clock.install();
   await reset(page, { caps: true });

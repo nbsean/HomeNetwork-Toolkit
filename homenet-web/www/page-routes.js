@@ -107,16 +107,18 @@
      when a session expired in the background), and polling pauses after 4 min without user
      activity so rpcd's 5 min idle session timeout still works when the page is left unattended. */
   const SUB_POLL_MS = 45000, SUB_IDLE_MS = 240000;
-  let subPoll = 0, subPollBusy = false, subActiveAt = Date.now(), subAuthDead = false;
+  let subPoll = 0, subPollBusy = false, subActiveAt = Date.now(), subAuthDead = false, subEpoch = 0;
   async function subRefresh() {
     if (!hasCap('sub_update') || subPollBusy || subAuthDead || document.hidden) return;
     if (Date.now() - subActiveAt >= SUB_IDLE_MS) return;     // unattended: let the rpcd session expire naturally
     if (S.activeTask && S.activeTask.state === 'running') return;
     if (S.route !== 'routes') return;                        // the routes page is not on screen
     if (!H.api.isAuthed() || !S.draft) return;
+    const ep = subEpoch;
     subPollBusy = true;
     try {
       const st = await H.api.query('sub_status', null, { silent: true });
+      if (ep !== subEpoch) return;                           // finished after logout / re-login
       S.subReadAt = Date.now();
       if (!st || st.available === false) return;             // keep the last readable numbers
       S.subStatus = st;
@@ -125,10 +127,11 @@
         if (el && html) el.outerHTML = html;
       });
     } catch (e) {
+      if (ep !== subEpoch) return;                           // stale failure from an earlier session
       S.subReadAt = Date.now();
       if (e && e.code === 'E_AUTH') subAuthDead = true;      // wait for a user-initiated action to ask for re-login
     }
-    finally { subPollBusy = false; }                         // one bad read must not stop the poll
+    finally { if (ep === subEpoch) subPollBusy = false; }    // one bad read must not stop the poll
   }
   function subMarkActive() {
     const now = Date.now(), wasIdle = now - subActiveAt >= SUB_IDLE_MS;
@@ -137,9 +140,13 @@
   }
   ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(ev => document.addEventListener(ev, subMarkActive, { passive: true }));
   window.addEventListener('hashchange', subMarkActive);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - (S.subReadAt || 0) >= SUB_POLL_MS) subRefresh(); });
-  function subPollStart() { subActiveAt = Date.now(); subAuthDead = false; if (!subPoll) subPoll = setInterval(subRefresh, SUB_POLL_MS); }
-  function subPollStop() { if (subPoll) { clearInterval(subPoll); subPoll = 0; } }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    subActiveAt = Date.now();
+    if (subActiveAt - (S.subReadAt || 0) >= SUB_POLL_MS) subRefresh();
+  });
+  function subPollStart() { ++subEpoch; subPollBusy = false; subActiveAt = Date.now(); subAuthDead = false; if (!subPoll) subPoll = setInterval(subRefresh, SUB_POLL_MS); }
+  function subPollStop() { ++subEpoch; subPollBusy = false; if (subPoll) { clearInterval(subPoll); subPoll = 0; } }
   subPollStart();
   function subUpdate(id) {
     const ap = S.draft.subs.find(a => a.id === id) || { label: id };

@@ -71,22 +71,23 @@
       return j || {};
     }
 
-    /* true when the current session is still alive (the -32002 was an ACL refusal) */
-    async function sessionAlive() {
-      if (!sid) return false;
+    /* true when session s is still alive (the -32002 was an ACL refusal) */
+    async function sessionAlive(s) {
+      if (!s || s === NULL_SID) return false;
       try {
-        const j = await raw(sid, 'session', 'access', { scope: 'ubus', object: 'homenet', 'function': 'status' });
+        const j = await raw(s, 'session', 'access', { scope: 'ubus', object: 'homenet', 'function': 'status' });
         return !j.error && Array.isArray(j.result) && j.result[0] === 0;
       } catch (_) { return false; }
     }
 
     async function rpc(object, method, params, silent) {
       if (hostSid) sid = hostSid() || null;
-      const j = await raw(sid || NULL_SID, object, method, params);
+      const s = sid || NULL_SID;
+      const j = await raw(s, object, method, params);
       if (j.error) {
         if (j.error.code === -32002) {
-          if (await sessionAlive()) throw new ApiError('E_DENIED', 'access denied by ACL', { ref: method });
-          if (!silent) sid = null;
+          if (await sessionAlive(s)) throw new ApiError('E_DENIED', 'access denied by ACL', { ref: method });
+          if (!silent && sid === s) sid = null;
           throw new ApiError('E_AUTH', 'session expired');
         }
         throw new ApiError('E_TRANSPORT', j.error.message || 'rpc error', { rpc_code: j.error.code });
@@ -129,16 +130,17 @@
     let token = null;
 
     async function call(method, params, silent) {
-      if (!token) throw new ApiError('E_AUTH', 'not logged in');
+      const t = token;
+      if (!t) throw new ApiError('E_AUTH', 'not logged in');
       let res, data;
       try {
         res = await doFetch(base + 'call/' + encodeURIComponent(method), {
           method: 'POST', credentials: 'omit', cache: 'no-store',
-          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify(params || {})
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: JSON.stringify(params || {})
         });
         data = await res.json();
       } catch (e) { throw new ApiError('E_TRANSPORT', 'network error'); }
-      if (res.status === 401) { if (!silent) token = null; throw new ApiError('E_AUTH', 'token rejected'); }
+      if (res.status === 401) { if (!silent && token === t) token = null; throw new ApiError('E_AUTH', 'token rejected'); }
       if (!data || typeof data !== 'object') throw new ApiError('E_MALFORMED', 'malformed reply');
       return checkReply(data);
     }
