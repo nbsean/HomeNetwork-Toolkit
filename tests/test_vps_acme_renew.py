@@ -22,7 +22,7 @@ import tempfile
 import time
 import unittest
 
-from test_vps_deploy_script import FAKE_XRAY, FAKES, SCRIPT, WSTLS_HOST, install_fake_openssl
+from test_vps_deploy_script import FAKE_XRAY, FAKES, FIXTURE_SCRIPT, WSTLS_HOST, install_fake_openssl
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ACME = os.path.join(REPO_ROOT, "vps", "acme-renew.sh")
@@ -121,7 +121,7 @@ class TestAcmeRenew(unittest.TestCase):
         return subprocess.run(["sh", ACME, *args], env=self._env(), capture_output=True, text=True, timeout=120)
 
     def _deploy(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["sh", SCRIPT, *args], env=self._env(), capture_output=True, text=True, timeout=60)
+        return subprocess.run(["sh", FIXTURE_SCRIPT, *args], env=self._env(), capture_output=True, text=True, timeout=60)
 
     def _log(self, name: str) -> str:
         p = os.path.join(self.log, name)
@@ -169,7 +169,8 @@ class TestAcmeRenew(unittest.TestCase):
     def _deploy_wstls(self) -> None:
         """A deployed vless-ws-tls node on 443 with the operator's pair."""
         self._exe(os.path.join(self.root, "usr/local/lib/homenet-xray/xray"), FAKE_XRAY)
-        text = open(SCRIPT, encoding="utf-8").read()
+        with open(FIXTURE_SCRIPT, encoding="utf-8") as fh:
+            text = fh.read()
         ver = re.search(r'^XRAY_VERSION="([^"]+)"', text, re.M).group(1)
         sha = re.search(r'^XRAY_SHA256_64="([0-9a-f]{64})"', text, re.M).group(1)
         state = os.path.join(self.root, "var/lib/homenet-deploy")
@@ -685,7 +686,7 @@ class TestAcmeRenew(unittest.TestCase):
         text = open(ACME, encoding="utf-8").read()
         self.assertIn("for t in openssl timeout cmp sed date systemctl ss awk grep sha256sum; do", text)
         self.assertIn("timeout 5 openssl s_client -connect \"127.0.0.1:$1\" -servername \"$2\" </dev/null", text)
-        dep = open(SCRIPT, encoding="utf-8").read()
+        dep = open(FIXTURE_SCRIPT, encoding="utf-8").read()
         for fn in ("pair_ok() {", "tls_ok() {"):
             a = text[text.index(fn):text.index("\n}\n", text.index(fn))]
             b = dep[dep.index(fn):dep.index("\n}\n", dep.index(fn))]

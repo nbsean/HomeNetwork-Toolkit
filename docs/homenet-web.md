@@ -59,7 +59,7 @@ LAN 接口重新启动（`ifup lan`，例如地址变化）时，`/etc/hotplug.d
 |---|---|
 | `homenet-web`（只读，11） | `status`、`snapshots`、`task_status`、`intent_get`、`secret_list`、`audit_v4`、`render_report`、`nezha_status`、`web_config`、`adopt_preview`、`sub_status`；以及 `session.access`、`session.destroy`（判断会话是否仍然有效、退出登录） |
 | `homenet-web-diag`（4） | `task_start_probe`、`task_start_nezha_pull`、`task_start_data_refresh`、`task_start_sub_update` |
-| `homenet-web-admin`（17） | `task_start_sync`、`task_start_apply`、`task_start_rollback`、`intent_set`、`secret_set`、`secret_delete`、`inbound_rotate`、`inbound_export`、`nezha_import`、`task_start_vps_deploy`、`task_start_vps_cleanup`、`task_start_acme_renew`、`web_config_set`、`task_start_adopt`、`task_start_adopt_restore`、`task_start_vps_discover`、`task_start_vps_nodes` |
+| `homenet-web-admin`（16） | `task_start_sync`、`task_start_apply`、`task_start_rollback`、`intent_set`、`secret_set`、`secret_delete`、`inbound_rotate`、`inbound_export`、`nezha_import`、`task_start_vps_cleanup`、`task_start_acme_renew`、`web_config_set`、`task_start_adopt`、`task_start_adopt_restore`、`task_start_vps_discover`、`task_start_vps_nodes` |
 
 `session.login` 不需要 ACL（rpcd 对匿名会话开放）。
 
