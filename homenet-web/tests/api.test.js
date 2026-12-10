@@ -103,6 +103,28 @@ test('-32002 with a dead session asks for re-login and retries exactly once', as
   assert.strictEqual(statusCalls, 3); // first (denied) + retry, counter started at 1
 });
 
+test('silent query on a dead session rejects with E_AUTH without prompting or clearing isAuthed', async () => {
+  const Api = load();
+  let valid = 'S1';
+  const u = fakeUbus((sid, obj, m) => {
+    if (obj === 'session' && m === 'login') return OK({ ubus_rpc_session: valid });
+    if (obj === 'session' && m === 'access') return sid === valid ? OK({ access: true }) : DENIED;
+    if (m === 'sub_status') return sid === valid ? H({ ok: true, available: true, subs: [] }) : DENIED;
+    return { result: [3] };
+  });
+  const t = Api.createRpcTransport({ fetch: u.fetch });
+  let prompts = 0;
+  const api = Api.createApiClient(t, { onAuthRequired: async () => { prompts++; valid = 'S2'; await t.login('root', 'pw'); } });
+  await api.login('root', 'pw');
+  valid = 'EXPIRED';
+  await assert.rejects(api.query('sub_status', null, { silent: true }), (e) => e.code === 'E_AUTH');
+  assert.strictEqual(prompts, 0, 'silent background poll must never open the login dialog');
+  assert.strictEqual(api.isAuthed(), true, 'keeps session state intact so draft rendering stays visible');
+  const r = await api.query('sub_status');
+  assert.strictEqual(r.available, true);
+  assert.strictEqual(prompts, 1, 'an explicit call still prompts once and retries');
+});
+
 test('-32002 with a live session is an ACL refusal: no re-login', async () => {
   const Api = load();
   const u = fakeUbus((sid, obj, m) => {

@@ -1795,6 +1795,54 @@ test('the subscription status refreshes on its own while the page stays open', a
   const st = (await (await page.request.get('/__ctl/state')).json()) as { counts: Record<string, number> };
   expect(st.counts.task_start_sub_update || 0, 'the poll must not start a task').toBe(0);
 });
+
+test('subscription poll pauses after 4 min without user activity and wakes on interaction', async ({ page }) => {
+  await page.clock.install();
+  await reset(page, { caps: true });
+  await login(page, { hash: '#/routes' });
+  await page.clock.runFor(10);
+  await page.clock.runFor(241000);                   // cross the 4-min idle cutoff without any interaction
+  await new Promise((r) => setTimeout(r, 60));       // let the 225 s tick settle
+  const idleBase = await subPolls(page);
+  await page.request.post('/__ctl/substatus');       // newer numbers exist on the core
+  await page.clock.runFor(95000);                    // two more 45 s ticks pass while unattended
+  await new Promise((r) => setTimeout(r, 60));
+  expect(await subPolls(page), 'unattended tab must stop keeping the rpcd session alive').toBe(idleBase);
+  await expect(page.locator('#subSt_s1')).toContainText('节点 90（在线 80）');
+  await page.locator('#viewHost').dispatchEvent('pointerdown');  // user returns and touches the page
+  await expect.poll(() => subPolls(page)).toBeGreaterThan(idleBase);
+  await expect(page.locator('#subSt_s1')).toContainText('节点 92（在线 85）');
+});
+
+test('an expired session during background subscription polling does not pop re-login until user acts', async ({ page }) => {
+  await page.clock.install();
+  await reset(page, { caps: true });
+  let subReqs = 0;
+  page.on('request', (r: Request) => {
+    if (!r.url().endsWith('/ubus')) return;
+    const b = JSON.parse(r.postData() || '{}');
+    if (b.params?.[1] === 'homenet' && b.params?.[2] === 'sub_status') subReqs++;
+  });
+  await login(page, { hash: '#/routes' });
+  await page.clock.runFor(10);
+  await page.request.post('/__ctl/expire');
+  const before = subReqs;
+  await page.clock.runFor(46000);                    // background poll hits -32002 silently
+  await expect.poll(() => subReqs).toBe(before + 1);
+  await new Promise((r) => setTimeout(r, 60));
+  await expect(page.locator('#authHost')).toBeEmpty();
+  await page.clock.runFor(46000);                    // does not hammer ubus once known expired
+  await new Promise((r) => setTimeout(r, 60));
+  expect(subReqs).toBe(before + 1);
+  await page.evaluate(() => { location.hash = '#/overview'; });
+  await expect(page.locator('#viewHost')).not.toContainText('请先登录以读取路由器状态');
+  await page.evaluate(() => { location.hash = '#/routes'; });
+  await page.locator('.btn-sub-update[data-id="s1"]').click();   // real user action prompts re-login
+  await expect(page.locator('#authHost')).toContainText('会话已过期');
+  await page.fill('#inpPass', PASS);
+  await page.click('#btnLogin');
+  await expect(page.locator('#authHost')).toBeEmpty();
+});
 test('v2.1.3 subscription status per row (nodes, update time, traffic, expiry warnings) and 立即更新 through a task', async ({ page }) => {
   await reset(page, { caps: true });
   const sent: Array<{ m: string; p: Record<string, unknown> }> = [];

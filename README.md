@@ -188,7 +188,7 @@ flowchart TD
 |---|---|
 | `luci-app-homenet` / `homenet-web` | 只读：状态、审计、快照、任务状态、意图与凭据元数据、Nezha 状态、`homenet_web` 端口配置（`homenet-web` 另含 `session.access` / `session.destroy`） |
 | `*-diag` | 发起探活任务、Nezha 拉取任务 |
-| `*-admin` | sync / apply / rollback 任务、意图与凭据写入、入站轮换与导出、Nezha 导入、VPS 部署 |
+| `*-admin` | sync / apply / rollback 任务、意图与凭据写入、入站轮换与导出、Nezha 导入、VPS 节点管理 |
 
 #### 仓库目录与边界
 
@@ -203,7 +203,7 @@ flowchart TD
 | [openclash/](openclash/README.md) | v4 编译骨架 `HomeNet-v4.skeleton.yaml` |
 | [backup/](backup/README.md) | 快照与回滚规范 |
 | [security/](security/README.md) | VPS 侧 TLS 证书工具 |
-| [vps/](vps) | 仅在 VPS 运行：`node-manager.sh`（统一管理 VPS 上的全部节点：Docker、一键部署、第三方，见 [docs/vps-nodes.md](docs/vps-nodes.md)）、`discover-nodes.sh`（识别已有节点）、`deploy-node.sh` 与 `acme-renew.sh`（一键部署与证书续期，见 [docs/nezha-export.md](docs/nezha-export.md)） |
+| [vps/](vps) | 仅在 VPS 运行：`node-manager.sh`（统一管理 VPS 上的全部节点：Docker、宿主机、第三方，见 [docs/vps-nodes.md](docs/vps-nodes.md)）、`discover-nodes.sh`（识别已有节点）、`deploy-node.sh`（旧版一键宿主机节点清理，见 [docs/nezha-export.md](docs/nezha-export.md)）与 `acme-renew.sh`（证书续期，见 [docs/acme-renew.md](docs/acme-renew.md)） |
 | [scripts/](scripts/README.md) | 发布构建、CI 门禁与 rootfs 冒烟脚本 |
 | [tests/](tests) | Python、JS 与 Playwright UI 测试 |
 | [docs/](docs/ROADMAP.md) | 路线图、专题文档与排障手册 |
