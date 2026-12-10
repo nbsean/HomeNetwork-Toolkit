@@ -121,34 +121,11 @@ doc["nodes_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 即使令牌权限过高，路由器在结构上也只会发出上述 4 个只读工具调用。
 
-## 7. 一键部署（`task_start_vps_deploy`）
+## 7. 一键部署（v3.0.0 已退役）
 
-> v2.3.0 起控制台新建节点改用 Docker 托管（`task_start_vps_nodes`，见 [vps-nodes.md](vps-nodes.md)）；本节的宿主机安装方式保留给尚未升级的路由器与命令行，已部署的节点可在控制台接管进 Docker。
-
-管理员组（`luci-app-homenet-admin`）独有方法，CLI 为 `homenet vps deploy [--protocol vless-reality|hysteria2|vless-ws-tls] --vps-id <id> --port <端口> [--sni <域名> --dest <主机:端口> | --host <域名> --path </路径> --transport ws|xhttp] --node-name <名> --region <区域> [--auto-import]`（一次性部署 PAT 只从标准输入读取一行；不给 `--protocol` 时为 `vless-reality`）。
-
-- 参数闭集：`vps_id`（须在 `intent.nezha.vps_whitelist` 中）、`protocol`（`vless-reality`、`hysteria2` 或 `vless-ws-tls`）、`port`（443 或 1024–65535）、`sni` 与 `dest` 的主机部分（`vless-reality`：`^[a-zA-Z0-9.-]{3,128}$` 且为合法域名；`hysteria2`：两者都必须为空字符串，证书主机名由 VPS 生成）、`node_name`（`^[a-z0-9_]{1,24}$`）、`region`、`auto_import`（布尔）、`deploy_pat`（`^nzp_[A-Za-z0-9_-]{16,256}$`）；未知键或类型不符返回 `E_INVALID_PARAM`，值不合法返回 `E_VALIDATION`（只给字段路径，不回显值）。
-- **一次性部署 PAT** 不落盘：经匿名管道交给后台任务（任务进程的 fd 4，fd 3 仍是 `task.lock`），读出后立即关闭，只出现在 curl 的标准输入配置中，用后以 `clear()` 覆写；不进入 `secrets.yaml`、任务文件、命令行、环境变量或日志。
-- 部署 PAT 必须**只限定到目标这一台服务器**（`server_ids` 恰为 `[vps_id]`；为空即「不限服务器」、多台或不含目标一律拒绝），并同时具备 `nezha:server:exec` 与 `nezha:server:write`；`tools/list` 中须有 `fs.write` 与 `server.exec`。不满足时在触碰 VPS 之前失败。建议设置很短的过期时间，部署后在面板吊销。
-- 「识别已有节点」还要用 `fs.read` 读回识别结果，所以它的一次性 PAT 另外还需要 `nezha:server:read`，`tools/list` 中也须有 `fs.read`（v2.3.2 起在第一步就检查，不满足时不会在 VPS 上执行任何操作）。
-- 下发：`fs.write` 写 `/var/lib/homenet-deploy/deploy-node.sh`（0700，路由器上的原件为 `/usr/share/homenet/vps/deploy-node.sh`，校验回执 sha256）；执行：`server.exec` 只发送一个编译期固定的命令模板，参数全部来自上述校验过的字段并逐项单引号转义。
-- VPS 侧脚本幂等：固定 Xray 版本，下载后按官方 `.dgst` 的 SHA2-256 校验，不符即退出且不安装；X25519 私钥、UUID、short id 只在 VPS 本机生成并保存在 0600 文件中；独立配置 `/etc/homenet-xray/vless-reality.json` 与独立单元 `homenet-xray-reality.service`，覆写前保留 `.bak`；最后按本文第 2、3 节写出本文第 1 节的导出文件。
-- Hysteria2（`--protocol hysteria2`）：VPS 本机生成随机中性主机名（首字符为小写字母、共 8–12 位小写字母数字，再接 `.internal`；不使用、不冒充任何真实站点域名。旧版本生成的 `.local` 名称只要整组仍与封印一致就继续沿用，证书、`fingerprint` 与 `sni` 均不变，只有在没有有效封印组时（首次部署、`--remove hysteria2` 或 `--uninstall` 之后、不完整或不一致的组被替换时）才生成 `.internal` 名称），用 `xray tls cert` 签发以它为 CN/SAN 的自签证书（有效期 10 年，不依赖 openssl），用 `xray tls hash` 计算叶证书 DER 的 SHA-256 作为 `fingerprint`；`auth` 为 32 字节随机 base64url（43 位）。证书、私钥与 `auth` 保存在 `/var/lib/homenet-deploy/`（目录 0700，文件 0600），私钥与证书从不离开 VPS；配置 `/etc/homenet-xray/hysteria2.json`（Xray `hysteria` 入站 version 2、TLS `alpn ["h3"]`，freedom 出站使用默认规则），独立单元 `homenet-xray-hy2.service`（与 Reality 可并存，互不重启）。导出节点只含 `protocol` `server` `port` `password` `fingerprint` `sni`（即证书主机名）以及 `name` `region`。
-- Hysteria2 证书名 `--sni`（**仅限操作员在 VPS 上手动执行**）：路由器固定发送 `--sni ''`，表示沿用任何有效的封印组（无论其名称），没有时生成随机 `.internal` 名称。操作员可手动传 `--sni <主机名>`：与封印组的 HOST 相同则沿用；不同则整组重新生成（HOST 为该名称，新证书、新 `fingerprint` 与新 `auth`，输出「replaced」，客户端需重新导入）；之后再用 `--sni ''` 部署会沿用这个自定义名称。限制：与 Go `vault.ValidDomain` 等价（总长 1–253 字节，每个标签 1–63 个 `[A-Za-z0-9-]` 字符，不以 `-` 开头或结尾，无空标签），另外要求至少两个标签、只允许小写、最后一个标签不能全是数字（拒绝 IP 字面量），且不得含私密材料相关词；任何 shell / JSON / 配置元字符、引号、空格、控制字符或非 ASCII 字节在使用前即被拒绝（非零退出码，不改任何文件）。路由器路径目前**无法**发送自定义 Hysteria2 `sni`：Go 的 `nezha.DeployRequest.Validate` 会拒绝，直到 v1.2.0 Contract v2。即使使用真实域名，证书仍是自签的，客户端仍依赖 `fingerprint` 固定；ACME 签发不在范围内。
-- 幂等：两种协议都是「沿用」语义，重复部署复用已有密钥、证书与 `auth`，不自动轮换；要轮换，删除 VPS 上对应状态文件（Reality：`reality.env`；Hysteria2：`hysteria2.env`、`hy2.crt`、`hy2.key`、`hy2.ok`）后重新部署。导出文件包含本机已部署的每个协议的节点（各一个，节点名不得重复）。
-- 防火墙：Hysteria2 部署只读检测本机防火墙（ufw / nft / iptables），输出一行 `homenet-deploy: firewall: ok|action_required|unknown udp/<端口>`；脚本**从不修改**防火墙，`action_required` 时需管理员自行放行该 UDP 端口。该检测只是**尽力而为**的提示，不是放行证明：
-  - 看不到云厂商的安全组 / 网络 ACL，`ok` 时外部仍可能不通；
-  - nft 中 input 链为 `policy accept` 但末尾有 `reject` / `drop`（firewalld 等写法），或放行规则带来源地址等限制时，可能误报 `ok`；
-  - **本工具从不修改防火墙**（不调用 `ufw allow`、`nft add`、`iptables -A/-I` 等），也不添加任何私网放行规则。
-- 从旧脚本升级：1.0.0-9 至 1.0.0-16 的 `deploy-vless-reality.sh` 只写 `nodes.v1.json` 与 `reality.env`。新脚本发现导出存在但没有 `node.<协议>.json` 时，先把导出中的每个节点原样写成对应协议的状态文件，再做同名检查并重建导出，所以首次部署 Hysteria2 不会丢失原有 VLESS 节点，跨协议同名仍被拒绝；导出无法解析、结构不符或 `nodes_sha256` 校验失败时报错退出，不改任何文件。只有 `reality.env` 而导出已不存在时，部署 Hysteria2 会被拒绝，需先重新部署 `--protocol vless-reality`。旧脚本文件 `/var/lib/homenet-deploy/deploy-vless-reality.sh` 会留在 VPS 上，不再被调用，可手动删除。
-- Hysteria2 状态完整性：证书、私钥与 `hysteria2.env` 先在同目录的临时子目录中生成并校验，再依次切换，最后写入封印文件 `hy2.ok`（主机名、`xray tls hash` 重算的指纹、私钥与 env 的 sha256）。下次部署只沿用与封印一致的完整一组；封印缺失或不一致（例如切换中途崩溃）时整组**重新生成**并在输出中说明，从不沿用半旧状态（客户端需重新导入该节点）。
-- 分享链接：`homenet nezha export --vps <id> [--node <名>…]` 打印已缓存导出中 Hysteria2 节点的分享链接（`pinSHA256=<fingerprint>`，可选 `sni`，不含 `insecure`）。官方 Hysteria 客户端对自签证书需导入证书，v2rayN 类客户端可直接使用。路由器侧 Mihomo 配置用 `fingerprint` 校验，从不输出 `skip-cert-verify`。
-- 回拉：清除部署 PAT 后，用持久化的只读 PAT 按第 5 节拉回并校验；`auto_import=true` 时按 `nezha_import` 的写序导入该节点。**无论如何都不会自动 `sync` / `apply`。**
-- 传输超时：`meta.whoami`、`tools/list`、`fs.write` 与回拉全部沿用第 5 节读侧 argv（`--max-time 15`）。相对原件 :116 的唯一超时例外：`server.exec` 为 170 s（远端执行超时 150 s + 余量），其余参数与读侧逐项一致。
-- 时间预算：整体部署预算 270 秒（低于 300 秒任务上限并留余量）；每个阶段开始前检查剩余预算，部署后的只读回拉只拿到剩余时间（不超过它自己的 78 秒）；预算不足或耗尽时提前结束，结果为 `VPS_DEPLOY_FAILED`、reason `deploy_budget`，而不是任务超时。
-- VLESS-WS-TLS（`--protocol vless-ws-tls`，v1.3 B2）：参数为 `host` `path` `transport`，没有 `sni` / `dest`；TLS 使用管理员自己的证书（不生成自签证书），清理时不删除该证书。详见 [vless-ws-tls.md](vless-ws-tls.md)。
-- VPS 侧脚本在任何创建或安装动作之前先检查所需工具（含 `ss`、`ip`、`cmp`），缺失即报错退出（非零退出码，不改任何文件）。
-- 结果码：`VPS_DEPLOY_OK`（已部署并缓存，未导入）、`VPS_DEPLOY_IMPORTED`、`VPS_DEPLOY_FAILED`；总超时 300 秒。实机部署尚未验证（NOT_TESTED）。
+> v3.0.0 移除了一键部署的入口：CLI `homenet vps deploy` 与 RPC `task_start_vps_deploy` 都不再提供。新建节点使用控制台的 `task_start_vps_nodes`（Docker 或宿主机方式，见 [vps-nodes.md](vps-nodes.md)）。
+>
+> `vps/deploy-node.sh` 仍随包发布，但只保留 `--remove` / `--uninstall` 两个清理模式；路由器删除既有的一键宿主机节点时仍会上传并执行它（`--remove <proto> --vps-id <id>`）。本节其余内容已随入口一起删除。
 
 ## 8. 手动清理（VPS 侧 `deploy-node.sh --remove` / `--uninstall`）
 

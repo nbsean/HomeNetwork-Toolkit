@@ -3,6 +3,8 @@
 
 `vless-ws-tls` 是 v1.3 B2 加入的第三种一键部署节点：VLESS 经 WebSocket（`ws`）或 XHTTP（`xhttp`）传输，外层 TLS，适合放在 CDN 后面，或直接用自有域名访问。它与 `vless-reality`、`hysteria2` 共用同一个部署脚本 `vps/deploy-node.sh`、同一条 `task_start_vps_deploy` 方法和同一份导出文件（[nezha-export.md](nezha-export.md)）。
 
+> v3.0.0：一键部署入口（CLI `homenet vps deploy` 与 RPC `task_start_vps_deploy`）已退役；本文保留作为 `vless-ws-tls` 的既有节点与清理语义说明，新建节点请用控制台的节点管理，`deploy-node.sh --remove vless-ws-tls` 仍可用于清理既有节点。
+
 ## 前提（由管理员准备）
 
 1. **域名与 CDN**：一个解析到 VPS（或 CDN 回源到 VPS）的域名，即 `--host`。CDN 需开启 WebSocket（`ws`）或 HTTP/2 回源（`xhttp`），回源端口与 `--port` 一致（443 或 1024–65535）。
@@ -15,6 +17,7 @@
 路由器（LuCI 之外，命令行或 ubus）：
 
 ```sh
+# 历史示例（v3.0.0 起该命令已退役，仅作旧命令格式参考）
 homenet vps deploy --protocol vless-ws-tls --vps-id 7 --port 443 \
   --host edge.example.net --path /edge-a1 --transport ws \
   --node-name jp3 --region JP [--auto-import]   # 一次性部署 PAT 从标准输入读取

@@ -429,9 +429,6 @@ func TestProtocolRegistryAndCapabilities(t *testing.T) {
 	if feat["nezha_pull"] != true { // T-C V2-4
 		t.Errorf("nezha_pull must be on")
 	}
-	if feat["vps_deploy"] != true { // T-C V2-5
-		t.Errorf("vps_deploy must be on")
-	}
 	b, _ := json.Marshal(map[string]any{"c": caps, "e": Enums()})
 	if strings.Contains(string(b), "://") {
 		t.Fatal("capabilities must not carry URLs")

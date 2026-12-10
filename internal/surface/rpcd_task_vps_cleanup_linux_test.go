@@ -27,6 +27,25 @@ func vcParams(extra map[string]any) map[string]any {
 	return m
 }
 
+// v3.0.0: a cleanup request may only carry remove/uninstall. renew (and any
+// other valid mode) must be rejected at the parse boundary, not dispatched as
+// another task action.
+func TestCleanupRPCRejectsNonCleanupModes(t *testing.T) {
+	pat := "nzp_" + "AAAAAAAAAAAAAAAA"
+	for _, mode := range []string{"", "renew", "discover", "nodes", "bogus"} {
+		raw := map[string]any{"vps_id": 7, "mode": mode, "confirm": "7", "deploy_pat": pat}
+		req, gotPat, field, ok := parseVPSTask(vpsCleanupMethod, []byte(js(t, raw)))
+		if !ok || field != "mode" || gotPat != nil {
+			t.Fatalf("mode %q: ok=%v field=%q pat=%v (%v)", mode, ok, field, gotPat != nil, req)
+		}
+	}
+	raw := map[string]any{"vps_id": 7, "mode": "remove", "protocol": "hysteria2", "confirm": "7", "deploy_pat": pat}
+	req, gotPat, field, ok := parseVPSTask(vpsCleanupMethod, []byte(js(t, raw)))
+	if !ok || field != "" || gotPat == nil || req.Mode != "remove" {
+		t.Fatalf("valid cleanup rejected: ok=%v field=%q", ok, field)
+	}
+}
+
 func TestVPSCleanupTaskEndToEnd(t *testing.T) {
 	b := nzBox(t)
 	exec := map[string]any{"exit_code": 0, "stdout": "homenet-deploy: export written\nhomenet-deploy: done\n", "stderr": "", "duration_ms": 1}

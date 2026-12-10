@@ -185,12 +185,6 @@ func TestDiscoverPreflightNeedsReadScopeAndTool(t *testing.T) {
 	if r.out.Reason != "tools_missing" || touchedVPS(dp.calls) {
 		t.Fatalf("no fs.read: %+v %v", r.out, dp.calls)
 	}
-	// deploy itself still needs only exec + write
-	dp = goodDeployPanel()
-	dp.tools = []string{"meta.whoami", "fs.write", "server.exec"}
-	if r := runDeploy(t, t.TempDir(), goodReq(), dp, goodPanel(t)); r.out.ResultCode != DeployOK {
-		t.Fatalf("deploy without fs.read: %+v", r.out)
-	}
 }
 
 // discPanel is goodDeployPanel with the read scope discovery needs (v2.3.2).
