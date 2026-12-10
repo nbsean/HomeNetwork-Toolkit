@@ -86,6 +86,11 @@ function reset(over) {
   if (scn.cleanupFailed) mnodes.push(stubNode('k1', 'anytls', 31001, 'host', { state: 'cleanup_failed', version: '', actions: ['remove'], blocked: { edit: 'cleanup_failed' } }));
   /* v2.5.0: a third-party node whose program was stopped and disabled */
   if (scn.disabledNode) mnodes.push(stubNode('k2', 'vless-reality', 443, 'third', { state: 'disabled', version: '', actions: ['restore', 'remove'], blocked: { edit: 'disabled', takeover: 'disabled' } }));
+  /* v4.0.0: a stopped third-party node with its archive preview */
+  if (scn.newStates) mnodes.push(stubNode('ex_hy_38443', 'hysteria2', 38443, 'third', { state: 'stopped', version: '', group: 'gstop0000000',
+    actions: ['takeover', 'ignore', 'archive'], blocked: { edit: 'stopped', remove: 'stopped' },
+    archive_preview: { id: 'a0123456789ab', members: ['ex_hy_38443'], type: 'systemd',
+      unit: '/etc/systemd/system/x-ui.service', container: '', files: ['/srv/x-ui/config.json'], warnings: [] } }));
   counts = {};
   rev = 1;
   intentDoc = fixtureIntent();
@@ -136,7 +141,14 @@ function nezhaStatus() {
         /* v2.2.0: nodes found by a discovery (synthetic) */
         discovered: discovered ? { generated_at: NOW, nodes: discovered.map(n => Object.assign({}, n, { imported: !!discImported[n.name] })) } : null,
         /* v2.3.0: managed nodes (synthetic status, no credential) */
-        nodes: { version: 2, generated_at: NOW, front_port: 443, firewall: 'ufw', nodes: mnodes, groups: STUB_GROUPS, forms: STUB_FORMS } },
+        nodes: { version: 2, generated_at: NOW, front_port: 443, firewall: 'ufw', nodes: mnodes,
+          groups: STUB_GROUPS.concat(scn.newStates ? [{ id: 'gstop0000000', type: 'systemd', kind: 'xray', members: ['ex_hy_38443'], others: [], state: 'stopped' }] : []),
+          forms: STUB_FORMS, labels: STUB_NODE_LABELS,
+          candidates: scn.newStates ? [
+            { source: 'disk', file: '/srv/legacy/v2ray-config.json', protocol: 'vmess', port: 12000, reason: 'no_runtime_or_owner_evidence', reason_text: { zh: '无运行证据', en: 'no runtime evidence' } },
+            { source: 'docker', name: 'other-xray', protocol: '', port: 0, reason: 'stopped_container', reason_text: { zh: '容器已停止', en: 'the container is stopped' } }] : [],
+          archives: scn.newStates ? [{ id: 'a0123456789ab', created_at: '2026-01-01T08:00:00Z', status: 'archived', type: 'systemd',
+            members: ['ex_hy_38443'], files: 2, unit: '/etc/systemd/system/x-ui.service', container: '' }] : [] } },
       { vps_id: 8, status: 'offline', reason: 'unreachable', last_pull_at: NOW, last_ok_at: null, export_available: false, export: null }
     ].concat(scn.vps9 ? [ /* v2.3.2: status unknown, no node list from the VPS yet, export + discovery known */
       { vps_id: 9, status: 'unknown', reason: 'fs_read_tool_error', last_pull_at: NOW, last_ok_at: NOW, export_available: true,
@@ -201,6 +213,14 @@ function stubNodes() {
     stubNode('ex_vm_38080', 'vmess-ws', 38080, 'third', { version: '', group: 'g0123456789', actions: ['edit', 'remove', 'takeover'], import_from: 'discovered' })
   ];
 }
+const STUB_NODE_LABELS = {"candidates_title": {"zh": "仅配置候选（不可导入，不占在线节点名额）", "en": "Config-only candidates (not importable)"},
+  "archives_title": {"zh": "可恢复归档（文件已移出原位，可还原）", "en": "Recoverable archives"},
+  "candidate": {"zh": "候选", "en": "Candidate"}, "archive": {"zh": "归档", "en": "Archive"},
+  "restore_archive": {"zh": "还原归档", "en": "Restore archive"}, "files": {"zh": "文件", "en": "files"},
+  "archive_hint": {"zh": "停止并归档独占的配置与 unit 文件；镜像、卷、证书与容器保留，可随时还原。",
+                   "en": "stop it and archive its exclusive configuration and unit files; images, volumes, certificates and the container are kept."},
+  "restore_hint": {"zh": "文件移回原位置并恢复权限与 unit/容器的原状态；原路径被占用时会停止并报告。",
+                   "en": "move the files back and restore permissions and the original unit/container state."}};
 const STUB_GROUPS = [{ id: 'g0123456789', type: 'systemd', kind: 'xray', members: ['ex_vm_38080', 'ex_vr_9443'], others: [], state: 'running' }];
 const L2 = (zh, en) => ({ zh: zh, en: en });
 const FN = { key: 'name', type: 'name', required: true, label: L2('节点名', 'Node name') };

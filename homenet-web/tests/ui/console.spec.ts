@@ -217,7 +217,7 @@ test('topbar shows runtime status; protocol metadata only in technical details',
   await det.locator('summary').click();
   /* v2.1.0: plain words, no protocol jargon */
   await expect(det).toContainText('HomeNet 版本');
-  await expect(det).toContainText('2.1.0-1');
+  await expect(det).toContainText('4.0.0-1');
   await expect(det).toContainText('与后端匹配');
   await expect(det).not.toContainText('contract');
   await expect(det).not.toContainText('vps_protocols');
@@ -1590,7 +1590,7 @@ test('v2.0.0 general settings: LightGBM toggle is stored only when on', async ({
 test('v2.1.0 runtime card shows the HomeNet version', async ({ page }) => {
   await reset(page, { caps: true });
   await login(page);
-  await expect(page.locator('#hnVersion')).toHaveText('HomeNet 2.1.0-1');
+  await expect(page.locator('#hnVersion')).toHaveText('HomeNet 4.0.0-1');
 });
 
 test('v2.1.0 rule sets: add (public inline, private to vault), batch import, delete removes its rule', async ({ page }) => {
@@ -2622,7 +2622,7 @@ test('v2.4.x overview: runtime card splits uptime / core / version into 3 lines;
   await login(page, { hash: '#/overview' });
   await expect(page.locator('#hnUptime')).toContainText('已运行');
   await expect(page.locator('#hnCore')).toContainText('v1.19.34');
-  await expect(page.locator('#hnVersion')).toHaveText('HomeNet 2.1.0-1');
+  await expect(page.locator('#hnVersion')).toHaveText('HomeNet 4.0.0-1');
   await expect(page.locator('#hnOom')).toHaveText('无内存溢出');
   await page.click('#btnLogout');
   await reset(page, { caps: true, oomCount: 2 });
