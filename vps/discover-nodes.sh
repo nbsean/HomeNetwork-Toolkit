@@ -6,66 +6,14 @@
 # fs.write) as /var/lib/homenet-deploy/discover-nodes.sh and run by
 # server.exec with a fixed command:
 #   discover-nodes.sh --vps-id ID --region R
-#
-# It finds proxy servers that are already running here, whoever installed
-# them (a third-party script, by hand, or in a Docker container), reads their
-# server configuration and writes the CLIENT side of every node it can use to
-#   /etc/homenet-export/discovered.v1.json   (0600, atomic)
-# and, VPS-local only, which service / container / process owns each node
-#   /var/lib/homenet-deploy/discovered-owners.json   (0600; no credential,
-#   read by node-manager.sh for takeover / disable; v2.3.0)
-# in the homenet.node-export v1 format (docs/nezha-export.md; the router
-# validates it exactly like nodes.v1.json). It never writes anything else
-# no service, no unit, no firewall, no container is created, changed,
-# restarted or removed, and the configurations are only read.
-#
-# What leaves this host: protocol, port, the address to dial, and the
-# client credential of each inbound (UUID / password, the Reality PUBLIC key
-# derived here from the server's private key, short id, SNI, transport,
-# path, Host header, the sha256 pin of a self-signed certificate). Never a
-# private key, a certificate or key file, an ACME account or a panel login.
-#
-# Sources (read-only):
-#   - running xray / v2ray / sing-box processes: the -c / -config / -confdir
-#     argument (JSON, a directory of *.json, or "run -c"), host processes
-#     and processes inside containers alike (through /proc/<pid>/root);
-#   - Docker containers (docker ps): the container's own config path,
-#     reached through /proc/<pid>/root of its process;
-#   - node-manager host-node files are skipped (config
-#     /etc/homenet-nodes/<name>/config.json) and so are HomeNet's own Docker
-#     nodes (config /etc/hn/config.json). The retired one-click files under
-#     /etc/homenet-xray/ are discovered like any other third-party service.
-# Supported inbounds (anything else is listed as skipped with a reason):
-#   xray / v2ray: vless + reality (tcp, vision or none), vless + tls over
-#     ws / xhttp, vmess (tcp / ws / http, tls or none), hysteria2;
-#   sing-box: anytls, hysteria2, vless + reality (tcp), vless + tls over ws.
-# A Reality public key is derived with the xray / sing-box binary that runs
-# the node (`xray x25519 -i`, `sing-box generate reality-keypair` cannot
-# derive, so xray is required for sing-box Reality: otherwise skipped).
-# Reality nodes of Xray 1.x / v2ray servers get mlkem off (they refuse the
-# X25519MLKEM768 key share the router sends by default).
-# A TLS certificate that is not publicly trusted is pinned: for hysteria2
-# the leaf sha256 is the required pin; for anytls / vless-ws-tls the leaf
-# sha256 goes to ca_sha256 only when the certificate is self-signed.
-#
-# Output (stdout, no secret): one "homenet-discover: node <name> <protocol>
-# <port> <source>" line per exported node, one "homenet-discover: skip
-# <protocol> <port> <reason>" line per unusable inbound, then
-# "homenet-discover: exported N" and "homenet-discover: done".
-# HOMENET_DEPLOY_ROOT prefixes the output path and HOMENET_DISCOVER_ROOT the
-# host configuration paths read (tests only; both empty in production).
-
 set -eu
 umask 077
 export LC_ALL=C
-
 R="${HOMENET_DEPLOY_ROOT:-}"
 OUT_DIR="$R/etc/homenet-export"
 OUT="$OUT_DIR/discovered.v1.json"
 MAX_NODES=16
-
 die() { echo "homenet-discover: error: $*" >&2; exit 1; }
-
 VPS_ID="" REGION="" SCAN_DISK=0 SCAN_JSON=""
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -78,9 +26,6 @@ while [ $# -gt 0 ]; do
 done
 case "$VPS_ID" in ''|*[!0-9]*|0*) die "invalid --vps-id" ;; esac
 case "$REGION" in HK|TW|JP|SG|US|KR|GB|DE) ;; *) die "invalid --region" ;; esac
-# Dependency check (before anything is written): python3 >= 3.7 with the
-# standard modules used below, ip, ss and openssl. Missing ones are listed in
-# one line; exit 10.
 missing=""
 for c in python3 ip ss openssl; do command -v "$c" >/dev/null 2>&1 || missing="$missing $c"; done
 if command -v python3 >/dev/null 2>&1 && ! python3 -c 'import sys, base64, hashlib, json, os, re, shutil, subprocess, time; sys.exit(sys.version_info < (3, 7))' 2>/dev/null; then
@@ -90,16 +35,10 @@ if [ -n "$missing" ]; then
 	echo "homenet-discover: missing_dependency$missing" >&2
 	exit 10
 fi
-# Public IPv4 the clients dial (same rule as deploy-node.sh): the source
-# address of the route to a documentation address. Empty: no node exported.
 SERVER=$(ip -4 route get 192.0.2.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}' || true)
-
 mkdir -p "$OUT_DIR"
 chmod 700 "$OUT_DIR"
 TMP="$OUT.tmp"
-
-# v4.0.0: the disk scan is manual (--scan-disk = default roots, --scan-json = a
-# user-supplied JSON spec). Without a switch no disk is walked at all.
 DISK_SPEC=""
 if [ -n "$SCAN_JSON" ]; then
 	[ -r "$SCAN_JSON" ] || die "cannot read --scan-json file"
@@ -113,55 +52,44 @@ HOMENET_MAX="$MAX_NODES" HOMENET_OWNERS="$R/var/lib/homenet-deploy/discovered-ow
 HOMENET_DISCOVERY="$R/var/lib/homenet-deploy/discovery.v2.json" HOMENET_OLD_DISCOVERED="$OUT" \
 HOMENET_DISK_SPEC="$DISK_SPEC" python3 - "$TMP" <<'PY' || rc=$?
 import hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
-
 root = os.environ.get("HOMENET_ROOT", "")
 server = os.environ.get("HOMENET_SERVER", "")
 vps_id = int(os.environ["HOMENET_VPS_ID"])
 region = os.environ["HOMENET_REGION"]
 max_nodes = int(os.environ["HOMENET_MAX"])
 out_path = sys.argv[1]
-
 def say(*a):
     print("homenet-discover:", *a, flush=True)
-
 RE_UUID = re.compile(r"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
 RE_PUB = re.compile(r"^[A-Za-z0-9_-]{43}$")
 RE_SID = re.compile(r"^([0-9a-fA-F]{2}){0,8}$")
 RE_DOMAIN = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$")
 RE_PATH = re.compile(r"^/[A-Za-z0-9._/-]{0,63}$")  # mirror of vault.ValidWSPath (plus the // and .. checks in ws_path())
 BAD_WORDS = ("acme", "cert", "priv", "key", "fullchain", "begin")
-
 def ws_path(s):
     return isinstance(s, str) and bool(RE_PATH.match(s)) and "//" not in s and ".." not in s
-
 def neutral(s):
     low = s.lower()
     return not any(w in low for w in BAD_WORDS)
-
 def domain(s):
     return isinstance(s, str) and bool(RE_DOMAIN.match(s)) and not re.match(r"^[0-9.]+$", s)
-
 def port_of(v):
     try:
         p = int(v)
     except (TypeError, ValueError):
         return None
     return p if 1 <= p <= 65535 else None
-
-# ---------------------------------------------------------------- sources
 def proc_cmdline(pid):
     try:
         with open("/proc/%s/cmdline" % pid, "rb") as f:
             return [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
     except OSError:
         return []
-
 def proc_exe(pid):
     try:
         return os.readlink("/proc/%s/exe" % pid)
     except OSError:
         return ""
-
 def container_of(pid):
     try:
         with open("/proc/%s/cgroup" % pid) as f:
@@ -170,13 +98,11 @@ def container_of(pid):
         return ""
     m = re.search(r"(?:docker[-/]|/docker/)([0-9a-f]{64})", cg)
     return m.group(1)[:12] if m else ""
-
 def config_args(argv):
     """the config files / directories named on a server command line"""
     out, i = [], 0
     while i < len(argv):
         a = argv[i]
-        # xray / v2ray: -c / -config / -confdir; sing-box: -c / --config, -C / --config-directory (-D is the working directory)
         for flag in ("-c", "-config", "--config", "-confdir", "--confdir", "-C", "--config-directory"):
             if a == flag and i + 1 < len(argv):
                 out.append(argv[i + 1]); i += 1; break
@@ -184,7 +110,6 @@ def config_args(argv):
                 out.append(a.split("=", 1)[1]); break
         i += 1
     return out
-
 def kind_of(argv, exe):
     names = " ".join([os.path.basename(exe)] + [os.path.basename(argv[0])] if argv else [os.path.basename(exe)]).lower()
     if "sing-box" in names or "singbox" in names:
@@ -194,7 +119,6 @@ def kind_of(argv, exe):
     if "v2ray" in names:
         return "v2ray"
     return ""
-
 def load_json_files(base, paths):
     """parsed JSON documents (dict) from files or *.json directories below base"""
     docs = []
@@ -215,9 +139,7 @@ def load_json_files(base, paths):
         except (OSError, ValueError):
             continue
     return docs
-
 HOMENET_CONF = ("/etc/homenet-nodes/",)   # node-manager host nodes; /etc/homenet-xray is retired and discovered
-
 def unit_of(pid):
     """the systemd service owning pid ("" when none)"""
     try:
@@ -227,7 +149,6 @@ def unit_of(pid):
         return ""
     m = re.search(r"/system\.slice/([A-Za-z0-9@._-]+\.service)", cg)
     return m.group(1) if m else ""
-
 def owner_of(pid, cont, argv):
     """(type, id, restore info) of what keeps the node running"""
     if cont:
@@ -240,9 +161,7 @@ def owner_of(pid, cont, argv):
     except OSError:
         cwd = "/"
     return "process", str(pid), {"argv": argv, "cwd": cwd}
-
 def sources():
-    # test seam: HOMENET_DISCOVER_SOURCES = lines "kind|container|base|cfg[,cfg]|binary[|owner_type:owner_id]"
     fixed = os.environ.get("HOMENET_DISCOVER_SOURCES", "")
     if fixed:
         for line in fixed.splitlines():
@@ -277,22 +196,17 @@ def sources():
         seen.add(key)
         if not cont and any(c.startswith(HOMENET_CONF) for c in cfgs):
             continue
-        # v2.3.0: HomeNet's own Docker nodes (node-manager.sh: /etc/hn/config.json)
         if cont and any(c.startswith("/etc/hn/") for c in cfgs):
             continue
         binary = ("/proc/%s/root" % pid + exe) if cont else exe
         yield kind, cont, base, cfgs, binary, pid, owner_of(pid, cont, argv)
-
-# ---------------------------------------------------------------- helpers
 def run(argv, data=None):
     try:
         r = subprocess.run(argv, input=data, capture_output=True, timeout=10)
         return r.returncode, r.stdout.decode("utf-8", "replace")
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""
-
 XRAY_HOST = shutil.which("xray") or ""
-
 def xray_major(binary):
     """major version of an xray / v2ray binary (0 when unknown)"""
     if not binary or not os.path.exists(binary):
@@ -300,8 +214,6 @@ def xray_major(binary):
     rc, out = run([binary, "version"])
     m = re.search(r"(?:Xray|V2Ray) (\d+)\.", out) if rc == 0 else None
     return int(m.group(1)) if m else 0
-
-
 def reality_public(priv, binary, kind):
     """derive the public key from the private key on this host (never output)"""
     for b in ([binary] if kind != "sing-box" else []) + ([XRAY_HOST] if XRAY_HOST else []):
@@ -312,13 +224,11 @@ def reality_public(priv, binary, kind):
             for line in out.splitlines():
                 k, _, v = line.partition(":")
                 k = k.strip().lower()
-                # xray < 25: "Public key"; xray >= 25: "Password (PublicKey)" (never PrivateKey / Hash32)
                 if k in ("public key", "password", "public", "password (publickey)") or "publickey" in k.replace(" ", ""):
                     v = v.strip()
                     if RE_PUB.match(v):
                         return v
     return ""
-
 def cert_info(base, path):
     """(leaf sha256 hex, self_signed) of a PEM certificate, or (None, None)"""
     full = base + path if path and path.startswith("/") else path
@@ -344,7 +254,6 @@ def cert_info(base, path):
                 iss = line[7:].strip()
         self_signed = subj is not None and subj == iss
     return fp, self_signed
-
 def cert_names(base, path):
     """DNS names of a PEM certificate (SAN, else CN)"""
     full = base + path if path and path.startswith("/") else path
@@ -359,8 +268,6 @@ def cert_names(base, path):
         m = re.search(r"CN=([A-Za-z0-9.-]+)", out)
         names = [m.group(1)] if m else []
     return [n for n in names if domain(n)]
-
-# ---------------------------------------------------------------- xray / v2ray
 def xray_inbounds(doc, base, binary, kind):
     for ib in doc.get("inbounds") or []:
         if not isinstance(ib, dict):
@@ -391,8 +298,6 @@ def xray_inbounds(doc, base, binary, kind):
             if sid: f["short_id"] = sid.lower()
             if c.get("flow") == "xtls-rprx-vision": f["flow"] = "xtls-rprx-vision"
             elif c.get("flow"): yield None, ("vless-reality", port, "unsupported_flow"); continue
-            # Xray 1.x (and v2ray) servers refuse the X25519MLKEM768 key share
-            # the router sends by default (vault field mlkem, absent = on)
             if kind == "v2ray" or 0 < xray_major(binary) < 25:
                 f["mlkem"] = "off"
             yield f, None
@@ -423,8 +328,6 @@ def xray_inbounds(doc, base, binary, kind):
             c = next((c for c in clients if RE_UUID.match(str(c.get("id", ""))) and int(c.get("alterId", 0) or 0) == 0), None)
             if not c:
                 yield None, ("vmess", port, "no_aead_client"); continue
-            # xray "http" is HTTP/2 (not supported by the router's vmess); the
-            # router's "http" is HTTP/1.1 obfuscation = xray tcp + header type http
             if net not in ("tcp", "raw", "ws"):
                 yield None, ("vmess", port, "unsupported_network"); continue
             hdr = (ss.get("tcpSettings") or {}).get("header") or {}
@@ -463,8 +366,6 @@ def xray_inbounds(doc, base, binary, kind):
             continue
         else:
             yield None, (proto or "?", port, "unsupported_%s_%s_%s" % (proto or "unknown", net, sec))
-
-# ---------------------------------------------------------------- sing-box
 def singbox_inbounds(doc, base, binary):
     for ib in doc.get("inbounds") or []:
         if not isinstance(ib, dict):
@@ -543,8 +444,6 @@ def singbox_inbounds(doc, base, binary):
                 yield None, ("vless", port, "unsupported_transport")
         else:
             yield None, (t or "?", port, "unsupported_" + (t or "unknown"))
-
-# ---------------------------------------------------------------- systemd / docker / disk sources
 def parse_execstart(value):
     m = re.search(r"argv\[\]=(.*?)(?:\s*;\s*|$)", value)
     if not m:
@@ -553,14 +452,10 @@ def parse_execstart(value):
         return shlex.split(m.group(1))
     except ValueError:
         return []
-
-
 def norm_cfg(cfg, cwd):
     if not cfg.startswith("/"):
         cfg = os.path.normpath(os.path.join(cwd or "/", cfg))
     return cfg
-
-
 def systemd_obs():
     """every service unit with its effective start command (running or not)"""
     fixed = os.environ.get("HOMENET_DISCOVER_UNITS", "")
@@ -600,8 +495,6 @@ def systemd_obs():
                "state": "running" if vals.get("ActiveState") == "active" else "stopped",
                "cwd": vals.get("WorkingDirectory", ""), "argv": av, "kind": kind_of(av, av[0]),
                "unit_path": vals.get("FragmentPath", "")}
-
-
 def docker_obs(alias):
     """all containers (running and stopped): identity, entrypoint, mounts, ports"""
     fixed = os.environ.get("HOMENET_DISCOVER_DOCKER", "")
@@ -706,12 +599,8 @@ def docker_obs(alias):
                     "pid": pid, "mounts": len(mounts), "mounts_map": mounts_map, "view": view,
                     "restart": str(((d.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name") or "")})
     return out
-
-
 EXCLUDE_DIRS = {"homenet-nodes", "homenet-export", "homenet-deploy", "archive", "archives", "backups",
                 "backup", "cache", "docker", "containers", "node_modules", ".git"}
-
-
 def disk_scan():
     """manual JSON/disk candidate scan with hard budgets; None when not requested"""
     raw = os.environ.get("HOMENET_DISK_SPEC", "")
@@ -807,8 +696,6 @@ def disk_scan():
                         "max_file_bytes": max_file, "max_seconds": max_sec},
             "partial": partial, "reasons": sorted(set(reasons)), "files": files, "bytes": read,
             "candidates": cands}
-
-
 def read_json(path, default):
     try:
         with open(path) as fh:
@@ -816,8 +703,6 @@ def read_json(path, default):
         return d if isinstance(d, dict) else default
     except (OSError, ValueError):
         return default
-
-
 def write_json(path, obj, mode=0o600):
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
@@ -825,13 +710,8 @@ def write_json(path, obj, mode=0o600):
         json.dump(obj, fh, indent=1, sort_keys=True)
         fh.write("\n")
     os.replace(path + ".tmp", path)
-
-
 def rec_id(owner, cfg, ident):
     return hashlib.sha256(("%s|%s|%s|%s" % (owner[0], owner[1], cfg, ident)).encode()).hexdigest()[:16]
-
-
-# ---------------------------------------------------------------- main
 SHORT = {"vless-reality": "vr", "vless-ws-tls": "vw", "vmess": "vm", "vmess-ws": "vm", "hysteria2": "hy",
          "anytls": "at"}
 nodes = []
@@ -843,9 +723,6 @@ records = []
 skipped = 0
 node_seen = set()
 alias = {}
-
-# old evidence is read BEFORE anything is rewritten: it lets an unchanged
-# owner+config+inbound keep its previous name (and never guesses by port).
 old_export = read_json(os.environ.get("HOMENET_OLD_DISCOVERED", ""), {})
 old_owners = read_json(os.environ.get("HOMENET_OWNERS", ""), {})
 old_groups = old_owners.get("groups", {}) if isinstance(old_owners.get("groups"), dict) else {}
@@ -862,7 +739,6 @@ for name, info in old_nodes.items():
         ffd = {k: v for k, v in en.items() if k not in ("name", "region")}
         ident = hashlib.sha256(json.dumps(ffd, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
     old_index.setdefault((g.get("type", ""), g.get("id", ""), info.get("cfg", ""), ident), []).append(name)
-
 dobs = docker_obs(alias)
 sobs = list(systemd_obs())
 obs = []
@@ -896,10 +772,6 @@ for o in dobs:
                 "owner": ("docker", o["container"]), "state": o["state"],
                 "info": {"name": o["name"], "ports": o["ports"], "mounts": o["mounts"],
                          "mounts_map": o["mounts_map"], "restart": o.get("restart", "")}})
-
-# a container is seen twice (its /proc process and docker inspect): handle the
-# docker observation first, so the owner record keeps the host-readable config
-# path and the mount map instead of a /proc/<pid>/root path.
 obs.sort(key=lambda o: 0 if o["source"] == "docker" else 1)
 seen_obs = set()
 for o in obs:
@@ -951,9 +823,6 @@ for o in obs:
                             "base": base, "mounts_map": o.get("mounts_map") or []})
             if others:
                 pass
-
-# the same owner+config+inbound seen through /proc and Docker (short id vs full
-# id) is one node: prefer the host-readable configuration of the Docker record.
 best = {}
 for r in records:
     k = (r["owner"][0], r["owner"][1], r["identity"])
@@ -961,9 +830,6 @@ for r in records:
     if cur is None or (cur.get("base") and not r.get("base")):
         best[k] = r
 records = list(best.values())
-
-# one owner may not claim a config file another owner also claims: both become
-# candidates (never silently imported) and the conflict stays visible.
 cfg_owners = {}
 for r in records:
     cfg_owners.setdefault(r["cfg"], set()).add(r["owner"][1])
@@ -983,7 +849,6 @@ for r in records:
         continue
     uniq.append(r)
 records = uniq
-
 names = set()
 for r in records:
     ot, oi = r["owner"]
@@ -1005,7 +870,6 @@ for r in records:
             name = base + "_%d" % i
         r["name"] = name
     names.add(r["name"])
-
 for r in records:
     ot, oi = r["owner"]
     gid = "g" + hashlib.sha256(("%s:%s" % (ot, oi)).encode()).hexdigest()[:10]
@@ -1028,7 +892,6 @@ for r in records:
                                   "state": r["state"], "owner": {"type": ot, "id": oi}}
     r["fields"] = f
     r["gid"] = gid
-
 running = [r for r in records if r["state"] == "running"]
 stopped = [r for r in records if r["state"] == "stopped"]
 exportable = []
@@ -1045,15 +908,12 @@ for r in exportable:
     node["name"], node["region"] = r["name"], region
     nodes.append(node)
     say("node", r["name"], r["f"]["protocol"], r["f"].get("port", 0), r["source"])
-
 def file_id(path):
     try:
         st = os.stat(path)
     except OSError:
         return None
     return (st.st_dev, st.st_ino)
-
-
 scan = disk_scan()
 if scan:
     owned = set()

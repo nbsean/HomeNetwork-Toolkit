@@ -6,52 +6,8 @@
 # v4.0.0). Runs on the VPS only, by an operator or by homenet-acme-renew.timer;
 # the router never runs it.
 #
-#   acme-renew.sh issue --host H [--method dns|http] [--dns-provider P] [--days N]
-#   acme-renew.sh renew [--host H] [--days N] [--force]
-#   acme-renew.sh status
-#   acme-renew.sh install-timer
-#   acme-renew.sh verify        (compatibility no-op: an armed v2.3.2 verify timer is removed)
-#
-# The ACME client is the operator's own: acme.sh (~/.acme.sh/acme.sh or on
-# PATH) or lego (on PATH). This script never downloads, vendors or updates
-# one; without a client it exits non-zero and changes nothing. The client
-# keeps its ACME account and its account key in its own directory on this
-# VPS; this script never reads, copies, exports or prints them.
-#
-# issue: obtains the certificate for H (DNS-01 through the client's DNS
-#   provider P, e.g. dns_cf for acme.sh or cloudflare for lego, credentials
-#   in the client's own config or the environment; or HTTP-01 standalone,
-#   which needs tcp/80 reachable: opening it is the operator's job, this
-#   script never touches the firewall), installs the pair and the daily
-#   timer. H follows the domain rule of the vless-ws-tls nodes (duplicated
-#   below).
-# renew: idempotent. Asks the client only when both the installed
-#   certificate and the client's own copy expire within N days (default
-#   30); a fresher client copy is just installed. Never forces the client
-#   (CA duplicate-certificate rate limits) unless the operator passes
-#   --force; the timer never does.
-# Install: the pair lands where the vless-ws-tls nodes read it,
-#   /etc/homenet-xray/tls/<H>.crt (0644) and <H>.key (0600), staged in the
-#   same directory and renamed into place. A certificate whose public key is
-#   not the key's (pair_ok) is refused first: nothing written, state
-#   unchanged, exit non-zero. A successful install **restarts nothing**: the
-#   Docker nodes (label homenet.cert=<H>, the pair mounted in place) and the
-#   host nodes read the files themselves (sing-box at once, Xray within an
-#   hour). The previous pair is kept as .<H>.crt.prev / .<H>.key.prev only
-#   until both renames are done, so an interrupted install is healed on the
-#   next run; nothing is rolled back and no unit is touched.
-# verify: kept as a compatibility no-op for a timer armed by v2.3.2. It
-#   removes that obsolete timer/service and exits 0 without restarting any
-#   service (v4.0.0).
-# State: /etc/homenet-xray/acme-state.json, no secrets: host, method,
-#   dns_provider, client, not_after, last_renew, last_result.
-# Lock: $STATE_DIR/cleanup.lock (mkdir + pid protocol), the historical path
-#   kept for the v4.0.0 remote handover, so a renewal never overlaps a
-#   leftover cleanup run or another renewal.
-#
 set -eu
 umask 077
-
 R="${HOMENET_DEPLOY_ROOT:-}"
 STATE_DIR="$R/var/lib/homenet-deploy"
 CONF_DIR="$R/etc/homenet-xray"
@@ -64,14 +20,9 @@ TMR="homenet-acme-renew.timer"
 LOCK="$STATE_DIR/cleanup.lock"
 LOCK_HELD=""
 NEW_CRT="" NEW_KEY=""
-
 say() { printf 'homenet-acme: %s\n' "$1"; }
 die() { printf 'homenet-acme: ERROR %s\n' "$1" >&2; exit 1; }
-
 is_num() { case "$1" in ''|*[!0-9]*|0*) return 1 ;; esac; [ ${#1} -le 10 ]; }
-# neutral and hy2_name: duplicated exactly from vps/deploy-node.sh (the
-# --host rule of vless-ws-tls), so the two scripts accept the same names.
-# shellcheck disable=SC2018,SC2019 # ASCII-only on purpose
 neutral() { case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in *acme*|*cert*|*priv*|*key*|*fullchain*|*begin*) return 1 ;; esac; }
 hy2_name() {
 	case "$1" in
@@ -90,16 +41,10 @@ hy2_name() {
 	done
 	neutral "$1"
 }
-# dns_provider <s>: a client DNS plugin name (acme.sh dns_cf, lego
-# cloudflare): [a-z0-9_], 1-40 bytes. Credentials are never arguments.
 dns_provider() {
 	case "$1" in ''|*[!abcdefghijklmnopqrstuvwxyz0123456789_]*) return 1 ;; esac
 	[ ${#1} -le 40 ]
 }
-
-# ---- lock: the VPS-side cleanup lock, same protocol ----
-# A lock directory holding its owner's pid; a lock without a valid pid is
-# held (refused); a dead pid is stale and stolen atomically by rename(2).
 acquire_lock() {
 	mkdir -p "$STATE_DIR"
 	chmod 700 "$STATE_DIR"
@@ -142,14 +87,9 @@ on_exit() {
 	release_lock
 }
 trap on_exit EXIT
-# systemd stops a run past TimeoutStartSec with SIGTERM (then SIGKILL):
-# exit through on_exit so the lock is released; after a SIGKILL the lock
-# keeps a dead pid and the next run steals it (acquire_lock above).
 trap 'exit 143' TERM
 trap 'exit 130' INT
 trap 'exit 129' HUP
-
-# ---- the operator's ACME client ----
 detect_client() {
 	CLIENT="" CLIENT_BIN="" ACME_HOME="" LEGO_DIR=""
 	h=${HOME:-/root}
@@ -165,14 +105,10 @@ need_client() {
 	[ -n "$CLIENT" ] || die "no ACME client found. Install one yourself, then rerun: acme.sh (https://github.com/acmesh-official/acme.sh, ~/.acme.sh/acme.sh or on PATH) or lego (https://go-acme.github.io/lego/, on PATH). This script never downloads a client; nothing changed"
 }
 need_tools() {
-	# openssl: the certificate / key pair checks; the chain fingerprint of
-	# the renew result. None of them is ever skipped.
 	for t in openssl cmp sed date systemctl awk grep sha256sum; do
 		command -v "$t" >/dev/null 2>&1 || die "required tool missing: $t (openssl is needed for the pair and chain checks); nothing changed"
 	done
 }
-# client_get issue|renew: the client's own command; its output goes to
-# stderr unchanged (it never carries the ACME account key).
 client_get() {
 	act=$1
 	rc=0
@@ -183,40 +119,27 @@ client_get() {
 			else
 				"$CLIENT_BIN" --issue -d "$HOST" --standalone >&2 || rc=$?
 			fi
-			# acme.sh: 2 = the certificate exists and is not due yet
 			[ "$rc" = 0 ] || [ "$rc" = 2 ]
 			return
 		fi
-		# renew: --force only on the operator's explicit `renew --force`; the
-		# timer never forces, so a not-due certificate is never re-issued
-		# (CA duplicate-certificate rate limits)
 		FF=""
 		if [ "$FORCE" = 1 ]; then FF="--force"; fi
 		if [ -d "$ACME_HOME/${HOST}_ecc" ]; then
-			# shellcheck disable=SC2086 # FF is empty or one fixed word
 			"$CLIENT_BIN" --renew -d "$HOST" $FF --ecc >&2 || rc=$?
 		else
-			# shellcheck disable=SC2086
 			"$CLIENT_BIN" --renew -d "$HOST" $FF >&2 || rc=$?
 		fi
-		# acme.sh: 2 = skipped, not due by its own schedule (apply then
-		# installs its current copy if that differs)
 		[ "$rc" = 0 ] || [ "$rc" = 2 ]
 		return
 	fi
 	if [ "$METHOD" = dns ]; then CH="--dns $DNSP"; else CH="--http"; fi
 	if [ "$act" = issue ] || [ "$FORCE" = 1 ]; then
-		# lego has no forced renew: `run` obtains a new certificate
-		# shellcheck disable=SC2086 # CH is two validated words or one
 		"$CLIENT_BIN" --path "$LEGO_DIR" --accept-tos --domains "$HOST" $CH run >&2 || rc=$?
 	else
-		# lego renews only within --days of expiry, else exits 0 unchanged
-		# shellcheck disable=SC2086
 		"$CLIENT_BIN" --path "$LEGO_DIR" --accept-tos --domains "$HOST" $CH renew --days "$DAYS" >&2 || rc=$?
 	fi
 	return "$rc"
 }
-# client_files: where the client keeps the issued pair.
 client_files() {
 	if [ "$CLIENT" = acme.sh ]; then
 		d="$ACME_HOME/${HOST}_ecc"
@@ -226,16 +149,8 @@ client_files() {
 		SRC_CRT="$LEGO_DIR/certificates/$HOST.crt" SRC_KEY="$LEGO_DIR/certificates/$HOST.key"
 	fi
 }
-
 is_cert() { [ -s "$1" ] && grep -q '^-----BEGIN CERTIFICATE-----' "$1" && openssl x509 -noout -in "$1" >/dev/null 2>&1; }
 is_pkey() { [ -s "$1" ] && grep -q '^-----BEGIN [A-Z ]*PRIVATE KEY-----' "$1"; }
-# pair_ok CRT KEY: the certificate's public key is the key's (never printed).
-# Duplicated byte for byte in deploy-node.sh and acme-renew.sh (neither
-# script sources the other): keep both copies in sync.
-# enc_key KEY: a passphrase-protected PEM key (PKCS#8 or traditional). xray
-# cannot load it, and openssl would ask for the passphrase: pair_ok refuses
-# it first, and its pkey call reads an empty passphrase (-passin pass:)
-# with stdin from /dev/null, so it never prompts.
 enc_key() { grep -Eq '^-+BEGIN ENCRYPTED PRIVATE KEY|^Proc-Type: 4,ENCRYPTED' "$1" 2>/dev/null; }
 pair_ok() {
 	enc_key "$2" && return 1
@@ -243,10 +158,6 @@ pair_ok() {
 	b=$(openssl pkey -pubout -passin pass: -in "$2" </dev/null 2>/dev/null) || return 1
 	[ -n "$a" ] && [ "$a" = "$b" ]
 }
-# heal_pair (B3c review P2): a SIGTERM between apply's two renames leaves
-# the new key beside the old certificate; the previous pair is still in
-# .prev, so put it back. Returns 1 when the installed pair stays
-# mismatched: renew then treats it as due.
 heal_pair() {
 	K="$TLS_DIR/$HOST.key" PC="$TLS_DIR/.$HOST.crt.prev" PK="$TLS_DIR/.$HOST.key.prev"
 	{ [ -f "$DST_CRT" ] && [ -f "$K" ]; } || return 0
@@ -256,7 +167,6 @@ heal_pair() {
 	mv -f "$PC" "$DST_CRT"
 	say "installed certificate and key did not match (interrupted install): previous pair restored"
 }
-# chain_sha: sha256 of the DER of each installed certificate, leaf first
 chain_sha() {
 	d=$(mktemp -d 2>/dev/null) || return 0
 	awk -v d="$d" '/^-----BEGIN CERTIFICATE-----/{n++} n{print > (d "/" n ".pem")}' "$DST_CRT" 2>/dev/null || true
@@ -270,8 +180,6 @@ chain_sha() {
 	rm -rf "$d"
 	printf '%s' "$out"
 }
-# renew_result: the one machine-read line of renew (router-triggered renew,
-# v1.3 B3b, parsed by internal/nezha/renew.go); no secret material.
 renew_result() {
 	say "renew_result: $1 host=$HOST not_after=$(not_after) chain_sha256=$(chain_sha)"
 	say "done"
@@ -281,8 +189,6 @@ not_after() {
 	iso=$(date -u -d "$raw" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)
 	case "$iso" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) printf '%s' "$iso" ;; esac
 }
-
-# ---- state (no secrets) ----
 write_state() {
 	now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 	na=$(not_after)
@@ -293,7 +199,6 @@ write_state() {
 	mv -f "$ACME_STATE.tmp" "$ACME_STATE"
 }
 st() { sed -n "s/.*\"$1\":\"\\([^\"]*\\)\".*/\\1/p" "$ACME_STATE" 2>/dev/null | head -n 1; }
-# read_state: the issued host and how; every value re-validated.
 read_state() {
 	[ -f "$ACME_STATE" ] || return 1
 	S_HOST=$(st host) S_METHOD=$(st method) S_DNSP=$(st dns_provider) S_CLIENT=$(st client)
@@ -305,9 +210,6 @@ read_state() {
 	esac
 	case "$S_CLIENT" in acme.sh|lego) ;; *) die "acme-state.json client is not valid; nothing changed" ;; esac
 }
-
-# ---- install the pair (no service restart; the nodes re-read it) ----
-# ---- install the pair; restart and verify; restore on failure ----
 apply() {
 	result=$1
 	DST_CRT="$TLS_DIR/$HOST.crt" DST_KEY="$TLS_DIR/$HOST.key"
@@ -316,8 +218,6 @@ apply() {
 		[ "$result" = issued ] || write_state client_failed
 		die "the ACME client left no usable certificate / key pair for $HOST; nothing installed"
 	fi
-	# a certificate whose public key is not the key's would break the
-	# listener: refuse it before any file or state change
 	if enc_key "$SRC_KEY"; then
 		die "the ACME client's private key for $HOST is passphrase-protected; nothing installed, nothing changed"
 	fi
@@ -336,8 +236,6 @@ apply() {
 		say "certificate for $HOST unchanged: nothing to install"
 		return 0
 	fi
-	# the previous pair is kept only until both renames are done: a SIGTERM
-	# between them is healed on the next run, and nothing is rolled back
 	if [ -f "$DST_CRT" ] && [ -f "$DST_KEY" ]; then
 		cp -p "$DST_CRT" "$PREV_CRT"
 		cp -p "$DST_KEY" "$PREV_KEY"
@@ -352,20 +250,12 @@ apply() {
 	report_docker_nodes
 	write_state "$result"
 }
-
-# Docker nodes of node-manager.sh read this pair in place (bind mount of
-# /etc/homenet-xray/tls, label homenet.cert=<host>) and are NOT restarted: Xray
-# reloads its certificate files every hour, sing-box as soon as they are replaced
-# (both verified live on 2026-12-07), and the old certificate is still valid for
-# about 30 days at renewal time. A restart would cut every connection of the node.
 report_docker_nodes() {
 	command -v docker >/dev/null 2>&1 || return 0
 	n=$(docker ps -q --filter "label=homenet.cert=$HOST" 2>/dev/null | wc -l)
 	[ "$n" -gt 0 ] || return 0
 	say "$n Docker node(s) use this certificate; they load it without a restart (sing-box at once, Xray within an hour)"
 }
-
-# ---- systemd timer ----
 unit_text() {
 	if [ "$1" = "$SVC" ]; then
 		cat <<'EOF'
@@ -373,7 +263,6 @@ unit_text() {
 Description=HomeNetwork Toolkit own-domain certificate renewal (vless-ws-tls)
 After=network-online.target
 Wants=network-online.target
-
 [Service]
 Type=oneshot
 TimeoutStartSec=30min
@@ -385,30 +274,21 @@ EOF
 		cat <<'EOF'
 [Unit]
 Description=Daily HomeNetwork Toolkit certificate renewal check
-
 [Timer]
 OnCalendar=daily
 RandomizedDelaySec=1h
 Persistent=true
-
 [Install]
 WantedBy=timers.target
 EOF
 	fi
 }
-# install_timer: idempotent; files are rewritten only when they differ.
-# need_self: the timer runs a copy of this file, so it must be run from a
-# readable regular file (not `curl ... | sh` or `sh -s`); checked before
-# anything changes.
 need_self() {
 	if [ -f "$0" ] && [ -r "$0" ] && [ -s "$0" ] && head -n 1 "$0" | grep -q '^#!/bin/sh'; then
 		return 0
 	fi
 	die "run this script from a file path (e.g. sh /root/acme-renew.sh $MODE ...), not from a pipe or stdin: the timer needs a copy of it; nothing changed"
 }
-# cleanup_verify_units: v2.3.2 left a one-shot verify timer/service behind.
-# Renewals no longer restart or verify anything, so remove them; best effort
-# (never fails the run when systemd is unavailable) and idempotent.
 cleanup_verify_units() {
 	removed=0
 	for u in homenet-acme-verify.timer homenet-acme-verify.service; do
@@ -456,8 +336,6 @@ install_timer() {
 	fi
 	cleanup_verify_units
 }
-
-# ---- modes ----
 MODE=${1:-}
 if [ $# -gt 0 ]; then shift; fi
 ARG_HOST="" METHOD="" DNSP="" DAYS=30 HAVE_HOST=0 HAVE_METHOD=0 HAVE_DNSP=0 HAVE_DAYS=0 FORCE=0
@@ -468,8 +346,6 @@ esac
 while [ $# -gt 0 ]; do
 	case "$MODE:$1" in
 		renew:--force)
-			# operator only: renew now even when not due (the timer never
-			# passes it; CAs rate-limit duplicate certificates)
 			[ "$FORCE" = 0 ] || die "duplicate --force"
 			FORCE=1
 			shift ;;
@@ -502,13 +378,10 @@ fi
 if [ "$HAVE_HOST" = 1 ]; then
 	hy2_name "$ARG_HOST" || die "invalid --host"
 fi
-
 case "$MODE" in
 	issue)
 		[ "$HAVE_HOST" = 1 ] || die "missing --host"
 		HOST=$ARG_HOST
-		# DNS-01 is the default: behind a CDN, HTTP-01 usually cannot reach
-		# this VPS
 		[ -n "$METHOD" ] || METHOD=dns
 		case "$METHOD" in
 			dns) dns_provider "$DNSP" || die "--method dns needs a valid --dns-provider (the client's DNS plugin name, e.g. dns_cf for acme.sh, cloudflare for lego)" ;;
@@ -536,9 +409,6 @@ case "$MODE" in
 		acquire_lock
 		DST_CRT="$TLS_DIR/$HOST.crt"
 		client_files
-		# the client is called only when renewal is due: neither the
-		# installed pair nor the client's own copy is valid for more than
-		# DAYS days (or the operator passed --force)
 		if [ "$FORCE" = 0 ] && heal_pair && is_cert "$DST_CRT" && is_pkey "$TLS_DIR/$HOST.key" \
 			&& openssl x509 -noout -checkend $((DAYS * 86400)) -in "$DST_CRT" >/dev/null 2>&1; then
 			say "certificate for $HOST is valid for more than $DAYS days: not renewed"
@@ -560,9 +430,6 @@ case "$MODE" in
 		renew_result "$result"
 		;;
 	verify)
-		# v4.0.0: renewals install the pair without restarting anything, so
-		# there is nothing to verify. An armed v2.3.2 timer lands here: clean
-		# its units up, never touch a service, and exit 0.
 		cleanup_verify_units
 		say "renewal verification is no longer needed: the pair is installed in place and the nodes re-read it; nothing was restarted"
 		say "done"
