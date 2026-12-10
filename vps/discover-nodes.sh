@@ -570,12 +570,13 @@ def systemd_obs():
             if len(parts) < 4:
                 continue
             unit, state, cwd, argv = parts[0], parts[1], parts[2], parts[3]
+            unit_path = parts[4] if len(parts) > 4 else ""
             try:
                 av = shlex.split(argv)
             except ValueError:
                 av = argv.split()
             yield {"source": "systemd", "unit": unit, "state": state, "cwd": cwd, "argv": av,
-                   "kind": kind_of(av, av[0] if av else "")}
+                   "unit_path": unit_path, "kind": kind_of(av, av[0] if av else "")}
         return
     rc, out = run(["systemctl", "list-unit-files", "--type=service", "--no-legend", "--no-pager"])
     if rc != 0 or not out.strip():
@@ -584,7 +585,7 @@ def systemd_obs():
         name = (line.split() or [""])[0]
         if not name.endswith(".service") or name.startswith(("homenet-node-", "homenet-acme-")):
             continue
-        rc, show = run(["systemctl", "show", name, "-p", "ActiveState", "-p", "WorkingDirectory", "-p", "ExecStart"])
+        rc, show = run(["systemctl", "show", name, "-p", "ActiveState", "-p", "WorkingDirectory", "-p", "ExecStart", "-p", "FragmentPath"])
         if rc != 0:
             continue
         vals = {}
@@ -597,7 +598,8 @@ def systemd_obs():
             continue
         yield {"source": "systemd", "unit": name,
                "state": "running" if vals.get("ActiveState") == "active" else "stopped",
-               "cwd": vals.get("WorkingDirectory", ""), "argv": av, "kind": kind_of(av, av[0])}
+               "cwd": vals.get("WorkingDirectory", ""), "argv": av, "kind": kind_of(av, av[0]),
+               "unit_path": vals.get("FragmentPath", "")}
 
 
 def docker_obs(alias):
@@ -860,7 +862,7 @@ for o in sobs:
         cfgs = ["/usr/local/etc/xray/config.json", "/etc/xray/config.json"]
     obs.append({"source": "systemd", "kind": kind, "base": "", "cfgs": cfgs, "binary": o["argv"][0], "pid": "",
                 "owner": ("systemd", o["unit"]), "state": "running" if o["state"] == "active" else "stopped",
-                "info": {"unit": o["unit"], "cwd": o["cwd"]}})
+                "info": {"unit": o["unit"], "cwd": o["cwd"], "unit_path": o.get("unit_path", "")}})
 for o in dobs:
     if o["state"] == "stopped":
         candidates.append({"source": "docker", "owner": {"type": "docker", "id": o["container"]},
@@ -873,7 +875,8 @@ for o in dobs:
         continue
     obs.append({"source": "docker", "kind": o["kind"] or "xray", "base": "", "cfgs": o["cfgs"],
                 "binary": o["binary"], "pid": o["pid"], "owner": ("docker", o["container"]), "state": "running",
-                "info": {"name": o["name"], "ports": o["ports"], "mounts": o["mounts"]}})
+                "info": {"name": o["name"], "ports": o["ports"], "mounts": o["mounts"],
+                         "restart": o.get("restart", "")}})
 
 seen_obs = set()
 for o in obs:
@@ -966,6 +969,10 @@ for r in records:
     gid = "g" + hashlib.sha256(("%s:%s" % (ot, oi)).encode()).hexdigest()[:10]
     grp = owners["groups"].setdefault(gid, {"type": ot, "id": oi, "kind": r["kind"], "members": [], "stopped": [],
                                             "others": [], "state": "stopped"})
+    info = r.get("info") or {}
+    for k in ("unit_path", "name", "restart"):
+        if info.get(k) and not grp.get(k):
+            grp[k] = info[k]
     grp["others"] = grp["others"] or r["others"]
     if r["state"] == "running":
         grp["members"].append(r["name"])

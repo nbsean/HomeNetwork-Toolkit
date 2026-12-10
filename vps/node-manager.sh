@@ -93,7 +93,7 @@ for c in python3 ip ss openssl; do command -v "$c" >/dev/null 2>&1 || { echo "ho
 py_ok || { echo "homenet-nodes: missing_dependency python3>=3.7" >&2; exit 10; }
 
 exec python3 - "$R" "$@" <<'PY'
-import base64, fcntl, hashlib, json, os, re, secrets, shutil, signal, subprocess, sys, time, uuid
+import base64, fcntl, hashlib, json, os, re, secrets, shutil, signal, stat, subprocess, sys, time, uuid
 
 ROOT = sys.argv[1]
 ARGS = sys.argv[2:]
@@ -139,6 +139,7 @@ FRONT = "hn-front"
 
 STATE_DIR = ROOT + "/etc/homenet-nodes"
 STATE = STATE_DIR + "/nodes.json"
+ARCHIVE_DIR = STATE_DIR + "/archive"
 EXPORT_DIR = ROOT + "/etc/homenet-export"
 EXPORT = EXPORT_DIR + "/nodes.v1.json"
 STATUS = EXPORT_DIR + "/status.v1.json"
@@ -256,6 +257,7 @@ ALLOWED = {
     "add": {"method", "proto", "name", "region", "port", "sni", "dest", "host", "path", "transport"},
     "edit": {"name", "port", "sni", "dest", "region", "rotate"},
     "remove": {"name"}, "takeover": {"name"}, "restore": {"name"}, "ignore": {"name"},
+    "archive": {"name", "confirm"}, "unarchive": {"id"},
 }
 
 
@@ -1101,6 +1103,120 @@ def discovery_candidates():
     return c if isinstance(c, list) else []
 
 
+def archive_members(name):
+    onodes, ogroups = owners()
+    disc = discovered_nodes()
+    if name not in disc:
+        return None, None, "the node is not in the current discovery result"
+    info = onodes.get(name, {})
+    gid = info.get("group", "")
+    g = ogroups.get(gid, {})
+    if not gid or not g:
+        return None, None, "the owner of this node is unknown; run the discovery again"
+    members = list(g.get("members", [])) + [m for m in g.get("stopped", []) if m not in g.get("members", [])]
+    if name not in members:
+        members.append(name)
+    return gid, sorted(set(members)), ""
+
+
+def archive_preview(name):
+    """what a recoverable archive would move, and its preview id (no change made)"""
+    gid, members, why = archive_members(name)
+    if why:
+        return None, why
+    g = owners()[1][gid]
+    onodes = owners()[0]
+    typ = g.get("type", "")
+    warnings = []
+    entries = []
+    seen = set()
+    unit = {}
+    if typ == "systemd":
+        upath = g.get("unit_path", "")
+        rc, en = run(["systemctl", "is-enabled", g.get("id", "")])
+        unit = {"name": g.get("id", ""), "path": upath, "enabled": en.strip() == "enabled"}
+        if upath and os.path.isfile(upath) and not os.path.islink(upath):
+            entries.append(("unit", upath))
+        else:
+            warnings.append("unit_not_archivable")
+    cont = {}
+    if typ == "docker":
+        cid = g.get("id", "")
+        rc, out = run(["docker", "inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", cid])
+        cont = {"id": cid, "restart": out.strip() or g.get("restart", ""),
+                "running": discovered_nodes().get(name, {}).get("state") == "running"}
+        if not re.match(r"^[0-9a-f]{64}$", cid):
+            warnings.append("container_id_incomplete")
+    if typ == "process":
+        warnings.append("process_manual_start")
+    for m in members:
+        cfg = (onodes.get(m) or {}).get("cfg", "")
+        if cfg and cfg not in seen:
+            seen.add(cfg)
+            entries.append(("config", cfg))
+    files = []
+    for role, path in entries:
+        if not path.startswith("/") or ".." in path.split("/"):
+            warnings.append("unsafe_path")
+            continue
+        if os.path.islink(path):
+            warnings.append("symlink")
+            continue
+        try:
+            stt = os.stat(path)
+        except OSError:
+            warnings.append("missing:" + os.path.basename(path))
+            continue
+        with open(path, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+        files.append({"role": role, "path": path, "mode": stat.S_IMODE(stt.st_mode),
+                      "size": stt.st_size, "sha256": digest})
+    files.sort(key=lambda f: f["path"])
+    core = {"group": gid, "type": typ, "members": members, "files": files, "unit": unit,
+            "container": cont, "warnings": sorted(set(warnings))}
+    aid = "a" + hashlib.sha256(json.dumps(core, sort_keys=True).encode()).hexdigest()[:12]
+    core.update({"id": aid, "name": name})
+    return core, ""
+
+
+def archive_path(aid):
+    return ARCHIVE_DIR + "/" + aid
+
+
+def read_archive(aid):
+    if not re.match(r"^a[0-9a-f]{12}$", aid or ""):
+        return None
+    m = read_json(archive_path(aid) + "/manifest.json", None)
+    return m if isinstance(m, dict) else None
+
+
+def archives_list():
+    out = []
+    try:
+        names = sorted(os.listdir(ARCHIVE_DIR))
+    except OSError:
+        return out
+    for aid in names:
+        m = read_archive(aid)
+        if not m or m.get("status") == "restored":
+            continue
+        out.append({"id": aid, "created_at": m.get("created_at", ""), "status": m.get("status", ""),
+                    "type": m.get("type", ""), "members": m.get("members", []),
+                    "files": len(m.get("files", [])), "unit": (m.get("unit") or {}).get("path", ""),
+                    "container": (m.get("container") or {}).get("id", "")})
+    return out
+
+
+def save_archive(aid, m):
+    p = archive_path(aid) + "/manifest.json"
+    os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+    fd = os.open(p + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        json.dump(m, fh, indent=1, sort_keys=True)
+        fh.write("\n")
+    os.replace(p + ".tmp", p)
+
+
 def drop_records(names):
     """v2.5.0: forget nodes in the cached discovery export and in the owner map (no credential
     anywhere). The next discovery run rebuilds both from what actually runs, so a program that
@@ -1536,10 +1652,20 @@ def status_nodes(st):
                 acts = ["remove"]
                 blocked = {"edit": reason, "takeover": reason}
         proto = d.get("protocol", "")
-        out.append({"name": name, "protocol": "vmess-ws" if proto == "vmess" and d.get("network") == "ws" and d.get("tls") != "true" else proto,
-                    "port": int(d.get("port", 0)), "transport": "udp" if proto == "hysteria2" else "tcp", "shared": False,
-                    "source": "third", "engine": info.get("kind", ""), "version": "", "state": state, "group": gid,
-                    "actions": acts, "blocked": blocked, "id": d.get("id", "")})
+        pv, pwhy = archive_preview(name)
+        if pv:
+            acts = list(acts) + ["archive"]
+        else:
+            blocked = dict(blocked, archive=pwhy or "unavailable")
+        row = {"name": name, "protocol": "vmess-ws" if proto == "vmess" and d.get("network") == "ws" and d.get("tls") != "true" else proto,
+               "port": int(d.get("port", 0)), "transport": "udp" if proto == "hysteria2" else "tcp", "shared": False,
+               "source": "third", "engine": info.get("kind", ""), "version": "", "state": state, "group": gid,
+               "actions": acts, "blocked": blocked, "id": d.get("id", "")}
+        if pv:
+            row["archive_preview"] = {"id": pv["id"], "members": pv["members"], "type": pv["type"],
+                                      "unit": pv["unit"].get("path", ""), "container": pv["container"].get("id", ""),
+                                      "files": [f["path"] for f in pv["files"]], "warnings": pv["warnings"]}
+        out.append(row)
     listed = {x["name"] for x in out}
     for gid, sg in sorted(st["groups"].items()):
         if sg.get("state") != "disabled":
@@ -1573,7 +1699,7 @@ def write_status(st, vps_id):
     doc = {"schema": "homenet.node-status", "version": 2, "vps_id": int(vps_id),
            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "front_port": st["front_port"],
            "firewall": fw_kind(), "images": VERSIONS, "nodes": status_nodes(st), "groups": status_groups(st),
-           "candidates": discovery_candidates(), "forms": forms()}
+           "candidates": discovery_candidates(), "archives": archives_list(), "forms": forms()}
     text = json.dumps(doc, indent=1, sort_keys=True) + "\n"
     low = text.lower()
     for n in st["nodes"]:
@@ -2001,6 +2127,122 @@ def act_remove(st, o, vps_id):
     say("exported", write_export(st, vps_id))
 
 
+def act_archive(st, o, vps_id):
+    """v4.0.0: move the exclusive config/unit files of a stopped or running
+    third-party group into a manifest-backed archive; images, volumes,
+    certificates, containers and shared files are kept."""
+    name, confirm = o.get("name", ""), o.get("confirm", "")
+    pv, why = archive_preview(name)
+    if not pv:
+        die(why or "this node cannot be archived", 4)
+    if confirm != pv["id"]:
+        die("the preview is stale; refresh the page and retry", 4)
+    aid = pv["id"]
+    adir = archive_path(aid)
+    m = read_archive(aid) or {"schema": "homenet.archive", "version": 1, "id": aid,
+                              "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                              "status": "archiving", "type": pv["type"], "group": pv["group"],
+                              "members": pv["members"], "unit": pv["unit"], "container": pv["container"],
+                              "files": [dict(f, moved=False) for f in pv["files"]],
+                              "warnings": pv["warnings"], "steps": []}
+    os.makedirs(adir + "/files", mode=0o700, exist_ok=True)
+    save_archive(aid, m)
+
+    def step(label, fn):
+        if any(x.get("name") == label and x.get("ok") for x in m["steps"]):
+            return
+        fn()
+        m["steps"].append({"name": label, "ok": True})
+        save_archive(aid, m)
+
+    try:
+        def do_stop():
+            g = dict(pv["unit"] and owners()[1][pv["group"]] or owners()[1][pv["group"]])
+            g["members"] = pv["members"]
+            stop_owner(g)
+            if pv["type"] == "docker":
+                m["container"]["restart"] = g.get("restart_policy", m["container"].get("restart", ""))
+                m["container"]["stopped"] = True
+            elif pv["type"] == "systemd":
+                m["unit"]["active"] = False
+                m["unit"]["enabled"] = False
+            save_archive(aid, m)
+        step("stop", do_stop)
+        for f in m["files"]:
+            src, dst = f["path"], adir + "/files" + f["path"]
+            try:
+                if not f.get("moved"):
+                    os.makedirs(os.path.dirname(dst), mode=0o700, exist_ok=True)
+                    shutil.move(src, dst)
+                    os.chmod(dst, f["mode"])
+                    f["moved"] = True
+                    save_archive(aid, m)
+            except OSError:
+                m["status"] = "failed"
+                save_archive(aid, m)
+                print("homenet-nodes: archive_failed", file=sys.stderr, flush=True)
+                die("could not archive " + os.path.basename(src) + "; retry to continue", 7)
+        step("drop", lambda: drop_records(pv["members"]))
+        m["status"] = "archived"
+        save_archive(aid, m)
+        write_status(st, vps_id)
+        say("archived", aid)
+    except SystemExit:
+        m["status"] = "failed"
+        save_archive(aid, m)
+        print("homenet-nodes: archive_failed", file=sys.stderr, flush=True)
+        die("archive failed; retry to continue", 7)
+    except OSError:
+        m["status"] = "failed"
+        save_archive(aid, m)
+        print("homenet-nodes: archive_failed", file=sys.stderr, flush=True)
+        die("archive failed; retry to continue", 7)
+
+
+def act_unarchive(st, o, vps_id):
+    """v4.0.0: move an archive back, restore permissions and the original
+    unit enabled/active state or container runtime; stop on any path conflict."""
+    aid = o.get("id", "")
+    m = read_archive(aid)
+    if not m:
+        die("no such archive", 3)
+    adir = archive_path(aid)
+    for f in m.get("files", []):
+        if not os.path.exists(adir + "/files" + f["path"]):
+            print("homenet-nodes: archive_failed", file=sys.stderr, flush=True)
+            die("the archive is incomplete", 7)
+        if os.path.exists(f["path"]) or os.path.islink(f["path"]):
+            print("homenet-nodes: restore_conflict", file=sys.stderr, flush=True)
+            die("the original path is occupied; restore stopped", 8)
+    try:
+        for f in m.get("files", []):
+            src, dst = adir + "/files" + f["path"], f["path"]
+            os.makedirs(os.path.dirname(dst), mode=0o700, exist_ok=True)
+            shutil.move(src, dst)
+            os.chmod(dst, f["mode"])
+        if m.get("type") == "systemd" and m["unit"].get("path"):
+            run(["systemctl", "daemon-reload"])
+            if m["unit"].get("enabled"):
+                run(["systemctl", "enable", m["unit"]["name"]])
+            if m["unit"].get("active"):
+                run(["systemctl", "start", m["unit"]["name"]])
+        if m.get("type") == "docker" and m["container"].get("id"):
+            run(["docker", "update", "--restart", m["container"].get("restart") or "no", m["container"]["id"]])
+            if m["container"].get("running"):
+                run(["docker", "start", m["container"]["id"]])
+        m["status"] = "restored"
+        m["restored_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        save_archive(aid, m)
+        write_status(st, vps_id)
+        say("restored", aid)
+    except SystemExit:
+        print("homenet-nodes: archive_failed", file=sys.stderr, flush=True)
+        die("restore failed; retry to continue", 7)
+    except OSError:
+        print("homenet-nodes: archive_failed", file=sys.stderr, flush=True)
+        die("restore failed; retry to continue", 7)
+
+
 def act_ignore(st, o, vps_id):
     """v4.0.0: hide one stopped third-party record; files, units and containers
     stay exactly as they are (the next discovery rebuilds the record)."""
@@ -2332,7 +2574,9 @@ def main():
     try:
         st = load_state()
         {"list": lambda: act_list(st, vps_id), "add": lambda: act_add(st, o, vps_id), "edit": lambda: act_edit(st, o, vps_id),
-         "remove": lambda: act_remove(st, o, vps_id), "ignore": lambda: act_ignore(st, o, vps_id), "upgrade": lambda: act_upgrade(st, vps_id),
+         "remove": lambda: act_remove(st, o, vps_id), "ignore": lambda: act_ignore(st, o, vps_id),
+         "archive": lambda: act_archive(st, o, vps_id), "unarchive": lambda: act_unarchive(st, o, vps_id),
+         "upgrade": lambda: act_upgrade(st, vps_id),
          "takeover": lambda: act_takeover(st, o, vps_id), "front": lambda: act_front(st, o, vps_id),
          "restore": lambda: act_restore(st, o, vps_id)}[act]()
     finally:

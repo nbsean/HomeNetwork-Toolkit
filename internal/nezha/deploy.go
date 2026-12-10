@@ -623,6 +623,10 @@ func (d *deployer) exec(ctx context.Context, id int, cmd string) string {
 		return "handover_busy"
 	case r.ExitCode == 6 && strings.Contains(r.ErrOut, "homenet-nodes: handover_failed"):
 		return "handover_failed"
+	case r.ExitCode == 7 && strings.Contains(r.ErrOut, "homenet-nodes: archive_failed"):
+		return "archive_failed"
+	case r.ExitCode == 8 && strings.Contains(r.ErrOut, "homenet-nodes: restore_conflict"):
+		return "restore_conflict"
 	case r.ExitCode != 0:
 		return "remote_exit_" + strconv.Itoa(r.ExitCode)
 	case !strings.Contains(r.Out, d.done):

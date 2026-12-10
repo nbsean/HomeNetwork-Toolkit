@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import stat
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -328,7 +329,7 @@ class TestNodeManager(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.r, "panel/config.json")))   # nothing deleted
         st = self.jload("etc/homenet-export/status.v1.json")
         states = {n["name"]: (n["state"], n["actions"]) for n in st["nodes"]}
-        self.assertEqual(states["ex_vr_9443"], ("disabled", ["restore", "remove"]))   # v2.5.0: the record can be removed too
+        self.assertEqual(states["ex_vr_9443"], ("disabled", ["restore", "remove", "archive"]))   # v2.5.0: the record can be removed too
         self.ok("restore", "--vps-id", "29", "--name", "ex_vr_9443")
         self.assertIn("systemctl enable x-ui.service", self.calls())
 
@@ -384,7 +385,7 @@ class TestNodeManager(unittest.TestCase):
             st = self.jload("etc/homenet-nodes/nodes.json")
             self.assertEqual(st["groups"]["g0123456789"]["state"], "disabled")
             row = next(n for n in self.jload("etc/homenet-export/status.v1.json")["nodes"] if n["name"] == "ex_vr_9443")
-            self.assertEqual((row["state"], row["actions"]), ("disabled", ["restore", "remove"]))
+            self.assertEqual((row["state"], row["actions"]), ("disabled", ["restore", "remove", "archive"]))
         # and the program really is still stopped: restore starts it
         out = self.ok("restore", "--vps-id", "29", "--name", "ex_vr_9443")
         self.assertIn("systemctl start x-ui.service", self.calls())
@@ -402,7 +403,7 @@ class TestNodeManager(unittest.TestCase):
         self.assertEqual(grp["state"], "disabled")
         self.assertEqual(sorted(grp.get("member_info") or {}), ["ex_vr_9443"])
         row = next(n for n in self.jload("etc/homenet-export/status.v1.json")["nodes"] if n["name"] == "ex_vr_9443")
-        self.assertEqual((row["state"], row["actions"]), ("disabled", ["restore", "remove"]))
+        self.assertEqual((row["state"], row["actions"]), ("disabled", ["restore", "remove", "archive"]))
 
     def test_removing_one_disabled_member_keeps_the_others(self) -> None:
         """v2.5.0 review: members and member_info stay in step; the group goes with its last member"""
@@ -416,7 +417,7 @@ class TestNodeManager(unittest.TestCase):
         status = self.jload("etc/homenet-export/status.v1.json")
         self.assertEqual([n["name"] for n in status["nodes"]], ["ex_vm_38080"])
         self.assertEqual(status["groups"][0]["members"], ["ex_vm_38080"])     # no stale member
-        self.assertEqual([n["actions"] for n in status["nodes"]], [["restore", "remove"]])
+        self.assertEqual([n["actions"] for n in status["nodes"]], [["restore", "remove", "archive"]])
         self.ok("remove", "--vps-id", "29", "--name", "ex_vm_38080")
         self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["groups"], {})
 
@@ -453,6 +454,10 @@ class TestNodeManager(unittest.TestCase):
             json.dump({"inbounds": [{"port": 38081, "protocol": "vmess",
                                      "settings": {"clients": [{"id": uid, "alterId": 0}]},
                                      "streamSettings": {"network": "ws", "wsSettings": {"path": "/s"}}}]}, f)
+        unit_path = os.path.join(self.r, "etc/systemd/system/stopped.service")
+        os.makedirs(os.path.dirname(unit_path), exist_ok=True)
+        with open(unit_path, "w") as f:
+            f.write("[Unit]\nDescription=stopped\n")
         name, gid = "ex_vm_38081", "g012345678a"
         os.makedirs(os.path.join(self.r, "var/lib/homenet-deploy"), exist_ok=True)
         disc = {"schema": "homenet.discovery", "version": 2, "vps_id": 29, "nodes": [
@@ -470,7 +475,8 @@ class TestNodeManager(unittest.TestCase):
                        "nodes": {name: {"group": gid, "kind": "xray", "cfg": cfg, "base": "", "port": "38081",
                                         "protocol": "vmess", "id": "0123456789abcdef", "state": "stopped"}},
                        "groups": {gid: {"type": "systemd", "id": "stopped.service", "kind": "xray",
-                                        "members": [], "stopped": [name], "others": [], "state": "stopped"}},
+                                        "members": [], "stopped": [name], "others": [], "state": "stopped",
+                                        "unit_path": unit_path}},
                        "candidates": [], "conflicts": []}, f)
         return name
 
@@ -479,14 +485,16 @@ class TestNodeManager(unittest.TestCase):
         self.ok("list", "--vps-id", "29")
         st = self.jload("etc/homenet-export/status.v1.json")
         row = {n["name"]: n for n in st["nodes"]}[name]
-        self.assertEqual((row["state"], row["source"], row["actions"]), ("stopped", "third", ["takeover", "ignore"]))
+        self.assertEqual((row["state"], row["source"], row["actions"]), ("stopped", "third", ["takeover", "ignore", "archive"]))
         self.assertTrue(st["candidates"])
         self.assertNotIn(name, [n["name"] for n in (self.jload("etc/homenet-export/nodes.v1.json")["nodes"]
                                                    if os.path.exists(os.path.join(self.r, "etc/homenet-export/nodes.v1.json")) else [])])
         self.ok("ignore", "--vps-id", "29", "--name", name)
         st = self.jload("etc/homenet-export/status.v1.json")
         self.assertNotIn(name, [n["name"] for n in st["nodes"]])
-        self.assertFalse(any(c.startswith("docker ") or (c.startswith("systemctl ") and c != "systemctl is-active homenet-acme-renew.service")
+        self.assertFalse(any(c.startswith("docker ") or (c.startswith("systemctl ") and c not in
+                                                         ("systemctl is-active homenet-acme-renew.service",
+                                                          "systemctl is-enabled stopped.service"))
                              for c in self.calls()), "ignore must not touch the host")
         disc = self.jload("var/lib/homenet-deploy/discovery.v2.json")
         self.assertNotIn(name, [n.get("name") for n in disc["nodes"]])
@@ -515,14 +523,79 @@ class TestNodeManager(unittest.TestCase):
         self.ok("restore", "--vps-id", "29", "--name", name)
         self.assertIn("systemctl start stopped.service", self.calls())
 
+    def test_archive_preview_execute_and_restore_without_starting_stopped_unit(self) -> None:
+        name = self._stopped_third_party()
+        cfg = os.path.join(self.r, "panel/stopped.json")
+        unit_path = os.path.join(self.r, "etc/systemd/system/stopped.service")
+        keep = os.path.join(self.r, "panel/keep.crt")   # a non-exclusive file must survive
+        open(keep, "w").write("cert\n")
+        self.ok("list", "--vps-id", "29")
+        row = {n["name"]: n for n in self.jload("etc/homenet-export/status.v1.json")["nodes"]}[name]
+        self.assertIn("archive", row["actions"])
+        pv = row["archive_preview"]
+        self.assertEqual(sorted(pv["files"]), sorted([cfg, unit_path]))
+        self.assertEqual(pv["unit"], unit_path)
+        self.assertEqual(self.nm("archive", "--vps-id", "29", "--name", name, "--confirm", "a" + "0" * 12).returncode, 4)
+        self.assertTrue(os.path.exists(cfg), "a stale confirmation must change nothing")
+        self.ok("archive", "--vps-id", "29", "--name", name, "--confirm", pv["id"])
+        aid = pv["id"]
+        adir = os.path.join(self.r, "etc/homenet-nodes/archive", aid)
+        self.assertFalse(os.path.exists(cfg))
+        self.assertFalse(os.path.exists(unit_path))
+        self.assertTrue(os.path.exists(os.path.join(adir, "manifest.json")))
+        self.assertTrue(os.path.exists(os.path.join(adir, "files" + cfg)))
+        self.assertTrue(os.path.exists(keep), "non-exclusive files stay in place")
+        st = self.jload("etc/homenet-export/status.v1.json")
+        self.assertEqual([a["id"] for a in st["archives"]], [aid])
+        self.assertNotIn(name, [n["name"] for n in st["nodes"]])
+        self.ok("unarchive", "--vps-id", "29", "--id", aid)
+        self.assertTrue(os.path.exists(cfg))
+        self.assertTrue(os.path.exists(unit_path))
+        self.assertEqual(stat.S_IMODE(os.stat(cfg).st_mode), 0o644)
+        calls = self.calls()
+        self.assertIn("systemctl daemon-reload", calls)
+        self.assertNotIn("systemctl start stopped.service", calls, "an originally stopped unit stays stopped")
+        self.assertNotIn("systemctl enable stopped.service", calls)
+        st = self.jload("etc/homenet-export/status.v1.json")
+        self.assertEqual(st["archives"], [])
+
+    def test_archive_restore_stops_when_the_original_path_is_occupied(self) -> None:
+        name = self._stopped_third_party()
+        cfg = os.path.join(self.r, "panel/stopped.json")
+        self.ok("list", "--vps-id", "29")
+        pv = {n["name"]: n for n in self.jload("etc/homenet-export/status.v1.json")["nodes"]}[name]["archive_preview"]
+        self.ok("archive", "--vps-id", "29", "--name", name, "--confirm", pv["id"])
+        open(cfg, "w").write("someone else\n")
+        p = self.nm("unarchive", "--vps-id", "29", "--id", pv["id"])
+        self.assertEqual(p.returncode, 8, p.stderr + p.stdout)
+        self.assertIn("homenet-nodes: restore_conflict", p.stderr)
+        self.assertEqual(open(cfg).read(), "someone else\n")
+        m = self.jload("etc/homenet-nodes/archive/%s/manifest.json" % pv["id"])
+        self.assertEqual(m["status"], "archived")
+
+    def test_archive_failure_is_retryable(self) -> None:
+        name = self._stopped_third_party()
+        self.ok("list", "--vps-id", "29")
+        pv = {n["name"]: n for n in self.jload("etc/homenet-export/status.v1.json")["nodes"]}[name]["archive_preview"]
+        p = self.nm_env({"HOMENET_NODES_FAKE_FAIL": "systemctl stop"}, "archive", "--vps-id", "29",
+                        "--name", name, "--confirm", pv["id"])
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("homenet-nodes: archive_failed", p.stderr)
+        m = self.jload("etc/homenet-nodes/archive/%s/manifest.json" % pv["id"])
+        self.assertEqual(m["status"], "failed")
+        self.assertTrue(os.path.exists(os.path.join(self.r, "panel/stopped.json")))
+        self.ok("archive", "--vps-id", "29", "--name", name, "--confirm", pv["id"])
+        m = self.jload("etc/homenet-nodes/archive/%s/manifest.json" % pv["id"])
+        self.assertEqual(m["status"], "archived")
+
     def test_group_with_unsupported_inbounds_can_only_be_disabled(self) -> None:
         self._third_party(others=[{"protocol": "trojan", "port": "2443", "reason": "unsupported_trojan"}])
         self.ok("list", "--vps-id", "29")
         n = next(x for x in self.jload("etc/homenet-export/status.v1.json")["nodes"] if x["name"] == "ex_vr_9443")
-        self.assertEqual((n["actions"], n["blocked"]["edit"]), (["remove"], "group_has_unsupported_inbounds"))
+        self.assertEqual((n["actions"], n["blocked"]["edit"]), (["remove", "archive"], "group_has_unsupported_inbounds"))
         p = self.nm("takeover", "--vps-id", "29", "--name", "ex_vr_9443")
         self.assertEqual(p.returncode, 4)
-        self.assertEqual([c for c in self.calls() if c != "systemctl is-active homenet-acme-renew.service"], [])
+        self.assertEqual([c for c in self.calls() if not (c.startswith("systemctl is-enabled ") or c == "systemctl is-active homenet-acme-renew.service")], [])
 
     def test_status_forms_are_typed(self) -> None:
         self.ok("list", "--vps-id", "29")
@@ -830,7 +903,7 @@ exit 1
         json.dump(doc, open(cfg, "w"))
         self.ok("list", "--vps-id", "29")
         n = next(x for x in self.jload("etc/homenet-export/status.v1.json")["nodes"] if x["name"] == "ex_vr_9443")
-        self.assertEqual((n["actions"], n["blocked"]["takeover"]), (["remove"], "multiple_users"))
+        self.assertEqual((n["actions"], n["blocked"]["takeover"]), (["remove", "archive"], "multiple_users"))
         p = self.nm("takeover", "--vps-id", "29", "--name", "ex_vr_9443")
         self.assertEqual(p.returncode, 4)
         self.assertFalse(any(c.startswith("systemctl stop") for c in self.calls()))
