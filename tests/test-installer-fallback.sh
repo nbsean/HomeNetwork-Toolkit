@@ -19,7 +19,7 @@ done
 cat > "$work/bin/uci" <<'EOF'
 #!/bin/sh
 case "$3" in
-  *.enable|*.enabled) echo 1 ;;
+  *.enable|*.enabled) [ "$MODE" != direct_retry ] || exit 1; echo 1 ;;
   *.mixed_port) echo 7890 ;;
   *authentication\[0\]) exit 0 ;;
   *.username) echo fixture ;;
@@ -50,15 +50,19 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
+if [ "$MODE" = direct_retry ] && [ "$name" = latest ] && [ ! -s "$FIXTURE/events" ]; then
+  echo "direct timeout" >> "$FIXTURE/events"
+  exit 28
+fi
 echo "$route $name" >> "$FIXTURE/events"
-if [ "$MODE" != direct ] && [ "$route" = direct ]; then exit 7; fi
+case "$MODE:$route" in fallback:direct|corrupt:direct|unavailable:direct) exit 7 ;; esac
 if [ "$MODE" = unavailable ]; then exit 7; fi
 if [ "$name" = latest ]; then printf 'Location: https://example.invalid/tag/v9.8.7\r\n' > "$headers"; exit; fi
 cp "$FIXTURE/assets/$name" "$out"
 if [ "$MODE" = corrupt ] && [ "$name" = homenet-web_9.8.7-1_all.ipk ]; then echo broken >> "$out"; fi
 EOF
 chmod +x "$work/bin/"curl "$work/bin/"uci "$work/bin/"opkg
-for MODE in direct fallback unavailable corrupt; do
+for MODE in direct direct_retry fallback unavailable corrupt; do
   export MODE
   : > "$work/events"
   status=0
@@ -66,11 +70,12 @@ for MODE in direct fallback unavailable corrupt; do
   [ -z "$(ls -A "$TMPDIR")" ]
   if grep -q fixture-password "$work/log"; then exit 1; fi
   case "$MODE" in
-    direct|fallback) [ "$status" = 0 ]; grep -qx installed "$work/events" ;;
+    direct|direct_retry|fallback) [ "$status" = 0 ]; grep -qx installed "$work/events" ;;
     *) [ "$status" != 0 ]; if grep -qx installed "$work/events"; then exit 1; fi ;;
   esac
   case "$MODE" in
     direct) [ "$(grep -c '^direct ' "$work/events")" = 5 ] ;;
+    direct_retry) [ "$(grep -c '^direct ' "$work/events")" = 6 ]; grep -qx 'direct timeout' "$work/events" ;;
     fallback|corrupt) [ "$(grep -c '^direct ' "$work/events")" = 1 ]; [ "$(grep -c '^proxy ' "$work/events")" = 5 ] ;;
     unavailable) grep -qx 'proxy latest' "$work/events" ;;
   esac
