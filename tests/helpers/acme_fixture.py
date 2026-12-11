@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Synthetic services for the certificate renewal tests."""
+from __future__ import annotations
+
 import os
 import shutil
 
