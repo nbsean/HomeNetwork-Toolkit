@@ -75,9 +75,9 @@
 
 ```sh
 # 先在路由器确认架构：opkg print-architecture
-opkg install ./homenet_4.0.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.0.0-1_all.ipk \
-  ./luci-app-homenet_4.0.0-1_all.ipk
+opkg install ./homenet_4.0.1-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.0.1-1_all.ipk \
+  ./luci-app-homenet_4.0.1-1_all.ipk
 ```
 
 > [!TIP]
@@ -86,7 +86,7 @@ opkg install ./homenet_4.0.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # 预演：查看识别出的版本、架构与下载清单
-> sh install-openwrt.sh             # 正式安装（可选：--version v4.0.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
+> sh install-openwrt.sh             # 正式安装（可选：--version v4.0.1 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
 > ```
 
 - **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件），无额外 IPK 依赖。

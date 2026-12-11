@@ -6,7 +6,7 @@
 # - Downloads release IPKs + sha256sums and verifies every checksum before install
 # - Never passes --force-* flags to opkg
 # Usage:
-#   sh install-openwrt.sh [--version latest|v4.0.0] [--proxy URL] [--no-luci] [--dry-run]
+#   sh install-openwrt.sh [--version latest|v4.0.1] [--proxy URL] [--no-luci] [--dry-run]
 set -eu
 
 REPO="nbsean/HomeNetwork-Toolkit"
@@ -32,7 +32,7 @@ EOF
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.0.0)" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.0.1)" >&2; exit 2; }
       TAG="$2"
       shift 2
       ;;
@@ -40,7 +40,7 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || { echo "ERROR: --proxy requires a URL or 'openclash' (e.g. http://127.0.0.1:7893)" >&2; exit 2; }
       case "$2" in
         openclash|http://*|https://*|socks5://*|socks5h://*) PROXY="$2" ;;
-        *) echo "ERROR: invalid --proxy '$2' (expected openclash, http://, https://, socks5://, or socks5h://)" >&2; exit 2 ;;
+        *) echo "ERROR: invalid --proxy value (expected openclash, http://, https://, socks5://, or socks5h://)" >&2; exit 2 ;;
       esac
       shift 2
       ;;
@@ -89,6 +89,12 @@ write_proxy_cfg() {
   url="$1"
   user="${2:-}"
   pass="${3:-}"
+  for value in "$url" "$user" "$pass"; do
+    if [ "$value" != "$(printf '%s' "$value" | LC_ALL=C tr -d '\000-\037\177')" ]; then
+      echo "ERROR: invalid control character in proxy settings" >&2
+      return 1
+    fi
+  done
   CURL_CFG="${TMPDIR}/curl.cfg"
   (
     umask 077
@@ -134,7 +140,7 @@ setup_openclash_proxy() {
     i=$((i + 1))
   done
   PROXY="$oc_url"
-  write_proxy_cfg "$oc_url" "$oc_user" "$oc_pass"
+  write_proxy_cfg "$oc_url" "$oc_user" "$oc_pass" || return 1
   return 0
 }
 
