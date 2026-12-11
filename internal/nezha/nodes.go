@@ -284,6 +284,9 @@ func (s DeploySpec) nodesFinish(ctx context.Context, d *deployer) DeployOutcome 
 	}
 	out.Data["router_synced"] = false // v2.3.2: the VPS did it; whether the router has re-read the result
 	if s.Pull.Budget > 0 {
+		if s.Req.NodeAction == "list" {
+			s.Pull.listTarget = s.Req.VPSID
+		}
 		p := Pull(ctx, s.Pull)
 		if v, ok := p.State.Find(s.Req.VPSID); ok && v.ExportFresh {
 			out.Stage = 5

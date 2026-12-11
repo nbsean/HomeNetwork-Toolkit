@@ -25,6 +25,11 @@ function findRepoRoot(start) {
 const REPO = findRepoRoot(PKG);
 
 module.exports = {
+  packageVersion: () => {
+    const makefile = fs.readFileSync(path.join(PKG, 'Makefile'), 'utf8');
+    const value = name => makefile.match(new RegExp('^' + name + ':=(\\S+)', 'm'))[1];
+    return value('PKG_VERSION') + '-' + value('PKG_RELEASE');
+  },
   PKG,
   WWW: path.join(PKG, 'www'),
   ROOTFS: path.join(PKG, 'root'),
