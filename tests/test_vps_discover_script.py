@@ -162,6 +162,27 @@ class TestDiscoverScript(unittest.TestCase):
         for secret in (UUID, PW, HYPW, PUB, PRIV):
             self.assertNotIn(secret, r.stdout + r.stderr)
 
+    def test_shared_cert_parsed_once_and_refreshed_next_scan(self):
+        from pathlib import Path
+        config = Path(self.host, "etc/sb/config.json")
+        inbound = json.loads(config.read_text())["inbounds"][0]
+        config.write_text(json.dumps({"inbounds": [inbound, dict(inbound, listen_port=8444)]}))
+        calls = Path(self.tmp, "calls")
+        wrapper = Path(self.tmp, "bin/openssl")
+        wrapper.write_text(f'#!/bin/sh\necho call >> "{calls}"\nexec "{shutil.which("openssl")}" "$@"\n')
+        wrapper.chmod(0o700)
+        source = self.sources().splitlines()[1]
+        for generation in range(2):
+            if generation:
+                make_cert(str(Path(self.any_crt).parent), "rotated.internal")
+            calls.write_text("")
+            result = self.run_script(source, "--vps-id", "29", "--region", "US")
+            self.assertEqual(result.returncode, 0)
+            nodes = json.loads(Path(self.out, "etc/homenet-export/discovered.v1.json").read_text())["nodes"]
+            self.assertEqual(len(nodes), 2)
+            self.assertEqual({node["ca_sha256"] for node in nodes}, {leaf_sha256(self.any_crt)})
+            self.assertEqual(calls.read_text().splitlines(), ["call"])
+
     def test_old_xray_server_gets_mlkem_off(self) -> None:
         env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.out, HOMENET_DISCOVER_SOURCES=self.sources(), FAKE_XRAY_VERSION="1.8.24",
                    PATH=self.tmp + "/bin:" + os.environ.get("PATH", ""))

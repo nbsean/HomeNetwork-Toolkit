@@ -10,11 +10,13 @@ on:
     paths:
       - 'homenet-web/**'
       - 'contracts/**'
+      - 'scripts/doc-screenshots.Dockerfile'
       - '.github/workflows/validate-homenet-web.yml'
   pull_request:
     paths:
       - 'homenet-web/**'
       - 'contracts/**'
+      - 'scripts/doc-screenshots.Dockerfile'
       - '.github/workflows/validate-homenet-web.yml'
   workflow_dispatch:
 
@@ -44,9 +46,9 @@ jobs:
         run: |
           sh homenet-web/build-ipk.sh "$RUNNER_TEMP/a"
           sh homenet-web/build-ipk.sh "$RUNNER_TEMP/b"
-          cmp "$RUNNER_TEMP/a/homenet-web_4.0.3-1_all.ipk" "$RUNNER_TEMP/b/homenet-web_4.0.3-1_all.ipk"
+          cmp "$RUNNER_TEMP/a/homenet-web_4.0.4-1_all.ipk" "$RUNNER_TEMP/b/homenet-web_4.0.4-1_all.ipk"
           www=$(cat homenet-web/www/* | wc -c)
-          ipk=$(wc -c < "$RUNNER_TEMP/a/homenet-web_4.0.3-1_all.ipk")
+          ipk=$(wc -c < "$RUNNER_TEMP/a/homenet-web_4.0.4-1_all.ipk")
           echo "www/ uncompressed: $www B (shipped cap 327680); IPK: $ipk B"
           test "$www" -le 425984  # v2.3.0: source cap 416 KiB (shipped cap 320 KiB unchanged)
 
@@ -62,17 +64,17 @@ jobs:
           REQUIRE_NODE: '1'
         run: python3 -m unittest discover -s homenet-web/tests -p 'test_*.py' -v
 
-      - name: Install Playwright (pinned lockfile)
-        working-directory: homenet-web/tests/ui
+      - name: Prepare Playwright image
         run: |
-          npm ci --no-audit --no-fund
-          npx playwright install --with-deps chromium
+          docker build -t homenet-ui-ci -f scripts/doc-screenshots.Dockerfile homenet-web/tests/ui
 
       - name: Playwright
-        working-directory: homenet-web/tests/ui
-        env:
-          CI: '1'
-        run: npx playwright test
+        run: |
+          mkdir -p homenet-web/tests/ui/test-results
+          docker run --rm --network none --shm-size=1g --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp -e CI=1 -v "$PWD:/repo:ro" \
+            -v "$PWD/homenet-web/tests/ui/test-results:/repo/homenet-web/tests/ui/test-results" \
+            -w /repo/homenet-web/tests/ui homenet-ui-ci /opt/qa/node_modules/.bin/playwright test
 
       - name: Upload Playwright artifacts on failure
         if: failure()

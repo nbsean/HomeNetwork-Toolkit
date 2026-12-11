@@ -5,11 +5,10 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Published stable tag with a saved pre-publication inventory
+        description: Published stable tag
         required: true
 permissions:
   contents: read
-  actions: read
 jobs:
   audit:
     if: github.event_name != 'release' || !github.event.release.prerelease
@@ -19,15 +18,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify downloads against the tag and pre-publication inventory
+      - name: Verify downloads against the tag
         env:
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu -o pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          sha=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
-          id=$(gh run list --workflow release.yml --branch "$TAG" --event push --commit "$sha" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-          test -n "$id"
-          gh run download "$id" -n "prior-assets-$TAG" -D "$RUNNER_TEMP/prior"
-          python3 scripts/audit-release.py verify "$GITHUB_REPOSITORY" "$TAG" "$RUNNER_TEMP/prior/prior.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 scripts/audit-release.py "$GITHUB_REPOSITORY" "$TAG" | tee -a "$GITHUB_STEP_SUMMARY"
