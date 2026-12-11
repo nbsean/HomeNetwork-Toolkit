@@ -18,14 +18,15 @@ import (
 // PullSpec is one read-only pull. Token and URL live only in memory; they
 // reach curl through its stdin config and nothing else.
 type PullSpec struct {
-	Etc       string
-	URL       string // panel base URL (https), "/mcp" is appended
-	Token     string
-	Whitelist []int
-	Tools     []string
-	Call      Caller
-	Log       func(string)
-	Now       func() time.Time
+	listTarget int // only the explicit list action reads its target's export and status together
+	Etc        string
+	URL        string // panel base URL (https), "/mcp" is appended
+	Token      string
+	Whitelist  []int
+	Tools      []string
+	Call       Caller
+	Log        func(string)
+	Now        func() time.Time
 	// Budget caps the whole pull (0 = PullBudget). T-C V2-5.
 	Budget time.Duration
 }
@@ -132,6 +133,9 @@ func (c *client) pullOne(ctx context.Context, s PullSpec, prev State, id int, on
 	switch {
 	case listErr != "":
 		v.Reason = listErr
+		if s.listTarget == id {
+			return v // list refresh needs confirmed server visibility before it can replace the cache
+		}
 	case !listed:
 		v.Reason = "not_listed" // not visible to the token: unknown, never read
 		return v
@@ -143,7 +147,33 @@ func (c *client) pullOne(ctx context.Context, s PullSpec, prev State, id int, on
 		v.Reason = firstNonEmpty(v.Reason, "fs_read_disabled")
 		return v
 	}
-	raw, reason := c.readExport(ctx, id)
+	var nodes *NodesStatus
+	paired := s.listTarget == id && listed && on && listErr == ""
+	var raw []byte
+	var reason string
+	if paired {
+		// The inventory and permission checks are complete. Reserve a separate
+		// JSON-RPC ID and wait for both validated reads before changing the cache.
+		statusClient := *c
+		c.next++
+		status := make(chan *NodesStatus, 1)
+		go func() { status <- statusClient.readStatus(ctx, id) }()
+		raw, reason = c.readExport(ctx, id)
+		nodes = <-status
+		v.Nodes = old.Nodes
+		if nodes == nil || ctx.Err() != nil {
+			v.Reason = "node_status_unavailable"
+			return v
+		}
+	} else {
+		raw, reason = c.readExport(ctx, id)
+	}
+	statusForExport := func() *NodesStatus {
+		if paired {
+			return nodes
+		}
+		return c.readStatus(ctx, id)
+	}
 	if reason == "fs_read_"+FailNotFound {
 		// v2.3.1: no export file = no node on this VPS (deploy-node.sh and
 		// node-manager.sh delete it with the last node): the cached export
@@ -153,7 +183,7 @@ func (c *client) pullOne(ctx context.Context, s PullSpec, prev State, id int, on
 			return v
 		}
 		v.Export, v.ExportFresh, v.LastOKAt = nil, true, stamp
-		v.Nodes = c.readStatus(ctx, id)
+		v.Nodes = statusForExport()
 		return markListed(v, listed && on)
 	}
 	if reason != "" {
@@ -171,7 +201,7 @@ func (c *client) pullOne(ctx context.Context, s PullSpec, prev State, id int, on
 		return v
 	}
 	v.Export, v.ExportFresh, v.LastOKAt = exportMeta(e, stamp), true, stamp
-	v.Nodes = c.readStatus(ctx, id) // v2.3.0: optional, never fails the pull
+	v.Nodes = statusForExport() // v2.3.0: optional, never fails the pull
 	return markListed(v, listed && on)
 }
 
