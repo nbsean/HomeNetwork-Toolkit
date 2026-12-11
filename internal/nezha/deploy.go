@@ -267,12 +267,9 @@ type DeploySpec struct {
 	Req    DeployRequest
 	PAT    []byte // deploy PAT; cleared by Deploy before it returns
 	Script []byte // packaged script content
-	// Companion (v2.3.0 nodes mode): deploy-node.sh, uploaded next to the
-	// main script (same staging and sha256 check) for host-method nodes.
-	Companion []byte
-	Call      SecretCaller
-	Pull      PullSpec // read-only pull of stage 5 (Token = persisted PAT)
-	Log       func(string)
+	Call   SecretCaller
+	Pull   PullSpec // read-only pull of stage 5 (Token = persisted PAT)
+	Log    func(string)
 	// Budget caps the whole deploy (0 = DeployBudget); Now is the clock of
 	// the per-stage budget checks (nil = time.Now). Test seams.
 	Budget time.Duration
@@ -346,21 +343,10 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 		{needPreflight, func() string { return d.preflight(ctx, s.Req.VPSID, s.Req.Mode == DiscoverMode) },
 			"stage 1: deploy token limited to vps " + strconv.Itoa(s.Req.VPSID) + " with exec+write scope"},
 		{needUpload, func() string {
-			if len(s.Companion) > 0 {
-				if !scriptOK(s.Companion) {
-					return "script"
-				}
-				if r := d.uploadTo(ctx, s.Req.VPSID, RemoteScript, s.Companion); r != "" {
-					return r
-				}
-			}
 			return d.upload(ctx, s.Req.VPSID, s.Script)
 		}, "stage 2: script written to the vps (sha256 verified)"},
 		{needExec, func() string {
 			pre := installPrefix(d.path)
-			if len(s.Companion) > 0 {
-				pre = installPrefix(RemoteScript) + pre
-			}
 			return d.exec(ctx, s.Req.VPSID, pre+cmd)
 		}, s.Req.stage3()},
 	}
