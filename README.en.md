@@ -75,9 +75,9 @@ Download the prebuilt IPKs (with `sha256sums`) for your architecture from [GitHu
 
 ```sh
 # Check your router architecture first: opkg print-architecture
-opkg install ./homenet_4.0.2-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.0.2-1_all.ipk \
-  ./luci-app-homenet_4.0.2-1_all.ipk
+opkg install ./homenet_4.0.3-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.0.3-1_all.ipk \
+  ./luci-app-homenet_4.0.3-1_all.ipk
 ```
 
 > [!TIP]
@@ -86,7 +86,7 @@ opkg install ./homenet_4.0.2-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # preview resolved version, arch, and package URLs
-> sh install-openwrt.sh             # install (optional: --version v4.0.2 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
+> sh install-openwrt.sh             # install (optional: --version v4.0.3 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
 > ```
 
 - **`homenet`** (required): static Go single binary (CLI + rpcd ubus backend), zero extra IPK dependencies.
