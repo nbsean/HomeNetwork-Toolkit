@@ -6,20 +6,23 @@
 # - Downloads release IPKs + sha256sums and verifies every checksum before install
 # - Never passes --force-* flags to opkg
 # Usage:
-#   sh install-openwrt.sh [--version latest|v4.0.0] [--no-luci] [--dry-run]
+#   sh install-openwrt.sh [--version latest|v4.0.1] [--proxy URL] [--no-luci] [--dry-run]
 set -eu
 
 REPO="nbsean/HomeNetwork-Toolkit"
 TAG="latest"
+PROXY=""
 WITH_LUCI=1
 DRY_RUN=0
 
 usage() {
   cat <<'EOF'
-Usage: sh install-openwrt.sh [--version latest|vX.Y.Z] [--no-luci] [--dry-run]
+Usage: sh install-openwrt.sh [--version latest|vX.Y.Z] [--proxy URL] [--no-luci] [--dry-run]
 
 Options:
   --version TAG   Release tag to install (default: latest)
+  --proxy URL     Use proxy for GitHub requests (e.g. openclash or http://127.0.0.1:7893)
+                  If omitted and direct GitHub fails, auto-retries via local OpenClash
   --no-luci       Install homenet + homenet-web only (skip luci-app-homenet)
   --dry-run       Print resolved tag, architecture, URLs, and opkg command only
   -h, --help      Show this help message
@@ -29,8 +32,16 @@ EOF
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.0.0)" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.0.1)" >&2; exit 2; }
       TAG="$2"
+      shift 2
+      ;;
+    --proxy)
+      [ "$#" -ge 2 ] || { echo "ERROR: --proxy requires a URL or 'openclash' (e.g. http://127.0.0.1:7893)" >&2; exit 2; }
+      case "$2" in
+        openclash|http://*|https://*|socks5://*|socks5h://*) PROXY="$2" ;;
+        *) echo "ERROR: invalid --proxy value (expected openclash, http://, https://, socks5://, or socks5h://)" >&2; exit 2 ;;
+      esac
       shift 2
       ;;
     --no-luci)
@@ -53,24 +64,146 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/homenet-install.XXXXXX")"
+chmod 700 "$TMPDIR"
+CURL_CFG=""
+cleanup() { rm -rf "$TMPDIR"; }
+trap cleanup EXIT INT TERM
+
+has_env_proxy() {
+  [ -n "${https_proxy:-}${HTTPS_PROXY:-}${all_proxy:-}${ALL_PROXY:-}" ]
+}
+
+valid_port() {
+  case "$1" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "$1" -ge 1024 ] && [ "$1" -le 65535 ]
+}
+
+curl_escape() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+write_proxy_cfg() {
+  url="$1"
+  user="${2:-}"
+  pass="${3:-}"
+  for value in "$url" "$user" "$pass"; do
+    if [ "$value" != "$(printf '%s' "$value" | LC_ALL=C tr -d '\000-\037\177')" ]; then
+      echo "ERROR: invalid control character in proxy settings" >&2
+      return 1
+    fi
+  done
+  CURL_CFG="${TMPDIR}/curl.cfg"
+  (
+    umask 077
+    printf 'proxy = "%s"\n' "$(curl_escape "$url")" > "$CURL_CFG"
+    if [ -n "$user" ] && [ -n "$pass" ]; then
+      printf 'proxy-user = "%s:%s"\n' "$(curl_escape "$user")" "$(curl_escape "$pass")" >> "$CURL_CFG"
+    fi
+  )
+}
+
+setup_openclash_proxy() {
+  command -v uci >/dev/null 2>&1 || return 1
+  [ "$(uci -q get openclash.config.enable || true)" = "1" ] || return 1
+  oc_url=""
+  p="$(uci -q get openclash.config.mixed_port || true)"
+  if valid_port "$p"; then
+    oc_url="http://127.0.0.1:${p}"
+  else
+    p="$(uci -q get openclash.config.http_port || true)"
+    if valid_port "$p"; then
+      oc_url="http://127.0.0.1:${p}"
+    else
+      p="$(uci -q get openclash.config.socks_port || true)"
+      if valid_port "$p"; then
+        oc_url="socks5h://127.0.0.1:${p}"
+      fi
+    fi
+  fi
+  [ -n "$oc_url" ] || return 1
+  oc_user=""
+  oc_pass=""
+  i=0
+  while uci -q get "openclash.@authentication[${i}]" >/dev/null 2>&1; do
+    if [ "$(uci -q get "openclash.@authentication[${i}].enabled" || true)" = "1" ]; then
+      u="$(uci -q get "openclash.@authentication[${i}].username" || true)"
+      pw="$(uci -q get "openclash.@authentication[${i}].password" || true)"
+      if [ -n "$u" ] && [ -n "$pw" ]; then
+        oc_user="$u"
+        oc_pass="$pw"
+        break
+      fi
+    fi
+    i=$((i + 1))
+  done
+  PROXY="$oc_url"
+  write_proxy_cfg "$oc_url" "$oc_user" "$oc_pass" || return 1
+  return 0
+}
+
+if [ "$PROXY" = "openclash" ]; then
+  if ! setup_openclash_proxy; then
+    echo "ERROR: local OpenClash proxy is not enabled or has no valid port in UCI" >&2
+    exit 1
+  fi
+elif [ -n "$PROXY" ]; then
+  write_proxy_cfg "$PROXY"
+fi
+
+proxy_hint() {
+  echo "Hint: if GitHub is unreachable directly from this router, retry with:" >&2
+  echo "  sh install-openwrt.sh --proxy openclash                # local OpenClash (with UCI auth if set)" >&2
+  echo "  sh install-openwrt.sh --proxy http://<LAN-proxy>:<port>" >&2
+}
+
+curl_github() {
+  if [ -n "$CURL_CFG" ]; then
+    curl -K "$CURL_CFG" --retry 2 --connect-timeout 15 "$@"
+    return $?
+  fi
+  if has_env_proxy; then
+    curl --retry 2 --connect-timeout 15 "$@"
+    return $?
+  fi
+  if curl --retry 1 --connect-timeout 8 "$@"; then
+    return 0
+  fi
+  if setup_openclash_proxy; then
+    echo "Direct GitHub connection failed; retrying via local OpenClash proxy (${PROXY}) ..." >&2
+    curl -K "$CURL_CFG" --retry 2 --connect-timeout 15 "$@"
+    return $?
+  fi
+  return 1
+}
+
 resolve_latest_tag() {
   if ! command -v curl >/dev/null 2>&1; then
     echo "ERROR: curl is required to resolve the latest release tag (or pass --version vX.Y.Z)" >&2
     exit 1
   fi
-  loc="$(curl -fsSI --retry 2 --connect-timeout 15 "https://github.com/${REPO}/releases/latest" \
-    | tr -d '\r' \
-    | awk 'tolower($1) == "location:" { print $2; exit }')"
+  hdr_file="$(mktemp "${TMPDIR:-/tmp}/homenet-hdr.XXXXXX")"
+  if ! curl_github -fsSI -D "$hdr_file" -o /dev/null "https://github.com/${REPO}/releases/latest"; then
+    rm -f "$hdr_file"
+    echo "ERROR: failed to resolve latest release tag from GitHub redirect" >&2
+    proxy_hint
+    exit 1
+  fi
+  loc="$(tr -d '\r' < "$hdr_file" | awk 'tolower($1) == "location:" { print $2; exit }')"
+  rm -f "$hdr_file"
   resolved="${loc##*/}"
   if [ -z "$resolved" ] || [ "$resolved" = "latest" ]; then
     echo "ERROR: failed to resolve latest release tag from GitHub redirect" >&2
+    proxy_hint
     exit 1
   fi
-  printf '%s\n' "$resolved"
+  TAG="$resolved"
 }
 
 if [ "$TAG" = "latest" ]; then
-  TAG="$(resolve_latest_tag)"
+  resolve_latest_tag
 fi
 
 case "$TAG" in
@@ -138,13 +271,13 @@ if ! command -v sha256sum >/dev/null 2>&1; then
   exit 1
 fi
 
-TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/homenet-install.XXXXXX")"
-cleanup() { rm -rf "$TMPDIR"; }
-trap cleanup EXIT INT TERM
-
 download() {
   echo "Downloading $1 ..."
-  curl -fsSL --retry 2 --connect-timeout 15 "${BASE_URL}/$1" -o "${TMPDIR}/$1"
+  if ! curl_github -fsSL "${BASE_URL}/$1" -o "${TMPDIR}/$1"; then
+    echo "ERROR: failed to download $1 from ${BASE_URL}/$1" >&2
+    proxy_hint
+    exit 1
+  fi
 }
 
 download "sha256sums"
