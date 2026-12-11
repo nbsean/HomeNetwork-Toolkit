@@ -6,7 +6,7 @@
 # - Downloads release IPKs + sha256sums and verifies every checksum before install
 # - Never passes --force-* flags to opkg
 # Usage:
-#   sh install-openwrt.sh [--version latest|v3.0.1] [--no-luci] [--dry-run]
+#   sh install-openwrt.sh [--version latest|v3.0.2] [--no-luci] [--dry-run]
 set -eu
 
 REPO="nbsean/HomeNetwork-Toolkit"
@@ -29,7 +29,7 @@ EOF
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v3.0.1)" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v3.0.2)" >&2; exit 2; }
       TAG="$2"
       shift 2
       ;;

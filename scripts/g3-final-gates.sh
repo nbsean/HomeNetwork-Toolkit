@@ -66,9 +66,9 @@ build_and_check() {
   pkgarch="$1"; bin="$2"
   out="$TMP/ipk-$pkgarch"
   sh "$PKG/build-ipk.sh" "$pkgarch" "$bin" "$out"
-  ipk="$out/homenet_3.0.1-1_${pkgarch}.ipk"
+  ipk="$out/homenet_3.0.2-1_${pkgarch}.ipk"
   sz=$(stat -c%s "$ipk")
-  echo "homenet_3.0.1-1_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
+  echo "homenet_3.0.2-1_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
   [ "$sz" -le "$HOMENET_IPK_MAX" ] || { echo "FAIL: $pkgarch IPK exceeds $HOMENET_IPK_MAX B"; exit 1; }
   x="$out/x"; mkdir -p "$x/outer" "$x/root" "$x/ctrl"
   tar -xzf "$ipk" -C "$x/outer"
@@ -119,7 +119,7 @@ fixture_env() {
     HOMENET_ETC="$SFIX/etc" CORE_BIN="$SFIX/no-core" "$@"
 }
 printf '%s' '{"ref":"sub_a","type":"url","value":"https://sub.example.invalid/x"}' | fixture_env "$IROOT/usr/bin/homenet" __rpcd call secret_set | grep -q '"ok":true' || { echo "FAIL: fixture secret"; exit 1; }
-printf '%s' '{"ref":"node_a","type":"node","fields":{"protocol":"anytls","server":"203.0.113.9","port":"443","password":"G3SynthPw"}}' | fixture_env "$IROOT/usr/bin/homenet" __rpcd call secret_set | grep -q '"ok":true' || { echo "FAIL: fixture node"; exit 1; }
+printf '%s' '{"ref":"node_a","type":"node","fields":{"protocol":"anytls","server":"203.0.213.9","port":"443","password":"G3SynthPw"}}' | fixture_env "$IROOT/usr/bin/homenet" __rpcd call secret_set | grep -q '"ok":true' || { echo "FAIL: fixture node"; exit 1; }
 printf '%s' '{"base_revision":0,"intent":{"schema_version":1,"airports":[{"id":"s1","role":"standard","priority":1,"subscription_ref":"sub_a"}],"self_nodes":[{"id":"n1","region":"HK","node_ref":"node_a","mode":"direct","via":null}]}}' | fixture_env "$IROOT/usr/bin/homenet" __rpcd call intent_set | grep -q '"ok":true' || { echo "FAIL: fixture intent"; exit 1; }
 fixture_env "$IROOT/usr/bin/homenet" sync --dry-run > "$SFIX/out.txt" 2> "$SFIX/err.txt" \
   || { echo "FAIL: packaged sync --dry-run"; cat "$SFIX/out.txt" "$SFIX/err.txt"; exit 1; }

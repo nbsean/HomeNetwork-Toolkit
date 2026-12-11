@@ -1,5 +1,31 @@
 # 更新记录
 
+## 3.0.2（2026-12-11）
+
+包版本：`homenet` 3.0.2-1，`homenet-web` 3.0.2-1，`luci-app-homenet` 3.0.2-1。升级不重启代理插件与 dnsmasq；相对 3.0.1 没有破坏性变更。
+
+修复共享端口 Nginx 前置容器在无关节点变更或路由变化时被强制重建断流的问题，补齐前端端口格式与订阅读数边界保护，并完成 v3.0.1 之后的文档与代码清扫。
+
+### 修复
+
+- **保留共享 Nginx 前置连接（[PR #175](https://github.com/nbsean/HomeNetwork-Toolkit/pull/175)）**：
+  - 独立端口节点的新建、编辑与删除不再重建 `hn-front`：当运行中的前置容器使用固定镜像且挂载配置与目标一致时直接复用现有容器。
+  - 新建的 `hn-front` 改为挂载配置目录（`homenet.front.mount=dir`）；共享 SNI 路由变化时先写入 `pending.conf` 并通过 `nginx -t` 校验，再原子替换 `nginx.conf` 并执行 `nginx -s reload` 平滑重载（不断开既有 TCP 流）。旧版单文件挂载容器在配置未变时继续复用，首次变更配置时平滑重建一次。
+- **订阅状态读数与过期提示一致性（[PR #174](https://github.com/nbsean/HomeNetwork-Toolkit/pull/174)、[PR #175](https://github.com/nbsean/HomeNetwork-Toolkit/pull/175)）**：
+  - 后台 45 秒轮询与任务完成后的全量刷新共用 `subRecordRead` / `subResetReads`：任何读取失败均保留最近一次成功读数与时间戳，恢复后清除过期提示，退出登录清空缓存。
+  - 线路页重绘或切换页面后保留「当前显示的是 HH:MM 读取的状态」提示；初始即不可用（`available: false`）时不再误显示上次读取时间。
+- **端口校验严格匹配路由器（[PR #174](https://github.com/nbsean/HomeNetwork-Toolkit/pull/174)）**：前端端口输入框改为先校验纯十进制整数 `/^[1-9][0-9]{2,4}$/`，拦截 `8443.5`、`0443`、`1e4`、`0x1bb` 等非规范写法，避免填完一次性 PAT 后才被后端拒绝。
+
+### 清理与文档
+
+- **清理残留的一键部署死代码与测试桩（[PR #170](https://github.com/nbsean/HomeNetwork-Toolkit/pull/170)）**：移除 `v3.0.0` 退役空模式部署后不可达的 `finishDeploy`、`pullBudget`、`DeployResult`、`deployImport`、`protocols.go` 废弃校验表与 `mock-transport.js` 死分支。
+- **文档与控制台截图刷新（[PR #170](https://github.com/nbsean/HomeNetwork-Toolkit/pull/170)、[PR #173](https://github.com/nbsean/HomeNetwork-Toolkit/pull/173)）**：更新 4 张新版控制台截图；全面拆分 `docs/*.md` 超长段落与大表格，补齐 VitePress 提示框，并修正 `docs/getting-started.md` 手动校验命令的旧版本号与 `docs/vless-ws-tls.md` 的旧契约编号。
+
+### 测试与验证
+
+- 新增 Python 用例覆盖独立端口不触发 `hn-front` 重载、共享路由变化走 `nginx -t` + `nginx -s reload` 不重建容器；新增 Playwright 用例覆盖非规范端口、重绘与任务刷新保留订阅旧读数及初始不可用不误报时间。
+- 测试路由器控制台实机验证部署/修改/删除独立端口 SS2022 节点，并行探测 443 入口 46/46 正常且 `hn-front` 容器 ID 未变；独立 Nginx 容器实测路由变更不断开已有 TCP 流。
+
 ## 3.0.1（2026-12-11）
 
 包版本：`homenet` 3.0.1-1，`homenet-web` 3.0.1-1，`luci-app-homenet` 3.0.1-1。升级不重启代理插件与 dnsmasq；相对 3.0.0 没有破坏性变更。
