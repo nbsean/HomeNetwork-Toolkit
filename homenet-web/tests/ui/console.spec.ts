@@ -2070,7 +2070,7 @@ test('v3.0.x node edit: region stays unless chosen, empty edit starts nothing, p
   // ports: only 443 or 1024-65535 pass the dialog, and the value is kept for correction
   before = starts();
   await page.click('.btn-mn-act[data-name="ex_vr_9443"][data-act="edit"]');
-  for (const bad of ['1000', '1023', '65536', '99999']) {
+  for (const bad of ['1000', '1023', '65536', '99999', '8443.5', '0443', '1e4', '0x1bb']) {
     await page.fill('#mnE_port', bad);
     await page.fill('#mnPat', NPAT);
     await page.click('#mnGo');
@@ -2115,10 +2115,25 @@ test('v3.0.x subscription status keeps the last numbers and says when they were 
   await expect(page.locator('#subSt_s1')).toContainText('节点 90（在线 80）');
   await expect(page.locator('#subStale')).toBeVisible();
   await expect(page.locator('#subStale')).toContainText('读取的状态');
+  await page.evaluate(() => { location.hash = '#/overview'; });
+  await page.evaluate(() => { location.hash = '#/routes'; });
+  await expect(page.locator('#subStale'), 'stale hint survives a routes re-render').toBeVisible();
+  await expect(page.locator('#subStale')).toContainText('读取的状态');
   await page.request.post('/__ctl/substatus', { data: { mode: 'ok' } });
   await page.clock.runFor(45000);                     // a good read again
   await expect(page.locator('#subStale')).toBeHidden();
   await expect(page.locator('#subSt_s1')).toContainText('节点 92（在线 85）');
+});
+
+test('v3.0.x initial unavailable subscription status never shows a fake last-read timestamp', async ({ page }) => {
+  await page.clock.install();
+  await reset(page, { caps: true, subStatus: 'down' });
+  await login(page, { hash: '#/routes' });
+  await page.clock.runFor(10);
+  await expect(page.locator('#subSt_s1')).toContainText('状态暂不可读');
+  await page.clock.runFor(46000);
+  await page.clock.runFor(45000);
+  await expect(page.locator('#subStale')).toBeHidden();
 });
 
 test('v2.3.2 VPS status unknown is not offline; without a node list the known nodes are listed and importable', async ({ page }) => {

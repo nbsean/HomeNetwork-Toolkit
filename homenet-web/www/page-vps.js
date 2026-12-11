@@ -196,9 +196,9 @@
       if (!el) continue;
       const v = f.type === 'flag' ? (el.checked ? 'yes' : '') : String(el.value || '').trim();
       if (!v) { if (f.required && !(edit && f.type === 'region')) return { ok: false, err: '请填写' + T(f.label), focus: idp + f.key }; continue; }
-      if (f.type === 'port') {                       /* the router accepts 443 or 1024-65535 */
+      if (f.type === 'port') {                       /* the router accepts decimal integer 443 or 1024-65535 */
         const n = Number(v);
-        if (!(n === 443 || (n >= 1024 && n <= 65535))) return { ok: false, err: '请输入 443 或 1024–65535', focus: idp + f.key };
+        if (!/^[1-9][0-9]{2,4}$/.test(v) || !(n === 443 || (n >= 1024 && n <= 65535))) return { ok: false, err: '请输入 443 或 1024–65535', focus: idp + f.key };
         o[f.key] = v;
         continue;
       }
