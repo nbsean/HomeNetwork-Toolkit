@@ -71,13 +71,13 @@
 
 ### 1. 下载并安装（推荐）
 
-从 [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest) 下载当前正式版本 **`v3.0.3`** 对应架构的 IPK（附 `sha256sums` 校验），复制到路由器后一条命令安装：
+从 [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest) 下载与你的路由器架构匹配的 IPK（附 `sha256sums` 校验），复制到路由器后一条命令安装：
 
 ```sh
 # 先在路由器确认架构：opkg print-architecture
-opkg install ./homenet_3.0.3-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_3.0.3-1_all.ipk \
-  ./luci-app-homenet_3.0.3-1_all.ipk
+opkg install ./homenet_4.0.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.0.0-1_all.ipk \
+  ./luci-app-homenet_4.0.0-1_all.ipk
 ```
 
 > [!TIP]
@@ -86,7 +86,7 @@ opkg install ./homenet_3.0.3-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # 预演：查看识别出的版本、架构与下载清单
-> sh install-openwrt.sh             # 正式安装（可选：--version v3.0.3 / --no-luci）
+> sh install-openwrt.sh             # 正式安装（可选：--version v4.0.0 / --no-luci）
 > ```
 
 - **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件），无额外 IPK 依赖。
@@ -176,7 +176,7 @@ flowchart TD
 | `homenet` | `CGO_ENABLED=0` 静态单二进制，安装为 `/usr/bin/homenet`，经 `/usr/libexec/rpcd/homenet` 软链同时提供 rpcd ubus 后端 |
 | `homenet-web` | 独立离线 SPA 控制台，专用 uhttpd 仅监听 LAN，经同源 `/ubus` 调用 rpcd，不依赖 LuCI（见 [docs/homenet-web.md](docs/homenet-web.md)） |
 | `luci-app-homenet` | LuCI 1（Lua）与 LuCI 2（JS）双外壳；LuCI 2 内嵌完整控制台，LuCI 1 提供状态卡片与独立控制台入口 |
-| 接口契约 | 契约 3（v2.0.0+）：所有 ubus / CLI JSON 统一 `envelope`（`code` / `detail_code`），详见 [contracts/](contracts/README.md)；`homenet-web` 依赖 `homenet (>= 2.3.2)`，`luci-app-homenet` 依赖 `homenet (>= 2.1.0)` |
+| 接口契约 | 契约 3（v2.0.0+）：所有 ubus / CLI JSON 统一 `envelope`（`code` / `detail_code`），详见 [contracts/](contracts/README.md)；`homenet-web` 依赖 `homenet (>= 4.0.0)`，`luci-app-homenet` 依赖 `homenet (>= 4.0.0)` |
 | 托管判定 | 依据 `/etc/homenet/intent.json`（可用 `HOMENET_ETC` 覆盖）：不存在即「未接管」，`sync` / `apply` 拒绝写入，引导走接管或新建 |
 
 <details>

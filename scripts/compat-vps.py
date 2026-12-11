@@ -51,9 +51,27 @@ def layout(c):
 
 
 def inventory():
+    blocked = (DEPLOY / "nodes.lock").is_dir()
+    if blocked:
+        print("old lock directory; review with v3.0.3")
+    registry = DIRECTORY.parent / "nodes.json"
+    if registry.exists():
+        nodes = json.loads(registry.read_bytes())["nodes"]
+        count = sum(n.get("origin", "").startswith("host:") for n in nodes)
+        if count:
+            print("old one-click nodes:", count)
+            blocked = True
+    if any(Path("/etc/homenet-xray/tls").glob(".*.prev")):
+        print("previous certificate material present; finish pending verification")
+        blocked = True
+    for unit in ("homenet-xray-wstls", "homenet-xray-reality", "homenet-xray-hy2"):
+        if (Path("/etc/systemd/system") / (unit + ".service")).exists():
+            print("old service present:", unit)
+            blocked = True
     for proto in ("vless-reality", "hysteria2", "vless-ws-tls"):
         fragment = DEPLOY / ("node.%s.json" % proto)
         if fragment.exists():
+            blocked = True
             print("one_click_fragment", fragment.name, "review with node-manager before retiring deploy-node.sh")
     if not shutil.which("docker"):
         print("front unchecked (Docker CLI unavailable)")
@@ -64,7 +82,7 @@ def inventory():
     if previous or (DEPLOY / "front-migration.id").exists():
         print("migration incomplete; inspect or rerun migrate-front")
         return 2
-    return 2 if state == "unrecognized" or (current and not current["State"]["Running"]) else 0
+    return 2 if blocked or state in ("unrecognized", "file") or (current and not current["State"]["Running"]) else 0
 
 
 def ready(cid):

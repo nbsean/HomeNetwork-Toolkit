@@ -4,7 +4,7 @@
   "$id": "task_accepted.schema.json",
   "title": "homenet task_start_* (ok:true reply): task accepted",
   "description": "A task_start_* call that is accepted answers immediately with the new task id in state queued; the client then polls task_status (task_status.schema.json).",
-  "x-contract-version": 3,
+  "x-contract-version": 4,
   "type": "object",
   "required": ["ok", "task_id", "action", "state", "accepted_at"],
   "properties": {

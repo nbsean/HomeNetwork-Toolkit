@@ -1,6 +1,6 @@
 {
   "$comment": "SPDX-License-Identifier: GPL-3.0-or-later. Single source of truth for the rpcd ACL split of the homenet ubus object. Every registered method is in exactly one group. read grants ubus read access, diag and admin grant ubus write access. luci-app-homenet maps the groups to luci-app-homenet / -diag / -admin, homenet-web to homenet-web / -diag / -admin; package_extras lists the per-package additions on top of the method split.",
-  "x-contract-version": 3,
+  "x-contract-version": 4,
   "object": "homenet",
   "groups": {
     "read": {

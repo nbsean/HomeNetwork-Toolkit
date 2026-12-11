@@ -19,7 +19,7 @@
 set -eu
 
 PKG_NAME=homenet-web
-PKG_VERSION=3.0.3
+PKG_VERSION=4.0.0
 PKG_RELEASE=1
 PKG_ARCH=all
 
@@ -131,7 +131,7 @@ installed_size=$(gzip -dc "$work_dir/data.tar.gz" | wc -c | tr -d ' ')
 cat > "$ctrl_dir/control" <<EOF
 Package: $PKG_NAME
 Version: $PKG_VERSION-$PKG_RELEASE
-Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 2.3.2)
+Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 4.0.0)
 Source: homenet-web
 License: GPL-3.0-or-later
 Section: net

@@ -753,9 +753,13 @@ exit 1
             os.close(fd)
         self.ok("list", "--vps-id", "29")  # free again once the holder is gone
 
-    def test_stale_lock_directory_of_older_versions_is_cleared(self) -> None:
-        os.makedirs(os.path.join(self.r, "var/lib/homenet-deploy/nodes.lock"))
-        self.ok("list", "--vps-id", "29")
+    def test_old_lock_directory_is_preserved(self) -> None:
+        lock = os.path.join(self.r, "var/lib/homenet-deploy/nodes.lock")
+        os.makedirs(lock)
+        result = self.nm("list", "--vps-id", "29")
+        self.assertEqual(result.returncode, 4)
+        self.assertIn("v3.0.3", result.stderr + result.stdout)
+        self.assertTrue(os.path.isdir(lock))
 
     def test_hysteria2_never_uses_the_own_domain_pair(self) -> None:
         """v2.3.2: an own-domain pair named like the SNI must not replace the pinned self-signed one"""

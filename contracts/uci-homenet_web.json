@@ -1,6 +1,6 @@
 {
   "$comment": "SPDX-License-Identifier: GPL-3.0-or-later. Shared UCI contract of /etc/config/homenet_web: written by the homenet-web package (conffile + init script validation) and read by the luci-app-homenet status-card launcher. A port is valid when it is a decimal without a leading zero, inside [min, max] and not reserved; anything else means the console does not start and the launcher shows the invalid-port hint.",
-  "x-contract-version": 3,
+  "x-contract-version": 4,
   "homenet_web": {
     "main": {
       "section_type": "homenet_web",

@@ -690,10 +690,12 @@ def require_current_front():
     if os.path.lexists(DEPLOY_DIR + "/front-migration.id"):
         die("finish the v3.0.3 front migration before managing nodes", 4)
     if FAKE or shutil.which("docker"):
-        rc, names = run(["docker", "ps", "-a", "--format", "{{.Names}}", "--filter", "name=^/hn-front$"])
+        rc, names = run(["docker", "ps", "-a", "--format", "{{.Names}}", "--filter", "name=^/hn-front(-before-layout-migration)?$"])
         if rc:
             if os.path.exists(STATE_DIR + "/front/nginx.conf"):
                 die("cannot verify front layout; check Docker before managing nodes", 4)
+        elif "hn-front-before-layout-migration" in names.splitlines():
+            die("finish the v3.0.3 front migration before managing nodes", 4)
         elif FRONT in names.splitlines():
             fmt = '{{index .Config.Labels "homenet.front"}} {{index .Config.Labels "homenet.front.mount"}} {{range .Mounts}}{{.Source}}:{{.Destination}}:{{.RW}}{{end}}'
             _, mount = run(["docker", "inspect", "-f", fmt, FRONT])
@@ -2177,11 +2179,8 @@ def main():
     vps_id = o["vps-id"]
     VPS_ID[0] = vps_id
     os.makedirs(os.path.dirname(LOCK), mode=0o700, exist_ok=True)
-    if os.path.isdir(LOCK):          # the v2.3.0 / v2.3.1 lock directory (a crash could leave it behind)
-        try:
-            os.rmdir(LOCK)
-        except OSError:
-            pass
+    if os.path.isdir(LOCK):
+        die("old node lock directory; finish migration with v3.0.3 before managing nodes", 4)
     lockfd = os.open(LOCK, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)

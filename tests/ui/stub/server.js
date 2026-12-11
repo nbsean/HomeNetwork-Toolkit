@@ -48,7 +48,7 @@ const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['vle
 function homenet(method) {
 	switch (method) {
 	case 'status':
-		return ENV('status', { contract: 3, contract_max: 3, capabilities: CAPS, running: true, schema_version: 1,
+		return ENV('status', { contract: 4, contract_max: 4, capabilities: CAPS, running: true, schema_version: 1,
 			config: { state: 'configured', loaded_state: 'loaded' }, runtime: { state: 'running', pid: 4242 }, memory: { state: 'loaded' },
 			oom: { state: 'loaded', count: '0' }, tx: { state: 'loaded', phase: 'committed', generation_id: 'g4-20260101T000000Z-0000000a' }, warnings: [] });
 	case 'intent_get':

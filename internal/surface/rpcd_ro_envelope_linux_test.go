@@ -221,7 +221,7 @@ func TestEnvelopeLiveRepliesStrict(t *testing.T) {
 			t.Fatalf("status %s.%s = %q, not a state code", k[0], k[1], v)
 		}
 	}
-	if st["contract"] != float64(3) || st["contract_max"] != float64(3) {
+	if st["contract"] != float64(4) || st["contract_max"] != float64(4) {
 		t.Fatalf("status contract %v / %v", st["contract"], st["contract_max"])
 	}
 	if caps, _ := st["capabilities"].(map[string]any); caps["envelope_v3"] != nil {

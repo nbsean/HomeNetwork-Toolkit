@@ -4,7 +4,7 @@
   "$id": "task_status.schema.json",
   "title": "homenet task_status (ok:true reply): the task result envelope",
   "description": "state is the frozen task state set; queued and running are the only non-final states. result is the optional structured result (closed tokens, counts and names only); warn_codes and attribution are its top-level aliases. result_code / reason are machine tokens.",
-  "x-contract-version": 3,
+  "x-contract-version": 4,
   "type": "object",
   "required": ["ok", "method", "task_id", "action", "state", "log_tail"],
   "properties": {

@@ -4,7 +4,7 @@
   "$id": "intent_get.schema.json",
   "title": "homenet intent_get (ok:true reply): envelope and capabilities",
   "description": "The intent document itself is validated by the backend (internal/intent) and is not restated here: `intent` is only typed. capabilities always carries the static protocol / feature / limit tables; on a contract_max >= 3 backend it also carries the Contract v3 feature keys (capabilities.schema.json), so those keys are typed but not required here.",
-  "x-contract-version": 3,
+  "x-contract-version": 4,
   "type": "object",
   "required": ["ok", "method", "present", "valid", "revision", "intent", "errors", "enums", "secrets_meta", "capabilities"],
   "properties": {
@@ -43,7 +43,7 @@
         "additionalProperties": true
       }
     },
-    "contract": { "const": 3 },
+    "contract": { "const": 4 },
     "contract_max": { "type": "integer" },
     "capabilities": {
       "type": "object",

@@ -13,7 +13,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=homenet-web
-PKG_VERSION:=3.0.3
+PKG_VERSION:=4.0.0
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=HomeNetwork Toolkit
@@ -26,7 +26,7 @@ define Package/homenet-web
   TITLE:=HomeNetwork Toolkit standalone web console (LAN only)
   DEPENDS:=+uhttpd +uhttpd-mod-ubus +rpcd +homenet
   # v2.0.0: contract 3 backend (the version goes to the IPK Depends line)
-  EXTRA_DEPENDS:=homenet (>= 2.3.2)
+  EXTRA_DEPENDS:=homenet (>= 4.0.0)
   PKGARCH:=all
 endef
 
