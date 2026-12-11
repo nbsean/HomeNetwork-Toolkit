@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Audit a simulated stable release without contacting the release service."""
+from __future__ import annotations
+
 import hashlib
 import io
 import json
