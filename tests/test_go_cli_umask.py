@@ -113,7 +113,9 @@ class TestGoBinaryUmask(unittest.TestCase):
         # health check, so the transaction ends with exit 3 and keeps
         # pending + tx-state.json on disk for inspection.
         self.env["PROBE_SERVICE_CMD"] = "false"
-        p = self.go("apply")
+        with open(os.path.join(self.sec, ".staging", "v4", "active.json"), encoding="utf-8") as active:
+            generation = json.load(active)["generation_id"]
+        p = self.go("apply", "--generation", generation)
         self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
         self.assertEqual(mode(self.bdir), 0o700)
         for name in ("pending", "tx-state.json", ".homenet.lock"):
@@ -132,7 +134,9 @@ class TestGoBinaryUmask(unittest.TestCase):
           " *delay*|*healthcheck*) printf '{\"delay\":5}\\n200' ;; *) printf '{}\\n200' ;; esac\n", 0o755)
         w(os.path.join(self.bin, "nslookup"), "#!/bin/sh\nexit 0\n", 0o755)
         self.env["PROBE_URL"] = "http://203.0.113.1/generate_204"
-        p = self.go("apply")
+        with open(os.path.join(self.sec, ".staging", "v4", "active.json"), encoding="utf-8") as active:
+            generation = json.load(active)["generation_id"]
+        p = self.go("apply", "--generation", generation)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(mode(os.path.join(self.bdir, "last")), 0o600)
         self.assert_private_files(self.bdir)

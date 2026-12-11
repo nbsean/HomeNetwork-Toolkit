@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 )
 
 // T-C V2-2: audit_v4 / render_report through the real `__rpcd call` path,
@@ -16,6 +18,28 @@ func (b *cfgBox) writeIntent() {
 	b.t.Helper()
 	b.seed()
 	b.ok("intent_set", map[string]any{"base_revision": 0, "intent": minimalIntent()})
+}
+
+// stageForApply supplies a real candidate to tests that enter through rpcd.
+func (b *rpcBox) stageForApply() string {
+	b.t.Helper()
+	etc, stage := filepath.Join(b.root, "etc"), filepath.Join(b.root, "staging")
+	b.env = append(b.env, "HOMENET_ETC="+etc, "STAGING_DIR="+stage, "RESTORE_ROOT="+b.root, "SNAPSHOT_ROOT="+b.root)
+	cfg := &cfgBox{rpcBox: b, etc: etc}
+	cfg.writeIntent()
+	skel, err := os.ReadFile(filepath.Join("..", "..", "openclash", compiler.SkeletonName))
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	valid, err := compiler.Compile(compiler.DetectMode(etc), skel)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	manifest, err := compiler.Stage(compiler.StagingDir(stage), valid)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return manifest.GenerationID
 }
 
 func filesUnder(t *testing.T, dir string) string {
@@ -80,7 +104,8 @@ func TestRenderReportWithoutStagingNotFound(t *testing.T) {
 
 func TestTaskStartApplyGenerationEntryStale(t *testing.T) {
 	b := newCfgBox(t)
-	// v3 mode: any generation_id is stale, nothing is queued.
+	b.wantErr("task_start_apply", "{}", "E_INVALID_PARAM")
+	// Unmanaged mode: any generation_id is stale, nothing is queued.
 	b.wantStale(`{"generation_id":"g4-20000101T000000Z-00000000"}`)
 	b.writeIntent()
 	b.wantStale(`{"generation_id":"g4-20000101T000000Z-00000000"}`)

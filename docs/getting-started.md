@@ -69,7 +69,7 @@ opkg install "./homenet_3.0.3-1_${ARCH}.ipk" \
 homenet                 # 不带参数进入交互菜单
 homenet doctor          # 只读体检（内存、端口、DNS、节点、规则集、安全）
 homenet sync            # 编译意图 → 不变量检查 → 生成暂存代际
-homenet apply           # 事务发布（仅改订阅/规则/策略组时热重载不断网）
+homenet apply --generation "$GENERATION_ID"  # GENERATION_ID 填上一步 sync 输出的代际编号； 事务发布（仅改订阅/规则/策略组时热重载不断网）
 homenet rollback        # 原子回滚到最近一次快照
 homenet tidy            # 预览并清理接管引入的重复规则
 ```

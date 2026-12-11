@@ -33,7 +33,7 @@ class TestP101P105P106AndSingbox(unittest.TestCase):
             env = os.environ.copy()
             env["HOMENET_ETC"] = os.path.join(tmp, "etc")
             env["BACKUP_DIR"] = os.path.join(tmp, "bak")
-            p = subprocess.run([HOMENET_BIN, "apply"], env=env, capture_output=True, text=True)
+            p = subprocess.run([HOMENET_BIN, "apply", "--generation", "g4-20000101T000000Z-00000000"], env=env, capture_output=True, text=True)
             self.assertEqual(p.returncode, 1)
             self.assertIn("尚未由 HomeNet 管理", p.stderr + p.stdout)
             self.assertFalse(os.path.exists(os.path.join(tmp, "bak", "pending")))
