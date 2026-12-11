@@ -4,6 +4,7 @@ package nezha
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -119,9 +120,17 @@ func TestNodesRunUploadsScriptAndParsesClosedResult(t *testing.T) {
 	if h, _ := d["cloud_firewall_hint"].([]string); len(h) != 1 || h[0] != "443/tcp" {
 		t.Fatalf("hints %v", d)
 	}
+	var stages []int
+	record := func(stage int) { stages = append(stages, stage) }
+	spec := DeploySpec{Req: nr("list"), PAT: []byte(deployTok), Script: []byte("#!/bin/sh\n"), Call: dp.call,
+		Pull: PullSpec{URL: testURL, Whitelist: []int{7}}, ListStage: record}
+	if got := Deploy(context.Background(), spec); got.ResultCode != NodesOK || !slices.Equal(stages, []int{1, 2, 3, 4}) {
+		t.Fatalf("list stages: %v", stages)
+	}
+	stages = nil
 	dp.exec.Out = "homenet-deploy: done\n"
 	if out := Deploy(context.Background(), DeploySpec{Req: nr("list"), PAT: []byte(deployTok), Script: []byte("#!/bin/sh\n"), Call: dp.call,
-		Pull: PullSpec{URL: testURL, Whitelist: []int{7}}}); out.ResultCode != DeployFailed || out.Stage != 3 {
+		Pull: PullSpec{URL: testURL, Whitelist: []int{7}}, ListStage: record}); out.ResultCode != DeployFailed || out.Stage != 3 || !slices.Equal(stages, []int{1, 2, 3}) {
 		t.Fatalf("wrong marker accepted: %+v", out)
 	}
 }

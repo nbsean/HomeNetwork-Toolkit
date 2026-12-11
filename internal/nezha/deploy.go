@@ -227,12 +227,13 @@ type SecretCaller func(ctx context.Context, url string, token, body []byte, long
 
 // DeploySpec is one deploy run.
 type DeploySpec struct {
-	Req    DeployRequest
-	PAT    []byte // deploy PAT; cleared by Deploy before it returns
-	Script []byte // packaged script content
-	Call   SecretCaller
-	Pull   PullSpec // read-only pull of stage 5 (Token = persisted PAT)
-	Log    func(string)
+	ListStage func(int)
+	Req       DeployRequest
+	PAT       []byte // deploy PAT; cleared by Deploy before it returns
+	Script    []byte // packaged script content
+	Call      SecretCaller
+	Pull      PullSpec // read-only pull of stage 5 (Token = persisted PAT)
+	Log       func(string)
 	// Budget caps the whole deploy (0 = DeployBudget); Now is the clock of
 	// the per-stage budget checks (nil = time.Now). Test seams.
 	Budget time.Duration
@@ -311,6 +312,9 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 		}, s.Req.stage3()},
 	}
 	for i, st := range steps {
+		if s.Req.Mode == NodesMode && s.Req.NodeAction == "list" && s.ListStage != nil {
+			s.ListStage(i + 1)
+		}
 		if b.short(ctx, st.need) {
 			return deployFail(i+1, ReasonBudget)
 		}

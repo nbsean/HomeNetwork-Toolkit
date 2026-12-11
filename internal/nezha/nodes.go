@@ -270,6 +270,9 @@ func (r NodesResult) RemovedNames() []string {
 // last node removed) is not a failure: the pull keeps the old cache, which
 // the caller trims (RemovedName).
 func (s DeploySpec) nodesFinish(ctx context.Context, d *deployer) DeployOutcome {
+	if s.Req.NodeAction == "list" && s.ListStage != nil {
+		s.ListStage(4)
+	}
 	res := parseNodesOut(s.Req.NodeAction, d.out)
 	out := DeployOutcome{ResultCode: NodesOK, Stage: 3, Data: res.Data()}
 	if s.Pull.Call == nil || s.Req.NodeAction == "install-docker" || s.Req.NodeAction == "front" {
