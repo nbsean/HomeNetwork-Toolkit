@@ -123,25 +123,19 @@
     if (S.activeTask && S.activeTask.state === 'running') return;
     if (S.route !== 'routes') return;                        // the routes page is not on screen
     if (!H.api.isAuthed() || !S.draft) return;
-    if (!subLastOk && S.subStatus && S.subStatus.available !== false) subLastOk = S.subReadAt || Date.now();   // only a readable initial load counts
     const ep = subEpoch;
     subPollBusy = true;
     try {
       const st = await H.api.query('sub_status', null, { silent: true });
       if (ep !== subEpoch) return;                           // finished after logout / re-login
-      S.subReadAt = Date.now();
-      if (!st || st.available === false) { subFails++; subStale(); return; }   // keep the last readable numbers
-      subFails = 0; subLastOk = Date.now();
-      S.subStatus = st;
+      if (!subRecordRead(st)) return;
       (S.draft.subs || []).forEach(ap => {
         const el = $('subSt_' + ap.id), html = subLine(ap.id);
         if (el && html) el.outerHTML = html;
       });
-      subStale();
     } catch (e) {
       if (ep !== subEpoch) return;                           // stale failure from an earlier session
-      S.subReadAt = Date.now();
-      subFails++; subStale();
+      subRecordRead(null);
       if (e && e.code === 'E_AUTH') subAuthDead = true;      // wait for a user-initiated action to ask for re-login
     }
     finally { if (ep === subEpoch) subPollBusy = false; }    // one bad read must not stop the poll
@@ -159,9 +153,19 @@
     subStale();
     if (subActiveAt - (S.subReadAt || 0) >= SUB_POLL_MS) subRefresh();
   });
-  function subSyncFresh(st) { if (st && st.available !== false) { subFails = 0; subLastOk = S.subReadAt || Date.now(); } subStale(); }
-  function subPollStart() { ++subEpoch; subPollBusy = false; subActiveAt = Date.now(); subAuthDead = false; subFails = 0; subLastOk = 0; if (!subPoll) subPoll = setInterval(subRefresh, SUB_POLL_MS); }
-  function subPollStop() { ++subEpoch; subPollBusy = false; if (subPoll) { clearInterval(subPoll); subPoll = 0; } }
+  function subRecordRead(st) {
+    S.subReadAt = Date.now();
+    if (st && st.available) {
+      S.subStatus = st;
+      subLastOk = S.subReadAt;
+      subFails = 0;
+    } else subFails++;
+    subStale();
+    return !!(st && st.available);
+  }
+  function subResetReads() { S.subStatus = null; S.subReadAt = 0; subFails = 0; subLastOk = 0; }
+  function subPollStart() { ++subEpoch; subPollBusy = false; subActiveAt = Date.now(); subAuthDead = false; if (!subPoll) subPoll = setInterval(subRefresh, SUB_POLL_MS); }
+  function subPollStop() { ++subEpoch; subPollBusy = false; subResetReads(); if (subPoll) { clearInterval(subPoll); subPoll = 0; } }
   subPollStart();
   function subUpdate(id) {
     const ap = S.draft.subs.find(a => a.id === id) || { label: id };
@@ -781,5 +785,5 @@
   }
 
 
-  Object.assign(H, { V4_DEFAULTS, GEN_ZH, generalSpec, GEN_DEF, generalValue, generalCard, openGeneral, renderRoutes, RULE_TYPE_ZH, RULE_IP, TARGET_ZH, ruleTargetText, ruleTargets, ruleValueErr, RS_BEH, rsPrivate, rsGuess, rsTarget, ruleSetsCard, wireRuleSets, putRuleSet, openRuleSet, openRuleSetBatch, RF, ruleMatch, rulesCard, openRule, STRAT_ZH, poolInUse, USES, USE_TITLE, usePools, poolUses, useFail, usesBlock, openUse, viaOptions, nodeViaText, fieldErr, openPool, openNode, openEditSub, openAddSub, subRefresh, subSyncFresh, subPollStart, subPollStop });
+  Object.assign(H, { V4_DEFAULTS, GEN_ZH, generalSpec, GEN_DEF, generalValue, generalCard, openGeneral, renderRoutes, RULE_TYPE_ZH, RULE_IP, TARGET_ZH, ruleTargetText, ruleTargets, ruleValueErr, RS_BEH, rsPrivate, rsGuess, rsTarget, ruleSetsCard, wireRuleSets, putRuleSet, openRuleSet, openRuleSetBatch, RF, ruleMatch, rulesCard, openRule, STRAT_ZH, poolInUse, USES, USE_TITLE, usePools, poolUses, useFail, usesBlock, openUse, viaOptions, nodeViaText, fieldErr, openPool, openNode, openEditSub, openAddSub, subRefresh, subRecordRead, subResetReads, subPollStart, subPollStop });
 })();

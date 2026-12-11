@@ -2119,6 +2119,10 @@ test('v3.0.x subscription status keeps the last numbers and says when they were 
   await page.evaluate(() => { location.hash = '#/routes'; });
   await expect(page.locator('#subStale'), 'stale hint survives a routes re-render').toBeVisible();
   await expect(page.locator('#subStale')).toContainText('读取的状态');
+  // Task completion refreshes the entire console, including the unavailable subscription data.
+  await page.evaluate(() => (window as any).HomeNetUI.refreshAfterTask());
+  await expect(page.locator('#subSt_s1')).toContainText('节点 90（在线 80）');
+  await expect(page.locator('#subStale')).toBeVisible();
   await page.request.post('/__ctl/substatus', { data: { mode: 'ok' } });
   await page.clock.runFor(45000);                     // a good read again
   await expect(page.locator('#subStale')).toBeHidden();

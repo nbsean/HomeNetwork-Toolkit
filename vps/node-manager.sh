@@ -218,6 +218,11 @@ def run(argv, data=None, check=False, timeout=120):
             return 1, ""
         if argv[:2] == ["systemctl", "show"] and "MainPID" in line:
             return 0, "MainPID=4242\n"
+        if argv[:2] == ["docker", "inspect"] and argv[-1] == FRONT and os.path.isfile(STATE_DIR + "/front/nginx.conf"):
+            return 0, "true " + IMAGES["nginx"] + " dir\n"
+        if argv == ["docker", "exec", FRONT, "cat", "/etc/nginx/nginx.conf"]:
+            with open(STATE_DIR + "/front/nginx.conf") as f:
+                return 0, f.read()
         return 0, ""
     try:
         r = subprocess.run(argv, input=data, capture_output=True, text=True, timeout=timeout)
@@ -694,10 +699,11 @@ def write_front(st):
     os.makedirs(d, mode=0o700, exist_ok=True)
     if not routes:
         run(["docker", "rm", "-f", FRONT])
-        try:
-            os.unlink(d + "/nginx.conf")
-        except OSError:
-            pass
+        for filename in ("nginx.conf", "pending.conf"):
+            try:
+                os.unlink(d + "/" + filename)
+            except FileNotFoundError:
+                pass
         return False
     lines = ["worker_processes 1;", "events { worker_connections 1024; }", "stream {",
              "  map $ssl_preread_server_name $hn_up {"]
@@ -711,10 +717,31 @@ def write_front(st):
     lines.append("    default 127.0.0.1:%d;" % (reality[0] if reality else 1))
     lines += ["  }", "  server {", "    listen %d reuseport;" % st["front_port"], "    listen [::]:%d reuseport;" % st["front_port"],
               "    ssl_preread on;", "    proxy_connect_timeout 5s;", "    proxy_pass $hn_up;", "  }", "}"]
-    atomic_write(d + "/nginx.conf", "\n".join(lines) + "\n", 0o644)
+    config = "\n".join(lines) + "\n"
+    path = d + "/nginx.conf"
+    pending = d + "/pending.conf"
+    # Older containers bind the file itself: an atomic rename does not update their mount.
+    fmt = '{{.State.Running}} {{.Config.Image}} {{index .Config.Labels "homenet.front.mount"}}'
+    _, info = run(["docker", "inspect", "-f", fmt, FRONT])
+    fields = info.split()
+    if fields[:2] == ["true", IMAGES["nginx"]]:
+        rc, mounted = run(["docker", "exec", FRONT, "cat", "/etc/nginx/nginx.conf"])
+        if rc == 0 and mounted == config and not os.path.exists(pending):
+            return True
+        if fields[2:] == ["dir"]:
+            # Keep the pending file until signalling succeeds, including on retry after interruption.
+            atomic_write(pending, config, 0o644)
+            run(["docker", "exec", FRONT, "nginx", "-t", "-c", "/etc/nginx/pending.conf"], check=True)
+            atomic_write(path, config, 0o644)
+            run(["docker", "exec", FRONT, "nginx", "-s", "reload"], check=True)
+            os.unlink(pending)
+            return True
+    atomic_write(path, config, 0o644)
     run(["docker", "rm", "-f", FRONT])
     run(["docker", "run", "-d", "--name", FRONT, "--restart", "unless-stopped", "--network", "host",
-         "--label", "homenet.front=1", "-v", d + "/nginx.conf:/etc/nginx/nginx.conf:ro", IMAGES["nginx"]], check=True)
+         "--label", "homenet.front=1", "--label", "homenet.front.mount=dir", "-v", d + ":/etc/nginx:ro", IMAGES["nginx"]], check=True)
+    if os.path.exists(pending):
+        os.unlink(pending)
     return True
 
 

@@ -103,6 +103,20 @@ class TestNodeManager(unittest.TestCase):
         self.assertTrue(any(c == "docker rm -f hn-front" for c in self.calls()))
         self.assertFalse(os.path.exists(os.path.join(self.r, "etc/homenet-nodes/front/nginx.conf")))
 
+    def test_front_survives_independent_ports_and_reloads_changed_routes(self) -> None:
+        self.reality()
+        start = len(self.calls())
+        self.ok("add", "--vps-id", "29", "--proto", "ss2022", "--name", "tmp", "--region", "US", "--port", "28443")
+        self.ok("edit", "--vps-id", "29", "--name", "tmp", "--port", "28444")
+        self.ok("remove", "--vps-id", "29", "--name", "tmp")
+        calls = self.calls()[start:]
+        self.assertFalse(any("hn-front" in c and not c.startswith(("docker inspect", "docker exec hn-front cat")) for c in calls))
+        self.reality("r2", "second.example.com")
+        calls = self.calls()[start:]
+        self.assertIn("docker exec hn-front nginx -t -c /etc/nginx/pending.conf", calls)
+        self.assertIn("docker exec hn-front nginx -s reload", calls)
+        self.assertNotIn("docker rm -f hn-front", calls)
+
     def test_front_closes_unknown_sni_without_reality(self) -> None:
         self.ok("add", "--vps-id", "29", "--proto", "anytls", "--name", "a1", "--region", "US")
         with open(os.path.join(self.r, "etc/homenet-nodes/front/nginx.conf")) as f:
