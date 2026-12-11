@@ -6,20 +6,23 @@
 # - Downloads release IPKs + sha256sums and verifies every checksum before install
 # - Never passes --force-* flags to opkg
 # Usage:
-#   sh install-openwrt.sh [--version latest|v3.0.2] [--no-luci] [--dry-run]
+#   sh install-openwrt.sh [--version latest|v3.0.2] [--proxy URL] [--no-luci] [--dry-run]
 set -eu
 
 REPO="nbsean/HomeNetwork-Toolkit"
 TAG="latest"
+PROXY=""
 WITH_LUCI=1
 DRY_RUN=0
 
 usage() {
   cat <<'EOF'
-Usage: sh install-openwrt.sh [--version latest|vX.Y.Z] [--no-luci] [--dry-run]
+Usage: sh install-openwrt.sh [--version latest|vX.Y.Z] [--proxy URL] [--no-luci] [--dry-run]
 
 Options:
   --version TAG   Release tag to install (default: latest)
+  --proxy URL     Use proxy for GitHub requests (e.g. http://127.0.0.1:7893)
+                  If omitted and direct GitHub fails, auto-retries via local OpenClash
   --no-luci       Install homenet + homenet-web only (skip luci-app-homenet)
   --dry-run       Print resolved tag, architecture, URLs, and opkg command only
   -h, --help      Show this help message
@@ -31,6 +34,14 @@ while [ "$#" -gt 0 ]; do
     --version)
       [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v3.0.2)" >&2; exit 2; }
       TAG="$2"
+      shift 2
+      ;;
+    --proxy)
+      [ "$#" -ge 2 ] || { echo "ERROR: --proxy requires a URL (e.g. http://127.0.0.1:7893)" >&2; exit 2; }
+      case "$2" in
+        http://*|https://*|socks5://*|socks5h://*) PROXY="$2" ;;
+        *) echo "ERROR: invalid --proxy '$2' (expected http://, https://, socks5://, or socks5h://)" >&2; exit 2 ;;
+      esac
       shift 2
       ;;
     --no-luci)
@@ -53,24 +64,90 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+has_env_proxy() {
+  [ -n "${https_proxy:-}${HTTPS_PROXY:-}${all_proxy:-}${ALL_PROXY:-}" ]
+}
+
+valid_port() {
+  case "$1" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "$1" -ge 1024 ] && [ "$1" -le 65535 ]
+}
+
+detect_openclash_proxy() {
+  command -v uci >/dev/null 2>&1 || return 1
+  [ "$(uci -q get openclash.config.enable || true)" = "1" ] || return 1
+  p="$(uci -q get openclash.config.mixed_port || true)"
+  if valid_port "$p"; then
+    printf 'http://127.0.0.1:%s\n' "$p"
+    return 0
+  fi
+  p="$(uci -q get openclash.config.http_port || true)"
+  if valid_port "$p"; then
+    printf 'http://127.0.0.1:%s\n' "$p"
+    return 0
+  fi
+  p="$(uci -q get openclash.config.socks_port || true)"
+  if valid_port "$p"; then
+    printf 'socks5h://127.0.0.1:%s\n' "$p"
+    return 0
+  fi
+  return 1
+}
+
+proxy_hint() {
+  echo "Hint: if GitHub is unreachable directly from this router, retry with:" >&2
+  echo "  sh install-openwrt.sh --proxy http://127.0.0.1:7893    # local OpenClash mixed port" >&2
+  echo "  sh install-openwrt.sh --proxy http://<LAN-proxy>:<port>" >&2
+}
+
+curl_github() {
+  if [ -n "$PROXY" ]; then
+    curl -x "$PROXY" --retry 2 --connect-timeout 15 "$@"
+    return $?
+  fi
+  if has_env_proxy; then
+    curl --retry 2 --connect-timeout 15 "$@"
+    return $?
+  fi
+  if curl --retry 1 --connect-timeout 8 "$@"; then
+    return 0
+  fi
+  if fallback="$(detect_openclash_proxy)"; then
+    echo "Direct GitHub connection failed; retrying via local OpenClash proxy (${fallback}) ..." >&2
+    PROXY="$fallback"
+    curl -x "$PROXY" --retry 2 --connect-timeout 15 "$@"
+    return $?
+  fi
+  return 1
+}
+
 resolve_latest_tag() {
   if ! command -v curl >/dev/null 2>&1; then
     echo "ERROR: curl is required to resolve the latest release tag (or pass --version vX.Y.Z)" >&2
     exit 1
   fi
-  loc="$(curl -fsSI --retry 2 --connect-timeout 15 "https://github.com/${REPO}/releases/latest" \
-    | tr -d '\r' \
-    | awk 'tolower($1) == "location:" { print $2; exit }')"
+  hdr_file="$(mktemp "${TMPDIR:-/tmp}/homenet-hdr.XXXXXX")"
+  if ! curl_github -fsSI -D "$hdr_file" -o /dev/null "https://github.com/${REPO}/releases/latest"; then
+    rm -f "$hdr_file"
+    echo "ERROR: failed to resolve latest release tag from GitHub redirect" >&2
+    proxy_hint
+    exit 1
+  fi
+  loc="$(tr -d '\r' < "$hdr_file" | awk 'tolower($1) == "location:" { print $2; exit }')"
+  rm -f "$hdr_file"
   resolved="${loc##*/}"
   if [ -z "$resolved" ] || [ "$resolved" = "latest" ]; then
     echo "ERROR: failed to resolve latest release tag from GitHub redirect" >&2
+    proxy_hint
     exit 1
   fi
-  printf '%s\n' "$resolved"
+  TAG="$resolved"
 }
 
 if [ "$TAG" = "latest" ]; then
-  TAG="$(resolve_latest_tag)"
+  resolve_latest_tag
 fi
 
 case "$TAG" in
@@ -144,7 +221,11 @@ trap cleanup EXIT INT TERM
 
 download() {
   echo "Downloading $1 ..."
-  curl -fsSL --retry 2 --connect-timeout 15 "${BASE_URL}/$1" -o "${TMPDIR}/$1"
+  if ! curl_github -fsSL "${BASE_URL}/$1" -o "${TMPDIR}/$1"; then
+    echo "ERROR: failed to download $1 from ${BASE_URL}/$1" >&2
+    proxy_hint
+    exit 1
+  fi
 }
 
 download "sha256sums"
