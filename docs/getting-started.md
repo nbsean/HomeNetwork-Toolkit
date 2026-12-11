@@ -29,8 +29,8 @@ curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetw
 # 1. 预演：确认解析出的版本、架构与下载清单
 sh install-openwrt.sh --dry-run
 
-# 2. 正式安装（可选：--version v3.0.2 / --proxy http://127.0.0.1:7893 / --no-luci）
-# 若路由器直连 GitHub 不通且本机已运行 OpenClash，脚本会自动回退走本机代理端口
+# 2. 正式安装（可选：--version v3.0.2 / --proxy openclash / --no-luci）
+# 若路由器直连 GitHub 不通且本机已运行 OpenClash，脚本会自动回退走本机代理端口（支持 UCI 认证）
 sh install-openwrt.sh
 ```
 

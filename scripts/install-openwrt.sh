@@ -21,7 +21,7 @@ Usage: sh install-openwrt.sh [--version latest|vX.Y.Z] [--proxy URL] [--no-luci]
 
 Options:
   --version TAG   Release tag to install (default: latest)
-  --proxy URL     Use proxy for GitHub requests (e.g. http://127.0.0.1:7893)
+  --proxy URL     Use proxy for GitHub requests (e.g. openclash or http://127.0.0.1:7893)
                   If omitted and direct GitHub fails, auto-retries via local OpenClash
   --no-luci       Install homenet + homenet-web only (skip luci-app-homenet)
   --dry-run       Print resolved tag, architecture, URLs, and opkg command only
@@ -37,10 +37,10 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --proxy)
-      [ "$#" -ge 2 ] || { echo "ERROR: --proxy requires a URL (e.g. http://127.0.0.1:7893)" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "ERROR: --proxy requires a URL or 'openclash' (e.g. http://127.0.0.1:7893)" >&2; exit 2; }
       case "$2" in
-        http://*|https://*|socks5://*|socks5h://*) PROXY="$2" ;;
-        *) echo "ERROR: invalid --proxy '$2' (expected http://, https://, socks5://, or socks5h://)" >&2; exit 2 ;;
+        openclash|http://*|https://*|socks5://*|socks5h://*) PROXY="$2" ;;
+        *) echo "ERROR: invalid --proxy '$2' (expected openclash, http://, https://, socks5://, or socks5h://)" >&2; exit 2 ;;
       esac
       shift 2
       ;;
@@ -64,6 +64,12 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/homenet-install.XXXXXX")"
+chmod 700 "$TMPDIR"
+CURL_CFG=""
+cleanup() { rm -rf "$TMPDIR"; }
+trap cleanup EXIT INT TERM
+
 has_env_proxy() {
   [ -n "${https_proxy:-}${HTTPS_PROXY:-}${all_proxy:-}${ALL_PROXY:-}" ]
 }
@@ -75,36 +81,81 @@ valid_port() {
   [ "$1" -ge 1024 ] && [ "$1" -le 65535 ]
 }
 
-detect_openclash_proxy() {
+curl_escape() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+write_proxy_cfg() {
+  url="$1"
+  user="${2:-}"
+  pass="${3:-}"
+  CURL_CFG="${TMPDIR}/curl.cfg"
+  (
+    umask 077
+    printf 'proxy = "%s"\n' "$(curl_escape "$url")" > "$CURL_CFG"
+    if [ -n "$user" ] && [ -n "$pass" ]; then
+      printf 'proxy-user = "%s:%s"\n' "$(curl_escape "$user")" "$(curl_escape "$pass")" >> "$CURL_CFG"
+    fi
+  )
+}
+
+setup_openclash_proxy() {
   command -v uci >/dev/null 2>&1 || return 1
   [ "$(uci -q get openclash.config.enable || true)" = "1" ] || return 1
+  oc_url=""
   p="$(uci -q get openclash.config.mixed_port || true)"
   if valid_port "$p"; then
-    printf 'http://127.0.0.1:%s\n' "$p"
-    return 0
+    oc_url="http://127.0.0.1:${p}"
+  else
+    p="$(uci -q get openclash.config.http_port || true)"
+    if valid_port "$p"; then
+      oc_url="http://127.0.0.1:${p}"
+    else
+      p="$(uci -q get openclash.config.socks_port || true)"
+      if valid_port "$p"; then
+        oc_url="socks5h://127.0.0.1:${p}"
+      fi
+    fi
   fi
-  p="$(uci -q get openclash.config.http_port || true)"
-  if valid_port "$p"; then
-    printf 'http://127.0.0.1:%s\n' "$p"
-    return 0
-  fi
-  p="$(uci -q get openclash.config.socks_port || true)"
-  if valid_port "$p"; then
-    printf 'socks5h://127.0.0.1:%s\n' "$p"
-    return 0
-  fi
-  return 1
+  [ -n "$oc_url" ] || return 1
+  oc_user=""
+  oc_pass=""
+  i=0
+  while uci -q get "openclash.@authentication[${i}]" >/dev/null 2>&1; do
+    if [ "$(uci -q get "openclash.@authentication[${i}].enabled" || true)" = "1" ]; then
+      u="$(uci -q get "openclash.@authentication[${i}].username" || true)"
+      pw="$(uci -q get "openclash.@authentication[${i}].password" || true)"
+      if [ -n "$u" ] && [ -n "$pw" ]; then
+        oc_user="$u"
+        oc_pass="$pw"
+        break
+      fi
+    fi
+    i=$((i + 1))
+  done
+  PROXY="$oc_url"
+  write_proxy_cfg "$oc_url" "$oc_user" "$oc_pass"
+  return 0
 }
+
+if [ "$PROXY" = "openclash" ]; then
+  if ! setup_openclash_proxy; then
+    echo "ERROR: local OpenClash proxy is not enabled or has no valid port in UCI" >&2
+    exit 1
+  fi
+elif [ -n "$PROXY" ]; then
+  write_proxy_cfg "$PROXY"
+fi
 
 proxy_hint() {
   echo "Hint: if GitHub is unreachable directly from this router, retry with:" >&2
-  echo "  sh install-openwrt.sh --proxy http://127.0.0.1:7893    # local OpenClash mixed port" >&2
+  echo "  sh install-openwrt.sh --proxy openclash                # local OpenClash (with UCI auth if set)" >&2
   echo "  sh install-openwrt.sh --proxy http://<LAN-proxy>:<port>" >&2
 }
 
 curl_github() {
-  if [ -n "$PROXY" ]; then
-    curl -x "$PROXY" --retry 2 --connect-timeout 15 "$@"
+  if [ -n "$CURL_CFG" ]; then
+    curl -K "$CURL_CFG" --retry 2 --connect-timeout 15 "$@"
     return $?
   fi
   if has_env_proxy; then
@@ -114,10 +165,9 @@ curl_github() {
   if curl --retry 1 --connect-timeout 8 "$@"; then
     return 0
   fi
-  if fallback="$(detect_openclash_proxy)"; then
-    echo "Direct GitHub connection failed; retrying via local OpenClash proxy (${fallback}) ..." >&2
-    PROXY="$fallback"
-    curl -x "$PROXY" --retry 2 --connect-timeout 15 "$@"
+  if setup_openclash_proxy; then
+    echo "Direct GitHub connection failed; retrying via local OpenClash proxy (${PROXY}) ..." >&2
+    curl -K "$CURL_CFG" --retry 2 --connect-timeout 15 "$@"
     return $?
   fi
   return 1
@@ -214,10 +264,6 @@ if ! command -v sha256sum >/dev/null 2>&1; then
   echo "ERROR: sha256sum is required to verify release assets" >&2
   exit 1
 fi
-
-TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/homenet-install.XXXXXX")"
-cleanup() { rm -rf "$TMPDIR"; }
-trap cleanup EXIT INT TERM
 
 download() {
   echo "Downloading $1 ..."
