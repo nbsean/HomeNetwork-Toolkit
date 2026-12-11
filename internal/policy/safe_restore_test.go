@@ -3,7 +3,9 @@ package policy
 import (
 	"archive/tar"
 	"compress/gzip"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -97,24 +99,42 @@ func newRestoreFixture(t *testing.T, specs []tarSpec) (backupDir, archPath, rest
 	return backupDir, archPath, restoreRoot
 }
 
-func TestSafeRestoreDryRunLegacyWarns(t *testing.T) {
-	backupDir, archPath, root := newRestoreFixture(t, []tarSpec{
-		{name: "etc/config/openclash", typ: tar.TypeReg, body: "config\n", mode: 0o600},
-	})
-	stdout, stderr, code := safeRestoreOutcome(backupDir, archPath, root, true, false)
-	if code != 0 || stdout != "" {
-		t.Fatalf("dry-run = (%q, %q, %d), want success", stdout, stderr, code)
+func TestManifestlessSnapshotRefused(t *testing.T) {
+	dir, arch, root := newRestoreFixture(t, []tarSpec{{name: "etc/config/openclash", typ: tar.TypeReg, body: "fixture"}})
+	for _, dry := range []bool{true, false} {
+		_, msg, code := safeRestoreOutcome(dir, arch, root, dry)
+		if code == 0 || !strings.Contains(msg, "LEGACY_SNAPSHOT_NO_MANIFEST") {
+			t.Fatalf("dry=%v code=%d msg=%s", dry, code, msg)
+		}
 	}
-	if !strings.Contains(stderr, "LEGACY_SNAPSHOT_PARTIAL_RESTORE") || !strings.Contains(stderr, "LEGACY_NO_MANIFEST") {
-		t.Fatalf("legacy dry-run stderr = %q", stderr)
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatal("refusal must leave restore root empty")
 	}
+}
 
-	if _, stderr, code = safeRestoreOutcome(backupDir, archPath, root, true, true); code != 1 {
-		t.Fatalf("require-manifest code = %d, stderr=%q", code, stderr)
+func withTestManifest(t *testing.T, specs []tarSpec) []tarSpec {
+	t.Helper()
+	entries := make([]map[string]any, 0, len(specs))
+	targets := map[string]any{}
+	for _, spec := range specs {
+		item := map[string]any{"path": spec.name, "mode": spec.mode}
+		switch spec.typ {
+		case tar.TypeDir:
+			item["type"] = "dir"
+		case tar.TypeSymlink:
+			item["type"], item["linkname"] = "symlink", spec.link
+			targets[spec.name] = map[string]any{"state": "present", "type": "symlink", "linkname": spec.link}
+		case tar.TypeReg:
+			item["type"] = "file"
+			item["size"] = len(spec.body)
+			item["sha256"] = fmt.Sprintf("%x", sha256.Sum256([]byte(spec.body)))
+			targets[spec.name] = map[string]any{"state": "present", "type": "file", "sha256": item["sha256"]}
+		default:
+			t.Fatalf("unsupported fixture member type %d", spec.typ)
+		}
+		entries = append(entries, item)
 	}
-	if !strings.Contains(stderr, "LEGACY_SNAPSHOT_NO_MANIFEST") {
-		t.Fatalf("require-manifest stderr = %q", stderr)
-	}
+	return append(specs, tarSpec{name: manifestMemberName, typ: tar.TypeReg, mode: 0o600, body: manifestJSON(t, entries, targets)})
 }
 
 func TestSafeRestoreSHAFailures(t *testing.T) {
@@ -137,7 +157,7 @@ func TestSafeRestoreSHAFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			writeSHAFile(t, archPath)
 			tc.setup()
-			_, stderr, code := safeRestoreOutcome(backupDir, archPath, root, true, false)
+			_, stderr, code := safeRestoreOutcome(backupDir, archPath, root, true)
 			if code != 1 || !strings.Contains(stderr, tc.want) {
 				t.Fatalf("got (%d, %q), want 1 + %q", code, stderr, tc.want)
 			}
@@ -163,7 +183,7 @@ func TestSafeRestoreRejectsUnsafeMembers(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			backupDir, archPath, root := newRestoreFixture(t, []tarSpec{tc.spec})
-			_, stderr, code := safeRestoreOutcome(backupDir, archPath, root, true, false)
+			_, stderr, code := safeRestoreOutcome(backupDir, archPath, root, true)
 			if code != 1 || !strings.Contains(stderr, tc.want) {
 				t.Fatalf("got (%d, %q), want 1 + %q", code, stderr, tc.want)
 			}
@@ -177,14 +197,14 @@ func TestSafeRestoreDuplicateAndEmpty(t *testing.T) {
 			{name: "etc/config/openclash", typ: tar.TypeReg, body: "a", mode: 0o600},
 			{name: "etc/config/openclash", typ: tar.TypeReg, body: "b", mode: 0o600},
 		})
-		_, stderr, code := safeRestoreOutcome(backupDir, archPath, root, true, false)
+		_, stderr, code := safeRestoreOutcome(backupDir, archPath, root, true)
 		if code != 1 || !strings.Contains(stderr, "拒绝重复路径条目") {
 			t.Fatalf("got (%d, %q)", code, stderr)
 		}
 	})
 	t.Run("empty", func(t *testing.T) {
 		backupDir, archPath, root := newRestoreFixture(t, nil)
-		_, stderr, code := safeRestoreOutcome(backupDir, archPath, root, true, false)
+		_, stderr, code := safeRestoreOutcome(backupDir, archPath, root, true)
 		if code != 1 || !strings.Contains(stderr, "快照归档为空") {
 			t.Fatalf("got (%d, %q)", code, stderr)
 		}
@@ -193,7 +213,7 @@ func TestSafeRestoreDuplicateAndEmpty(t *testing.T) {
 		backupDir, archPath, root := newRestoreFixture(t, []tarSpec{
 			{name: manifestMemberName, typ: tar.TypeReg, body: manifestJSON(t, nil, map[string]any{}), mode: 0o600},
 		})
-		_, stderr, code := safeRestoreOutcome(backupDir, archPath, root, true, false)
+		_, stderr, code := safeRestoreOutcome(backupDir, archPath, root, true)
 		if code != 1 || !strings.Contains(stderr, "快照归档不包含任何受管载荷条目") {
 			t.Fatalf("got (%d, %q)", code, stderr)
 		}
@@ -205,7 +225,7 @@ func TestSafeRestoreDuplicateAndEmpty(t *testing.T) {
 			{name: manifestMemberName, typ: tar.TypeReg, body: mf, mode: 0o600},
 			{name: manifestMemberName, typ: tar.TypeReg, body: mf, mode: 0o600},
 		})
-		_, stderr, code := safeRestoreOutcome(backupDir, archPath, root, true, false)
+		_, stderr, code := safeRestoreOutcome(backupDir, archPath, root, true)
 		if code != 1 || !strings.Contains(stderr, "归档包含重复的受管清单成员") {
 			t.Fatalf("got (%d, %q)", code, stderr)
 		}
@@ -264,7 +284,7 @@ func TestSafeRestoreManifestMismatches(t *testing.T) {
 			specs := append([]tarSpec{}, tc.specs...)
 			specs = append(specs, tarSpec{name: manifestMemberName, typ: tar.TypeReg, body: mf, mode: 0o600})
 			backupDir, archPath, root := newRestoreFixture(t, specs)
-			_, stderr, code := safeRestoreOutcome(backupDir, archPath, root, true, false)
+			_, stderr, code := safeRestoreOutcome(backupDir, archPath, root, true)
 			if code != 1 || !strings.Contains(stderr, tc.want) {
 				t.Fatalf("got (%d, %q), want 1 + %q", code, stderr, tc.want)
 			}
@@ -282,8 +302,8 @@ func TestSafeRestoreRealWritesAndNetworkReload(t *testing.T) {
 		{name: "etc/openclash", typ: tar.TypeDir, mode: 0o755},
 		{name: "etc/openclash/landing_nodes.yaml", typ: tar.TypeReg, body: "proxies: []\n", mode: 0o644},
 	}
-	backupDir, archPath, root := newRestoreFixture(t, specs)
-	stdout, stderr, code := safeRestoreOutcome(backupDir, archPath, root, false, false)
+	backupDir, archPath, root := newRestoreFixture(t, withTestManifest(t, specs))
+	stdout, stderr, code := safeRestoreOutcome(backupDir, archPath, root, false)
 	if code != 0 {
 		t.Fatalf("restore failed: %q", stderr)
 	}
@@ -350,7 +370,7 @@ func TestSafeRestoreRestoresAndRemovesManagedAbsent(t *testing.T) {
 	if err := os.MkdirAll(restoreRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	stdout, stderr, code := safeRestoreOutcome(backupDir, arch, root, false, false)
+	stdout, stderr, code := safeRestoreOutcome(backupDir, arch, root, false)
 	if code != 0 {
 		t.Fatalf("real restore failed: %q", stderr)
 	}

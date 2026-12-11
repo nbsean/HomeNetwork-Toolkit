@@ -56,7 +56,7 @@ func newSnapBox(t *testing.T) *snapBox {
 }
 
 func (b *snapBox) restore() (string, int) {
-	_, stderr, code := safeRestoreOutcome(b.f.bdir, b.arch, b.f.rroot, false, true)
+	_, stderr, code := safeRestoreOutcome(b.f.bdir, b.arch, b.f.rroot, false)
 	return stderr, code
 }
 
@@ -108,9 +108,9 @@ func TestTC_SafeRestore_RenameFailureUnlinksTmp(t *testing.T) {
 		t.Fatal(err)
 	}
 	arch := filepath.Join(bdir, "openclash-backup-20260101-000000.tar.gz")
-	tbWriteTarGz(t, arch, []tarSpec{{name: "etc/openclash/config/sample.yaml", typ: tar.TypeReg, body: "mixed-port: 7890\n", mode: 0o644}})
+	tbWriteTarGz(t, arch, withTestManifest(t, []tarSpec{{name: "etc/openclash/config/sample.yaml", typ: tar.TypeReg, body: "mixed-port: 7890\n", mode: 0o644}}))
 	tbWrite(t, arch+".sha256", "   \n", 0o600)
-	if _, stderr, code := safeRestoreOutcome(bdir, arch, rroot, false, false); code != 1 {
+	if _, stderr, code := safeRestoreOutcome(bdir, arch, rroot, false); code != 1 {
 		t.Fatalf("empty .sha256 must return 1, got %d: %s", code, stderr)
 	}
 	tbWriteSHA(t, arch)
@@ -119,7 +119,7 @@ func TestTC_SafeRestore_RenameFailureUnlinksTmp(t *testing.T) {
 		renames++
 		return errors.New("simulated replace failure")
 	})
-	_, stderr, code := safeRestoreOutcome(bdir, arch, rroot, false, false)
+	_, stderr, code := safeRestoreOutcome(bdir, arch, rroot, false)
 	if code != 1 || renames == 0 || !strings.Contains(stderr, "simulated replace failure") {
 		t.Fatalf("rename failure = (%d, renames %d, %q)", code, renames, stderr)
 	}

@@ -277,7 +277,7 @@ func (j *snapshotJob) selfCheck(p snapshotPaths, restoreRoot string) (Result, bo
 			return Result{ErrText: j.stderr.String(), Code: 1}, false
 		}
 	}
-	_, restoreErr, restoreCode := safeRestoreOutcome(j.realBdir, p.tmpArch, restoreRoot, true, true)
+	_, restoreErr, restoreCode := safeRestoreOutcome(j.realBdir, p.tmpArch, restoreRoot, true)
 	j.stderr.WriteString(restoreErr)
 	if restoreCode != 0 {
 		j.stderr.WriteString("[create-snapshot][ERR] 新建快照未通过受管清单可恢复性自检\n")

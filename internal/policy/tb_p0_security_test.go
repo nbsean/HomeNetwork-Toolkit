@@ -32,13 +32,13 @@ func TestTB_P0_ValidRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	arch := filepath.Join(bdir, "openclash-backup-20260101-000000.tar.gz")
-	tbWriteTarGz(t, arch, []tarSpec{
+	tbWriteTarGz(t, arch, withTestManifest(t, []tarSpec{
 		{name: "etc/config/openclash", typ: tar.TypeReg, body: "config openclash\n", mode: 0o600},
 		{name: "etc/openclash/sec_providers/high_risk_custom.yaml", typ: tar.TypeReg, body: "payload:\n  - DOMAIN,a.invalid\n", mode: 0o600},
 		{name: "etc/openclash/rule_provider/high_risk_custom.yaml", typ: tar.TypeSymlink, link: "../sec_providers/high_risk_custom.yaml", mode: 0o777},
-	})
+	}))
 	tbWriteSHA(t, arch)
-	if _, stderr, code := safeRestoreOutcome(bdir, arch, rroot, false, false); code != 0 {
+	if _, stderr, code := safeRestoreOutcome(bdir, arch, rroot, false); code != 0 {
 		t.Fatalf("valid restore = (%d, %q)", code, stderr)
 	}
 	if _, err := os.Stat(filepath.Join(rroot, "etc", "config", "openclash")); err != nil {
@@ -59,7 +59,7 @@ func TestTB_P0_RejectOutsideBackupDir(t *testing.T) {
 	other := filepath.Join(tmp, "outside.tar.gz")
 	tbWriteTarGz(t, other, []tarSpec{{name: "etc/config/a", typ: tar.TypeReg, body: "x", mode: 0o600}})
 	tbWriteSHA(t, other)
-	if _, _, code := safeRestoreOutcome(bdir, other, tmp, false, false); code != 1 {
+	if _, _, code := safeRestoreOutcome(bdir, other, tmp, false); code != 1 {
 		t.Fatalf("outside archive must be rejected, got %d", code)
 	}
 }
@@ -73,7 +73,7 @@ func TestTB_P0_RejectBadSHA256(t *testing.T) {
 	arch := filepath.Join(bdir, "snap.tar.gz")
 	tbWriteTarGz(t, arch, []tarSpec{{name: "etc/config/a", typ: tar.TypeReg, body: "x", mode: 0o600}})
 	tbWrite(t, arch+".sha256", strings.Repeat("0", 64)+"  snap.tar.gz\n", 0o600)
-	if _, stderr, code := safeRestoreOutcome(bdir, arch, tmp, false, false); code != 1 || !strings.Contains(stderr, "SHA256 校验失败") {
+	if _, stderr, code := safeRestoreOutcome(bdir, arch, tmp, false); code != 1 || !strings.Contains(stderr, "SHA256 校验失败") {
 		t.Fatalf("bad sha = (%d, %q)", code, stderr)
 	}
 }
@@ -96,7 +96,7 @@ func TestTB_P0_RejectTraversalAbsAndBadLinks(t *testing.T) {
 			arch := filepath.Join(bdir, "bad.tar.gz")
 			tbWriteTarGz(t, arch, specs)
 			tbWriteSHA(t, arch)
-			if _, _, code := safeRestoreOutcome(bdir, arch, tmp, false, false); code != 1 {
+			if _, _, code := safeRestoreOutcome(bdir, arch, tmp, false); code != 1 {
 				t.Fatalf("%s must be rejected, got %d", name, code)
 			}
 		})

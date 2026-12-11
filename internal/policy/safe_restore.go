@@ -132,7 +132,7 @@ func readManifestMemberBytes(path string) ([]byte, error) {
 		if hdr.Name != manifestMemberName {
 			continue
 		}
-		return io.ReadAll(io.LimitReader(arch.tr, legacyRestoreMaxBytes+1))
+		return io.ReadAll(io.LimitReader(arch.tr, maxManifestBytes+1))
 	}
 }
 
@@ -229,8 +229,8 @@ func (c *safeRestoreCtx) fail() (string, string, int) {
 
 // cmdSafeRestore is the surface-facing wrapper; create-snapshot consumes
 // safeRestoreOutcome directly so internal/policy never touches process streams.
-func cmdSafeRestore(backupDir, archivePath, restoreRoot string, dryRun, requireManifest bool) Result {
-	stdout, stderr, code := safeRestoreOutcome(backupDir, archivePath, restoreRoot, dryRun, requireManifest)
+func cmdSafeRestore(backupDir, archivePath, restoreRoot string, dryRun bool) Result {
+	stdout, stderr, code := safeRestoreOutcome(backupDir, archivePath, restoreRoot, dryRun)
 	return Result{OutText: stdout, ErrText: stderr, Code: code}
 }
 
@@ -239,7 +239,7 @@ func cmdSafeRestore(backupDir, archivePath, restoreRoot string, dryRun, requireM
 // validation, manifest/archive consistency, managed targets, disk space,
 // network-reload prediction, then dry-run report or the real restore.
 // Every helper returns the exact first error line ("" = pass).
-func safeRestoreOutcome(backupDir, archivePath, restoreRoot string, dryRun, requireManifest bool) (string, string, int) {
+func safeRestoreOutcome(backupDir, archivePath, restoreRoot string, dryRun bool) (string, string, int) {
 	c := &safeRestoreCtx{}
 	realBdir := pyRealpath(backupDir)
 	realArch := pyRealpath(archivePath)
@@ -252,15 +252,11 @@ func safeRestoreOutcome(backupDir, archivePath, restoreRoot string, dryRun, requ
 		c.errf("%s", msg)
 		return c.fail()
 	}
-	if manifest == nil {
-		if requireManifest {
-			c.errf("[safe-restore][ERR] LEGACY_SNAPSHOT_NO_MANIFEST: 旧格式快照缺少受管文件清单，无法证明完整回滚，拒绝恢复（未删除任何文件）")
-			return c.fail()
-		}
-		c.errf("[safe-restore][WARN] LEGACY_SNAPSHOT_PARTIAL_RESTORE: 旧格式快照缺少受管文件清单，仅执行白名单安全覆盖恢复，不删除任何现有文件")
-	}
 	pv, msg := validatePayloadMembers(payload)
-	if msg == "" && manifest != nil {
+	if msg == "" && manifest == nil {
+		msg = "[safe-restore][ERR] LEGACY_SNAPSHOT_NO_MANIFEST: 旧格式快照缺少受管文件清单，请从离线副本取回所需文件"
+	}
+	if msg == "" {
 		msg = matchManifestToArchive(manifest, pv.order, pv.archiveInfo)
 		if msg == "" {
 			msg = validateManagedTargets(manifest)
@@ -275,11 +271,7 @@ func safeRestoreOutcome(backupDir, archivePath, restoreRoot string, dryRun, requ
 	}
 	needsNetworkReload := predictNetworkReload(payload, manifest)
 	if dryRun {
-		tag := "LEGACY_NO_MANIFEST"
-		if manifest != nil {
-			tag = "MANIFEST_VERIFIED"
-		}
-		c.errf("[dry-run] SHA256 与安全审查通过（%s，共 %d 个白名单条目），目标恢复根: %s", tag, len(payload), restoreRoot)
+		c.errf("[dry-run] SHA256 与安全审查通过（MANIFEST_VERIFIED，共 %d 个白名单条目），目标恢复根: %s", len(payload), restoreRoot)
 		return "", c.stderr.String(), 0
 	}
 	code := c.realRestore(realBdir, realArch, restoreRoot, manifest, payload, pv.order, pv.archiveInfo, needsNetworkReload)
@@ -364,14 +356,14 @@ func loadArchiveAndManifest(realArch string) ([]tarMember, *managedSnapshot, str
 }
 
 func loadManifestMember(realArch string, mm tarMember) (*managedSnapshot, string) {
-	if !mm.isFile() || mm.size <= 0 || mm.size > legacyRestoreMaxBytes {
+	if !mm.isFile() || mm.size <= 0 || mm.size > maxManifestBytes {
 		return nil, "[safe-restore][ERR] 归档内受管清单成员类型或大小非法"
 	}
 	rawManifest, rerr := readManifestMemberBytes(realArch)
 	if rerr != nil {
 		return nil, fmt.Sprintf("[safe-restore][ERR] 无法解析受管清单 JSON: %v", rerr)
 	}
-	if len(rawManifest) > legacyRestoreMaxBytes {
+	if len(rawManifest) > maxManifestBytes {
 		return nil, "[safe-restore][ERR] 无法解析受管清单 JSON: manifest too large"
 	}
 	return parseManagedSnapshot(rawManifest)
@@ -525,9 +517,6 @@ func predictNetworkReload(payload []tarMember, manifest *managedSnapshot) bool {
 		if !m.isDir() && networkReloadTriggerPath[pyNormpath(m.name)] {
 			return true
 		}
-	}
-	if manifest == nil {
-		return false
 	}
 	for _, tgt := range manifest.targets {
 		if tgt.stateAbsent() && networkReloadTriggerPath[pyNormpath(tgt.rel)] {

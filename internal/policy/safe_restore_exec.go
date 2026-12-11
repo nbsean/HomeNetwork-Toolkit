@@ -79,17 +79,15 @@ func (c *safeRestoreCtx) realRestore(realBdir, realArch, restoreRoot string, man
 // the private staging dir; false means the error line was already written.
 func (c *safeRestoreCtx) extractToStaging(realArch, staging string, manifest *managedSnapshot) bool {
 	manifestByPath := map[string]manifestEntry{}
-	if manifest != nil {
-		for _, ent := range manifest.entries {
-			manifestByPath[ent.ep] = ent
-		}
+	for _, ent := range manifest.entries {
+		manifestByPath[ent.ep] = ent
 	}
 	arch, err := openTarArchive(realArch)
 	if err != nil {
 		c.errf("[safe-restore][ERR] 恢复写入异常: %v", err)
 		return false
 	}
-	extractErr := extractArchiveMembers(arch, staging, manifest != nil, manifestByPath)
+	extractErr := extractArchiveMembers(arch, staging, manifestByPath)
 	arch.Close()
 	if extractErr != nil {
 		if msg, ok := strings.CutPrefix(extractErr.Error(), "SHA_MISMATCH:"); ok {
@@ -102,7 +100,7 @@ func (c *safeRestoreCtx) extractToStaging(realArch, staging string, manifest *ma
 	return true
 }
 
-func extractArchiveMembers(arch *tarArchive, staging string, verify bool, byPath map[string]manifestEntry) error {
+func extractArchiveMembers(arch *tarArchive, staging string, byPath map[string]manifestEntry) error {
 	for {
 		hdr, rerr := arch.tr.Next()
 		if rerr == io.EOF {
@@ -115,20 +113,20 @@ func extractArchiveMembers(arch *tarArchive, staging string, verify bool, byPath
 			continue
 		}
 		m := tarMember{name: hdr.Name, typeflag: hdr.Typeflag, size: hdr.Size, mode: hdr.Mode, linkname: hdr.Linkname}
-		if err := extractOneMember(arch.tr, m, staging, verify, byPath); err != nil {
+		if err := extractOneMember(arch.tr, m, staging, byPath); err != nil {
 			return err
 		}
 	}
 }
 
-func extractOneMember(r io.Reader, m tarMember, staging string, verify bool, byPath map[string]manifestEntry) error {
+func extractOneMember(r io.Reader, m tarMember, staging string, byPath map[string]manifestEntry) error {
 	normName := pyNormpath(m.name)
 	dest := filepath.Join(staging, filepath.FromSlash(normName))
 	switch {
 	case m.isDir():
 		return os.MkdirAll(dest, 0o755)
 	case m.isFile():
-		return extractFileMember(r, m, normName, dest, verify, byPath)
+		return extractFileMember(r, m, normName, dest, byPath)
 	case m.isSym():
 		return replaceWithLink(dest, func() error { return os.Symlink(m.linkname, dest) })
 	case m.isLink():
@@ -152,7 +150,7 @@ func replaceWithLink(dest string, mk func() error) error {
 	return mk()
 }
 
-func extractFileMember(r io.Reader, m tarMember, normName, dest string, verify bool, byPath map[string]manifestEntry) error {
+func extractFileMember(r io.Reader, m tarMember, normName, dest string, byPath map[string]manifestEntry) error {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
 	}
@@ -172,12 +170,10 @@ func extractFileMember(r io.Reader, m tarMember, normName, dest string, verify b
 	if err := os.Chmod(dest, os.FileMode(m.mode&0o777)); err != nil {
 		return err
 	}
-	if verify {
-		expRaw, hasSHA := byPath[normName].obj.raw("sha256")
-		expSHA, shaOK := rawJSONString(expRaw)
-		if !hasSHA || !shaOK || hex.EncodeToString(h.Sum(nil)) != expSHA {
-			return fmt.Errorf("SHA_MISMATCH:%s", normName)
-		}
+	expRaw, hasSHA := byPath[normName].obj.raw("sha256")
+	expSHA, shaOK := rawJSONString(expRaw)
+	if !hasSHA || !shaOK || hex.EncodeToString(h.Sum(nil)) != expSHA {
+		return fmt.Errorf("SHA_MISMATCH:%s", normName)
 	}
 	return nil
 }
@@ -252,9 +248,6 @@ func firstNonDirParent(realRoot, normName string) string {
 }
 
 func absentTargetConflict(realRoot string, manifest *managedSnapshot) string {
-	if manifest == nil {
-		return ""
-	}
 	for _, tgt := range manifest.targets {
 		if !tgt.stateAbsent() {
 			continue
