@@ -95,7 +95,7 @@ module.exports = function (ApiError) {
         E_VALIDATION: ['字段校验失败', { path: 'self_pools[1].via' }],
         E_INVALID_PARAM: ['参数非法', { param: 'params' }],
         E_NOT_FOUND: ['对象不存在', { ref: method }],
-        E_CONFIRM: ['需要显式确认', { need: 'confirm' }]
+
       };
       const m = map[f];
       return m ? new ApiError(f, m[0], m[1]) : null;
@@ -248,7 +248,7 @@ module.exports = function (ApiError) {
     const MUTATIONS = {
       intent_set: (p) => {
         if (pendingTx) throw new ApiError('E_PENDING_TX', '存在未提交的事务', { tx: pendingTx });
-        if (p.expected_generation && p.expected_generation !== generation) throw new ApiError('E_CONFIRM', '运行代际已变化，请刷新后重试', { need: 'refresh' });
+        if (p.expected_generation && p.expected_generation !== generation) throw new ApiError('E_STALE', '运行代际已变化，请刷新后重试', { need: 'refresh' });
         intent = clone(p.intent);
         return { saved: true, warnings: relaySpof(intent) ? ['relay_spof'] : [] };
       },
@@ -259,7 +259,7 @@ module.exports = function (ApiError) {
       },
       secret_delete: (p) => { if (secrets[p.ref]) secrets[p.ref].configured = false; return { ref: p.ref, configured: false }; },
       inbound_rotate: (p) => {
-        if (p.confirm !== p.listener) throw new ApiError('E_CONFIRM', '需要输入 listener ID 确认', { need: 'listener' });
+        if (p.confirm !== p.listener) throw new ApiError('E_INVALID_PARAM', '需要输入 listener ID 确认', { need: 'listener' });
         return { listener: p.listener, rotated: true, needs_apply: true };
       },
       inbound_export: (p) => {
@@ -318,8 +318,8 @@ module.exports = function (ApiError) {
             lastProbeAt = now();
           }
           if (method === 'task_start_apply') {
-            if (Array.isArray(params.ack) === false && relaySpof(intent)) throw new ApiError('E_CONFIRM', '存在 relay_spof 告警，需要 ack', { need: 'ack', warnings: ['relay_spof'] });
-            if (relaySpof(intent) && params.ack.indexOf('relay_spof') < 0) throw new ApiError('E_CONFIRM', '需要确认 relay_spof', { need: 'ack', warnings: ['relay_spof'] });
+            if (Array.isArray(params.ack) === false && relaySpof(intent)) throw new ApiError('E_INVALID_PARAM', '存在 relay_spof 告警，需要 ack', { need: 'ack', warnings: ['relay_spof'] });
+            if (relaySpof(intent) && params.ack.indexOf('relay_spof') < 0) throw new ApiError('E_INVALID_PARAM', '需要确认 relay_spof', { need: 'ack', warnings: ['relay_spof'] });
           }
           if (Object.keys(tasks).some(k => !tasks[k].done && now() - tasks[k].started < tasks[k].plan.duration_ms)) {
             throw new ApiError('E_BUSY', '另一个任务正在运行');
