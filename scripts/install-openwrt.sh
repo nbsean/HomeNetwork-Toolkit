@@ -168,15 +168,22 @@ curl_github() {
     curl --retry 2 --connect-timeout 15 "$@"
     return $?
   fi
-  if curl --retry 1 --connect-timeout 8 "$@"; then
+  # Switch routes before spending a second full connection timeout.
+  if curl --retry 1 --retry-max-time 8 --connect-timeout 8 "$@"; then
     return 0
+  else
+    direct_rc=$?
   fi
   if setup_openclash_proxy; then
     echo "Direct GitHub connection failed; retrying via local OpenClash proxy (${PROXY}) ..." >&2
     curl -K "$CURL_CFG" --retry 2 --connect-timeout 15 "$@"
     return $?
   fi
-  return 1
+  if [ "$direct_rc" = 28 ]; then
+    curl --connect-timeout 8 "$@"
+    return $?
+  fi
+  return "$direct_rc"
 }
 
 resolve_latest_tag() {
