@@ -34,8 +34,8 @@ func TestRenewValidateParamsAndTemplate(t *testing.T) {
 		}
 	}
 	for r, want := range map[DeployRequest]string{
-		rn("", false):                "exec '/var/lib/homenet-deploy/acme-renew.sh' renew",
-		rn("edge.example.com", true): "exec '/var/lib/homenet-deploy/acme-renew.sh' renew --host 'edge.example.com' --force",
+		rn("", false):                "exec '/var/lib/homenet-deploy/acme-renew-v4.sh' renew",
+		rn("edge.example.com", true): "exec '/var/lib/homenet-deploy/acme-renew-v4.sh' renew --host 'edge.example.com' --force",
 	} {
 		if c := mustCmd(t, r); c != want {
 			t.Fatalf("%q", c)
@@ -66,8 +66,8 @@ func TestRenewDeployUploadsAcmeScriptAndParsesResult(t *testing.T) {
 		t.Fatalf("%+v", out)
 	}
 	// S2-A: the timer path is reached only through the rename.
-	if want := "server.exec|mv -f '/var/lib/homenet-deploy/acme-renew.sh.new' '/var/lib/homenet-deploy/acme-renew.sh' && " +
-		"exec '/var/lib/homenet-deploy/acme-renew.sh' renew"; dp.calls[3] != want {
+	if want := "server.exec|mv -f '/var/lib/homenet-deploy/acme-renew-v4.sh.new' '/var/lib/homenet-deploy/acme-renew-v4.sh' && " +
+		"exec '/var/lib/homenet-deploy/acme-renew-v4.sh' renew"; dp.calls[3] != want {
 		t.Fatalf("calls %v", dp.calls)
 	}
 	r := *out.Renew
