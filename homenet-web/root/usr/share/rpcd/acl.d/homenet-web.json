@@ -18,7 +18,8 @@
 					"nezha_status",
 					"web_config",
 					"adopt_preview",
-					"service_rules", "sub_status"
+					"sub_status",
+					"service_rules"
 				]
 			}
 		}
