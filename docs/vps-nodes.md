@@ -24,7 +24,7 @@ dest=$(mktemp -d)
 
 先确认所有能管理这台 VPS 的路由器均报告 `node_manager directory_mount_capable`。旧管理器下一次执行节点操作可能重建单文件挂载。
 
-在每台 VPS 上复制同一版本的 `scripts/compat-vps.py`，先运行：
+在每台 VPS 上复制本版本的 `scripts/compat-vps.py`，先运行：
 
 ```sh
 python3 compat-vps.py check
@@ -32,10 +32,10 @@ python3 compat-vps.py check
 
 `front file` 表示旧单文件挂载，`front directory` 表示目录挂载。旧一键部署记录只报告文件名，须逐个确认是否仍在使用。离线 VPS 应登记为「未检查」。路由器快照和 VPS 盘点均不会识别外部脚本是否仍省略 RPC 的 `generation_id`，需要另外核对调用方。检查返回 2 表示有未确认项，执行错误也应按未检查处理。
 
-对正在运行的标准 HomeNet 单文件前置，在维护窗口执行：
+对正在运行的标准 HomeNet 单文件前置，在维护窗口使用 [v3.0.3 的迁移脚本](https://github.com/nbsean/HomeNetwork-Toolkit/blob/v3.0.3/scripts/compat-vps.py)。把它保存为 `compat-vps-3.0.3.py`，然后执行：
 
 ```sh
-sudo python3 compat-vps.py migrate-front
+sudo python3 compat-vps-3.0.3.py migrate-front
 python3 compat-vps.py check
 ```
 

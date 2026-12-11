@@ -53,7 +53,7 @@ func (r DeployRequest) validateDiscover() string {
 	switch {
 	case !slices.Contains(intent.Regions, r.Region):
 		return "region"
-	case r.Protocol != "" || r.Port != 0 || r.SNI+r.Dest+r.NodeName+r.Host+r.Path+r.Transport != "" || r.AutoImport || r.Force:
+	case r.Host != "" || r.Force || r.NodeAction != "" || r.NodeArgs != "":
 		return "mode"
 	}
 	return ""

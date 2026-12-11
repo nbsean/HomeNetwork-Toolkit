@@ -44,11 +44,9 @@ var (
 // the hy2_name mirror; every deploy and cleanup field must be empty.
 func (r DeployRequest) validateRenew() string {
 	switch {
-	case r.Protocol != "":
-		return "protocol"
 	case r.Host != "" && !hy2Name(r.Host):
 		return "host"
-	case r.Port != 0 || r.SNI+r.Dest+r.NodeName+r.Region+r.Path+r.Transport != "" || r.AutoImport:
+	case r.Region != "" || r.NodeAction != "" || r.NodeArgs != "":
 		return "mode"
 	}
 	return ""

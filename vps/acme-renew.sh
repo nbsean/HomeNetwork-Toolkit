@@ -226,8 +226,6 @@ client_files() {
 is_cert() { [ -s "$1" ] && grep -q '^-----BEGIN CERTIFICATE-----' "$1" && openssl x509 -noout -in "$1" >/dev/null 2>&1; }
 is_pkey() { [ -s "$1" ] && grep -q '^-----BEGIN [A-Z ]*PRIVATE KEY-----' "$1"; }
 # pair_ok CRT KEY: the certificate's public key is the key's (never printed).
-# Duplicated byte for byte in deploy-node.sh and acme-renew.sh (neither
-# script sources the other): keep both copies in sync.
 # enc_key KEY: a passphrase-protected PEM key (PKCS#8 or traditional). xray
 # cannot load it, and openssl would ask for the passphrase: pair_ok refuses
 # it first, and its pkey call reads an empty passphrase (-passin pass:)
@@ -356,8 +354,7 @@ owned() {
 # HOST), bounded by timeout 5, completes and presents the installed leaf:
 # sha256 of the DER of the peer certificate == that of CRT's first
 # certificate. CA trust is not checked (the CA may be self-signed or the
-# operator's own). Duplicated byte for byte in deploy-node.sh and
-# acme-renew.sh (neither script sources the other): keep both in sync.
+# operator's own).
 tls_ok() {
 	tl_want=$(openssl x509 -in "$3" 2>/dev/null) || return 1
 	tl_out=$(timeout 5 openssl s_client -connect "127.0.0.1:$1" -servername "$2" </dev/null 2>/dev/null) || return 1

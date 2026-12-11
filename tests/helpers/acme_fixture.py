@@ -53,35 +53,6 @@ exit 1
 """,
 }
 
-FAKE_XRAY = """#!/bin/sh
-case "$1" in
-  x25519)
-    if [ "$2" = -i ]; then [ "$3" = "%(priv)s" ] || exit 1; echo "PrivateKey: $3"; echo "Password: %(pub)s"; echo "Hash32: x"
-    else echo "PrivateKey: %(priv)s"; echo "Password: %(pub)s"; fi ;;
-  uuid) echo "%(uuid)s" ;;
-  tls)
-    echo "$*" >> "$FAKE_LOG/xray-tls"
-    if [ "$2" = cert ]; then
-      dom="" file=""
-      for a in "$@"; do case "$a" in --domain=*) dom=${a#--domain=} ;; --file=*) file=${a#--file=} ;; esac; done
-      [ -n "$dom" ] && [ -n "$file" ] || exit 1
-      printf -- '-----BEGIN CERTIFICATE-----\\nU1lOVEhDRVJU%%s\\n-----END CERTIFICATE-----\\n' "$dom" > "$file.crt"
-      printf -- '-----BEGIN PRIVATE'' KEY-----\\nU1lOVEhLRVk%%s\\n-----END PRIVATE'' KEY-----\\n' "$dom" > "$file.key"
-    elif [ "$2" = hash ]; then
-      crt=${3#--cert=}
-      printf 'Leaf SHA256:  %%s\\n' "$(sha256sum "$crt" | cut -d' ' -f1)"
-    else exit 2; fi ;;
-  *) exit 2 ;;
-esac
-""" % {"priv": PRIV, "pub": PUB, "uuid": UUID}
-
-# v1.3 A3h: openssl on PATH. Every subcommand but s_client runs the real
-# openssl (pair check, DER hashes); s_client models the vless-ws-tls unit:
-# with the unit active it serves the installed pair for -servername (and
-# fails like xray when that pair does not match). FAKE_LOG/tls-mode
-# overrides it: fail (handshake error), other (serves FAKE_LOG/other.crt),
-# hang (never answers; the script's timeout must end it); a "-once" suffix
-# applies the mode to one handshake only.
 FAKE_OPENSSL = """#!/bin/sh
 REAL='%s'
 [ "$1" = s_client ] || exec "$REAL" "$@"
@@ -123,4 +94,3 @@ def install_fake_openssl(bin_dir: str) -> None:
     os.chmod(path, 0o755)
 
 WSTLS_HOST = "edge.example.net"
-FIXTURE_SCRIPT = os.path.join(os.path.dirname(__file__), "..", "fixtures", "deploy-node-2.4.5.sh")

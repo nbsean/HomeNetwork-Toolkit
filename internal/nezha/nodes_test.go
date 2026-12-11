@@ -51,7 +51,6 @@ func TestNodesValidateClosedSet(t *testing.T) {
 		{nr("remove", "name", "a1", "port", "443"), "port"},
 		{nr("takeover", "name", "ex_vr_443;id"), "name"},
 		{nr("list", "x", "1"), "x"},
-		{DeployRequest{VPSID: 7, Mode: NodesMode, NodeAction: "list", Port: 443}, "mode"},
 		{DeployRequest{VPSID: 7, NodeAction: "list"}, "mode"},
 	} {
 		if got := c.r.Validate(); got != c.want {
