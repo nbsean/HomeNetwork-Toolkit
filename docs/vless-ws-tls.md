@@ -1,16 +1,19 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # VLESS + WS / XHTTP + TLS（套 CDN）：`vless-ws-tls`
 
-`vless-ws-tls` 是 v1.3 B2 加入的第三种一键部署节点：VLESS 经 WebSocket（`ws`）或 XHTTP（`xhttp`）传输，外层 TLS，适合放在 CDN 后面，或直接用自有域名访问。它与 `vless-reality`、`hysteria2` 共用同一个部署脚本 `vps/deploy-node.sh`、同一条 `task_start_vps_deploy` 方法和同一份导出文件（[nezha-export.md](nezha-export.md)）。
+`vless-ws-tls` 通过 WebSocket（`ws`）或 XHTTP（`xhttp`）叠加外层 TLS 传输 VLESS，适合置于 CDN 之后或使用自有域名直连。
 
-> v3.0.0：一键部署入口（CLI `homenet vps deploy` 与 RPC `task_start_vps_deploy`）已退役；本文保留作为 `vless-ws-tls` 的既有节点与清理语义说明，新建节点请用控制台的节点管理，`deploy-node.sh --remove vless-ws-tls` 仍可用于清理既有节点。
+::: info v3.0.0 变更
+旧版一键部署入口（CLI `homenet vps deploy` 与 RPC `task_start_vps_deploy`）已退役。**新建 `vless-ws-tls` 节点请直接使用控制台「维护与同步 → 节点管理」**（见 [VPS 统一节点管理](vps-nodes.md)）；本文保留作为 `vless-ws-tls` 的协议细节、Mihomo 编译规则与旧版一键节点清理参考。
+:::
 
 ## 前提（由管理员准备）
 
-1. **域名与 CDN**：一个解析到 VPS（或 CDN 回源到 VPS）的域名，即 `--host`。CDN 需开启 WebSocket（`ws`）或 HTTP/2 回源（`xhttp`），回源端口与 `--port` 一致（443 或 1024–65535）。
-2. **证书**：该域名的有效 TLS 证书与私钥，PEM 格式，放在 VPS 上的 `/etc/homenet-xray/tls/<host>.crt` 与 `/etc/homenet-xray/tls/<host>.key`。脚本只检查、引用这两个文件，从不生成、复制或删除它们。**CDN 模式不生成自签证书**；证书缺失、不可读或不是 PEM 时，部署在改动任何文件之前失败。v1.3 B3 的 VPS 侧 ACME 会通过脚本中的 `tls_cert_hook` 签发与续期这对文件。
-   - 配对与握手检查（`homenet` 1.0.0-31 起）：部署前核对证书公钥与私钥公钥一致，不一致时以非零退出且不改动任何文件；服务（重新）启动并通过端口归属检查后，再用 `timeout 5 openssl s_client` 与 `127.0.0.1:<端口>`（SNI 为 `--host`）握手，对端证书须与已安装证书一致（比对 DER 的 sha256，不依赖 CA 信任），否则以非零退出且不记录这对证书（下次部署会再次重启）。VPS 上须有 `openssl` 与 `timeout`，缺少时部署直接失败。
-3. **防火墙**：脚本从不修改防火墙，需要时由管理员自行放行 TCP 端口。
+1. **域名与 CDN**：将域名解析到 VPS（或经 CDN 回源到 VPS）。CDN 需开启 WebSocket（`ws`）或 HTTP/2 回源（`xhttp`），回源端口与节点端口一致（`443` 或 `1024–65535`）。
+2. **自有域名证书**：PEM 格式证书与私钥放在 VPS `/etc/homenet-xray/tls/<host>.crt` 与 `.key`（可用 [acme-renew.sh](acme-renew.md) 自动签发与续期）。
+   - **不生成自签证书**：证书缺失、不可读或公私钥不匹配时拒绝启动，不改动任何文件；
+   - 启动后自动核对本地 TLS 握手证书（需 `openssl` 与 `timeout`）。
+3. **防火墙**：控制台「节点管理」会自动放行/关闭自身创建的端口；旧版 `deploy-node.sh` 不修改防火墙。
 
 ## 部署
 
@@ -79,7 +82,7 @@ exec '/var/lib/homenet-deploy/deploy-node.sh' --protocol 'vless-ws-tls' --port '
 - 键名已对照 MetaCubeX/mihomo `adapter/outbound/vless.go` 与 `vmess.go`（`WSOptions`）在 v1.19.2 与 v1.19.34 的源码核实。
 - **XHTTP 的内核门槛**：v1.19.2 至 v1.19.21 的 `VlessOption` 没有 `xhttp-opts`（v1.19.22 起才有）。与 AnyTLS 一样，按 G2 双内核门禁保守要求 **v1.19.34**：有标准版本号且低于此版本时，编译以 `outbound_core_version` 拒绝；自 v2.2.0 起，对于没有标准版本号的 alpha / Smart 内核改为在内存中做配置预检，通过即放行。`ws` 在 v1.19.2 上即可使用，没有额外门槛。
 - 从不输出 `skip-cert-verify`；`audit_v4` 与生成后的复检对任何带 `skip-cert-verify: true` 的代理，以及没有 `tls: true` 的 `ws` / `xhttp` VLESS 代理报 `tls_bypass`（`fail`）。
-- `intent_get.capabilities.vps_protocols` 含 `vless-ws-tls` 时，后端支持此类型；`contract` 仍为 `2`。
+- `intent_get.capabilities.vps_protocols` 含 `vless-ws-tls` 时，后端支持此类型（契约 3）。
 
 ## 测试
 
