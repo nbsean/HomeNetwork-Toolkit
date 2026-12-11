@@ -306,46 +306,38 @@ def reality_public(priv, binary, kind):
                         return v
     return ""
 
-def cert_info(base, path):
-    """(leaf sha256 hex, self_signed) of a PEM certificate, or (None, None)"""
-    full = base + path if path and path.startswith("/") else path
-    try:
-        with open(full) as f:
-            pem = f.read(200000)
-    except (OSError, TypeError):
-        return None, None
-    m = re.search(r"-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----", pem, re.S)
-    if not m:
-        return None, None
-    import base64
-    der = base64.b64decode("".join(m.group(1).split()))
-    fp = hashlib.sha256(der).hexdigest()
-    rc, out = run(["openssl", "x509", "-noout", "-subject", "-issuer", "-nameopt", "RFC2253"], data=pem.encode())
-    self_signed = None
-    if rc == 0:
-        subj = iss = None
-        for line in out.splitlines():
-            if line.startswith("subject="):
-                subj = line[8:].strip()
-            elif line.startswith("issuer="):
-                iss = line[7:].strip()
-        self_signed = subj is not None and subj == iss
-    return fp, self_signed
+# A discovery process owns its cache. Container roots are part of the key.
+from functools import lru_cache
 
-def cert_names(base, path):
-    """DNS names of a PEM certificate (SAN, else CN)"""
+@lru_cache(maxsize=256)
+def certificate(base, path):
     full = base + path if path and path.startswith("/") else path
     try:
         with open(full, "rb") as f:
             pem = f.read(200000)
     except (OSError, TypeError):
-        return []
-    rc, out = run(["openssl", "x509", "-noout", "-ext", "subjectAltName", "-subject", "-nameopt", "RFC2253"], data=pem)
-    names = re.findall(r"DNS:([A-Za-z0-9.*-]+)", out) if rc == 0 else []
+        return None, None, []
+    rc, out = run(["openssl", "x509", "-noout", "-fingerprint", "-sha256", "-issuer",
+                   "-subject", "-ext", "subjectAltName", "-nameopt", "RFC2253"], data=pem)
+    if rc:
+        return None, None, []
+    fields = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    fingerprint = next((v.replace(":", "").lower() for k, v in fields.items()
+                        if k.lower().endswith("fingerprint")), "")
+    if not re.fullmatch("[a-f0-9]{64}", fingerprint):
+        return None, None, []
+    names = re.findall(r"DNS:([A-Za-z0-9.*-]+)", out)
+    subject = fields.get("subject", "")
     if not names:
-        m = re.search(r"CN=([A-Za-z0-9.-]+)", out)
-        names = [m.group(1)] if m else []
-    return [n for n in names if domain(n)]
+        match = re.search(r"CN=([A-Za-z0-9.-]+)", subject)
+        names = [match.group(1)] if match else []
+    return fingerprint, bool(subject and subject == fields.get("issuer")), [n for n in names if domain(n)]
+
+def cert_info(base, path):
+    return certificate(base, path)[:2]
+
+def cert_names(base, path):
+    return certificate(base, path)[2]
 
 # ---------------------------------------------------------------- xray / v2ray
 def xray_inbounds(doc, base, binary, kind):
