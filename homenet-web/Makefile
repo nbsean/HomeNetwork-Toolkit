@@ -101,18 +101,22 @@ endef
 define Package/homenet-web/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
-/etc/init.d/rpcd reload
-/etc/init.d/homenet-web enable
-/etc/init.d/homenet-web restart
-exit 0
+/etc/init.d/rpcd reload || exit $$?
+/etc/init.d/homenet-web enable || exit $$?
+if /etc/init.d/homenet-web status >/dev/null; then
+	/etc/init.d/homenet-web restart
+else
+	/etc/init.d/homenet-web start
+fi
 endef
 
 define Package/homenet-web/prerm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
-/etc/init.d/homenet-web stop
+if /etc/init.d/homenet-web status >/dev/null; then
+	/etc/init.d/homenet-web stop || exit $$?
+fi
 /etc/init.d/homenet-web disable
-exit 0
 endef
 
 $(eval $(call BuildPackage,homenet-web))

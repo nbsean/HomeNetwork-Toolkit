@@ -163,6 +163,34 @@ class TestHomenetWebPackage(unittest.TestCase):
             self.assertEqual(m.group(1).replace("$$", "$"), s.group(1), name)
         self.assertIn("/etc/init.d/rpcd reload", sh)
 
+    def test_package_hooks_follow_service_state(self) -> None:
+        build = _read(BUILD)
+        for hook, present, failed, expected, code in (
+            ("postinst", False, "", "reload enable status start", 0),
+            ("postinst", True, "", "reload enable status restart", 0),
+            ("prerm", False, "", "status disable", 0),
+            ("prerm", True, "", "status stop disable", 0),
+            ("postinst", False, "start", "reload enable status start", 7),
+            ("postinst", True, "restart", "reload enable status restart", 7),
+            ("prerm", True, "stop", "status stop", 7),
+        ):
+            with self.subTest(hook=hook, present=present, failed=failed):
+                start = build.index('cat > "$ctrl_dir/%s" <<\'EOF\'\n' % hook)
+                body = build[start:].split("\n", 1)[1].split("\nEOF", 1)[0]
+                # Run the shipped hook with init commands recording actions on stderr.
+                body = body.replace("/etc/init.d/homenet-web", "service_cmd").replace("/etc/init.d/rpcd", "service_cmd")
+                stub = """service_cmd() {
+    echo "$1" >&2
+    [ "$1" != "$FAIL_ACTION" ] || return 7
+    [ "$1" != status ] || [ "$PRESENT" = 1 ]
+}
+"""
+                result = subprocess.run(["sh", "-c", stub + body],
+                                        env=dict(os.environ, IPKG_INSTROOT="", PRESENT=str(int(present)), FAIL_ACTION=failed),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.stderr.split(), expected.split())
+                self.assertEqual(result.returncode, code)
+
     # ---------------------------------------------------------------- init / hotplug / uci
     def test_init_script_guarantees(self) -> None:
         text = _read(INIT)

@@ -148,19 +148,23 @@ printf '/etc/config/homenet_web\n' > "$ctrl_dir/conffiles"
 cat > "$ctrl_dir/postinst" <<'EOF'
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
-/etc/init.d/rpcd reload
-/etc/init.d/homenet-web enable
-/etc/init.d/homenet-web restart
-exit 0
+/etc/init.d/rpcd reload || exit $?
+/etc/init.d/homenet-web enable || exit $?
+if /etc/init.d/homenet-web status >/dev/null; then
+	/etc/init.d/homenet-web restart
+else
+	/etc/init.d/homenet-web start
+fi
 EOF
 chmod 0755 "$ctrl_dir/postinst"
 
 cat > "$ctrl_dir/prerm" <<'EOF'
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
-/etc/init.d/homenet-web stop
+if /etc/init.d/homenet-web status >/dev/null; then
+	/etc/init.d/homenet-web stop || exit $?
+fi
 /etc/init.d/homenet-web disable
-exit 0
 EOF
 chmod 0755 "$ctrl_dir/prerm"
 
