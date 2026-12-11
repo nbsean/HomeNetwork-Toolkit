@@ -11,8 +11,7 @@
 # Node sources (one list, status.v1.json):
 #   docker  nodes this script runs, one container each (pinned images)
 #   host    nodes this script runs as systemd services (v2.4.0, pinned and
-#           sha256-checked Xray / sing-box binaries, one port each), and the
-#           older one-click host nodes of deploy-node.sh (kept as they are)
+#           sha256-checked Xray / sing-box binaries, one port each)
 #   third   nodes found by discover-nodes.sh (panels, scripts, by hand,
 #           other containers), grouped by the service / container /
 #           process that runs them
@@ -22,15 +21,14 @@
 #           [--sni S] [--dest H:P] [--host H] [--path /P] [--transport T]
 #           (host: every protocol, own port required, no Docker needed)
 #   edit    --name N [--port P] [--sni S] [--dest H:P] [--region R]
-#           [--rotate yes]   docker / host: in place; one-click host and
-#           third: taken over into Docker first (same port, name and
+#           [--rotate yes]   docker / host: in place; third-party nodes: taken over into Docker first (same port, name and
 #           credentials), then changed
 #   remove  --name N         docker / host: container or service and config
-#           deleted; one-click host: deploy-node.sh --remove; third: its
+#           deleted; third: its
 #           whole group disabled (unit
 #           stopped and disabled / container stopped, restart policy no /
 #           process stopped), nothing deleted
-#   takeover --name N        a host / third node (with its group) into Docker
+#   takeover --name N        a third-party node (with its group) into Docker
 #   restore --name N         undo a takeover or a disable
 #   upgrade                  every container onto the pinned images and every
 #                            host node onto the pinned binaries (rollback)
@@ -107,7 +105,7 @@ IMAGES = {
 VERSIONS = {"xray": "26.11.9", "sing-box": "1.14.5", "nginx": "1.28"}
 ENGINE = {"vless-reality": "xray", "vless-ws-tls": "xray", "vmess-ws": "xray", "hysteria2": "xray",
           "anytls": "sing-box", "ss2022": "sing-box"}
-HOST_PROTOS = ("vless-reality", "hysteria2", "vless-ws-tls")     # deploy-node.sh (one-click, kept)
+OLD_FRAGMENT_PROTOS = ("vless-reality", "hysteria2", "vless-ws-tls")     # pre-upgrade inventory only
 # v2.4.0: host runtime binaries (pinned like the images; sha256 of the release asset as GitHub
 # publishes it). (url, sha256, member) per engine and machine.
 BIN_SRC = {
@@ -146,15 +144,11 @@ STATUS = EXPORT_DIR + "/status.v1.json"
 DISCOVERED = EXPORT_DIR + "/discovered.v1.json"
 DEPLOY_DIR = ROOT + "/var/lib/homenet-deploy"
 OWNERS = DEPLOY_DIR + "/discovered-owners.json"
-DEPLOY_SCRIPT = DEPLOY_DIR + "/deploy-node.sh"
 LOCK = DEPLOY_DIR + "/nodes.lock"
 TLS_DIR = ROOT + "/etc/homenet-xray/tls"
 BIN_DIR = ROOT + "/usr/local/lib/homenet-nodes"        # v2.4.0: <engine>-<version>/<engine>
 UNIT_DIR = ROOT + "/etc/systemd/system"
-HOST_UNITS = {"vless-reality": "homenet-xray-reality.service", "hysteria2": "homenet-xray-hy2.service",
-              "vless-ws-tls": "homenet-xray-wstls.service"}
-CLIENT_PROTO = {"vless-reality": "vless-reality", "vless-ws-tls": "vless-ws-tls", "anytls": "anytls",
-                "hysteria2": "hysteria2", "vmess-ws": "vmess"}
+
 
 
 def say(*a):
@@ -219,10 +213,7 @@ def run(argv, data=None, check=False, timeout=120):
         if argv[:2] == ["systemctl", "show"] and "MainPID" in line:
             return 0, "MainPID=4242\n"
         if argv[:2] == ["docker", "inspect"] and argv[-1] == FRONT and os.path.isfile(STATE_DIR + "/front/nginx.conf"):
-            return 0, "true " + IMAGES["nginx"] + " dir\n"
-        if argv == ["docker", "exec", FRONT, "cat", "/etc/nginx/nginx.conf"]:
-            with open(STATE_DIR + "/front/nginx.conf") as f:
-                return 0, f.read()
+            return 0, "true " + IMAGES["nginx"] + "\n"
         return 0, ""
     try:
         r = subprocess.run(argv, input=data, capture_output=True, text=True, timeout=timeout)
@@ -693,6 +684,23 @@ def front_routes(st):
     return {n["sni_route"]: n["private_port"] for n in st["nodes"] if n.get("sni_route") and n["port"] == st["front_port"]}
 
 
+def require_current_front():
+    # A migration may have been interrupted between renaming the old container
+    # and starting the new one. Leave both and the journal for the transition tool.
+    if os.path.lexists(DEPLOY_DIR + "/front-migration.id"):
+        die("finish the v3.0.3 front migration before managing nodes", 4)
+    if FAKE or shutil.which("docker"):
+        rc, names = run(["docker", "ps", "-a", "--format", "{{.Names}}", "--filter", "name=^/hn-front$"])
+        if rc:
+            if os.path.exists(STATE_DIR + "/front/nginx.conf"):
+                die("cannot verify front layout; check Docker before managing nodes", 4)
+        elif FRONT in names.splitlines():
+            fmt = '{{index .Config.Labels "homenet.front"}} {{index .Config.Labels "homenet.front.mount"}} {{range .Mounts}}{{.Source}}:{{.Destination}}:{{.RW}}{{end}}'
+            _, mount = run(["docker", "inspect", "-f", fmt, FRONT])
+            if mount.strip() != "1 dir " + STATE_DIR + "/front:/etc/nginx:false":
+                die("check the front with v3.0.3 compat-vps.py before managing nodes", 4)
+
+
 def write_front(st):
     routes = front_routes(st)
     d = STATE_DIR + "/front"
@@ -720,22 +728,19 @@ def write_front(st):
     config = "\n".join(lines) + "\n"
     path = d + "/nginx.conf"
     pending = d + "/pending.conf"
-    # Older containers bind the file itself: an atomic rename does not update their mount.
-    fmt = '{{.State.Running}} {{.Config.Image}} {{index .Config.Labels "homenet.front.mount"}}'
+    fmt = '{{.State.Running}} {{.Config.Image}}'
     _, info = run(["docker", "inspect", "-f", fmt, FRONT])
-    fields = info.split()
-    if fields[:2] == ["true", IMAGES["nginx"]]:
-        rc, mounted = run(["docker", "exec", FRONT, "cat", "/etc/nginx/nginx.conf"])
-        if rc == 0 and mounted == config and not os.path.exists(pending):
-            return True
-        if fields[2:] == ["dir"]:
-            # Keep the pending file until signalling succeeds, including on retry after interruption.
-            atomic_write(pending, config, 0o644)
-            run(["docker", "exec", FRONT, "nginx", "-t", "-c", "/etc/nginx/pending.conf"], check=True)
-            atomic_write(path, config, 0o644)
-            run(["docker", "exec", FRONT, "nginx", "-s", "reload"], check=True)
-            os.unlink(pending)
-            return True
+    if info.split() == ["true", IMAGES["nginx"]]:
+        if os.path.isfile(path):
+            with open(path) as f:
+                if f.read() == config and not os.path.exists(pending):
+                    return True
+        atomic_write(pending, config, 0o644)
+        run(["docker", "exec", FRONT, "nginx", "-t", "-c", "/etc/nginx/pending.conf"], check=True)
+        atomic_write(path, config, 0o644)
+        run(["docker", "exec", FRONT, "nginx", "-s", "reload"], check=True)
+        os.unlink(pending)
+        return True
     atomic_write(path, config, 0o644)
     run(["docker", "rm", "-f", FRONT])
     run(["docker", "run", "-d", "--name", FRONT, "--restart", "unless-stopped", "--network", "host",
@@ -1079,17 +1084,7 @@ def ensure_docker():
     say("docker", "installed")
 
 
-# ------------------------------------------------------------------ host nodes (deploy-node.sh) and third-party groups
-def host_nodes():
-    """nodes of the one-click host deploy: (protocol, client fragment)"""
-    out = []
-    for proto in HOST_PROTOS:
-        f = read_json(DEPLOY_DIR + "/node.%s.json" % proto)
-        if isinstance(f, dict) and f.get("name"):
-            out.append((proto, f))
-    return out
-
-
+# ------------------------------------------------------------------ third-party groups
 def owners():
     o = read_json(OWNERS, {}) or {}
     return o.get("nodes", {}), o.get("groups", {})
@@ -1320,31 +1315,6 @@ def managed_from_third(name, disc, info):
     return n, ""
 
 
-def managed_from_host(proto, frag):
-    """a deploy-node.sh node as a managed one (same port, name, credentials and certificate)"""
-    ib = (read_json(ROOT + "/etc/homenet-xray/%s.json" % proto, {}) or {}).get("inbounds", [None])[0]
-    if not ib:
-        return None, "the deployed configuration is not readable"
-    ss = ib.get("streamSettings", {})
-    n = {"name": frag["name"], "proto": proto, "region": frag.get("region", "US"), "port": int(frag["port"]), "creds": {}}
-    d = STATE_DIR + "/" + n["name"]
-    if proto == "vless-reality":
-        rs = ss.get("realitySettings", {})
-        n["sni"], n["dest"] = (rs.get("serverNames") or [""])[0], rs.get("dest") or rs.get("target")
-        n["creds"] = {"uuid": ib["settings"]["clients"][0]["id"], "private_key": rs.get("privateKey", ""),
-                      "public_key": frag.get("public_key", ""), "short_id": (rs.get("shortIds") or [""])[0]}
-    elif proto == "vless-ws-tls":
-        n["host"], n["path"], n["transport"] = frag["host"], frag["path"], frag["transport"]
-        n["creds"] = {"uuid": ib["settings"]["clients"][0]["id"]}
-    else:
-        n["sni"] = frag.get("sni") or neutral_host()
-        n["creds"] = {"password": ib["settings"]["clients"][0]["auth"]}
-        c = ss["tlsSettings"]["certificates"][0]
-        copy_pair(ROOT, c["certificateFile"], c["keyFile"], d)
-        n["cert"], n["pin"] = "self", frag["fingerprint"]
-    return n, ""
-
-
 def check_imported(st, n):
     """values read from an original configuration get the same checks as command-line ones"""
     c, p = n.get("creds", {}), n["proto"]
@@ -1370,16 +1340,6 @@ def check_imported(st, n):
 
 
 # ------------------------------------------------------------------ firewall over every HomeNet node (docker + host)
-def our_ports(st):
-    used = ports_in_use(st)
-    for proto, f in host_nodes():
-        try:
-            used.add((int(f["port"]), "udp" if proto in UDP else "tcp"))
-        except (KeyError, ValueError):
-            pass
-    return used
-
-
 # ------------------------------------------------------------------ export (client side)
 def client_node(st, n, server):
     c, p = n["creds"], n["proto"]
@@ -1409,8 +1369,7 @@ def client_node(st, n, server):
 
 def write_export(st, vps_id):
     server = public_ipv4()
-    managed = {n["name"] for n in st["nodes"]}
-    nodes = [dict(f) for p, f in host_nodes() if f["name"] not in managed]
+    nodes = []
     for n in st["nodes"]:
         if n.get("cleanup") == "failed":
             continue
@@ -1531,12 +1490,6 @@ def status_nodes(st):
                     "shared": n["port"] == st["front_port"] and n["proto"] in TLS_SHARED, "source": "docker",
                     "engine": eng, "version": VERSIONS[eng] if n.get("image") == IMAGES[eng] else "outdated",
                     "state": docker_state(n), "group": n.get("group", ""), "actions": acts, "blocked": {}})
-    for proto, f in host_nodes():
-        if f["name"] in managed:
-            continue
-        out.append({"name": f["name"], "protocol": proto, "port": int(f.get("port", 0)), "transport": "udp" if proto in UDP else "tcp",
-                    "shared": False, "source": "host", "engine": "xray", "version": "", "state": unit_state(HOST_UNITS[proto]),
-                    "group": "", "actions": ["edit", "remove", "takeover"], "blocked": {}})
     disc = discovered_nodes()
     onodes, ogroups = owners()
     for name, d in sorted(disc.items()):
@@ -1704,14 +1657,14 @@ def apply_nodes(st, vps_id, changed, before_ports):
         say("front", "tcp/%d" % st["front_port"], "routes=%d" % len(front_routes(st)))
     save_state(st)
     fw_sync(st, before_ports)
-    for port, proto in sorted(our_ports(st) - before_ports):
+    for port, proto in sorted(ports_in_use(st) - before_ports):
         say("cloud_firewall_hint", "%d/%s" % (port, proto))
     write_status(st, vps_id)
     say("exported", write_export(st, vps_id))
 
 
 def fw_sync(st, before):
-    after = our_ports(st)
+    after = ports_in_use(st)
     for port, proto in sorted(after - before):
         k, what = fw_open(port, proto)
         say("firewall", "%s %d/%s %s" % (what, port, proto, k))
@@ -1766,7 +1719,7 @@ def swap_in(st, vps_id, nodes, stop, start, label):
             for x in nodes:
                 shutil.rmtree(node_dir(x), ignore_errors=True)
             die(reason, 4)
-    before = our_ports(st)
+    before = ports_in_use(st)
     stop()
     added = []
     ok = True
@@ -1804,17 +1757,6 @@ def swap_in(st, vps_id, nodes, stop, start, label):
 def takeover(st, vps_id, name):
     """a host node or the whole group of a third-party node into Docker (same names, ports, credentials)"""
     ensure_docker()
-    host = dict(host_nodes())
-    hp = next((p for p, f in host.items() if f["name"] == name), None)
-    if hp:
-        n, reason = managed_from_host(hp, host[hp])
-        if not n:
-            die(reason, 4)
-        unit = HOST_UNITS[hp]
-        n["origin"] = "host:" + hp
-        swap_in(st, vps_id, [n], lambda: (run(["systemctl", "stop", unit], check=True), run(["systemctl", "disable", unit])),
-                lambda: (run(["systemctl", "enable", unit]), run(["systemctl", "start", unit])), "host")
-        return [n["name"]]
     disc = discovered_nodes()
     onodes, ogroups = owners()
     if name not in disc or name not in onodes:
@@ -1862,7 +1804,7 @@ def act_add(st, o, vps_id):
         n["port"] = int(o.get("port", st["front_port"]))
     except ValueError:
         die("invalid port")
-    if any(f["name"] == n["name"] for _, f in host_nodes()) or n["name"] in discovered_nodes():
+    if n["name"] in discovered_nodes():
         die("a node with this name exists")
     if p == "vless-reality":
         n["sni"] = o.get("sni", "")
@@ -1883,7 +1825,7 @@ def act_add(st, o, vps_id):
     n["creds"] = new_creds(n)
     if p == "anytls" and not n.get("sni") and not n.get("host"):
         n["sni"] = neutral_host()
-    before = our_ports(st)
+    before = ports_in_use(st)
     st["nodes"].append(n)
     existed = os.path.isdir(node_dir(n))
     drop = (lambda: None) if existed else (lambda: shutil.rmtree(node_dir(n), ignore_errors=True))
@@ -1898,22 +1840,6 @@ def act_add(st, o, vps_id):
     apply_nodes(st, vps_id, [n], before)
 
 
-def deploy_node(args):
-    """run the one-click host deploy script (uploaded next to this one)"""
-    if not os.path.exists(DEPLOY_SCRIPT):
-        die("the host deploy script is missing on this VPS", 3)
-    if FAKE:
-        with open(ROOT + "/fake-calls.log", "a") as f:
-            f.write("deploy-node.sh " + " ".join(args) + "\n")
-        return
-    r = subprocess.run(["sh", DEPLOY_SCRIPT] + args, capture_output=True, text=True, timeout=140)
-    for line in r.stdout.splitlines()[-6:]:
-        if line.startswith("homenet-deploy: ") and not re.search(r"(?i)key|private|token", line):
-            say("host", line[len("homenet-deploy: "):][:120])
-    if r.returncode != 0:
-        die("the host deploy failed (exit %d)" % r.returncode, 6)
-
-
 def act_edit(st, o, vps_id):
     name = o.get("name", "")
     n = find(st, name)
@@ -1925,7 +1851,7 @@ def act_edit(st, o, vps_id):
         n = find(st, name)
         if not n:
             die("no such node", 3)
-    before = our_ports(st)
+    before = ports_in_use(st)
     m = json.loads(json.dumps(n))
     if "port" in o:
         try:
@@ -1999,7 +1925,7 @@ def act_remove(st, o, vps_id):
     name = o.get("name", "")
     n = find(st, name)
     if n:
-        before = our_ports(st)
+        before = ports_in_use(st)
         stop_node(n)               # dies, keeping the record, when the node may still run
         st["nodes"].remove(n)
         shutil.rmtree(node_dir(n), ignore_errors=True)
@@ -2009,15 +1935,6 @@ def act_remove(st, o, vps_id):
         if gid and gid in st["groups"] and not any(x.get("group") == gid for x in st["nodes"]):
             st["groups"][gid]["state"] = "removed"
         apply_nodes(st, vps_id, [], before)
-        return
-    host = {f["name"]: p for p, f in host_nodes()}
-    if name in host:
-        before = our_ports(st)
-        deploy_node(["--remove", host[name], "--vps-id", vps_id])
-        say("removed", name)
-        fw_sync(st, before)
-        write_status(st, vps_id)
-        say("exported", write_export(st, vps_id))
         return
     disc = discovered_nodes()
     onodes, ogroups = owners()
@@ -2073,23 +1990,10 @@ def act_restore(st, o, vps_id):
             if name in (g.get("member_info") or {}) or name in (g.get("members") or []):
                 gid = cand
                 break
-    if n and n.get("origin", "").startswith("host:"):
-        proto = n["origin"].split(":", 1)[1]
-        unit = HOST_UNITS.get(proto)
-        before = our_ports(st)
-        run(["docker", "rm", "-f", container(n)])
-        st["nodes"].remove(n)
-        shutil.rmtree(node_dir(n), ignore_errors=True)
-        write_front(st)
-        run(["systemctl", "enable", unit])
-        run(["systemctl", "start", unit], check=True)
-        say("restored", name)
-        apply_nodes(st, vps_id, [], before)
-        return
     g = st["groups"].get(gid)
     if not gid or not g:
         die("nothing to restore for this node", 3)
-    before = our_ports(st)
+    before = ports_in_use(st)
     for m in [x for x in st["nodes"] if x.get("group") == gid]:
         run(["docker", "rm", "-f", container(m)])
         st["nodes"].remove(m)
@@ -2105,7 +2009,7 @@ def act_restore(st, o, vps_id):
 def act_upgrade(st, vps_id):
     if any(not is_host(n) for n in st["nodes"]):
         ensure_docker()
-    before = our_ports(st)
+    before = ports_in_use(st)
     for n in st["nodes"]:
         if n.get("cleanup") == "failed":
             say("node", n["name"], "skipped_cleanup_failed")
@@ -2203,7 +2107,7 @@ def remove_disabled_member(st, vps_id, gid, name):
     kept in step; the group entry itself goes only with its last member, so the other
     nodes of the same program keep their rows. Nothing is started and no file is deleted."""
     sg = dict(st["groups"].get(gid) or {})
-    before = our_ports(st)
+    before = ports_in_use(st)
     info = dict(sg.get("member_info") or {})
     info.pop(name, None)
     members = [m for m in (sg.get("members") or []) if m != name]
@@ -2257,7 +2161,7 @@ def reconcile_disabled(st):
 
 def act_list(st, vps_id):
     reconcile_disabled(st)
-    fw_retry(our_ports(st))
+    fw_retry(ports_in_use(st))
     for x in status_nodes(st):
         say("node", x["name"], x["protocol"], x["port"], x["source"], x["state"])
     write_status(st, vps_id)
@@ -2285,6 +2189,10 @@ def main():
         die("another node operation is running", 9)
     try:
         st = load_state()
+        if (any(os.path.lexists(DEPLOY_DIR + "/node.%s.json" % p) for p in OLD_FRAGMENT_PROTOS)
+                or any(n.get("origin", "").startswith("host:") for n in st["nodes"])):
+            die("old one-click host state; migrate or remove with v3.0.3 before managing nodes", 4)
+        require_current_front()
         {"list": lambda: act_list(st, vps_id), "add": lambda: act_add(st, o, vps_id), "edit": lambda: act_edit(st, o, vps_id),
          "remove": lambda: act_remove(st, o, vps_id), "upgrade": lambda: act_upgrade(st, vps_id),
          "takeover": lambda: act_takeover(st, o, vps_id), "front": lambda: act_front(st, o, vps_id),
