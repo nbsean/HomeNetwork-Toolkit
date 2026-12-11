@@ -402,10 +402,11 @@ schedule_verify() {
 verify_renewal() {
 	DST_CRT="$TLS_DIR/$HOST.crt" DST_KEY="$TLS_DIR/$HOST.key"
 	PREV_CRT="$TLS_DIR/.$HOST.crt.prev" PREV_KEY="$TLS_DIR/.$HOST.key.prev"
-	failed=""
+	failed="" checked=0
 	for target in $CONSUMERS; do
 		WS_UNIT=${target%:*} PORT=${target##*:}
 		if owned && tls_ok "$PORT" "$HOST" "$DST_CRT"; then
+			checked=1
 			say "verify: $WS_UNIT serves the new certificate (no restart was needed)"
 			continue
 		fi
@@ -416,6 +417,7 @@ verify_renewal() {
 		fi
 		say "verify: $WS_UNIT did not pass the TLS check; restarting it"
 		if restart_verify; then
+			checked=1
 			say "verify: $WS_UNIT restarted, port $PORT owned, new certificate served"
 		else
 			failed="$failed $target"
@@ -432,7 +434,14 @@ verify_renewal() {
 	mv -f "$PREV_CRT" "$DST_CRT"
 	for target in $failed; do
 		WS_UNIT=${target%:*} PORT=${target##*:}
-		if systemctl is-active --quiet "$WS_UNIT" && owned && tls_ok "$PORT" "$HOST" "$DST_CRT"; then
+		# A failed restart may leave a unit failed. An operator may instead
+		# have stopped it while we checked other consumers. Respect that stop.
+		state=$(systemctl show -p ActiveState --value "$WS_UNIT") || state=unknown
+		case "$state" in
+			active|failed) ;;
+			*) say "previous certificate restored; $WS_UNIT is $state, left untouched"; continue ;;
+		esac
+		if owned && tls_ok "$PORT" "$HOST" "$DST_CRT"; then
 			say "previous certificate restored, $WS_UNIT running"
 		elif restart_verify; then
 			say "previous certificate restored, $WS_UNIT running"
@@ -441,6 +450,9 @@ verify_renewal() {
 		fi
 	done
 	write_state rolled_back
+	# Other consumers may still serve the newer leaf from memory. Give
+	# them their normal hot-reload window before checking the restored pair.
+	if [ "$checked" = 1 ]; then schedule_verify; fi
 	die "managed service failed its TLS check; previous pair restored"
 }
 

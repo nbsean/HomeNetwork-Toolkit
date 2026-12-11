@@ -50,7 +50,11 @@ case "$1" in
     [ -f "$FAKE_LOG/tls-mode-after-restart" ] && mv -f "$FAKE_LOG/tls-mode-after-restart" "$FAKE_LOG/tls-mode"
     case "$2" in homenet-node-*) mkdir -p "$FAKE_LOG/served"; cp "$HOMENET_DEPLOY_ROOT"/etc/homenet-xray/tls/*.crt "$HOMENET_DEPLOY_ROOT"/etc/homenet-xray/tls/*.key "$FAKE_LOG/served/" 2>/dev/null || true ;; esac
     grep -qx "$2" "$FAKE_LOG/started" 2>/dev/null || printf '%s\\n' "$2" >> "$FAKE_LOG/started" ;;
-  show) [ "$2 $3" = "-p MainPID" ] && printf 'MainPID=%s\\n' "$(printf '%s' "$4" | cksum | awk '{print $1}')" ;;
+  show) if [ "$3" = ActiveState ]; then
+      if [ -f "$FAKE_LOG/stopped-during-verification" ]; then echo inactive; else echo active; fi
+      exit 0
+    fi
+    [ "$2 $3" = "-p MainPID" ] && printf 'MainPID=%s\\n' "$(printf '%s' "$4" | cksum | awk '{print $1}')" ;;
   stop|disable|daemon-reload) [ -f "$FAKE_LOG/fail-$1" ] && exit 1; exit 0 ;;
   *) exit 0 ;;
 esac
@@ -505,6 +509,22 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertEqual(self._state()["last_result"], "rolled_back")
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, "etc/homenet-xray/tls"))),
                          [WSTLS_HOST + ".crt", WSTLS_HOST + ".key"])
+
+    def test_stopped_service_is_not_revived_during_rollback(self) -> None:
+        self.assertEqual(self._issue("a", 10).returncode, 0)
+        self._unit_serves_nothing()
+        old = self._read(CRT_REL), self._read(KEY_REL)
+        self._pair("b", 80)
+        self._next("b")
+        self.assertEqual(self._acme("renew").returncode, 0)
+        for marker in ("fail-restart-once", "stopped-during-verification"):
+            open(os.path.join(self.log, marker), "w").close()
+        self._clear("systemctl")
+        res = self._acme("verify")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("inactive, left untouched", res.stdout)
+        self.assertEqual(self._log("systemctl").count("restart " + WS_UNIT), 1)
+        self.assertEqual((self._read(CRT_REL), self._read(KEY_REL)), old)
 
     def test_ownership_check_failure_restores_previous_pair(self) -> None:
         self.assertEqual(self._issue("a", 10).returncode, 0)
