@@ -29,6 +29,11 @@ permissions:
 
 jobs:
   homenet-web:
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [baseline, image]
+        pair: [1, 2, 3, 4, 5]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,11 +69,27 @@ jobs:
           REQUIRE_NODE: '1'
         run: python3 -m unittest discover -s homenet-web/tests -p 'test_*.py' -v
 
+      - name: Install Playwright (pinned lockfile)
+        working-directory: homenet-web/tests/ui
+        if: matrix.arm == 'baseline'
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Playwright
+        working-directory: homenet-web/tests/ui
+        env:
+          CI: '1'
+        if: matrix.arm == 'baseline'
+        run: npx playwright test
+
       - name: Prepare Playwright image
+        if: matrix.arm == 'image'
         run: |
           docker build -t homenet-ui-ci -f scripts/doc-screenshots.Dockerfile homenet-web/tests/ui
 
       - name: Playwright
+        if: matrix.arm == 'image'
         run: |
           mkdir -p homenet-web/tests/ui/test-results
           docker run --rm --network none --shm-size=1g --user "$(id -u):$(id -g)" \
@@ -80,6 +101,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: homenet-web-playwright
+          name: homenet-web-playwright-${{ matrix.arm }}-${{ matrix.pair }}
           path: homenet-web/tests/ui/test-results
           retention-days: 7
