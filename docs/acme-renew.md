@@ -18,7 +18,7 @@
    - 先建节点再签发也可以，首次启动会因缺证书失败，签发后重启该节点即可。
 
 ::: info v3.0.0 变更
-旧版一键部署入口（`deploy-node.sh --protocol ...`、`homenet vps deploy`、`task_start_vps_deploy`）已退役，请统一在控制台「节点管理」新建节点；`deploy-node.sh` 仅保留 `--remove` / `--uninstall` 清理模式。
+旧版一键部署入口（`deploy-node.sh --protocol ...`、`homenet vps deploy`、`task_start_vps_deploy`）已退役，请统一在控制台「节点管理」新建节点。
 :::
 
 ## 用法
@@ -97,7 +97,7 @@ sh acme-renew.sh install-timer
 - ACME 账户与账户私钥留在客户端自己的目录中（如 `~/.acme.sh`、`~/.lego`），**只留在 VPS 上**：脚本从不读取、复制、导出或打印它们。证书私钥只写到上面的 0600 文件中。
 - 锁：与 `deploy-node.sh` 的清理模式共用同一把锁（`/var/lib/homenet-deploy/cleanup.lock`，同样的 mkdir + pid 协议），续期与 `--remove` / `--uninstall` 不会同时进行。
 
-## 清理
+## v3.0.3 的旧节点清理（仅供升级前使用）
 
 - `deploy-node.sh --remove vless-ws-tls` 与 `--uninstall` 会停止、禁用并删除 `homenet-acme-renew.{timer,service}`、状态文件和已安装的 `acme-renew.sh`，**保留**已签发的证书与私钥。
 - 需要连证书一起删除时加 `--purge-tls`（只能与 `--remove vless-ws-tls` 或 `--uninstall` 同用）：删除状态文件记录的域名及已部署配置使用的默认证书对，`tls/` 目录为空时一并删除。

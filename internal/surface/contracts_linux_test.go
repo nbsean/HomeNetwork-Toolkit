@@ -247,7 +247,7 @@ func TestContractsVersionAndDialect(t *testing.T) {
 		{"audit_v4.schema.json", `{"ok":true,"method":"audit_v4","mode":"v4","pass":true,"intent_drift":false,"generation_id":null,"findings":[{"code":"x","severity":"odd","path":""}],"summary":{"fail":0,"warn":0,"info":0}}`},
 		{"task_status.schema.json", `{"ok":true,"method":"task_status","task_id":"t","action":"sync","state":"done","log_tail":[]}`},
 		{"error.schema.json", `{"ok":false,"error":"E_NEW_UNLISTED"}`},
-		{"capabilities.schema.json", `{"acme":"yes","ca_fingerprint":true,"ca_fingerprint_protocols":[],"network_preset":true,"probe_scope":true,"vps_cleanup":true,"vps_protocols":[]}`},
+		{"capabilities.schema.json", `{"acme":"yes","ca_fingerprint":true,"ca_fingerprint_protocols":[],"network_preset":true,"probe_scope":true,"vps_protocols":[]}`},
 	}
 	for i, c := range bad {
 		var v any
@@ -352,7 +352,7 @@ func TestContractsACLGroupsMatchRegisteredMethods(t *testing.T) {
 			seen[m.(string)] = g
 		}
 	}
-	if len(seen) != len(list) || len(seen) != 31 { // v2.3.0: + task_start_vps_nodes; // v2.2.0: + task_start_vps_discover  // v2.1.3: + sub_status, task_start_sub_update  // v2.0.0: - audit, + task_start_data_refresh
+	if len(seen) != len(list) || len(seen) != 30 {
 		t.Fatalf("acl-groups %d methods, backend lists %d", len(seen), len(list))
 	}
 	for m := range list {

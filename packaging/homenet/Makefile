@@ -10,8 +10,6 @@
 #   /usr/bin/homenet (0755)
 #   /usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml (compiler data file,
 #     never embedded)
-#   /usr/share/homenet/vps/deploy-node.sh (0755): the one-click VPS
-#     deploy script, sent to the VPS via Nezha fs.write, never run here.
 #   /usr/share/homenet/vps/acme-renew.sh (0755): the operator-run own-domain
 #     certificate renewal script (v1.3 B3c), copied to the VPS by hand.
 #   /lib/upgrade/keep.d/homenet (0644): keeps /etc/homenet/ across sysupgrade.
@@ -66,7 +64,6 @@ define Package/homenet/install
 	$(INSTALL_DIR) $(1)/usr/share/homenet/openclash
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/share/openclash/HomeNet-v4.skeleton.yaml $(1)/usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml
 	$(INSTALL_DIR) $(1)/usr/share/homenet/vps
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/share/vps/deploy-node.sh $(1)/usr/share/homenet/vps/deploy-node.sh
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/share/vps/acme-renew.sh $(1)/usr/share/homenet/vps/acme-renew.sh
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/share/vps/discover-nodes.sh $(1)/usr/share/homenet/vps/discover-nodes.sh
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/share/vps/node-manager.sh $(1)/usr/share/homenet/vps/node-manager.sh

@@ -75,8 +75,7 @@ var deadlines = map[string]time.Duration{
 	// T-C V2-4: read-only Nezha MCP pull (writes only cache/nezha).
 	"nezha_pull": 90 * time.Second,
 	// T-C V2-5: one-click VPS deploy (MCP fs.write/server.exec + pull).
-	// B4: VPS cleanup (same MCP stages as the deploy, no pull).
-	"vps_cleanup": 300 * time.Second,
+
 	// B3b: router-triggered ACME renew (same MCP stages, no pull).
 	"vps_renew": 300 * time.Second,
 	// v2.2.0: the deploy budget (one upload, one short exec, one read).

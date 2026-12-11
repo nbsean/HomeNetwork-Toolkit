@@ -85,7 +85,7 @@ func rpcdMain(args []string) int {
 			return callMethod(method)
 		case method == "task_status":
 			return callTaskStatus()
-		case method == vpsCleanupMethod || method == vpsRenewMethod || method == vpsDiscoverMethod || method == vpsNodesMethod: // B4, B3b, v2.2.0: same typed parameters + secret pipe
+		case method == vpsRenewMethod || method == vpsDiscoverMethod || method == vpsNodesMethod: // B4, B3b, v2.2.0: same typed parameters + secret pipe
 			return callVPSTask(method)
 		case isTaskMethod(method):
 			return callTaskStart(method)

@@ -22,7 +22,7 @@ import tempfile
 import time
 import unittest
 
-from test_vps_deploy_script import FAKE_XRAY, FAKES, FIXTURE_SCRIPT, SCRIPT, WSTLS_HOST, install_fake_openssl
+from helpers.acme_fixture import FAKE_XRAY, FAKES, FIXTURE_SCRIPT, WSTLS_HOST, install_fake_openssl
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ACME = os.path.join(REPO_ROOT, "vps", "acme-renew.sh")
@@ -119,10 +119,6 @@ class TestAcmeRenew(unittest.TestCase):
 
     def _acme(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(["sh", ACME, *args], env=self._env(), capture_output=True, text=True, timeout=120)
-
-    def _cleanup(self, *args: str) -> subprocess.CompletedProcess:
-        # v3.0.0: cleanup runs the trimmed script under test; the fixture only deploys
-        return subprocess.run(["sh", SCRIPT, *args], env=self._env(), capture_output=True, text=True, timeout=60)
 
     def _deploy(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(["sh", FIXTURE_SCRIPT, *args], env=self._env(), capture_output=True, text=True, timeout=60)
@@ -838,80 +834,6 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("renewal timer installed", res.stdout)
         self.assertTrue(self._exists(TMR_REL))
-
-    # ---- deploy-node.sh cleanup hooks ----
-    def _assert_acme_gone(self) -> None:
-        for rel in (SVC_REL, TMR_REL, STATE_REL, "var/lib/homenet-deploy/acme-renew.sh"):
-            self.assertFalse(self._exists(rel), rel)
-        sc = self._log("systemctl")
-        self.assertIn("stop homenet-acme-renew.timer", sc)
-        self.assertIn("disable homenet-acme-renew.timer", sc)
-        self.assertIn("stop homenet-acme-renew.service", sc)
-        self.assertEqual(self._log("fw"), "", "the firewall is never touched")
-
-    def test_remove_wstls_with_a_pending_check_drops_it(self) -> None:
-        """v2.3.2: removing the node while the one-shot check is armed removes it and the kept previous pair"""
-        self.assertEqual(self._issue("a", 10).returncode, 0)
-        self._sticky()
-        self._pair("b", 80)
-        self._next("b")
-        self.assertEqual(self._acme("renew").returncode, 0)
-        self.assertTrue(self._exists("etc/systemd/system/homenet-acme-verify.timer"))
-        res = self._cleanup("--remove", "vless-ws-tls")
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertFalse(self._exists("etc/systemd/system/homenet-acme-verify.timer"))
-        self.assertFalse(self._exists("etc/systemd/system/homenet-acme-verify.service"))
-        self.assertFalse(self._exists("etc/homenet-xray/tls/." + WSTLS_HOST + ".crt.prev"))
-        self.assertTrue(self._exists(CRT_REL), "issued pair kept")
-    def test_remove_wstls_drops_timer_and_state_keeps_cert(self) -> None:
-        self.assertEqual(self._issue().returncode, 0)
-        crt, key = self._read(CRT_REL), self._read(KEY_REL)
-        self._clear("systemctl")
-        res = self._cleanup("--remove", "vless-ws-tls")
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("certificate renewal timer removed", res.stdout)
-        self._assert_acme_gone()
-        self.assertEqual((self._read(CRT_REL), self._read(KEY_REL)), (crt, key), "issued pair kept")
-        before = self._snapshot()
-        again = self._cleanup("--remove", "vless-ws-tls")
-        self.assertEqual(again.returncode, 0, again.stderr)
-        self.assertEqual(self._snapshot(), before)
-
-    def test_uninstall_drops_timer_and_state_keeps_cert(self) -> None:
-        self.assertEqual(self._issue().returncode, 0)
-        crt = self._read(CRT_REL)
-        self._clear("systemctl")
-        res = self._cleanup("--uninstall")
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self._assert_acme_gone()
-        self.assertEqual(self._read(CRT_REL), crt)
-        self.assertFalse(self._exists("var/lib/homenet-deploy"))
-
-    def test_purge_tls_removes_cert(self) -> None:
-        self.assertEqual(self._issue().returncode, 0)
-        res = self._cleanup("--remove", "vless-ws-tls", "--purge-tls")
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("purged", res.stdout)
-        self._assert_acme_gone()
-        self.assertFalse(self._exists(CRT_REL))
-        self.assertFalse(self._exists(KEY_REL))
-        self.assertFalse(self._exists("etc/homenet-xray/tls"))
-
-    def test_uninstall_purge_tls_removes_everything(self) -> None:
-        self.assertEqual(self._issue().returncode, 0)
-        res = self._cleanup("--uninstall", "--purge-tls")
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertFalse(self._exists("etc/homenet-xray"))
-
-    def test_purge_tls_option_validation(self) -> None:
-        self.assertEqual(self._issue().returncode, 0)
-        before = self._snapshot()
-        for args in (["--remove", "hysteria2", "--purge-tls"], ["--remove", "vless-ws-tls", "--purge-tls", "--purge-tls"],
-                     ["--purge-tls"], ["--protocol", "vless-ws-tls", "--purge-tls"]):
-            with self.subTest(args=args):
-                res = self._cleanup(*args)
-                self.assertEqual(res.returncode, 1, res.stdout)
-        self.assertEqual(self._snapshot(), before)
 
 
 if __name__ == "__main__":

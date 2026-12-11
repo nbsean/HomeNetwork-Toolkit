@@ -129,31 +129,6 @@ doc["nodes_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 即使令牌权限过高，路由器在结构上也只会发出上述 4 个只读工具调用。
 
-## 7. 一键部署（v3.0.0 已退役）
+## 7. 旧版一键节点迁移
 
-> v3.0.0 移除了一键部署的入口：CLI `homenet vps deploy` 与 RPC `task_start_vps_deploy` 都不再提供。新建节点使用控制台的 `task_start_vps_nodes`（Docker 或宿主机方式，见 [vps-nodes.md](vps-nodes.md)）。
->
-> `vps/deploy-node.sh` 仍随包发布，但只保留 `--remove` / `--uninstall` 两个清理模式；路由器删除既有的一键宿主机节点时仍会上传并执行它（`--remove <proto> --vps-id <id>`）。本节其余内容已随入口一起删除。
-
-## 8. 清理旧版一键节点（VPS 侧 `deploy-node.sh --remove` / `--uninstall`）
-
-`deploy-node.sh`（位于 `/var/lib/homenet-deploy/deploy-node.sh`）保留两个清理模式，供路由器删除旧版一键宿主机节点时自动调用，或在 VPS 上手动执行：
-
-### `--remove vless-reality|hysteria2|vless-ws-tls [--vps-id ID]`
-- 精确停止、禁用并删除该协议对应的单个 systemd 单元（仅限 `homenet-xray-reality/hy2/wstls.service`，不用通配符）。
-- 用剩余协议状态原子重建 `nodes.v1.json`（`chmod 600` + `mv`）；移除**最后一个节点时删除导出文件**（schema 要求 1–16 个节点）。
-- 删除该协议的配置、凭据与状态文件；只要仍有其他旧协议存在，共享的 Xray 二进制与目录均保留。
-- **幂等**：协议已不存在时输出 `nothing to remove` 并返回 0，不改任何文件；重复传 `--vps-id` 报错 `duplicate --vps-id`（退出码 1）。
-
-### `--uninstall`
-- 按协议依次执行 `--remove`，再删除共享的旧版托管文件（`/usr/local/lib/homenet-xray/xray*`、导出文件、脚本与状态文件）。
-- 对 `/var/lib/homenet-deploy`、`/etc/homenet-xray`、`/etc/homenet-export`、`/usr/local/lib/homenet-xray` 逐个 `rmdir`（**仅空目录才删除**，有未托管文件时保留并报告，绝不 `rm -rf`）。重复执行返回 0。
-
-### 锁与安全边界
-- **排它锁**：两种清理模式共用 `/var/lib/homenet-deploy/cleanup.lock`（`mkdir` 原子锁目录 + pid 校验；死进程陈旧锁通过原子改名回收，活锁或缺失有效 pid 时直接报错退出）。**任何时候都不要并发运行多个清理**；若极端竞态留下空锁目录导致报错 `no valid pid`，确认无清理进程后执行 `rmdir /var/lib/homenet-deploy/cleanup.lock` 即可。
-- **不动防火墙与其他程序**：从不调用 `ufw` / `nft` / `iptables` / `firewall-cmd`，不触碰非本脚本创建的单元或 `/etc/xray/*`。
-- **仅作用于 VPS**：手动执行 `--remove` / `--uninstall` 不会清理路由器上已导入的节点或缓存，需在控制台删除对应节点后再「检查并生效」。
-
----
-
-本文档以 GPL-3.0-or-later 授权发布。
+请在升级前使用 v3.0.3 完成旧节点清理。当前控制台通过节点管理创建 Docker 或 systemd 节点。核对步骤见 [VPS 节点管理](vps-nodes.md)。

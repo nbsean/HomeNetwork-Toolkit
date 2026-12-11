@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -50,10 +51,6 @@ import (
 
 // Deploy constants.
 const (
-	// RemoteScript is the VPS-side path of the deploy script.
-	RemoteScript = "/var/lib/homenet-deploy/deploy-node.sh"
-	// ScriptRel is the packaged script below the share directory.
-	ScriptRel = "vps/deploy-node.sh"
 	// DeployProtocol is the default protocol (CLI without --protocol).
 	DeployProtocol = "vless-reality"
 	// DeployHy2 is the second protocol: the VPS script generates the
@@ -99,8 +96,7 @@ var (
 )
 
 // DeployRequest is the validated whitelist of the Nezha task methods: node
-// management (`nodes.go`), discovery (`discover.go`), renewal (`renew.go`) and
-// cleanup (`cleanup.go`). The retired one-click deploy mode has no request shape.
+// management (`nodes.go`), discovery (`discover.go`) and renewal (`renew.go`). The retired one-click deploy mode has no request shape.
 type DeployRequest struct {
 	VPSID, Port                                 int
 	Protocol, SNI, Dest, NodeName, Region, Mode string
@@ -155,24 +151,15 @@ func (r DeployRequest) Validate() string {
 		return r.validateDiscover()
 	case NodesMode: // v2.3.0
 		return r.validateNodes(r.Opts())
-	case CleanupRemove, CleanupUninstall:
-		if r.NodeAction != "" || r.NodeArgs != "" {
-			return "mode"
-		}
-		if r.Force {
-			return "force"
-		}
-		return r.validateCleanup()
+
 	}
 	return "mode"
 }
 
 // Params is the task-file form (no credential).
 func (r DeployRequest) Params() map[string]string {
-	p := map[string]string{"vps_id": strconv.Itoa(r.VPSID), "protocol": r.Protocol, "port": strconv.Itoa(r.Port),
-		"sni": r.SNI, "dest": r.Dest, "node_name": r.NodeName, "region": r.Region, "auto_import": strconv.FormatBool(r.AutoImport)}
 	if r.Mode == RenewMode {
-		p["host"], p["force"] = r.Host, strconv.FormatBool(r.Force)
+		return map[string]string{"vps_id": strconv.Itoa(r.VPSID), "mode": r.Mode, "host": r.Host, "force": strconv.FormatBool(r.Force)}
 	}
 	if r.Mode == DiscoverMode { // v2.2.0: vps_id, region, mode only
 		return map[string]string{"vps_id": strconv.Itoa(r.VPSID), "region": r.Region, "mode": r.Mode}
@@ -184,22 +171,13 @@ func (r DeployRequest) Params() map[string]string {
 		}
 		return p
 	}
-	if r.Mode != "" {
-		p["mode"] = r.Mode
-	} else if r.Protocol == DeployWSTLS {
-		p["host"], p["path"], p["transport"] = r.Host, r.Path, r.Transport
-	}
-	return p
+	return nil
 }
 
 // ParseDeployParams reads the task-file form back and re-validates it.
 func ParseDeployParams(p map[string]string) (DeployRequest, bool) {
 	id, e1 := strconv.Atoi(p["vps_id"])
-	port, e2 := strconv.Atoi(p["port"])
-	auto, e3 := strconv.ParseBool(p["auto_import"])
-	r := DeployRequest{VPSID: id, Port: port, Protocol: p["protocol"], SNI: p["sni"], Dest: p["dest"],
-		NodeName: p["node_name"], Region: p["region"], AutoImport: auto, Mode: p["mode"],
-		Host: p["host"], Path: p["path"], Transport: p["transport"]}
+	r := DeployRequest{VPSID: id, Mode: p["mode"]}
 	if r.Mode == DiscoverMode { // v2.2.0
 		d := DeployRequest{VPSID: id, Region: p["region"], Mode: DiscoverMode}
 		return d, e1 == nil && len(p) == 3 && d.Validate() == ""
@@ -216,20 +194,12 @@ func ParseDeployParams(p map[string]string) (DeployRequest, bool) {
 		d := NodesRequest(id, p["action"], opts)
 		return d, e1 == nil && d.Validate() == ""
 	}
-	n := 8
-	if r.Mode == RenewMode {
-		f, err := strconv.ParseBool(p["force"])
-		r.Force, n = f, 10
-		if err != nil {
-			e3 = err
-		}
+	if r.Mode != RenewMode {
+		return DeployRequest{}, false
 	}
-	if r.Mode != "" {
-		n++
-	} else if r.Protocol == DeployWSTLS {
-		n += 3
-	}
-	return r, e1 == nil && e2 == nil && e3 == nil && len(p) == n && r.Validate() == ""
+	force, err := strconv.ParseBool(p["force"])
+	r.Host, r.Force = p["host"], force
+	return r, e1 == nil && err == nil && maps.Equal(p, r.Params()) && r.Validate() == ""
 }
 
 // shellQuote single-quotes s for /bin/sh.
@@ -241,7 +211,6 @@ func renderCommand(r DeployRequest) (string, bool) {
 	if r.Validate() != "" {
 		return "", false
 	}
-	q := shellQuote
 	switch r.Mode {
 	case RenewMode:
 		return renewCommand(r), true
@@ -249,10 +218,7 @@ func renderCommand(r DeployRequest) (string, bool) {
 		return discoverCommand(r), true
 	case NodesMode: // v2.3.0
 		return nodesCommand(r), true
-	case CleanupUninstall:
-		return "exec '" + RemoteScript + "' --uninstall", true
-	case CleanupRemove:
-		return "exec '" + RemoteScript + "' --remove " + q(r.Protocol) + " --vps-id " + q(strconv.Itoa(r.VPSID)), true
+
 	}
 	// v3.0.0: unreachable through Validate (the deploy mode is gone); kept as a
 	// defensive false so a future mode cannot fall back to a deploy command.
@@ -303,10 +269,7 @@ type DeployOutcome struct {
 	ResultCode, Reason string
 	Stage              int
 	Data               map[string]any
-	// Cleanup is the typed model behind Data of a successful cleanup
-	// (results.go); nil otherwise.
-	Cleanup *CleanupResult
-	Renew   *RenewResult // a successful renew (B3b); nil otherwise
+	Renew              *RenewResult // a successful renew (B3b); nil otherwise
 }
 
 func deployFail(stage int, reason string) DeployOutcome {
@@ -372,7 +335,7 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 	if s.Req.Mode == RenewMode {
 		return renewDone(d.out)
 	}
-	return s.cleanupDone(d.out)
+	return deployFail(3, "request")
 }
 
 func (s DeploySpec) budget() (budget, time.Duration) {
@@ -562,9 +525,6 @@ type execResult struct {
 	TimedOut bool   `json:"timed_out"`
 }
 
-// doneMarker is the script's last stdout line on success.
-const doneMarker = "homenet-deploy: done"
-
 // exec is stage 3: the constant template through /bin/sh -c.
 func (d *deployer) exec(ctx context.Context, id int, cmd string) string {
 	var r execResult
@@ -696,4 +656,17 @@ func (s DeploySpec) logf(line string) {
 	if s.Log != nil {
 		s.Log(line)
 	}
+}
+
+func (r DeployRequest) stage3() string {
+	if r.Mode == RenewMode {
+		return "stage 3: remote renew finished"
+	}
+	if r.Mode == DiscoverMode {
+		return "stage 3: remote discovery finished (read-only)"
+	}
+	if r.Mode == NodesMode {
+		return "stage 3: remote node operation finished"
+	}
+	return ""
 }

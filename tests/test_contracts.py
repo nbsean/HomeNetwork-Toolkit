@@ -167,7 +167,7 @@ class TestNoVersionEquality(unittest.TestCase):
                     "2 == status.contract", "r['contract'] === 2", "if (x.contract_max==3)"):
             self.assertTrue(version_equality(bad), bad)
         for ok in ("S.status.contract_max >= 3", "typeof st.contract_max === 'number'", "contract: r.contract",
-                   "caps.vps_cleanup === true", "st.contract == null ? '-' : st.contract"):
+                   "caps.vps_nodes === true", "st.contract == null ? '-' : st.contract"):
             self.assertEqual(version_equality(ok), [], ok)
 
 
@@ -235,7 +235,7 @@ class TestErrorCodeEnum(unittest.TestCase):
         emitted, schema = emitted_error_codes(REPO), schema_error_codes()
         self.assertEqual(sorted(emitted - schema), [], "emitted but not in contracts/error.schema.json")
         self.assertEqual(sorted(schema - emitted), [], "in the schema but never emitted by production code")
-        self.assertGreaterEqual(len(emitted), 15)
+        self.assertGreaterEqual(len(emitted), 14)
 
     def test_guard_catches_planted_code(self) -> None:
         import tempfile

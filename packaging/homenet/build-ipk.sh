@@ -22,16 +22,12 @@ PKG_DEPENDS=""
 
 # "<mode> <destination path> <repo source | @BINARY@>"
 # v2.0.0: no shell scripts run on the router (no Depends: bash).
-# vps/deploy-node.sh (T-C V2-5) is only ever
-# pushed to a VPS through Nezha fs.write; the router never runs it.
-# vps/acme-renew.sh (v1.3 B3c) is shipped beside it for the operator to copy
-# to the VPS; the router never runs or pushes it. The two
+# VPS management and renewal scripts run only on the managed VPS. The two
 # usr/share/doc/homenet/ entries ship the GPL text and the notices of the Go
 # standard library and go-yaml statically linked into the binary.
 MANIFEST="
 0755 usr/bin/homenet @BINARY@
 0644 usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml openclash/HomeNet-v4.skeleton.yaml
-0755 usr/share/homenet/vps/deploy-node.sh vps/deploy-node.sh
 0755 usr/share/homenet/vps/acme-renew.sh vps/acme-renew.sh
 0755 usr/share/homenet/vps/discover-nodes.sh vps/discover-nodes.sh
 0755 usr/share/homenet/vps/node-manager.sh vps/node-manager.sh

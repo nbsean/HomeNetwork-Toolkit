@@ -19,7 +19,7 @@ import (
 
 func TestActionLockNamesDistinct(t *testing.T) {
 	seen := map[string]bool{"task.lock": true}
-	for _, a := range []string{"vps_cleanup", "vps_renew", "vps_discover", "vps_nodes"} {
+	for _, a := range []string{"vps_renew", "vps_discover", "vps_nodes"} {
 		n := actionLockNames[a]
 		if n == "" || seen[n] {
 			t.Fatalf("%s lock %q missing or shared", a, n)
@@ -27,11 +27,11 @@ func TestActionLockNamesDistinct(t *testing.T) {
 		seen[n] = true
 	}
 	t.Setenv("HOMENET_RUN_DIR", filepath.Join(t.TempDir(), "run"))
-	d, err := lockAction("vps_cleanup")
+	d, err := lockAction("vps_nodes")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lockAction("vps_cleanup"); err != errActionBusy {
+	if _, err := lockAction("vps_nodes"); err != errActionBusy {
 		t.Fatalf("second cleanup lock: %v", err)
 	}
 	c, err := lockAction("vps_renew") // a different action is not blocked
@@ -40,7 +40,7 @@ func TestActionLockNamesDistinct(t *testing.T) {
 	}
 	c.Close()
 	d.Close()
-	if f, err := lockAction("vps_cleanup"); err != nil {
+	if f, err := lockAction("vps_nodes"); err != nil {
 		t.Fatalf("released lock: %v", err)
 	} else {
 		f.Close()
@@ -55,7 +55,7 @@ func TestVPSTaskActionLockHeldSettlesActionBusy(t *testing.T) {
 	dir := vdPanel(t, b, goodDeployWhoami(), goodExec())
 	os.MkdirAll(b.run, 0o700)
 	for _, c := range []struct{ method, lock, params, code string }{
-		{"task_start_vps_cleanup", "vps-cleanup.lock", js(t, vcParams(nil)), "VPS_CLEANUP_FAILED"},
+		{"task_start_acme_renew", "vps-renew.lock", js(t, arParams(nil)), "VPS_RENEW_FAILED"},
 	} {
 		holder, err := platform.TryLockFile(filepath.Join(b.run, c.lock))
 		if err != nil {

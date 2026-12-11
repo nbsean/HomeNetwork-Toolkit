@@ -10,7 +10,7 @@ module.exports = function (ApiError) {
   function createMockTransport() {
     const CAPS_V13 = {
       vps_protocols: ['hy2', 'vless-reality', 'vless-ws-cdn', 'vless-xhttp-cdn'],
-      vps_cleanup: true,
+
       acme: true,
       probe_scope: ['all', 'self', 'airports'],
       network_preset: ['standard', 'weak'],
@@ -95,7 +95,7 @@ module.exports = function (ApiError) {
         E_VALIDATION: ['字段校验失败', { path: 'self_pools[1].via' }],
         E_INVALID_PARAM: ['参数非法', { param: 'params' }],
         E_NOT_FOUND: ['对象不存在', { ref: method }],
-        E_CONFIRM: ['需要显式确认', { need: 'confirm' }]
+
       };
       const m = map[f];
       return m ? new ApiError(f, m[0], m[1]) : null;
@@ -213,12 +213,6 @@ module.exports = function (ApiError) {
         { phase: '读取白名单服务器', log: '[nezha] server.list 3 · whitelist 3' },
         { phase: '刷新缓存', log: '[nezha] lkg cache updated' }], final_phase: '拉取完成',
         result: () => ({ servers: 3 }), onDone: () => { nezha.lkg_at = '2026-12-03 11:02'; } }),
-      task_start_vps_cleanup: (p) => ({ duration_ms: 3000, timeout_s: 300, sim_scale: 10, steps: [
-        { phase: '核对 VPS ID 与模式', log: '[cleanup] vps=#' + p.vps_id + ' mode=' + p.mode },
-        { phase: p.mode === 'uninstall' ? '停止并卸载服务与二进制' : '停止服务并移除配置', log: '[cleanup] ' + p.mode + ' done' },
-        { phase: '回读状态', log: '[cleanup] firewall untouched · router nodes untouched' }],
-        final_phase: '清理完成', result: () => ({ removed: true, router_nodes_left: ['vps' + p.vps_id + '_*'] }),
-        onDone: () => { const v = nezha.vps.find(x => x.id === p.vps_id); if (v) v.managed = []; } }),
       task_start_acme_renew: () => ({ duration_ms: 2400, timeout_s: 180, sim_scale: 10, steps: [
         { phase: 'HTTP-01 质询', log: '[acme] challenge for ' + acme.domain },
         { phase: '安装证书并重载', log: '[acme] cert installed · reload ok' }],
@@ -254,7 +248,7 @@ module.exports = function (ApiError) {
     const MUTATIONS = {
       intent_set: (p) => {
         if (pendingTx) throw new ApiError('E_PENDING_TX', '存在未提交的事务', { tx: pendingTx });
-        if (p.expected_generation && p.expected_generation !== generation) throw new ApiError('E_CONFIRM', '运行代际已变化，请刷新后重试', { need: 'refresh' });
+        if (p.expected_generation && p.expected_generation !== generation) throw new ApiError('E_STALE', '运行代际已变化，请刷新后重试', { need: 'refresh' });
         intent = clone(p.intent);
         return { saved: true, warnings: relaySpof(intent) ? ['relay_spof'] : [] };
       },
@@ -265,7 +259,7 @@ module.exports = function (ApiError) {
       },
       secret_delete: (p) => { if (secrets[p.ref]) secrets[p.ref].configured = false; return { ref: p.ref, configured: false }; },
       inbound_rotate: (p) => {
-        if (p.confirm !== p.listener) throw new ApiError('E_CONFIRM', '需要输入 listener ID 确认', { need: 'listener' });
+        if (p.confirm !== p.listener) throw new ApiError('E_INVALID_PARAM', '需要输入 listener ID 确认', { need: 'listener' });
         return { listener: p.listener, rotated: true, needs_apply: true };
       },
       inbound_export: (p) => {
@@ -285,7 +279,7 @@ module.exports = function (ApiError) {
 
     function requireCap(method, params) {
       if (backend === 'v13') return;
-      const v13only = { task_start_vps_cleanup: 1, task_start_acme_renew: 1 };
+      const v13only = { task_start_acme_renew: 1 };
       if (v13only[method]) throw new ApiError('E_NOT_FOUND', 'method not found on this backend', { ref: method });
       if (method === 'secret_set' && params.ref === 'nezha.ca_fingerprint') throw new ApiError('E_INVALID_PARAM', 'unknown ref', { param: 'ref' });
     }
@@ -324,11 +318,8 @@ module.exports = function (ApiError) {
             lastProbeAt = now();
           }
           if (method === 'task_start_apply') {
-            if (Array.isArray(params.ack) === false && relaySpof(intent)) throw new ApiError('E_CONFIRM', '存在 relay_spof 告警，需要 ack', { need: 'ack', warnings: ['relay_spof'] });
-            if (relaySpof(intent) && params.ack.indexOf('relay_spof') < 0) throw new ApiError('E_CONFIRM', '需要确认 relay_spof', { need: 'ack', warnings: ['relay_spof'] });
-          }
-          if (method === 'task_start_vps_cleanup' && String(params.confirm) !== String(params.vps_id)) {
-            throw new ApiError('E_CONFIRM', '确认的 VPS ID 不一致', { need: 'vps_id' });
+            if (Array.isArray(params.ack) === false && relaySpof(intent)) throw new ApiError('E_INVALID_PARAM', '存在 relay_spof 告警，需要 ack', { need: 'ack', warnings: ['relay_spof'] });
+            if (relaySpof(intent) && params.ack.indexOf('relay_spof') < 0) throw new ApiError('E_INVALID_PARAM', '需要确认 relay_spof', { need: 'ack', warnings: ['relay_spof'] });
           }
           if (Object.keys(tasks).some(k => !tasks[k].done && now() - tasks[k].started < tasks[k].plan.duration_ms)) {
             throw new ApiError('E_BUSY', '另一个任务正在运行');

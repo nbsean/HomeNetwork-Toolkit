@@ -46,22 +46,12 @@ var v2Records = map[string]string{
 // callSet is baseCalls plus every method and parameter shape
 // that is answered without starting a task.
 func callSet() [][2]string {
-	pat := `"deploy_pat":"nzp_` + `CALLSET00000abcdefgh"`
 	out := baseCalls()
 	out = append(out, [][2]string{
 		{"task_start_probe", `{"scope":"bogus"}`}, {"task_start_probe", `{"scope":"all","groups":"Proxies"}`},
 		{"task_start_probe", `{"groups":"a,b,c,d,e"}`}, {"task_start_probe", `{"groups":""}`},
 		{"task_start_probe", `{"groups":"a/b"}`}, {"task_start_probe", `{"scope":"active","x":"1"}`},
 		{"task_start_apply", `{"generation_id":"g4-20261128T010203Z-aaaaaaaa"}`},
-		{"task_start_vps_cleanup", `{"vps_id":7,"mode":"remove","protocol":"hysteria2","confirm":"07",` + pat + `}`},
-		{"task_start_vps_cleanup", `{"vps_id":7,"mode":"purge","confirm":"7",` + pat + `}`},
-		{"task_start_vps_cleanup", `{"vps_id":7,"mode":"uninstall","protocol":"hysteria2","confirm":"7",` + pat + `}`},
-		{"task_start_vps_cleanup", `{"vps_id":7,"mode":"remove","confirm":"7",` + pat + `}`},
-		{"task_start_vps_cleanup", `{"vps_id":7,"mode":"remove","protocol":"anytls","confirm":"7",` + pat + `}`},
-		{"task_start_vps_cleanup", `{"vps_id":8,"mode":"uninstall","confirm":"8",` + pat + `}`},
-		{"task_start_vps_cleanup", `{"vps_id":7,"mode":"uninstall","confirm":"7","sni":"",` + pat + `}`},
-		{"task_start_vps_cleanup", `{"vps_id":7,"mode":"uninstall","confirm":"7","deploy_pat":"nzp_short"}`},
-		{"task_start_vps_cleanup", `{}`},
 	}...)
 	for _, id := range []string{"bbbbbbb1", "bbbbbbb2", "bbbbbbb3", "bbbbbbb4", "bbbbbbb6"} {
 		out = append(out, [2]string{"task_status", `{"task_id":"` + v2TaskID + id + `"}`})

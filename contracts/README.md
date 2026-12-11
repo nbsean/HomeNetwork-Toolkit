@@ -45,7 +45,7 @@ The reply schemas are **permissive for additive fields**: their objects keep `ad
 // a reply without a valid envelope is malformed (never read as data)
 if (!r.envelope || r.envelope.v !== 1 || r.envelope.ok !== (r.ok !== false)) throw malformed();
 // features are detected through capabilities
-if (st.capabilities && st.capabilities.vps_cleanup === true) showCleanup();
+if (st.capabilities && st.capabilities.vps_nodes === true) showNodes();
 ```
 
 Rules:

@@ -140,9 +140,9 @@ fi
 grep -q '尚未由 HomeNet 管理' "$SFIX/out-un.txt" || { echo "FAIL: unmanaged refusal text"; cat "$SFIX/out-un.txt"; exit 1; }
 echo "== gate 5: no router-side shell script except the four VPS scripts; no /bin/bash reference in the binary"
 awk '$2 ~ /\.sh$/ {print $1, $2, $3}' "$TMP/manifest.txt" > "$TMP/sh-pkg.txt"
-printf '%s\n' "0755 ${SHARE_PREFIX}vps/deploy-node.sh vps/deploy-node.sh" "0755 ${SHARE_PREFIX}vps/acme-renew.sh vps/acme-renew.sh" "0755 ${SHARE_PREFIX}vps/discover-nodes.sh vps/discover-nodes.sh" "0755 ${SHARE_PREFIX}vps/node-manager.sh vps/node-manager.sh" > "$TMP/sh-want.txt"
+printf '%s\n' "0755 ${SHARE_PREFIX}vps/acme-renew.sh vps/acme-renew.sh" "0755 ${SHARE_PREFIX}vps/discover-nodes.sh vps/discover-nodes.sh" "0755 ${SHARE_PREFIX}vps/node-manager.sh vps/node-manager.sh" > "$TMP/sh-want.txt"
 diff -u "$TMP/sh-want.txt" "$TMP/sh-pkg.txt" || { echo "FAIL: the only packaged scripts must be the four VPS scripts"; exit 1; }
-for vs in deploy-node.sh acme-renew.sh discover-nodes.sh node-manager.sh; do
+for vs in acme-renew.sh discover-nodes.sh node-manager.sh; do
   VPS_INST="$IROOT/${SHARE_PREFIX}vps/$vs"
   [ -f "$VPS_INST" ] || { echo "FAIL: $VPS_INST not installed"; exit 1; }
   [ "$(stat -c '%a' "$VPS_INST")" = "755" ] || { echo "FAIL: $VPS_INST mode is not 0755"; exit 1; }

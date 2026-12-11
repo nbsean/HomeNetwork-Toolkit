@@ -12,7 +12,6 @@
     "ca_fingerprint_protocols",
     "network_preset",
     "probe_scope",
-    "vps_cleanup",
     "vps_protocols"
   ],
   "properties": {
@@ -22,7 +21,6 @@
     "network_preset": { "type": "boolean" },
     "probe_scope": { "type": "boolean" },
     "smart_toggle": { "type": "boolean", "description": "v1.5.0: intent general.smart_core (on | off) is accepted; apply sets smart_enable / auto_smart_switch / core_type together" },
-    "vps_cleanup": { "type": "boolean" },
     "web_config": { "type": "boolean", "description": "v1.5.0: web_config / web_config_set manage the homenet-web console instance (enable + port)" },
     "adopt": { "type": "boolean", "description": "v1.6.0: adopt_preview returns the redacted adoption report of the active OpenClash configuration" },
     "rule_sets": { "type": "boolean", "description": "v1.6.0: intent rule_sets[] and RULE-SET / business-group custom rule targets" },

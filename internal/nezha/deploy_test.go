@@ -70,7 +70,7 @@ func (p *deployPanel) call(ctx context.Context, url string, tok, body []byte, lo
 		p.wrote, _ = req.Params.Args["path"].(string)
 		// S2-A: only the staging names are ever written; the final paths
 		// are reached through the stage 3 mv -f alone.
-		if long || (p.wrote != RemoteScript+StageSuffix && p.wrote != RemoteAcme+StageSuffix && p.wrote != RemoteDiscover+StageSuffix && p.wrote != RemoteNodes+StageSuffix) || req.Params.Args["mode"] != "0700" {
+		if long || (p.wrote != RemoteAcme+StageSuffix && p.wrote != RemoteDiscover+StageSuffix && p.wrote != RemoteNodes+StageSuffix) || req.Params.Args["mode"] != "0700" {
 			return toolErr(req.ID), nil
 		}
 		sum := ScriptSHA256([]byte(c))
@@ -101,12 +101,12 @@ func goodDeployPanel() *deployPanel {
 	return &deployPanel{
 		whoami: map[string]any{"scopes": []string{"nezha:server:exec", "nezha:server:write"}, "server_ids": []int{7}},
 		tools:  []string{"meta.whoami", "fs.write", "server.exec", "fs.read"},
-		exec:   execResult{ExitCode: 0, Out: "homenet-deploy: port 443 listening\n" + doneMarker + "\n"},
+		exec:   execResult{ExitCode: 0, Out: "homenet-deploy: port 443 listening\n" + nodesDone + "\n"},
 	}
 }
 
 type deployRun struct {
-	out      DeployOutcome
+	out DeployOutcome
 	pat []byte
 	dp  *deployPanel
 	ro  *panel
@@ -149,4 +149,12 @@ func mustCmd(t *testing.T, r DeployRequest) string {
 		t.Fatal("render")
 	}
 	return c
+}
+
+func runPanelTask(t *testing.T, r DeployRequest, dp *deployPanel) (DeployOutcome, []byte) {
+	t.Helper()
+	pat := []byte(deployTok)
+	out := Deploy(context.Background(), DeploySpec{Req: r, PAT: pat, Script: []byte("#!/bin/sh\necho ok\n"), Call: dp.call,
+		Pull: PullSpec{URL: testURL, Whitelist: []int{7}}})
+	return out, pat
 }

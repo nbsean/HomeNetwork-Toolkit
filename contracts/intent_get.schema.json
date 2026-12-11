@@ -67,7 +67,6 @@
         "ca_fingerprint_protocols": { "type": "array", "items": { "type": "string" } },
         "network_preset": { "type": "boolean" },
         "probe_scope": { "type": "boolean" },
-        "vps_cleanup": { "type": "boolean" },
         "vps_protocols": { "type": "array", "items": { "type": "string" } }
       },
       "additionalProperties": true

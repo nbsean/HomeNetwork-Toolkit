@@ -157,7 +157,7 @@ test('mock transport: wire-shaped audit_v4, error codes and capability names', a
   const a = await t.invoke('audit_v4');
   assert.strictEqual(C.check('audit_v4.schema.json', Object.assign({ ok: true, method: 'audit_v4' }, a)), '');
   const codes = C.set['error.schema.json'].$defs.code.enum;
-  for (const f of ['E_BUSY', 'E_PENDING_TX', 'E_RATE_LIMIT', 'E_VALIDATION', 'E_INVALID_PARAM', 'E_NOT_FOUND', 'E_CONFIRM', 'E_AUTH']) {
+  for (const f of ['E_BUSY', 'E_PENDING_TX', 'E_RATE_LIMIT', 'E_VALIDATION', 'E_INVALID_PARAM', 'E_NOT_FOUND', 'E_AUTH']) {
     t.setFault(f);
     if (f === 'E_AUTH') await t.login('root', 'pw');
     const e = await t.invoke('status').then(() => null, (x) => x);
