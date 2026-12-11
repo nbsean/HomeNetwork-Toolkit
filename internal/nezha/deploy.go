@@ -296,12 +296,16 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 	ctx, cancel := context.WithTimeout(ctx, total)
 	defer cancel()
 	d := &deployer{call: s.Call, url: url, tok: s.PAT, log: s.logf, path: s.Req.remote(), done: s.Req.done()}
+	var permissionLog func(string)
+	if s.Req.Mode == NodesMode && s.Req.NodeAction == "list" {
+		permissionLog = s.Log
+	}
 	steps := []struct {
 		need time.Duration
 		run  func() string
 		done string
 	}{
-		{needPreflight, func() string { return d.preflight(ctx, s.Req.VPSID, s.Req.Mode == DiscoverMode) },
+		{needPreflight, func() string { return d.preflight(ctx, s.Req.VPSID, s.Req.Mode == DiscoverMode, permissionLog) },
 			"stage 1: deploy token limited to vps " + strconv.Itoa(s.Req.VPSID) + " with exec+write scope"},
 		{needUpload, func() string {
 			return d.upload(ctx, s.Req.VPSID, s.Script)
@@ -418,7 +422,24 @@ func (d *deployer) tool(ctx context.Context, name string, args map[string]any, o
 // preflight is stage 1. read (v2.3.2, discovery): stage 4 reads the result
 // with fs.read, so the panel must list it and the token must hold
 // nezha:server:read; checked here before anything runs on the VPS.
-func (d *deployer) preflight(ctx context.Context, id int, read bool) string {
+func (d *deployer) preflight(ctx context.Context, id int, read bool, logf func(string)) string {
+	start := time.Now()
+	reason := d.checkScope(ctx, id, read)
+	if logf != nil {
+		logf("permission check: token scope " + strconv.FormatInt(time.Since(start).Milliseconds(), 10) + " ms")
+	}
+	if reason != "" {
+		return reason
+	}
+	start = time.Now()
+	reason = d.checkTools(ctx, read)
+	if logf != nil {
+		logf("permission check: available tools " + strconv.FormatInt(time.Since(start).Milliseconds(), 10) + " ms")
+	}
+	return reason
+}
+
+func (d *deployer) checkScope(ctx context.Context, id int, read bool) string {
 	var w whoami
 	if err := d.tool(ctx, "meta.whoami", map[string]any{}, &w, false); err != nil {
 		return "whoami_" + FailClass(err)
@@ -429,6 +450,10 @@ func (d *deployer) preflight(ctx context.Context, id int, read bool) string {
 	if read && !scopeHas(w.Scopes, scopeRead) {
 		return "pat_scope_insufficient"
 	}
+	return ""
+}
+
+func (d *deployer) checkTools(ctx context.Context, read bool) string {
 	raw, err := d.rpc(ctx, "tools/list", map[string]any{}, false)
 	if err != nil {
 		return "tools_list_" + FailClass(err)

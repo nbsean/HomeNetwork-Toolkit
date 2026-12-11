@@ -4,6 +4,7 @@ package nezha
 
 import (
 	"context"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -132,5 +133,34 @@ func TestNodesRunUploadsScriptAndParsesClosedResult(t *testing.T) {
 	if out := Deploy(context.Background(), DeploySpec{Req: nr("list"), PAT: []byte(deployTok), Script: []byte("#!/bin/sh\n"), Call: dp.call,
 		Pull: PullSpec{URL: testURL, Whitelist: []int{7}}, ListStage: record}); out.ResultCode != DeployFailed || out.Stage != 3 || !slices.Equal(stages, []int{1, 2, 3}) {
 		t.Fatalf("wrong marker accepted: %+v", out)
+	}
+}
+
+func TestListPermissionTimings(t *testing.T) {
+	for _, denied := range []bool{false, true} {
+		panel := goodDeployPanel()
+		if denied {
+			panel.whoami["server_ids"] = []int{}
+		}
+		var timings []string
+		logf := func(message string) {
+			if strings.HasPrefix(message, "permission check:") {
+				timings = append(timings, message)
+			}
+		}
+		out := Deploy(context.Background(), DeploySpec{
+			Req: nr("list"), PAT: []byte(deployTok), Script: []byte("#!/bin/sh\n"),
+			Call: panel.call, Pull: PullSpec{URL: testURL, Whitelist: []int{7}}, Log: logf,
+		})
+		if len(timings) == 0 || !regexp.MustCompile(`^permission check: token scope [0-9]+ ms$`).MatchString(timings[0]) {
+			t.Fatal("missing or unexpected scope timing")
+		}
+		if denied {
+			if out.Reason != "pat_scope_unbounded" || len(timings) != 1 || slices.Contains(panel.calls, "tools/list") {
+				t.Fatal("continued after failed authorization")
+			}
+		} else if out.ResultCode != NodesOK || len(timings) != 2 || !regexp.MustCompile(`^permission check: available tools [0-9]+ ms$`).MatchString(timings[1]) {
+			t.Fatal("missing or unexpected tool timing")
+		}
 	}
 }
