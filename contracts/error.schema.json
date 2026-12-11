@@ -37,7 +37,7 @@
       "type": "string",
       "enum": [
         "E_BUSY",
-        "E_CONFIRM",
+
         "E_CONFLICT",
         "E_INTERNAL",
         "E_INVALID_PARAM",

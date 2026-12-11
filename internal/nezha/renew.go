@@ -75,7 +75,7 @@ func (r DeployRequest) remote() string {
 	case NodesMode: // v2.3.0
 		return RemoteNodes
 	}
-	return RemoteScript
+	return ""
 }
 
 // ScriptPath is the packaged script (below the share directory) of the
@@ -89,7 +89,7 @@ func (r DeployRequest) ScriptPath() string {
 	case NodesMode: // v2.3.0
 		return NodesScriptRel
 	}
-	return ScriptRel
+	return ""
 }
 
 func (r DeployRequest) done() string {
@@ -101,7 +101,7 @@ func (r DeployRequest) done() string {
 	case NodesMode: // v2.3.0
 		return nodesDone
 	}
-	return doneMarker
+	return ""
 }
 
 // renewDone parses the script's single result line; only closed tokens,

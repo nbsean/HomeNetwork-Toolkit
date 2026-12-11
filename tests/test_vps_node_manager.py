@@ -787,7 +787,7 @@ exit 1
 
     def test_vps_scripts_are_printable_ascii(self) -> None:
         """the router uploads only printable ASCII scripts (nezha.scriptOK)"""
-        for name in ("node-manager.sh", "deploy-node.sh", "discover-nodes.sh", "acme-renew.sh"):
+        for name in ("node-manager.sh", "discover-nodes.sh", "acme-renew.sh"):
             with open(os.path.join(ROOT, "vps", name), "rb") as f:
                 data = f.read()
             bad = [i for i, c in enumerate(data) if c >= 0x7f or (c < 0x20 and c not in (9, 10))]

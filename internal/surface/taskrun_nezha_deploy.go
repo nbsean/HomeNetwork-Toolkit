@@ -29,16 +29,15 @@ func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
 		clear(pat)
 		return nil, false
 	}
-	verb, action, failed := "cleanup", vpsActionOf(req.Mode), "VPS_CLEANUP_FAILED"
+	action := vpsActionOf(req.Mode)
+	var verb, failed string
 	if action == "" { // v3.0.0: retired one-click deploy / unknown mode
 		clear(pat)
 		return nil, false
 	}
-	switch vpsActionOf(req.Mode) {
+	switch action {
 	case "vps_renew": // B3b: its own lock only (a deploy or CLI deploy may run beside it)
 		verb, action, failed = "renew", "vps_renew", "VPS_RENEW_FAILED"
-	case "vps_cleanup":
-		verb, action, failed = "cleanup", "vps_cleanup", "VPS_CLEANUP_FAILED"
 	case "vps_discover": // v2.2.0: its own lock only (reads; writes one export file)
 		verb, action, failed = "discover", "vps_discover", "VPS_DISCOVER_FAILED"
 	case "vps_nodes": // v2.3.0
@@ -59,14 +58,6 @@ func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
 			code = 1
 			fmt.Fprintf(log, "[homenet][ERR] vps %s: stage %d failed (%s)\n", verb, out.Stage, out.Reason)
 			out.ResultCode = failed
-		} else if out.Cleanup != nil {
-			// B4: router-side imported nodes are never deleted; count them.
-			n := routerNodesLeft(req.VPSID, req.Protocol) // "" for uninstall: every node
-			out.Cleanup.RouterNodesLeft = &n
-			if n > 0 {
-				out.Cleanup.Hint = "delete_router_nodes_in_luci"
-			}
-			out.Data = out.Cleanup.Data()
 		} else if names := removedOf(out); len(names) > 0 && out.ResultCode == nezha.NodesOK {
 			// v2.3.0: nodes deleted or disabled on the VPS leave the router too
 			// (vault + intent, same lock and write order; check-and-apply still needed)
@@ -85,35 +76,6 @@ func vpsDeployAction(params map[string]string, pat []byte) (task.Action, bool) {
 		}
 		return task.Result{ExitCode: code, ResultCode: out.ResultCode, Reason: out.Reason, Data: out.Data}
 	}, true
-}
-
-// routerNodesLeft counts the intent self_nodes imported from this VPS (ids
-// derived from the cached export's node names). With protocol set (B1
-// carry-over: `--remove <protocol>`) only the cached export nodes of that
-// protocol count; "" (uninstall) counts every node of the VPS.
-func routerNodesLeft(id int, protocol string) int {
-	st, _ := nezha.LoadState(platform.EtcDir())
-	v, _ := st.Find(id)
-	l := readCfgView().Loaded
-	if v.Export == nil || !l.Valid {
-		return 0
-	}
-	return countRouterNodes(l.Doc, id, v.Export.Nodes, protocol)
-}
-
-// countRouterNodes is the pure count of routerNodesLeft.
-func countRouterNodes(doc map[string]any, id int, export []nezha.NodeMeta, protocol string) int {
-	n := 0
-	nodes, _ := doc["self_nodes"].([]any)
-	for _, x := range nodes {
-		m, _ := x.(map[string]any)
-		for _, e := range export {
-			if (protocol == "" || e.Protocol == protocol) && m["id"] == nezha.NodeID(id, e.Name) {
-				n++
-			}
-		}
-	}
-	return n
 }
 
 // renewPins returns the ca_sha256 pins of the router's imported

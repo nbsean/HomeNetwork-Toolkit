@@ -26,7 +26,7 @@ func TestRenewValidateParamsAndTemplate(t *testing.T) {
 		{rn("acme.example.com", false), "host"},
 		{DeployRequest{VPSID: 7, Mode: RenewMode, Protocol: DeployWSTLS}, "protocol"},
 		{DeployRequest{VPSID: 7, Mode: RenewMode, Port: 443}, "mode"},
-		{DeployRequest{VPSID: 7, Mode: CleanupUninstall, Force: true}, "force"},
+		{DeployRequest{VPSID: 7, Mode: "uninstall", Force: true}, "mode"},
 		{DeployRequest{VPSID: 0, Mode: RenewMode}, "vps_id"},
 	} {
 		if got := c.r.Validate(); got != c.want {
@@ -41,7 +41,7 @@ func TestRenewValidateParamsAndTemplate(t *testing.T) {
 			t.Fatalf("%q", c)
 		}
 		back, ok := ParseDeployParams(r.Params())
-		if !ok || back != r || len(r.Params()) != 11 {
+		if !ok || back != r || len(r.Params()) != 4 {
 			t.Fatalf("%+v %v", back, ok)
 		}
 	}
@@ -50,7 +50,7 @@ func TestRenewValidateParamsAndTemplate(t *testing.T) {
 	if _, ok := ParseDeployParams(p); ok {
 		t.Fatal("bad force accepted")
 	}
-	if rn("", false).ScriptPath() != AcmeScriptRel || (DeployRequest{}).ScriptPath() != ScriptRel {
+	if rn("", false).ScriptPath() != AcmeScriptRel || (DeployRequest{}).ScriptPath() != "" {
 		t.Fatal("script path")
 	}
 }
@@ -61,7 +61,7 @@ func TestRenewDeployUploadsAcmeScriptAndParsesResult(t *testing.T) {
 	dp.exec.Out = "homenet-acme: certificate for edge.example.com installed\n" +
 		"homenet-acme: renew_result: renewed host=edge.example.com not_after=2027-03-01T00:00:00Z chain_sha256=" + leaf + "," + ca + ",zz\n" +
 		"homenet-acme: done\n"
-	out, pat := runCleanup(t, rn("", false), dp)
+	out, pat := runPanelTask(t, rn("", false), dp)
 	if out.ResultCode != RenewOK || out.Renew == nil || !zeroed(pat) || dp.wrote != RemoteAcme+StageSuffix {
 		t.Fatalf("%+v", out)
 	}
@@ -89,12 +89,12 @@ func TestRenewDeployUploadsAcmeScriptAndParsesResult(t *testing.T) {
 	// the deploy marker is not the renew marker; a missing result line fails
 	for _, o := range []string{"homenet-deploy: done\n", "homenet-acme: done\n"} {
 		dp.exec.Out = o
-		if out, _ := runCleanup(t, rn("", false), dp); out.ResultCode != DeployFailed || out.Stage != 3 {
+		if out, _ := runPanelTask(t, rn("", false), dp); out.ResultCode != DeployFailed || out.Stage != 3 {
 			t.Fatalf("%q: %+v", o, out)
 		}
 	}
 	dp.exec.Out = "homenet-acme: renew_result: bogus not_after=$(id) host=A.b\nhomenet-acme: done\n"
-	out, _ = runCleanup(t, rn("", false), dp)
+	out, _ = runPanelTask(t, rn("", false), dp)
 	if d := out.Renew.Data(); d["last_result"] != "unknown" || d["not_after"] != nil || out.Renew.Host != "" || d["renewed"] != false {
 		t.Fatalf("%v", d)
 	}

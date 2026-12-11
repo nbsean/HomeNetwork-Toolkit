@@ -43,7 +43,7 @@ function reset(over) {
 
 const ENV = (method, body) => Object.assign({ ok: true, method: method, envelope: { v: 1, ok: true, code: 'ok' } }, body);
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['vless-ws-tls'], network_preset: true,
-	probe_scope: true, smart_toggle: true, vps_cleanup: true, web_config: true, vps_protocols: ['hysteria2', 'vless-reality'] };
+	probe_scope: true, smart_toggle: true, web_config: true, vps_protocols: ['hysteria2', 'vless-reality'] };
 
 function homenet(method) {
 	switch (method) {
