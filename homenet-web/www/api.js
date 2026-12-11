@@ -502,7 +502,7 @@
       task_id: t.task_id, action: t.action, wire_state: t.state,
       state: TASK_STATE[t.state] || 'failed',
       phase: running ? (logs.length ? String(logs[logs.length - 1]).replace(/^\[[^\]]*\]\s*/, '') : STATE_ZH[t.state]) : STATE_ZH[t.state] || t.state,
-      elapsed_s: elapsed, timeout_s: deadline, log_tail: logs,
+      list_stage_ms: t.list_stage_ms || [], elapsed_s: elapsed, timeout_s: deadline, log_tail: logs,
       result_code: t.result_code || null, reason: t.reason || null, generation_id: t.generation_id || null,
       wire_result: t.result || null
     };
@@ -711,7 +711,7 @@
         return invoke(method, wire).then(r => viewMutation(method, r));
       },
       subscribeTask(taskId, onUpdate, opts) {
-        if (typeof transport.subscribe === 'function') return transport.subscribe(taskId, onUpdate);
+        if (!opts?.poll && typeof transport.subscribe === 'function') return transport.subscribe(taskId, onUpdate);
         const every = (opts && opts.interval_ms) || 1000;
         const t0 = Date.now();
         let stopped = false;

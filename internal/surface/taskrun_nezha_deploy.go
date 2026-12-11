@@ -115,7 +115,8 @@ func runVPSDeploy(ctx context.Context, req nezha.DeployRequest, pat []byte, logf
 		return nezha.DeployOutcome{ResultCode: nezha.DeployFailed, Reason: "script_missing"}
 	}
 	out := nezha.Deploy(ctx, nezha.DeploySpec{
-		Req: req, PAT: pat, Script: script, Call: deployCaller, Log: logf,
+		ListStage: func(stage int) { task.BeginListStage(ctx, stage) },
+		Req:       req, PAT: pat, Script: script, Call: deployCaller, Log: logf,
 		Pull: nezha.PullSpec{Etc: etc, URL: cfg.URL, Token: cfg.Token, Whitelist: cfg.Whitelist, Tools: cfg.Tools,
 			Call: nezhaCaller, Log: logf},
 	})

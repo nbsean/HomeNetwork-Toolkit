@@ -434,6 +434,7 @@
   }
 
   async function logout() {
+    rememberList(null);
     try { await api.logout(); } catch (_) { /* ignore */ }
     if (S.taskUnsub) { S.taskUnsub(); S.taskUnsub = null; }
     if (H.subPollStop) H.subPollStop();   /* v2.4.5: stop the subscription status poll */
@@ -486,6 +487,7 @@
 
   /* ---------------------------------------------------------------- 6. data loading */
   async function loadAll() {
+    resumeList();
     try {
       const [st, ig] = await Promise.all([api.getStatus(), api.getIntent()]);
       S.status = st;
@@ -538,18 +540,49 @@
   function secretOf(ref) { return S.secrets.find(s => s.ref === ref) || { ref: ref, configured: false }; }
 
   /* ---------------------------------------------------------------- 7. task banner (template component) */
+  // Keep only the opaque task ID on the current history entry, including the LuCI host on reload.
+  function listHistory() {
+    try { return window.top.history; } catch (_) { return window.history; }
+  }
+  function rememberList(id) {
+    try {
+      const history = listHistory();
+      const entry = Object.assign({}, history.state);
+      if (id) entry.homenetListTask = id; else delete entry.homenetListTask;
+      history.replaceState(entry, '');
+    } catch (_) {}
+  }
+  function resumeList() {
+    let id;
+    try { id = listHistory().state?.homenetListTask; } catch (_) { return; }
+    if (!S.activeTask && /^t-\d{8}T\d{6}Z-[0-9a-f]{8}$/.test(id)) followTask('读取服务器节点情况', 'task_start_vps_nodes', {task_id:id}, {}, true);
+  }
   function runTask(title, method, params, opts) {
     opts = opts || {};
-    return api.startTask(method, params).then((r) => {
+    return api.startTask(method, params).then(r => {
+      const list = method === 'task_start_vps_nodes' && params.action === 'list';
+      rememberList(list ? r.task_id : null);
+      followTask(title, method, r, opts, list);
+      return r;
+    });
+  }
+  function followTask(title, method, r, opts, list) {
       if (S.taskUnsub) S.taskUnsub();
       S.activeTask = { id: r.task_id, title: title, method: method, phase: '已提交', state: 'running', wire: 'queued',
-        elapsed: 0, timeout: 0, logs: [], logExpanded: false, result: null, note: null };
+        list, stages: [], elapsed: 0, timeout: 0, logs: [], logExpanded: false, result: null, note: null };
       renderTaskBanner(); renderDirtyBar(); lockTaskButtons();
       S.taskUnsub = api.subscribeTask(r.task_id, (snap, err) => {
-        if (err) { showError(err); return; }
-        const t = S.activeTask; if (!t) return;
+        const t = S.activeTask; if (!t || t.id !== r.task_id) return;
+        if (err) {
+          if (!list) { showError(err); return; }
+          t.phase = err.code === 'E_TRANSPORT' ? '连接中断，等待重连' : '无法读取任务状态';
+          if (err.code !== 'E_TRANSPORT') { rememberList(null); t.state = 'failed'; t.statusUnknown = true; S.taskUnsub = null; }
+          renderTaskBanner(); lockTaskButtons(); return;
+        }
+        t.stages = snap.list_stage_ms || [];
         t.phase = snap.phase; t.state = snap.state; t.wire = snap.wire_state;
-        t.elapsed = snap.elapsed_s; t.timeout = snap.timeout_s; t.logs = snap.log_tail;
+        if (list && snap.state === 'running') t.phase = snap.wire_state === 'queued' ? '排队中' : '执行中';
+        t.elapsed = list ? Math.round(t.stages.reduce((a,b)=>a+b,0)/1000) : snap.elapsed_s; t.timeout = snap.timeout_s; t.logs = snap.log_tail;
         if (snap.state !== 'running') {
           t.result = snap.result;
           t.reason = snap.reason; t.result_code = snap.result_code;
@@ -567,9 +600,7 @@
         }
         renderTaskBanner(); renderDirtyBar(); lockTaskButtons();
         if (opts.onUpdate) opts.onUpdate(snap);
-      });
-      return r;
-    });
+      }, list ? { poll: true } : undefined);
   }
 
   /* v2.4.x: a running task shows an indeterminate bar (the router reports no progress, only the
@@ -595,13 +626,25 @@
             (t.state !== 'running' ? '<button type="button" class="btn ghost sm" id="btnDismissTask">关闭</button>' : '') +
           '</div>' +
         '</div>' +
+        (t.list ? '<ol class="task-stages">' + ['检查权限','上传并校验脚本','VPS 执行','取回结果'].map((label,i) => {
+          const ms = t.stages[i], last = i === t.stages.length-1;
+          if (ms == null) return '<li>' + label + ' · 未开始</li>';
+          let state = '完成';
+          if (last) {
+            if (t.statusUnknown) state = '状态未知';
+            else if (t.state === 'running') state = '进行中';
+            else if (t.state !== 'ok') state = '失败';
+            else if (t.result?.router_synced === false) state = '未同步';
+          }
+          return '<li>' + label + ' · ' + state + ' · ' + (ms / 1000).toFixed(2) + ' 秒</li>';
+        }).join('')+'</ol>' : '') +
         (run ? '<div class="task-progress-track"><div class="task-progress-fill"></div></div>' : '') +
         (n && n.items.length ? '<div class="notice ' + n.cls + ' task-note" id="taskNote"><ul>' + n.items.map(x => '<li' + (x.bad ? ' class="bad"' : (x.warn ? ' class="warn"' : '')) + '>' + esc(x.text) + '</li>').join('') + '</ul></div>' : '') +
         (t.logExpanded ? '<div class="task-log-tail">' + esc(t.logs.join('\n')) + '</div>' : '') +
       '</div>';
     $('btnToggleTaskLog').addEventListener('click', () => { t.logExpanded = !t.logExpanded; renderTaskBanner(); });
     const d = $('btnDismissTask');
-    if (d) d.addEventListener('click', () => { S.activeTask = null; renderTaskBanner(); });
+    if (d) d.addEventListener('click', () => { rememberList(null); S.activeTask = null; renderTaskBanner(); });
   }
   /* v2.4.x: a lasting summary of a finished task in the banner (until closed); items: [{ text, bad }] */
   function setTaskNote(items, taskId) {
@@ -944,10 +987,11 @@
     e.preventDefault();
     const r = a.getAttribute('href').replace(/^#\/?/, '');
     S.route = ROUTES[r] ? r : 'overview';   /* route in place; a srcdoc document does not reliably fire hashchange */
-    try { history.replaceState(null, '', '#/' + S.route); } catch (_) { /* about:srcdoc may refuse */ }
+    try { history.replaceState(history.state, '', '#/' + S.route); } catch (_) { /* about:srcdoc may refuse */ }
     closeModal(); render(); window.scrollTo(0, 0);
   });
   window.addEventListener('hashchange', () => {
+    if (S.activeTask?.list) rememberList(S.activeTask.id);
     S.route = parseHash().route;
     closeModal();
     render();

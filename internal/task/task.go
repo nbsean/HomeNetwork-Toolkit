@@ -112,6 +112,7 @@ func newID(now time.Time) (string, error) {
 
 // Record is the task file (0600, tmp→fsync→rename).
 type Record struct {
+	ListStageMS     []int64           `json:"list_stage_ms,omitempty"`
 	SchemaVersion   int               `json:"schema_version"`
 	TaskID          string            `json:"task_id"`
 	Action          string            `json:"action"`
