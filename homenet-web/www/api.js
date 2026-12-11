@@ -716,23 +716,43 @@
         const t0 = Date.now();
         let stopped = false;
         let timer = null;
+        const page = typeof document === 'undefined' ? null : document;
+        let pending = false;
+        function stop() {
+          stopped = true;
+          clearTimeout(timer);
+          if (page) page.removeEventListener('visibilitychange', visibilityChanged);
+        }
+        function schedule() {
+          if (!stopped) timer = setTimeout(tick, page && page.hidden ? Math.max(2000, every) : every);
+        }
+        function visibilityChanged() {
+          clearTimeout(timer);
+          if (pending || stopped) return;
+          if (page.hidden) schedule();
+          else tick();
+        }
         async function tick() {
-          if (stopped) return;
+          if (stopped || pending) return;
+          pending = true;
           try {
             const s = viewTask(await invoke('task_status', { task_id: taskId }), t0);
             if (stopped) return;
-            if (s.state !== 'running') stopped = true;
+            if (s.state !== 'running') stop();
             onUpdate(s, null);
             if (stopped) return;
           } catch (e) {
             if (stopped) return;
             onUpdate(null, e);
-            if (e.code !== 'E_TRANSPORT') { stopped = true; return; }
+            if (e.code !== 'E_TRANSPORT') stop();
+          } finally {
+            pending = false;
+            schedule();
           }
-          timer = setTimeout(tick, every);
         }
+        if (page) page.addEventListener('visibilitychange', visibilityChanged);
         tick();
-        return function unsubscribe() { stopped = true; if (timer) clearTimeout(timer); };
+        return stop;
       }
     };
   }

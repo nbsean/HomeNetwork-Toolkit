@@ -36,21 +36,40 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   ui-audit:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Look for a successful dev audit of the identical source tree
+        id: previous
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          parent=$(git rev-parse --verify 'HEAD^2') || exit 0
+          [[ $(git rev-parse 'HEAD^{tree}') == "$(git rev-parse "$parent^{tree}")" ]] || exit 0
+          endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/ui-audit.yml/runs"
+          run=$(gh api "$endpoint?branch=dev&event=push&head_sha=$parent&status=success&per_page=1" --jq '.workflow_runs[0].id // empty') || exit 0
+          [[ $run =~ ^[0-9]+$ ]] || exit 0
+          echo "hit=true" >> "$GITHUB_OUTPUT"
+          echo "Identical source passed the [dev UI audit]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run)." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.previous.outputs.hit != 'true'
         with:
           node-version: '22.12.0'
 
       - name: Install QA dependencies (pinned lockfile)
+        if: steps.previous.outputs.hit != 'true'
         working-directory: tests/ui
         run: npm ci --no-audit --no-fund
 
       - name: Install Chromium
+        if: steps.previous.outputs.hit != 'true'
         working-directory: tests/ui
         run: npx playwright install --with-deps chromium
 
@@ -62,6 +81,7 @@ jobs:
       # (tests/ui/stub/server.js serves htdocs/luci-static/resources) then
       # serves the stripped payload.
       - name: Build luci-app-homenet IPK and assert a test-free payload
+        if: steps.previous.outputs.hit != 'true'
         run: |
           set -eu
           out="$RUNNER_TEMP/ipk"
@@ -86,6 +106,7 @@ jobs:
           echo "IPK_SIZE: $(stat -c%s "$ipk") B, data.tar.gz $(stat -c%s "$x/outer/data.tar.gz") B, www payload $(find "$x/data/www" -type f -exec cat {} + | wc -c) B"
 
       - name: Reproducible luci-app-homenet IPK (second build, same sha256)
+        if: steps.previous.outputs.hit != 'true'
         run: |
           set -eu
           a=$(ls "$RUNNER_TEMP"/ipk/*.ipk)
@@ -97,6 +118,7 @@ jobs:
           echo "IPK_REPRODUCIBLE: $(sha256sum < "$a" | cut -d' ' -f1) $(stat -c%s "$a") B"
 
       - name: Stripped payload - node --check, token equivalence, attribution
+        if: steps.previous.outputs.hit != 'true'
         run: |
           set -eu
           www="$RUNNER_TEMP/ipk-x/data/www"
@@ -112,6 +134,7 @@ jobs:
           node scripts/check-luci-strip.js luci-app-homenet/htdocs "$www"
 
       - name: Serve the stripped IPK payload to the UI audit
+        if: steps.previous.outputs.hit != 'true'
         run: |
           set -eu
           res=luci-app-homenet/htdocs/luci-static/resources
@@ -123,13 +146,14 @@ jobs:
           echo "PLAYWRIGHT_ON_STRIPPED: $(git diff --name-only -- "$res" | wc -l) htdocs files replaced by the IPK payload"
 
       - name: Run Playwright UI audit (stripped IPK payload)
+        if: steps.previous.outputs.hit != 'true'
         working-directory: tests/ui
         env:
           CI: '1'
         run: npx playwright test
 
       - name: Upload screenshots
-        if: always()
+        if: always() && steps.previous.outputs.hit != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-audit-screenshots
@@ -140,7 +164,7 @@ jobs:
           retention-days: 14
 
       - name: Upload Playwright HTML report
-        if: always()
+        if: always() && steps.previous.outputs.hit != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-audit-playwright-report
