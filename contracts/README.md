@@ -9,7 +9,7 @@ This directory is the one place the clients (`luci-app-homenet`, `homenet-web`) 
 | `intent_get.schema.json` | `intent_get` reply: envelope, `secrets_meta`, the static `capabilities` tables plus the feature keys. The intent document itself is validated by the backend and is only typed here. |
 | `audit_v4.schema.json` | `audit_v4` reply (`mode`: `v4` / `unmanaged` / `invalid`) and the shared finding shape `{code, severity, path}` |
 | `render_report.schema.json` | `render_report` summary fields (`generation_id`, `can_apply`, `findings`, `diff`, hashes) |
-| `task_status.schema.json` | `task_status` result (state set, result / warn_codes / attribution) |
+| `task_status.schema.json` | `task_status` result (state set, result / warn_codes / attribution). For VPS node listing, optional `list_stage_ms` gives elapsed milliseconds for each started stage in order: preflight, upload and hash check, execution, result retrieval. The last entry is provisional while running. |
 | `task_accepted.schema.json` | the immediate `task_start_*` acceptance (`state: queued`) |
 | `capabilities.schema.json` | the feature map |
 | `envelope.schema.json` | the mandatory result envelope (top-level `envelope` on every rpcd reply and CLI JSON document that carries `ok`): `{v: 1, ok, code: "ok" \| E_*, detail_code?, path?}`. Strict (`additionalProperties: false`), closed code sets; also the `state` code set used inside bodies. |

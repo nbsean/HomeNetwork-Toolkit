@@ -24,6 +24,7 @@
     "result_code": { "type": ["string", "null"] },
     "reason": { "type": ["string", "null"] },
     "generation_id": { "type": ["string", "null"] },
+    "list_stage_ms": { "type": "array", "maxItems": 4, "items": { "type": "integer", "minimum": 0 } },
     "log_tail": { "type": "array", "items": { "type": "string" } },
     "result": { "type": "object" },
     "warn_codes": { "type": "array", "items": { "type": "string" } },

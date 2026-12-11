@@ -30,6 +30,14 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
+      - name: Exercise the installer offline with BusyBox
+        run: |
+          if ! command -v busybox >/dev/null; then sudo apt-get update && sudo apt-get install -y busybox; fi
+          BUSYBOX="$(command -v busybox)" busybox ash tests/test-installer-fallback.sh
+
+      - name: Verify package versions and installation examples
+        run: python3 scripts/release-version.py
+
       - name: Bash & Python syntax check
         run: bash tests/test-syntax.sh
 
