@@ -2189,7 +2189,7 @@ def main():
         die("another node operation is running", 9)
     try:
         st = load_state()
-        if (any(os.path.lexists(DEPLOY_DIR + "/node.%s.json" % p) for p in HOST_PROTOS)
+        if (any(os.path.lexists(DEPLOY_DIR + "/node.%s.json" % p) for p in OLD_FRAGMENT_PROTOS)
                 or any(n.get("origin", "").startswith("host:") for n in st["nodes"])):
             die("old one-click host state; migrate or remove with v3.0.3 before managing nodes", 4)
         require_current_front()
