@@ -42,8 +42,7 @@ var windDown = map[string]time.Duration{
 	// T-C V2-5: the deploy writes nothing live on the router (cache files,
 	// and under auto_import the .cfg.lock-held secrets/intent writes, each
 	// atomic); settled at the deadline like the pull.
-	// B4: the cleanup writes nothing on the router at all.
-	"vps_cleanup": 0,
+
 	// B3b: the renew writes nothing on the router either.
 	"vps_renew": 0,
 	// v2.2.0: the discovery writes nothing on the router but its cache file.

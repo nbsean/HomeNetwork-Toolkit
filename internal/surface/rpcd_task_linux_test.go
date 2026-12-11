@@ -146,8 +146,8 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var m map[string]map[string]any                                 // T-C V2-1: values may be int / table
-	if err := json.Unmarshal(out, &m); err != nil || len(m) != 31 { // v2.3.0: + task_start_vps_nodes; // v2.2.0: + task_start_vps_discover (31)  // v2.1.3: + sub_status, task_start_sub_update (30)  // v2.0.0: - audit, + task_start_data_refresh (28)  // v1.6.0 PR D: 26 -> 28  // v1.6.0 PR C: 25 -> 26  // v1.5.0 PR L: 23 -> 25 // T-C V2-1: 8 -> 13  // T-C V2-2: 13 -> 15  // T-C V2-3: 15 -> 17  // T-C V2-4: 17 -> 20  // T-C V2-5: 20 -> 21  // B4: 21 -> 22  // v1.3 B3b: 22 -> 23
+	var m map[string]map[string]any // T-C V2-1: values may be int / table
+	if err := json.Unmarshal(out, &m); err != nil || len(m) != 30 {
 		t.Fatalf("list: %s", out)
 	}
 	if m["task_start_rollback"]["snapshot"] != "string" || m["task_status"]["task_id"] != "string" || len(m["task_start_rollback"]) != 1 || len(m["task_status"]) != 1 {
@@ -159,7 +159,7 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 	if _, has := m["audit"]; has { // v2.0.0: the v3 audit RPC is removed
 		t.Fatalf("audit still registered: %s", out)
 	}
-	for _, k := range []string{"status", "snapshots", "task_start_sync"} { // T-C V2-2: task_start_apply now has an optional generation_id (asserted below)
+	for _, k := range []string{"status", "snapshots", "task_start_sync"} { // T-C V2-2: task_start_apply requires a generation_id (asserted below)
 		if v, ok := m[k]; !ok || len(v) != 0 {
 			t.Fatalf("%s signature: %s", k, out)
 		}
@@ -186,8 +186,6 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		"nezha_status":          {},                                                 // T-C V2-4
 		"task_start_nezha_pull": {},                                                 // T-C V2-4
 		"nezha_import":          {"vps_id": isInt, "nodes": isArr, "source": isStr}, // T-C V2-4; v2.2.0: + source
-
-		"task_start_vps_cleanup": {"vps_id": isInt, "mode": isStr, "protocol": isStr, "confirm": isStr, "deploy_pat": isStr}, // B4
 
 		"task_start_acme_renew": {"vps_id": isInt, "host": isStr, "force": func(v any) bool { return v == true }, "deploy_pat": isStr}, // v1.3 B3b
 	}
@@ -241,11 +239,15 @@ func TestPendingTxBlocksNonRollback(t *testing.T) {
 	b := newRPCBox(t)
 	os.WriteFile(filepath.Join(b.bdir, "tx-state.json"), []byte("{}\n"), 0o600)
 	for _, m := range []string{"task_start_probe", "task_start_sync", "task_start_apply"} {
-		b.wantErr(m, "{}", "E_PENDING_TX")
+		args := "{}"
+		if m == "task_start_apply" {
+			args = `{"generation_id":"g4-20000101T000000Z-00000000"}`
+		}
+		b.wantErr(m, args, "E_PENDING_TX")
 	}
 	os.Remove(filepath.Join(b.bdir, "tx-state.json"))
 	os.WriteFile(filepath.Join(b.bdir, "pending"), []byte("x\n"), 0o600)
-	b.wantErr("task_start_apply", "null", "E_PENDING_TX")
+	b.wantErr("task_start_apply", `{"generation_id":"g4-20000101T000000Z-00000000"}`, "E_PENDING_TX")
 	m, raw, _ := b.call("task_start_rollback", "")
 	if m["ok"] != true {
 		t.Fatalf("rollback must be allowed with pending: %s", raw)
@@ -278,6 +280,7 @@ func TestRollbackTaskRoundTrip(t *testing.T) {
 
 func TestBusyWhileTaskActive(t *testing.T) {
 	b := newRPCBox(t)
+	gen := b.stageForApply()
 	os.MkdirAll(b.run, 0o700)
 	holder, err := platform.TryLockFile(filepath.Join(b.run, "task.lock"))
 	if err != nil {
@@ -285,7 +288,11 @@ func TestBusyWhileTaskActive(t *testing.T) {
 	}
 	defer holder.Close()
 	for m := range taskStartActions {
-		b.wantErr(m, "{}", "E_BUSY")
+		args := "{}"
+		if m == "task_start_apply" {
+			args = js(t, map[string]string{"generation_id": gen})
+		}
+		b.wantErr(m, args, "E_BUSY")
 	}
 	if ents, _ := os.ReadDir(filepath.Join(b.run, "tasks")); len(ents) != 0 {
 		t.Fatal("BUSY must not write task files")

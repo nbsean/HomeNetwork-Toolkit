@@ -73,7 +73,7 @@ func newRestoreBox(t *testing.T) *restoreBox {
 }
 
 func (b *restoreBox) restore() (string, int) {
-	_, stderr, code := safeRestoreOutcome(b.bdir, b.arch, b.rroot, false, true)
+	_, stderr, code := safeRestoreOutcome(b.bdir, b.arch, b.rroot, false)
 	return stderr, code
 }
 

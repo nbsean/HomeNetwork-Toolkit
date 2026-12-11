@@ -38,7 +38,7 @@ func vdParams(extra map[string]any) map[string]any {
 }
 
 func repoScript(t *testing.T) []byte {
-	b, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(nezha.ScriptRel)))
+	b, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(nezha.NodesScriptRel)))
 	if err != nil {
 		t.Fatal(err)
 	}

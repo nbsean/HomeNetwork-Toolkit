@@ -12,7 +12,7 @@
 set -eu
 
 PKG_NAME=luci-app-homenet
-PKG_VERSION=3.0.2
+PKG_VERSION=4.0.0
 PKG_RELEASE=1
 PKG_ARCH=all
 
@@ -121,7 +121,7 @@ installed_size=$(gzip -dc "$work_dir/data.tar.gz" | wc -c | tr -d ' ')
 cat > "$ctrl_dir/control" <<EOF
 Package: $PKG_NAME
 Version: $PKG_VERSION-$PKG_RELEASE
-Depends: luci-base, rpcd, homenet (>= 2.1.0)
+Depends: luci-base, rpcd, homenet (>= 4.0.0)
 Source: luci-app-homenet
 License: GPL-3.0-or-later
 Section: luci

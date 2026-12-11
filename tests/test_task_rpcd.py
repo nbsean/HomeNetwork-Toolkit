@@ -148,6 +148,11 @@ class Box:
             time.sleep(0.01)
         return st
 
+    def stage(self):
+        subprocess.run([BIN, "sync"], env=self.env, check=True, capture_output=True)
+        result, _ = self.call("render_report")
+        return result["generation_id"]
+
     def tasks(self) -> list[str]:
         d = os.path.join(self.run, "tasks")
         return sorted(os.listdir(d)) if os.path.isdir(d) else []
@@ -159,6 +164,7 @@ class Box:
 def sleeping_task(tc: unittest.TestCase, box: Box) -> str:
     """A sync whose core version probe (core stub) blocks: the runner stays running."""
     box.managed()
+    box.stage()
     _w(os.path.join(box.bin, "core"), "#!/bin/sh\nsleep 50\n", 0o755)
     m, _ = box.call("task_start_sync", "")
     tc.assertTrue(m["ok"], m)
@@ -195,7 +201,8 @@ class TestTaskRpcdNegatives(unittest.TestCase):
             st = box.wait(tid, lambda s: s["state"] == "running")
             self.assertFalse(st["stale"])
             for method in ("task_start_probe", "task_start_sync", "task_start_apply", "task_start_rollback"):
-                r, _ = box.call(method, "{}")
+                args = {"generation_id": box.call("render_report")[0]["generation_id"]} if method == "task_start_apply" else {}
+                r, _ = box.call(method, json.dumps(args))
                 self.assertEqual((r["ok"], r["code"]), (False, "E_BUSY"), r)
             pid = _running_runner_pid(box, tid)
             os.kill(pid, signal.SIGKILL)
@@ -207,7 +214,8 @@ class TestTaskRpcdNegatives(unittest.TestCase):
                 self.assertEqual(r["code"], "E_INVALID_PARAM", (bad, r))
             _w(os.path.join(box.bdir, "tx-state.json"), "{}\n")
             for method in ("task_start_probe", "task_start_sync", "task_start_apply"):
-                r, _ = box.call(method, "{}")
+                args = {"generation_id": box.call("render_report")[0]["generation_id"]} if method == "task_start_apply" else {}
+                r, _ = box.call(method, json.dumps(args))
                 self.assertEqual(r["code"], "E_PENDING_TX", r)
             r, _ = box.call("task_start_rollback", json.dumps({"snapshot": snap}))
             self.assertTrue(r["ok"], r)
@@ -384,6 +392,9 @@ class TestTaskRpcdSessionInjection(unittest.TestCase):
             box = self._box(base)
             seen = []
             for method, params in [(m, None) for m in self.START] + [("task_start_rollback", {"snapshot": self.SNAP})]:
+                if method == "task_start_apply":
+                    box.managed()
+                    params = {"generation_id": box.stage()}
                 m, p = self._start(box, method, _session(params, canary))
                 self.assertEqual((m["ok"], m["state"], m["method"]), (True, "queued", method), m)
                 self._assert_no_canary(method + " start stdout/stderr", p.stdout + p.stderr, canary)

@@ -35,7 +35,7 @@ func taskRunMain(args []string) int {
 	}
 	defer clear(secret)
 	resolve := func(action string, params map[string]string) (task.Action, bool) {
-		if action == "vps_cleanup" || action == "vps_renew" || action == "vps_discover" || action == "vps_nodes" { // no txn
+		if action == "vps_renew" || action == "vps_discover" || action == "vps_nodes" { // no txn
 			s := secret
 			secret = nil
 			if vpsActionOf(params["mode"]) != action {

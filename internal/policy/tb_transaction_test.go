@@ -266,7 +266,7 @@ func (f *tbEngineFixture) create(t *testing.T, minMiB int) Result {
 
 func (f *tbEngineFixture) restore(t *testing.T, arch string, dry bool) (string, string, int) {
 	t.Helper()
-	return safeRestoreOutcome(f.bdir, arch, f.rroot, dry, true)
+	return safeRestoreOutcome(f.bdir, arch, f.rroot, dry)
 }
 
 // 1) test_safe_restore_rejects_empty_sha_and_legacy_under_require_manifest
@@ -285,7 +285,7 @@ func TestTB_SafeRestore_RejectsEmptySHAAndLegacyRequireManifest(t *testing.T) {
 
 	// Empty .sha256 must fail cleanly (never panic) with no mutation.
 	tbWrite(t, arch+".sha256", "", 0o600)
-	if _, stderr, code := safeRestoreOutcome(bdir, arch, rroot, false, true); code != 1 || !strings.Contains(stderr, "SHA256 校验文件为空") {
+	if _, stderr, code := safeRestoreOutcome(bdir, arch, rroot, false); code != 1 || !strings.Contains(stderr, "SHA256 校验文件为空") {
 		t.Fatalf("empty sha = (%d, %q)", code, stderr)
 	}
 	if body, err := os.ReadFile(keep); err != nil || string(body) != "MUST_STAY" {
@@ -293,7 +293,7 @@ func TestTB_SafeRestore_RejectsEmptySHAAndLegacyRequireManifest(t *testing.T) {
 	}
 	// Valid sha but no managed manifest under require_manifest must be rejected.
 	tbWriteSHA(t, arch)
-	if _, stderr, code := safeRestoreOutcome(bdir, arch, rroot, false, true); code != 1 || !strings.Contains(stderr, "LEGACY_SNAPSHOT_NO_MANIFEST") {
+	if _, stderr, code := safeRestoreOutcome(bdir, arch, rroot, false); code != 1 || !strings.Contains(stderr, "LEGACY_SNAPSHOT_NO_MANIFEST") {
 		t.Fatalf("legacy require = (%d, %q)", code, stderr)
 	}
 	if body, err := os.ReadFile(keep); err != nil || string(body) != "MUST_STAY" {
@@ -315,7 +315,7 @@ func TestTB_SafeRestore_RejectsCacheDBAndCorruptTar(t *testing.T) {
 	cacheArch := filepath.Join(bdir, "with_cache.tar.gz")
 	tbWriteTarGz(t, cacheArch, []tarSpec{{name: "etc/openclash/cache.db", typ: tar.TypeReg, body: "dirty-cache", mode: 0o600}})
 	tbWriteSHA(t, cacheArch)
-	if _, stderr, code := safeRestoreOutcome(bdir, cacheArch, rroot, true, false); code != 1 || !strings.Contains(stderr, "拒绝包含运行时半成品/缓存的归档条目") {
+	if _, stderr, code := safeRestoreOutcome(bdir, cacheArch, rroot, true); code != 1 || !strings.Contains(stderr, "拒绝包含运行时半成品/缓存的归档条目") {
 		t.Fatalf("cache.db = (%d, %q)", code, stderr)
 	}
 
@@ -323,7 +323,7 @@ func TestTB_SafeRestore_RejectsCacheDBAndCorruptTar(t *testing.T) {
 	tbWrite(t, corrupt, "not-a-valid-tar-gz", 0o600)
 	tbWriteSHA(t, corrupt)
 	// Host-dependent底层异常文本: assert exit code + fail-closed prefix only.
-	_, stderr, code := safeRestoreOutcome(bdir, corrupt, rroot, false, true)
+	_, stderr, code := safeRestoreOutcome(bdir, corrupt, rroot, false)
 	if code != 1 || !(strings.Contains(stderr, "无法打开归档") || strings.Contains(stderr, "读取归档成员失败")) {
 		t.Fatalf("corrupt tar = (%d, %q)", code, stderr)
 	}
@@ -633,10 +633,10 @@ func TestTB_SafeRestore_LegacyV1BackwardCompatible(t *testing.T) {
 		"etc/openclash/sec_providers/secrets.yaml":          map[string]any{"state": "absent"},
 	}
 	arch := tbLegacySnapshot(t, bdir, srcRoot, managed, "openclash-backup-20260101-000001-999-legacy01.tar.gz")
-	if _, stderr, code := safeRestoreOutcome(bdir, arch, rroot, true, true); code != 0 {
+	if _, stderr, code := safeRestoreOutcome(bdir, arch, rroot, true); code != 0 {
 		t.Fatalf("legacy dry-run = (%d, %q)", code, stderr)
 	}
-	if _, stderr, code := safeRestoreOutcome(bdir, arch, rroot, false, true); code != 0 {
+	if _, stderr, code := safeRestoreOutcome(bdir, arch, rroot, false); code != 0 {
 		t.Fatalf("legacy restore = (%d, %q)", code, stderr)
 	}
 	for rel, want := range legacyFiles {

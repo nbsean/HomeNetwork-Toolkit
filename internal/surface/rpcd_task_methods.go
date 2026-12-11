@@ -130,9 +130,6 @@ func callTaskStart(method string) int {
 	if msg := checkStartParams(action, params); msg != "" {
 		return emitBusiness(method, "E_INVALID_PARAM", msg)
 	}
-	if code, msg := checkGenerationEntry(action, params); code != "" {
-		return emitBusiness(method, code, msg)
-	}
 	if _, has := params["groups"]; has && action == "probe" { // B1: names must exist
 		names, known := compiler.GroupNames(compiler.StagingDir(platform.LoadCLIEnv().StagingDir))
 		if probeGroupsUnknown(params, names, known) {
@@ -142,6 +139,9 @@ func callTaskStart(method string) int {
 	cfg := platform.LoadPaths()
 	if action != "rollback" && (exists(cfg.TXState) || exists(cfg.Pending)) {
 		return emitBusiness(method, "E_PENDING_TX", "pending_tx")
+	}
+	if code, msg := checkGenerationEntry(action, params); code != "" {
+		return emitBusiness(method, code, msg)
 	}
 	probe := action == "probe"
 	if left := probeCooldown(params, cfg.EnvCheckCache, time.Now()); probe && left > 0 {
@@ -214,6 +214,9 @@ func checkStartParams(action string, p map[string]string) string {
 		if !platform.RollbackSnapshotNameOK(v) {
 			return "invalid_snapshot_name"
 		}
+	}
+	if action == "apply" && p["generation_id"] == "" {
+		return "invalid_generation_id"
 	}
 	return ""
 }
@@ -295,10 +298,10 @@ func emitBusiness(method, code, detail string) int {
 
 // checkGenerationEntry is the apply entry check (ruling 8.2, first of the
 // two checks): only through the compiler's read-only staging query, never
-// txn. Without generation_id the legacy behaviour is kept.
+// txn. Apply parameters have already been validated.
 func checkGenerationEntry(action string, p map[string]string) (string, string) {
-	gen, has := p["generation_id"]
-	if action != "apply" || !has {
+	gen := p["generation_id"]
+	if action != "apply" {
 		return "", ""
 	}
 	md := compiler.DetectMode(platform.EtcDir())

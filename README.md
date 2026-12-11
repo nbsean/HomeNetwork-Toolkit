@@ -71,13 +71,13 @@
 
 ### 1. 下载并安装（推荐）
 
-从 [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest) 下载当前正式版本 **`v3.0.2`** 对应架构的 IPK（附 `sha256sums` 校验），复制到路由器后一条命令安装：
+从 [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest) 下载与你的路由器架构匹配的 IPK（附 `sha256sums` 校验），复制到路由器后一条命令安装：
 
 ```sh
 # 先在路由器确认架构：opkg print-architecture
-opkg install ./homenet_3.0.2-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_3.0.2-1_all.ipk \
-  ./luci-app-homenet_3.0.2-1_all.ipk
+opkg install ./homenet_4.0.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.0.0-1_all.ipk \
+  ./luci-app-homenet_4.0.0-1_all.ipk
 ```
 
 > [!TIP]
@@ -86,7 +86,7 @@ opkg install ./homenet_3.0.2-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # 预演：查看识别出的版本、架构与下载清单
-> sh install-openwrt.sh             # 正式安装（可选：--version v3.0.2 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
+> sh install-openwrt.sh             # 正式安装（可选：--version v4.0.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
 > ```
 
 - **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件），无额外 IPK 依赖。
@@ -130,7 +130,7 @@ homenet                 # 不带参数进入交互菜单
 homenet doctor          # 只读体检（内存、端口、DNS、节点、规则集、数据更新、安全）
 homenet doctor --env    # 运行环境与内核能力探测（JSON）
 homenet sync            # 编译意图 → 不变量检查 → 生成暂存代际 g4-…
-homenet apply           # 事务发布当前暂存代际（仅改订阅/规则/策略时热重载）
+homenet apply --generation "$GENERATION_ID"  # GENERATION_ID 填上一步 sync 输出的代际编号； 事务发布当前暂存代际（仅改订阅/规则/策略时热重载）
 homenet rollback        # 回滚到最近一次快照（支持指定快照文件名）
 homenet tidy            # 预览并清理接管引入的重复规则
 ```
@@ -176,7 +176,7 @@ flowchart TD
 | `homenet` | `CGO_ENABLED=0` 静态单二进制，安装为 `/usr/bin/homenet`，经 `/usr/libexec/rpcd/homenet` 软链同时提供 rpcd ubus 后端 |
 | `homenet-web` | 独立离线 SPA 控制台，专用 uhttpd 仅监听 LAN，经同源 `/ubus` 调用 rpcd，不依赖 LuCI（见 [docs/homenet-web.md](docs/homenet-web.md)） |
 | `luci-app-homenet` | LuCI 1（Lua）与 LuCI 2（JS）双外壳；LuCI 2 内嵌完整控制台，LuCI 1 提供状态卡片与独立控制台入口 |
-| 接口契约 | 契约 3（v2.0.0+）：所有 ubus / CLI JSON 统一 `envelope`（`code` / `detail_code`），详见 [contracts/](contracts/README.md)；`homenet-web` 依赖 `homenet (>= 2.3.2)`，`luci-app-homenet` 依赖 `homenet (>= 2.1.0)` |
+| 接口契约 | 契约 3（v2.0.0+）：所有 ubus / CLI JSON 统一 `envelope`（`code` / `detail_code`），详见 [contracts/](contracts/README.md)；`homenet-web` 依赖 `homenet (>= 4.0.0)`，`luci-app-homenet` 依赖 `homenet (>= 4.0.0)` |
 | 托管判定 | 依据 `/etc/homenet/intent.json`（可用 `HOMENET_ETC` 覆盖）：不存在即「未接管」，`sync` / `apply` 拒绝写入，引导走接管或新建 |
 
 <details>
@@ -203,7 +203,7 @@ flowchart TD
 | [openclash/](openclash/README.md) | v4 编译骨架 `HomeNet-v4.skeleton.yaml` |
 | [backup/](backup/README.md) | 快照与回滚规范 |
 | [security/](security/README.md) | VPS 侧 TLS 证书工具 |
-| [vps/](vps) | 仅在 VPS 运行：`node-manager.sh`（统一管理 VPS 上的全部节点：Docker、宿主机、第三方，见 [docs/vps-nodes.md](docs/vps-nodes.md)）、`discover-nodes.sh`（识别已有节点）、`deploy-node.sh`（旧版一键宿主机节点清理，见 [docs/nezha-export.md](docs/nezha-export.md)）与 `acme-renew.sh`（证书续期，见 [docs/acme-renew.md](docs/acme-renew.md)） |
+| [vps/](vps) | 仅在 VPS 运行：`node-manager.sh`（统一管理 VPS 上的全部节点：Docker、宿主机、第三方，见 [docs/vps-nodes.md](docs/vps-nodes.md)）、`discover-nodes.sh`（识别已有节点）与 `acme-renew.sh`（证书续期，见 [docs/acme-renew.md](docs/acme-renew.md)） |
 | [scripts/](scripts/README.md) | 发布构建、CI 门禁与 rootfs 冒烟脚本 |
 | [tests/](tests) | Python、JS 与 Playwright UI 测试 |
 | [docs/](docs/ROADMAP.md) | 路线图、专题文档与排障手册 |

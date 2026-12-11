@@ -100,7 +100,7 @@ func (b *box) env() platform.CLIEnv {
 // production env backdoor): probeOK decides the 11 path.
 func (b *box) engine(probeOK bool) (*Engine, *sink) {
 	s := &sink{}
-	e := &Engine{Env: b.env(), Run: platform.ExecRunner{}, EtcDir: b.etc,
+	e := &Engine{Env: b.env(), Run: platform.ExecRunner{}, EtcDir: b.etc, GenerationID: b.gen,
 		Log: s.add("[homenet] "), Warn: s.add("[homenet][WARN] "), Err: s.add("[homenet][ERR] "),
 		RawErr: s.add(""), Out: s.add(""),
 		Sleep: func(context.Context, int) {},

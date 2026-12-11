@@ -9,28 +9,10 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/nezha"
 )
 
-// Eval PR 1: only removing a legacy one-click node makes node-manager.sh run
-// deploy-node.sh, so only that node action carries the companion script. The
-// other seven node actions (and every non-nodes mode) must be able to load and
-// upload just their own script, including when deploy-node.sh is absent from
-// the router.
-func TestNeedsDeployCompanion(t *testing.T) {
-	for _, action := range []string{"list", "add", "edit", "remove", "takeover", "restore", "front", "upgrade"} {
-		req := nezha.NodesRequest(7, action, nezha.NodeOptions{})
-		want := action == "remove"
-		if got := needsDeployCompanion(req); got != want {
-			t.Fatalf("node action %q: needsDeployCompanion = %v, want %v", action, got, want)
-		}
-	}
-	for _, mode := range []string{"", nezha.DiscoverMode, nezha.RenewMode, nezha.CleanupUninstall, nezha.CleanupRemove} {
-		req := nezha.DeployRequest{VPSID: 7, Mode: mode, NodeAction: "remove"}
-		if needsDeployCompanion(req) {
-			t.Fatalf("mode %q: needsDeployCompanion = true, want false", mode)
-		}
-	}
-	// a nodes request without an action (a malformed one) still must not try to
-	// read the companion before validation rejects it
-	if needsDeployCompanion(nezha.DeployRequest{VPSID: 7, Mode: nezha.NodesMode}) {
-		t.Fatal("nodes request without an action must not need the companion")
+// Removing a current managed node uses the same packaged manager as listing it.
+func TestNodeRemovalUsesNodeManager(t *testing.T) {
+	remove := nezha.NodesRequest(7, "remove", nezha.NodeOptions{})
+	if remove.ScriptPath() != nezha.NodesRequest(7, "list", nezha.NodeOptions{}).ScriptPath() || remove.ScriptPath() != nezha.NodesScriptRel {
+		t.Fatal("node removal must use the node manager")
 	}
 }

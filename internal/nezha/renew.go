@@ -28,7 +28,7 @@ const (
 	RenewOK   = "VPS_RENEW_OK"
 	// RemoteAcme is the VPS-side path of acme-renew.sh (the path its
 	// renewal timer runs and deploy-node.sh's cleanup removes).
-	RemoteAcme = "/var/lib/homenet-deploy/acme-renew.sh"
+	RemoteAcme = "/var/lib/homenet-deploy/acme-renew-v4.sh"
 	// AcmeScriptRel is the packaged script below the share directory.
 	AcmeScriptRel = "vps/acme-renew.sh"
 	acmeDone      = "homenet-acme: done"
@@ -44,11 +44,9 @@ var (
 // the hy2_name mirror; every deploy and cleanup field must be empty.
 func (r DeployRequest) validateRenew() string {
 	switch {
-	case r.Protocol != "":
-		return "protocol"
 	case r.Host != "" && !hy2Name(r.Host):
 		return "host"
-	case r.Port != 0 || r.SNI+r.Dest+r.NodeName+r.Region+r.Path+r.Transport != "" || r.AutoImport:
+	case r.Region != "" || r.NodeAction != "" || r.NodeArgs != "":
 		return "mode"
 	}
 	return ""
@@ -75,7 +73,7 @@ func (r DeployRequest) remote() string {
 	case NodesMode: // v2.3.0
 		return RemoteNodes
 	}
-	return RemoteScript
+	return ""
 }
 
 // ScriptPath is the packaged script (below the share directory) of the
@@ -89,7 +87,7 @@ func (r DeployRequest) ScriptPath() string {
 	case NodesMode: // v2.3.0
 		return NodesScriptRel
 	}
-	return ScriptRel
+	return ""
 }
 
 func (r DeployRequest) done() string {
@@ -101,7 +99,7 @@ func (r DeployRequest) done() string {
 	case NodesMode: // v2.3.0
 		return nodesDone
 	}
-	return doneMarker
+	return ""
 }
 
 // renewDone parses the script's single result line; only closed tokens,

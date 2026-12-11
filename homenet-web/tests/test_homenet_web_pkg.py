@@ -140,7 +140,7 @@ class TestHomenetWebPackage(unittest.TestCase):
     def test_makefile_contract(self) -> None:
         mk = _read(MAKEFILE)
         self.assertIn("PKG_NAME:=homenet-web", mk)
-        self.assertIn("PKG_VERSION:=3.0.2", mk)
+        self.assertIn("PKG_VERSION:=4.0.0", mk)
         self.assertIn("PKG_RELEASE:=1", mk)
         self.assertIn("PKG_LICENSE:=GPL-3.0-or-later", mk)
         self.assertIn("DEPENDS:=+uhttpd +uhttpd-mod-ubus +rpcd +homenet", mk)
@@ -162,6 +162,34 @@ class TestHomenetWebPackage(unittest.TestCase):
             self.assertTrue(m and s, name)
             self.assertEqual(m.group(1).replace("$$", "$"), s.group(1), name)
         self.assertIn("/etc/init.d/rpcd reload", sh)
+
+    def test_package_hooks_follow_service_state(self) -> None:
+        build = _read(BUILD)
+        for hook, present, failed, expected, code in (
+            ("postinst", False, "", "reload enable status start", 0),
+            ("postinst", True, "", "reload enable status restart", 0),
+            ("prerm", False, "", "status disable", 0),
+            ("prerm", True, "", "status stop disable", 0),
+            ("postinst", False, "start", "reload enable status start", 7),
+            ("postinst", True, "restart", "reload enable status restart", 7),
+            ("prerm", True, "stop", "status stop", 7),
+        ):
+            with self.subTest(hook=hook, present=present, failed=failed):
+                start = build.index('cat > "$ctrl_dir/%s" <<\'EOF\'\n' % hook)
+                body = build[start:].split("\n", 1)[1].split("\nEOF", 1)[0]
+                # Run the shipped hook with init commands recording actions on stderr.
+                body = body.replace("/etc/init.d/homenet-web", "service_cmd").replace("/etc/init.d/rpcd", "service_cmd")
+                stub = """service_cmd() {
+    echo "$1" >&2
+    [ "$1" != "$FAIL_ACTION" ] || return 7
+    [ "$1" != status ] || [ "$PRESENT" = 1 ]
+}
+"""
+                result = subprocess.run(["sh", "-c", stub + body],
+                                        env=dict(os.environ, IPKG_INSTROOT="", PRESENT=str(int(present)), FAIL_ACTION=failed),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.stderr.split(), expected.split())
+                self.assertEqual(result.returncode, code)
 
     # ---------------------------------------------------------------- init / hotplug / uci
     def test_init_script_guarantees(self) -> None:
@@ -224,8 +252,8 @@ class TestHomenetWebPackage(unittest.TestCase):
             self.assertEqual(set(entry[mode]) - {"ubus"}, set(extras.get(group, {})) - {"ubus"}, group)
         self.assertEqual(acl["homenet-web"]["read"]["ubus"]["session"], ["access", "destroy"])
         methods = [m for rule in spec["groups"].values() for m in rule["methods"]]
-        self.assertEqual(len(methods), 31)  # v3.0.0: - task_start_vps_deploy  # v2.3.0: + task_start_vps_nodes;  # v2.2.0: + task_start_vps_discover; v2.1.3: + sub_status, task_start_sub_update; v2.0.0: - audit, + task_start_data_refresh
-        self.assertEqual(len(set(methods)), 31)  # v3.0.0: - task_start_vps_deploy
+        self.assertEqual(len(methods), 30)
+        self.assertEqual(len(set(methods)), 30)
 
     # ---------------------------------------------------------------- UCI / init vs contracts/uci-homenet_web.json
     def test_uci_and_init_match_config_contract(self) -> None:
@@ -299,7 +327,7 @@ class TestHomenetWebPackage(unittest.TestCase):
     def test_spa_gating_and_copy(self) -> None:
         # v2.1.2: the console is app.js plus the page-*.js files; the checks cover all of them
         app = "\n".join(_read(os.path.join(WWW, f)) for f in SPA_FILES if f.endswith(".js") and f not in ("api.js", "qr.js", "lang.js", "lang-en.js"))
-        self.assertIn("S.status.contract >= 3", app)  # contract 3 gate (never an equality)
+        self.assertIn("S.status.contract >= 4", app)  # contract 3 gate (never an equality)
         self.assertIn("探测间隔下限 600 秒", app)
         self.assertIn("url-test 容差 100", app)
         for s in ("延迟加载", "5 秒超时", "失败 5 次切换", "错峰探测"):
@@ -342,7 +370,7 @@ class TestHomenetWebPackage(unittest.TestCase):
                 out = os.path.join(base, sub)
                 proc = subprocess.run([sh, BUILD, out], capture_output=True, text=True, timeout=120, env=env)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                ipk = os.path.join(out, "homenet-web_3.0.2-1_all.ipk")
+                ipk = os.path.join(out, "homenet-web_4.0.0-1_all.ipk")
                 digests.append(open(ipk, "rb").read())
             self.assertEqual(digests[0], digests[1], "IPK build is not reproducible")
             with tarfile.open(fileobj=io.BytesIO(digests[0]), mode="r:gz") as outer:
@@ -356,8 +384,8 @@ class TestHomenetWebPackage(unittest.TestCase):
                 self.assertEqual(control.getmember("./postinst").mode & 0o777, 0o755)
                 self.assertEqual(control.getmember("./prerm").mode & 0o777, 0o755)
             self.assertIn("Package: homenet-web\n", ctl)
-            self.assertIn("Version: 3.0.2-1\n", ctl)
-            self.assertIn("Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 2.3.2)\n", ctl)
+            self.assertIn("Version: 4.0.0-1\n", ctl)
+            self.assertIn("Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 4.0.0)\n", ctl)
             self.assertIn("Architecture: all\n", ctl)
             self.assertIn("License: GPL-3.0-or-later\n", ctl)
             self.assertEqual(conff, "/etc/config/homenet_web\n")

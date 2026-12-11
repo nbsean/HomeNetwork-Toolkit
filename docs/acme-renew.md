@@ -3,8 +3,8 @@
 
 `vps/acme-renew.sh` 仅在 **VPS 侧**运行（路由器本身不执行 ACME 客户端），用于为 `vless-ws-tls` / 自有域名节点签发证书并每天自动检查续期；路由器控制台也可通过「立即续期」（`task_start_acme_renew`）远程触发同一脚本。
 
-- **首次签发**：写入 `/etc/homenet-xray/tls/<域名>.crt|.key`，重启宿主机旧服务（如有）并做端口与 TLS 握手校验，失败自动回滚。
-- **日常续期不中断（v2.3.2 起）**：默认**不重启服务与 Docker 容器**（sing-box 立即生效，Xray 一小时内重载），约 70 分钟后由一次性定时器 `homenet-acme-verify.timer` 校验新证书是否已生效，仅在未生效时才重启。
+- 首次签发和续期都先核对证书与私钥。已登记、正在运行且使用该域名证书的宿主机节点有 70 分钟热加载时间。Docker 节点继续自行加载证书。
+- 从 v3.0.3 升级前，先用该版本完成旧节点迁移并处理尚未完成的证书验证；升级后执行一次新版脚本的 `install-timer`，将每日续期切换到新版。
 
 *English summary: `acme-renew.sh` runs on the VPS only (via systemd timer, manual CLI, or router `task_start_acme_renew`). It drives an operator-installed ACME client (acme.sh or lego), writes `/etc/homenet-xray/tls/<host>.crt|.key`, and since v2.3.2 renews without restarting services/containers (verified ~70 min later by `homenet-acme-verify.timer`, with automatic rollback on failure). It never downloads clients, opens firewall ports, or exports ACME account keys.*
 
@@ -18,7 +18,7 @@
    - 先建节点再签发也可以，首次启动会因缺证书失败，签发后重启该节点即可。
 
 ::: info v3.0.0 变更
-旧版一键部署入口（`deploy-node.sh --protocol ...`、`homenet vps deploy`、`task_start_vps_deploy`）已退役，请统一在控制台「节点管理」新建节点；`deploy-node.sh` 仅保留 `--remove` / `--uninstall` 清理模式。
+旧版一键部署入口（`deploy-node.sh --protocol ...`、`homenet vps deploy`、`task_start_vps_deploy`）已退役，请统一在控制台「节点管理」新建节点。
 :::
 
 ## 用法
@@ -49,12 +49,9 @@ sh acme-renew.sh install-timer
 - 写入前先核对证书与私钥公钥一致（不一致直接失败退出，不写文件、不重启）；需要 `openssl` 与 `timeout`。
 - 若上次安装恰好在两次 `mv` 之间被中断，下次运行会自动检测到不配对并从 `.prev` 恢复（仍不配对则触发续期）。
 
-### 续期不重启（v2.3.2 起）
-- 续期得到新证书且当前服务仍在正常给出旧证书时，**不重启服务**：保留旧对为 `.<域名>.crt.prev` / `.key.prev`，并启动 70 分钟后的一次性定时器 `homenet-acme-verify.timer` 运行 `acme-renew.sh verify`：
-  - **已给出新证书**（常态，全程不断连）：删除 `.prev` 并记录 `wstls.tls`，完成；
-  - **仍是旧证书**：重启服务并校验端口归属（`ss -p` 匹配 `MainPID`）与本地 TLS 握手（`127.0.0.1:<端口>` 证书 DER sha256 一致）；
-  - **重启后仍失败**：恢复旧证书对并再次重启，状态记为 `rolled_back` 并以非零退出。
-- 首次签发（`issue`）或续期时服务未运行，仍立即重启并校验；`deploy-node.sh --remove` / `--uninstall` 会一并清理该定时器与 `.prev` 文件。
+### 检查每个运行中的宿主机节点
+
+续期先安排验证定时器，再替换证书。约 70 分钟后，脚本逐一核对监听进程和 TLS 握手返回的证书。已加载新证书的服务继续运行，只有检查失败的服务才重启。重启后仍失败时，脚本恢复可用的上一对证书，再验证受影响的服务，并报告回滚结果。没有旧证书可恢复时会明确报错。已停用的节点保持停用。
 
 ### 异常与特殊情况
 - **客户端失败**：保留现有证书不变，状态记为 `client_failed`。
@@ -87,7 +84,7 @@ sh acme-renew.sh install-timer
 `issue` 会安装（`install-timer` 也可单独安装）：
 
 - `homenet-acme-renew.timer`：`OnCalendar=daily`、`RandomizedDelaySec=1h`、`Persistent=true`。
-- `homenet-acme-renew.service`：`Type=oneshot`、`TimeoutStartSec=30min`，执行 `/bin/sh /var/lib/homenet-deploy/acme-renew.sh renew`（`issue` 会把脚本复制到这个位置）。
+- `homenet-acme-renew.service`：`Type=oneshot`、`TimeoutStartSec=30min`，执行 `/bin/sh /var/lib/homenet-deploy/acme-renew-v4.sh renew`（`issue` 会把脚本复制到这个位置）。
 
 超时或 `systemctl stop` 时 systemd 先发 SIGTERM：脚本经退出钩子释放锁并以 143 退出。若进程被 SIGKILL 强杀，锁目录里留下的是已退出进程的 pid，下次运行（定时器或 `deploy-node.sh` 清理）会按与清理模式相同的规则原子地接管这把失效锁，无需手动处理。
 
@@ -97,7 +94,7 @@ sh acme-renew.sh install-timer
 - ACME 账户与账户私钥留在客户端自己的目录中（如 `~/.acme.sh`、`~/.lego`），**只留在 VPS 上**：脚本从不读取、复制、导出或打印它们。证书私钥只写到上面的 0600 文件中。
 - 锁：与 `deploy-node.sh` 的清理模式共用同一把锁（`/var/lib/homenet-deploy/cleanup.lock`，同样的 mkdir + pid 协议），续期与 `--remove` / `--uninstall` 不会同时进行。
 
-## 清理
+## v3.0.3 的旧节点清理（仅供升级前使用）
 
 - `deploy-node.sh --remove vless-ws-tls` 与 `--uninstall` 会停止、禁用并删除 `homenet-acme-renew.{timer,service}`、状态文件和已安装的 `acme-renew.sh`，**保留**已签发的证书与私钥。
 - 需要连证书一起删除时加 `--purge-tls`（只能与 `--remove vless-ws-tls` 或 `--uninstall` 同用）：删除状态文件记录的域名及已部署配置使用的默认证书对，`tls/` 目录为空时一并删除。

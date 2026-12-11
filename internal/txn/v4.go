@@ -109,7 +109,7 @@ func (e *Engine) syncV4(ctx context.Context, md compiler.Mode) int {
 		e.Log("内核静态预检通过！")
 	}
 	e.GenerationOut, e.WarnCodes = man.GenerationID, compiler.WarnCodes(man.Findings)
-	e.Log("v4 代际 " + man.GenerationID + " 已登记就绪（未修改现网文件），请运行 ./homenet apply 发布。")
+	e.Log("v4 代际 " + man.GenerationID + " 已登记就绪（未修改现网文件），请运行 homenet apply --generation " + man.GenerationID + " 发布。")
 	if len(env.RouterAddrs) > 0 { // T-C V2-4: only when listeners made sync collect router_addrs
 		e.Log("router_addrs 仅在 sync 时采集，路由器接口 IP 变动后须重新 sync")
 	}

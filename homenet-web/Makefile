@@ -13,7 +13,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=homenet-web
-PKG_VERSION:=3.0.2
+PKG_VERSION:=4.0.0
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=HomeNetwork Toolkit
@@ -26,7 +26,7 @@ define Package/homenet-web
   TITLE:=HomeNetwork Toolkit standalone web console (LAN only)
   DEPENDS:=+uhttpd +uhttpd-mod-ubus +rpcd +homenet
   # v2.0.0: contract 3 backend (the version goes to the IPK Depends line)
-  EXTRA_DEPENDS:=homenet (>= 2.3.2)
+  EXTRA_DEPENDS:=homenet (>= 4.0.0)
   PKGARCH:=all
 endef
 
@@ -101,18 +101,22 @@ endef
 define Package/homenet-web/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
-/etc/init.d/rpcd reload
-/etc/init.d/homenet-web enable
-/etc/init.d/homenet-web restart
-exit 0
+/etc/init.d/rpcd reload || exit $$?
+/etc/init.d/homenet-web enable || exit $$?
+if /etc/init.d/homenet-web status >/dev/null; then
+	/etc/init.d/homenet-web restart
+else
+	/etc/init.d/homenet-web start
+fi
 endef
 
 define Package/homenet-web/prerm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
-/etc/init.d/homenet-web stop
+if /etc/init.d/homenet-web status >/dev/null; then
+	/etc/init.d/homenet-web stop || exit $$?
+fi
 /etc/init.d/homenet-web disable
-exit 0
 endef
 
 $(eval $(call BuildPackage,homenet-web))
