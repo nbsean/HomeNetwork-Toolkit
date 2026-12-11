@@ -28,7 +28,7 @@ const (
 	RenewOK   = "VPS_RENEW_OK"
 	// RemoteAcme is the VPS-side path of acme-renew.sh (the path its
 	// renewal timer runs and deploy-node.sh's cleanup removes).
-	RemoteAcme = "/var/lib/homenet-deploy/acme-renew.sh"
+	RemoteAcme = "/var/lib/homenet-deploy/acme-renew-v4.sh"
 	// AcmeScriptRel is the packaged script below the share directory.
 	AcmeScriptRel = "vps/acme-renew.sh"
 	acmeDone      = "homenet-acme: done"

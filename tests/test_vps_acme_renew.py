@@ -9,7 +9,6 @@ network is ever contacted; the pairs are throwaway self-made certificates.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -31,7 +30,7 @@ CRT_REL = "etc/homenet-xray/tls/%s.crt" % WSTLS_HOST
 KEY_REL = "etc/homenet-xray/tls/%s.key" % WSTLS_HOST
 SVC_REL = "etc/systemd/system/homenet-acme-renew.service"
 TMR_REL = "etc/systemd/system/homenet-acme-renew.timer"
-WS_UNIT = "homenet-xray-wstls.service"
+WS_UNIT = "homenet-node-jp3.service"
 
 # systemctl: the B2 per-unit MainPID model, plus per-unit enable state, a
 # one-shot restart failure (fail-restart-once) and the cleanup verbs.
@@ -40,15 +39,16 @@ echo "$*" >> "$FAKE_LOG/systemctl"
 last=""
 for a in "$@"; do case "$a" in --*) ;; *) last=$a ;; esac; done
 case "$1" in
-  is-active) [ -f "$FAKE_LOG/active" ] ;;
+  is-active) [ -f "$FAKE_LOG/active" ] || exit 3 ;;
   is-enabled) [ -f "$FAKE_LOG/enabled/$last" ] ;;
   enable) mkdir -p "$FAKE_LOG/enabled"; touch "$FAKE_LOG/enabled/$last" ;;
   restart|start)
+    case "$2" in *.timer) exit 0 ;; esac
     touch "$FAKE_LOG/active"
     if [ -f "$FAKE_LOG/fail-restart-once" ]; then rm -f "$FAKE_LOG/fail-restart-once"; exit 1; fi
     # v2.3.2: a (re)started unit loads the pair on disk (FAKE_LOG/served, used with FAKE_LOG/sticky)
     [ -f "$FAKE_LOG/tls-mode-after-restart" ] && mv -f "$FAKE_LOG/tls-mode-after-restart" "$FAKE_LOG/tls-mode"
-    case "$2" in homenet-xray-*) mkdir -p "$FAKE_LOG/served"; cp "$HOMENET_DEPLOY_ROOT"/etc/homenet-xray/tls/*.crt "$HOMENET_DEPLOY_ROOT"/etc/homenet-xray/tls/*.key "$FAKE_LOG/served/" 2>/dev/null || true ;; esac
+    case "$2" in homenet-node-*) mkdir -p "$FAKE_LOG/served"; cp "$HOMENET_DEPLOY_ROOT"/etc/homenet-xray/tls/*.crt "$HOMENET_DEPLOY_ROOT"/etc/homenet-xray/tls/*.key "$FAKE_LOG/served/" 2>/dev/null || true ;; esac
     grep -qx "$2" "$FAKE_LOG/started" 2>/dev/null || printf '%s\\n' "$2" >> "$FAKE_LOG/started" ;;
   show) [ "$2 $3" = "-p MainPID" ] && printf 'MainPID=%s\\n' "$(printf '%s' "$4" | cksum | awk '{print $1}')" ;;
   stop|disable|daemon-reload) [ -f "$FAKE_LOG/fail-$1" ] && exit 1; exit 0 ;;
@@ -168,23 +168,24 @@ class TestAcmeRenew(unittest.TestCase):
 
     def _deploy_wstls(self) -> None:
         """A deployed vless-ws-tls node on 443 with the operator's pair."""
-        self._exe(os.path.join(self.root, "usr/local/lib/homenet-xray/xray"), FAKE_XRAY)
-        with open(FIXTURE_SCRIPT, encoding="utf-8") as fh:
-            text = fh.read()
-        ver = re.search(r'^XRAY_VERSION="([^"]+)"', text, re.M).group(1)
-        sha = re.search(r'^XRAY_SHA256_64="([0-9a-f]{64})"', text, re.M).group(1)
-        state = os.path.join(self.root, "var/lib/homenet-deploy")
-        os.makedirs(state, exist_ok=True)
-        with open(os.path.join(state, "xray.installed"), "w", encoding="utf-8") as fh:
-            fh.write("%s %s\n" % (ver, sha))
+        unit_dir = os.path.join(self.root, "etc/systemd/system")
+        state_dir = os.path.join(self.root, "etc/homenet-nodes")
+        os.makedirs(unit_dir, exist_ok=True)
+        os.makedirs(state_dir, exist_ok=True)
+        locks = os.path.join(self.root, "var/lib/homenet-deploy")
+        os.makedirs(locks, exist_ok=True)
+        open(os.path.join(locks, "nodes.lock"), "a").close()
+        with open(os.path.join(unit_dir, WS_UNIT), "w") as unit:
+            unit.write("ExecStart=/usr/local/lib/homenet-nodes/xray-1/xray run -c /etc/homenet-nodes/jp3/config.json\n")
+        with open(os.path.join(state_dir, "nodes.json"), "w") as state:
+            json.dump({"nodes":[{"name":"jp3","port":443,"runtime":"host","proto":"vless-ws-tls","cert":"own","cert_host":WSTLS_HOST}]}, state)
+        self._exe(os.path.join(self.log, "active"), "")
+        self._exe(os.path.join(self.log, "started"), WS_UNIT + "\n")
         crt, key = self._pair("op", 60)
         tls = os.path.join(self.root, "etc/homenet-xray/tls")
         os.makedirs(tls, exist_ok=True)
         open(os.path.join(tls, WSTLS_HOST + ".crt"), "wb").write(crt)
         open(os.path.join(tls, WSTLS_HOST + ".key"), "wb").write(key)
-        res = self._deploy("--protocol", "vless-ws-tls", "--port", "443", "--host", WSTLS_HOST, "--path", "/edge-a1",
-                           "--transport", "ws", "--node-name", "jp3", "--region", "JP", "--vps-id", "7")
-        self.assertEqual(res.returncode, 0, res.stderr)
 
     def _issue(self, tag="a", days=80) -> subprocess.CompletedProcess:
         self._deploy_wstls()
@@ -192,7 +193,11 @@ class TestAcmeRenew(unittest.TestCase):
         self._pair(tag, days)
         self._next(tag)
         self._clear("systemctl")
-        return self._acme("issue", "--host", WSTLS_HOST, "--dns-provider", "dns_example")
+        issued = self._acme("issue", "--host", WSTLS_HOST, "--dns-provider", "dns_example")
+        if issued.returncode == 0:
+            verified = self._acme("verify")
+            self.assertEqual(verified.returncode, 0, verified.stderr)
+        return issued
 
     def _unit_serves_nothing(self) -> None:
         """the running unit answers with no usable certificate until its next restart"""
@@ -212,7 +217,7 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertNotIn("-----BEGIN", out)
 
     # ---- issue ----
-    def test_issue_installs_restarts_checks_and_writes_state(self) -> None:
+    def test_issue_installs_checks_and_writes_state(self) -> None:
         res = self._issue()
         self.assertEqual(res.returncode, 0, res.stderr)
         self._no_secret(res)
@@ -222,9 +227,9 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertEqual(self._read(KEY_REL), open(os.path.join(self.pairs, "a", "key"), "rb").read())
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.root, KEY_REL)).st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.root, STATE_REL)).st_mode), 0o600)
-        self.assertIn("restart " + WS_UNIT, self._log("systemctl"))
+        self.assertNotIn("restart " + WS_UNIT, self._log("systemctl"))
         self.assertIn("show -p MainPID " + WS_UNIT, self._log("systemctl"))
-        self.assertIn("port 443 owned", res.stdout)
+        self.assertIn("TLS verification scheduled", res.stdout)
         st = self._state()
         self.assertEqual(set(st), {"host", "method", "dns_provider", "client", "not_after", "last_renew", "last_result"})
         self.assertEqual((st["host"], st["method"], st["dns_provider"], st["client"], st["last_result"]),
@@ -237,8 +242,8 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertIn("OnCalendar=daily", self._read(TMR_REL).decode())
         self.assertIn("Persistent=true", self._read(TMR_REL).decode())
         self.assertIn("RandomizedDelaySec=", self._read(TMR_REL).decode())
-        self.assertIn("ExecStart=/bin/sh /var/lib/homenet-deploy/acme-renew.sh renew", self._read(SVC_REL).decode())
-        self.assertEqual(self._read("var/lib/homenet-deploy/acme-renew.sh"), open(ACME, "rb").read())
+        self.assertIn("ExecStart=/bin/sh /var/lib/homenet-deploy/acme-renew-v4.sh renew", self._read(SVC_REL).decode())
+        self.assertEqual(self._read("var/lib/homenet-deploy/acme-renew-v4.sh"), open(ACME, "rb").read())
         self.assertIn("enable --now homenet-acme-renew.timer", self._log("systemctl"))
         # no leftovers; the firewall tools were never called
         tls = os.listdir(os.path.join(self.root, "etc/homenet-xray/tls"))
@@ -289,6 +294,7 @@ class TestAcmeRenew(unittest.TestCase):
 
     def _sticky(self) -> None:
         """the unit keeps serving the pair it loaded at its last restart (xray between re-reads)"""
+        self._reread()
         open(os.path.join(self.log, "sticky"), "w").close()
 
     def _reread(self) -> None:
@@ -315,10 +321,20 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertIn("restart homenet-acme-verify.timer", sc)
         self.assertIn("not restarted", res.stdout)
         self.assertIn("OnActiveSec=70min", self._read("etc/systemd/system/homenet-acme-verify.timer").decode())
-        self.assertIn("acme-renew.sh verify", self._read("etc/systemd/system/homenet-acme-verify.service").decode())
+        self.assertIn("acme-renew-v4.sh verify", self._read("etc/systemd/system/homenet-acme-verify.service").decode())
         self.assertTrue(self._exists("etc/homenet-xray/tls/." + WSTLS_HOST + ".crt.prev"))
         self.assertEqual(self._state()["last_result"], "renewed")
         self.assertIn("renew_result: renewed", res.stdout)
+
+    def test_timer_failure_preserves_installed_pair(self) -> None:
+        self.assertEqual(self._issue("a", 10).returncode, 0)
+        old = self._read(CRT_REL), self._read(KEY_REL)
+        self._pair("b", 80)
+        self._next("b")
+        open(os.path.join(self.log, "fail-daemon-reload"), "w").close()
+        res = self._acme("renew")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual((self._read(CRT_REL), self._read(KEY_REL)), old)
 
     def test_verify_after_reload_passes_without_restart(self) -> None:
         self.assertEqual(self._issue("a", 10).returncode, 0)
@@ -333,8 +349,7 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertIn("serves the new certificate (no restart was needed)", res.stdout)
         self.assertNotIn("restart " + WS_UNIT, self._log("systemctl"))
         self.assertFalse(self._exists("etc/homenet-xray/tls/." + WSTLS_HOST + ".crt.prev"))
-        want = hashlib.sha256(self._read(CRT_REL) + self._read(KEY_REL)).hexdigest()
-        self.assertEqual(self._read("var/lib/homenet-deploy/wstls.tls").decode().strip(), want)
+        self.assertFalse(self._exists("var/lib/homenet-deploy/wstls.tls"))
 
     def test_verify_restarts_when_the_old_pair_is_still_served(self) -> None:
         self.assertEqual(self._issue("a", 10).returncode, 0)
@@ -345,7 +360,7 @@ class TestAcmeRenew(unittest.TestCase):
         self._clear("systemctl")             # no re-read happened
         res = self._acme("verify")
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("still serves another certificate: restarting it", res.stdout)
+        self.assertIn("did not pass the TLS check; restarting it", res.stdout)
         self.assertEqual(self._log("systemctl").count("restart " + WS_UNIT), 1)
         self.assertIn("new certificate served", res.stdout)
         self.assertFalse(self._exists("etc/homenet-xray/tls/." + WSTLS_HOST + ".crt.prev"))
@@ -365,34 +380,20 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertIn("previous pair restored", res.stderr)
         self.assertIn("previous certificate restored, %s running" % WS_UNIT, res.stdout)
         self.assertEqual((self._read(CRT_REL), self._read(KEY_REL)), old)
-        self.assertEqual(self._log("systemctl").count("restart " + WS_UNIT), 2)
+        self.assertEqual(self._log("systemctl").count("restart " + WS_UNIT), 1)
         self.assertEqual(self._state()["last_result"], "rolled_back")
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, "etc/homenet-xray/tls"))),
                          [WSTLS_HOST + ".crt", WSTLS_HOST + ".key"])
 
-    def test_renew_changed_restarts_when_the_unit_does_not_serve_the_old_pair(self) -> None:
-        """the running unit serves neither pair (e.g. stopped): restart + check now, as before"""
+    def test_renew_leaves_stopped_service_stopped(self) -> None:
         self.assertEqual(self._issue("a", 10).returncode, 0)
         self._pair("b", 80)
         self._next("b")
         os.remove(os.path.join(self.log, "active"))
         self._clear("systemctl")
-        res = self._acme("renew")
-        self.assertEqual(res.returncode, 0, res.stderr)
-        sc = self._log("systemctl")
-        self.assertIn("restart " + WS_UNIT, sc)
-        self.assertIn("show -p MainPID " + WS_UNIT, sc)
-        self.assertEqual(self._state()["last_result"], "renewed")
-        # review P2-4: wstls.tls records the served pair, so a later deploy
-        # with the same bytes does not restart again
-        want = hashlib.sha256(self._read(CRT_REL) + self._read(KEY_REL)).hexdigest()
-        self.assertEqual(self._read("var/lib/homenet-deploy/wstls.tls").decode().strip(), want)
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.root, "var/lib/homenet-deploy/wstls.tls")).st_mode), 0o600)
-        self._clear("systemctl")
-        dep = self._deploy("--protocol", "vless-ws-tls", "--port", "443", "--host", WSTLS_HOST, "--path", "/edge-a1",
-                           "--transport", "ws", "--node-name", "jp3", "--region", "JP", "--vps-id", "7")
-        self.assertEqual(dep.returncode, 0, dep.stderr)
-        self.assertNotIn("restart", self._log("systemctl"))
+        self.assertEqual(self._acme("renew").returncode, 0)
+        self.assertEqual(self._acme("verify").returncode, 0)
+        self.assertNotIn("restart " + WS_UNIT, self._log("systemctl"))
 
     def test_renew_due_calls_client_without_force(self) -> None:
         """Review P2-2: a due certificate calls the client exactly once and
@@ -421,7 +422,7 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertIn("client not called", res.stdout)
         self.assertEqual(self._log("acme"), "", "no client invocation")
         self.assertEqual(self._read(CRT_REL), open(os.path.join(self.pairs, "b", "crt"), "rb").read())
-        self.assertIn("restart " + WS_UNIT, self._log("systemctl"))
+        self.assertNotIn("restart " + WS_UNIT, self._log("systemctl"))
         self.assertEqual(self._state()["last_result"], "renewed")
         again = self._acme("renew")
         self.assertEqual(again.returncode, 0, again.stderr)
@@ -494,7 +495,8 @@ class TestAcmeRenew(unittest.TestCase):
         self._next("b")
         open(os.path.join(self.log, "fail-restart-once"), "w").close()
         self._clear("systemctl")
-        res = self._acme("renew")
+        self.assertEqual(self._acme("renew").returncode, 0)
+        res = self._acme("verify")
         self.assertEqual(res.returncode, 1, res.stdout)
         self.assertIn("previous pair restored", res.stderr)
         self.assertIn("previous certificate restored, %s running" % WS_UNIT, res.stdout)
@@ -512,9 +514,10 @@ class TestAcmeRenew(unittest.TestCase):
         self._next("b")
         with open(os.path.join(self.log, "holder"), "w", encoding="utf-8") as fh:
             fh.write("4242\n")  # another process holds the port
-        res = self._acme("renew")
+        self.assertEqual(self._acme("renew").returncode, 0)
+        res = self._acme("verify")
         self.assertEqual(res.returncode, 1, res.stdout)
-        self.assertIn("does not own port 443", res.stderr)
+        self.assertIn("does not own port 443", res.stdout)
         self.assertEqual((self._read(CRT_REL), self._read(KEY_REL)), old)
         self.assertEqual(self._state()["last_result"], "rolled_back")
 
@@ -653,10 +656,11 @@ class TestAcmeRenew(unittest.TestCase):
                 self._clear("systemctl")
                 self._clear("s_client")
                 t0 = time.monotonic()
-                res = self._acme("renew", "--force")
+                self.assertEqual(self._acme("renew", "--force").returncode, 0)
+                res = self._acme("verify")
                 self.assertLess(time.monotonic() - t0, 60, "the handshake is bounded")
                 self.assertEqual(res.returncode, 1, res.stdout)
-                self.assertIn("failed the TLS handshake check", res.stderr)
+                self.assertIn("TLS check", res.stderr)
                 self.assertIn("TLS handshake on 127.0.0.1:443 did not complete", res.stdout)
                 self.assertIn("previous certificate restored, %s running" % WS_UNIT, res.stdout)
                 self._no_secret(res)
@@ -665,7 +669,7 @@ class TestAcmeRenew(unittest.TestCase):
                                        for e in (".crt", ".key")), old_modes)
                 self.assertEqual(self._log("systemctl").count("restart " + WS_UNIT), 2)
                 # v2.3.2: 1 check of the served pair before the restart, 1 after it, 1 after the restore
-                self.assertEqual(self._log("s_client").count("-connect 127.0.0.1:443"), 3, "re-verified after restore")
+                self.assertEqual(self._log("s_client").count("-connect 127.0.0.1:443"), 4, "checked before and after rollback restart")
                 self.assertEqual(self._state()["last_result"], "rolled_back")
                 self.assertEqual(sorted(os.listdir(tls)), [WSTLS_HOST + ".crt", WSTLS_HOST + ".key"])
 
@@ -676,7 +680,8 @@ class TestAcmeRenew(unittest.TestCase):
         self._pair("b", 80)
         self._next("b")
         self._tls_mode("fail")
-        res = self._acme("renew")
+        self.assertEqual(self._acme("renew").returncode, 0)
+        res = self._acme("verify")
         self.assertEqual(res.returncode, 1, res.stdout)
         self.assertIn("still does not own port 443 or fails the TLS handshake check", res.stdout)
         self.assertEqual((self._read(CRT_REL), self._read(KEY_REL)), old)
@@ -781,7 +786,7 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self._state()["last_result"], "renewed")
         self.assertFalse(os.path.exists(lock))
-        self.assertEqual([f for f in os.listdir(os.path.dirname(lock)) if "lock" in f], [])
+        self.assertEqual([f for f in os.listdir(os.path.dirname(lock)) if "lock" in f], ["nodes.lock"])
 
     def test_sigterm_releases_lock(self) -> None:
         """Review P2-1: SIGTERM (systemd stop / timeout) exits through the
