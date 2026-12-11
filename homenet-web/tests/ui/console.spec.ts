@@ -1905,6 +1905,8 @@ test('an expired session during background subscription polling does not pop re-
   await expect(page.locator('#authHost')).toBeEmpty();
 });
 test('v2.1.3 subscription status per row (nodes, update time, traffic, expiry warnings) and 立即更新 through a task', async ({ page }) => {
+  // Match the subscription snapshot date used by the stub.
+  await page.clock.setFixedTime(new Date('2026-12-06T14:05:00Z'));
   await reset(page, { caps: true });
   const sent: Array<{ m: string; p: Record<string, unknown> }> = [];
   page.on('request', (r: Request) => {
@@ -1916,7 +1918,7 @@ test('v2.1.3 subscription status per row (nodes, update time, traffic, expiry wa
   await expect(page.locator('#subSt_s1')).toContainText('节点 90（在线 80）');
   await expect(page.locator('#subSt_s1')).toContainText('已用 12.2 GB / 1000 GB');
   await expect(page.locator('#subSt_s1 .pill')).toHaveCount(0);
-  await expect(page.locator('#subSt_s2')).toContainText('天后到期');
+  await expect(page.locator('#subSt_s2')).toContainText('5 天后到期');
   await expect(page.locator('#subSt_s2')).toContainText('流量即将用完');
   await page.click('.btn-sub-update[data-id="s1"]');
   await expect(page.locator('.btn-sub-update[data-id="s2"]')).toBeDisabled();
