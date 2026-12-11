@@ -1,0 +1,21 @@
+name: Verify release screenshots
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'VERSION'
+      - 'docs/assets/console-*.png'
+      - 'scripts/release-version.py'
+      - 'scripts/capture-doc-screenshots.js'
+      - 'scripts/doc-screenshots.Dockerfile'
+      - 'homenet-web/tests/ui/package*.json'
+      - '.github/workflows/doc-screenshots.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Reproduce the five screenshots from the proposed VERSION
+        run: python3 scripts/release-version.py --check-screenshots

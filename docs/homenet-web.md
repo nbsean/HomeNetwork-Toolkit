@@ -118,6 +118,12 @@ ssh -L 8091:127.0.0.1:8091 root@<路由器>                                     
 - 控制台页面在启动时探测 `api/v1/health`：由 `homenet-serve` 提供时使用令牌登录与 REST/SSE；由 uhttpd 提供时照旧使用 `/ubus`。
 - 不做的事（按设计）：没有多用户与权限分级、没有 TLS 证书申请、没有数据库；需要这些能力时请使用 Route A。
 
+## 版本准备 PR 中的文档截图
+
+修改仓库根目录的 `VERSION` 后，在仓库根目录运行 `python3 scripts/release-version.py --write`。此命令同步版本引用，并通过 Docker 中固定版本的 Chromium 打开本地模拟控制台，生成总览（浅色和深色）、线路、入站和维护五张截图。首次运行需要下载镜像和锁定的测试依赖，截图阶段仅使用容器内的回环网络。
+
+将有变化的 `docs/assets/console-*.png` 与版本改动一并提交到面向 `dev` 的 PR。中英文 README 和文档首页共用这些图片。PR 的 `Verify release screenshots` 检查会重新生成并逐字节核对；本地可用 `python3 scripts/release-version.py --check-screenshots` 复核。
+
 ## 界面语言（中文 / English）
 
 顶栏的「界面语言」选择中文或 English，默认跟随浏览器语言，只在本页内存中生效（刷新后按浏览器语言重新选择，不写入任何存储）。英文模式下，界面文字按词典 `www/lang-en.js` 逐段替换；用户输入的名称、主机名、ID 与技术字段（协议名、键名、CIDR、版本号、单位）保持原样。
