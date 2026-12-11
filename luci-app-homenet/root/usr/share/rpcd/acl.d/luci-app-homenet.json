@@ -23,7 +23,7 @@
 					"nezha_status",
 					"web_config",
 					"adopt_preview",
-					"sub_status"
+					"service_rules", "sub_status"
 				]
 			}
 		}

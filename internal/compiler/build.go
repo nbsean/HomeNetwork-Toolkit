@@ -440,6 +440,7 @@ func (p *plan) rules(doc map[string]any, personal string) []taggedRule {
 		}
 	}
 	prof := profileTable[p.profile]
+	routes := asMap(doc["service_routes"])
 	for _, r := range staticRules {
 		if r.seg == segPersonal || prof.skipSeg&(1<<r.seg) != 0 || prof.skipFlags&r.flags != 0 {
 			continue
@@ -456,7 +457,21 @@ func (p *plan) rules(doc map[string]any, personal string) []taggedRule {
 			}
 			late = nil
 		}
-		add(r.seg, r.text)
+		line := r.text
+		if len(routes) != 0 {
+			if rest, ok := strings.CutPrefix(line, "RULE-SET,"); ok {
+				provider, tail, _ := strings.Cut(rest, ",")
+				service := intent.ServiceProviders[provider]
+				if target := asStr(routes[service]); target != "" {
+					_, flags, suffix := strings.Cut(tail, ",")
+					line = "RULE-SET," + provider + "," + resolveRuleTarget(target)
+					if suffix {
+						line += "," + flags
+					}
+				}
+			}
+		}
+		add(r.seg, line)
 	}
 	return out
 }
@@ -468,12 +483,16 @@ func personalRule(d string) string {
 	return "DOMAIN," + d + ",DIRECT"
 }
 
-func customRule(r map[string]any) string {
-	t := asStr(r["target"])
+func resolveRuleTarget(t string) string {
 	target, ok := customTargets[t]
 	if !ok {
 		target = poolGroupPrefix + strings.TrimPrefix(t, "pool:")
 	}
+	return target
+}
+
+func customRule(r map[string]any) string {
+	target := resolveRuleTarget(asStr(r["target"]))
 	value := asStr(r["value"])
 	if asStr(r["type"]) == "RULE-SET" {
 		value = customSetPrefix + value // v1.6.0 PR C

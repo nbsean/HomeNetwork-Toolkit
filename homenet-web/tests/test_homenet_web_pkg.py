@@ -252,8 +252,8 @@ class TestHomenetWebPackage(unittest.TestCase):
             self.assertEqual(set(entry[mode]) - {"ubus"}, set(extras.get(group, {})) - {"ubus"}, group)
         self.assertEqual(acl["homenet-web"]["read"]["ubus"]["session"], ["access", "destroy"])
         methods = [m for rule in spec["groups"].values() for m in rule["methods"]]
-        self.assertEqual(len(methods), 30)
-        self.assertEqual(len(set(methods)), 30)
+        self.assertEqual(len(methods), 31)
+        self.assertEqual(len(set(methods)), 31)
 
     # ---------------------------------------------------------------- UCI / init vs contracts/uci-homenet_web.json
     def test_uci_and_init_match_config_contract(self) -> None:

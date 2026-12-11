@@ -2801,3 +2801,18 @@ test('v2.4.x a disabled third-party node says why, and can be restored or its re
   await expect(page.locator('#modalBody .notice')).not.toContainText('会停用运行它的程序');
   await expect(page.locator('#modalBody .notice')).toContainText('若仍被落地池引用，会保留并提示');
 });
+
+test('service exits show provider updates, preserve sibling routes and use stable pool IDs', async ({ page }) => {
+  await login(page, { hash: '#/routes' });
+  const card = page.locator('#cardServices');
+  await expect(card.locator('select')).toHaveCount(5);
+  await expect(card.locator('#serviceTime_telegram')).toContainText('2026-12');
+  const tg = card.locator('[data-service="telegram"]');
+  const pool = await tg.locator('option[value^="pool:"]').first().getAttribute('value');
+  await tg.selectOption(pool!);
+  await tg.selectOption('');
+  await expect(page.locator('#dirtyBarHost')).toBeEmpty();
+  await tg.selectOption(pool!);
+  const doc = await saveAndCapture(page);
+  expect(doc.service_routes).toEqual({ telegram: pool });
+});

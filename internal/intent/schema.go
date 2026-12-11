@@ -215,6 +215,26 @@ var ruleSetSchema = schema{fields: []field{
 	labelField,
 }, post: postRuleSet}
 
+// ServiceProviders maps each built-in provider eligible for an exit override to its service.
+var ServiceProviders = map[string]string{
+	"telegram_domain": "telegram", "telegram_ip": "telegram", "openai_domain": "openai",
+	"anthropic_domain": "anthropic", "youtube_domain": "youtube", "netflix_domain": "netflix",
+}
+
+var serviceSchema = schema{fields: []field{
+	{key: "telegram", k: kStr, a: 64},
+	{key: "openai", k: kStr, a: 64},
+	{key: "anthropic", k: kStr, a: 64},
+	{key: "youtube", k: kStr, a: 64},
+	{key: "netflix", k: kStr, a: 64},
+}, post: func(v *validator, p string, _, out map[string]any) {
+	for key, value := range out {
+		if target, ok := value.(string); ok {
+			v.ruleTarget(join(p, key), target)
+		}
+	}
+}}
+
 var ruleSchema = schema{fields: []field{
 	{key: "type", k: kEnum, flags: fReq, enum: RuleTypes},
 	{key: "value", k: kStr, flags: fReq, a: maxRuleValue},
@@ -279,6 +299,7 @@ var docSchema = schema{fields: []field{
 	// v1.6.0 PR C: before custom_rules (RULE-SET values reference it); absent
 	// stays absent so existing documents keep their bytes.
 	{key: "rule_sets", k: kList, flags: fOmitAbs, a: 0, b: MaxRuleSets, item: &field{k: kObj, sub: &ruleSetSchema}},
+	{key: "service_routes", k: kObj, sub: &serviceSchema},
 	list("custom_rules", 0, 0, MaxRules, field{k: kObj, sub: &ruleSchema}),
 	list("tunnels", 0, 0, MaxTunnels, field{k: kObj, sub: &tunnelSchema}),
 	{key: "personal_ref", k: kRef, flags: fNull | fNilDef, ref: vault.TypeDomainList},

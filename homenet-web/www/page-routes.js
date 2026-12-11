@@ -163,7 +163,7 @@
     subStale();
     return !!(st && st.available);
   }
-  function subResetReads() { S.subStatus = null; S.subReadAt = 0; subFails = 0; subLastOk = 0; }
+  function subResetReads() { serviceStatus = null; serviceRead = 0; serviceBusy = false; ++serviceEpoch; S.subStatus = null; S.subReadAt = 0; subFails = 0; subLastOk = 0; }
   function subPollStart() { ++subEpoch; subPollBusy = false; subActiveAt = Date.now(); subAuthDead = false; if (!subPoll) subPoll = setInterval(subRefresh, SUB_POLL_MS); }
   function subPollStop() { ++subEpoch; subPollBusy = false; subResetReads(); if (subPoll) { clearInterval(subPoll); subPoll = 0; } }
   subPollStart();
@@ -174,6 +174,55 @@
     }).catch(showError);
   }
 
+  const services = [
+    ['telegram', 'Telegram', 'PROXY'], ['openai', 'OpenAI', 'AI'], ['anthropic', 'Anthropic', 'AI'],
+    ['youtube', 'YouTube', 'YOUTUBE'], ['netflix', 'Netflix', 'NETFLIX']
+  ];
+  let serviceStatus, serviceEpoch = 0, serviceRead = 0, serviceBusy = false;
+  function serviceTime(key) {
+    if (!serviceStatus) return '读取中';
+    if (!serviceStatus.available) return '状态不可用';
+    const providers = serviceStatus.providers || {};
+    if (!(key in providers)) return '未加载';
+    return providers[key] ? fmtAt(providers[key]) : '更新时间未知';
+  }
+  function serviceTimes(id) {
+    return '<span>域名</span> · ' + esc(serviceTime(id + '_domain')) +
+      (id === 'telegram' ? ' / IP · ' + esc(serviceTime('telegram_ip')) : '');
+  }
+  async function refreshServiceStatus() {
+    if (serviceBusy) return;
+    const epoch = serviceEpoch;
+    serviceBusy = true;
+    try { const st = await H.api.query('service_rules', null, { silent: true }); if (epoch === serviceEpoch) serviceStatus = st; }
+    catch (_) { if (epoch === serviceEpoch) serviceStatus = { available: false }; }
+    finally {
+      if (epoch === serviceEpoch) {
+        serviceBusy = false;
+        serviceRead = Date.now();
+        for (const [id] of services) {
+          const el = $('serviceTime_' + id);
+          if (el) el.innerHTML = serviceTimes(id);
+        }
+      }
+    }
+  }
+  function serviceCard(d) {
+    const routes = d.service_routes || {};
+    return '<section class="card" id="cardServices"><div class="card-head"><div><h2 class="card-title">服务分流</h2>' +
+      '<div class="card-sub">MetaCubeX/meta-rules-dat @meta · jsDelivr · 每天检查更新</div></div>' +
+      '<button class="btn ghost sm" id="serviceRefresh" type="button">刷新状态</button></div>' +
+      '<div class="row-list">' + services.map(([id, name, def]) => {
+        const inactive = d.general.rule_profile === 'minimal' && ['youtube', 'netflix'].includes(id);
+        const options = ruleTargets(d).filter(t => t === routes[id] || d.general.rule_profile !== 'minimal' || !['STREAM','YOUTUBE','NETFLIX'].includes(t));
+        return '<div class="item-row"><div class="item-main"><div class="item-title">' + name +
+          (inactive ? ' <span class="pill">精简模式未启用</span>' : '') + '</div><div class="item-meta" id="serviceTime_' + id + '">' +
+          serviceTimes(id) + '</div></div><select class="select" style="width:auto" aria-label="' + name + '" data-service="' + id + '"' +
+          (inactive && !routes[id] ? ' disabled' : '') + '><option value="">跟随默认 · ' + esc(ruleTargetText(d, def)) + '</option>' +
+          options.map(t => '<option value="' + esc(t) + '"' + (routes[id] === t ? ' selected' : '') + '>' +
+          esc(ruleTargetText(d, t)) + '</option>').join('') + '</select></div>';
+      }).join('') + '</div></section>';
+  }
   function renderRoutes() {
     const d = S.draft;
     const pureSelf = d.subs.length === 0;
@@ -260,6 +309,7 @@
               '<div class="item-meta">' + (n.mode === 'relay' && n.via ? nodeViaText(d, n.via) : '直接连接') + '</div></div>' +
               '<div class="item-actions"><button type="button" class="btn ghost sm btn-edit-node" data-id="' + esc(n.id) + '">编辑</button></div></div>').join('') + '</div></details>' +
         '</section>' +
+        (hasCap('service_routes') ? serviceCard(d) : '') +
         rulesCard(d) +
         '<details class="maint-more" id="routesMore"' + (moreOpen ? ' open' : '') + '><summary class="maint-more-sum">更多设置（' + moreParts.join(' · ') + '）' +
           (moreDirty ? ' <span class="pill amber" id="routesMoreDirty">有未生效修改</span>' : '') +
@@ -270,6 +320,16 @@
         '</div></details>' +
       '</div>';
 
+    if ($('cardServices')) {
+      $('serviceRefresh').addEventListener('click', refreshServiceStatus);
+      if (!serviceRead || Date.now() - serviceRead >= 60000) refreshServiceStatus();
+      document.querySelectorAll('[data-service]').forEach(el => el.addEventListener('change', () => {
+        d.service_routes = d.service_routes || {};
+        if (el.value) d.service_routes[el.dataset.service] = el.value;
+        else delete d.service_routes[el.dataset.service];
+        render();
+      }));
+    }
     let moreWas = moreOpen;
     $('routesMore').addEventListener('toggle', (e) => {
       const open = e.target.open;
@@ -579,7 +639,7 @@
   /* ---------------------------------------------------------------- v1.5.0 E: pool / node / subscription editors */
   const STRAT_ZH = { fallback: '故障切换', 'url-test': '自动选最快', 'load-balance': '负载均衡' };
   function poolInUse(d, id) {
-    return d.general.default_landing_pool === id || d.general.low_cost_pool === id ||
+    return Object.values(d.service_routes || {}).includes('pool:' + id) || d.general.default_landing_pool === id || d.general.low_cost_pool === id ||
       !!(d.sensitive && ['ai', 'hq_ip'].some(k => d.sensitive[k].pools.indexOf(id) >= 0));
   }
   /* v2.1.1: landing pools by use. Daily default and cost saving pick one pool and fall back to the

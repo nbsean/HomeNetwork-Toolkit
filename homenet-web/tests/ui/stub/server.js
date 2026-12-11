@@ -24,7 +24,7 @@ const NOW = '2026-01-01T00:00:00Z';
 const GEN = 'g4-20260101T000000Z-0000000a';
 const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
-  probe_scope: true, smart_toggle: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, sub_update: true, vps_discover: true, vps_nodes: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
+  probe_scope: true, smart_toggle: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, service_routes: true, sub_update: true, vps_discover: true, vps_nodes: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 // intent_get enums: the backend's closed value tables (subset used by the console forms)
 const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: ['memconservative', 'standard'],
   rule_profile: ['standard', 'no_adblock', 'minimal'], listener_modes: ['local', 'public'],
@@ -355,6 +355,7 @@ function homenet(method, p) {
     case 'task_start_sub_update': /* v2.1.3: one subscription re-fetched through the controller */
       if (!/^[a-z][a-z0-9_]{0,15}$/.test(String(p.sub || ''))) return biz('task_start_sub_update', 'E_INVALID_PARAM');
       lastSubUpdate = p.sub; return newTask('sub_update', { sub: p.sub });
+    case 'service_rules': return env('service_rules', {available: true, providers: Object.fromEntries(['telegram_domain', 'telegram_ip', 'openai_domain', 'anthropic_domain', 'youtube_domain', 'netflix_domain'].map(k => [k, '2026-12-10T20:15:00Z']))});
     case 'sub_status': return scn.subStatus === 'error' ? biz('sub_status', 'E_CTL_UNREACHABLE') : env('sub_status', subStatus()); /* v2.1.3 */
     case 'inbound_export':
       if (p.listener_id !== 'l1') return biz(method, 'E_NOT_FOUND');

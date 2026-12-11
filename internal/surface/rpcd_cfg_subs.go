@@ -4,10 +4,12 @@ package surface
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/runtime"
@@ -22,11 +24,12 @@ import (
 // txn or task.
 
 var cfgSubMethods = map[string]cfgMethod{
-	"sub_status": {params: map[string]paramSpec{}, run: runSubStatus},
+	"service_rules": {params: map[string]paramSpec{}, run: runServiceRules},
+	"sub_status":    {params: map[string]paramSpec{}, run: runSubStatus},
 }
 
 func subSignatures() map[string]any {
-	return map[string]any{"sub_status": map[string]any{}}
+	return map[string]any{"service_rules": map[string]any{}, "sub_status": map[string]any{}}
 }
 
 // subCtlGet is the controller seam (tests): "<body>\n<status>".
@@ -51,6 +54,32 @@ var subCtlGet = func(ctx context.Context, path string) string {
 		"--noproxy", "*", "--header", "@-", "--write-out", "\n%{http_code}", "--",
 		"http://" + host + ":" + strconv.Itoa(ep.CtrlPort) + path}, []byte(head))
 	return strings.TrimRight(string(out), "\n")
+}
+
+// Only publish update times of built-in service providers.
+func runServiceRules(_ map[string]any) map[string]any {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	response := subCtlGet(ctx, "/providers/rules")
+	i := strings.LastIndexByte(response, '\n')
+	var data struct {
+		Providers map[string]struct {
+			UpdatedAt string `json:"updatedAt"`
+		} `json:"providers"`
+	}
+	times := map[string]string{}
+	ok := i >= 0 && response[i+1:] == "200" && json.Unmarshal([]byte(response[:i]), &data) == nil && data.Providers != nil
+	if ok {
+		for name := range intent.ServiceProviders {
+			if provider, found := data.Providers[name]; found {
+				times[name] = ""
+				if t, err := time.Parse(time.RFC3339Nano, provider.UpdatedAt); err == nil && !t.IsZero() {
+					times[name] = t.UTC().Format(time.RFC3339)
+				}
+			}
+		}
+	}
+	return map[string]any{"available": ok, "providers": times}
 }
 
 func runSubStatus(_ map[string]any) map[string]any {

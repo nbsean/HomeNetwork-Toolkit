@@ -121,3 +121,21 @@ func TestRuleSetInlineLateDisabled(t *testing.T) {
 		t.Fatalf("process_mode_off warning missing: %v", v.Findings())
 	}
 }
+
+func TestBuiltinServiceExitAndDNS(t *testing.T) {
+	for _, service := range []string{"telegram", "openai", "anthropic", "youtube", "netflix"} {
+		t.Run(service, func(t *testing.T) {
+			doc := fixtureDoc()
+			doc["service_routes"] = map[string]any{service: "pool:main"}
+			text := string(mustCompile(t, ruleSetMode(t, doc)).text)
+			group := poolGroupPrefix + "main"
+			if !strings.Contains(text, "RULE-SET,"+service+"_domain,"+group) ||
+				!strings.Contains(text, q("rule-set:"+service+"_domain")+":\n      - "+q(dnsRemote[0]+"#"+group)) {
+				t.Fatal("service domain route or DNS did not follow the pool")
+			}
+			if service == "telegram" && !strings.Contains(text, "RULE-SET,telegram_ip,"+group+",no-resolve") {
+				t.Fatal("missing Telegram IP route")
+			}
+		})
+	}
+}

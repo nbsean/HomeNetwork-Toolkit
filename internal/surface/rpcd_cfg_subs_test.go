@@ -40,3 +40,28 @@ func TestSubStatusOutput(t *testing.T) {
 		t.Fatalf("dead controller: %v", res)
 	}
 }
+
+func TestServiceRulesStatus(t *testing.T) {
+	old := subCtlGet
+	defer func() { subCtlGet = old }()
+	subCtlGet = func(_ context.Context, path string) string {
+		if path != "/providers/rules" {
+			t.Fatal(path)
+		}
+		return `{"providers":{"openai_domain":{"updatedAt":"2026-12-11T09:00:00+08:00"},"telegram_ip":{"updatedAt":"private-data"},"private-provider":{}}}` + "\n200"
+	}
+	out, ok := guardMethod("service_rules", runServiceRules(nil))
+	if !ok || out["available"] != true {
+		t.Fatal("status unavailable")
+	}
+	b, _ := json.Marshal(out["providers"])
+	if string(b) != `{"openai_domain":"2026-12-11T01:00:00Z","telegram_ip":""}` {
+		t.Fatal(string(b))
+	}
+	for _, response := range []string{"", "{}\n200", "null\n200", "invalid\n200", "{}\n403"} {
+		subCtlGet = func(context.Context, string) string { return response }
+		if runServiceRules(nil)["available"] != false {
+			t.Fatal("invalid controller response treated as healthy")
+		}
+	}
+}
