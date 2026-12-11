@@ -43,7 +43,7 @@ function schemaFor(method, body) {
 }
 
 test('contracts: dialect, version and the validator rejects bad bodies', () => {
-  for (const [f, doc] of Object.entries(C.set)) assert.strictEqual(doc['x-contract-version'], 3, f);
+  for (const [f, doc] of Object.entries(C.set)) assert.strictEqual(doc['x-contract-version'], 4, f);
   assert.match(C.check('audit_v4.schema.json', { ok: true, method: 'audit_v4', mode: 'v4', pass: true, intent_drift: false,
     generation_id: null, findings: [{ code: 'x', severity: 'odd', path: '' }], summary: { fail: 0, warn: 0, info: 0 } }), /not in enum/);
   assert.match(C.check('error.schema.json', { ok: false, code: 'E_NEW_UNLISTED', envelope: { v: 1, ok: false, code: 'E_BUSY' } }), /not in enum/);
@@ -108,10 +108,10 @@ test.before(async () => {
 });
 test.after(() => { if (child) child.kill(); });
 
-test('stub: status / intent_get carry contract 3 and the capabilities', async () => {
+test('stub: status / intent_get carry contract 4 and the capabilities', async () => {
   await reset();
   const st = await checked('status');
-  assert.strictEqual(st.contract, 3);
+  assert.strictEqual(st.contract, 4);
   assert.strictEqual(C.check('capabilities.schema.json', st.capabilities), '');
   const ig = await checked('intent_get');
   assert.strictEqual(C.check('capabilities.schema.json', ig.capabilities), '');
@@ -157,7 +157,7 @@ test('mock transport: wire-shaped audit_v4, error codes and capability names', a
   const a = await t.invoke('audit_v4');
   assert.strictEqual(C.check('audit_v4.schema.json', Object.assign({ ok: true, method: 'audit_v4' }, a)), '');
   const codes = C.set['error.schema.json'].$defs.code.enum;
-  for (const f of ['E_BUSY', 'E_PENDING_TX', 'E_RATE_LIMIT', 'E_VALIDATION', 'E_INVALID_PARAM', 'E_NOT_FOUND', 'E_CONFIRM', 'E_AUTH']) {
+  for (const f of ['E_BUSY', 'E_PENDING_TX', 'E_RATE_LIMIT', 'E_VALIDATION', 'E_INVALID_PARAM', 'E_NOT_FOUND', 'E_AUTH']) {
     t.setFault(f);
     if (f === 'E_AUTH') await t.login('root', 'pw');
     const e = await t.invoke('status').then(() => null, (x) => x);
@@ -311,7 +311,7 @@ test('api.js: schema-valid stub replies map to the expected view', async () => {
   const A = loadApi()._adapter;
   await reset({ audit: 'failwarn' });
   const st = A.viewStatus(await checked('status'));
-  assert.strictEqual(st.contract_max, 3);
+  assert.strictEqual(st.contract_max, 4);
   assert.deepStrictEqual(Array.from(st.capabilities.vps_protocols), ['hysteria2', 'vless-reality', 'vless-ws-tls']); /* v2.3.0: backend names passed through */
   assert.strictEqual(st.running, true);
   const au = A.viewAudit(await checked('audit_v4'));

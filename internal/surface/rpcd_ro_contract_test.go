@@ -14,7 +14,7 @@ import (
 // envelope_v3: the envelope is mandatory). The exact shape is pinned here.
 func TestContractScalarAndCapabilities(t *testing.T) {
 	want := map[string]any{"acme": true /* B3b: task_start_acme_renew */, "ca_fingerprint": true, "network_preset": true, "probe_scope": true, // B3: ca_fingerprint wired
-		"vps_cleanup": true, "vps_protocols": []any{"hysteria2", "vless-reality", "vless-ws-tls"}} // B2: + vless-ws-tls
+		"vps_protocols": []any{"hysteria2", "vless-reality", "vless-ws-tls"}} // B2: + vless-ws-tls
 	want["ca_fingerprint_protocols"] = []any{"anytls", "vless-ws-tls"} // B3: never hysteria2 / vless-reality
 	want["smart_toggle"] = true
 	want["web_config"] = true // v1.5.0 PR L: console entry
@@ -44,12 +44,12 @@ func TestContractScalarAndCapabilities(t *testing.T) {
 	}
 	out := map[string]any{}
 	addContract(out, statusCapabilities())
-	if out["contract"] != 3 || out["contract_max"] != 3 || len(out) != 3 {
+	if out["contract"] != 4 || out["contract_max"] != 4 || len(out) != 3 {
 		t.Fatalf("contract keys %v", out)
 	}
 	cfgEnv(t)
 	g := runIntentGet(nil)
-	if g["contract"] != 3 || g["contract_max"] != 3 {
+	if g["contract"] != 4 || g["contract_max"] != 4 {
 		t.Fatalf("intent_get contract %v / %v", g["contract"], g["contract_max"])
 	}
 }

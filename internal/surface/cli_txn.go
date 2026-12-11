@@ -24,17 +24,17 @@ func cmdSync(c *cli, _ []string) int {
 }
 
 func cmdApply(c *cli, args []string) int {
+	window := len(args) > 0 && args[len(args)-1] == "--window"
+	if window {
+		args = args[:len(args)-1]
+	}
+	if len(args) != 2 || args[0] != "--generation" || !compiler.ValidGenerationID(args[1]) {
+		c.err("用法: homenet apply --generation <id> [--window]")
+		return 1
+	}
 	e := c.newEngine()
 	defer e.Close()
-	if n := len(args); n > 0 && args[n-1] == "--window" { // v1.6.0 PR H: maintenance window confirmed
-		e.WindowConfirmed, args = true, args[:n-1]
-	}
-	if gen, ok := applyGenerationArg(args); !ok {
-		c.err("用法: homenet apply [--generation <id>] [--window]")
-		return 1
-	} else {
-		e.GenerationID = gen
-	}
+	e.GenerationID, e.WindowConfirmed = args[1], window
 	code := e.Apply(context.Background())
 	cliWarnCodes(c, e.WarnCodes)
 	return code
@@ -82,16 +82,4 @@ func cmdTestLocateCfg(c *cli, args []string) int {
 	}
 	c.stdout("pid=" + id.PID + "\tticks=" + id.Ticks + "\tcfg=" + id.Cfg + "\n")
 	return 0
-}
-
-// applyGenerationArg parses the optional `--generation <id>` of apply.
-// Without it the legacy behaviour (extra words ignored) is unchanged.
-func applyGenerationArg(args []string) (string, bool) {
-	if len(args) == 0 || args[0] != "--generation" {
-		return "", true
-	}
-	if len(args) == 2 && compiler.ValidGenerationID(args[1]) {
-		return args[1], true
-	}
-	return "", false
 }

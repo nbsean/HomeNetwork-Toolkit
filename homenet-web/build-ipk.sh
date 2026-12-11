@@ -19,7 +19,7 @@
 set -eu
 
 PKG_NAME=homenet-web
-PKG_VERSION=3.0.3
+PKG_VERSION=4.0.0
 PKG_RELEASE=1
 PKG_ARCH=all
 
@@ -131,7 +131,7 @@ installed_size=$(gzip -dc "$work_dir/data.tar.gz" | wc -c | tr -d ' ')
 cat > "$ctrl_dir/control" <<EOF
 Package: $PKG_NAME
 Version: $PKG_VERSION-$PKG_RELEASE
-Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 2.3.2)
+Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 4.0.0)
 Source: homenet-web
 License: GPL-3.0-or-later
 Section: net
@@ -148,19 +148,23 @@ printf '/etc/config/homenet_web\n' > "$ctrl_dir/conffiles"
 cat > "$ctrl_dir/postinst" <<'EOF'
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
-/etc/init.d/rpcd reload
-/etc/init.d/homenet-web enable
-/etc/init.d/homenet-web restart
-exit 0
+/etc/init.d/rpcd reload || exit $?
+/etc/init.d/homenet-web enable || exit $?
+if /etc/init.d/homenet-web status >/dev/null; then
+	/etc/init.d/homenet-web restart
+else
+	/etc/init.d/homenet-web start
+fi
 EOF
 chmod 0755 "$ctrl_dir/postinst"
 
 cat > "$ctrl_dir/prerm" <<'EOF'
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
-/etc/init.d/homenet-web stop
+if /etc/init.d/homenet-web status >/dev/null; then
+	/etc/init.d/homenet-web stop || exit $?
+fi
 /etc/init.d/homenet-web disable
-exit 0
 EOF
 chmod 0755 "$ctrl_dir/prerm"
 

@@ -55,7 +55,7 @@ func TestSnapshotRestore_RoundTripOnTmpfs(t *testing.T) {
 	}
 	arch := strings.TrimSpace(res.OutText)
 	os.WriteFile(cfg, []byte("mixed-port: 7890\n# NEW\n"), 0o600)
-	if _, stderr, code := safeRestoreOutcome(bdir, arch, root, false, true); code != 0 {
+	if _, stderr, code := safeRestoreOutcome(bdir, arch, root, false); code != 0 {
 		t.Fatalf("safe-restore on tmpfs = (%d, %q)", code, stderr)
 	}
 	if b, _ := os.ReadFile(cfg); string(b) != "mixed-port: 7890\n# OLD\n" {

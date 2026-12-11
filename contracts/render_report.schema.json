@@ -4,7 +4,7 @@
   "$id": "render_report.schema.json",
   "title": "homenet render_report (ok:true reply): summary fields",
   "description": "Pre-apply report of the active (or task-bound) staged generation. Clients pass generation_id unchanged to task_start_apply; can_apply false means a fail finding is present. diff is a structural summary (counts and group names only) and is only typed here. A refusal (no generation, stale task, v3 / invalid mode) is an error envelope (error.schema.json).",
-  "x-contract-version": 3,
+  "x-contract-version": 4,
   "type": "object",
   "required": ["ok", "method", "mode", "generation_id", "can_apply", "findings", "diff"],
   "properties": {

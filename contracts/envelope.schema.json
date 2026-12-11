@@ -4,12 +4,12 @@
   "$id": "envelope.schema.json",
   "title": "Contract 3 result envelope (mandatory top-level key `envelope` on every rpcd reply and CLI JSON document that carries `ok`)",
   "description": "Contract 3 (v2.0.0): derived from the finished reply body, so it never disagrees with it. Bodies carry no free-text error / detail / reason; failures carry `code` and, where known, `detail_code` (and `errors` for E_VALIDATION). State values inside bodies (status.*.state) use the #/$defs/state codes.",
-  "x-contract-version": 3,
+  "x-contract-version": 4,
   "$ref": "#/$defs/plain_envelope",
   "$defs": {
     "code": {
       "type": "string",
-      "enum": ["ok", "E_BUSY", "E_CONFIRM", "E_CONFLICT", "E_IN_USE", "E_INTERNAL", "E_INVALID_PARAM", "E_NOT_FOUND", "E_PENDING_TX",
+      "enum": ["ok", "E_BUSY", "E_CONFLICT", "E_IN_USE", "E_INTERNAL", "E_INVALID_PARAM", "E_NOT_FOUND", "E_PENDING_TX",
         "E_RATE_LIMIT", "E_SCHEMA_UNSUPPORTED", "E_STALE", "E_TIMEOUT", "E_UNAVAILABLE", "E_USAGE", "E_VALIDATION"]
     },
     "detail_code": {
@@ -17,7 +17,7 @@
       "enum": ["usage", "unsupported_method", "snapshot_dir_unavailable", "invalid_params", "invalid_scope_or_groups",
         "invalid_generation_id", "unknown_param", "invalid_snapshot_name", "invalid_confirm", "confirm_required", "invalid_sub", "sub_required", "invalid_confirm_window", "intent_invalid", "stale_generation", "pending_tx",
         "self_exe_unresolved", "task_busy", "task_start_failed", "task_id_invalid", "task_not_found", "task_file_unreadable",
-        "confirm_mismatch", "vps_not_whitelisted", "proxy_disabled_after_restore", "proxy_service_not_running", "core_not_running",
+        "vps_not_whitelisted", "proxy_disabled_after_restore", "proxy_service_not_running", "core_not_running",
         "core_ambiguous", "core_config_mismatch", "core_unstable", "controller_unreachable",
         "conflict", "count", "duplicate", "enum", "pattern", "range", "ref_missing", "ref_type", "required", "sensitive", "type",
         "unknown_key"]

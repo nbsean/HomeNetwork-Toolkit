@@ -1,16 +1,30 @@
 # VPS 节点管理：`task_start_vps_nodes`
 
-v2.3.0 起，路由器经哪吒（Nezha V2 MCP）统一管理 VPS 上的**全部**代理节点：HomeNet 用 Docker 部署的、一键部署（宿主机）的，以及第三方面板、脚本或手工部署的。控制台对每台 VPS 只有一个节点列表，每个节点能做什么、新建和编辑表单有哪些字段，都由 VPS 上报，界面按上报内容生成。每次操作都使用**一次性部署 PAT**（只在内存中传递，任务结束即可在面板吊销）；日常状态由只读 PAT 的定时拉取读取。
+v2.3.0 起，路由器经哪吒（Nezha V2 MCP）统一管理 VPS 上的**全部**代理节点：HomeNet 用 Docker 或 systemd 部署的，以及第三方面板、脚本或手工部署的。控制台对每台 VPS 只有一个节点列表，每个节点能做什么、新建和编辑表单有哪些字段，都由 VPS 上报，界面按上报内容生成。每次操作都使用**一次性部署 PAT**（只在内存中传递，任务结束即可在面板吊销）；日常状态由只读 PAT 的定时拉取读取。
 
-VPS 侧脚本是 [`vps/node-manager.sh`](https://github.com/nbsean/HomeNetwork-Toolkit/blob/main/vps/node-manager.sh)，随 `homenet` 包安装在路由器的 `/usr/share/homenet/vps/`。节点管理任务通常只上传 `node-manager.sh`；删除节点时额外上传旧版清理脚本 `deploy-node.sh`（删除旧的一键部署宿主机节点要靠它）。两者都上传到 VPS 的 `/var/lib/homenet-deploy/`（逐个 sha256 校验、暂存后改名），然后以固定命令模板执行一次。
+VPS 侧脚本是 [`vps/node-manager.sh`](https://github.com/nbsean/HomeNetwork-Toolkit/blob/main/vps/node-manager.sh)，随 `homenet` 包安装在路由器的 `/usr/share/homenet/vps/`。每次节点管理任务只上传 node-manager.sh。VPS 在暂存目录校验 SHA-256 后安装并执行。
 
 ## 旧版本兼容状态盘点与前置迁移
 
 这两件工具随源码提供。在路由器上用 `sh compat-router.sh` 逐个调用 `homenet backup verify`。输出区分已验证清单、缺少清单的旧快照和验证失败的快照。保留旧归档和最后一个能恢复它的版本，在正常系统上创建新基线并演练恢复。旧文件名本身不能判断格式。
 
+**无清单旧备份的文件取回**。v3.0.3 的 `backup verify` 可以识别这类备份，正式回滚命令要求有清单。需要取回旧文件时，在断网的一次性 Linux 环境使用 v1.6.0 的 homenet，保留归档及同名 `.sha256` 原件。将副本放在私有目录，只向新建的空目录写入。下面的两次调用分别检查和提取，输出可能包含本地文件名，请留在本机。
+
+```sh
+set -eu
+umask 077
+backup_dir=/work/backup-copy
+archive="$backup_dir/openclash-backup-example.tar.gz"  # 替换为实际副本
+dest=$(mktemp -d)
+./homenet-v1.6.0 __engine safe-restore "$backup_dir" "$archive" "$dest" --dry-run
+./homenet-v1.6.0 __engine safe-restore "$backup_dir" "$archive" "$dest"
+```
+
+取回后按需核对和迁移文件。无清单备份无法证明当时的完整系统状态。已验证的 v1.6.0 源码提交为 `9d7ef8f66c6d89d43478c1df3c16216621b04593`。
+
 先确认所有能管理这台 VPS 的路由器均报告 `node_manager directory_mount_capable`。旧管理器下一次执行节点操作可能重建单文件挂载。
 
-在每台 VPS 上复制同一版本的 `scripts/compat-vps.py`，先运行：
+在每台 VPS 上复制本版本的 `scripts/compat-vps.py`，先运行：
 
 ```sh
 python3 compat-vps.py check
@@ -18,10 +32,10 @@ python3 compat-vps.py check
 
 `front file` 表示旧单文件挂载，`front directory` 表示目录挂载。旧一键部署记录只报告文件名，须逐个确认是否仍在使用。离线 VPS 应登记为「未检查」。路由器快照和 VPS 盘点均不会识别外部脚本是否仍省略 RPC 的 `generation_id`，需要另外核对调用方。检查返回 2 表示有未确认项，执行错误也应按未检查处理。
 
-对正在运行的标准 HomeNet 单文件前置，在维护窗口执行：
+对正在运行的标准 HomeNet 单文件前置，在维护窗口使用 [v3.0.3 的迁移脚本](https://github.com/nbsean/HomeNetwork-Toolkit/blob/v3.0.3/scripts/compat-vps.py)。把它保存为 `compat-vps-3.0.3.py`，然后执行：
 
 ```sh
-sudo python3 compat-vps.py migrate-front
+sudo python3 compat-vps-3.0.3.py migrate-front
 python3 compat-vps.py check
 ```
 
@@ -39,7 +53,7 @@ python3 compat-vps.py check
 | 来源 | 说明 |
 |---|---|
 | Docker | 本脚本创建，每个节点一个容器，镜像按校验值固定 |
-| 宿主机 | 本脚本以 systemd 服务直接运行在系统里的节点（v2.4.0 起，六种协议，不需要 Docker）；以及旧版一键部署（`deploy-node.sh`）的节点，继续按原方式工作 |
+| 宿主机 | 本脚本以 systemd 服务直接运行在系统里的节点（v2.4.0 起，六种协议，不需要 Docker） |
 | 第三方 | 「识别已有节点」找到的节点：第三方面板、脚本、手工部署，或别人的 Docker 容器 |
 
 第三方节点按**运行它的程序**分组（一个 systemd 服务、一个容器或一个进程）。同一组里的节点只能一起接管、一起停用或一起还原；操作前，界面会列出受影响的全部节点。
@@ -49,11 +63,11 @@ python3 compat-vps.py check
 | 操作 | Docker | 宿主机 | 第三方 |
 |---|---|---|---|
 | 新建 `add` | `--method docker`（默认） | `--method host`：六种协议都可以，同一协议可建多个，每个节点单独端口（必填，不能用共享端口） | — |
-| 编辑 `edit` | 直接修改（端口、SNI、回落目标、地区，或更换凭据） | 直接修改服务，新设置起不来时恢复原设置；旧版一键部署的节点先接管进 Docker 再修改 | 先提示，整组接管进 Docker，再修改 |
-| 删除 `remove` | 删除容器与配置 | 停止并删除服务与配置，关闭它的端口；旧版一键部署的节点用 `deploy-node.sh --remove` | 运行中的组：提示后**停用**整组（服务停止并禁止开机启动 / 容器停止并取消自动重启 / 进程结束；**不删除任何文件**）。已停用的记录（v2.4.3 起）：可再次点删除以移除该条记录，并一并移除路由器上已导入的同名节点（仍被落地池引用的会保留并提示） |
-| 接管 `takeover` | — | 只对旧版一键部署的节点：重建进 Docker，原服务停用但保留 | 整组重建进 Docker，原程序停用但保留 |
+| 编辑 `edit` | 直接修改（端口、SNI、回落目标、地区，或更换凭据） | 直接修改服务，新设置起不来时恢复原设置 | 先提示，整组接管进 Docker，再修改 |
+| 删除 `remove` | 删除容器与配置 | 停止并删除服务与配置，关闭它的端口 | 运行中的组：提示后**停用**整组（服务停止并禁止开机启动 / 容器停止并取消自动重启 / 进程结束；**不删除任何文件**）。已停用的记录（v2.4.3 起）：可再次点删除以移除该条记录，并一并移除路由器上已导入的同名节点（仍被落地池引用的会保留并提示） |
+| 接管 `takeover` | — | — | 整组重建进 Docker，原程序停用但保留 |
 | 还原 `restore` | 被接管的节点：删除托管容器，重新启动原服务 / 容器 / 进程 | — | 停用的组：重新启动 |
-| 升级 `upgrade` | 逐个用本版本固定的镜像重建并检查端口，失败的退回原镜像 | 逐个换上本版本固定的内核并检查端口，失败的退回原内核（旧版一键部署的节点需先接管进 Docker 再升级） | — |
+| 升级 `upgrade` | 逐个用本版本固定的镜像重建并检查端口，失败的退回原镜像 | 逐个换上本版本固定的内核并检查端口，失败的退回原内核 | — |
 | `front --port P` | 共享端口（默认 443），只在没有节点共享当前端口时可改 | | |
 
 - **控制台表单（v3.0.1 起）**：
@@ -101,7 +115,7 @@ python3 compat-vps.py check
 - **端口**：每个节点单独端口，不使用共享端口（共享端口的 SNI 分流只在 Docker 方式下提供）。防火墙规则和 Docker 节点一样自动放行、删除时关闭。
 - **证书**：Hysteria2、AnyTLS 默认自签证书并固定指纹；VLESS+TLS 和带自有域名的 AnyTLS 直接读取 `/etc/homenet-xray/tls/` 里的证书，续期后不重启（内核自己重新读取）。
 - **升级**：「升级内核」时，新版本起不来就换回原版本，原版本在新版本确认运行后才删除。
-- **旧版一键部署的节点**（`deploy-node.sh` 安装的 `homenet-xray-*.service`）不受影响，照旧工作；它们仍可接管进 Docker 或删除（v3.0.0 起一键部署创建入口已退役，不再支持按旧方式重新部署）。
+- 升级前用 v3.0.3 核对旧版一键部署节点及其已接管记录。先建好替代节点，验证路由器能连通，再用旧版本清理旧节点。仍有旧记录时，新管理器会停止并提示迁移。
 
 ## 防火墙
 
@@ -125,7 +139,7 @@ python3 compat-vps.py check
 | `/usr/local/lib/homenet-nodes/<内核>-<版本>/` | 宿主机方式使用的 Xray / sing-box（校验后安装） |
 | `/etc/homenet-nodes/front/nginx.conf` | 共享端口的 SNI 分流配置 |
 | `/var/lib/homenet-deploy/discovered-owners.json`（0600） | 识别时记录的节点归属（服务 / 容器 / 进程、配置文件位置），**只留在 VPS，不含凭据** |
-| `/etc/homenet-export/nodes.v1.json`（0600） | 客户端导出（homenet.node-export v1）：一键部署和 Docker 的节点，每个节点只出现一次 |
+| `/etc/homenet-export/nodes.v1.json`（0600） | 客户端导出（homenet.node-export v1）：当前管理的节点，每个节点只出现一次 |
 | `/etc/homenet-export/status.v1.json`（0600） | 状态（homenet.node-status v2）：全部节点的来源、协议、端口、状态、分组、可用操作和不可用原因，第三方节点的分组，以及新建和编辑表单；**不含任何凭据** |
 
 路由器的只读拉取在读取导出后，再读取状态文件。状态文件按封闭规则校验：表单字段只能是路由器认识的类型（`name region port host dest path enum flag`），出现其他类型就整个文件不用。状态文件缺失或无效时不显示节点列表，不影响导出。
@@ -134,13 +148,13 @@ python3 compat-vps.py check
 
 「维护与同步」每台 VPS 下有一个节点列表：每行显示状态、来源、协议、端口、是否共享、内核版本、是否已导入，以及该节点可用的操作（不可用的操作置灰并显示原因）。「新建节点」先选部署方式（Docker 默认，或宿主机），再选协议，字段由 VPS 上报。对第三方节点操作前，会提示这不是 HomeNet 部署的节点，并列出同组的全部节点。
 
-自 v2.3.1 起，`homenet-web` 依赖 `homenet (>= 2.3.0)`，已移除针对旧版后端的独立部署、清理弹窗与旧版识别列表；v2.3.2 起依赖 `homenet (>= 2.3.2)`（控制台用到 `nezha_status` 里导出节点的端口与导入标记）。
+自 v2.3.1 起，`homenet-web` 依赖 `homenet (>= 2.3.0)`，已移除针对旧版后端的独立部署、清理弹窗与旧版识别列表；v2.3.2 起依赖 `homenet (>= 4.0.0)`（控制台用到 `nezha_status` 里导出节点的端口与导入标记）。
 
 ## 尚未实现
 
 - **自有域名证书按域名隔离**：现在使用自有域名证书的 Docker 节点把整个 `/etc/homenet-xray/tls/` 只读挂进容器，同一台 VPS 上有多个自有域名时，一个容器能读到其他域名的证书和私钥（这些都是这台 VPS 自己的证书）。计划改为每个域名一个子目录（`tls/<域名>/`），容器只挂自己的子目录：
   - 不能只挂单个文件：续期是「新文件改名替换」，单文件挂载会一直看到旧文件，节点就不会自动换用新证书；
-  - 需要同时改 `acme-renew.sh`、`deploy-node.sh`、`node-manager.sh` 的证书路径，并把已部署 VPS 上的证书迁移到子目录（含回滚）。
+  - 需要同时改 `acme-renew.sh`、`node-manager.sh` 的证书路径，并把已部署 VPS 上的证书迁移到子目录（含回滚）。
   等有多个自有域名同机的实际需求时再做。
 
 ## 测试

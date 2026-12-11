@@ -25,7 +25,10 @@ for archive in "$dir"/openclash-backup-*.tar.gz; do
             *) state=unchecked; rc=2 ;;
         esac
     else
-        state=verification_failed
+        case "$result" in
+            *LEGACY_SNAPSHOT_NO_MANIFEST*) state=legacy_without_manifest ;;
+            *) state=verification_failed ;;
+        esac
         rc=2
     fi
     printf '%s %s\n' "$state" "${archive##*/}"

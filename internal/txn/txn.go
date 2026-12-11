@@ -62,7 +62,7 @@ type Engine struct {
 	RecoveryReason string
 
 	// v4 (T-C V2-2): EtcDir overrides $HOMENET_ETC (tests); GenerationID is
-	// the generation apply must bind ("" = legacy behaviour); GenerationOut
+	// the generation apply must bind; GenerationOut
 	// and Stale report the bound generation and an E_STALE refusal.
 	EtcDir        string
 	GenerationID  string

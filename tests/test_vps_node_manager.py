@@ -110,7 +110,7 @@ class TestNodeManager(unittest.TestCase):
         self.ok("edit", "--vps-id", "29", "--name", "tmp", "--port", "28444")
         self.ok("remove", "--vps-id", "29", "--name", "tmp")
         calls = self.calls()[start:]
-        self.assertFalse(any("hn-front" in c and not c.startswith(("docker inspect", "docker exec hn-front cat")) for c in calls))
+        self.assertFalse(any("hn-front" in c and not c.startswith(("docker inspect", "docker ps")) for c in calls))
         self.reality("r2", "second.example.com")
         calls = self.calls()[start:]
         self.assertIn("docker exec hn-front nginx -t -c /etc/nginx/pending.conf", calls)
@@ -193,47 +193,13 @@ class TestNodeManager(unittest.TestCase):
             json.dump(cfg, f)
         return uid
 
-    def test_one_click_node_listed_taken_over_and_restored(self) -> None:
-        uid = self._one_click_ws()
-        self.ok("list", "--vps-id", "29")
-        st = self.jload("etc/homenet-export/status.v1.json")
-        self.assertEqual(st["version"], 2)
-        ws = next(n for n in st["nodes"] if n["name"] == "ws1")
-        self.assertEqual((ws["source"], ws["actions"]), ("host", ["edit", "remove", "takeover"]))
-        self.assertEqual([x["name"] for x in self.jload("etc/homenet-export/nodes.v1.json")["nodes"]], ["ws1"])
-        out = self.ok("takeover", "--vps-id", "29", "--name", "ws1")
-        self.assertIn("takeover host -> ws1", out)
-        calls = self.calls()
-        self.assertIn("systemctl stop homenet-xray-wstls.service", calls)
-        self.assertIn("systemctl disable homenet-xray-wstls.service", calls)
-        n = self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]
-        self.assertEqual((n["name"], n["port"], n["creds"]["uuid"], n["origin"]), ("ws1", 2083, uid, "host:vless-ws-tls"))
-        st = self.jload("etc/homenet-export/status.v1.json")
-        self.assertEqual([(x["name"], x["source"]) for x in st["nodes"]], [("ws1", "docker")])
-        self.assertEqual([x["name"] for x in self.jload("etc/homenet-export/nodes.v1.json")["nodes"]], ["ws1"])  # exported once
-        self.assertNotIn(uid, out)
-        self.ok("restore", "--vps-id", "29", "--name", "ws1")
-        self.assertIn("systemctl start homenet-xray-wstls.service", self.calls())
-        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["nodes"], [])
-
-    def test_one_click_node_removed_through_deploy_node(self) -> None:
+    def test_old_host_is_refused_before_node_changes(self) -> None:
         self._one_click_ws()
-        out = self.ok("remove", "--vps-id", "29", "--name", "ws1")
-        self.assertIn("removed ws1", out)
-        self.assertIn("deploy-node.sh --remove vless-ws-tls --vps-id 29", self.calls())
-
-    def test_edit_of_one_click_node_takes_it_over_first(self) -> None:
-        self._one_click_ws()
-        out = self.ok("edit", "--vps-id", "29", "--name", "ws1", "--port", "30443")
-        self.assertIn("taken over before the edit: ws1", out)
-        n = self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]
-        self.assertEqual((n["name"], n["port"]), ("ws1", 30443))
-
-    def test_takeover_refuses_unusable_original_before_stopping(self) -> None:
-        self._one_click_ws(host="Bad_Host.example.com")
-        p = self.nm("takeover", "--vps-id", "29", "--name", "ws1")
-        self.assertEqual(p.returncode, 4, p.stderr)
-        self.assertFalse(any(c.startswith("systemctl") for c in self.calls()))
+        for action in ("list", "upgrade"):
+            result = self.nm(action, "--vps-id", "29")
+            self.assertEqual(result.returncode, 4)
+            self.assertIn("v3.0.3", result.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_host_method_runs_every_protocol_as_a_service(self) -> None:
         """v2.4.0: the host method is node-manager's own systemd runtime (no Docker, no deploy-node.sh),
@@ -506,7 +472,7 @@ class TestNodeManager(unittest.TestCase):
         self.assertEqual((n["actions"], n["blocked"]["edit"]), (["remove"], "group_has_unsupported_inbounds"))
         p = self.nm("takeover", "--vps-id", "29", "--name", "ex_vr_9443")
         self.assertEqual(p.returncode, 4)
-        self.assertEqual(self.calls(), [])
+        self.assertTrue(all(c.startswith("docker ps ") for c in self.calls()))
 
     def test_status_forms_are_typed(self) -> None:
         self.ok("list", "--vps-id", "29")
@@ -787,9 +753,13 @@ exit 1
             os.close(fd)
         self.ok("list", "--vps-id", "29")  # free again once the holder is gone
 
-    def test_stale_lock_directory_of_older_versions_is_cleared(self) -> None:
-        os.makedirs(os.path.join(self.r, "var/lib/homenet-deploy/nodes.lock"))
-        self.ok("list", "--vps-id", "29")
+    def test_old_lock_directory_is_preserved(self) -> None:
+        lock = os.path.join(self.r, "var/lib/homenet-deploy/nodes.lock")
+        os.makedirs(lock)
+        result = self.nm("list", "--vps-id", "29")
+        self.assertEqual(result.returncode, 4)
+        self.assertIn("v3.0.3", result.stderr + result.stdout)
+        self.assertTrue(os.path.isdir(lock))
 
     def test_hysteria2_never_uses_the_own_domain_pair(self) -> None:
         """v2.3.2: an own-domain pair named like the SNI must not replace the pinned self-signed one"""
@@ -821,7 +791,7 @@ exit 1
 
     def test_vps_scripts_are_printable_ascii(self) -> None:
         """the router uploads only printable ASCII scripts (nezha.scriptOK)"""
-        for name in ("node-manager.sh", "deploy-node.sh", "discover-nodes.sh", "acme-renew.sh"):
+        for name in ("node-manager.sh", "discover-nodes.sh", "acme-renew.sh"):
             with open(os.path.join(ROOT, "vps", name), "rb") as f:
                 data = f.read()
             bad = [i for i, c in enumerate(data) if c >= 0x7f or (c < 0x20 and c not in (9, 10))]

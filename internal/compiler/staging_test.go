@@ -72,6 +72,9 @@ func TestStageVerifyPromoteAndStale(t *testing.T) {
 	if err := CheckGeneration(sdir, "g4-20000101T000000Z-00000000"); err != ErrStale {
 		t.Fatalf("entry check must be stale, got %v", err)
 	}
+	if _, err := VerifyStaged(sdir, "", md); err != ErrStale {
+		t.Fatalf("missing generation must be refused, got %v", err)
+	}
 	if _, err := VerifyStaged(sdir, "g4-20000101T000000Z-00000000", md); err != ErrStale {
 		t.Fatalf("locked check with wrong id must be stale, got %v", err)
 	}

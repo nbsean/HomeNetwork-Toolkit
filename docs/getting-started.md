@@ -29,7 +29,7 @@ curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetw
 # 1. 预演：确认解析出的版本、架构与下载清单
 sh install-openwrt.sh --dry-run
 
-# 2. 正式安装（可选：--version v3.0.3 / --no-luci）
+# 2. 正式安装（可选：--version v4.0.0 / --no-luci）
 sh install-openwrt.sh
 ```
 
@@ -42,9 +42,9 @@ sh install-openwrt.sh
 # BusyBox 的 sha256sum 不支持 --ignore-missing，先过滤出已下载的三个包再校验
 ARCH=aarch64_cortex-a53
 grep -E " (homenet_3\.0\.2-1_${ARCH}|homenet-web_3\.0\.2-1_all|luci-app-homenet_3\.0\.2-1_all)\.ipk$" sha256sums | sha256sum -c -
-opkg install "./homenet_3.0.3-1_${ARCH}.ipk" \
-  ./homenet-web_3.0.3-1_all.ipk \
-  ./luci-app-homenet_3.0.3-1_all.ipk
+opkg install "./homenet_4.0.0-1_${ARCH}.ipk" \
+  ./homenet-web_4.0.0-1_all.ipk \
+  ./luci-app-homenet_4.0.0-1_all.ipk
 ```
 
 - **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件）。
@@ -69,7 +69,7 @@ opkg install "./homenet_3.0.3-1_${ARCH}.ipk" \
 homenet                 # 不带参数进入交互菜单
 homenet doctor          # 只读体检（内存、端口、DNS、节点、规则集、安全）
 homenet sync            # 编译意图 → 不变量检查 → 生成暂存代际
-homenet apply           # 事务发布（仅改订阅/规则/策略组时热重载不断网）
+homenet apply --generation "$GENERATION_ID"  # GENERATION_ID 填上一步 sync 输出的代际编号； 事务发布（仅改订阅/规则/策略组时热重载不断网）
 homenet rollback        # 原子回滚到最近一次快照
 homenet tidy            # 预览并清理接管引入的重复规则
 ```

@@ -4,7 +4,7 @@
   "$id": "error.schema.json",
   "title": "homenet ubus failure reply (any method, ok:false) - contract 3",
   "description": "Every refused or failed call answers ok:false with the machine code in `code` and the mandatory envelope; `detail_code` (ASCII, envelope.schema.json $defs/detail_code) where known; E_VALIDATION adds errors[] of {path, code}. There is no free-text error / detail / reason field. New codes are additive and bump x-contract-version.",
-  "x-contract-version": 3,
+  "x-contract-version": 4,
   "type": "object",
   "required": ["ok", "code", "envelope"],
   "properties": {
@@ -37,7 +37,7 @@
       "type": "string",
       "enum": [
         "E_BUSY",
-        "E_CONFIRM",
+
         "E_CONFLICT",
         "E_INTERNAL",
         "E_INVALID_PARAM",

@@ -280,9 +280,6 @@ func writeStagedFile(srcItem, tmpDst, normName string, rawMode int64) (os.FileMo
 // captureAbsentTargets records undo for managed targets that were absent at
 // snapshot time and now exist as a file or symlink (they will be unlinked).
 func (tx *restoreTxn) captureAbsentTargets() bool {
-	if tx.manifest == nil {
-		return true
-	}
 	for _, tgt := range tx.manifest.targets {
 		if !tgt.stateAbsent() {
 			continue
@@ -323,9 +320,6 @@ func (tx *restoreTxn) commit() error {
 	}
 	if err := tx.clampSecProviders(); err != nil {
 		return err
-	}
-	if tx.manifest == nil {
-		return nil
 	}
 	return verifyRestoredManifest(tx.realRoot, tx.manifest)
 }

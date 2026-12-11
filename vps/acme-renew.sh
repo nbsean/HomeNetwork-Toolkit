@@ -28,28 +28,11 @@
 #   30); a fresher client copy is just installed. Never forces the client
 #   (CA duplicate-certificate rate limits) unless the operator passes
 #   --force; the timer never does.
-# Install: the pair lands exactly where deploy-node.sh tls_cert_hook reads
-#   it, /etc/homenet-xray/tls/<H>.crt (0644) and <H>.key (0600), staged in
-#   the same directory and renamed into place. A certificate whose public
-#   key is not the key's (pair_ok) is refused first: nothing written, no
-#   restart, state unchanged, exit non-zero.
-#   issue (first install) and a running unit that does not serve the old
-#   pair either: homenet-xray-wstls.service is restarted, then the
-#   listener-ownership check of deploy-node.sh runs (the port's ss -p pid ==
-#   the unit's MainPID), then a TLS handshake with 127.0.0.1:<port> (SNI H,
-#   timeout 5) must present the installed leaf (tls_ok). A failed restart
-#   or check restores the previous pair byte for byte, restarts and checks
-#   again and exits non-zero.
-#   renew with a changed pair (v2.3.2): NO restart, no connection is cut.
-#   Xray re-reads its certificate files every hour, so the previous pair is
-#   kept as .<H>.crt.prev / .<H>.key.prev and a one-shot systemd timer
-#   (homenet-acme-verify.timer, about 70 minutes later) runs
-#   `acme-renew.sh verify`: the served leaf must be the new one; if not, the
-#   unit is restarted and checked as above; if that fails too, the previous
-#   pair is restored and the unit restarted (rolled_back). Docker nodes
-#   labelled homenet.cert=<H> (node-manager.sh, the pair mounted in place)
-#   are never restarted (sing-box loads a new pair at once, Xray within an
-#   hour; verified live 2026-12-07).
+# The validated pair lives in /etc/homenet-xray/tls. For active managed
+# host consumers, arm verification before installing a changed pair. After
+# 70 minutes, verify ownership and the served leaf. Restart only a service
+# that fails verification. On failure restore the previous pair. Docker
+# consumers mount the same directory and manage their own reload.
 # State: /etc/homenet-xray/acme-state.json, no secrets: host, method,
 #   dns_provider, client, not_after, last_renew, last_result.
 # Lock: the cleanup lock of deploy-node.sh ($STATE_DIR/cleanup.lock, same
@@ -66,10 +49,8 @@ STATE_DIR="$R/var/lib/homenet-deploy"
 CONF_DIR="$R/etc/homenet-xray"
 TLS_DIR="$CONF_DIR/tls"
 ACME_STATE="$CONF_DIR/acme-state.json"
-SELF_INST="$STATE_DIR/acme-renew.sh"
+SELF_INST="$STATE_DIR/acme-renew-v4.sh"
 UNIT_DIR="$R/etc/systemd/system"
-WS_UNIT="homenet-xray-wstls.service"
-WS_CONF="$CONF_DIR/vless-ws-tls.json"
 SVC="homenet-acme-renew.service"
 TMR="homenet-acme-renew.timer"
 VSVC="homenet-acme-verify.service"   # v2.3.2: one-shot check after a renewal
@@ -245,8 +226,6 @@ client_files() {
 is_cert() { [ -s "$1" ] && grep -q '^-----BEGIN CERTIFICATE-----' "$1" && openssl x509 -noout -in "$1" >/dev/null 2>&1; }
 is_pkey() { [ -s "$1" ] && grep -q '^-----BEGIN [A-Z ]*PRIVATE KEY-----' "$1"; }
 # pair_ok CRT KEY: the certificate's public key is the key's (never printed).
-# Duplicated byte for byte in deploy-node.sh and acme-renew.sh (neither
-# script sources the other): keep both copies in sync.
 # enc_key KEY: a passphrase-protected PEM key (PKCS#8 or traditional). xray
 # cannot load it, and openssl would ask for the passphrase: pair_ok refuses
 # it first, and its pkey call reads an empty passphrase (-passin pass:)
@@ -321,12 +300,49 @@ read_state() {
 	case "$S_CLIENT" in acme.sh|lego) ;; *) die "acme-state.json client is not valid; nothing changed" ;; esac
 }
 
-# ---- restart + listener ownership (deploy-node.sh step 3, duplicated) ----
-ws_port() { sed -n 's/^    "port": \([0-9]\{1,5\}\),$/\1/p' "$WS_CONF" 2>/dev/null | head -n 1; }
-# uses_pair: the deployed vless-ws-tls node serves this host's default pair
-uses_pair() {
-	[ -f "$UNIT_DIR/$WS_UNIT" ] && [ -f "$WS_CONF" ] && [ -n "$(ws_port)" ] \
-		&& grep -qF "\"certificateFile\": \"/etc/homenet-xray/tls/$HOST.crt\"" "$WS_CONF"
+# Select only registered native nodes using this certificate. Hold the same
+# lock as node-manager throughout installation or verification.
+load_consumers() {
+	CONSUMERS=""
+	[ ! -e "$UNIT_DIR/homenet-xray-wstls.service" ] || die "migrate the old one-click node with v3.0.3 before renewing"
+	[ -e "$R/etc/homenet-nodes/nodes.json" ] || return 0
+	exec 9<"$STATE_DIR/nodes.lock"
+	flock -s -w 5 9 || die "node management is busy; retry renewal later"
+	registered=$(python3 - "${R:-/}" "$HOST" 2>/dev/null <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+root, host = Path(sys.argv[1]), sys.argv[2]
+state = json.loads((root / "etc/homenet-nodes/nodes.json").read_bytes())
+for node in state["nodes"]:
+    if node.get("runtime") != "host" or node.get("cert") != "own" or node.get("cert_host") != host:
+        continue
+    name, port = node["name"], node["port"]
+    if not re.fullmatch(r"[a-z0-9_]{1,24}", name) or type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("invalid managed listener")
+    if node["proto"] not in ("vless-ws-tls", "anytls"):
+        raise ValueError("unsupported managed TLS listener")
+    unit = "homenet-node-" + name + ".service"
+    conf = "/etc/homenet-nodes/" + name + "/config.json"
+    unitpath = root / "etc/systemd/system" / unit
+    if unitpath.is_symlink() or not any(line.startswith("ExecStart=/usr/local/lib/homenet-nodes/") and line.endswith(" run -c " + conf) for line in unitpath.read_text().splitlines()):
+        raise ValueError("unrecognized managed service")
+    print(unit, port)
+PY
+	) || die "cannot verify managed certificate consumers; nothing changed"
+	while read -r unit port; do
+		[ -n "$unit" ] || continue
+		if systemctl is-active --quiet "$unit"; then
+			CONSUMERS="${CONSUMERS}${unit}:$port "
+		else
+			rc=$?
+			[ "$rc" = 3 ] || die "cannot determine managed service state"
+		fi
+	done <<EOF
+$registered
+EOF
 }
 listening() { ss "$SSF" 2>/dev/null | awk -v p=":$PORT" '$4 ~ p"$" {f=1} END {exit !f}'; }
 owned() {
@@ -338,8 +354,7 @@ owned() {
 # HOST), bounded by timeout 5, completes and presents the installed leaf:
 # sha256 of the DER of the peer certificate == that of CRT's first
 # certificate. CA trust is not checked (the CA may be self-signed or the
-# operator's own). Duplicated byte for byte in deploy-node.sh and
-# acme-renew.sh (neither script sources the other): keep both in sync.
+# operator's own).
 tls_ok() {
 	tl_want=$(openssl x509 -in "$3" 2>/dev/null) || return 1
 	tl_out=$(timeout 5 openssl s_client -connect "127.0.0.1:$1" -servername "$2" </dev/null 2>/dev/null) || return 1
@@ -366,12 +381,6 @@ restart_verify() {
 	return 0
 }
 
-# served_is CRT: the running vless-ws-tls unit (port from its config, SNI
-# HOST) serves exactly CRT's leaf right now (tls_ok on 127.0.0.1).
-served_is() {
-	PORT=$(ws_port)
-	[ -n "$PORT" ] && tls_ok "$PORT" "$HOST" "$1"
-}
 # schedule_verify: (re)arm the one-shot check $VERIFY_AFTER from now. The
 # units are rewritten each time (idempotent); a pending check is replaced.
 schedule_verify() {
@@ -390,46 +399,58 @@ schedule_verify() {
 verify_renewal() {
 	DST_CRT="$TLS_DIR/$HOST.crt" DST_KEY="$TLS_DIR/$HOST.key"
 	PREV_CRT="$TLS_DIR/.$HOST.crt.prev" PREV_KEY="$TLS_DIR/.$HOST.key.prev"
-	if ! uses_pair; then
-		rm -f "$PREV_CRT" "$PREV_KEY"
-		say "verify: no deployed vless-ws-tls node uses this certificate"
-		return 0
-	fi
-	PORT=$(ws_port)
-	if tls_ok "$PORT" "$HOST" "$DST_CRT"; then
-		rm -f "$PREV_CRT" "$PREV_KEY"
-		record_served
-		say "verify: $WS_UNIT serves the new certificate (no restart was needed)"
-		return 0
-	fi
-	say "verify: $WS_UNIT still serves another certificate: restarting it"
-	if restart_verify; then
-		rm -f "$PREV_CRT" "$PREV_KEY"
-		record_served
-		say "verify: $WS_UNIT restarted, port $PORT owned, new certificate served"
-		return 0
-	fi
-	if [ -f "$PREV_CRT" ] && [ -f "$PREV_KEY" ]; then
-		mv -f "$PREV_KEY" "$DST_KEY"
-		mv -f "$PREV_CRT" "$DST_CRT"
+	failed="" checked=0
+	for target in $CONSUMERS; do
+		WS_UNIT=${target%:*} PORT=${target##*:}
+		if owned && tls_ok "$PORT" "$HOST" "$DST_CRT"; then
+			checked=1
+			say "verify: $WS_UNIT serves the new certificate (no restart was needed)"
+			continue
+		fi
+		if systemctl is-active --quiet "$WS_UNIT"; then :; else
+			[ "$?" = 3 ] || die "cannot determine managed service state"
+			say "verify: $WS_UNIT stopped; left stopped"
+			continue
+		fi
+		say "verify: $WS_UNIT did not pass the TLS check; restarting it"
 		if restart_verify; then
+			checked=1
+			say "verify: $WS_UNIT restarted, port $PORT owned, new certificate served"
+		else
+			failed="$failed $target"
+		fi
+	done
+	if [ -z "$failed" ]; then
+		rm -f "$PREV_CRT" "$PREV_KEY"
+		return 0
+	fi
+	if [ ! -f "$PREV_CRT" ] || [ ! -f "$PREV_KEY" ] || ! pair_ok "$PREV_CRT" "$PREV_KEY"; then
+		die "verification failed; no verified previous certificate pair is available"
+	fi
+	mv -f "$PREV_KEY" "$DST_KEY"
+	mv -f "$PREV_CRT" "$DST_CRT"
+	for target in $failed; do
+		WS_UNIT=${target%:*} PORT=${target##*:}
+		# A failed restart may leave a unit failed. An operator may instead
+		# have stopped it while we checked other consumers. Respect that stop.
+		state=$(systemctl show -p ActiveState --value "$WS_UNIT") || state=unknown
+		case "$state" in
+			active|failed) ;;
+			*) say "previous certificate restored; $WS_UNIT is $state, left untouched"; continue ;;
+		esac
+		if owned && tls_ok "$PORT" "$HOST" "$DST_CRT"; then
+			say "previous certificate restored, $WS_UNIT running"
+		elif restart_verify; then
 			say "previous certificate restored, $WS_UNIT running"
 		else
 			say "previous certificate restored, but $WS_UNIT still does not own port $PORT or fails the TLS handshake check"
 		fi
-	fi
+	done
 	write_state rolled_back
-	die "$WS_UNIT did not serve the new certificate, even after a restart; previous pair restored"
-}
-# record_served: the running unit serves the installed pair; record it the
-# way deploy-node.sh does (wstls.tls), so the next deploy does not restart
-# again for the same bytes
-record_served() {
-	if [ -f "$STATE_DIR/wstls.tls" ]; then
-		cat "$DST_CRT" "$DST_KEY" | sha256sum | awk '{print $1}' > "$STATE_DIR/wstls.tls.tmp"
-		chmod 600 "$STATE_DIR/wstls.tls.tmp"
-		mv -f "$STATE_DIR/wstls.tls.tmp" "$STATE_DIR/wstls.tls"
-	fi
+	# Other consumers may still serve the newer leaf from memory. Give
+	# them their normal hot-reload window before checking the restored pair.
+	if [ "$checked" = 1 ]; then schedule_verify; fi
+	die "managed service failed its TLS check; previous pair restored"
 }
 
 # ---- install the pair; restart and verify; restore on failure ----
@@ -462,11 +483,13 @@ apply() {
 		say "certificate for $HOST unchanged: no restart"
 		return 0
 	fi
-	HAD_OLD=0
-	if [ -f "$DST_CRT" ] && [ -f "$DST_KEY" ]; then
+	if [ -f "$DST_CRT" ] && [ -f "$DST_KEY" ] && [ ! -f "$PREV_CRT" ] && [ ! -f "$PREV_KEY" ]; then
 		cp -p "$DST_CRT" "$PREV_CRT"
 		cp -p "$DST_KEY" "$PREV_KEY"
-		HAD_OLD=1
+	fi
+	if [ -n "$CONSUMERS" ]; then
+		install_verifier
+		schedule_verify
 	fi
 	chmod 644 "$NEW_CRT"
 	chmod 600 "$NEW_KEY"
@@ -474,38 +497,11 @@ apply() {
 	mv -f "$NEW_CRT" "$DST_CRT"
 	NEW_CRT="" NEW_KEY=""
 	say "certificate for $HOST installed at /etc/homenet-xray/tls/$HOST.crt"
-	if uses_pair && [ "$result" != issued ] && [ "$HAD_OLD" = 1 ] && served_is "$PREV_CRT"; then
-		# v2.3.2: the running unit serves the previous pair and re-reads the
-		# files within the hour: no restart now; the previous pair stays
-		# beside the new one for the one-shot check, which restores it if
-		# the unit never picks the new one up
-		schedule_verify
-		say "$WS_UNIT not restarted: it loads the new certificate within the hour; check scheduled ($VTMR, in $VERIFY_AFTER)"
+	if [ -n "$CONSUMERS" ]; then
+		say "managed services not restarted: TLS verification scheduled ($VTMR, in $VERIFY_AFTER)"
 		report_docker_nodes
 		write_state "$result"
 		return 0
-	fi
-	if uses_pair; then
-		PORT=$(ws_port)
-		if ! restart_verify; then
-			if [ "$HAD_OLD" = 1 ]; then
-				mv -f "$PREV_KEY" "$DST_KEY"
-				mv -f "$PREV_CRT" "$DST_CRT"
-			else
-				rm -f "$DST_CRT" "$DST_KEY"
-			fi
-			if restart_verify; then
-				say "previous certificate restored, $WS_UNIT running"
-			else
-				say "previous certificate restored, but $WS_UNIT still does not own port $PORT or fails the TLS handshake check"
-			fi
-			write_state rolled_back
-			die "$WS_UNIT failed to restart, does not own port $PORT or failed the TLS handshake check with the new certificate; previous pair restored"
-		fi
-		say "$WS_UNIT restarted, port $PORT owned"
-		record_served
-	else
-		say "no deployed vless-ws-tls node uses this certificate: no restart"
 	fi
 	report_docker_nodes
 	rm -f "$PREV_CRT" "$PREV_KEY"
@@ -534,7 +530,7 @@ Description=HomeNetwork Toolkit check after a certificate renewal (vless-ws-tls)
 [Service]
 Type=oneshot
 TimeoutStartSec=5min
-ExecStart=/bin/sh /var/lib/homenet-deploy/acme-renew.sh verify
+ExecStart=/bin/sh /var/lib/homenet-deploy/acme-renew-v4.sh verify
 EOF
 		return 0
 	fi
@@ -562,7 +558,7 @@ Type=oneshot
 TimeoutStartSec=30min
 Environment=HOME=/root
 EnvironmentFile=-/etc/homenet-xray/acme.env
-ExecStart=/bin/sh /var/lib/homenet-deploy/acme-renew.sh renew
+ExecStart=/bin/sh /var/lib/homenet-deploy/acme-renew-v4.sh renew
 EOF
 	else
 		cat <<'EOF'
@@ -589,15 +585,18 @@ need_self() {
 	fi
 	die "run this script from a file path (e.g. sh /root/acme-renew.sh $MODE ...), not from a pipe or stdin: the timer needs a copy of it; nothing changed"
 }
-install_timer() {
+install_verifier() {
 	need_self
-	CHANGED=0
 	if ! cmp -s "$0" "$SELF_INST"; then
 		cp "$0" "$SELF_INST.tmp"
 		chmod 700 "$SELF_INST.tmp"
 		mv -f "$SELF_INST.tmp" "$SELF_INST"
 		CHANGED=1
 	fi
+}
+install_timer() {
+	CHANGED=0
+	install_verifier
 	mkdir -p "$UNIT_DIR"
 	for u in "$SVC" "$TMR"; do
 		unit_text "$u" > "$UNIT_DIR/$u.tmp"
@@ -684,6 +683,7 @@ case "$MODE" in
 		need_tools
 		need_self
 		acquire_lock
+		load_consumers
 		client_get issue || die "the ACME client failed for $HOST; nothing installed"
 		apply issued
 		install_timer
@@ -698,6 +698,7 @@ case "$MODE" in
 		[ "$CLIENT" = "$S_CLIENT" ] || die "the certificate was issued with $S_CLIENT, but the client found now is $CLIENT; nothing changed"
 		need_tools
 		acquire_lock
+		load_consumers
 		DST_CRT="$TLS_DIR/$HOST.crt"
 		client_files
 		# the client is called only when renewal is due: neither the
@@ -729,6 +730,7 @@ case "$MODE" in
 		HOST=$S_HOST METHOD=$S_METHOD DNSP=$S_DNSP CLIENT=$S_CLIENT
 		need_tools
 		acquire_lock
+		load_consumers
 		verify_renewal
 		say "done"
 		;;
@@ -754,6 +756,8 @@ case "$MODE" in
 		command -v cmp >/dev/null 2>&1 || die "required tool missing: cmp; nothing changed"
 		need_self
 		acquire_lock
+		HOST=$S_HOST
+		load_consumers
 		install_timer
 		;;
 esac

@@ -71,13 +71,13 @@
 
 ### 1. Download & Install (Recommended)
 
-Download the prebuilt IPKs (with `sha256sums`) for the current release **`v3.0.3`** from [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest), copy them to your router, and install all three together:
+Download the prebuilt IPKs (with `sha256sums`) for your architecture from [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest), copy them to your router, and install all three together:
 
 ```sh
 # Check your router architecture first: opkg print-architecture
-opkg install ./homenet_3.0.3-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_3.0.3-1_all.ipk \
-  ./luci-app-homenet_3.0.3-1_all.ipk
+opkg install ./homenet_4.0.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.0.0-1_all.ipk \
+  ./luci-app-homenet_4.0.0-1_all.ipk
 ```
 
 > [!TIP]
@@ -86,7 +86,7 @@ opkg install ./homenet_3.0.3-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # preview resolved version, arch, and package URLs
-> sh install-openwrt.sh             # install (optional: --version v3.0.3 / --no-luci)
+> sh install-openwrt.sh             # install (optional: --version v4.0.0 / --no-luci)
 > ```
 
 - **`homenet`** (required): static Go single binary (CLI + rpcd ubus backend), zero extra IPK dependencies.
@@ -130,7 +130,7 @@ homenet                 # interactive menu when invoked without arguments
 homenet doctor          # read-only diagnostics (memory, ports, DNS, nodes, rules, security)
 homenet doctor --env    # environment and core capability probe (JSON)
 homenet sync            # compile intent → invariant checks → stage generation g4-…
-homenet apply           # transactional publish (hot-reloads for subscription/rule/group edits)
+homenet apply --generation "$GENERATION_ID"  # set GENERATION_ID to the ID printed by sync; transactional publish (hot-reloads for subscription/rule/group edits)
 homenet rollback        # restore the latest snapshot (or pass a specific snapshot filename)
 homenet tidy            # preview and remove duplicate rules left over from adoption
 ```
@@ -176,7 +176,7 @@ flowchart TD
 | `homenet` | `CGO_ENABLED=0` static single binary at `/usr/bin/homenet`; also runs as the rpcd ubus backend when invoked via `/usr/libexec/rpcd/homenet` |
 | `homenet-web` | Standalone offline SPA served by a LAN-only `uhttpd` over same-origin `/ubus`, independent of LuCI (see [docs/homenet-web.md](docs/homenet-web.md)) |
 | `luci-app-homenet` | Dual LuCI 1 (Lua) / LuCI 2 (JS) shell; embeds the full console on LuCI 2 and provides a status card + launcher on LuCI 1 |
-| Interface Contract | Contract 3 (v2.0.0+): unified JSON `envelope` (`code` / `detail_code`) across ubus and CLI; see [contracts/](contracts/README.md). `homenet-web` requires `homenet (>= 2.3.2)`, `luci-app-homenet` requires `homenet (>= 2.1.0)` |
+| Interface Contract | Contract 3 (v2.0.0+): unified JSON `envelope` (`code` / `detail_code`) across ubus and CLI; see [contracts/](contracts/README.md). `homenet-web` requires `homenet (>= 4.0.0)`, `luci-app-homenet` requires `homenet (>= 4.0.0)` |
 | Managed Detection | Determined by `/etc/homenet/intent.json` (overridable via `HOMENET_ETC`): absent means unmanaged (`sync` / `apply` refuse to write; console offers Adopt or Create) |
 
 <details>
@@ -203,7 +203,7 @@ flowchart TD
 | [openclash/](openclash/README.md) | v4 skeleton `HomeNet-v4.skeleton.yaml` |
 | [backup/](backup/README.md) | Snapshot and rollback specification |
 | [security/](security/README.md) | VPS-side TLS certificate utilities |
-| [vps/](vps) | Run on the VPS only: `node-manager.sh` (manages every node on the VPS: Docker, host, third party; see [docs/vps-nodes.md](docs/vps-nodes.md)), `discover-nodes.sh` (discover existing nodes), `deploy-node.sh` (legacy one-click host node cleanup, see [docs/nezha-export.md](docs/nezha-export.md)), and `acme-renew.sh` (certificate renewal, see [docs/acme-renew.md](docs/acme-renew.md)) |
+| [vps/](vps) | Run on the VPS only: `node-manager.sh` (manages every node on the VPS: Docker, host, third party; see [docs/vps-nodes.md](docs/vps-nodes.md)), `discover-nodes.sh` (discover existing nodes), and `acme-renew.sh` (certificate renewal, see [docs/acme-renew.md](docs/acme-renew.md)) |
 | [scripts/](scripts/README.md) | Release build, CI gates, and rootfs smoke scripts |
 | [tests/](tests) | Python, JS, and Playwright UI tests |
 | [docs/](docs/ROADMAP.md) | Roadmap, guides, and troubleshooting |

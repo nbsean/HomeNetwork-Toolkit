@@ -176,7 +176,7 @@ type Staged struct {
 }
 
 // VerifyStaged is the locked re-check before any side effect: the active
-// generation exists, matches want (when non-empty), its config digest is
+// generation exists, matches the requested generation, its config digest is
 // intact and the current intent/secrets digests are the ones it was
 // compiled from. Any mismatch is ErrStale.
 func VerifyStaged(dir, want string, md Mode) (Staged, error) {
@@ -189,7 +189,7 @@ func VerifyStaged(dir, want string, md Mode) (Staged, error) {
 	switch {
 	case err != nil:
 		return Staged{}, ErrNoStaging
-	case want != "" && m.GenerationID != want,
+	case m.GenerationID != want,
 		!md.V4(), m.IntentSHA256 != md.IntentSHA256, m.SecretsSHA256 != md.SecretsSHA256,
 		sha256Hex(b) != m.ConfigSHA256:
 		return Staged{}, ErrStale

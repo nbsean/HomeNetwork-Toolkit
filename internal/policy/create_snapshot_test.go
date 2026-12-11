@@ -125,7 +125,7 @@ func TestCreateSnapshotWritesManifestAndDigest(t *testing.T) {
 		!strings.Contains(manifestBody, `"state": "absent"`) {
 		t.Fatalf("manifest body unexpected: %s", manifestBody)
 	}
-	if _, stderr, code := safeRestoreOutcome(backupDir, arch, root, true, true); code != 0 {
+	if _, stderr, code := safeRestoreOutcome(backupDir, arch, root, true); code != 0 {
 		t.Fatalf("archive failed its own require-manifest dry-run: %q", stderr)
 	}
 }

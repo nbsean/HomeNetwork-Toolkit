@@ -50,10 +50,10 @@ func TestTB_SafeRestore_NetworkReloadPredicate(t *testing.T) {
 		t.Fatalf("std snapshot = (%d, %q)", res.Code, res.ErrText)
 	}
 	stdArch := strings.TrimSpace(res.OutText)
-	if out, _, code := safeRestoreOutcome(bdir, stdArch, rroot, true, true); code != 0 || out != "" {
+	if out, _, code := safeRestoreOutcome(bdir, stdArch, rroot, true); code != 0 || out != "" {
 		t.Fatalf("dry-run = (%d, %q), want empty stdout", code, out)
 	}
-	out, stderr, code := safeRestoreOutcome(bdir, stdArch, rroot, false, true)
+	out, stderr, code := safeRestoreOutcome(bdir, stdArch, rroot, false)
 	if code != 0 || strings.TrimSpace(out) != "NETWORK_RELOAD=0" {
 		t.Fatalf("std restore = (%d, %q, %q)", code, out, stderr)
 	}
@@ -61,7 +61,7 @@ func TestTB_SafeRestore_NetworkReloadPredicate(t *testing.T) {
 	restoreWithLegacy := func(archName string, targets map[string]any) (string, string) {
 		t.Helper()
 		arch := tbLegacySnapshot(t, bdir, srcRoot, targets, archName)
-		o, e, c := safeRestoreOutcome(bdir, arch, rroot, false, true)
+		o, e, c := safeRestoreOutcome(bdir, arch, rroot, false)
 		if c != 0 {
 			t.Fatalf("%s restore = (%d, %q)", archName, c, e)
 		}
@@ -99,7 +99,7 @@ func TestTB_SafeRestore_NetworkReloadPredicate(t *testing.T) {
 
 	// 5) corrupted sha256: failure with empty stdout
 	tbWrite(t, stdArch+".sha256", strings.Repeat("0", 64)+"  "+filepath.Base(stdArch)+"\n", 0o600)
-	if out, _, code := safeRestoreOutcome(bdir, stdArch, rroot, false, true); code != 1 || out != "" {
+	if out, _, code := safeRestoreOutcome(bdir, stdArch, rroot, false); code != 1 || out != "" {
 		t.Fatalf("corrupt sha = (%d, %q), want 1 + empty stdout", code, out)
 	}
 }
@@ -136,7 +136,7 @@ func TestTB_SafeRestore_RefuseEscapingSymlink(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(rroot, "etc", "openclash", "sec_providers")); err != nil {
 		t.Skipf("symlink unsupported: %v", err)
 	}
-	if _, stderr, code := safeRestoreOutcome(bdir, snap, rroot, false, true); code != 1 {
+	if _, stderr, code := safeRestoreOutcome(bdir, snap, rroot, false); code != 1 {
 		t.Fatalf("escaping symlink restore = (%d, %q)", code, stderr)
 	}
 	if lexists(filepath.Join(outside, "landing_nodes.yaml")) {
