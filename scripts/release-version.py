@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Edit VERSION and run with --write to refresh standalone packages and examples."""
+from __future__ import annotations
+
 import argparse
 import re
 from pathlib import Path
