@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Inspect HomeNet VPS artifacts, or explicitly migrate the managed SNI front."""
+from __future__ import annotations
+
 import argparse
 import fcntl
 import json
