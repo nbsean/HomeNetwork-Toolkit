@@ -158,3 +158,15 @@ func runPanelTask(t *testing.T, r DeployRequest, dp *deployPanel) (DeployOutcome
 		Pull: PullSpec{URL: testURL, Whitelist: []int{7}}})
 	return out, pat
 }
+
+func TestRetiredParametersAreRefused(t *testing.T) {
+	for _, req := range []DeployRequest{ds("US"), rn("", false), NodesRequest(7, "list", nil)} {
+		for _, key := range []string{"protocol", "port", "auto_import", "sni", "dest", "node_name", "path", "transport"} {
+			p := req.Params()
+			p[key] = "obsolete"
+			if _, ok := ParseDeployParams(p); ok {
+				t.Errorf("%s accepted obsolete key %s", req.Mode, key)
+			}
+		}
+	}
+}

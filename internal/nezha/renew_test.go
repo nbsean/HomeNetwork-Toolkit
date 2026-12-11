@@ -24,8 +24,6 @@ func TestRenewValidateParamsAndTemplate(t *testing.T) {
 		{rn("Edge.example.com", false), "host"},
 		{rn("x';id;'.com", false), "host"},
 		{rn("acme.example.com", false), "host"},
-		{DeployRequest{VPSID: 7, Mode: RenewMode, Protocol: DeployWSTLS}, "protocol"},
-		{DeployRequest{VPSID: 7, Mode: RenewMode, Port: 443}, "mode"},
 		{DeployRequest{VPSID: 7, Mode: "uninstall", Force: true}, "mode"},
 		{DeployRequest{VPSID: 0, Mode: RenewMode}, "vps_id"},
 	} {

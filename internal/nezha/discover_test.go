@@ -27,9 +27,6 @@ func TestDiscoverValidateParamsAndTemplate(t *testing.T) {
 		{ds(""), "region"},
 		{ds("XX"), "region"},
 		{ds("US';id;'"), "region"},
-		{DeployRequest{VPSID: 7, Mode: DiscoverMode, Region: "US", Protocol: DeployHy2}, "mode"},
-		{DeployRequest{VPSID: 7, Mode: DiscoverMode, Region: "US", Port: 443}, "mode"},
-		{DeployRequest{VPSID: 7, Mode: DiscoverMode, Region: "US", AutoImport: true}, "mode"},
 		{DeployRequest{VPSID: 7, Mode: DiscoverMode, Region: "US", Host: "a.example.com"}, "mode"},
 		{DeployRequest{VPSID: 0, Mode: DiscoverMode, Region: "US"}, "vps_id"},
 	} {

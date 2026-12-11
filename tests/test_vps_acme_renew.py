@@ -21,7 +21,7 @@ import tempfile
 import time
 import unittest
 
-from helpers.acme_fixture import FAKE_XRAY, FAKES, FIXTURE_SCRIPT, WSTLS_HOST, install_fake_openssl
+from helpers.acme_fixture import FAKES, WSTLS_HOST, install_fake_openssl
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ACME = os.path.join(REPO_ROOT, "vps", "acme-renew.sh")
@@ -123,9 +123,6 @@ class TestAcmeRenew(unittest.TestCase):
 
     def _acme(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(["sh", ACME, *args], env=self._env(), capture_output=True, text=True, timeout=120)
-
-    def _deploy(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["sh", FIXTURE_SCRIPT, *args], env=self._env(), capture_output=True, text=True, timeout=60)
 
     def _log(self, name: str) -> str:
         p = os.path.join(self.log, name)
@@ -711,23 +708,7 @@ class TestAcmeRenew(unittest.TestCase):
         text = open(ACME, encoding="utf-8").read()
         self.assertIn("for t in openssl timeout cmp sed date systemctl ss awk grep sha256sum; do", text)
         self.assertIn("timeout 5 openssl s_client -connect \"127.0.0.1:$1\" -servername \"$2\" </dev/null", text)
-        dep = open(FIXTURE_SCRIPT, encoding="utf-8").read()
-        for fn in ("pair_ok() {", "tls_ok() {"):
-            a = text[text.index(fn):text.index("\n}\n", text.index(fn))]
-            b = dep[dep.index(fn):dep.index("\n}\n", dep.index(fn))]
-            self.assertEqual(a, b, "%s differs between acme-renew.sh and deploy-node.sh" % fn)
-        # v1.4 P1: enc_key (one line) and its comment block are duplicated
-        # byte for byte too; pair_ok calls it first
-        for doc in (text, dep):
-            self.assertEqual(doc.count("\nenc_key() {"), 1)
-        lo = "# enc_key KEY: "
-        a = text[text.index(lo):text.index("\n", text.index("\nenc_key() {") + 1)]
-        b = dep[dep.index(lo):dep.index("\n", dep.index("\nenc_key() {") + 1)]
-        self.assertEqual(a, b, "enc_key differs between acme-renew.sh and deploy-node.sh")
-        self.assertIn("enc_key() { grep -Eq '^-+BEGIN ENCRYPTED PRIVATE KEY|^Proc-Type: 4,ENCRYPTED' \"$1\" 2>/dev/null; }", a)
-        for doc in (text, dep):
-            fn = doc[doc.index("pair_ok() {"):doc.index("\n}\n", doc.index("pair_ok() {"))]
-            self.assertTrue(fn.startswith("pair_ok() {\n\tenc_key \"$2\" && return 1\n"), fn)
+        self.assertIn('pair_ok() {\n\tenc_key "$2" && return 1', text)
 
     def test_client_failure_keeps_pair(self) -> None:
         self.assertEqual(self._issue("a", 10).returncode, 0)

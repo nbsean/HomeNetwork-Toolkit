@@ -91,7 +91,7 @@ func (r DeployRequest) validateNodes(opts NodeOptions) string {
 	if !ok {
 		return "action"
 	}
-	if r.Protocol != "" || r.Port != 0 || r.SNI+r.Dest+r.NodeName+r.Region+r.Host+r.Path+r.Transport != "" || r.AutoImport || r.Force {
+	if r.Region != "" || r.Host != "" || r.Force {
 		return "mode"
 	}
 	for k := range opts {

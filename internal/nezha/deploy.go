@@ -98,11 +98,9 @@ var (
 // DeployRequest is the validated whitelist of the Nezha task methods: node
 // management (`nodes.go`), discovery (`discover.go`) and renewal (`renew.go`). The retired one-click deploy mode has no request shape.
 type DeployRequest struct {
-	VPSID, Port                                 int
-	Protocol, SNI, Dest, NodeName, Region, Mode string
-	Host, Path, Transport                       string // vless-ws-tls only (B2); Host also renew (B3b)
-	AutoImport                                  bool
-	Force                                       bool // renew --force (B3b, operator-only)
+	VPSID              int
+	Region, Mode, Host string
+	Force              bool // renew --force (B3b, operator-only)
 	// v2.3.0 nodes mode: the node-manager action and its closed options
 	NodeAction string
 	NodeArgs   string // canonical "k=v" lines, sorted (comparable); see Opts
@@ -151,7 +149,6 @@ func (r DeployRequest) Validate() string {
 		return r.validateDiscover()
 	case NodesMode: // v2.3.0
 		return r.validateNodes(r.Opts())
-
 	}
 	return "mode"
 }
