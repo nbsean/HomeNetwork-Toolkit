@@ -4,7 +4,7 @@
   "$id": "capabilities.schema.json",
   "title": "Contract 3 feature map (status.capabilities; also merged into intent_get.capabilities)",
   "description": "Clients enable a feature only when the key below says so. Keys are additive: an unknown key must be ignored, a missing key means the feature is off.",
-  "x-contract-version": 3,
+  "x-contract-version": 4,
   "type": "object",
   "required": [
     "acme",

@@ -44,12 +44,12 @@ func TestContractScalarAndCapabilities(t *testing.T) {
 	}
 	out := map[string]any{}
 	addContract(out, statusCapabilities())
-	if out["contract"] != 3 || out["contract_max"] != 3 || len(out) != 3 {
+	if out["contract"] != 4 || out["contract_max"] != 4 || len(out) != 3 {
 		t.Fatalf("contract keys %v", out)
 	}
 	cfgEnv(t)
 	g := runIntentGet(nil)
-	if g["contract"] != 3 || g["contract_max"] != 3 {
+	if g["contract"] != 4 || g["contract_max"] != 4 {
 		t.Fatalf("intent_get contract %v / %v", g["contract"], g["contract_max"])
 	}
 }

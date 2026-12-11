@@ -72,7 +72,7 @@ function reset(over) {
   expireAgain = '';
   extraSecrets = {}; deleted = {};
   // audit: live (saved vs applied revision) | pass | fail | failwarn | compile | livefail | error | malformed | v3
-  scn = Object.assign({ contract: 3, contract_max: 3, caps: true, taskPolls: 2, renewReason: 'action_busy', audit: 'live', applied: true, pendingTx: false, pins: false }, over || {});
+  scn = Object.assign({ contract: 4, contract_max: 4, caps: true, taskPolls: 2, renewReason: 'action_busy', audit: 'live', applied: true, pendingTx: false, pins: false }, over || {});
   sessions = new Set();
   webCfg = {}; lastAdoptConfirm = ''; lastApplyParams = null;
   /* v1.5.0 PR L: a LuCI 2 host page session (the embedded console uses it, no login) */

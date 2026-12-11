@@ -103,13 +103,13 @@ module.exports = function (ApiError) {
 
     function status() {
       const s = {
-        contract: 3, running: true, kernel: 'mihomo', generation_id: generation,
+        contract: 4, running: true, kernel: 'mihomo', generation_id: generation,
         uptime_s: 311040, mem_free_mib: 156, mem_total_mib: 378, oom_count: 0,
         pending_tx: !!pendingTx, network_preset: intent.general.network_preset,
         device: 'OpenWrt 21.02 (LuCI 1 / fw3)', last_probe: { at: '2026-12-03 10:40', ok: 7, fail: 0 }
       };
       if (backend === 'v13') {
-        s.contract_max = 3;
+        s.contract_max = 4;
         s.capabilities = clone(CAPS_V13);
         s.acme = clone(acme);
       } else {

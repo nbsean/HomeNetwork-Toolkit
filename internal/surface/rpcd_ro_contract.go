@@ -22,8 +22,8 @@ import (
 // carries configuration content. acme is true since B3b: the
 // router-triggered renew (task_start_acme_renew) exists.
 const (
-	contractVersion = 3
-	contractMax     = 3
+	contractVersion = 4
+	contractMax     = 4
 )
 
 // contractCapsFields is the Contract v3 feature map as a JSON object body

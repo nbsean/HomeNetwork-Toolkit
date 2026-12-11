@@ -12,7 +12,7 @@ opkg install homenet_*.ipk                    # 后端（已安装可跳过）
 opkg install homenet-web_*_all.ipk
 ```
 
-依赖：`uhttpd`、`uhttpd-mod-ubus`、`rpcd`、`homenet (>= 2.3.2)`。安装脚本会重载 rpcd（加载新的 ACL）、启用并启动服务。浏览器打开 `http://<路由器 LAN 地址>:8090/`，用路由器账户登录（默认用户名 `root`，可修改）。
+依赖：`uhttpd`、`uhttpd-mod-ubus`、`rpcd`、`homenet (>= 4.0.0)`。安装脚本会重载 rpcd（加载新的 ACL）、启用并启动服务。浏览器打开 `http://<路由器 LAN 地址>:8090/`，用路由器账户登录（默认用户名 `root`，可修改）。
 
 ## 端口与 UCI
 
@@ -86,7 +86,7 @@ config login
   - 后台刷新遇到会话过期不弹登录框，等下次显式操作时再提示；
   - 超过 4 分钟无键鼠、触控或切页操作即暂停刷新，保留 rpcd 的 5 分钟空闲超时；回到页面后立即补刷一次；
   - 连续两次读取失败时保留上次数字并提示「当前显示的是 HH:MM 读取的状态」，下次读通后自动消失。
-- **零外部请求与契约判定**：页面无任何外链请求；`www/` 只含真实 `/ubus` 传输（测试桩在 `homenet-web/tests/`，打包脚本发现即拒绝）。功能显隐按后端 `contract_max >= 3` 与 `capabilities` 判定，详见 [contracts/](https://github.com/nbsean/HomeNetwork-Toolkit/blob/main/contracts/README.md)。
+- **零外部请求与契约判定**：页面无任何外链请求；`www/` 只含真实 `/ubus` 传输（测试桩在 `homenet-web/tests/`，打包脚本发现即拒绝）。功能显隐按后端 `contract_max >= 4` 与 `capabilities` 判定，详见 [contracts/](https://github.com/nbsean/HomeNetwork-Toolkit/blob/main/contracts/README.md)。
 - **任务条与草稿保护（v2.4.1 起）**：
   - 任务执行中显示流动进度条与已耗时（不猜假百分比），关键结论（云防火墙端口、CDN 警告、升级汇总与失败节点）常驻任务条直至手动关闭；
   - 任何刷新仅在草稿未被编辑时同步最新配置，避免覆盖未保存修改或误删刚导入/删除的节点。
