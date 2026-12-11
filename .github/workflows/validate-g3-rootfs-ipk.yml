@@ -78,14 +78,14 @@ jobs:
         run: |
           set -eux
           test ! -e /tmp/rootfs/bin/bash
-          sudo cp /tmp/ipk/homenet_4.0.1-1_x86_64.ipk /tmp/rootfs/tmp/
+          sudo cp /tmp/ipk/homenet_4.0.2-1_x86_64.ipk /tmp/rootfs/tmp/
           # opkg update: mirror feeds first, official fallback; check_signature
           # stays on and every Packages.sig must pass with the rootfs keys.
           bash scripts/ci-openwrt-rootfs.sh opkg-update /tmp/rootfs
           # opkg install retried only on pure package-download failures; any
           # dependency/architecture resolution error fails at once.
           bash scripts/opkg-install-retry.sh --self-test
-          bash scripts/opkg-install-retry.sh /tmp/rootfs /tmp/homenet_4.0.1-1_x86_64.ipk
+          bash scripts/opkg-install-retry.sh /tmp/rootfs /tmp/homenet_4.0.2-1_x86_64.ipk
           sudo chroot /tmp/rootfs /bin/sh -c 'opkg status homenet'
           test ! -e /tmp/rootfs/bin/bash
           test -x /tmp/rootfs/usr/bin/homenet
