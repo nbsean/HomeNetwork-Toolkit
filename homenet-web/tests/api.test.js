@@ -431,7 +431,14 @@ test('task polling follows visibility, recovers after disconnect and releases li
   });
   const pending = [];
   const updates = [];
-  const api = Api.createApiClient({ invoke: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) });
+  let streams = 0;
+  const api = Api.createApiClient({
+    invoke: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+    subscribe() { streams++; return () => { streams--; }; }
+  });
+  const closeStream = api.subscribeTask('ordinary', () => {});
+  assert.equal(streams, 1);
+  closeStream();
   const settle = () => new Promise(resolve => setImmediate(resolve));
   function visibility(hidden) { document.hidden = hidden; for (const fn of listeners) fn(); }
   function delay() {
@@ -443,8 +450,13 @@ test('task polling follows visibility, recovers after disconnect and releases li
     timers.delete(key);
     timer.fn();
   }
-  const stop = api.subscribeTask('fixture', (s, e) => updates.push(e ? e.code : s.state));
-  pending.shift().resolve({ state: 'running' });
+  let stages;
+  const stop = api.subscribeTask('fixture', (s, e) => {
+    updates.push(e ? e.code : s.state);
+    if (s) stages = Array.from(s.list_stage_ms);
+  }, { poll: true });
+  assert.equal(streams, 0);
+  pending.shift().resolve({ state: 'running', list_stage_ms: [110, 20] });
   await settle();
   assert.equal(delay(), 1000);
   visibility(true);
@@ -457,15 +469,17 @@ test('task polling follows visibility, recovers after disconnect and releases li
   pending.shift().reject(Object.assign(new Error('offline'), { code: 'E_TRANSPORT' }));
   await settle();
   assert.equal(delay(), 1000);
+  assert.deepEqual(stages, [110, 20]);
   fire();
-  pending.shift().resolve({ state: 'succeeded' });
+  pending.shift().resolve({ state: 'succeeded', list_stage_ms: [110, 75, 410, 255] });
   await settle();
-  assert.equal(updates.length, 3);
+  assert.deepEqual(stages, [110, 75, 410, 255]);
+  assert.deepEqual(updates, ['running', 'E_TRANSPORT', 'ok']);
   assert.equal(updates[1], 'E_TRANSPORT');
   assert.equal(timers.size, 0);
   assert.equal(listeners.size, 0);
   stop();
-  const cancel = api.subscribeTask('other', () => assert.fail('late response'));
+  const cancel = api.subscribeTask('other', () => assert.fail('late response'), { poll: true });
   cancel();
   pending.shift().resolve({ state: 'running' });
   await settle();
