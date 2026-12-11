@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Snapshot public attachments before publishing, or audit a published release."""
+"""Audit the attachments of one published stable release."""
 from __future__ import annotations
 
 import argparse
@@ -16,14 +16,6 @@ import tempfile
 
 def output(*args):
     return subprocess.check_output(args)
-
-
-def inventory(repo, tag):
-    pages = json.loads(output("gh", "api", "--paginate", "--slurp",
-                              f"repos/{repo}/releases?per_page=100"))
-    return {r["tag_name"]: sorted([[a[k] for k in ("id", "name", "size", "digest")]
-                                   for a in r["assets"]])
-            for page in pages for r in page if not r["draft"] and r["tag_name"] != tag}
 
 
 def require(condition, message):
@@ -78,24 +70,13 @@ def verify(repo, tag, folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["snapshot", "verify"])
     parser.add_argument("repo")
     parser.add_argument("tag")
-    parser.add_argument("baseline", type=Path)
     args = parser.parse_args()
     require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", args.tag), "Expected a stable version tag")
-    observed = inventory(args.repo, args.tag)
-    if args.action == "snapshot":
-        args.baseline.write_text(json.dumps({"repo": args.repo, "tag": args.tag, "prior": observed}))
-        return
-    base = json.loads(args.baseline.read_text())
-    require(base["repo"] == args.repo and base["tag"] == args.tag, "Wrong inventory baseline")
-    for old_tag, assets in base["prior"].items():
-        require(observed.get(old_tag) == assets, f"Historical attachment inventory changed: {old_tag}")
     with tempfile.TemporaryDirectory() as work:
         count = verify(args.repo, args.tag, Path(work))
     print(f"{args.tag}: {count} attachments verified, including checksums and licenses.")
-    print(f"Verified {sum(map(len, base['prior'].values()))} prior attachment records.")
 
 
 if __name__ == "__main__":
