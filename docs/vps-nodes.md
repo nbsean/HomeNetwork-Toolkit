@@ -4,6 +4,29 @@ v2.3.0 起，路由器经哪吒（Nezha V2 MCP）统一管理 VPS 上的**全部
 
 VPS 侧脚本是 [`vps/node-manager.sh`](https://github.com/nbsean/HomeNetwork-Toolkit/blob/main/vps/node-manager.sh)，随 `homenet` 包安装在路由器的 `/usr/share/homenet/vps/`。节点管理任务通常只上传 `node-manager.sh`；删除节点时额外上传旧版清理脚本 `deploy-node.sh`（删除旧的一键部署宿主机节点要靠它）。两者都上传到 VPS 的 `/var/lib/homenet-deploy/`（逐个 sha256 校验、暂存后改名），然后以固定命令模板执行一次。
 
+## 旧版本兼容状态盘点与前置迁移
+
+这两件工具随源码提供。在路由器上用 `sh compat-router.sh` 逐个调用 `homenet backup verify`。输出区分已验证清单、缺少清单的旧快照和验证失败的快照。保留旧归档和最后一个能恢复它的版本，在正常系统上创建新基线并演练恢复。旧文件名本身不能判断格式。
+
+先确认所有能管理这台 VPS 的路由器均报告 `node_manager directory_mount_capable`。旧管理器下一次执行节点操作可能重建单文件挂载。
+
+在每台 VPS 上复制同一版本的 `scripts/compat-vps.py`，先运行：
+
+```sh
+python3 compat-vps.py check
+```
+
+`front file` 表示旧单文件挂载，`front directory` 表示目录挂载。旧一键部署记录只报告文件名，须逐个确认是否仍在使用。离线 VPS 应登记为「未检查」。路由器快照和 VPS 盘点均不会识别外部脚本是否仍省略 RPC 的 `generation_id`，需要另外核对调用方。检查返回 2 表示有未确认项，执行错误也应按未检查处理。
+
+对正在运行的标准 HomeNet 单文件前置，在维护窗口执行：
+
+```sh
+sudo python3 compat-vps.py migrate-front
+python3 compat-vps.py check
+```
+
+工具取得节点管理锁，核对 HomeNet 标签、实际挂载、固定镜像和配置文件，保留原容器并用同一镜像启动目录挂载的新容器。两代 Nginx 通过原配置的 `reuseport` 短暂共同监听，检查新 worker 和配置成功后才停止旧容器。Docker 给旧连接最多 30 秒退出，长连接可能需要重连。新实例启动失败会恢复旧容器名；若执行中断，用同一命令重试，中间状态由旧容器 ID 核对。迁移后再次运行会检查当前实例并退出。用已有客户端核对代理认证和转发，再记录盘点结果。
+
 ## 支持的系统与依赖
 
 - **系统**：Debian、Ubuntu（使用 systemd）。
