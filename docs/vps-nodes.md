@@ -8,6 +8,20 @@ VPS 侧脚本是 [`vps/node-manager.sh`](https://github.com/nbsean/HomeNetwork-T
 
 这两件工具随源码提供。在路由器上用 `sh compat-router.sh` 逐个调用 `homenet backup verify`。输出区分已验证清单、缺少清单的旧快照和验证失败的快照。保留旧归档和最后一个能恢复它的版本，在正常系统上创建新基线并演练恢复。旧文件名本身不能判断格式。
 
+**无清单旧备份的文件取回**。v3.0.3 的 `backup verify` 可以识别这类备份，正式回滚命令要求有清单。需要取回旧文件时，在断网的一次性 Linux 环境使用 v1.6.0 的 homenet，保留归档及同名 `.sha256` 原件。将副本放在私有目录，只向新建的空目录写入。下面的两次调用分别检查和提取，输出可能包含本地文件名，请留在本机。
+
+```sh
+set -eu
+umask 077
+backup_dir=/work/backup-copy
+archive="$backup_dir/openclash-backup-example.tar.gz"  # 替换为实际副本
+dest=$(mktemp -d)
+./homenet-v1.6.0 __engine safe-restore "$backup_dir" "$archive" "$dest" --dry-run
+./homenet-v1.6.0 __engine safe-restore "$backup_dir" "$archive" "$dest"
+```
+
+取回后按需核对和迁移文件。无清单备份无法证明当时的完整系统状态。已验证的 v1.6.0 源码提交为 `9d7ef8f66c6d89d43478c1df3c16216621b04593`。
+
 先确认所有能管理这台 VPS 的路由器均报告 `node_manager directory_mount_capable`。旧管理器下一次执行节点操作可能重建单文件挂载。
 
 在每台 VPS 上复制同一版本的 `scripts/compat-vps.py`，先运行：

@@ -17,7 +17,7 @@ import (
 
 const (
 	manifestMemberName     = ".homenet-manifest.json"
-	legacyRestoreMaxBytes  = 2 * 1024 * 1024
+	maxManifestBytes       = 2 * 1024 * 1024
 	restoreStagePrefix     = ".restore-staging."
 	networkReloadTriggerNs = "etc/config/network"
 )

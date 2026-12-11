@@ -93,8 +93,8 @@ func CreateSnapshot(backupDir, snapRoot, ocDir string, minFreeMiB int, liveCfg, 
 }
 
 // SafeRestore verifies and restores (or dry-runs) a snapshot archive.
-func SafeRestore(backupDir, archive, restoreRoot string, dryRun, requireManifest bool) Result {
-	return cmdSafeRestore(backupDir, archive, restoreRoot, dryRun, requireManifest)
+func SafeRestore(backupDir, archive, restoreRoot string, dryRun bool) Result {
+	return cmdSafeRestore(backupDir, archive, restoreRoot, dryRun)
 }
 
 // TxWriteState writes tx-state.json (0600, atomic).

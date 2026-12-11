@@ -26,7 +26,7 @@ func (e *Engine) verifyArchive(snap string) bool {
 		e.Warn("[restore-guard] " + reason)
 		return false
 	}
-	res := policySafeRestore(e.Env.BackupDir, snap, e.Env.RestoreRoot, true, true)
+	res := policySafeRestore(e.Env.BackupDir, snap, e.Env.RestoreRoot, true)
 	errText, code := res.ErrText, res.Code
 	e.stderrRaw(errText)
 	return code == 0
@@ -41,7 +41,7 @@ func (e *Engine) restoreSnapshot(ctx context.Context, snap string) bool {
 	if isExecutable(e.Env.OpenClashInit) && !e.runInit(ctx, e.Env.OpenClashInit, "stop") {
 		e.Warn("恢复前停止 OpenClash 返回非零，继续执行安全文件恢复")
 	}
-	res := policySafeRestore(e.Env.BackupDir, snap, e.Env.RestoreRoot, false, true)
+	res := policySafeRestore(e.Env.BackupDir, snap, e.Env.RestoreRoot, false)
 	out, errText, code := res.OutText, res.ErrText, res.Code
 	e.stderrRaw(errText)
 	if code != 0 {

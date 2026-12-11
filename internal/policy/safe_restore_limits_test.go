@@ -69,7 +69,7 @@ func TestSafeRestoreRejectsDecompressionBomb(t *testing.T) {
 	arch := filepath.Join(bdir, "openclash-backup-bomb.tar.gz")
 	writeBombArchive(t, arch, "etc/openclash/zero.yaml", MaxRestoreDecompressedBytes+(1<<20))
 	for _, dry := range []bool{true, false} {
-		res := cmdSafeRestore(bdir, arch, root, dry, false)
+		res := cmdSafeRestore(bdir, arch, root, dry)
 		if res.Code == 0 {
 			t.Fatalf("dry=%v: bomb accepted: %q", dry, res.ErrText)
 		}
@@ -102,11 +102,11 @@ func TestSafeRestoreRejectsTooManyMembers(t *testing.T) {
 		writeSHAFile(t, p)
 		return p
 	}
-	over := cmdSafeRestore(bdir, mk(MaxRestoreMembers+1), root, true, false)
+	over := cmdSafeRestore(bdir, mk(MaxRestoreMembers+1), root, true)
 	if over.Code == 0 || !strings.Contains(over.ErrText, "MaxRestoreMembers") {
 		t.Fatalf("4097 members: (%d, %q)", over.Code, over.ErrText)
 	}
-	at := cmdSafeRestore(bdir, mk(MaxRestoreMembers), root, true, false)
+	at := cmdSafeRestore(bdir, mk(MaxRestoreMembers), root, true)
 	if strings.Contains(at.ErrText, "MaxRestoreMembers") {
 		t.Fatalf("4096 members must not hit the member limit: %q", at.ErrText)
 	}

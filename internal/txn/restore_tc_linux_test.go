@@ -20,8 +20,8 @@ import (
 func seamSafeRestore(t *testing.T, f func(res policy.Result, dryRun bool) policy.Result) {
 	t.Helper()
 	real := policySafeRestore
-	policySafeRestore = func(bdir, snap, root string, dryRun, requireManifest bool) policy.Result {
-		return f(real(bdir, snap, root, dryRun, requireManifest), dryRun)
+	policySafeRestore = func(bdir, snap, root string, dryRun bool) policy.Result {
+		return f(real(bdir, snap, root, dryRun), dryRun)
 	}
 	t.Cleanup(func() { policySafeRestore = real })
 }

@@ -44,7 +44,7 @@ func (e *Engine) BackupVerify(archive string) int {
 		e.Err("[backup-mgr][ERR] verify 需要指定快照路径")
 		return ExitErr
 	}
-	res := policySafeRestore(e.Env.BackupDir, archive, "/", true, false)
+	res := policySafeRestore(e.Env.BackupDir, archive, "/", true)
 	e.passthrough([]byte(res.OutText), []byte(res.ErrText))
 	if res.Code != 0 {
 		return ExitErr
