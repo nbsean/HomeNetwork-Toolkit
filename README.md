@@ -130,7 +130,7 @@ homenet                 # 不带参数进入交互菜单
 homenet doctor          # 只读体检（内存、端口、DNS、节点、规则集、数据更新、安全）
 homenet doctor --env    # 运行环境与内核能力探测（JSON）
 homenet sync            # 编译意图 → 不变量检查 → 生成暂存代际 g4-…
-homenet apply           # 事务发布当前暂存代际（仅改订阅/规则/策略时热重载）
+homenet apply --generation "$GENERATION_ID"  # GENERATION_ID 填上一步 sync 输出的代际编号； 事务发布当前暂存代际（仅改订阅/规则/策略时热重载）
 homenet rollback        # 回滚到最近一次快照（支持指定快照文件名）
 homenet tidy            # 预览并清理接管引入的重复规则
 ```

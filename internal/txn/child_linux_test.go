@@ -23,7 +23,7 @@ func TestHelperGoApply(t *testing.T) {
 	if os.Getenv("HELPER_GO_APPLY") != "1" {
 		t.Skip("helper")
 	}
-	e := &Engine{Env: platform.LoadCLIEnv(), Run: platform.ExecRunner{},
+	e := &Engine{GenerationID: os.Getenv("HELPER_GENERATION"), Env: platform.LoadCLIEnv(), Run: platform.ExecRunner{},
 		Log:    func(s string) { os.Stdout.WriteString("[homenet] " + s + "\n") },
 		Warn:   func(s string) { os.Stderr.WriteString("[homenet][WARN] " + s + "\n") },
 		Err:    func(s string) { os.Stderr.WriteString("[homenet][ERR] " + s + "\n") },
@@ -60,7 +60,7 @@ func (b *box) environ() []string {
 
 func (b *box) startGoApply(extra ...string) (*exec.Cmd, *strings.Builder) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperGoApply$")
-	cmd.Env = append(append(b.environ(), "HELPER_GO_APPLY=1"), extra...)
+	cmd.Env = append(append(b.environ(), "HELPER_GO_APPLY=1", "HELPER_GENERATION="+b.gen), extra...)
 	var buf strings.Builder
 	cmd.Stdout, cmd.Stderr = &buf, &buf
 	// Init stubs inherit the helper's stdio (as under bash); after kill -9 an

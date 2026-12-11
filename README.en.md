@@ -130,7 +130,7 @@ homenet                 # interactive menu when invoked without arguments
 homenet doctor          # read-only diagnostics (memory, ports, DNS, nodes, rules, security)
 homenet doctor --env    # environment and core capability probe (JSON)
 homenet sync            # compile intent → invariant checks → stage generation g4-…
-homenet apply           # transactional publish (hot-reloads for subscription/rule/group edits)
+homenet apply --generation "$GENERATION_ID"  # set GENERATION_ID to the ID printed by sync; transactional publish (hot-reloads for subscription/rule/group edits)
 homenet rollback        # restore the latest snapshot (or pass a specific snapshot filename)
 homenet tidy            # preview and remove duplicate rules left over from adoption
 ```

@@ -159,7 +159,7 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 	if _, has := m["audit"]; has { // v2.0.0: the v3 audit RPC is removed
 		t.Fatalf("audit still registered: %s", out)
 	}
-	for _, k := range []string{"status", "snapshots", "task_start_sync"} { // T-C V2-2: task_start_apply now has an optional generation_id (asserted below)
+	for _, k := range []string{"status", "snapshots", "task_start_sync"} { // T-C V2-2: task_start_apply requires a generation_id (asserted below)
 		if v, ok := m[k]; !ok || len(v) != 0 {
 			t.Fatalf("%s signature: %s", k, out)
 		}
@@ -241,11 +241,15 @@ func TestPendingTxBlocksNonRollback(t *testing.T) {
 	b := newRPCBox(t)
 	os.WriteFile(filepath.Join(b.bdir, "tx-state.json"), []byte("{}\n"), 0o600)
 	for _, m := range []string{"task_start_probe", "task_start_sync", "task_start_apply"} {
-		b.wantErr(m, "{}", "E_PENDING_TX")
+		args := "{}"
+		if m == "task_start_apply" {
+			args = `{"generation_id":"g4-20000101T000000Z-00000000"}`
+		}
+		b.wantErr(m, args, "E_PENDING_TX")
 	}
 	os.Remove(filepath.Join(b.bdir, "tx-state.json"))
 	os.WriteFile(filepath.Join(b.bdir, "pending"), []byte("x\n"), 0o600)
-	b.wantErr("task_start_apply", "null", "E_PENDING_TX")
+	b.wantErr("task_start_apply", `{"generation_id":"g4-20000101T000000Z-00000000"}`, "E_PENDING_TX")
 	m, raw, _ := b.call("task_start_rollback", "")
 	if m["ok"] != true {
 		t.Fatalf("rollback must be allowed with pending: %s", raw)
@@ -278,6 +282,7 @@ func TestRollbackTaskRoundTrip(t *testing.T) {
 
 func TestBusyWhileTaskActive(t *testing.T) {
 	b := newRPCBox(t)
+	gen := b.stageForApply()
 	os.MkdirAll(b.run, 0o700)
 	holder, err := platform.TryLockFile(filepath.Join(b.run, "task.lock"))
 	if err != nil {
@@ -285,7 +290,11 @@ func TestBusyWhileTaskActive(t *testing.T) {
 	}
 	defer holder.Close()
 	for m := range taskStartActions {
-		b.wantErr(m, "{}", "E_BUSY")
+		args := "{}"
+		if m == "task_start_apply" {
+			args = js(t, map[string]string{"generation_id": gen})
+		}
+		b.wantErr(m, args, "E_BUSY")
 	}
 	if ents, _ := os.ReadDir(filepath.Join(b.run, "tasks")); len(ents) != 0 {
 		t.Fatal("BUSY must not write task files")

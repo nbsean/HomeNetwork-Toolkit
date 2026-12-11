@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,6 +114,9 @@ func TestRPCSessionStartMethodsQueuedAndZeroTrace(t *testing.T) {
 		{"task_start_rollback", map[string]any{"snapshot": snap}},
 	}
 	for _, c := range cases {
+		if c.method == "task_start_apply" {
+			c.params = map[string]any{"generation_id": b.stageForApply()}
+		}
 		m, raw := b.startOK(c.method, withSession(t, canary, c.params))
 		assertNoCanary(t, c.method+" stdout", raw, canary)
 		id := m["task_id"].(string)
@@ -127,11 +131,8 @@ func TestRPCSessionStartMethodsQueuedAndZeroTrace(t *testing.T) {
 		if _, has := params["ubus_rpc_session"]; has {
 			t.Fatalf("%s: session key persisted in task params", c.method)
 		}
-		if c.params == nil && len(params) != 0 {
-			t.Fatalf("%s: unexpected task params %v", c.method, params)
-		}
-		if c.params != nil && (len(params) != 1 || params["snapshot"] != snap) {
-			t.Fatalf("%s: task params must be exactly the snapshot, got %v", c.method, params)
+		if !maps.Equal(params, c.params) {
+			t.Fatalf("%s: persisted task parameters differ from the request", c.method)
 		}
 		st := b.waitFinal(id)
 		view, _ := json.Marshal(st)
