@@ -268,6 +268,9 @@ func statusBody(st task.Status) map[string]any {
 		"result_code": nullable(st.ResultCode), "reason": nullable(st.Reason),
 		"generation_id": nullable(st.GenerationID), "log_tail": st.LogTail,
 	}
+	if len(st.ListStageMS) > 0 {
+		out["list_stage_ms"] = st.ListStageMS
+	}
 	if st.Result != nil { // B4 (Contract v2): additive structured result
 		out["result"] = st.Result
 		for _, k := range []string{"warn_codes", "attribution"} { // spec §6 top-level aliases

@@ -112,13 +112,39 @@ func Run(s RunSpec) int {
 	return RunnerOK
 }
 
+type progressKey struct{}
+
+// BeginListStage records only the fixed stage position and its elapsed time.
+func BeginListStage(ctx context.Context, stage int) {
+	r, ok := ctx.Value(progressKey{}).(*runner)
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.done || stage != len(r.rec.ListStageMS)+1 || stage > 4 {
+		return
+	}
+	r.updateStageTime()
+	r.stageStart = time.Now()
+	r.rec.ListStageMS = append(r.rec.ListStageMS, 0)
+	_ = writeRecord(r.dir, &r.rec)
+}
+
+func (r *runner) updateStageTime() {
+	if n := len(r.rec.ListStageMS); n > 0 {
+		r.rec.ListStageMS[n-1] = time.Since(r.stageStart).Milliseconds()
+	}
+}
+
 type runner struct {
-	mu   sync.Mutex
-	dir  string
-	rec  Record
-	now  func() time.Time
-	tail []string
-	done bool
+	stageStart time.Time
+	mu         sync.Mutex
+	dir        string
+	rec        Record
+	now        func() time.Time
+	tail       []string
+	done       bool
 }
 
 func (r *runner) markRunning() error {
@@ -152,6 +178,7 @@ func (r *runner) flushProgress() {
 	if r.done {
 		return
 	}
+	r.updateStageTime()
 	r.rec.LogTail = append([]string(nil), r.tail...)
 	_ = writeRecord(r.dir, &r.rec)
 }
@@ -164,7 +191,7 @@ type outcome struct {
 // execute runs act with a deadline context. The log writer handed to the
 // action redacts each line (I4) before it reaches the tail.
 func (r *runner) execute(act Action, dl time.Duration) {
-	ctx, cancel := context.WithTimeout(context.Background(), dl)
+	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), progressKey{}, r), dl)
 	defer cancel()
 	lw := redact.NewWriter(r)
 	done := make(chan outcome, 1)
@@ -264,6 +291,7 @@ func StateForExit(code int) State {
 func (r *runner) finish(st State, res Result) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.updateStageTime()
 	r.done = true
 	code := res.ExitCode
 	r.rec.State, r.rec.FinishedAt, r.rec.ExitCode = st, stamp(r.now()), &code

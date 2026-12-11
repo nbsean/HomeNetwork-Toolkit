@@ -181,7 +181,7 @@ const READS = {
   'audit_v4.schema.json': ['mode', 'generation_id', 'pass', 'intent_drift', 'summary', 'summary.fail', 'summary.warn', 'findings[].code',
     'findings[].severity', 'findings[].path'],
   'render_report.schema.json': ['generation_id', 'can_apply', 'diff', 'findings[].code', 'findings[].severity'],
-  'task_status.schema.json': ['task_id', 'action', 'state', 'log_tail', 'deadline_seconds', 'result_code', 'reason', 'generation_id', 'result',
+  'task_status.schema.json': ['list_stage_ms', 'task_id', 'action', 'state', 'log_tail', 'deadline_seconds', 'result_code', 'reason', 'generation_id', 'result',
     'attribution.egress_chain', 'attribution.providers[].name', 'attribution.providers[].status', 'attribution.restored_snapshot'],
   'error.schema.json': ['ok', 'code', 'errors[].path', 'retry_after_s', 'in_use_by'],
   'capabilities.schema.json': ['probe_scope', 'network_preset', 'vps_protocols']

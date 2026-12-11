@@ -17,8 +17,8 @@ const P = require('./paths.js');
 const API = path.join(P.WWW, 'api.js');
 const SRC = fs.readFileSync(API, 'utf8');
 
-function load() {
-  const ctx = { console, setTimeout, clearTimeout, JSON, Promise, Date, Math };
+function load(globals = {}) {
+  const ctx = { console, setTimeout, clearTimeout, JSON, Promise, Date, Math, ...globals };
   ctx.globalThis = ctx;
   ctx.window = ctx;
   vm.createContext(ctx);
@@ -413,4 +413,76 @@ test('v2.1.1 adapter: AI / high-quality IP split view and write-back (fail_close
   assert.deepStrictEqual(w.sensitive.hq_ip, { pools: ['p1'], fail_closed: false, fallback: 'PROXY' }, 'only the edited group changes');
   const none = A.viewIntent({ schema_version: 1, airports: [], self_nodes: [], self_pools: [], general: {} }, []);
   assert.strictEqual(JSON.stringify(none.sensitive), JSON.stringify({ ai: { pools: [], fail_closed: true }, hq_ip: { pools: [], fail_closed: true } }), 'absent = backend default (fail closed)');
+});
+
+test('task polling follows visibility, recovers after disconnect and releases listeners', async () => {
+  const timers = new Map();
+  const listeners = new Set();
+  const document = {
+    hidden: false,
+    addEventListener: (_, fn) => listeners.add(fn),
+    removeEventListener: (_, fn) => listeners.delete(fn)
+  };
+  let id = 0;
+  const Api = load({
+    document,
+    setTimeout(fn, delay) { timers.set(++id, { fn, delay }); return id; },
+    clearTimeout(key) { timers.delete(key); }
+  });
+  const pending = [];
+  const updates = [];
+  let streams = 0;
+  const api = Api.createApiClient({
+    invoke: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+    subscribe() { streams++; return () => { streams--; }; }
+  });
+  const closeStream = api.subscribeTask('ordinary', () => {});
+  assert.equal(streams, 1);
+  closeStream();
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  function visibility(hidden) { document.hidden = hidden; for (const fn of listeners) fn(); }
+  function delay() {
+    assert.equal(timers.size, 1);
+    return [...timers.values()][0].delay;
+  }
+  function fire() {
+    const [key, timer] = [...timers][0];
+    timers.delete(key);
+    timer.fn();
+  }
+  let stages;
+  const stop = api.subscribeTask('fixture', (s, e) => {
+    updates.push(e ? e.code : s.state);
+    if (s) stages = Array.from(s.list_stage_ms);
+  }, { poll: true });
+  assert.equal(streams, 0);
+  pending.shift().resolve({ state: 'running', list_stage_ms: [110, 20] });
+  await settle();
+  assert.equal(delay(), 1000);
+  visibility(true);
+  assert.equal(delay(), 2000);
+  visibility(false);
+  assert.equal(timers.size, 0);
+  visibility(true);
+  visibility(false);
+  assert.equal(pending.length, 1);
+  pending.shift().reject(Object.assign(new Error('offline'), { code: 'E_TRANSPORT' }));
+  await settle();
+  assert.equal(delay(), 1000);
+  assert.deepEqual(stages, [110, 20]);
+  fire();
+  pending.shift().resolve({ state: 'succeeded', list_stage_ms: [110, 75, 410, 255] });
+  await settle();
+  assert.deepEqual(stages, [110, 75, 410, 255]);
+  assert.deepEqual(updates, ['running', 'E_TRANSPORT', 'ok']);
+  assert.equal(updates[1], 'E_TRANSPORT');
+  assert.equal(timers.size, 0);
+  assert.equal(listeners.size, 0);
+  stop();
+  const cancel = api.subscribeTask('other', () => assert.fail('late response'), { poll: true });
+  cancel();
+  pending.shift().resolve({ state: 'running' });
+  await settle();
+  assert.equal(timers.size, 0);
+  assert.equal(listeners.size, 0);
 });
