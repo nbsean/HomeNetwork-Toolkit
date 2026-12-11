@@ -100,6 +100,7 @@ rc=0
 HOMENET_SERVER="$SERVER" HOMENET_VPS_ID="$VPS_ID" HOMENET_REGION="$REGION" HOMENET_ROOT="${HOMENET_DISCOVER_ROOT:-}" \
 HOMENET_MAX="$MAX_NODES" HOMENET_OWNERS="$R/var/lib/homenet-deploy/discovered-owners.json" python3 - "$TMP" <<'PY' || rc=$?
 import hashlib, json, os, re, shutil, subprocess, sys, time
+from functools import lru_cache
 
 root = os.environ.get("HOMENET_ROOT", "")
 server = os.environ.get("HOMENET_SERVER", "")
@@ -307,8 +308,6 @@ def reality_public(priv, binary, kind):
     return ""
 
 # A discovery process owns its cache. Container roots are part of the key.
-from functools import lru_cache
-
 @lru_cache(maxsize=256)
 def certificate(base, path):
     full = base + path if path and path.startswith("/") else path
@@ -326,7 +325,8 @@ def certificate(base, path):
                         if k.lower().endswith("fingerprint")), "")
     if not re.fullmatch("[a-f0-9]{64}", fingerprint):
         return None, None, []
-    names = re.findall(r"DNS:([A-Za-z0-9.*-]+)", out)
+    san = "\n".join(line for line in out.splitlines() if line.startswith((" ", "\t")))
+    names = re.findall(r"DNS:([A-Za-z0-9.*-]+)", san)
     subject = fields.get("subject", "")
     if not names:
         match = re.search(r"CN=([A-Za-z0-9.-]+)", subject)
