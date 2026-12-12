@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+trap 'exit 0' TERM INT
+trap 'wake=1' HUP
+delay=2
+while [ -s /etc/homenet/access.json ]; do
+    wake=0
+    if /usr/bin/homenet-access restore >/dev/null; then
+        delay=90
+    elif [ "$delay" -lt 15 ]; then
+        delay=$((delay * 2))
+    else
+        delay=30
+    fi
+    # A network event may have arrived while restore was still running.
+    if [ "$wake" = 1 ]; then
+        delay=2
+        continue
+    fi
+    sleep "$delay" &
+    child=$!
+    wait "$child" || :
+    if [ "$wake" = 1 ]; then
+        kill "$child" 2>/dev/null || :
+        delay=2
+    fi
+done

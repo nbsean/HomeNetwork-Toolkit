@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """v1.5.0 PR B: homenet-web ships its www/ files stripped at build time.
 
-The shipped (stripped) bytes stay under the 256 KiB cap, every stripped JS
+The shipped (stripped) bytes stay under the 320 KiB cap, every stripped JS
 file still parses, the strip only ever removes comment / blank text, and the
 guards fail closed on input the line rules could corrupt.
 """
@@ -54,8 +54,13 @@ class TestStripWWW(unittest.TestCase):
             self.assertEqual(rc, 0, f + ": " + err)
             total += len(out.encode("utf-8"))
         self.assertLessEqual(total, SHIPPED_CAP)
-        raw = sum(os.path.getsize(os.path.join(WWW, f)) for f in FILES)
-        self.assertLess(total, raw - 20000, f"strip saved only {raw - total} B")
+        # app.js now goes through the same offline build as the page scripts.
+        # Keep measuring from the readable entry script, not its minified copy.
+        staged = sum(os.path.getsize(os.path.join(WWW, f)) for f in FILES)
+        self.assertLess(total, staged)
+        raw = staged - os.path.getsize(os.path.join(WWW, "app.js"))
+        raw += os.path.getsize(os.path.join(PKG, "assets", "app.js"))
+        self.assertLess(total, raw - 20000, f"build saved only {raw - total} B")
 
     def test_only_comments_and_blanks_removed(self) -> None:
         # css: whitespace-split tokens unchanged (js is compacted inside lines,

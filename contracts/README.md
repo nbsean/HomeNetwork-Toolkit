@@ -15,7 +15,9 @@ This directory is the one place the clients (`luci-app-homenet`, `homenet-web`) 
 | `service_rules` (read ACL) | Without arguments, reports availability, built-in provider timestamps and domain coverage. With `plan: {profile, target, parent, pools, routes}`, previews conflicts and proposed transfers using IDs only. Neither call changes the intent. |
 | `envelope.schema.json` | the mandatory result envelope (top-level `envelope` on every rpcd reply and CLI JSON document that carries `ok`): `{v: 1, ok, code: "ok" \| E_*, detail_code?, path?}`. Strict (`additionalProperties: false`), closed code sets; also the `state` code set used inside bodies. |
 | `error.schema.json` | the failure reply: `ok:false`, `code`, `envelope`, optional `detail_code`, optional `errors[]{path, code}` |
-| `acl-groups.json` | the 31 `homenet` methods in the read / diag / admin groups, per-package group names and package extras (homenet-web: `session` `access` / `destroy` in read; luci: `uci get` on `homenet_web`) |
+| `access_manage` (admin) | Bounded request object. Supports list, preview, activate, withdraw, hosts and diagnose. Activation and withdrawal require confirmation and a fresh revision. |
+| `access_grant` (admin) | Optional label bound to peer identity. Updates one existing managed peer. Requires device, peer, revision from the verified inbound_network view and lan (up to 16 private IPv4 prefixes, empty to revoke). A stale view fails with E_CONFLICT. |
+| `acl-groups.json` | the 34 `homenet` methods in the read / diag / admin groups, per-package group names and package extras (homenet-web: `session` `access` / `destroy` in read; luci: `uci get` on `homenet_web`) |
 | `uci-homenet_web.json` | `/etc/config/homenet_web` `main`: `port` (default 8090, 1024–65535, reserved 80 / 443 / 9090) and `enabled` (default 1). The file is not called `config.json` because the repository's sensitive-filename guard refuses that name. |
 
 ## Schema dialect

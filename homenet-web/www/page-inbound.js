@@ -1,243 +1,58 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* HomeNet web console · page-inbound.js: the inbound page (v2.1.2 split of app.js).
-   Shared helpers and state come from window.HomeNetUI (app.js, loaded first); this file
-   registers its own entry points there. Behaviour is unchanged from the single file. */
-(function () {
-  'use strict';
-  const H = window.HomeNetUI;
-  const { $, Api, PROTO_ZH, S, clone, closeModal, copyText, errNotice, esc, fieldHtml, fieldRead, formRead, freeRef, openModal, render, showError, toast } = H;
-
-  /* ---------------------------------------------------------------- 12. PAGE inbound */
-  function renderInbound() {
-    const ib = S.draft.inbound;
-    $('viewHost').innerHTML =
-      '<div class="stack">' +
-        '<div class="notice amber"><span><strong>防火墙安全边界：</strong>HomeNet 不修改路由器防火墙配置；公网直连入口请手动在「网络 → 防火墙」放行对应端口。</span></div>' +
-        '<section class="card"><div class="item-row" style="padding:0;border:none;"><div class="item-main">' +
-          '<div class="item-title"><span>启用外部回连</span><span class="pill ' + (ib.enabled ? 'green' : '') + '">' + (ib.enabled ? '已启用' : '已停用') + '</span></div>' +
-          '<div class="item-meta">允许回连访问内网段：<span class="mono">' + esc(ib.lan_allow.join(', ') || '—') + '</span> · 路由器管理口与回环地址全端口封禁</div></div>' +
-          '<div class="item-actions"><button type="button" class="btn sm" id="btnLanAllow">编辑网段</button>' +
-            '<button type="button" class="btn sm" id="btnAddLn"' + (ib.listeners.length >= 4 ? ' disabled' : '') + '>+ 添加入口</button>' +
-            '<label class="switch"><input type="checkbox" id="chkInbound" aria-label="启用外部回连"' + (ib.enabled ? ' checked' : '') + '><span class="switch-track"></span></label></div></div>' +
-        '</section>' +
-        (ib.listeners.length
-          ? '<section class="listener-grid' + (ib.enabled ? '' : ' dimmed') + '">' +
-              ib.listeners.map((ln, i) => {
-                const wan = ln.mode === 'local' ? '<span class="pill">WAN：无需暴露</span>'
-                  : '<span class="pill amber">需在防火墙手动放行</span>';
-                return '<div class="listener-card"><div>' +
-                  '<div class="card-title-row" style="justify-content:space-between;margin-bottom:10px;"><div class="card-title-row"><h3 class="card-title">' + esc(ln.label) + '</h3>' +
-                    '<span class="pill ' + (ln.mode === 'public' ? 'amber' : 'accent') + '">' + (ln.mode === 'public' ? '公网直连' : '本地 / VPN') + '</span></div>' + wan + '</div>' +
-                  '<div class="listener-meta-grid">' +
-                    '<div><span class="listener-meta-label">监听地址与端口</span><span class="mono">' + esc(ln.bind) + ':' + esc(ln.port) + '</span></div>' +
-                    '<div><span class="listener-meta-label">传输协议</span>' + esc(PROTO_ZH[ln.protocol] || ln.protocol) + '</div>' +
-                    '<div><span class="listener-meta-label">分流模式</span>' + (ln.routing === 'split_isolated' ? '完整分流并隔离管理口' : '仅回家直连') + '</div>' +
-                    '<div><span class="listener-meta-label">外部访问入口</span>' + (ln.endpoint_masked ? '<span class="mono">' + esc(ln.endpoint_masked) + '</span>' : '<span>导出时临时填写</span>') + '</div>' +
-                  '</div></div>' +
-                  '<div>' + (ln.has_cred ? '' : '<div class="field-hint" id="rotHint' + i + '" style="text-align:right;margin:0 0 6px;">该入站未保存凭据引用，无法轮换</div>') +
-                  '<div class="item-actions" style="justify-content:flex-end;">' +
-                    '<button type="button" class="btn ghost danger-text sm btn-del-ln" data-idx="' + i + '">删除</button>' +
-                    '<button type="button" class="btn sm btn-edit-ln" data-idx="' + i + '">编辑</button>' +
-                    '<button type="button" class="btn primary sm btn-exp" data-idx="' + i + '">导出 / 扫码</button>' +
-                    '<button type="button" class="btn sm btn-rot" data-idx="' + i + '"' + (ln.has_cred ? '' : ' disabled aria-describedby="rotHint' + i + '"') + '>轮换密钥</button>' +
-                  '</div></div></div>';
-              }).join('') +
-            '</section>'
-          : '<section class="card empty-card" id="inboundEmpty">' +
-              '<div class="empty-title">尚无外部回连入口</div>' +
-              '<div class="card-sub">点击下方或右上角「+ 添加入口」创建入站协议并「检查并生效」后，每个入口卡片上都会显示「导出 / 扫码」与「轮换密钥」按钮。</div>' +
-              '<div class="btn-row" style="justify-content:center;margin-top:12px;"><button type="button" class="btn primary sm" id="btnAddLnEmpty">+ 添加第一个入口</button></div>' +
-            '</section>') +
-      '</div>';
-    $('chkInbound').addEventListener('change', (e) => { ib.enabled = e.target.checked; render(); });
-    $('btnLanAllow').addEventListener('click', openLanAllow);
-    $('btnAddLn').addEventListener('click', () => openListener(-1));
-    const addEmpty = $('btnAddLnEmpty'); if (addEmpty) addEmpty.addEventListener('click', () => openListener(-1));
-    document.querySelectorAll('.btn-edit-ln').forEach(b => b.addEventListener('click', () => openListener(Number(b.dataset.idx))));
-    document.querySelectorAll('.btn-del-ln').forEach(b => b.addEventListener('click', () => {
-      const ln = ib.listeners[Number(b.dataset.idx)];
-      openModal('删除入口：' + ln.id,
-        '<div class="notice amber"><span>从草稿中删除该入口；生效后对应客户端将无法连接。已保存的凭据不会被删除，可在「维护与同步 → 凭据」中清理。</span></div>',
-        '<button type="button" class="btn" data-close>取消</button><button type="button" class="btn danger" id="lnDelGo">删除</button>',
-        () => $('lnDelGo').addEventListener('click', () => { ib.listeners.splice(Number(b.dataset.idx), 1); closeModal(); render(); }));
-    }));
-    document.querySelectorAll('.btn-exp').forEach(b => b.addEventListener('click', () => openExport(ib.listeners[Number(b.dataset.idx)])));
-    document.querySelectorAll('.btn-rot').forEach(b => b.addEventListener('click', () => openRotate(ib.listeners[Number(b.dataset.idx)])));
-  }
-
-  /* v1.4 B2: lan_allow + listener CRUD (0 B Go). The backend validator is
-     authoritative; the checks below only give early hints. Credentials are
-     write-only: typed into the form, sent once with secret_set /
-     inbound_rotate, never kept in state or shown again. */
-  const CIDR_RE = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\/(?:3[0-2]|[12]?\d)|[0-9a-fA-F:]*:[0-9a-fA-F:.]*\/(?:12[0-8]|1[01]\d|[1-9]?\d))$/;
-  const LN_PUBLIC = ['ss2022', 'anytls', 'trojan', 'vless-reality'];
-  const LN_CERT = ['anytls', 'trojan'];
-  const LN_RESERVED = [22, 53, 80, 443, 9090];
-  const LN_PROTO_ZH = { ss2022: 'Shadowsocks 2022', anytls: 'AnyTLS', trojan: 'Trojan', 'vless-reality': 'VLESS-Reality', socks: 'SOCKS5（带认证）', mixed: 'Mixed（带认证）' };
-  const ROUTE_ZH = { split_isolated: '完整分流并隔离管理口', home_direct: '仅回家直连' };
-
-  function openLanAllow() {
-    const ib = S.draft.inbound, f = { k: 'lan_allow', label: '允许回连访问的内网段（每行一个 CIDR，最多 16 个）', t: 'lines' };
-    openModal('允许访问的内网段', fieldHtml('lan0', f, ib.lan_allow),
-      '<button type="button" class="btn" data-close>取消</button><button type="button" class="btn primary" id="lanSave">保存到草稿</button>',
-      () => $('lanSave').addEventListener('click', () => {
-        const v = fieldRead('lan0', f).v, bad = v.filter(c => !CIDR_RE.test(c)), e = $('lan0E');
-        const err = bad.length ? '格式不正确：' + bad.join('、') : (v.length > 16 ? '最多 16 个' : '');
-        e.style.display = err ? '' : 'none'; e.textContent = err;
-        if (err) return;
-        ib.lan_allow = v; closeModal(); render();
-      }));
-  }
-
-
-  function openListener(idx) {
-    const ib = S.draft.inbound, isNew = idx < 0;
-    const raw = isNew ? { mode: 'local', protocol: 'mixed', listen: '127.0.0.1', port: 7892 } : clone(ib.listeners[idx].raw);
-    const e = S.enums || {};
-    const spec = [
-      { k: 'id', label: '入口 ID（小写字母开头，最多 16 位）', t: 'text' },
-      { k: 'mode', label: '模式', t: 'enum', opts: e.listener_modes || ['local', 'public'], text: (o) => o === 'public' ? '公网直连' : '本地 / VPN' },
-      { k: 'protocol', label: '传输协议', t: 'enum', opts: e.listener_protocols || Object.keys(LN_PROTO_ZH), text: (o) => LN_PROTO_ZH[o] || o },
-      { k: 'listen', label: '监听地址（公网直连用 0.0.0.0 或 ::）', t: 'text' },
-      { k: 'port', label: '端口', t: 'int', min: 1024, max: 65535 },
-      { k: 'route_mode', label: '分流模式', t: 'enum', opts: e.route_modes || ['split_isolated', 'home_direct'], text: (o) => ROUTE_ZH[o] || o },
-      { k: 'reality_dest', label: 'Reality 伪装目标（host:port，可留空用默认）', t: 'text' },
-      { k: 'reality_server_names', label: 'Reality SNI（每行一个，可留空）', t: 'lines' }
-    ];
-    const val = (k) => k === 'route_mode' ? (raw.route_mode || 'split_isolated') : (raw[k] == null ? (k === 'reality_server_names' ? [] : '') : raw[k]);
-    const credNote = isNew ? '保存时自动生成该入口的凭据（只写，不回显）；客户端配置请在保存后用「导出 / 扫码」获取。'
-      : '更换协议时会生成新的凭据；其它修改沿用现有凭据。';
-    openModal(isNew ? '添加入口' : '编辑入口：' + raw.id,
-      '<div class="notice" style="margin-bottom:14px;"><span>' + credNote + '</span></div>' +
-      spec.map((f, i) => '<div id="lnw' + i + '">' + fieldHtml('ln' + i, f, val(f.k)) + '</div>').join('') +
-      '<div id="lnCertBox"><div class="field"><label class="field-label" for="lnCert">TLS 证书（PEM，只写' + (raw.cert_ref ? '；留空沿用已保存的证书' : '') + '）</label>' +
-        '<textarea class="input mono" id="lnCert" rows="3" spellcheck="false" autocomplete="off"></textarea></div>' +
-      '<div class="field"><label class="field-label" for="lnKey">TLS 私钥（PEM，只写，不回显）</label>' +
-        '<textarea class="input mono" id="lnKey" rows="3" spellcheck="false" autocomplete="off"></textarea>' +
-        '<div class="field-err" id="lnCertE" style="display:none;"></div></div></div>' +
-      '<div class="field"><label class="field-label" for="lnEpHost">公网访问主机名（可选，只写' + (raw.endpoint_ref ? '；留空沿用已保存的' : '') + '）</label>' +
-        '<input class="input mono" id="lnEpHost" spellcheck="false" autocomplete="off"></div>' +
-      '<div class="field"><label class="field-label" for="lnEpPort">公网端口（可选，端口转发时填写）</label>' +
-        '<input class="input" id="lnEpPort" type="number" inputmode="numeric" min="1" max="65535"><div class="field-err" id="lnEpE" style="display:none;"></div></div>',
-      '<button type="button" class="btn" data-close>取消</button><button type="button" class="btn primary" id="lnSave">保存到草稿</button>',
-      () => {
-        if (!isNew) $('ln0').disabled = true;
-        const sync = () => {
-          const p = $('ln2').value;
-          $('lnCertBox').style.display = LN_CERT.indexOf(p) >= 0 ? '' : 'none';
-          $('lnw6').style.display = $('lnw7').style.display = p === 'vless-reality' ? '' : 'none';
-        };
-        $('ln2').addEventListener('change', sync); sync();
-        $('lnSave').addEventListener('click', () => saveListener(idx, raw, spec).catch((err) => { $('lnSave').disabled = false; showError(err); }));
-      },
-      () => { ['lnCert', 'lnKey', 'lnEpHost', 'lnEpPort'].forEach(id => { const el = $(id); if (el) el.value = ''; }); });
-  }
-
-  async function saveListener(idx, raw, spec) {
-    const ib = S.draft.inbound, isNew = idx < 0;
-    const v = formRead('ln', spec);
-    if (!v) return;
-    const errAt = (i, msg) => { const el = $('ln' + i + 'E'); el.style.display = ''; el.textContent = msg; return null; };
-    if (!/^[a-z][a-z0-9_]{0,15}$/.test(v.id)) return errAt(0, '小写字母开头，只含小写字母、数字、下划线，最多 16 位');
-    if (ib.listeners.some((l, i) => i !== idx && l.id === v.id)) return errAt(0, '入口 ID 已存在');
-    if (v.mode === 'public' && LN_PUBLIC.indexOf(v.protocol) < 0) return errAt(2, '公网直连只支持 ' + LN_PUBLIC.map(p => LN_PROTO_ZH[p]).join(' / '));
-    if (v.mode === 'public' && v.listen !== '0.0.0.0' && v.listen !== '::') return errAt(3, '公网直连须监听 0.0.0.0 或 ::');
-    if (LN_RESERVED.indexOf(v.port) >= 0) return errAt(4, '保留端口，不可使用');
-    if (ib.listeners.some((l, i) => i !== idx && l.port === v.port)) return errAt(4, '端口已被其它入口使用');
-    const reality = v.protocol === 'vless-reality', needCert = LN_CERT.indexOf(v.protocol) >= 0;
-    const cert = $('lnCert').value.trim(), key = $('lnKey').value.trim();
-    const certE = $('lnCertE');
-    certE.style.display = 'none';
-    if (needCert && (!!cert !== !!key || (!cert && !raw.cert_ref))) { certE.style.display = ''; certE.textContent = '该协议需要证书与私钥（两项都填）'; return null; }
-    const epHost = $('lnEpHost').value.trim(), epPort = $('lnEpPort').value.trim(), epE = $('lnEpE');
-    epE.style.display = 'none';
-    if ((epPort && !epHost && !raw.endpoint_ref) || (epPort && !/^[0-9]{1,5}$/.test(epPort))) { epE.style.display = ''; epE.textContent = '请先填写主机名；端口为 1–65535'; return null; }
-
-    $('lnSave').disabled = true;
-    const out = clone(raw);
-    const put = (k, val, dflt) => { if (val === dflt && !(k in raw)) delete out[k]; else out[k] = val; };
-    out.id = v.id; out.mode = v.mode; out.protocol = v.protocol; out.listen = v.listen; out.port = v.port;
-    put('route_mode', v.route_mode, 'split_isolated');
-    if (needCert && cert) {
-      const ref = raw.cert_ref || freeRef('cert_' + v.id);
-      await H.api.mutate('secret_set', { ref: ref, type: 'pem_pair', fields: { cert: cert, key: key } });
-      out.cert_ref = ref;
-    }
-    if (!needCert) delete out.cert_ref;
-    if (epHost) {
-      const ref = raw.endpoint_ref || freeRef('ep_' + v.id), fields = { host: epHost };
-      if (epPort) fields.external_port = epPort;
-      await H.api.mutate('secret_set', { ref: ref, type: 'endpoint', fields: fields });
-      out.endpoint_ref = ref;
-    }
-    if (reality && v.reality_dest) out.reality_dest = v.reality_dest; else delete out.reality_dest;
-    if (reality && v.reality_server_names.length) out.reality_server_names = v.reality_server_names; else delete out.reality_server_names;
-    if (isNew || v.protocol !== raw.protocol || !raw.cred_ref) {
-      const ref = freeRef('in_' + v.id);
-      await H.api.mutate('inbound_rotate', { ref: ref, protocol: v.protocol });
-      out.cred_ref = ref;
-    }
-    ['lnCert', 'lnKey', 'lnEpHost', 'lnEpPort'].forEach(id => { $(id).value = ''; });
-    try { S.secrets = (await H.api.query('secret_list')).items || S.secrets; } catch (_) { /* masked hosts refresh on next load */ }
-    const hostOf = (r) => (S.secrets.find(s => s.ref === r) || {}).host_masked || '';
-    const view = Api.listenerView(out, hostOf);
-    if (isNew) ib.listeners.push(view); else ib.listeners[idx] = view;
-    closeModal(); render();
-    toast(isNew ? '已添加入口（草稿），检查并生效后启用' : '已修改入口（草稿）');
-  }
-
-  function openExport(ln) {
-    let bundle = null, tab = 'qr';
-    function draw() {
-      const body = $('modalBody'); if (!body || !bundle) return;
-      body.innerHTML =
-        '<div class="tab-strip"><button type="button" class="' + (tab === 'qr' ? 'active' : '') + '" data-t="qr">手机扫码（本地离线）</button>' +
-          '<button type="button" class="' + (tab === 'yaml' ? 'active' : '') + '" data-t="yaml">客户端 YAML</button></div>' +
-        (tab === 'qr'
-          ? '<div class="qr-stage"><div class="qr-white-frame">' + window.OfflineQR.renderSVG(bundle.uri) + '</div>' +
-              '<div class="field-hint">二维码由浏览器本地生成，白底 + 4 模块静区，零外链请求</div>' +
-              '<div class="uri-box">' + esc(bundle.uri) + '</div>' +
-              '<button type="button" class="btn primary sm" id="btnCopyUri">复制分享链接</button></div>'
-          : '<div class="btn-row yaml-tools"><button type="button" class="btn primary sm" id="btnCopyYaml">复制 YAML</button>' +
-              '<button type="button" class="btn sm" id="btnDlYaml">下载 .yaml</button></div>' +
-            '<pre class="code-block">' + esc(bundle.client_yaml) + '</pre>') +
-        (bundle.notice ? '<div class="field-hint" style="margin-top:12px;">' + esc(bundle.notice) + '</div>' : '');
-      body.querySelectorAll('[data-t]').forEach(b => b.addEventListener('click', () => { tab = b.dataset.t; draw(); }));
-      const c = $('btnCopyUri'); if (c) c.addEventListener('click', () => copyText(bundle.uri, '已复制分享链接'));
-      /* v2.4.x: copy works on plain-HTTP LAN addresses (copyText uses execCommand); the download is built locally */
-      const cy = $('btnCopyYaml'); if (cy) cy.addEventListener('click', () => copyText(bundle.client_yaml, '已复制 YAML'));
-      const dy = $('btnDlYaml');
-      if (dy) dy.addEventListener('click', () => {
-        const url = URL.createObjectURL(new Blob([bundle.client_yaml], { type: 'text/yaml' }));
-        const a = document.createElement('a');
-        a.href = url; a.download = 'homenet-' + ln.id + '.yaml';
-        document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);   /* Safari reads the URL after click() returns */
-      });
-    }
-    openModal('导出客户端配置：' + ln.label, '<div class="card-sub">正在生成…</div>',
-      '<button type="button" class="btn primary" id="btnCloseExp">关闭并清除屏幕凭据</button>',
-      () => {
-        $('btnCloseExp').addEventListener('click', closeModal);
-        H.api.mutate('inbound_export', { listener: ln.id }).then((b) => { bundle = b; draw(); }).catch((e) => { $('modalBody').innerHTML = errNotice(e); });
-      }, () => { bundle = null; });
-  }
-
-  function openRotate(ln) {
-    openModal('轮换密钥：' + ln.label,
-      '<div class="notice amber" style="margin-bottom:12px;"><span>轮换后旧客户端立即失效，需要重新扫码导入；新密钥在下一次「检查并生效」后才在路由器上启用。</span></div>' +
-      '<div class="field"><label class="field-label" for="inpRot">输入入口 ID <span class="mono">' + esc(ln.id) + '</span> 以确认</label><input class="input" id="inpRot" autocomplete="off"></div>',
-      '<button type="button" class="btn" id="rotCancel">取消</button><button type="button" class="btn danger" id="rotGo" disabled>轮换</button>',
-      () => {
-        $('rotCancel').addEventListener('click', closeModal);
-        $('inpRot').addEventListener('input', (e) => { $('rotGo').disabled = e.target.value !== ln.id; });
-        $('rotGo').addEventListener('click', () => {
-          H.api.mutate('inbound_rotate', { listener: ln.id, confirm: $('inpRot').value })
-            .then(() => { closeModal(); toast('已轮换，应用后生效'); }).catch(showError);
-        });
-      });
-  }
-
-
-  Object.assign(H, { renderInbound, CIDR_RE, LN_PUBLIC, LN_CERT, LN_RESERVED, LN_PROTO_ZH, ROUTE_ZH, openLanAllow, openListener, saveListener, openExport, openRotate });
-})();
+!function(){"use strict"
+;const e=window.HomeNetUI,{$:t,Api:n,PROTO_ZH:i,S:l,clone:s,closeModal:a,copyText:o,errNotice:d,esc:c,fieldHtml:r,fieldRead:b,formRead:p,freeRef:u,openModal:v,render:m,showError:f,toast:y}=e,h=/^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\/(?:3[0-2]|[12]?\d)|[0-9a-fA-F:]*:[0-9a-fA-F:.]*\/(?:12[0-8]|1[01]\d|[1-9]?\d))$/,g=["ss2022","anytls","trojan","vless-reality"],w=["anytls","trojan"],k=[22,53,80,443,9090],C=window.HomeNetMessages.LN_PROTO_ZH,x=window.HomeNetMessages.ROUTE_ZH
+;function _(){const n=l.draft.inbound,i={k:"lan_allow",label:"允许回连访问的内网段（每行一个 CIDR，最多 16 个）",t:"lines"};v("允许访问的内网段",r("lan0",i,n.lan_allow),'<button type="button" class="btn" data-close>取消</button><button type="button" class="btn primary" id="lanSave">保存到草稿</button>',(()=>e.onClick("lanSave",(()=>{const e=b("lan0",i).v,l=e.filter((e=>!h.test(e))),s=t("lan0E"),o=l.length?"格式不正确："+l.join("、"):e.length>16?"最多 16 个":"";s.style.display=o?"":"none",s.textContent=o,
+o||(n.lan_allow=e,a(),m())}))))}async function q(){const i=l.draft,s=i.inbound,o='<button class="btn" data-close>取消</button>';v("快速配置",'<div id="netWait">正在读取本机接口…</div>',o);const d=t("netWait");let r;try{r=await e.api.query("inbound_network",{},{silent:!0})}catch(e){return void(d.isConnected&&(d.textContent="读取失败，请检查管理权限或使用手动添加。"))}if(!d.isConnected||l.draft!==i)return;const b=r.addresses||[],p=r.vpn||[],h=r.ddns||{},g=[];for(const e of[!0,!1]){
+const t=b.filter((t=>t.includes(":")===e));if(!t.length)continue;const n=e?"IPv6":"IPv4";g.push({name:n,bind:e?"::":"0.0.0.0",addresses:t,ddns:Object.keys(h).filter((t=>h[t]===e))})}p.length&&g.push({name:"VPN",addresses:p,local:!0,ddns:[]});const w=(r.ports||[]).find((e=>!k.includes(e)&&!s.listeners.some((t=>t.port===e)))),C='<div class="field-hint">只读取路由器本地信息，不会自动放行端口。检测到地址不代表外网可达。</div>';if(!g.length||!w){const t=r.available?g.length?"未找到建议端口":"未发现可用的公网或 VPN 地址":"未能读取接口地址"
+;return void v("快速配置","<strong>"+t+"</strong>"+C+"<p>没有公网时，请先接入已有 VPN，确认路由器已获得隧道地址后再检测。</p>",o+'<button class="btn" id="qManual">手动添加</button><button class="btn primary" id="qRetry">重新检测</button>',(()=>{e.onClick("qManual",(()=>E(-1))),e.onClick("qRetry",q)}))}const x=["IPv4","IPv6","VPN"].map((e=>'<span class="pill'+(g.some((t=>t.name===e))?" green":"")+'">'+e+" · "+(g.some((t=>t.name===e))?"已检测到":"未检测到")+"</span>")).join("")
+;v("快速配置",'<div class="btn-row">'+x+"</div>"+C+'<div class="field"><label class="field-label" for="qMode">回连方式</label><select class="select" id="qMode">'+g.map(((e,t)=>'<option value="'+t+'">'+(e.local?"已有 VPN":e.name+" 直连")+"</option>")).join("")+"</select></div>"+e.fieldLabel("qHost","客户端访问地址")+'<select id="qHost" class="select mono" translate="no"></select><div class="field-hint" id="qNote"></div></div><label class="check-pill block" id="qRegister"><input type="checkbox" id="qConsent"><span>同时登记此 VPN 地址的单机直连规则，不扩大内网白名单</span></label>'+e.fieldLabel("qRoute","回连用途")+'<select class="select" id="qRoute"><option value="split_isolated">完整分流并隔离管理口</option><option value="home_direct">仅回家直连</option></select></div><div class="notice"><span>Shadowsocks 2022 · '+c(w)+"<br>自动生成凭据。检查并生效后，在入口卡片导出配置或扫码。</span></div>"+(s.enabled?"":'<label class="check-pill block"><input type="checkbox" id="qEnable"'+(s.listeners.length?"":" checked")+"><span>同时启用外部回连（包括其他已有入口）</span></label>")+'<div class="field-hint" role="status" id="qError"></div>',o+'<button class="btn" id="qRetry">重新检测</button><button class="btn primary" id="qSave">保存到草稿</button>',(()=>{
+const o=()=>g[Number(t("qMode").value)];function d(){const e=o(),n=t("qHost").value,i=e.local&&!r.registered?.[n];t("qRegister").style.display=i?"":"none",t("qConsent").checked=!1,t("qSave").disabled=!!i,t("qNote").textContent=e.local?"只绑定选中的 VPN 地址。请确认外部设备已加入同一网络。":("IPv6"===e.name?"外部设备需要 IPv6。监听 ::，请核对两种地址族的防火墙策略。":"监听所有 IPv4 接口，请核对公网放行范围。")+(e.ddns.includes(n)?"请确认 DDNS 解析到本机。":"地址变化后需修改入口地址并重新导出。")}function c(){const e=o(),n=t("qHost");n.replaceChildren()
+;for(const t of e.addresses.concat(e.ddns))n.add(new Option((e.ddns.includes(t)?"DDNS · ":"")+t,t));d()}t("qMode").onchange=c,t("qHost").onchange=d,t("qConsent").onchange=()=>{t("qSave").disabled=!t("qConsent").checked},e.onClick("qRetry",q),c(),e.onClick("qSave",(async()=>{const d=t("qSave"),c=o(),b=t("qHost").value,p=c.local&&!r.registered?.[b];if(!b||p&&!t("qConsent").checked||i!==l.draft||s.listeners.length>=4)return;let v=1;const h=c.local?"vpn":c.name.toLowerCase()
+;for(;s.listeners.some((e=>e.id===h+v));)v++;const g={id:h+v,protocol:"ss2022",mode:c.local?"local":"public",listen:c.local?b:c.bind,port:w,route_mode:t("qRoute").value},k=t("qEnable")?.checked,C=b+(b.includes(":")?"/128":"/32");if(p&&!s.listeners.some((e=>e.quickCIDR===C))&&i.tunnelIDs.length+s.listeners.filter((e=>e.quickCIDR)).length>=16)t("qError").textContent="隧道数量已达上限";else{d.disabled=!0;try{const t=await async function(t,i){const s=u("ep_"+t.id)
+;return await e.api.mutate("secret_set",{ref:s,type:"endpoint",fields:{host:i}}),t.endpoint_ref=s,t.cred_ref=u("in_"+t.id),await e.api.mutate("inbound_rotate",{ref:t.cred_ref,protocol:t.protocol}),l.secrets=(await e.api.query("secret_list")).items||l.secrets,n.listenerView(t,(e=>l.secrets.find((t=>t.ref===e))?.host_masked||""))}(g,b);if(!d.isConnected||i!==l.draft)return;p&&(t.quickCIDR=C),s.listeners.push(t),k&&(s.enabled=!0),a(),m(),y("已添加入口（草稿），检查并生效后启用")}catch(e){
+d.isConnected&&(d.disabled=!1,f(e))}}}))}))}function E(i){const o=l.draft.inbound,d=i<0,c=d?{mode:"local",protocol:"mixed",listen:"127.0.0.1",port:7892}:s(o.listeners[i].raw),b=l.enums||{},h=[{k:"id",label:"入口 ID（小写字母开头，最多 16 位）",t:"text"},{k:"mode",label:"模式",t:"enum",opts:b.listener_modes||["local","public"],text:e=>"public"===e?"公网直连":"本地 / VPN"},{k:"protocol",label:"传输协议",t:"enum",opts:b.listener_protocols||Object.keys(C),text:e=>C[e]||e},{k:"listen",
+label:"监听地址（公网直连用 0.0.0.0 或 ::）",t:"text"},{k:"port",label:"端口",t:"int",min:1024,max:65535},{k:"route_mode",label:"分流模式",t:"enum",opts:b.route_modes||["split_isolated","home_direct"],text:e=>x[e]||e},{k:"reality_dest",label:"Reality 伪装目标（host:port，可留空用默认）",t:"text"},{k:"reality_server_names",label:"Reality SNI（每行一个，可留空）",t:"lines"}],_=d?"保存时自动生成该入口的凭据（只写，不回显）；客户端配置请在保存后用「导出 / 扫码」获取。":"更换协议时会生成新的凭据；其它修改沿用现有凭据。"
+;v(d?"添加入口":"编辑入口："+c.id,'<div class="notice" style="margin-bottom:14px;"><span>'+_+"</span></div>"+h.map(((e,t)=>{return'<div id="lnw'+t+'">'+r("ln"+t,e,"route_mode"===(n=e.k)?c.route_mode||"split_isolated":null==c[n]?"reality_server_names"===n?[]:"":c[n])+"</div>";var n
+})).join("")+'<div id="lnCertBox"><div class="field"><label class="field-label" for="lnCert">TLS 证书（PEM，只写'+(c.cert_ref?"；留空沿用已保存的证书":"")+'）</label><textarea class="input mono" id="lnCert" rows="3" spellcheck="false" autocomplete="off"></textarea></div>'+e.fieldLabel("lnKey","TLS 私钥（PEM，只写，不回显）")+'<textarea class="input mono" id="lnKey" rows="3" spellcheck="false" autocomplete="off"></textarea>'+e.errorSlot("lnCertE")+'</div></div><div class="field"><label class="field-label" for="lnEpHost">公网访问主机名（可选，只写'+(c.endpoint_ref?"；留空沿用已保存的":"")+'）</label><input class="input mono" id="lnEpHost" spellcheck="false" autocomplete="off"></div>'+e.fieldLabel("lnEpPort","公网端口（可选，端口转发时填写）")+'<input class="input" id="lnEpPort" type="number" inputmode="numeric" min="1" max="65535">'+e.errorSlot("lnEpE")+"</div>",'<button type="button" class="btn" data-close>取消</button><button type="button" class="btn primary" id="lnSave">保存到草稿</button>',(()=>{
+d||(t("ln0").disabled=!0);const o=()=>{const e=t("ln2").value;t("lnCertBox").style.display=w.indexOf(e)>=0?"":"none",t("lnw6").style.display=t("lnw7").style.display="vless-reality"===e?"":"none"};t("ln2").addEventListener("change",o),o(),e.onClick("lnSave",(()=>async function(i,o,d){const c=l.draft.inbound,r=i<0,b=p("ln",d);if(!b)return;const v=(e,n)=>{const i=t("ln"+e+"E");return i.style.display="",i.textContent=n,null}
+;if(!/^[a-z][a-z0-9_]{0,15}$/.test(b.id))return v(0,"小写字母开头，只含小写字母、数字、下划线，最多 16 位");if(c.listeners.some(((e,t)=>t!==i&&e.id===b.id)))return v(0,"入口 ID 已存在");if("public"===b.mode&&g.indexOf(b.protocol)<0)return v(2,"公网直连只支持 "+g.map((e=>C[e])).join(" / "));if("public"===b.mode&&"0.0.0.0"!==b.listen&&"::"!==b.listen)return v(3,"公网直连须监听 0.0.0.0 或 ::");if(k.indexOf(b.port)>=0)return v(4,"保留端口，不可使用");if(c.listeners.some(((e,t)=>t!==i&&e.port===b.port)))return v(4,"端口已被其它入口使用")
+;const f="vless-reality"===b.protocol,h=w.indexOf(b.protocol)>=0,x=t("lnCert").value.trim(),_=t("lnKey").value.trim(),q=t("lnCertE");if(q.style.display="none",h&&(!!x!=!!_||!x&&!o.cert_ref))return q.style.display="",q.textContent="该协议需要证书与私钥（两项都填）",null;const E=t("lnEpHost").value.trim(),L=t("lnEpPort").value.trim(),N=t("lnEpE");if(N.style.display="none",L&&!E&&!o.endpoint_ref||L&&!/^[0-9]{1,5}$/.test(L))return N.style.display="",N.textContent="请先填写主机名；端口为 1–65535",null
+;t("lnSave").disabled=!0;const H=s(o);if(H.id=b.id,H.mode=b.mode,H.protocol=b.protocol,H.listen=b.listen,H.port=b.port,S="route_mode",(P=b.route_mode)!=="split_isolated"||S in o?H[S]=P:delete H[S],h&&x){const t=o.cert_ref||u("cert_"+b.id);await e.api.mutate("secret_set",{ref:t,type:"pem_pair",fields:{cert:x,key:_}}),H.cert_ref=t}var S,P;if(h||delete H.cert_ref,E){const t=o.endpoint_ref||u("ep_"+b.id),n={host:E};L&&(n.external_port=L),await e.api.mutate("secret_set",{ref:t,
+type:"endpoint",fields:n}),H.endpoint_ref=t}if(f&&b.reality_dest?H.reality_dest=b.reality_dest:delete H.reality_dest,f&&b.reality_server_names.length?H.reality_server_names=b.reality_server_names:delete H.reality_server_names,r||b.protocol!==o.protocol||!o.cred_ref){const t=u("in_"+b.id);await e.api.mutate("inbound_rotate",{ref:t,protocol:b.protocol}),H.cred_ref=t}["lnCert","lnKey","lnEpHost","lnEpPort"].forEach((e=>{t(e).value=""}));try{
+l.secrets=(await e.api.query("secret_list")).items||l.secrets}catch(e){}const j=n.listenerView(H,(e=>(l.secrets.find((t=>t.ref===e))||{}).host_masked||""));!r&&c.listeners[i].quickCIDR&&H.listen===o.listen&&(j.quickCIDR=c.listeners[i].quickCIDR),r?c.listeners.push(j):c.listeners[i]=j,a(),m(),y(r?"已添加入口（草稿），检查并生效后启用":"已修改入口（草稿）")}(i,c,h).catch((e=>{t("lnSave").disabled=!1,f(e)}))))}),(()=>{["lnCert","lnKey","lnEpHost","lnEpPort"].forEach((e=>{const n=t(e);n&&(n.value="")}))}))
+}const L=(t,n,i={})=>e.api.query("access_manage",{request:{action:t,device:n,...i}},{silent:!0});async function N(){v("原生 WireGuard",'<p id="wgStatus">正在读取本机接口…</p>','<button class="btn" data-close>取消</button>');const n=t("wgStatus");try{const i=await e.api.query("inbound_network",{},{silent:!0});if(!n.isConnected)return;if(L("list").then((l=>{
+n.isConnected&&(l.available?.length||Object.keys(l.managed||{}).length)&&(t("modalFoot").insertAdjacentHTML("afterbegin",'<button class="btn sm" id="wgSetup">接口接管</button>'),t("wgSetup").onclick=()=>function(n){const i=n.managed||{},l=[...n.available||[],...Object.keys(i)];if(!l.length)return
+;v("接口接管",'<div class="field"><label class="field-label" for="wgDev">专用 WireGuard 接口</label><select class="select" id="wgDev">'+l.map((e=>"<option>"+c(e)+"</option>")).join("")+'</select></div><div id="wgPlan" role="status"></div><div id="wgConsent" hidden><label class="check-pill"><input type="checkbox" id="wgSure">已确认范围，并有独立管理通道</label></div>','<button class="btn" id="wgReturn">返回</button><button class="btn primary" id="wgDo" disabled>确认接管</button>')
+;const s=t("wgDev"),a=t("wgPlan"),o=t("wgDo"),d=t("wgSure"),r=t("wgReturn");let b,p=0;r.onclick=N,d.onchange=()=>{o.disabled=!b||!d.checked},s.onchange=async()=>{const e=++p,n=s.value;b="",o.disabled=!0,d.checked=!1,t("wgConsent").hidden=!0;const l=Object.hasOwn(i,n);if(o.textContent=l?"撤销接管":"确认接管",o.className="btn "+(l?"danger":"primary"),a.textContent="正在检查环境…",l)b=i[n],a.innerHTML='<p class="notice amber">将移除此接口的授权、设备名称和接管规则。原有隧道及密钥保留，访问权限交回基础防火墙。</p>';else try{
+const t=await L("preview",n);if(!a.isConnected||p!==e)return;if(!t.ready)return void(a.textContent={zone:"请先配置独立且默认拒绝入站和转发的防火墙区域，并确认没有额外放行。",lan:"请检查 LAN 接口和地址。",peers:"仅支持独立的 IPv4 对端，每台设备使用唯一的 /32 地址。",route:"请检查 TUN、Fake-IP 和路由是否就绪。",tools:"请检查防火墙工具和接管服务。"}[t.reason]||"未通过预检");b=t.revision,
+a.innerHTML='<p class="item-title"><span class="pill green">预检通过</span> '+(t.fw4?"fw4":"fw3")+" · "+c(t.zone)+" → "+c(t.lan)+"</p><p>对端数量 "+c(t.peers)+" · 接管规则总数 "+c(t.rules)+'</p><p class="notice amber">将启用分流、DNS 接管、管理口隔离及自动恢复。默认仅上网，不开放公网端口。</p>'}catch(t){return void(e===p&&(a.textContent="未通过预检"))}t("wgConsent").hidden=!1},o.onclick=async()=>{if(!d.checked||!b)return;const t=s.value,n=Object.hasOwn(i,t)?"withdraw":"activate";o.disabled=s.disabled=d.disabled=r.disabled=!0
+;try{if(!(await e.api.mutate("access_manage",{request:{action:n,device:t,revision:b,confirm:!0}})).applied)throw Error();o.isConnected&&(y("接管状态已更新"),N())}catch(e){a.textContent="未能确认生效，请返回后重新检查接口与防火墙区域。",r.disabled=!1}},s.onchange()}(l),!i.wg?.length&&Object.keys(l.managed||{}).length&&(n.textContent="接管尚未就绪，请检查接口和分流服务。"))})).catch((()=>{})),!i.wg?.length)return void(n.textContent="未检测到已启用的 WireGuard。请先在路由器启用服务端并为此设备添加客户端。");n.textContent="请选择本机服务端导出的单设备客户端配置。私钥仅在浏览器内处理。",
+n.insertAdjacentHTML("afterend",'<p class="notice amber">原生隧道不经过回连监听器。请在路由器核对防火墙、管理口隔离和分流策略。</p><input class="input" id="wgFile" type="file" accept=".conf" aria-label="客户端配置文件"><div class="field-hint" role="status" id="wgError"></div>');const l=Object.values(i.managed||{}).filter((e=>e.startsWith("{"))).map((e=>JSON.parse(e))).filter((e=>e.revision&&e.device&&Object.keys(e.clients).length))
+;l.length&&(t("modalFoot").insertAdjacentHTML("beforeend",'<button class="btn primary" id="wgAccess">设备授权</button>'),t("wgAccess").onclick=()=>function(n){const i=n.flatMap((e=>Object.keys(e.clients).map((t=>({...e,peer:t})))))
+;v("设备授权",'<div class="field"><label class="field-label" for="wgPeer">已接管设备</label><select class="select" id="wgPeer">'+i.map(((e,t)=>'<option value="'+t+'">'+c([e.labels?.[e.peer],e.device,e.peer].filter(Boolean).join(" · "))+"</option>")).join("")+'</select></div><div class="field"><label class="field-label" for="wgName">设备名称</label><input class="input" id="wgName" maxlength="24" placeholder="iPhone"></div><div class="field"><button type="button" class="btn sm" id="wgProbe">连接诊断</button><div class="field-hint" id="wgHealth" role="status"></div></div><div class="field"><div class="field-label">固定内网设备</div><div id="wgHosts"></div></div><label class="field-label" for="wgNets">允许访问的家庭网段</label><textarea class="input mono" rows="3" id="wgNets" placeholder="192.168.50.10/32"></textarea><div class="field-hint">每行一个 IPv4 私网 CIDR，最多 16 条。留空仅允许上网。</div><p class="notice amber">仅对当前设备生效，管理口保持隔离。</p><div role="status" id="grantMsg"></div>','<button class="btn" id="wgBack">返回</button><button class="btn primary" id="wgSave" disabled>应用授权</button>')
+;const l=t("wgPeer"),s=t("wgNets"),a=t("wgSave"),o=t("wgBack"),d=t("grantMsg"),r=()=>i[Number(l.value)],b=()=>s.value.split(/\r?\n/).map((e=>e.trim())).filter(Boolean),p=t("wgName");o.onclick=N,t("wgProbe").onclick=()=>{t("wgHealth").replaceChildren(document.createElement("div")),async function(e,t){t.textContent="正在检查环境…";try{const n=await L("diagnose",e.device,{peer:e.peer}),i={direct:"直连",proxy:"策略节点",mixed:"直连和策略节点",idle:"暂无活跃回包"}[n.exit]||"未知"
+;t.innerHTML='<div class="item-meta">最近握手 · '+(n.handshake>=0?Math.round(n.handshake)+" s":"暂无记录")+"<br>DNS 双协议监听 · "+(n.dns?"已核验":"待检查")+"<br>DNS 接管与管理口隔离 · "+(n.verified?"规则已核验":"待检查")+"<br>基础隔离区域 · "+(n.isolated?"已核验":"待检查")+"<br>当前回包出口 · "+i+'</div><div class="field-hint">仅显示当前活动连接。规则核验不代表端到端连通。</div>'}catch(e){t.textContent="读取失败，请刷新重试"}}(r(),t("wgHealth").firstChild)},p.oninput=()=>s.oninput(),s.oninput=()=>{const e=r(),n=b()
+;for(const e of t("wgHosts").querySelectorAll("input"))e.checked=n.includes(e.value);a.disabled=n.join("\n")===e.clients[e.peer].join("\n")&&p.value.trim()===(e.labels?.[e.peer]||""),a.textContent=!n.length&&e.clients[e.peer].length?"撤销内网权限":"应用授权",d.textContent=""},l.onchange=()=>{const e=r();p.value=e.labels?.[e.peer]||"",t("wgHealth").replaceChildren(),t("wgHosts").replaceChildren(document.createElement("div")),async function(e,t,n){try{const i=await L("hosts",e.device)
+;if(!t.isConnected)return;const l=Object.entries(i.hosts||{});if(!l.length)return void(t.textContent="暂无可选静态绑定，可手动填写网段。");t.innerHTML=l.map((([e,t])=>'<label class="check-pill"><input type="checkbox" value="'+c(e)+'/32">'+(t?c(t)+" · ":"")+c(e)+"</label>")).join(" ")+'<div class="field-hint">按固定地址授权。取消勾选不会移除包含它的手动网段。</div>';for(const e of t.querySelectorAll("input"))e.onchange=()=>{const t=new Set(n.value.split(/\r?\n/).map((e=>e.trim())).filter(Boolean))
+;e.checked?t.add(e.value):t.delete(e.value),n.value=[...t].join("\n"),n.oninput()};n.oninput()}catch(e){t.isConnected&&(t.textContent="暂无可选静态绑定，可手动填写网段。")}}(e,t("wgHosts").firstChild,s),s.value=e.clients[e.peer].join("\n"),s.oninput()},l.onchange(),a.onclick=async()=>{const{device:n,peer:i,revision:c}=r(),u=b();if(u.length>16||u.some((e=>!/^([0-9]{1,3}\.){3}[0-9]{1,3}\/\d{1,2}$/.test(e))))d.textContent="请检查网段格式和数量";else{
+a.disabled=l.disabled=s.disabled=p.disabled=o.disabled=!0,t("wgHosts").replaceChildren();try{const t={device:n,peer:i,revision:c,lan:u};p.value.trim()!==(r().labels?.[i]||"")&&(t.label=p.value.trim()),await e.api.mutate("access_grant",t),a.isConnected&&(y("授权已更新，请重新导出客户端配置"),N())}catch(e){if(!a.isConnected)return;o.disabled=!1,"E_CONFLICT"===e.code?d.textContent="设备或权限已变化，请返回后重新选择":(d.textContent="未能确认授权，请返回核对状态和网段",p.disabled=l.disabled=s.disabled=!1)}}}}(l))
+;const s=t("wgFile");s.onchange=async()=>{const e=s.files[0];if(s.value="",e){s.disabled=!0;try{if(e.size>16384)throw Error();const t=window.wgClient(await e.text(),i.wg,i.managed);s.isConnected&&H({id:"wg",label:"WireGuard"},{guarded:!!i.managed?.[t["public-key"]],lan:t.lan,node:"proxies: "+JSON.stringify([t])+"\n",name:t.name,probe:"https://"+i.probeHost+"/"})}catch(e){s.disabled=!1,s.isConnected&&(t("wgError").textContent="请检查服务端公钥、客户端地址、端口与默认路由。仅支持标准单对端配置。")}}}}catch(e){
+n.isConnected&&(n.textContent="读取失败，请检查管理权限或使用手动添加。")}}function H(n,i){const s={mode:"smart",fail:"reject",ids:new Set};let r=i,b=i?"yaml":"qr";function p(){const a=t("modalBody");if(!a||!r)return;const d=r.node&&r.name&&r.probe
+;a.innerHTML=(i?.guarded?'<p class="pill green">已接管 · DNS 跟随 · 管理口隔离</p>':"")+(i?'<p class="field-hint">已匹配本机公钥。导出文件含私钥，请妥善保管。</p>':'<div class="tab-strip"><button type="button" class="'+("qr"===b?"active":"")+'" data-t="qr">手机扫码（本地离线）</button><button type="button" class="'+("yaml"===b?"active":"")+'" data-t="yaml">客户端 YAML</button></div>')+("qr"===b?'<div class="qr-stage"><div class="qr-white-frame">'+window.OfflineQR.renderSVG(r.uri)+'</div><div class="field-hint">二维码由浏览器本地生成，白底 + 4 模块静区，零外链请求。扫码仅导入节点，分流请使用客户端 YAML</div><div class="uri-box">'+c(r.uri)+'</div><button type="button" class="btn primary sm" id="btnCopyUri">复制分享链接</button></div>':'<div id="clientOptions"></div><div class="btn-row yaml-tools"><button type="button" class="btn primary sm" id="btnCopyYaml">复制 YAML</button><button type="button" class="btn sm" id="btnDlYaml">下载 .yaml</button></div><pre class="code-block" id="clientText">'+(d?"":c(r.client_yaml))+"</pre>")+(!d&&r.notice?'<div class="field-hint" style="margin-top:12px;">'+c(r.notice)+"</div>":""),
+"yaml"===b&&d&&function(n,i){const s=n.lan||(n.uri||n.guarded?l.saved.inbound.lan_allow:[])
+;t("clientOptions").innerHTML=e.fieldLabel("clientMode","客户端分流")+'<select class="select" id="clientMode"><option value="smart">智能回家</option><option value="all">全局回家</option><option value="pick">按需回家</option></select><div class="field-hint" id="clientHint"></div></div>'+e.fieldLabel("clientFail","回连断开时")+'<select class="select" id="clientFail"><option value="reject">拒绝回家流量</option><option value="direct">回落到本机直连</option></select><div class="field-hint" id="failHint"></div></div><div id="clientPick">'+(s.length?'<label class="check-pill block"><input id="clientLan" type="checkbox">家庭内网（仅已允许的网段，断联不回落）</label>':"")+'<div id="clientServices"></div></div>'
+;const a=t("clientMode"),o=t("clientFail"),d=t("clientLan");a.value=i.mode,o.value=i.fail,d&&(d.checked=i.lan);const c=()=>{i.mode=a.value,i.fail=o.value,i.lan=!!d?.checked;const e="pick"===i.mode,l="direct"===i.fail;t("clientPick").hidden=!e,t("clientHint").textContent=e?"仅勾选的服务回家，其余本机直连。需要客户端加载 GeoSite 数据。":"smart"===i.mode?"国内域名和国内 IP 本机直连，其余回家。":"客户端接管的全部流量回家。",t("failHint").textContent=l?"每 30 秒探测一次百度，探测失败可能暴露本机 IP。":"回家入口不可用时不会自动改走本机。",
+i.yaml=window.portableProfile(n,i.mode,l,i.ids,!e||i.lan?s:[]),t("clientText").textContent=(n.uri?i.yaml:i.yaml.split("\nproxies:")[0])||"请至少选择一项",t("btnCopyYaml").disabled=t("btnDlYaml").disabled=!i.yaml};a.onchange=o.onchange=()=>{"pick"!==a.value||t("clientServices").childElementCount||e.mountServices("home",{root:t("clientServices"),ids:i.ids,update:c}),c()},d&&(d.onchange=c),a.onchange()}(r,s),a.querySelectorAll("[data-t]").forEach((e=>e.addEventListener("click",(()=>{
+b=e.dataset.t,p()}))));const u=t("btnCopyUri");u&&u.addEventListener("click",(()=>o(r.uri,"已复制分享链接")));const v=t("btnCopyYaml");v&&v.addEventListener("click",(()=>o(s.yaml||r.client_yaml,"已复制 YAML")));const m=t("btnDlYaml");m&&m.addEventListener("click",(()=>{const e=URL.createObjectURL(new Blob([s.yaml||r.client_yaml],{type:"text/yaml"})),t=document.createElement("a");t.href=e,t.download="homenet-"+n.id+".yaml",document.body.appendChild(t),t.click(),t.remove(),
+setTimeout((()=>URL.revokeObjectURL(e)),1e3)}))}v("导出客户端配置："+n.label,'<div class="card-sub">正在生成…</div>','<button type="button" class="btn primary" id="btnCloseExp">关闭并清除屏幕凭据</button>',(()=>{if(e.onClick("btnCloseExp",a),i)return p();const l=t("modalBody");e.api.mutate("inbound_export",{listener:n.id}).then((e=>{l.isConnected&&(r=e,p())})).catch((e=>{l.isConnected&&(l.innerHTML=d(e))}))}),(()=>{i=r=null,s.yaml="",s.ids.clear()}))}Object.assign(e,{renderInbound:function(){
+const n=l.draft.inbound
+;t("viewHost").innerHTML='<div class="stack"><div class="notice amber"><span><strong>防火墙安全边界：</strong>默认不更改防火墙，专用接口接管仅维护授权规则；公网直连入口请手动在「网络 → 防火墙」放行对应端口。</span></div><section class="card"><div class="item-row" style="padding:0;border:none;"><div class="item-main"><div class="item-title">'+e.mark("entry")+'<span>启用外部回连</span><span class="pill '+(n.enabled?"green":"")+'">'+(n.enabled?"已启用":"已停用")+'</span></div><div class="item-meta">允许回连访问内网段：<span class="mono">'+c(n.lan_allow.join(", ")||"—")+'</span> · 路由器管理口与回环地址全端口封禁</div></div><div class="item-actions"><button type="button" class="btn sm" id="btnLanAllow">编辑网段</button>'+(e.hasCap("wg_native")?'<button class="btn sm" id="btnWG">原生 WireGuard</button>':"")+(e.hasCap("inbound_quick")?'<button class="btn primary sm" id="btnQuick"'+(n.listeners.length>=4?" disabled":"")+">快速配置</button>":"")+'<button type="button" class="btn sm" id="btnAddLn"'+(n.listeners.length>=4?" disabled":"")+'>+ 添加入口</button><label class="switch"><input type="checkbox" id="chkInbound" aria-label="启用外部回连"'+(n.enabled?" checked":"")+'><span class="switch-track"></span></label></div></div></section>'+(n.listeners.length?'<section class="listener-grid'+(n.enabled?"":" dimmed")+'">'+n.listeners.map(((t,s)=>{
+const a="local"===t.mode?'<span class="pill">WAN：无需暴露</span>':'<span class="pill amber">需在防火墙手动放行</span>'
+;return'<div class="listener-card"><div><div class="card-title-row" style="justify-content:space-between;margin-bottom:10px;"><div class="card-title-row"><h3 class="card-title">'+c(t.label)+'</h3><span class="pill '+("public"===t.mode?"amber":"accent")+'">'+("public"===t.mode?"公网直连":"本地 / VPN")+"</span></div>"+a+'</div><div class="listener-meta-grid"><div><span class="listener-meta-label">监听地址与端口</span><span class="mono">'+c(t.bind)+":"+c(t.port)+'</span></div><div><span class="listener-meta-label">传输协议</span>'+c(i[t.protocol]||t.protocol)+'</div><div><span class="listener-meta-label">分流模式</span>'+("split_isolated"===t.routing?"完整分流并隔离管理口":"仅回家直连")+'</div><div><span class="listener-meta-label">外部访问入口</span>'+(t.endpoint_masked?'<span class="mono">'+c(t.endpoint_masked)+"</span>":"<span>导出时临时填写</span>")+"</div></div></div><div>"+(t.has_cred?"":'<div class="field-hint" id="rotHint'+s+'" style="text-align:right;margin:0 0 6px;">该入站未保存凭据引用，无法轮换</div>')+'<div class="item-actions" style="justify-content:flex-end;"><button type="button" class="btn ghost danger-text sm btn-del-ln" data-idx="'+s+'">删除</button><button type="button" class="btn sm btn-edit-ln" data-idx="'+s+'">编辑</button><button type="button" class="btn primary sm btn-exp" data-idx="'+s+'">导出 / 扫码</button>'+(e.hasCap("inbound_quick")&&t.has_cred&&n.enabled&&!e.diffCount(n,l.saved.inbound)?'<button class="btn sm verify-entry" data-idx="'+s+'">验证连接</button>':"")+'<button type="button" class="btn sm btn-rot" data-idx="'+s+'"'+(t.has_cred?"":' disabled aria-describedby="rotHint'+s+'"')+">轮换密钥</button></div></div></div>"
+})).join("")+"</section>":'<section class="card empty-card" id="inboundEmpty"><div class="empty-title">尚无外部回连入口</div><div class="card-sub">点击下方或右上角「+ 添加入口」创建入站协议并「检查并生效」后，每个入口卡片上都会显示「导出 / 扫码」与「轮换密钥」按钮。</div><div class="btn-row" style="justify-content:center;margin-top:12px;"><button type="button" class="btn primary sm" id="btnAddLnEmpty">+ 添加第一个入口</button></div></section>')+"</div>",t("chkInbound").addEventListener("change",(e=>{n.enabled=e.target.checked,m()})),
+t("btnWG")&&e.onClick("btnWG",N),t("btnQuick")&&e.onClick("btnQuick",q),e.all(".verify-entry").forEach((i=>i.onclick=()=>function(n){const i="public"===n.mode?"请用外部网络连接此入口并持续访问网站，再检查是否有外网数据返回。":"请用另一台已接入 VPN 的设备连接此入口并保持传输。";v("验证连接","<p>"+i+'</p><div id="verifyResult" role="status"></div>','<button class="btn" data-close>关闭</button><button class="btn primary" id="verifyNow">检查当前连接</button>',(()=>{const i=t("verifyResult"),l=t("verifyNow");l.onclick=async()=>{l.disabled=!0
+;try{const t=await e.api.query("inbound_network",{listener_id:n.id},{silent:!0});i.textContent=t.available?t.observed?"已观察到此入口的有效回传流量":"暂未观察到匹配连接，请保持传输后重试。":"无法读取连接状态"}catch(e){i.textContent="请先确认入口已启用并生效。"}finally{l.disabled=!1}}}))}(n.listeners[Number(i.dataset.idx)]))),e.onClick("btnLanAllow",_),e.onClick("btnAddLn",(()=>E(-1)));const s=t("btnAddLnEmpty");s&&s.addEventListener("click",(()=>E(-1))),
+e.all(".btn-edit-ln").forEach((e=>e.addEventListener("click",(()=>E(Number(e.dataset.idx)))))),e.all(".btn-del-ln").forEach((t=>t.addEventListener("click",(()=>{const i=n.listeners[Number(t.dataset.idx)];v("删除入口："+i.id,'<div class="notice amber"><span>从草稿中删除该入口；生效后对应客户端将无法连接。已保存的凭据不会被删除，可在「维护与同步 → 凭据」中清理。</span></div>','<button type="button" class="btn" data-close>取消</button><button type="button" class="btn danger" id="lnDelGo">删除</button>',(()=>e.onClick("lnDelGo",(()=>{
+n.listeners.splice(Number(t.dataset.idx),1),a(),m()}))))})))),e.all(".btn-exp").forEach((e=>e.addEventListener("click",(()=>H(n.listeners[Number(e.dataset.idx)]))))),e.all(".btn-rot").forEach((i=>i.addEventListener("click",(()=>{return l=n.listeners[Number(i.dataset.idx)],
+void v("轮换密钥："+l.label,'<div class="notice amber" style="margin-bottom:12px;"><span>轮换后旧客户端立即失效，需要重新扫码导入；新密钥在下一次「检查并生效」后才在路由器上启用。</span></div><div class="field"><label class="field-label" for="inpRot">输入入口 ID <span class="mono">'+c(l.id)+'</span> 以确认</label><input class="input" id="inpRot" autocomplete="off"></div>','<button type="button" class="btn" id="rotCancel">取消</button><button type="button" class="btn danger" id="rotGo" disabled>轮换</button>',(()=>{
+e.onClick("rotCancel",a),t("inpRot").addEventListener("input",(e=>{t("rotGo").disabled=e.target.value!==l.id})),e.onClick("rotGo",(()=>{e.api.mutate("inbound_rotate",{listener:l.id,confirm:t("inpRot").value}).then((()=>{a(),y("已轮换，应用后生效")})).catch(f)}))}));var l}))))}})}();

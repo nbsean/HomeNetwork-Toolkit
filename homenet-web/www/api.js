@@ -326,6 +326,7 @@
       self_pools: pools,
       service_routes: clone(d.service_routes || {}),
       custom_rules: clone(d.custom_rules || []),
+      tunnelIDs: (d.tunnels || []).map(t => t.id),
       /* v2.1.1: AI / high-quality IP split: bound pools and what happens when they all fail */
       sensitive: ['ai', 'hq_ip'].reduce((o, k) => { const s = (d.sensitive && d.sensitive[k]) || {};
         o[k] = { pools: (s.pools || []).slice(), fail_closed: s.fail_closed !== false }; return o; }, {}),
@@ -440,6 +441,15 @@
       /* lan_allow / listeners are written only when edited, so an untouched document round-trips byte-for-byte */
       const oi = (origView && origView.inbound) || {};
       if (JSON.stringify(view.inbound.lan_allow) !== JSON.stringify(oi.lan_allow)) d.inbound.lan_allow = view.inbound.lan_allow.slice();
+      // Register only a consented VPN host, never the surrounding LAN.
+      for (const l of view.inbound.listeners) {
+        if (!l.quickCIDR || l.raw.mode !== 'local' || l.quickCIDR.split('/')[0] !== l.raw.listen) continue;
+        const tunnels = d.tunnels || (d.tunnels = []);
+        if (tunnels.some(t => t.cidrs.includes(l.quickCIDR))) continue;
+        let n = 1;
+        while (tunnels.some(t => t.id === 'vpn' + n)) n++;
+        tunnels.push({ id: 'vpn' + n, cidrs: [l.quickCIDR], fake_ip_filter: [] });
+      }
       const raws = view.inbound.listeners.map(l => l.raw);
       if (JSON.stringify(raws) !== JSON.stringify((oi.listeners || []).map(l => l.raw))) d.inbound.listeners = clone(raws);
     }
@@ -643,7 +653,7 @@
     function viewMutation(method, r) {
       if (method === 'inbound_export') {
         const b = r.export_bundle || {};
-        return { uri: b.uri || '', client_yaml: b.clash_portable_yaml || b.clash_node_yaml || '', notice: b.notice || '' };
+        return { uri: b.uri || '', node: b.clash_node_yaml, name: b.client_json?.name, probe: b.probe_url, client_yaml: b.clash_portable_yaml || b.clash_node_yaml || '', notice: b.notice || '' };
       }
       return r;
     }

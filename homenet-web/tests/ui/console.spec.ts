@@ -10,6 +10,19 @@ async function openMore(page: Page) {
   const d = page.locator('#maintMore');
   if (await d.count() && !(await d.evaluate((e) => (e as HTMLDetailsElement).open))) await page.click('#maintMore > summary');
 }
+async function preference(page: Page, id: string, value: string) {
+  const mobile = await page.locator('#prefs').isVisible();
+  if (mobile && !await page.locator(id).isVisible()) await page.click('#prefs');
+  await page.selectOption(id, value);
+  if (mobile) await page.click('#prefs');
+}
+async function logout(page: Page) {
+  if (await page.locator('#prefs').isVisible() && !await page.locator('#btnLogout').isVisible()) await page.click('#prefs');
+  await page.click('#btnLogout');
+}
+async function openRules(page: Page) {
+  if (!await page.locator('#btnAddRule').isVisible()) await page.click('#ruleDetails > summary');
+}
 async function openRoutesMore(page: Page) {
   const d = page.locator('#routesMore');
   await d.waitFor({ state: 'attached' });
@@ -38,7 +51,7 @@ async function login(page: Page, opts: { theme?: string; hash?: string } = {}) {
   await page.click('#btnLogin');
   await expect(page.locator('#authHost')).toBeEmpty();
   await expect(page.locator('#viewHost .stack')).toBeVisible();
-  if (opts.theme) await page.selectOption('#selTheme', opts.theme);
+  if (opts.theme) await preference(page, '#selTheme', opts.theme);
 }
 
 /* WCAG contrast of every visible text node and every disabled button */
@@ -146,7 +159,7 @@ test('session id stays in memory: no storage, no cookie, logout destroys', async
   expect(leaks.ss).toBe(0);
   expect(leaks.ck).toBe('');
   expect(leaks.url).not.toMatch(/[0-9a-f]{32}/);
-  await page.click('#btnLogout');
+  await logout(page);
   await expect(page.locator('#inpUser')).toBeVisible();
   expect((await state(page)).counts.destroy).toBe(1);
 });
@@ -208,6 +221,27 @@ test('weak preset copy: interval floor + url-test tolerance, v4 defaults shown s
   for (const s of ['延迟加载', '5 秒超时', '失败 5 次切换', '错峰探测']) await expect(defs).toContainText(s);
   await weak.click();
   await expect(page.locator('#brandPill')).toHaveText('有待应用');
+});
+
+test('Desktop shortcuts open the intended route section and keep unsaved edits', async ({page})=>{
+  await page.setViewportSize({width:1360,height:800});
+  await login(page);
+  const rail=page.locator('#railLinks');
+  await expect(rail.locator('[data-short="poolList"] small')).toHaveText('2');
+  await rail.locator('[data-short="ruleDetails"]').click();
+  await expect(page.locator('#ruleDetails')).toHaveAttribute('open','');
+  await expect(page.locator('#ruleDetails summary').first()).toBeInViewport();
+  await openRoutesMore(page);
+  await page.locator('label.check-pill',{has:page.locator('input[value="weak"]')}).click();
+  await page.click('[data-tab="overview"]');
+  await rail.locator('[data-short="poolList"]').click();
+  await expect(page.locator('#poolList')).toBeInViewport();
+  await expect(page.locator('#brandPill')).toHaveText('有待应用');
+  await rail.locator('[data-short="sources"]').click();
+  await expect(page.locator('.sources .card-head')).toBeInViewport();
+  await page.setViewportSize({width:390,height:820});
+  await expect(rail).toBeHidden();
+  await expect(page.locator('[data-tab="routes"]')).toHaveAttribute('aria-current','page');
 });
 
 test('topbar shows runtime status; protocol metadata only in technical details', async ({ page }) => {
@@ -323,7 +357,7 @@ test('A1 audit: a request error is "审计不可用", not green and not an empty
     await expect(page.locator('#auditErr')).toBeVisible();
     await expect(page.locator('#viewHost .clean-table')).toHaveCount(0);
     await expect(page.locator('#driftRun')).toContainText('审计不可用');
-    await page.click('#btnLogout');
+    await logout(page);
   }
 });
 
@@ -363,7 +397,7 @@ test('A2 drift: never applied, in sync and pending transaction', async ({ page }
   await login(page);
   await expect(page.locator('#driftRun')).toHaveText('已保存，尚未生效');
   await expect(page.locator('#driftDraft')).toHaveText('草稿与已保存一致');
-  await page.click('#btnLogout');
+  await logout(page);
   await reset(page, { pendingTx: true });
   await login(page);
   await expect(page.locator('#driftRun')).toHaveText('运行状态待确认（有未完成事务）');
@@ -381,7 +415,7 @@ test('A2 drift: a config / live.* fail finding is a red running-config mismatch,
     await expect(run).not.toContainText('已生效（');
     await expect(run).not.toContainText('与运行中一致');
     await expect(run.locator('.dot')).toHaveClass(/red/);
-    await page.click('#btnLogout');
+    await logout(page);
   }
 });
 
@@ -511,7 +545,7 @@ test('rework states stay readable in both themes at 390px (audit fail / error, d
       await openAudit(page);
       await noHorizontalOverflow(page);
       expect(await contrastFailures(page), `${theme} ${over.audit}`).toEqual([]);
-      await page.click('#btnLogout');
+      await logout(page);
     }
     await reset(page, { pins: true });
     await login(page, { theme, hash: '#/routes' });
@@ -526,7 +560,7 @@ test('rework states stay readable in both themes at 390px (audit fail / error, d
     expect(await contrastFailures(page), `${theme} CA form`).toEqual([]);
     await noHorizontalOverflow(page);
     await page.click('#caCancel');
-    await page.click('#btnLogout');
+    await logout(page);
   }
 });
 
@@ -543,7 +577,7 @@ test('classic (Bootstrap-like) theme @ 1440 / 800 / 390: every page readable, no
       await noHorizontalOverflow(page);
       expect(await contrastFailures(page), `classic ${width} ${route}`).toEqual([]);
     }
-    await page.click('#btnLogout');
+    await logout(page);
   }
 });
 
@@ -570,22 +604,22 @@ test('keyboard: login and topbar focus order, every focused control shows a 2px 
     expect(await focusRing(page)).toEqual({ id: 'btnLogin', tag: 'BUTTON', ring: true });
     await page.keyboard.press('Enter');
     await expect(page.locator('#authHost')).toBeEmpty();
-    await page.selectOption('#selTheme', theme);
+    await preference(page, '#selTheme', theme);
     // keyboard entry point: the first nav tab, then Tab through the topbar and the overview controls
     await page.locator('.nav-tab[data-tab="overview"]').focus();
     const order: string[] = [];
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < 11; i++) {
       if (i) await page.keyboard.press('Tab');
       const f = await focusRing(page);
       expect(f.ring, `${theme}: visible focus on ${f.tag}#${f.id}`).toBe(true);
       order.push(f.id || f.tag);
     }
-    expect(order).toEqual(['overview', 'routes', 'inbound', 'maintenance', 'selTheme', 'selLang', 'btnLogout', 'selProbeScope', 'btnProbeNow']); // v1.4 B5: + selLang
+    expect(order).toEqual(['overview', 'routes', 'inbound', 'maintenance', 'selTheme', 'selLang', 'btnLogout', 'SUMMARY', 'A', 'selProbeScope', 'btnProbeNow']); // v1.4 B5: + selLang
     // Enter on a focused nav tab switches the route
     await page.locator('.nav-tab[data-tab="maintenance"]').focus();
     await page.keyboard.press('Enter');
     await expect(page.locator('.nav-tab[data-tab="maintenance"]')).toHaveClass(/active/);
-    await page.click('#btnLogout');
+    await logout(page);
   }
 });
 
@@ -669,7 +703,7 @@ test('inbound export: offline QR + YAML tab, readable, closing clears the bundle
     await page.click('#btnCloseExp');
     await expect(page.locator('#modalHost')).toBeEmpty();
     await expect(page.locator('body')).not.toContainText('qa-fixture-not-a-real-key');
-    await page.click('#btnLogout');
+    await logout(page);
   }
   expect(external).toEqual([]);
 });
@@ -765,6 +799,277 @@ async function noSecretInPage(page: Page, needles: string[]) {
     expect(vals.includes(n), 'secret in a control / storage: ' + n.slice(0, 12)).toBe(false);
   }
 }
+
+test('Native WireGuard imports only the local single peer and never posts the profile', async ({page}) => {
+  await reset(page,{wgDemo:true});
+  const calls = homenetCalls(page);
+  await login(page,{hash:'#/inbound'});
+  await page.click('#btnWG');
+  const key = (v: number) => Buffer.alloc(32,v).toString('base64');
+  const raw = '[Interface]\nAddress = 10.2.3.2/32, fd00::2/128\nPrivateKey = '+key(6)+'\nMTU = 1360\nDNS = 10.2.3.1\n[Peer]\nPublicKey = '+key(9)+'\nPresharedKey = '+key(5)+'\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = [2001:db8::3]:51820\nPersistentKeepalive = 25';
+  const upload = (s: string) => page.locator('#wgFile').setInputFiles({name:'client.conf',mimeType:'text/plain',buffer:Buffer.from(s)});
+  for(const bad of [raw.replace(key(9),key(1)),raw.replace('0.0.0.0/0','10.2.3.0/24'),raw+'\n[Peer]',raw+'\nPostUp = false',raw.replace(':51820',':70000')]) {
+    await upload(bad);
+    await expect(page.locator('#wgError')).not.toBeEmpty();
+    await expect(page.locator('#wgFile')).toBeEnabled();
+  }
+  await upload(raw);
+  await expect(page.locator('#clientMode')).toHaveValue('smart');
+  await expect(page.locator('#clientFail')).toHaveValue('reject');
+  await page.selectOption('#clientMode','pick');
+  await page.locator('#clientServices [data-service="openai"]').first().check();
+  await expect(page.locator('#clientText')).toContainText('GEOSITE,openai,HomeNet-WG');
+  await noSecretInPage(page,[key(6),key(5)]);
+  const dl = page.waitForEvent('download');
+  await page.click('#btnDlYaml');
+  const data = require('node:fs').readFileSync(await (await dl).path(),'utf8');
+  const node = JSON.parse(data.split('\nproxies: ')[1])[0];
+  expect(node.type).toBe('wireguard');
+  expect(node.server).toBe('2001:db8::3');
+  expect(node['private-key']===key(6) && node['pre-shared-key']===key(5)).toBeTruthy();
+  expect(node['allowed-ips']).toEqual(['0.0.0.0/0','::/0']);
+  expect(node.dns).toEqual(['10.2.3.1']);
+  expect(node['persistent-keepalive']).toBe(25);
+  await page.click('#btnCloseExp');
+  await noSecretInPage(page,[key(6),key(5)]);
+  expect(calls.some(c=>JSON.stringify(c).includes(key(6)) || JSON.stringify(c).includes(key(5)))).toBe(false);
+  expect(calls.some(c=>['secret_set','intent_set','inbound_rotate','inbound_export'].includes(c.m))).toBe(false);
+});
+test('WG wizard needs confirmation and supports withdrawal without touching the router draft',async ({page})=>{
+  await reset(page,{wgDemo:true});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnWG');
+  await page.click('#wgSetup');
+  await expect(page.locator('#wgPlan')).toContainText('预检通过');
+  await expect(page.locator('#wgDo')).toBeDisabled();
+  await page.check('#wgSure');
+  await page.click('#wgDo');
+  await expect(page.locator('#wgAccess')).toBeVisible();
+  await page.click('#wgSetup');
+  await expect(page.locator('#wgDo')).toHaveText('撤销接管');
+  await expect(page.locator('#wgDo')).toBeDisabled();
+  await page.check('#wgSure');
+  await page.click('#wgDo');
+  await expect(page.locator('#wgFile')).toBeVisible();
+  await expect(page.locator('#wgAccess')).toHaveCount(0);
+  expect(calls.filter(x=>x.m==='access_manage' && x.p.request.confirm).map(x=>x.p.request.action)).toEqual(['activate','withdraw']);
+  expect(calls.some(x=>x.m==='intent_set')).toBe(false);
+});
+test('WG wizard blocks shared firewall zones',async ({page})=>{
+  await reset(page,{wgDemo:true,zoneError:true});
+  await login(page,{hash:'#/inbound'});
+  await page.click('#btnWG');
+  await page.click('#wgSetup');
+  await expect(page.locator('#wgPlan')).toContainText('防火墙区域');
+  await expect(page.locator('#wgDo')).toBeDisabled();
+  await expect(page.locator('#wgSure')).toBeHidden();
+});
+test('WG names, reservations and exit diagnostics remain scoped to a single device',async ({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await reset(page,{wgDemo:true,guard:true});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnWG');
+  await page.click('#wgAccess');
+  await page.selectOption('#wgPeer','1');
+  await page.fill('#wgName','My Phone');
+  await page.click('#wgProbe');
+  await expect(page.locator('#wgHealth')).toContainText('直连');
+  await page.getByRole('checkbox',{name:/NAS/}).check();
+  await expect(page.locator('#wgNets')).toHaveValue('192.168.50.10/32');
+  await page.getByRole('checkbox',{name:/PC/}).check();
+  await page.getByRole('checkbox',{name:/PC/}).uncheck();
+  expect(await page.locator('#modalBody').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await page.click('#wgSave');
+  await expect(page.locator('#wgFile')).toBeVisible();
+  expect(calls.find(x=>x.m==='access_grant')?.p).toEqual({device:'wg_home',peer:'10.2.3.3',revision:'v1',lan:['192.168.50.10/32'],label:'My Phone'});
+});
+test('Managed WG access edits exactly one peer and supports revocation', async ({page}) => {
+  await reset(page,{wgDemo:true,guard:true});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnWG');
+  await page.click('#wgAccess');
+  await expect(page.locator('#wgSave')).toBeDisabled();
+  await page.selectOption('#wgPeer','1');
+  await expect(page.locator('#wgNets')).toHaveValue('');
+  await page.fill('#wgNets','bad');
+  await page.click('#wgSave');
+  await expect(page.locator('#grantMsg')).not.toBeEmpty();
+  await page.fill('#wgNets','192.168.2.10/32');
+  await page.click('#wgSave');
+  await page.click('#wgAccess');
+  await page.fill('#wgNets','');
+  await page.click('#wgSave');
+  await expect(page.locator('#wgAccess')).toBeVisible();
+  expect(calls.filter(x=>x.m==='access_grant').map(x=>x.p)).toEqual([
+    {device:'wg_home',peer:'10.2.3.3',revision:'v1',lan:['192.168.2.10/32']},
+    {device:'wg_home',peer:'10.2.3.2',revision:'v1',lan:[]}
+  ]);
+});
+test('A stale WG access editor cannot overwrite newer grants',async ({page})=>{
+  await reset(page,{wgDemo:true,guard:true,grantStale:true});
+  await login(page,{hash:'#/inbound'});
+  await page.click('#btnWG');
+  await page.click('#wgAccess');
+  await page.fill('#wgNets','');
+  await page.click('#wgSave');
+  await expect(page.locator('#grantMsg')).toContainText('已变化');
+  await expect(page.locator('#wgSave')).toBeDisabled();
+});
+test('Native WireGuard guarded peer uses only home DNS and preserves permitted LAN routes', async ({page}) => {
+  await reset(page, {wgDemo:true, guard:true});
+  await login(page,{hash:'#/inbound'});
+  await page.click('#btnWG');
+  const upload = (ip: string) => page.locator('#wgFile').setInputFiles({name:'client.conf', mimeType:'text/plain',
+    buffer: Buffer.from('[Interface]\nAddress = '+ip+'/32\nPrivateKey = '+Buffer.alloc(32,6).toString('base64')+
+      '\nDNS = 192.0.2.5\n[Peer]\nPublicKey = '+Buffer.alloc(32,9).toString('base64')+'\nAllowedIPs = 0.0.0.0/0\nEndpoint = home.example.invalid:51820')});
+  await upload('10.2.3.7');
+  await expect(page.locator('#wgError')).not.toBeEmpty();
+  await upload('10.2.3.3');
+  await page.selectOption('#clientMode','pick');
+  await expect(page.locator('#clientLan')).toHaveCount(0);
+  await page.click('#btnCloseExp');
+  await page.click('#btnWG');
+  await upload('10.2.3.2');
+  await expect(page.locator('#modalBody')).toContainText('DNS 跟随');
+  await page.selectOption('#clientMode','pick');
+  await page.check('#clientLan');
+  await page.selectOption('#clientFail','direct');
+  for(const mode of ['smart','all','pick']){
+    await page.selectOption('#clientMode',mode);
+    await expect(page.locator('#clientText')).toContainText('IP-CIDR,192.0.2.0/24,HomeNet-WG,no-resolve');
+  }
+  const download=page.waitForEvent('download');
+  await page.click('#btnDlYaml');
+  const text=require('node:fs').readFileSync(await (await download).path(),'utf8');
+  expect(text.includes('IP-CIDR,192.0.2.0/24,HomeNet-WG,no-resolve')).toBe(true);
+  const node=JSON.parse(text.split('\nproxies: ')[1])[0];
+  expect(node.dns).toEqual(['10.2.3.1','tcp://10.2.3.1:53']);
+  expect(node['remote-dns-resolve']).toBe(true);
+});
+test('Native WireGuard does not enable a missing server', async ({page}) => {
+  await reset(page);
+  await login(page,{hash:'#/inbound'});
+  await page.click('#btnWG');
+  await expect(page.locator('#wgStatus')).toContainText('未检测到已启用');
+  await expect(page.locator('#wgFile')).toHaveCount(0);
+  await expect(page.locator('#dirtyBarHost')).toBeEmpty();
+});
+
+test('Client export modes isolate service choices and fail closed by default', async ({page}) => {
+  await reset(page);
+  const sent = homenetCalls(page);
+  await login(page, {hash:'#/inbound'});
+  await page.locator('.btn-exp').first().click();
+  await page.click('[data-t="yaml"]');
+  const text = page.locator('#clientText');
+  await expect(text).toContainText('GEOIP,CN,DIRECT');
+  await expect(text).toContainText('MATCH,HomeNet-l1');
+  await page.selectOption('#clientMode','all');
+  await expect(text).not.toContainText('DIRECT');
+  await page.selectOption('#clientMode','pick');
+  await expect(page.locator('#btnCopyYaml')).toBeDisabled();
+  const picker = page.locator('#clientServices');
+  await expect(picker.locator('img')).toHaveCount(24);
+  await picker.locator('[data-group="AI"]').check();
+  await picker.locator('[data-service="cursor"]').uncheck();
+  await expect(text).toContainText('GEOSITE,openai,HomeNet-l1');
+  await expect(text).not.toContainText('GEOSITE,cursor');
+  await expect(text).toContainText('MATCH,DIRECT');
+  await expect(text).not.toContainText('fallback');
+  await picker.locator('[data-service="telegram"]').check();
+  await expect(text).toContainText('GEOIP,telegram,HomeNet-l1,no-resolve');
+  await page.check('#clientLan');
+  await page.selectOption('#clientFail','direct');
+  await expect(text).toContainText('IP-CIDR,192.0.2.0/24,HomeNet-l1,no-resolve');
+  await expect(text).toContainText('"type":"fallback"');
+  await expect(text).toContainText('GEOSITE,openai,HomeNet"');
+  await page.click('[data-t="qr"]');
+  await page.click('[data-t="yaml"]');
+  await expect(text).toContainText('GEOSITE,openai');
+  await page.click('#btnCloseExp');
+  await expect(page.locator('#dirtyBarHost')).toBeEmpty();
+  expect(sent.some(x=>['service_rules','intent_set','secret_set'].includes(x.m))).toBe(false);
+});
+test('Client export search and download use the same local selection on phones', async ({page}) => {
+  await reset(page);await page.setViewportSize({width:390,height:844});
+  await login(page,{hash:'#/inbound'});
+  await page.locator('.btn-exp').first().click();
+  await page.click('[data-t="yaml"]');
+  await page.selectOption('#clientMode','pick');
+  await page.click('#clientServices details summary');
+  await page.fill('#clientServices input[type="search"]','baidu');
+  await page.locator('#clientServices details [data-service="baidu"]').check();
+  await expect(page.locator('#clientText')).toContainText('GEOSITE,baidu,HomeNet-l1');
+  await noHorizontalOverflow(page);
+  const dl=page.waitForEvent('download');
+  await page.click('#btnDlYaml');
+  const file=await dl;
+  expect(require('node:fs').readFileSync(await file.path(),'utf8')).toBe(await page.locator('#clientText').textContent());
+  await page.click('#btnCloseExp');
+  await expect(page.locator('#clientText')).toHaveCount(0);
+});
+
+test('Quick inbound IPv6 with DDNS preserves routing and skips occupied ports', async ({page}) => {
+  await reset(page);
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/inbound' });
+  await page.click('#btnQuick');
+  await expect(page.locator('#qHost')).toHaveValue('2001:db8::5');
+  await page.selectOption('#qHost', 'home.example.invalid');
+  await page.selectOption('#qRoute', 'home_direct');
+  await page.click('#qSave');
+  await expect(page.locator('.listener-card')).toHaveCount(3);
+  await noSecretInPage(page, ['QA-ONE-TIME-CANARY-0001']);
+  expect(sent.find(x => x.m === 'secret_set')!.p.fields.host).toBe('home.example.invalid');
+  await saveAll(page, sent);
+  const doc = intentOf(sent);
+  expect(doc.inbound.listeners[2]).toMatchObject({ listen:'::', protocol:'ss2022', mode:'public', port:24444, route_mode:'home_direct' });
+  expect(doc.tunnels).toEqual([]);
+  expect(doc.inbound.lan_allow).toEqual(['192.0.2.0/24']);
+});
+
+test('Quick inbound VPN registers only one explicitly approved address', async ({page}) => {
+  await reset(page, {entryNet:{available:true, vpn:['100.100.100.5'],ports:[25000]}});
+  await login(page, {hash:'#/inbound'});
+  await page.click('#btnQuick');
+  await expect(page.locator('#qSave')).toBeDisabled();
+  await page.check('#qConsent');
+  await page.click('#qSave');
+  await expect(page.locator('.listener-card')).toHaveCount(3);
+  const doc = await saveAndCapture(page);
+  expect(doc.inbound.listeners[2]).toMatchObject({mode:'local', listen:'100.100.100.5'});
+  expect(doc.tunnels[0].cidrs).toEqual(['100.100.100.5/32']);
+  expect(doc.inbound.lan_allow).toEqual(['192.0.2.0/24']);
+});
+
+test('Quick inbound no address and no traffic never reports success', async ({page}) => {
+  await reset(page,{entryNet:{available:true,ports:[25000]}});
+  const calls = homenetCalls(page);
+  await login(page,{hash:'#/inbound'});
+  await page.click('#btnQuick');
+  await expect(page.locator('#qManual')).toBeVisible();
+  await expect(page.locator('#qSave')).toHaveCount(0);
+  await page.click('#modalCloseBtn');
+  await page.locator('.verify-entry').first().click();
+  await page.click('#verifyNow');
+  await expect(page.locator('#verifyResult')).toContainText('暂未观察');
+  expect(calls.some(x=>['secret_set','intent_set','inbound_rotate'].includes(x.m))).toBe(false);
+});
+
+test('Quick inbound dual-stack and cancellation on mobile', async ({page}) => {
+  await reset(page,{entryNet:{available:true,addresses:['192.0.2.8','2001:db8::8'],ports:[25000]}});
+  await page.setViewportSize({width:390,height:844});
+  await login(page,{hash:'#/inbound'});
+  await page.click('#btnQuick');
+  await page.selectOption('#qMode','1');
+  await expect(page.locator('#qHost')).toHaveValue('192.0.2.8');
+  await noHorizontalOverflow(page);
+  await page.click('#modalCloseBtn');
+  await expect(page.locator('#dirtyBarHost')).toBeEmpty();
+});
 
 test('B2 inbound: add a public trojan listener; exact payloads; certificate and one-time credential never kept', async ({ page }) => {
   const sent = homenetCalls(page);
@@ -1047,7 +1352,7 @@ test('B5 en: every page and the main modals show no Chinese UI text; geometry ho
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await reset(page);
   await login(page, { theme: 'light' });
-  await page.selectOption('#selLang', 'en');
+  await preference(page, '#selLang', 'en');
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   for (const route of ['overview', 'routes', 'inbound', 'maintenance']) {
     await page.goto('/#/' + route);
@@ -1071,12 +1376,12 @@ test('B5 en: every page and the main modals show no Chinese UI text; geometry ho
 test('B5 zh <-> en: switching back restores the Chinese text exactly; inputs and user labels never change', async ({ page }) => {
   await login(page, { hash: '#/routes' });
   await openRoutesMore(page);
-  await page.selectOption('#selLang', 'zh');
+  await preference(page, '#selLang', 'zh');
   const zh = await page.locator('#viewHost').innerText();
-  await page.selectOption('#selLang', 'en');
+  await preference(page, '#selLang', 'en');
   await expect(page.locator('#cardGeneral h2')).toHaveText('General settings');
   await expect(page.locator('#viewHost')).toContainText('QA 直连池');        // user label untouched
-  await page.selectOption('#selLang', 'zh');
+  await preference(page, '#selLang', 'zh');
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
   expect(await page.locator('#viewHost').innerText()).toBe(zh);
 });
@@ -1109,6 +1414,20 @@ test('v1.4.1 snapshots: backend mtime with nanoseconds and offset is shown as YY
   await expect(page.locator('#viewHost')).not.toContainText('197742078');
 });
 /* ---------------------------------------------------------------- v1.4.2: hardware finding (failed sync is unexplained) */
+test('Precheck waits for memory before core validation and shows both timings', async ({ page }) => {
+  await reset(page, { checkTiming: true, taskPolls: 4 });
+  await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
+  await page.click('#btnGeneral');
+  await page.fill('#gen3', '600');
+  await page.click('#genSave');
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#pcS3.active')).toContainText('等待内存释放');
+  await expect(page.locator('#pcS3.active')).toContainText('内核语法预检');
+  await expect(page.locator('#modalBody')).toContainText('等待内存释放 12.1 秒');
+  await expect(page.locator('#modalBody')).toContainText('内核语法预检 4.3 秒');
+});
+
 test('v1.4.2 failed pre-check names the blocking finding and the core requirement; never a bare "ERROR"', async ({ page }) => {
   await reset(page, { syncFailLog: [
     '[homenet] === [sync] v4 模式：意图编译 -> DFS 不变量 I-1~I-5 -> 规则序 C1-C10 -> 暂存代际 ===',
@@ -1179,7 +1498,7 @@ test('v1.5.0 A: smart_core_mismatch finding is explained in zh and en', async ({
   await page.click('#genSave');
   await page.click('#btnValidateApply');
   await expect(page.locator('#pcErr')).toContainText('Smart 设置与已安装的代理内核不符', { timeout: 20000 });
-  await page.selectOption('#selLang', 'en');
+  await preference(page, '#selLang', 'en');
   await expect(page.locator('#pcErr')).toContainText('The Smart setting does not match the installed proxy core');
 });
 
@@ -1272,8 +1591,9 @@ test('v1.5.0 E: add a landing pool with members and strategy; edit and delete it
   await page.click('#poolSave');
   await expect(page.locator('#viewHost')).toContainText('QA 新池');
   // edit: drop n2, rename
+  await page.locator('.morepop:has(.btn-edit-pool[data-id="p3"]) > summary').click();
   await page.locator('.btn-edit-pool[data-id="p3"]').click();
-  await page.click('#modalBody > details > summary');
+  await expect(page.locator('#modalBody > details')).toHaveJSProperty('open', true);
   await page.uncheck('#poolM_n2');
   await page.fill('#poolLabel', 'QA 新池 2');
   await page.click('#poolSave');
@@ -1293,6 +1613,7 @@ test('v1.5.0 E: a pool in use as default / low-cost cannot be deleted; an unused
   await page.fill('#poolId', 'p9');
   await page.check('#poolM_n1');
   await page.click('#poolSave');
+  await page.locator('.morepop:has(.btn-del-pool[data-id="p9"]) > summary').click();
   await page.locator('.btn-del-pool[data-id="p9"]').click();
   await expect(page.locator('#viewHost')).not.toContainText('p9');
   await openRoutesMore(page);
@@ -1369,7 +1690,7 @@ test('v1.5.0 E: editors in English at 390 px have no overflow', async ({ page })
   await reset(page, { caps: true });
   await login(page, { hash: '#/routes' });
   await openNodesMore(page);
-  await page.selectOption('#selLang', 'en');
+  await preference(page, '#selLang', 'en');
   for (const open of ['#btnAddPool', '.btn-edit-node[data-id="n1"]', '.btn-edit-ap[data-idx="0"]']) {
     await page.locator(open).first().click();
     await expect(page.locator('#modalHost .modal-card')).toBeVisible();
@@ -1386,7 +1707,7 @@ test('v1.5.0 F: custom rules add / edit / reorder / delete; order is kept in the
   await login(page, { hash: '#/routes' });
   await expect(page.locator('#cardRules')).toContainText('自定义规则（0/256）');
   const add = async (type: string, value: string, target: string) => {
-    await page.click('#btnAddRule');
+    await openRules(page); await page.click('#btnAddRule');
     await page.selectOption('#ruleType', type);
     await page.fill('#ruleValue', value);
     await page.selectOption('#ruleTarget', target);
@@ -1412,7 +1733,7 @@ test('v1.5.0 F: custom rules add / edit / reorder / delete; order is kept in the
 test('v1.5.0 F: rule validation per type, no_resolve only for IP rules, PROCESS-NAME needs process matching', async ({ page }) => {
   await reset(page, { caps: true });
   await login(page, { hash: '#/routes' });
-  await page.click('#btnAddRule');
+  await openRules(page); await page.click('#btnAddRule');
   for (const [type, value] of [['DOMAIN', 'bad domain'], ['IP-CIDR', '2001:db8::/32'], ['IP-CIDR6', '10.0.0.0/8'], ['DST-PORT', '70000'], ['GEOIP', 'c n'], ['DOMAIN-KEYWORD', 'a,b']]) {
     await page.selectOption('#ruleType', type);
     await page.fill('#ruleValue', value);
@@ -1433,7 +1754,7 @@ test('v1.5.0 F: findings show readable text (pre-check pills and audit table) in
   await page.click('#btnToggleAudit');
   await expect(page.locator('#viewHost')).toContainText('全部中转池经由同一个上游订阅');
   await expect(page.locator('#viewHost')).toContainText('跳过了 TLS 证书校验');
-  await page.selectOption('#selLang', 'en');
+  await preference(page, '#selLang', 'en');
   await expect(page.locator('#viewHost')).toContainText('All relay pools go through the same upstream subscription');
 });
 
@@ -1459,7 +1780,7 @@ test('v2.0.0 onboarding: an unmanaged router offers adopt and create, on every p
     await expect(page.locator('#onboarding')).toBeVisible();
     await expect(page.locator('#btnOnbAdopt')).toBeEnabled();
     await expect(page.locator('#btnOnbFresh')).toBeEnabled();
-    await page.click('#btnLogout');
+    await logout(page);
   }
 });
 
@@ -1540,7 +1861,7 @@ test('v2.0.0 onboarding + adoption preview in English at 390 px have no overflow
   await page.setViewportSize({ width: 390, height: 844 });
   await reset(page, { caps: true, unmanaged: true });
   await login(page);
-  await page.selectOption('#selLang', 'en');
+  await preference(page, '#selLang', 'en');
   await expect(page.locator('#onboarding')).toContainText('Welcome to HomeNet');
   let over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(over).toBeLessThanOrEqual(0);
@@ -1565,7 +1886,7 @@ test('v2.0.0 data refresh card: status line, failure reason, run now starts the 
   await expect(page.locator('#refreshLast')).toContainText('每周自动更新：已开启');
   await page.click('#btnRefreshNow');
   await expect.poll(async () => (await state(page)).counts.task_start_data_refresh || 0).toBe(1);
-  await page.click('#btnLogout');
+  await logout(page);
   await reset(page, { caps: true, refreshFail: true });
   await login(page, { hash: '#/maintenance' });
   await expect(page.locator('#refreshState')).toHaveText('上次失败');
@@ -1627,12 +1948,39 @@ test('v2.1.0 rule sets: add (public inline, private to vault), batch import, del
   expect(JSON.stringify(doc)).not.toContain('token=');
 });
 
+test('Rule inspection previews changes without saving the router', async ({ page }) => {
+  await reset(page, { caps: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  for (const value of ['api.example.invalid', 'old.example.invalid']) {
+    await openRules(page); await page.click('#btnAddRule');
+    await page.fill('#ruleValue', value);
+    if (value.startsWith('old')) await page.check('#ruleOff');
+    await page.click('#ruleSave');
+  }
+  await page.click('#btnInspect');
+  await expect(page.locator('.inspect-pick[value="1"]')).not.toBeChecked();
+  await expect(page.locator('.inspect-pick[value="2"]')).toBeChecked();
+  await page.click('#inspectNext');
+  await expect(page.locator('#inspectSummary')).toContainText('DNS 策略不变');
+  await page.click('#modalCloseBtn');
+  await expect(page.locator('.rule-row')).toHaveCount(2);
+  await page.click('#btnInspect');
+  await page.click('#inspectNext');
+  await expect(page.locator('#inspectNext')).toHaveText('移入草稿');
+  await page.click('#inspectNext');
+  await expect(page.locator('.rule-row')).toHaveCount(1);
+  expect(sent.filter(x => x.m === 'intent_set')).toHaveLength(0);
+  await saveAll(page, sent);
+  expect(intentOf(sent).custom_rules.map((x: any) => x.value)).toEqual(['api.example.invalid']);
+});
+
 test('v2.1.0 long rule list: collapsed over 12, search and target filter, disable / late flags', async ({ page }) => {
   await reset(page, { caps: true });
   const sent = homenetCalls(page);
   await login(page, { hash: '#/routes' });
   for (let i = 0; i < 14; i++) {
-    await page.click('#btnAddRule');
+    await openRules(page); await page.click('#btnAddRule');
     await page.fill('#ruleValue', 'r' + i + '.example.invalid');
     await page.selectOption('#ruleTarget', i % 2 ? 'REJECT' : 'DIRECT');
     if (i === 3) { await page.check('#ruleOff'); await page.check('#ruleLate'); }
@@ -1684,7 +2032,7 @@ test('v2.1.1 landing pools by use: four rows, per-use edit, refuse / proxy writt
   await expect(page.locator('.btn-del-pool[data-id="p2"]')).toBeDisabled();
   await expect(page.locator('.btn-edit-pool[data-id="p2"]').locator('xpath=ancestor::div[contains(@class,"item-row")]')).toContainText('AI 专用');
   await page.click('.btn-edit-use[data-k="ai"]');
-  await page.click('#modalBody > details > summary');
+  await expect(page.locator('#modalBody > details')).toHaveJSProperty('open', true);
   await page.uncheck('#useP_p2');
   await page.check('#useReject');
   await page.click('#useSave');
@@ -1771,7 +2119,7 @@ test('logging out and back in keeps the poll running', async ({ page }) => {
   await page.clock.runFor(10);
   const line = page.locator('#subSt_s1');
   await expect(line).toContainText('节点 90（在线 80）');
-  await page.click('#btnLogout');
+  await logout(page);
   await expect(page.locator('#inpPass')).toBeVisible();
   await page.fill('#inpPass', PASS);
   await page.click('#btnLogin');
@@ -1862,7 +2210,7 @@ test('a late E_AUTH from an older session poll cannot disable polling in the new
   });
   await page.clock.runFor(46000);                    // start an in-flight poll under session 1
   await heldReady;
-  await page.click('#btnLogout');                    // destroys session 1 on rpcd
+  await logout(page);                    // destroys session 1 on rpcd
   await expect(page.locator('#inpPass')).toBeVisible();
   await page.fill('#inpPass', PASS);
   await page.click('#btnLogin');                     // logs in as session 2 and restarts polling
@@ -2335,7 +2683,7 @@ test('v2.4.x rule search: no re-render while an IME composes; the final word fil
   await reset(page, { caps: true });
   await login(page, { hash: '#/routes' });
   for (let i = 0; i < 8; i++) {
-    await page.click('#btnAddRule');
+    await openRules(page); await page.click('#btnAddRule');
     await page.fill('#ruleValue', 'r' + i + '.example.invalid');
     await page.click('#ruleSave');
   }
@@ -2457,7 +2805,7 @@ test('v2.4.x rule search: a re-render during a composition leaves the new field 
   await reset(page, { caps: true });
   await login(page, { hash: '#/routes' });
   for (let i = 0; i < 8; i++) {
-    await page.click('#btnAddRule');
+    await openRules(page); await page.click('#btnAddRule');
     await page.fill('#ruleValue', 'r' + i + '.example.invalid');
     await page.click('#ruleSave');
   }
@@ -2648,11 +2996,11 @@ test('v2.4.x overview: runtime card splits uptime / core / version into 3 lines;
   await expect(page.locator('#hnCore')).toContainText('v1.19.34');
   await expect(page.locator('#hnVersion')).toHaveText('HomeNet ' + packageVersion);
   await expect(page.locator('#hnOom')).toHaveText('无内存溢出');
-  await page.click('#btnLogout');
+  await logout(page);
   await reset(page, { caps: true, oomCount: 2 });
   await login(page, { hash: '#/overview' });
   await expect(page.locator('#hnOom .pill.red')).toHaveText('2 次内存溢出');
-  await page.click('#btnLogout');
+  await logout(page);
   await reset(page, { caps: true, oomUnknown: true });
   await login(page, { hash: '#/overview' });
   await expect(page.locator('#hnOom')).toHaveText('内存溢出记录不可读');
@@ -2662,6 +3010,9 @@ test('v2.4.x overview: runtime card splits uptime / core / version into 3 lines;
 test('v2.4.x routes: low-frequency cards collapse in #routesMore and self-nodes in #routesNodesMore; state is memory only', async ({ page }) => {
   await reset(page, { caps: true });
   await login(page, { hash: '#/routes' });
+  await expect(page.locator('#ruleDetails > summary')).toBeVisible();
+  await expect(page.locator('#cardRules')).toBeHidden();
+  await page.click('[data-jump="ruleDetails"]');
   await expect(page.locator('#cardRules')).toBeVisible();
   for (const id of ['#cardGeneral', '#cardPreset', '#cardRuleSets']) await expect(page.locator(id)).toBeHidden();
   await expect(page.locator('.btn-edit-node').first()).toBeHidden();
@@ -2679,7 +3030,7 @@ test('v2.4.x routes: #routesMore auto-opens on general validation error, shows d
   await reset(page, { caps: true, valFailPath: 'general.health_interval_s' });
   await login(page, { hash: '#/routes' });
   await expect(page.locator('#cardGeneral')).toBeHidden();
-  await page.click('#btnAddRule');
+  await openRules(page); await page.click('#btnAddRule');
   await page.fill('#ruleValue', 'err.example.invalid');
   await page.click('#ruleSave');
   await expect(page.locator('#cardGeneral')).toBeHidden();
@@ -2722,7 +3073,7 @@ test('v2.4.x maintenance: nodes card on top without VPS wording, quick panel but
   await expect(page.locator('#cardNezha')).toBeVisible();
   await expect(page.locator('#cardAcme')).toBeVisible();
   await expect(page.locator('#viewHost')).not.toContainText('VPS');
-  await page.click('#btnLogout');
+  await logout(page);
   await reset(page, { caps: true, nezhaOff: true });
   await login(page, { hash: '#/maintenance' });
   await expect(page.locator('#cardNezha')).toBeVisible();
@@ -2763,7 +3114,7 @@ test('v2.4.x a failed node-status read is not "panel not configured": the pull s
 test('v2.4.x logging out ends the session flags: no auto-open from an old pre-check error, no stale-draft question', async ({ page }) => {
   await reset(page, { caps: true, valFailPath: 'general.health_interval_s' });
   await login(page, { hash: '#/routes' });
-  await page.click('#btnAddRule');
+  await openRules(page); await page.click('#btnAddRule');
   await page.fill('#ruleValue', 'err.example.invalid');
   await page.click('#ruleSave');
   await page.click('#btnValidateApply');
@@ -2776,7 +3127,7 @@ test('v2.4.x logging out ends the session flags: no auto-open from an old pre-ch
   await expect(page.locator('#toastHost')).toContainText('已导入');
   await page.waitForTimeout(800);
   expect(await page.evaluate(() => (window as any).HomeNetUI.S.staleDraft)).toBe(true);
-  await page.click('#btnLogout');
+  await logout(page);
   await reset(page, { caps: true });
   await login(page, { hash: '#/routes' });
   await expect(page.locator('#cardGeneral')).toBeHidden();           // no carried-over error
@@ -2807,7 +3158,7 @@ test('v2.4.x a disabled third-party node says why, and can be restored or its re
 test('service exits show provider updates, preserve sibling routes and use stable pool IDs', async ({ page }) => {
   await login(page, { hash: '#/routes' });
   const card = page.locator('#cardServices');
-  await page.getByText('服务出口与规则更新', { exact: true }).click();
+  await page.locator('#serviceDetails > summary').click();
   await expect(card.locator('select')).toHaveCount(13);
   await expect(card.locator('#serviceTime_telegram')).toContainText('2026-12');
   const tg = card.locator('[data-service="telegram"]');
@@ -2863,7 +3214,7 @@ test('service takeover fails closed and allows retry without losing the selectio
 
 test('service takeover keeps child exceptions unless explicitly accepted', async ({ page }) => {
   await login(page, { hash: '#/routes' });
-  await page.getByText('服务出口与规则更新', { exact: true }).click();
+  await page.locator('#serviceDetails > summary').click();
   const drive = page.locator('#cardServices [data-service="onedrive"]');
   const ms = page.locator('#cardServices [data-service="microsoft"]');
   await drive.selectOption('AI');
@@ -2923,6 +3274,7 @@ test('service membership transfers between groups without changing failover', as
   await page.locator('#useCancel').click();
   const editPool = page.locator('.btn-edit-pool').first();
   const id = await editPool.getAttribute('data-id');
+  await page.locator('.strategy .morepop > summary').first().click();
   await editPool.click();
   await picker.locator('[data-service="openai"]').check();
   await page.locator('#poolSave').click();

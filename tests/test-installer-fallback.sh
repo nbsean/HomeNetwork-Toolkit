@@ -12,13 +12,14 @@ export PATH="$work/bin:$PATH"
 if [ -n "${BUSYBOX:-}" ]; then
   for app in sh tr sed awk grep sha256sum; do ln -s "$BUSYBOX" "$work/bin/$app"; done
 fi
-for name in homenet_9.8.7-1_x86_64 homenet-web_9.8.7-1_all luci-app-homenet_9.8.7-1_all; do
+for name in homenet_9.8.7-1_x86_64 homenet-web_9.8.7-1_all luci-app-homenet_9.8.7-1_all homenet-access_9.8.7-1_x86_64; do
   echo "$name" > "$work/assets/$name.ipk"
 done
 (cd "$work/assets" && sha256sum *.ipk > sha256sums)
 cat > "$work/bin/uci" <<'EOF'
 #!/bin/sh
 case "$3" in
+  homenet_web.main.port) echo 18090 ;;
   *.enable|*.enabled) case "$MODE" in direct_retry|partial_offline) exit 1 ;; esac; echo 1 ;;
   *.mixed_port) echo 7890 ;;
   *authentication\[0\]) exit 0 ;;
@@ -32,7 +33,15 @@ cat > "$work/bin/opkg" <<'EOF'
 set -eu
 case "$1" in
   print-architecture) echo 'arch x86_64 10' ;;
-  install) shift; [ "$#" = 3 ]; for pkg do cmp "$pkg" "$FIXTURE/assets/${pkg##*/}"; done; echo installed >> "$FIXTURE/events" ;;
+  status) [ "$2" = homenet-access ] && [ "$MODE" = upgrade ] && echo 'Status: install user installed' ;;
+  install)
+    shift
+    case "$MODE" in
+      upgrade|access) [ "$#" = 4 ] ;;
+      *) [ "$#" = 3 ] ;;
+    esac
+    for pkg do cmp "$pkg" "$FIXTURE/assets/${pkg##*/}"; done
+    echo installed >> "$FIXTURE/events" ;;
   *) exit 1 ;;
 esac
 EOF
@@ -44,7 +53,7 @@ if [ -n "${HTTPS_PROXY:-}" ]; then route=environment; fi
 while [ "$#" -gt 0 ]; do
   case "$1" in
     *fixture-password*) exit 98 ;;
-    -K) shift; [ "$(stat -c %a "$1")" = 600 ]; grep -qx 'proxy-user = "fixture:fixture-password"' "$1"; route=proxy ;;
+    -K) shift; [ "$(ls -l "$1" | cut -c1-10)" = "-rw-------" ]; grep -qx 'proxy-user = "fixture:fixture-password"' "$1"; route=proxy ;;
     -o) shift; out=$1 ;;
     -D) shift; headers=$1 ;;
     https://*) name=${1##*/} ;;
@@ -71,14 +80,23 @@ case "$MODE:$route" in fallback:direct|corrupt:direct|unavailable:direct) exit 7
 if [ "$MODE" = unavailable ]; then exit 7; fi
 if [ "$name" = latest ]; then printf 'Location: https://example.invalid/tag/v9.8.7\r\n' > "$headers"; exit; fi
 cp "$FIXTURE/assets/$name" "$out"
+if [ "$name" = sha256sums ]; then
+  case "$MODE" in
+    duplicate) grep '^.*  homenet-access_' "$FIXTURE/assets/$name" >> "$out" ;;
+    missing) grep -v '  homenet-access_' "$FIXTURE/assets/$name" > "$out" ;;
+  esac
+fi
+if [ "$MODE" = damaged ] && [ "$name" = homenet-access_9.8.7-1_x86_64.ipk ]; then echo damaged >> "$out"; fi
 if [ "$MODE" = corrupt ] && [ "$name" = homenet-web_9.8.7-1_all.ipk ]; then echo broken >> "$out"; fi
 EOF
 chmod +x "$work/bin/"curl "$work/bin/"uci "$work/bin/"opkg
-for MODE in direct direct_retry fallback unavailable corrupt partial partial_timeout partial_fallback partial_offline manual environment; do
+for MODE in direct direct_retry fallback unavailable corrupt partial partial_timeout partial_fallback partial_offline manual environment access upgrade minimal duplicate missing damaged; do
   export MODE
   : > "$work/events"
   status=0
   case "$MODE" in
+    access|duplicate|missing|damaged) sh "$installer" --with-access ;;
+    minimal) sh "$installer" --no-luci --with-access ;;
     manual) sh "$installer" --proxy openclash ;;
     environment) HTTPS_PROXY=http://127.0.0.1:7890 sh "$installer" ;;
     *) sh "$installer" ;;
@@ -86,6 +104,12 @@ for MODE in direct direct_retry fallback unavailable corrupt partial partial_tim
   [ -z "$(ls -A "$TMPDIR")" ]
   if grep -q fixture-password "$work/log"; then exit 1; fi
   case "$MODE" in
+    access|upgrade|minimal)
+      [ "$status" = 0 ]
+      grep -qx installed "$work/events"
+      grep -q ':18090/' "$work/log"
+      grep -qx 'direct homenet-access_9.8.7-1_x86_64.ipk' "$work/events"
+      if [ "$MODE" = minimal ]; then ! grep -q luci-app "$work/events"; fi ;;
     direct|direct_retry|fallback|partial|partial_timeout|partial_fallback|manual|environment) [ "$status" = 0 ]; grep -qx installed "$work/events" ;;
     *) [ "$status" != 0 ]; if grep -qx installed "$work/events"; then exit 1; fi ;;
   esac

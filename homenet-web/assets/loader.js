@@ -10,6 +10,15 @@ for (let i = 0, j = 0; i < encoded.length; i += 5, j += 4) {
   view.setUint32(j, value);
 }
 const unpacked = tinf_uncompress(binary, new Uint8Array(DATA_LENGTH));
-const [en, groups, brands] = JSON.parse(new TextDecoder().decode(unpacked));
-g.HomeNetI18n.setDict(en);
+const [messages, keys, values, groups, brands, rules] = JSON.parse(new TextDecoder().decode(unpacked));
+// Append static rules to the local, parser-blocking sheet before the first render.
+if (g.document) {
+  const sheet = g.document.querySelector('link[rel="stylesheet"]').sheet;
+  for (const rule of rules) {
+    try { sheet.insertRule(rule, sheet.cssRules.length); }
+    catch (e) { if (e.name !== 'SyntaxError') throw e; } // unsupported selector
+  }
+}
+g.HomeNetMessages = messages;
+g.HomeNetI18n.setDict(Object.fromEntries(keys.map((key, i) => [key, values[i]])));
 g.HomeNetServiceData = { serviceCatalog: groups.map(([name, entries]) => [name, entries.split(' ')]), brands };

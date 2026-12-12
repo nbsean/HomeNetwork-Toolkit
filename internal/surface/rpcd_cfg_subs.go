@@ -59,6 +59,9 @@ var subCtlGet = func(ctx context.Context, path string) string {
 // Only publish update times of built-in service providers.
 func runServiceRules(p map[string]any) map[string]any {
 	if plan, ok := p["plan"].(map[string]any); ok {
+		if plan["inspect"] == true {
+			return inspectPlan(plan)
+		}
 		result, valid := intent.PlanServices(plan)
 		if !valid {
 			return cfgErr(codeInvalidParam)

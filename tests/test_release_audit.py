@@ -22,6 +22,7 @@ def archive(files):
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for name, data in files.items():
             entry = tarfile.TarInfo("./" + name)
+            entry.mode = 0o755 if name.startswith(("usr/bin/", "etc/init.d/", "usr/libexec/")) else 0o644
             entry.size = len(data)
             tar.addfile(entry, io.BytesIO(data))
     return buf.getvalue()
@@ -30,14 +31,21 @@ def archive(files):
 class TestPublishedAudit(unittest.TestCase):
     def setUp(self):
         self.licenses = {"LICENSE": b"test license", "THIRD_PARTY_NOTICES.md": b"test notices"}
-        ctl = archive({"control": b"Version: 9.8.7-1\nLicense: GPL-3.0-or-later\n"})
-        data = archive({"usr/share/doc/homenet/" + k: v for k, v in self.licenses.items()})
-        pkg = archive({"control.tar.gz": ctl, "data.tar.gz": data})
+        def package(name, arch):
+            ctl = archive({"control": (f"Package: {name}\nArchitecture: {arch}\n"
+                                       "Version: 9.8.7-1\nLicense: GPL-3.0-or-later\n").encode()})
+            payload = {f"usr/share/doc/{name}/" + k: v for k, v in self.licenses.items()}
+            if name == "homenet-access":
+                for path in ("usr/bin/homenet-access", "etc/init.d/homenet-access", "usr/libexec/homenet-access-watch"):
+                    payload[path] = b"binary"
+            data = archive(payload)
+            return archive({"control.tar.gz": ctl, "data.tar.gz": data})
         files = dict(self.licenses)
         for arch in ["aarch64_cortex-a53", "aarch64_cortex-a53_neon-vfpv4", "aarch64_generic", "x86_64"]:
-            files["homenet_9.8.7-1_" + arch + ".ipk"] = pkg
+            for name in ("homenet", "homenet-access"):
+                files[f"{name}_9.8.7-1_{arch}.ipk"] = package(name, arch)
         for name in ["homenet-web", "luci-app-homenet"]:
-            files[name + "_9.8.7-1_all.ipk"] = pkg
+            files[name + "_9.8.7-1_all.ipk"] = package(name, "all")
         for arch in ["amd64", "arm64"]:
             files["homenet-serve_linux_" + arch] = b"binary"
         files["sha256sums"] = "".join(hashlib.sha256(v).hexdigest() + "  " + k + "\n"
@@ -72,6 +80,19 @@ class TestPublishedAudit(unittest.TestCase):
     def test_missing_license(self):
         del self.files["LICENSE"]
         with self.assertRaisesRegex(ValueError, "inventory"):
+            self.audit()
+
+    def test_missing_access_architecture(self):
+        del self.files["homenet-access_9.8.7-1_x86_64.ipk"]
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            self.audit()
+
+    def test_wrong_access_architecture_even_with_matching_checksums(self):
+        self.files["homenet-access_9.8.7-1_x86_64.ipk"] = self.files["homenet-access_9.8.7-1_aarch64_generic.ipk"]
+        self.files["sha256sums"] = "".join(hashlib.sha256(v).hexdigest() + "  " + k + "\n"
+                                           for k, v in self.files.items() if k != "sha256sums").encode()
+        self.download = dict(self.files)
+        with self.assertRaisesRegex(ValueError, "x86_64"):
             self.audit()
 
     def test_damaged_download(self):

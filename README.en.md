@@ -21,7 +21,7 @@
 **HomeNetwork-Toolkit** brings **declarative intent management** to OpenClash (Mihomo core) on OpenWrt routers. Describe the policy you want; `homenet` compiles and verifies it, then publishes it to your router inside a **snapshot-backed, probed, auto-rolling-back transaction**.
 
 > [!IMPORTANT]
-> Built for individuals running OpenClash on low-memory OpenWrt routers. It is **not** a proxy core, subscription service, or general firewall manager: it never replaces OpenClash or Mihomo, and **never modifies router firewall rules** (VPS node management only adds/removes the port rules it created for its Docker and host nodes, leaving SSH and all other rules untouched).
+> Built for individuals running OpenClash on low-memory OpenWrt routers. It is **not** a proxy core, subscription service, or general firewall manager: it never replaces OpenClash or Mihomo, and **leaves the router firewall unchanged by default**. The optional development package `homenet-access` manages firewall rules for explicitly authorized dedicated interfaces (VPS node management only adds/removes the port rules it created for its Docker and host nodes, leaving SSH and all other rules untouched).
 
 ## ✨ Highlights
 
@@ -76,9 +76,9 @@ Download the prebuilt IPKs (with `sha256sums`) for your architecture from [GitHu
 
 ```sh
 # Check your router architecture first: opkg print-architecture
-opkg install ./homenet_4.1.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.1.0-1_all.ipk \
-  ./luci-app-homenet_4.1.0-1_all.ipk
+opkg install ./homenet_4.2.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.2.0-1_all.ipk \
+  ./luci-app-homenet_4.2.0-1_all.ipk
 ```
 
 > [!TIP]
@@ -87,8 +87,10 @@ opkg install ./homenet_4.1.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # preview resolved version, arch, and package URLs
-> sh install-openwrt.sh             # install (optional: --version v4.1.0 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
+> sh install-openwrt.sh             # install (optional: --version v4.2.0 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
 > ```
+
+For releases that include the optional dedicated WireGuard component, add `--with-access`. The installer upgrades an existing access package automatically. Installation alone does not take over any interface.
 
 - **`homenet`** (required): static Go single binary (CLI + rpcd ubus backend), zero extra IPK dependencies.
 - **`homenet-web`** (recommended): standalone full console at `http://<router LAN IP>:8090/` (see [docs/homenet-web.md](docs/homenet-web.md)).
@@ -100,14 +102,16 @@ opkg install ./homenet_4.1.0-1_aarch64_cortex-a53.ipk \
 Requires Go 1.24+ (see [go.mod](go.mod); official releases build with Go 1.26.11), POSIX `sh`, GNU `tar` (busybox tar fails explicitly), and `gzip`:
 
 ```sh
-# homenet: arm64 example (for x86_64 use GOARCH=amd64 GOAMD64=v1)
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false \
-  -ldflags="-s -w" -o ./homenet-arm64 ./cmd/homenet
+# homenet: arm64 example (for x86_64 use amd64 as the first argument and x86_64 as the package architecture)
+sh scripts/build-core.sh arm64 ./homenet-arm64
 sh packaging/homenet/build-ipk.sh aarch64_cortex-a53 ./homenet-arm64 ./ipk
 
 # luci-app-homenet and homenet-web (architecture-independent)
 sh luci-app-homenet/build-ipk.sh ./ipk
 sh homenet-web/build-ipk.sh ./ipk
+
+# Optional dedicated access package for the target architecture
+sh packaging/homenet-access/build-ipk.sh aarch64_cortex-a53 ./ipk
 ```
 
 Set `SOURCE_DATE_EPOCH` for reproducible builds (defaults to the latest commit timestamp). Official releases are built offline twice in pinned `golang:1.26.11-bookworm` via `scripts/release-build.sh` and published only when both builds are byte-identical.
@@ -232,7 +236,7 @@ flowchart TD
 |---|---|
 | Snapshots & Rollback | Stored under `/root/openclash_backups/openclash-backup-<time>-<pid>-<8hex>.tar.gz` (`.sha256`, mode `0600`, keeps 2 by default), never in `/tmp`; automatic rollback on error or `SIGINT/SIGTERM` |
 | Credentials & Redaction | `/etc/homenet`, `sec_providers`, and Nezha cache are `0700`; credential files `0600` written atomically with symlink rejection. Secrets are never passed via CLI arguments; read/CLI outputs are redaction-checked |
-| Network Boundaries | `public` inbound requires encrypted protocols with 3-stage isolation; `homenet doctor` checks management API bind/secret strength; router firewall rules are **never** modified (VPS node management only manages port rules tagged `homenet:`) |
+| Network Boundaries | `public` inbound requires encrypted protocols with 3-stage isolation; `homenet doctor` checks management API bind/secret strength; only the optional access package manages rules for explicitly authorized router interfaces (VPS node management only manages port rules tagged `homenet:`) |
 | Repository Hygiene | Real IPs, UUIDs, private keys, subscription URLs, passwords, and PATs are strictly forbidden and blocked by [.gitignore](.gitignore) and [validate.yml](.github/workflows/validate.yml). See [SECURITY.md](SECURITY.md) |
 
 ---

@@ -72,6 +72,10 @@ func pbFields(b []byte, fn func(num uint64, wt byte, data []byte, val uint64) bo
 // "name@attr") of a GeoSite.dat image; a category absent from the file is
 // absent from the result.
 func geositeCategories(dat []byte, want []string) map[string][]domainMatcher {
+	return readCategories(dat, want, 0)
+}
+
+func readCategories(dat []byte, want []string, maxSite int) map[string][]domainMatcher {
 	need := map[string][]string{} // country code -> requested keys
 	for _, w := range want {
 		name, _, _ := strings.Cut(strings.ToLower(w), "@")
@@ -79,17 +83,14 @@ func geositeCategories(dat []byte, want []string) map[string][]domainMatcher {
 	}
 	out := map[string][]domainMatcher{}
 	pbFields(dat, func(num uint64, wt byte, site []byte, _ uint64) bool {
-		if num != 1 || wt != 2 {
+		if num != 1 || wt != 2 || maxSite > 0 && len(site) > maxSite {
 			return true
 		}
 		var code string
-		var doms [][]byte
 		pbFields(site, func(n uint64, w byte, d []byte, _ uint64) bool {
-			switch {
-			case n == 1 && w == 2:
+			if n == 1 && w == 2 {
 				code = strings.ToLower(string(d))
-			case n == 2 && w == 2:
-				doms = append(doms, d)
+				return false
 			}
 			return true
 		})
@@ -97,6 +98,13 @@ func geositeCategories(dat []byte, want []string) map[string][]domainMatcher {
 		if len(keys) == 0 {
 			return true
 		}
+		var doms [][]byte
+		pbFields(site, func(n uint64, w byte, d []byte, _ uint64) bool {
+			if n == 2 && w == 2 {
+				doms = append(doms, d)
+			}
+			return true
+		})
 		for _, k := range keys {
 			_, attr, hasAttr := strings.Cut(k, "@")
 			ms := []domainMatcher{}

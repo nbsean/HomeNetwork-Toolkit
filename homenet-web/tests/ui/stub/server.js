@@ -24,7 +24,7 @@ const NOW = '2026-01-01T00:00:00Z';
 const GEN = 'g4-20260101T000000Z-0000000a';
 const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
-  probe_scope: true, smart_toggle: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, service_routes: true, sub_update: true, vps_discover: true, vps_nodes: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
+  probe_scope: true, smart_toggle: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, service_routes: true, rule_inspection: true, inbound_quick: true, wg_native: true, sub_update: true, vps_discover: true, vps_nodes: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 // intent_get enums: the backend's closed value tables (subset used by the console forms)
 const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: ['memconservative', 'standard'],
   rule_profile: ['standard', 'no_adblock', 'minimal'], listener_modes: ['local', 'public'],
@@ -236,6 +236,11 @@ function taskStatus(p) {
   t.polls++;
   const done = t.polls >= scn.taskPolls;
   const base = { task_id: p.task_id, action: t.action, stale: false, accepted_at: NOW, deadline_seconds: 120, log_tail: ['[homenet] qa step ' + t.polls] };
+  if (t.action === 'sync' && scn.checkTiming) {
+    base.log_tail = ['[homenet] compile', '[homenet] warning', '[homenet][WARN] [precheck:wait]'];
+    if (t.polls >= 2) base.log_tail.push('[homenet] precheck_wait_ms=12100', '[homenet] [precheck:core]');
+    if (done) base.log_tail.push('[homenet] precheck_core_ms=4250');
+  }
   if (!done) return env('task_status', Object.assign(base, { state: 'running', result_code: null, reason: null }));
   if (t.action === 'vps_renew' && scn.renewReason)
     return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'VPS_RENEW_FAILED', reason: scn.renewReason }));
@@ -356,6 +361,14 @@ function homenet(method, p) {
       if (!/^[a-z][a-z0-9_]{0,15}$/.test(String(p.sub || ''))) return biz('task_start_sub_update', 'E_INVALID_PARAM');
       lastSubUpdate = p.sub; return newTask('sub_update', { sub: p.sub });
     case 'service_rules':
+      if (p.plan?.inspect) {
+        const { rules, remove } = p.plan;
+        if (remove) return env(method, { remaining: rules.length - remove.length, dns_changed: false });
+        return env(method, { inspection: rules.map((x, i) => ({
+          index: i + 1, kind: x.disabled ? 'disabled' : x.value === 'api.example.invalid' ? 'conflict' : 'none',
+          matches: x.disabled ? [] : [{ service: 'google-gemini', target: 'AI', count: 2 }]
+        })) });
+      }
       if (p.plan) {
         const { target, routes, parent, profile } = p.plan;
         const owners = { youtube: 'YOUTUBE', github: 'PROXY', ...routes };
@@ -371,9 +384,24 @@ function homenet(method, p) {
       }
       return env('service_rules', {available: true, providers: Object.fromEntries(['telegram_domain', 'telegram_ip', 'openai_domain', 'anthropic_domain', 'youtube_domain', 'netflix_domain'].map(k => [k, '2026-12-10T20:15:00Z']))});
     case 'sub_status': return scn.subStatus === 'error' ? biz('sub_status', 'E_CTL_UNREACHABLE') : env('sub_status', subStatus()); /* v2.1.3 */
+    case 'access_manage': {
+      const q=p.request;
+      if (!scn.wgDemo) return biz(method,'E_VALIDATION');
+      if (q.action==='list') return env(method,{available:scn.guard?[]:['wg_home'],managed:scn.guard?{wg_home:'v1'}:{}});
+      if (q.action==='preview') return env(method,scn.zoneError?{ready:false,reason:'zone'}:{ready:true,peers:2,fw4:true,zone:'wg_safe',lan:'br-lan',rules:37,revision:'v1'});
+      if (q.action==='hosts') return env(method,{hosts:{'192.168.50.10':'NAS','192.168.50.12':'PC'}});
+      if (q.action==='diagnose') return env(method,{exit:'direct',verified:true,dns:true,isolated:true,handshake:28});
+      if (q.confirm && q.revision==='v1') {scn.guard=q.action==='activate';return env(method,{applied:true});}
+      return biz(method,'E_VALIDATION');
+    }
+    case 'access_grant': return scn.grantStale ? biz(method, 'E_CONFLICT') : env(method, {});
+    case 'inbound_network':
+      if (p.listener_id) return env(method, { available: true, observed: !!scn.entrySeen });
+      return env(method, scn.wgDemo ? {wg:[Buffer.alloc(32, 9).toString('base64')], managed: scn.guard ? {[Buffer.alloc(32, 9).toString('base64')]:JSON.stringify({device:'wg_home',revision:'v1',gateway:'10.2.3.1',clients:{'10.2.3.2':['192.0.2.0/24'],'10.2.3.3':[]}})} : {}, probeHost:'www.baidu.com'} : scn.entryNet || { available: true, addresses: ['2001:db8::5'], ddns: { 'home.example.invalid': true }, ports: [24443, 24444] });
     case 'inbound_export':
       if (p.listener_id !== 'l1') return biz(method, 'E_NOT_FOUND');
-      return env(method, { export_bundle: { uri: 'hnqa://export/qa-fixture-not-a-real-key@192.0.2.1:24443#l1',
+      return env(method, { export_bundle: { probe_url: 'https://www.baidu.com/', client_json: {name:'HomeNet-l1'},
+        clash_node_yaml: 'proxies:\n  - name: HomeNet-l1\n    type: ss\n    server: 192.0.2.1\n    port: 24443\n', uri: 'hnqa://export/qa-fixture-not-a-real-key@192.0.2.1:24443#l1',
         clash_portable_yaml: 'proxies:\n  - name: l1\n    type: ss\n    server: 192.0.2.1\n    port: 24443\n', notice: 'QA fixture bundle' } });
     case 'inbound_rotate': {
       if (!/^[a-z][a-z0-9_]{0,31}$/.test(String(p.ref)) || !ENUMS.listener_protocols.includes(p.protocol)) return biz(method, 'E_VALIDATION', { code: 'E_VALIDATION' });

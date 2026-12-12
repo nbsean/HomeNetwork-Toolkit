@@ -280,7 +280,7 @@ func TestIOConfinedToSurface(t *testing.T) {
 			}
 			return true
 		})
-		if bad && sf.pkgPath != "internal/surface" && !routeBPkgs[sf.pkgPath] { // v1.4 B4: Route B is its own binary
+		if bad && sf.pkgPath != "internal/surface" && sf.path != filepath.FromSlash("cmd/homenet-access/main.go") && !routeBPkgs[sf.pkgPath] { // v1.4 B4: Route B is its own binary
 			t.Errorf("%s: %s I/O must only be used in internal/surface", sf.path, why)
 		}
 		// fmt.Print* calls also count as stdout/stderr I/O.
@@ -291,7 +291,7 @@ func TestIOConfinedToSurface(t *testing.T) {
 						name := se.Sel.Name
 						// Print*/Fprint* write to a stream (I/O); Sprint* only formats.
 						if strings.HasPrefix(name, "Print") || strings.HasPrefix(name, "Fprint") {
-							if sf.pkgPath != "internal/surface" && !routeBPkgs[sf.pkgPath] {
+							if sf.pkgPath != "internal/surface" && sf.path != filepath.FromSlash("cmd/homenet-access/main.go") && !routeBPkgs[sf.pkgPath] {
 								t.Errorf("%s: fmt.%s I/O must only be used in internal/surface", sf.path, name)
 							}
 						}

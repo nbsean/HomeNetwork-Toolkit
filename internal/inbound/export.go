@@ -94,8 +94,11 @@ func ResolveTarget(l Listener, st *vault.Store, overrideHost string, overridePor
 	return t, nil
 }
 
+const ClientProbe = "https://www.baidu.com/"
+
 // Bundle is the export_bundle of one listener.
 type Bundle struct {
+	ProbeURL string            `json:"probe_url"`
 	URI      string            `json:"uri"`
 	Node     string            `json:"clash_node_yaml"`
 	Portable string            `json:"clash_portable_yaml"`
@@ -133,7 +136,7 @@ func Export(l Listener, st *vault.Store, t Target) (Bundle, error) {
 		u = strings.Replace(strings.Replace(u, "&sni=", "", 1), "?sni=", "", 1)
 	}
 	return Bundle{URI: u, Node: "proxies:\n" + node, Portable: expand(portableTpl, map[string]string{"name": c["name"]}, nil) + "proxies:\n" + node,
-		Client: c, Notice: Notice, Listener: l.ID, Mode: l.Route}, nil
+		Client: c, Notice: Notice, Listener: l.ID, Mode: l.Route, ProbeURL: ClientProbe}, nil
 }
 
 func hostPort(t Target) string {
