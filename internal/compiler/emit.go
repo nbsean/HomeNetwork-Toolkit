@@ -29,6 +29,7 @@ var errSkeleton = errors.New("skeleton invalid")
 // carry any of them.
 var forbiddenTop = []string{"proxies:", "proxy-providers:", "proxy-groups:", "rule-providers:", "rules:"}
 
+//go:noinline
 func q(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
@@ -59,6 +60,7 @@ func (e *emitter) line(indent int, s string) {
 	e.b.WriteByte('\n')
 }
 
+//go:noinline
 func (e *emitter) kv(indent int, k, v string) { e.line(indent, k+": "+v) }
 
 // injectSkeleton fills the four markers with general.*, the fake-ip

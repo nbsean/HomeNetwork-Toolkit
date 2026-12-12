@@ -6,24 +6,26 @@
 # - Downloads release IPKs + sha256sums and verifies every checksum before install
 # - Never passes --force-* flags to opkg
 # Usage:
-#   sh install-openwrt.sh [--version latest|v4.1.0] [--proxy URL] [--no-luci] [--dry-run]
+#   sh install-openwrt.sh [--version latest|v4.2.0] [--proxy URL] [--no-luci] [--with-access] [--dry-run]
 set -eu
 
 REPO="nbsean/HomeNetwork-Toolkit"
 TAG="latest"
 PROXY=""
 WITH_LUCI=1
+WITH_ACCESS=0
 DRY_RUN=0
 
 usage() {
   cat <<'EOF'
-Usage: sh install-openwrt.sh [--version latest|vX.Y.Z] [--proxy URL] [--no-luci] [--dry-run]
+Usage: sh install-openwrt.sh [--version latest|vX.Y.Z] [--proxy URL] [--no-luci] [--with-access] [--dry-run]
 
 Options:
   --version TAG   Release tag to install (default: latest)
   --proxy URL     Use proxy for GitHub requests (e.g. openclash or http://127.0.0.1:7893)
                   If omitted and direct GitHub fails, auto-retries via local OpenClash
-  --no-luci       Install homenet + homenet-web only (skip luci-app-homenet)
+  --no-luci       Skip luci-app-homenet
+  --with-access   Also install optional homenet-access (auto-upgrade if already installed)
   --dry-run       Print resolved tag, architecture, URLs, and opkg command only
   -h, --help      Show this help message
 EOF
@@ -32,7 +34,7 @@ EOF
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.1.0)" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.2.0)" >&2; exit 2; }
       TAG="$2"
       shift 2
       ;;
@@ -43,6 +45,10 @@ while [ "$#" -gt 0 ]; do
         *) echo "ERROR: invalid --proxy value (expected openclash, http://, https://, socks5://, or socks5h://)" >&2; exit 2 ;;
       esac
       shift 2
+      ;;
+    --with-access)
+      WITH_ACCESS=1
+      shift
       ;;
     --no-luci)
       WITH_LUCI=0
@@ -233,10 +239,10 @@ if [ "$TAG" = "latest" ]; then
   resolve_latest_tag
 fi
 
-case "$TAG" in
-  v[0-9]*.[0-9]*.[0-9]*) VER="${TAG#v}" ;;
-  *) echo "ERROR: invalid version tag '$TAG' (expected vX.Y.Z)" >&2; exit 2 ;;
-esac
+if ! printf "%s" "$TAG" | grep -Eq "^v[0-9]+[.][0-9]+[.][0-9]+$" || [ "$(printf "%s" "$TAG" | wc -l)" -ne 0 ]; then
+  echo "ERROR: expected a stable vX.Y.Z tag" >&2; exit 2
+fi
+VER="${TAG#v}"
 
 detect_arch() {
   if ! command -v opkg >/dev/null 2>&1; then
@@ -263,29 +269,22 @@ PKG_CORE="homenet_${VER}-1_${ARCH}.ipk"
 PKG_WEB="homenet-web_${VER}-1_all.ipk"
 PKG_LUCI="luci-app-homenet_${VER}-1_all.ipk"
 
-if [ "$WITH_LUCI" -eq 1 ]; then
-  PKG_LIST="${PKG_CORE}, ${PKG_WEB}, ${PKG_LUCI}"
-else
-  PKG_LIST="${PKG_CORE}, ${PKG_WEB}"
+PKG_ACCESS="homenet-access_${VER}-1_${ARCH}.ipk"
+if opkg status homenet-access 2>/dev/null | grep -q '^Status: .* installed$'; then
+  WITH_ACCESS=1
 fi
-
+set -- "$PKG_CORE" "$PKG_WEB"
+if [ "$WITH_LUCI" -eq 1 ]; then set -- "$@" "$PKG_LUCI"; fi
+if [ "$WITH_ACCESS" -eq 1 ]; then set -- "$@" "$PKG_ACCESS"; fi
 echo "Detected architecture : ${ARCH}"
 echo "Release tag           : ${TAG}"
-echo "Packages              : ${PKG_LIST}"
-
+echo "Packages              : $*"
 if [ "$DRY_RUN" -eq 1 ]; then
-  echo ""
   echo "[dry-run] Would download from ${BASE_URL}:"
-  echo "  - sha256sums"
-  echo "  - ${PKG_CORE}"
-  echo "  - ${PKG_WEB}"
-  [ "$WITH_LUCI" -eq 1 ] && echo "  - ${PKG_LUCI}"
-  echo "[dry-run] Would verify SHA-256 and run:"
-  if [ "$WITH_LUCI" -eq 1 ]; then
-    echo "  opkg install ./${PKG_CORE} ./${PKG_WEB} ./${PKG_LUCI}"
-  else
-    echo "  opkg install ./${PKG_CORE} ./${PKG_WEB}"
-  fi
+  printf '  - %s\n' sha256sums "$@"
+  printf '[dry-run] Would verify SHA-256 and run:\n  opkg install'
+  printf ' ./%s' "$@"
+  printf '\n'
   exit 0
 fi
 
@@ -308,34 +307,27 @@ download() {
 }
 
 download "sha256sums"
-download "${PKG_CORE}"
-download "${PKG_WEB}"
-if [ "$WITH_LUCI" -eq 1 ]; then
-  download "${PKG_LUCI}"
-fi
-
+# Require exactly one digest for each literal filename, before any install.
+for pkg in "$@"; do
+  if ! awk -v f="$pkg" 'length($1)==64 && $1 ~ /^[0-9a-f]+$/ && $0==$1 "  " f { print; n++ } END { exit n!=1 }' \
+      "$TMPDIR/sha256sums" >> "$TMPDIR/selected.sha256"; then
+    echo "ERROR: missing or duplicate checksum for $pkg" >&2
+    exit 1
+  fi
+done
+for pkg in "$@"; do download "$pkg"; done
 echo "Verifying SHA-256 checksums ..."
 (
   cd "$TMPDIR"
-  if [ "$WITH_LUCI" -eq 1 ]; then
-    grep -E "  (${PKG_CORE}|${PKG_WEB}|${PKG_LUCI})$" sha256sums > selected.sha256
-    expected_count=3
-  else
-    grep -E "  (${PKG_CORE}|${PKG_WEB})$" sha256sums > selected.sha256
-    expected_count=2
-  fi
-  actual_count="$(wc -l < selected.sha256 | tr -d ' ')"
-  if [ "$actual_count" -ne "$expected_count" ]; then
-    echo "ERROR: expected ${expected_count} checksum entries in sha256sums, found ${actual_count}" >&2
-    exit 1
-  fi
   sha256sum -c selected.sha256
+  echo "Installing packages via opkg (no --force-* flags) ..."
+  opkg install "$@"
 )
-
-echo "Installing packages via opkg (no --force-* flags) ..."
-if [ "$WITH_LUCI" -eq 1 ]; then
-  opkg install "${TMPDIR}/${PKG_CORE}" "${TMPDIR}/${PKG_WEB}" "${TMPDIR}/${PKG_LUCI}"
+port="$(uci -q get homenet_web.main.port 2>/dev/null || :)"
+case "$port" in ''|*[!0-9]*|??????*) port=8090 ;; esac
+if [ "$port" -lt 1024 ] || [ "$port" -gt 65535 ]; then port=8090; fi
+if [ "$(uci -q get homenet_web.main.enabled 2>/dev/null || :)" = 0 ]; then
+  echo "Done. The HomeNet console remains disabled."
 else
-  opkg install "${TMPDIR}/${PKG_CORE}" "${TMPDIR}/${PKG_WEB}"
+  echo "Done. Open http://<router-LAN-IP>:${port}/ to access the HomeNet console."
 fi
-echo "Done. Open http://<router-LAN-IP>:8090/ to access the HomeNet console."

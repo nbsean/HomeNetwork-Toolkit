@@ -13,6 +13,7 @@ on:
     branches: [dev, main]
     paths:
       - '.github/workflows/validate-go.yml'
+      - 'scripts/build-core.sh'
       - 'go.mod'
       - 'go.sum'
       - 'cmd/**'
@@ -33,6 +34,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/validate-go.yml'
+      - 'scripts/build-core.sh'
       - 'go.mod'
       - 'go.sum'
       - 'cmd/**'
@@ -145,8 +147,7 @@ jobs:
           # limits: scripts/size-limits.conf (GO_BIN_HARD; GO_BIN_WARN_ARM64 for arm64)
           . scripts/size-limits.conf
           for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOAMD64=v1 go build -trimpath -buildvcs=false \
-              -ldflags="-s -w" -o "./homenet-$arch" ./cmd/homenet
+            sh scripts/build-core.sh "$arch" "./homenet-$arch"
             sz=$(stat -c%s "./homenet-$arch")
             echo "$arch stripped binary size: $sz bytes"
             [ "$sz" -le "$GO_BIN_HARD" ] || { echo "$arch stripped binary exceeds the hard limit $GO_BIN_HARD B"; exit 1; }

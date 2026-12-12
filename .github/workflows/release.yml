@@ -15,6 +15,10 @@ on:
     paths:
       - '.github/workflows/release.yml'
       - 'scripts/release-build.sh'
+      - 'scripts/build-core.sh'
+      - 'scripts/audit-release.py'
+      - 'packaging/homenet-access/**'
+      - 'cmd/homenet-access/**'
   workflow_dispatch:
     inputs:
       tag:
@@ -63,8 +67,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # v2.3.2: the tag must name the version the three packages carry, so a
-      # release can never ship packages built with another version number
+      # homenet-access reads VERSION directly. The other three packages
+      # also embed the version in their SDK and standalone build scripts.
       - name: Tag matches the package versions
         if: github.event_name != 'pull_request'
         env:
@@ -119,6 +123,7 @@ jobs:
         run: |
           set -eu
           cd "$RUNNER_TEMP"
+          diff -u <(cd A/out && ls -1 | sort) <(cd B/out && ls -1 | sort)
           n=0
           for f in $(cd A/out && ls); do
             cmp "A/out/$f" "B/out/$f" || { echo "FAIL: $f differs between builds" >&2; exit 1; }
@@ -126,6 +131,13 @@ jobs:
           done
           echo "REPRODUCIBLE: $n files identical"
           cat A/out/sha256sums
+          (cd A/out && sha256sum -c sha256sums)
+          if [ -f s/packaging/homenet-access/build-ipk.sh ]; then
+            python3 s/scripts/audit-release.py --local A/out
+            version=$(cat s/VERSION)
+            awk -v v="$version" '/^## / { if (show) exit; show=($2==v); next } show' s/CHANGELOG.md > A/out/changes.txt
+            grep -q '^-' A/out/changes.txt || { echo "Missing release notes for $version"; exit 1; }
+          fi
           grep -q 'all modules verified' A/out/mod-verify.txt
 
       - name: Compare with the published release
@@ -138,6 +150,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pub"
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/pub"
           cd "$RUNNER_TEMP"
+          diff -u <(cd A/out && ls -1 *.ipk homenet-serve_linux_* LICENSE THIRD_PARTY_NOTICES.md sha256sums | sort) <(cd pub && ls -1 | sort)
           n=0
           for f in $(cd pub && ls); do
             cmp "pub/$f" "A/out/$f" || { echo "FAIL: published $f differs from the rebuild" >&2; exit 1; }
@@ -186,17 +199,9 @@ jobs:
 
           包版本：\`homenet\` ${VER}-1，\`homenet-web\` ${VER}-1，\`luci-app-homenet\` ${VER}-1（\`homenet-web\` 依赖 \`homenet (>= 4.0.0)\`，\`luci-app-homenet\` 依赖 \`homenet (>= 4.0.0)\`）。请使用同一条 \`opkg install\` 命令同步升级三件套。
 
-          ### homenet
+          ### 本版更新
 
-          - （在此补充后端变更要点）
-
-          ### homenet-web
-
-          - （在此补充控制台变更要点）
-
-          ### 其他
-
-          - （在此补充文档、脚本或 CI 变更要点）
+          $(cat changes.txt)
 
           ---
 
@@ -218,6 +223,8 @@ jobs:
           \`\`\`
 
           不要加任何 \`--force-*\` 参数。也可以用 \`scripts/install-openwrt.sh\` 自动选包并校验。
+
+          已有专用 WireGuard 接口的用户可按需安装同架构的 \`homenet-access_${VER}-1_<arch>.ipk\`，或给安装脚本加 \`--with-access\`。已安装的接管包会随脚本升级。首次安装不会自动接管接口。请在独立管理通道下确认预检结果，启用后仅维护授权接口的防火墙规则。
 
           ### 校验与可复现构建
 

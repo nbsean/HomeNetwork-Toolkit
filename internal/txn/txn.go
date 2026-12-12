@@ -114,8 +114,12 @@ type txState struct {
 	genID      string
 }
 
+// Keep the common path and error handling in one place on small routers.
+//
+//go:noinline
 func (e *Engine) backup(name string) string { return filepath.Join(e.Env.BackupDir, name) }
 
+//go:noinline
 func (e *Engine) fail(msg string) int {
 	e.Err(msg)
 	return ExitErr

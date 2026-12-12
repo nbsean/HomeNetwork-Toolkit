@@ -44,6 +44,8 @@ class TestReleaseWorkflow(unittest.TestCase):
             self.assertIn("build-ipk.sh " + arch, self.sh)
         self.assertIn("homenet-web && sh build-ipk.sh", self.sh)
         self.assertIn("luci-app-homenet && sh build-ipk.sh", self.sh)
+        self.assertIn('sh packaging/homenet-access/build-ipk.sh "$arch"', self.sh)
+        self.assertIn("audit-release.py --local A/out", self.wf)
 
 
 if __name__ == "__main__":

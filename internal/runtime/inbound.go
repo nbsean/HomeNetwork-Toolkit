@@ -197,6 +197,49 @@ var outboundProbeCfgs = map[string]string{
 	"ca_sha256": "proxies:\n- {name: p, type: vless, server: 127.0.0.1, port: 1, uuid: " + probeUUID + ", network: ws, tls: true, servername: probe.invalid, fingerprint: " + strings.Repeat("ab", 32) + ", ws-opts: {path: /p}}\n",
 }
 
+// An unreadable version may require several outbound checks. Keep each
+// synthetic proxy intact, with a distinct name and one shared proxies list.
+// The cache binds the exact combined input, never an individual feature.
+func probeOutbounds(ctx context.Context, probe CoreProbe, features []string) map[string]bool {
+	if len(features) == 0 {
+		return nil
+	}
+	result := make(map[string]bool, len(features))
+	test := func(cfg string) (int, bool) {
+		cx, cancel := context.WithTimeout(ctx, envProbeTimeout)
+		defer cancel()
+		return probe.Test(cx, []byte(cfg+"rules: [\"MATCH,DIRECT\"]\n"))
+	}
+	if len(features) > 1 {
+		cfg := "proxies:\n"
+		for _, feat := range features {
+			row, ok := strings.CutPrefix(outboundProbeCfgs[feat], "proxies:\n- {name: p,")
+			if !ok {
+				return nil
+			}
+			cfg += "- {name: p_" + feat + "," + row
+		}
+		code, ran := test(cfg)
+		if !ran || ctx.Err() != nil {
+			return nil
+		}
+		if code == 0 {
+			for _, feat := range features {
+				result[feat] = true
+			}
+			return result
+		}
+		// A rejection must not mask which feature failed.
+	}
+	for _, feat := range features {
+		if cfg, ok := outboundProbeCfgs[feat]; ok {
+			code, ran := test(cfg)
+			result[feat] = ran && code == 0
+		}
+	}
+	return result
+}
+
 // CompileEnvProbe is CompileEnv with the core prober as a seam (nil = no
 // probe, e.g. low memory). v1.5.0 PR A Tier 0: when the core version is
 // unreadable (Smart / alpha), every inbound protocol above the base core is
@@ -228,19 +271,7 @@ func CompileEnvProbe(ctx context.Context, run platform.Runner, probe CoreProbe, 
 			env.InCaps[proto] = ran && code == 0
 		}
 		// v2.2.0: the same for the self node features above the base core
-		for _, feat := range compiler.OutboundFeatures(md) {
-			cfg, ok := outboundProbeCfgs[feat]
-			if !ok {
-				continue
-			}
-			if env.OutCaps == nil {
-				env.OutCaps = map[string]bool{}
-			}
-			cx, cancel := context.WithTimeout(ctx, envProbeTimeout)
-			code, ran := probe.Test(cx, []byte(cfg+"rules: [\"MATCH,DIRECT\"]\n"))
-			cancel()
-			env.OutCaps[feat] = ran && code == 0
-		}
+		env.OutCaps = probeOutbounds(ctx, probe, compiler.OutboundFeatures(md))
 	}
 	ls := inbound.Listeners(md.Intent.Doc)
 	if len(ls) == 0 {

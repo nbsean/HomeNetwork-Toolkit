@@ -18,3 +18,5 @@ homenet text eol=lf
 .gitattributes text eol=lf
 .gitignore text eol=lf
 *.ts text eol=lf
+
+packaging/homenet-access/** text eol=lf
