@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -72,7 +73,48 @@ func EnsurePrivateDir(dir string) error {
 	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 		return ErrNotRegular
 	}
+	if fi.Mode() == os.ModeDir|0700 {
+		return nil
+	}
 	return os.Chmod(dir, 0o700)
+}
+
+// MatchesPrivateFile checks the actual bytes with bounded scratch space.
+func MatchesPrivateFile(path string, data []byte) bool {
+	dir, err := os.Lstat(filepath.Dir(path))
+	if err != nil || !dir.IsDir() {
+		return false
+	}
+	fi, err := os.Lstat(path)
+	if err != nil || fi.Mode() != 0600 || fi.Size() != int64(len(data)) || !privateOwner(fi) {
+		return false
+	}
+	f, err := openNoFollow(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !SameRevision(fi, st) {
+		return false
+	}
+	var buf [16384]byte
+	for len(data) > 0 {
+		n := min(len(buf), len(data))
+		if _, err := io.ReadFull(f, buf[:n]); err != nil || !bytes.Equal(buf[:n], data[:n]) {
+			return false
+		}
+		data = data[n:]
+	}
+	end, err := os.Lstat(path)
+	return err == nil && SameRevision(fi, end)
+}
+
+func WritePrivateIfChanged(path string, data []byte) error {
+	if MatchesPrivateFile(path, data) {
+		return nil
+	}
+	return WritePrivateFile(path, data)
 }
 
 // WritePrivateFile atomically replaces path (tmp -> fsync -> rename -> dir

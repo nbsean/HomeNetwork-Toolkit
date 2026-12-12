@@ -8,6 +8,7 @@ import (
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/runtime"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/task"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/txn"
 )
@@ -62,8 +63,9 @@ func resolveTaskAction(action string, params map[string]string) (task.Action, bo
 		return nezhaPullAction, true
 	case "sync":
 		return engineAction(func(ctx context.Context, e *txn.Engine) int {
+			ctx = runtime.WithCoreDigest(ctx)
 			code := e.Sync(ctx)
-			envRefresh(nil, false)
+			envRefresh(ctx, nil, false)
 			return code
 		}), true
 	case "apply":

@@ -11,7 +11,7 @@ const P = require('./paths.js');
 const CJK = /[\u3400-\u9fff]/;
 
 function loadLang() {
-  const ctx = { console };
+  const ctx = { TextDecoder, console };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(P.WWW, 'lang.js'), 'utf8'), ctx, { filename: 'lang.js' });

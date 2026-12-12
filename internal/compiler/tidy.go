@@ -154,7 +154,7 @@ func tidyRules(pl *TidyPlan, in TidyInput) {
 		case f[0] == "GEOSITE" && len(f) > 2:
 			want = append(want, f[1])
 		case f[0] == "RULE-SET" && len(f) > 2:
-			if src, ok := ruleProviders[f[1]]; ok && strings.HasPrefix(src[1], "geosite/") {
+			if src, ok := providerSource(f[1]); ok && strings.HasPrefix(src[1], "geosite/") {
 				want = append(want, strings.TrimPrefix(src[1], "geosite/"))
 			}
 		}
@@ -232,7 +232,7 @@ func effRule(text string, ci int, geo map[string][]domainMatcher, sets map[strin
 		r.typ, r.ms, r.unknown = "SET", ms, !ok
 	case f[0] == "RULE-SET":
 		r.typ = "SET"
-		if src, ok := ruleProviders[f[1]]; ok {
+		if src, ok := providerSource(f[1]); ok {
 			if !strings.HasPrefix(src[1], "geosite/") {
 				r.typ = "OTHER" // built-in ip sets are no-resolve
 				if !noResolve {

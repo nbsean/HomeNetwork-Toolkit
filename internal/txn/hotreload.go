@@ -11,6 +11,7 @@ import (
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/runtime"
 )
 
@@ -34,6 +35,7 @@ type hotState struct {
 	prev    []byte // its bytes before the reload
 	next    []byte // the overlay
 	pid     string
+	loaded  string
 }
 
 // hotPlan returns a hot plan when the staged generation may be hot-applied.
@@ -92,13 +94,21 @@ func (e *Engine) uciChanges(ctx context.Context) bool {
 // hotApply runs the hot path; it returns the apply exit code.
 func (e *Engine) hotApply(ctx context.Context, h *hotState) int {
 	e.Log("[apply] 热重载：仅订阅 / 节点 / 策略组 / 规则变化，经控制器重新加载，不重启 OpenClash 与 dnsmasq")
-	tmp := h.running + ".homenet-new"
-	if platform.WritePrivateFile(tmp, h.next) != nil {
-		return e.fail("热重载暂存文件写入失败，未做任何修改")
+	h.loaded = h.running
+	if !platform.MatchesPrivateFile(h.running, h.next) {
+		h.loaded = h.running + ".homenet-new"
+		if platform.WritePrivateFile(h.loaded, h.next) != nil {
+			return e.fail("热重载暂存文件写入失败，未做任何修改")
+		}
+		defer os.Remove(h.loaded)
 	}
-	defer os.Remove(tmp)
-	if !e.ctlReload(ctx, h.running, tmp) || !e.hotSettled(ctx, h, true) {
-		e.Warn("热重载未通过检查，正在经控制器恢复上一份配置")
+	sent := e.ctlReload(ctx, h.running, h.loaded)
+	if !sent || !e.hotSettled(ctx, h, true) {
+		if !sent {
+			e.Warn("热重载请求失败，正在经控制器恢复上一份配置")
+		} else {
+			e.Warn("热重载后检查失败，正在经控制器恢复上一份配置")
+		}
 		if !e.ctlReload(ctx, h.running, h.running) || !e.hotSettled(ctx, h, false) {
 			e.RecoveryReason = ReasonHotRevertFailed
 			e.Err("热重载恢复失败：控制器不可用或恢复后检查未通过（不会自动重启 OpenClash，请手动检查）")
@@ -109,10 +119,11 @@ func (e *Engine) hotApply(ctx context.Context, h *hotState) int {
 	}
 	// keep the reloaded text as the running copy and publish the source, so a
 	// later OpenClash restart regenerates the same configuration
-	if platform.WritePrivateFile(h.running, h.next) != nil || !e.promoteV4() {
+	if platform.WritePrivateIfChanged(h.running, h.next) != nil || !e.promoteV4() {
 		e.Warn("热重载已生效，但写回配置文件失败；下次重启 OpenClash 前请重新执行生效")
+	} else {
+		e.v4Commit()
 	}
-	e.v4Commit()
 	e.Log("热重载完成：代理内核进程未变化（PID " + h.pid + "）")
 	// v2.4.0: the caches the reloaded core runs on (nil on any error: no copy)
 	e.saveLKG(runtime.SubNodeCounts(e.ctlBody(ctx, h.running, "/providers/proxies")))
@@ -120,8 +131,13 @@ func (e *Engine) hotApply(ctx context.Context, h *hotState) int {
 }
 
 // hotSettled checks the reloaded core: same PID, /version 200, the rule
-// providers count of the loaded text, and (when strict) the drift verify.
+// provider names and non-empty rules of the loaded text, and (when strict) the drift verify.
 func (e *Engine) hotSettled(ctx context.Context, h *hotState, strict bool) bool {
+	raw := h.prev
+	if strict {
+		raw = h.next
+	}
+	names := ruleNames(raw)
 	for i := 0; i < 3; i++ {
 		e.sleep(ctx, 2)
 		id, tok := e.settleSample(ctx)
@@ -129,14 +145,12 @@ func (e *Engine) hotSettled(ctx context.Context, h *hotState, strict bool) bool 
 			e.Warn("热重载后代理内核进程变化或不可见")
 			return false
 		}
-		if e.ctlCall(ctx, h.running, "GET", "/version", "") == "200" && (!strict || e.ctlProviders(ctx, h.running) == strings.Count(string(h.next), "\n    behavior: ")) {
-			return !strict || e.hotVerify(tmpOrRunning(h))
+		if e.ctlCall(ctx, h.running, "GET", "/version", "") == "200" && rulesLoaded(names, e.ctlBody(ctx, h.running, "/providers/rules")) {
+			return !strict || e.hotVerify(h.loaded)
 		}
 	}
 	return false
 }
-
-func tmpOrRunning(h *hotState) string { return h.running + ".homenet-new" }
 
 // hotVerify is the drift verify of the reloaded text against the NEW staged
 // generation (the promoted target is still the previous one here).
@@ -156,13 +170,34 @@ func (e *Engine) ctlReload(ctx context.Context, cfg, path string) bool {
 	return out == "204" || out == "200"
 }
 
-// ctlProviders counts the rule providers the core reports (-1 on error).
-func (e *Engine) ctlProviders(ctx context.Context, cfg string) int {
-	body := e.ctlBody(ctx, cfg, "/providers/rules")
-	if body == "" {
-		return -1
+func ruleNames(raw []byte) []string {
+	root, err := policy.ParseBoundedYAML(raw, policy.MaxRuntimePolicyBytes, policy.MaxYAMLAliases)
+	if err != nil || root.Kind != policy.YMap {
+		return nil
 	}
-	return strings.Count(body, `"behavior"`)
+	for i, key := range root.Keys {
+		if key == "rule-providers" && root.Vals[i].Kind == policy.YMap {
+			return root.Vals[i].Keys
+		}
+	}
+	return nil
+}
+
+// A different non-empty set must not mask a missing provider. OpenClash may
+// inject additional providers, so check the required subset in both directions of apply.
+func rulesLoaded(names []string, body string) bool {
+	var response struct {
+		Providers map[string]struct{ RuleCount int }
+	}
+	if len(names) == 0 || json.Unmarshal([]byte(body), &response) != nil {
+		return false
+	}
+	for _, name := range names {
+		if response.Providers[name].RuleCount <= 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // ctlCall returns the HTTP status of one controller call.

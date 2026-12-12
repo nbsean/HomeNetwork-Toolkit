@@ -26,6 +26,7 @@
 ## ✨ 核心亮点
 
 - **零手改 YAML · 声明式编译**：只维护 `intent.json` 与 `secrets.yaml`，编译前执行无环、拨号约束、敏感组隔离等不变量校验，生成带版本摘要的暂存代际。
+- **按服务分流**。在「线路与分流」中为 AI 专用、高质量 IP 或自建落地池勾选服务。可保留独立例外或确认接管，域名 DNS 策略随出口更新。[操作与断联说明](docs/homenet-web.md#service-routing)
 - **事务化发布 · 失败自动回滚**：`apply` 自动完成加锁 → 白名单快照（含 `.sha256`）→ 原子发布 → 探活，任一阶段失败或收到中断信号自动恢复，日常改订阅/规则支持**热重载不断网**。
 - **独立低内存控制台 `homenet-web`**：无构建、纯离线单页应用，专用 `uhttpd` 仅监听 LAN（默认端口 `8090`），路由器**无需 Python / Node.js / bash**，支持浅色/深色主题与中英双语。
 - **开箱即用 · 接管或新建**：已在使用 OpenClash 可只读预览并一键接管（失败自动撤销、随时可恢复）；全新环境填入订阅链接即可直接生成可用配置。
@@ -75,9 +76,9 @@
 
 ```sh
 # 先在路由器确认架构：opkg print-architecture
-opkg install ./homenet_4.0.4-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.0.4-1_all.ipk \
-  ./luci-app-homenet_4.0.4-1_all.ipk
+opkg install ./homenet_4.1.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.1.0-1_all.ipk \
+  ./luci-app-homenet_4.1.0-1_all.ipk
 ```
 
 > [!TIP]
@@ -86,7 +87,7 @@ opkg install ./homenet_4.0.4-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # 预演：查看识别出的版本、架构与下载清单
-> sh install-openwrt.sh             # 正式安装（可选：--version v4.0.4 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
+> sh install-openwrt.sh             # 正式安装（可选：--version v4.1.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
 > ```
 
 - **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件），无额外 IPK 依赖。

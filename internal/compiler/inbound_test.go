@@ -109,6 +109,9 @@ func TestCompileWithoutListenersIsByteIdentical(t *testing.T) {
 		md := mustV4(t, doc)
 		for _, env := range []Env{{}, {RouterAddrs: testRouter, CoreChecked: true, Core: "v1.19.34"}} {
 			v, err := CompileEnv(md, skeleton(t), env)
+			if err == nil {
+				v.text = []byte(withoutRejectGuard(t, string(v.text)))
+			}
 			if err != nil || sha256Hex(v.text) != v22[i] {
 				t.Fatalf("case %d: v4 output changed without listeners (%v)", i, err)
 			}

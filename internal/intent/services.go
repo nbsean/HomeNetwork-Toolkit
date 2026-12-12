@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package intent
+
+import (
+	_ "embed"
+	"slices"
+	"strings"
+)
+
+// Generated offline by scripts/service-families.cjs. A plain row lists
+// completely covered services. A !row lists only additional partial intersections.
+//
+//go:embed service_families.txt
+var serviceFamilies string
+
+var serviceChildren, serviceOverlap = loadFamilies()
+
+func loadFamilies() (map[string][]string, map[string][]string) {
+	children, overlap := map[string][]string{}, map[string][]string{}
+	for line := range strings.Lines(serviceFamilies) {
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		if id, ok := strings.CutPrefix(f[0], "!"); ok {
+			overlap[id] = f[1:]
+		} else {
+			children[f[0]] = f[1:]
+			for _, child := range f[1:] {
+				overlap[child] = nil
+			}
+		}
+	}
+	return children, overlap
+}
+
+func ServiceCovers(parent, child string) bool {
+	return slices.Contains(serviceChildren[parent], child)
+}
+
+// CoveredServices reports domain coverage, not a claim about the selected
+// exit. Prefer the narrowest loaded provider, with a stable tie break.
+func CoveredServices(providers map[string]string) map[string]string {
+	covered := map[string]string{}
+	for parent, children := range serviceChildren {
+		if _, ok := providers[parent+"_domain"]; !ok {
+			continue
+		}
+		for _, child := range children {
+			if _, ok := providers[child+"_domain"]; ok {
+				continue
+			}
+			prev := covered[child]
+			if prev == "" || ServiceRank(parent) < ServiceRank(prev) || ServiceRank(parent) == ServiceRank(prev) && parent < prev {
+				covered[child] = parent
+			}
+		}
+	}
+	return covered
+}
+
+func ServiceOverlaps(child, other string) bool {
+	list, known := serviceOverlap[child]
+	return !known || ServiceCovers(other, child) || ServiceCovers(child, other) || slices.Contains(list, other)
+}
+
+func ServiceRank(id string) int {
+	rank := 0
+	for _, child := range serviceChildren[id] {
+		rank = max(rank, 1+ServiceRank(child))
+	}
+	return rank
+}
+
+var serviceDefaults = map[string]string{
+	"openai": "AI", "anthropic": "AI", "paypal": "HQ_IP", "youtube": "YOUTUBE",
+	"netflix": "NETFLIX", "spotify": "STREAM", "github": "PROXY", "google": "PROXY",
+	"telegram": "PROXY", "microsoft": "DIRECT_FIRST", "apple": "DIRECT_FIRST", "bilibili": "DIRECT",
+}
+
+// PlanServices is a pure preview over draft IDs, never credentials. Return
+// only the changes allowed by the selected parent(s). An explicit exception
+// remains authoritative unless the caller accepts the proposed patch.
+func PlanServices(p map[string]any) (map[string]any, bool) {
+	profile, ok1 := p["profile"].(string)
+	target, ok2 := p["target"].(string)
+	parent, ok3 := p["parent"].(string)
+	pools, ok4 := p["pools"].([]any)
+	routes, ok5 := p["routes"].(map[string]any)
+	if len(p) != 5 || !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !slices.Contains(ruleProfiles, profile) || len(pools) > MaxSelfPools || (parent != "" && !KnownService(parent)) {
+		return nil, false
+	}
+	v := newValidator(nil)
+	v.minimal = profile == "minimal"
+	for _, pool := range pools {
+		id, ok := v.id("pool", pool)
+		if !ok {
+			return nil, false
+		}
+		v.sets[setPool][id] = true
+	}
+	// An unsaved pool has no ID yet. Only this preview can reference it.
+	if target == "pool:" && parent == "" && len(pools) < MaxSelfPools {
+		v.sets[setPool][""] = true
+	}
+	if !v.ruleTarget("target", target) {
+		return nil, false
+	}
+	checked := v.serviceRoutes("service_routes", routes)
+	if len(v.errs) > 0 {
+		return nil, false
+	}
+	owner := func(id string) string {
+		if v.minimal && streamTargets[serviceDefaults[id]] {
+			return ""
+		}
+		if value, ok := checked[id].(string); ok {
+			return value
+		}
+		return serviceDefaults[id]
+	}
+	if parent != "" && owner(parent) != target {
+		return nil, false
+	}
+	conflicts, take := map[string]string{}, map[string]string{}
+	for id, children := range serviceChildren {
+		if (parent != "" && parent != id) || owner(id) != target {
+			continue
+		}
+		for _, child := range children {
+			if from := owner(child); from == "" || from == target {
+				continue
+			}
+			if prev := conflicts[child]; prev == "" || id < prev {
+				conflicts[child] = id
+			}
+			take[child] = target
+		}
+	}
+	return map[string]any{"conflicts": conflicts, "take": take}, true
+}

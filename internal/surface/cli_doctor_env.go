@@ -1,6 +1,7 @@
 package surface
 
 import (
+	"context"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/runtime"
 )
@@ -11,9 +12,9 @@ import (
 // exit 1 only when the cache could not be written. probe=false is the
 // silent refresh at the end of sync (no -t probes, never prints, the sync
 // exit code is unchanged).
-func envRefresh(c *cli, probe bool) int {
+func envRefresh(ctx context.Context, c *cli, probe bool) int {
 	env := platform.LoadCLIEnv()
-	line, err := runtime.EnvRefresh(&env, probe)
+	line, err := runtime.EnvRefreshContext(ctx, &env, probe)
 	if !probe {
 		return 0
 	}

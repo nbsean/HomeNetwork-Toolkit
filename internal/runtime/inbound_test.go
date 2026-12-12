@@ -3,6 +3,9 @@ package runtime
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -31,6 +34,36 @@ func (f *fakeRun) Run(_ context.Context, name string, args []string, _ []byte) (
 
 const dumpOK = `{"interface":[{"interface":"lan","up":true,"ipv4-address":[{"address":"192.168.1.1","mask":24}]}]}`
 
+func TestPackedCoreVersionReuse(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "core")
+	os.WriteFile(bin, []byte("a"), 0700)
+	p := featureProbe{dir: dir, bin: bin, readOnly: true}
+	run := &fakeRun{out: map[string]string{bin: "Mihomo Smart v1.2.3"}}
+	check := func(v, s string, calls int) {
+		t.Helper()
+		a, b := p.version(context.Background(), run)
+		if a != v || b != s || len(run.calls) != calls {
+			t.Fatal(a, b, len(run.calls))
+		}
+	}
+	check("v1.2.3", "yes", 1)
+	p.readOnly = false
+	check("v1.2.3", "yes", 2)
+	check("v1.2.3", "yes", 2)
+	os.WriteFile(bin, []byte("b"), 0700)
+	run.out[bin] = ""
+	check("", "", 3)
+	run.out[bin] = "Mihomo alpha"
+	check("", "no", 4)
+	check("", "no", 4)
+	data, err := os.ReadFile(filepath.Join(dir, "core-version"))
+	if err != nil || !strings.HasSuffix(string(data), " no  alpha") {
+		t.Fatal("missing sanitized alpha flavor")
+	}
+	os.WriteFile(filepath.Join(dir, "core-version"), []byte("malformed"), 0600)
+	check("", "no", 5)
+}
 func TestRouterAddrsFailClosed(t *testing.T) {
 	for name, f := range map[string]*fakeRun{
 		"ubus missing": {fail: map[string]bool{"ubus": true}},
@@ -136,6 +169,48 @@ func TestCompileEnvCollectsOnlyWhatIsNeeded(t *testing.T) {
 type tier0Probe struct {
 	cfgs []string
 	code int
+}
+
+func TestFeatureProbeLowMemory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix file permissions")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "core")
+	write := func(data string) {
+		if err := os.WriteFile(bin, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("first")
+	fake := &tier0Probe{}
+	free := true
+	p := featureProbe{bin: bin, dir: dir, test: fake, memory: func() bool { return free }}
+	check := func(cfg string, want bool) {
+		t.Helper()
+		code, ran := p.Test(context.Background(), []byte(cfg))
+		if (code == 0 && ran) != want {
+			t.Fatalf("probe %q returned %d, %v", cfg, code, ran)
+		}
+	}
+	check("outbound", true)
+	free = false
+	check("outbound", true)
+	check("different", false)
+	write("second")
+	check("outbound", false)
+	if len(fake.cfgs) != 1 {
+		t.Fatal("low memory started a core")
+	}
+	free = true
+	fake.code = 1
+	check("outbound", false)
+	free = false
+	check("outbound", false)
+	free, p.readOnly, fake.code = true, true, 0
+	check("outbound", true)
+	free = false
+	check("outbound", false)
 }
 
 func (p *tier0Probe) Test(_ context.Context, cfg []byte) (int, bool) {

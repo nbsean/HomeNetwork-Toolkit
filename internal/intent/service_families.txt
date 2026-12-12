@@ -1,0 +1,194 @@
+58tongcheng ganji
+activision-blizzard activision blizzard
+adobe adobe-activation typekit
+alibaba alibabacloud aligames aliyun aliyun-drive amap cainiao dingtalk eleme shuqi teambition uc umeng youku
+alphabet android blogspot dart fastlane firebase flutter golang google google-cn google-deepmind google-gemini google-play google-registry google-scholar google-trust-services googlefcm kaggle opensourceinsights polymer v8 youtube
+amazon amazontrust aws aws-cn imdb kindle primevideo wholefoodsmarket
+anexia netcup
+apple apple-cn apple-dev apple-music apple-pki apple-podcasts apple-tvplus apple-update beats icloud icloudprivaterelay itunes swift
+apple-dev swift
+archive 4plebs archivetoday internet-archive
+atlassian trello
+att attwatchtv
+aws aws-cn
+bilibili bilibili-cdn bilibili-game
+bluepoch bluepoch-games
+bmw mini
+broadcom vmware
+bytedance bytedance-ai-!cn dola dongchedi doubao douyin feishu fqnovel juejin lark lark-global tiktok trae volcengine
+bytedance-ai-!cn dola
+canonical launchpad snapcraft ubuntu
+chinatelecom ctexcel
+cisco webex
+clarivate sci
+cloudflare cloudflare-cn cloudflare-ipfs
+comfy comfy-ui-launcher
+csis chinapower
+digicert cybertrust symantec-pki verisign-pki
+disney abc bamtech espn hotstar hulu marvel nationalgeographic starplus
+dmm dmm-porn
+ea origin
+epicgames artstation
+falungong epochmediagroup kanzhongguo soundofhope
+fox tubi
+github github-copilot npmjs
+gmo-internet globalsign
+google android blogspot dart fastlane firebase flutter golang google-cn google-deepmind google-gemini google-play google-registry google-scholar google-trust-services googlefcm kaggle opensourceinsights polymer v8 youtube
+google-registry-tld decryptipastore organicmaps rsshub
+guo ruleoflaw
+hinet hinet-eca
+hsbc hsbc-cn
+huawei huawei-dev huaweicloud
+ibm hashicorp
+icable cabletv
+icloud icloudprivaterelay
+intel intel-dev
+intsig qixin
+jetbrains jetbrains-ai
+kingsoft cheetahmobile seasun wps
+kuaishou acfun
+lark feishu lark-global
+mailru dzen ok vk
+mailru-group dzen ok vk
+meituan ddmaicai
+meta facebook facebook-dev instagram messenger meta-ai oculus threads whatsapp
+microsoft azure bethesda bing forza github github-copilot microsoft-dev microsoft-pki mojang msn npmjs onedrive sharepoint xbox
+mihoyo hoyoverse mihoyo-cn
+mindgeek brazzers digitalplayground mindgeek-porn mydirtyhobby nutaku pornhub realitykings redtube tube8 youporn
+mindgeek-porn brazzers digitalplayground mydirtyhobby nutaku pornhub realitykings redtube tube8 youporn
+misskey misskey-universe
+monotype fontexplorer fonts fontshop linotype myfonts
+mozilla firefox mdn
+naver line
+newscorp barrons dowjones harpercollins nypost reagroup thesun thetimes wsj
+nvidia huggingface
+onedrive sharepoint
+openjsfoundation amp electron jquery mocha nodejs
+oppo oneplus
+oracle addthis java
+oschina gitee
+pccw hkt now viu
+peppy osu
+qcloud discuz dnspod
+qihoo360 starworld
+qiniu staticfile
+quora poe
+rakuten viber
+rb aerogard airwick calgoncarbon clearasil dettol durex enfa finish lysol meadjohnson mortein movefree mucinex nurofen strepsils vanish veet woolite
+rostelecom wink
+sber 2gis okko sberbank
+sohu changyou
+sony playstation sonypictures
+spaceship spacemail
+take-two 2kgames rockstar zynga
+tencent cnb coding discuz dnspod kugou kuwo qcloud sogou tencent-dev tencent-games tencent-tme webnovel ximalaya yuewen
+tencent-dev cnb coding
+tencent-tme kugou kuwo ximalaya
+thelinuxfoundation amp electron jquery kernel linux mocha nodejs openjsfoundation
+thomsonreuters reuters
+tvb mytvsuper
+x twitter xai
+xbox bethesda forza mojang
+xd taptap
+xiaohongshu askdiandian
+xiaomi xiaomi-ai xiaomi-iot
+yahoo flickr
+yandex kinopoisk
+yuewen webnovel
+yy duowan
+!acfun @ads
+!addthis @ads
+!aliyun @ads aliyun-drive gitlab hanyi httpdns umeng youku
+!aliyun-drive aliyun
+!amap @ads
+!amp akamai google-registry-tld
+!apple-cn @ads akamai apple-dev apple-music apple-pki apple-update itunes
+!apple-dev adobe akamai amazon apple-cn aws
+!apple-music apple-cn apple-tvplus
+!apple-pki akamai apple-cn
+!apple-tvplus apple-music itunes
+!apple-update apple-cn
+!aws apple apple-dev canva csis docker dropbox ea ebay eset fansta fontshop github google-registry-tld hpe jfrog kinopoisk likee microsoft monotype netlify nurofen openrec origin paypal pccw perplexity primevideo rb redotpay roblox snap straitsx twitch ubisoft viu wbgames yandex zee
+!azure asobo eset gigabyte github github-copilot microsoft-dev openai teamviewer win-extra win-spy win-update
+!bamtech espn hulu starplus
+!beats adobe
+!bilibili-cdn akamai biliintl httpdns
+!bing @ads win-extra win-spy
+!blizzard akamai
+!cainiao @ads
+!dart google-registry-tld
+!doubao @domestic
+!douyin @domestic
+!dzen @ads
+!eleme @ads
+!espn adobe bamtech
+!facebook @ads akamai facebook-dev
+!facebook-dev facebook google-registry-tld
+!feishu @domestic
+!firebase google-cn google-registry-tld meduza
+!firefox connectivity-check fastly
+!flutter google-registry-tld
+!fontshop amazon aws
+!fqnovel @ads @domestic
+!github amazon aws azure bybit cavporn google-registry-tld nixos
+!github-copilot azure
+!globalsign cloudflare
+!golang google-registry-tld
+!google @ads connectivity-check discord fastly google-registry-tld meduza win-extra
+!google-cn @ads connectivity-check firebase google-play google-registry-tld google-trust-services youtube
+!google-deepmind google-gemini google-registry-tld
+!google-gemini google-deepmind google-registry-tld
+!google-play google-cn
+!google-registry google-registry-tld
+!google-trust-services google-cn
+!hotstar akamai
+!hoyoverse @ads
+!huawei-dev huaweicloud
+!huaweicloud httpdns huawei-dev
+!hulu bamtech
+!icloud akamai
+!instagram @ads
+!internet-archive tracker
+!itunes akamai apple-cn apple-tvplus
+!juejin @domestic
+!kinopoisk akamai amazon aws
+!kugou @ads
+!lark @domestic
+!mdn google-registry-tld
+!microsoft-dev azure google-registry-tld
+!microsoft-pki win-extra
+!mihoyo-cn @ads
+!msn @ads onedrive win-extra win-spy win-update
+!now viu
+!nurofen amazon aws
+!ok vk
+!onedrive akamai msn win-extra win-update
+!openjsfoundation akamai google-registry-tld
+!opensourceinsights google-registry-tld
+!origin akamai amazon aws
+!primevideo amc aws
+!qcloud @domestic tencent-dev
+!rockstar akamai
+!sberbank @ads
+!sogou @ads
+!starplus bamtech
+!symantec-pki symantec
+!tencent-dev @ads qcloud
+!tencent-games nikke
+!tencent-tme @ads
+!tiktok @ads akamai
+!twitter @ads fastly xai
+!ubuntu connectivity-check
+!uc @ads
+!umeng @ads aliyun
+!v8 google-registry-tld
+!verisign-pki verisign
+!viu amazon aws now
+!vk @ads google-registry-tld ok
+!vmware adobe
+!volcengine httpdns
+!xai twitter
+!xbox win-extra
+!ximalaya @ads
+!youku @ads aliyun
+!youtube @ads google-cn google-registry-tld

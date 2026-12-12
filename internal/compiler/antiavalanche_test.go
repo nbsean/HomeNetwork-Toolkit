@@ -96,9 +96,9 @@ func TestLazyOnEveryNonSelectGroupAndProviderHealthCheck(t *testing.T) {
 				continue
 			}
 			nonSelect++
-			if isDownloadBlock(b) { // v2.1.0: probed eagerly (lazy false) by design
+			if isDownloadBlock(b) || isGuardedBlock(b) {
 				if !strings.Contains(b, "\n    lazy: false\n") {
-					t.Fatalf("%s: download group must not be lazy: %s", name, b)
+					t.Fatalf("%s: download and guarded groups must probe eagerly: %s", name, b)
 				}
 				continue
 			}
@@ -216,3 +216,22 @@ func TestRenderedGroupIntervalsStaggered(t *testing.T) {
 
 // isDownloadBlock: the v2.1.0 download group (fixed interval, lazy false).
 func isDownloadBlock(b string) bool { return strings.HasPrefix(b, `"`+gDownload+`"`) }
+
+func isGuardedBlock(b string) bool {
+	return (strings.HasPrefix(b, q(gAI)) || strings.HasPrefix(b, q(gHQ))) &&
+		strings.Contains(b, "    proxies:\n      - \"REJECT\"\n      - ")
+}
+
+// Remove only the two intentional changes to these groups for the historical
+// byte-for-byte checks. All other fields still contribute to the old hashes.
+func withoutRejectGuard(t *testing.T, text string) string {
+	t.Helper()
+	for _, block := range groupBlocks(t, text) {
+		if isGuardedBlock(block) {
+			original := strings.Replace(block, "      - \"REJECT\"\n", "", 1)
+			original = strings.Replace(original, "    lazy: false", "    lazy: true", 1)
+			text = strings.Replace(text, block, original, 1)
+		}
+	}
+	return text
+}

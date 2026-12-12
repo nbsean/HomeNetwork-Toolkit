@@ -1273,6 +1273,7 @@ test('v1.5.0 E: add a landing pool with members and strategy; edit and delete it
   await expect(page.locator('#viewHost')).toContainText('QA 新池');
   // edit: drop n2, rename
   await page.locator('.btn-edit-pool[data-id="p3"]').click();
+  await page.click('#modalBody > details > summary');
   await page.uncheck('#poolM_n2');
   await page.fill('#poolLabel', 'QA 新池 2');
   await page.click('#poolSave');
@@ -1683,6 +1684,7 @@ test('v2.1.1 landing pools by use: four rows, per-use edit, refuse / proxy writt
   await expect(page.locator('.btn-del-pool[data-id="p2"]')).toBeDisabled();
   await expect(page.locator('.btn-edit-pool[data-id="p2"]').locator('xpath=ancestor::div[contains(@class,"item-row")]')).toContainText('AI 专用');
   await page.click('.btn-edit-use[data-k="ai"]');
+  await page.click('#modalBody > details > summary');
   await page.uncheck('#useP_p2');
   await page.check('#useReject');
   await page.click('#useSave');
@@ -2800,4 +2802,135 @@ test('v2.4.x a disabled third-party node says why, and can be restored or its re
   await expect(page.locator('#modalBody .notice')).toContainText('已经停用');
   await expect(page.locator('#modalBody .notice')).not.toContainText('会停用运行它的程序');
   await expect(page.locator('#modalBody .notice')).toContainText('若仍被落地池引用，会保留并提示');
+});
+
+test('service exits show provider updates, preserve sibling routes and use stable pool IDs', async ({ page }) => {
+  await login(page, { hash: '#/routes' });
+  const card = page.locator('#cardServices');
+  await page.getByText('服务出口与规则更新', { exact: true }).click();
+  await expect(card.locator('select')).toHaveCount(13);
+  await expect(card.locator('#serviceTime_telegram')).toContainText('2026-12');
+  const tg = card.locator('[data-service="telegram"]');
+  const pool = await tg.locator('option[value^="pool:"]').first().getAttribute('value');
+  await tg.selectOption(pool!);
+  await tg.selectOption('');
+  await expect(page.locator('#dirtyBarHost')).toBeEmpty();
+  await tg.selectOption(pool!);
+  const doc = await saveAndCapture(page);
+  expect(doc.service_routes).toEqual({ telegram: pool });
+});
+
+test('service takeover for a new manual pool uses final ID and only sends draft IDs', async ({ page }) => {
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await page.click('#btnAddPool');
+  await page.fill('#poolId', 'manual');
+  await page.fill('#poolLabel', 'QA 手动池');
+  await page.check('#poolM_n1');
+  await page.check('#poolM_n2');
+  await page.selectOption('#poolStrategy', 'load-balance');
+  await page.locator('.svc-section [data-service="google"]').check();
+  await page.locator('.svc-exceptions button').click();
+  await page.click('#poolSave');
+  const doc = await saveAndCapture(page);
+  expect(doc.self_pools.at(-1)).toMatchObject({ id: 'manual', members: ['n1','n2'], strategy: 'load-balance' });
+  expect(doc.service_routes).toEqual({ google: 'pool:manual', youtube: 'pool:manual' });
+  const checks = sent.filter(x => x.m === 'service_rules' && x.p.plan);
+  expect(checks.length).toBeGreaterThan(0);
+  for (const {p} of checks) expect(Object.keys(p.plan).sort()).toEqual(['parent','pools','profile','routes','target']);
+});
+
+test('service takeover fails closed and allows retry without losing the selection', async ({ page }) => {
+  let fail = true;
+  await page.route('**/ubus', async route => {
+    const req = route.request().postDataJSON();
+    if (fail && req.params?.[2] === 'service_rules' && req.params[3]?.plan) {
+      fail = false;
+      await route.fulfill({ json: { jsonrpc: '2.0', id: req.id, result: [7] } });
+    } else await route.continue();
+  });
+  await login(page, { hash: '#/routes' });
+  await page.locator('#use_ai .btn-edit-use').click();
+  await page.locator('.svc-section [data-service="google"]').check();
+  await expect(page.locator('.svc-exceptions')).toContainText('重试');
+  await expect(page.locator('#useSave')).toBeDisabled();
+  await page.locator('.svc-exceptions button').click();
+  await expect(page.locator('.svc-exceptions')).toContainText('YouTube');
+  await expect(page.locator('#useSave')).toBeEnabled();
+  await page.locator('#useCancel').click();
+  await expect(page.locator('#dirtyBarHost')).toBeEmpty();
+});
+
+test('service takeover keeps child exceptions unless explicitly accepted', async ({ page }) => {
+  await login(page, { hash: '#/routes' });
+  await page.getByText('服务出口与规则更新', { exact: true }).click();
+  const drive = page.locator('#cardServices [data-service="onedrive"]');
+  const ms = page.locator('#cardServices [data-service="microsoft"]');
+  await drive.selectOption('AI');
+  await expect(ms).toHaveValue('');
+  await ms.selectOption('HQ_IP');
+  await expect(page.locator('#modalBody')).toContainText('OneDrive');
+  await page.locator('#svcKeep').click();
+  await expect(drive).toHaveValue('AI');
+  await ms.selectOption('PROXY');
+  await page.locator('#svcTake').click();
+  await expect(drive).toHaveValue('PROXY');
+  const doc = await saveAndCapture(page);
+  expect(doc.service_routes).toEqual({ microsoft: 'PROXY', onedrive: 'PROXY' });
+});
+
+test('service takeover from group supports undo and does not transfer its parent', async ({ page }) => {
+  await login(page, { hash: '#/routes' });
+  await page.locator('#use_ai .btn-edit-use').click();
+  const picker = page.locator('.svc-section');
+  await picker.locator('[data-service="google"]').check();
+  await expect(page.locator('.svc-exceptions')).toContainText('YouTube');
+  await page.locator('.svc-exceptions button').click();
+  await expect(picker.locator('[data-service="youtube"]')).toBeChecked();
+  await picker.getByText('撤销勾选').click();
+  await expect(picker.locator('[data-service="youtube"]')).not.toBeChecked();
+  await picker.locator('[data-service="youtube"]').check();
+  await expect(picker.locator('[data-service="google"]')).not.toBeChecked();
+  await page.locator('#useSave').click();
+  const doc = await saveAndCapture(page);
+  expect(doc.service_routes).toEqual({ youtube: 'AI' });
+  expect(doc.sensitive.ai.fail_closed).toBe(false);
+});
+
+test('service search includes quick choices and keeps both checkboxes in sync', async ({ page }) => {
+  await login(page, { hash: '#/routes' });
+  await page.locator('#use_ai .btn-edit-use').click();
+  const picker = page.locator('.svc-section');
+  const search = picker.locator('input[type="search"]');
+  await picker.locator('summary').filter({ hasText: '更多服务' }).click();
+  await search.fill('Telegram');
+  await picker.locator('details [data-service="telegram"]').check();
+  await expect(picker.locator('.quick [data-service="telegram"]')).toBeChecked();
+  await search.fill('');
+  await picker.locator('.quick [data-service="telegram"]').uncheck();
+  await expect(picker.locator('.quick [data-service="telegram"]')).not.toBeChecked();
+});
+
+test('service membership transfers between groups without changing failover', async ({ page }) => {
+  await login(page, { hash: '#/routes' });
+  const editAI = page.locator('#use_ai .btn-edit-use');
+  await editAI.click();
+  const picker = page.locator('.svc-section');
+  await expect(picker.locator('img')).toHaveCount(24);
+  await picker.locator('[data-group="AI"]').check();
+  await picker.locator('[data-service="cursor"]').uncheck();
+  await expect(picker.locator('[data-group="AI"]')).toHaveJSProperty('indeterminate', true);
+  await page.locator('#useCancel').click();
+  const editPool = page.locator('.btn-edit-pool').first();
+  const id = await editPool.getAttribute('data-id');
+  await editPool.click();
+  await picker.locator('[data-service="openai"]').check();
+  await page.locator('#poolSave').click();
+  await editAI.click();
+  await expect(picker.locator('[data-service="openai"]')).not.toBeChecked();
+  await expect(page.locator('#useProxy')).toBeChecked();
+  await page.locator('#useCancel').click();
+  const doc = await saveAndCapture(page);
+  expect(doc.service_routes).toEqual({openai: 'pool:' + id});
+  expect(doc.sensitive.ai.fail_closed).toBe(false);
 });

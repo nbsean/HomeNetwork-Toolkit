@@ -19,6 +19,13 @@ func TestSensitiveChoicePerGroup(t *testing.T) {
 	}
 	v := mustCompile(t, mustV4(t, d))
 	text := string(v.text)
+	ai := groupOf(newPlan(d).build(), gAI)
+	if strings.Join(ai.proxies, ",") != "REJECT,"+poolGroupPrefix+"ai,REJECT" {
+		t.Fatalf("missing all-dead guard: %v", ai.proxies)
+	}
+	if groupOf(newPlan(d).build(), gHQ).proxies[0] != poolGroupPrefix+"main" {
+		t.Fatal("proxy fallback must still start with its bound pool")
+	}
 	tail := func(group string) string {
 		i := strings.Index(text, "- name: \""+group+"\"")
 		if i < 0 {

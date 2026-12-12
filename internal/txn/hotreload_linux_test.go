@@ -6,6 +6,7 @@ package txn
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,7 +29,7 @@ type ctlRec struct {
 	revOK bool // revert PUT result
 	ver   string
 	puts  int
-	rules int
+	rules string
 	subs  string // v2.4.0: /providers/proxies body
 }
 
@@ -44,7 +45,7 @@ func (c *ctlRec) call(method, path, data string) string {
 	case path == "/version":
 		return "{}\n" + c.ver
 	case path == "/providers/rules":
-		return strings.Repeat(`{"behavior":"domain"}`, c.rules) + "\n200"
+		return c.rules + "\n200"
 	case path == "/providers/proxies" && c.subs != "":
 		return c.subs + "\n200"
 	}
@@ -84,24 +85,87 @@ func hotEngine(b *v4box, run string, c *ctlRec) (*Engine, *sink) {
 	e.SettleSample = func(context.Context) (runtime.CoreIdentity, string) {
 		return runtime.CoreIdentity{PID: "4242", Ticks: "1", Cfg: run}, ""
 	}
+	prev, _ := os.ReadFile(run)
+	c.rules = mockRules(prev)
 	e.Ctl = c.call
 	return e, s
 }
 
+func mockRules(raw []byte) string {
+	p := map[string]any{}
+	for _, k := range ruleNames(raw) {
+		p[k] = map[string]int{"ruleCount": 1}
+	}
+	out, _ := json.Marshal(map[string]any{"providers": p})
+	return string(out)
+}
+
+func TestRuleIdentityAndCount(t *testing.T) {
+	names := []string{"one"}
+	if !rulesLoaded(names, `{"providers":{"one":{"ruleCount":1},"extra":{"ruleCount":2}}}`) {
+		t.Fatal("extra")
+	}
+	for _, bad := range []string{"", "{}", `{"providers":{"other":{"ruleCount":1}}}`, `{"providers":{"one":{"ruleCount":0}}}`} {
+		if rulesLoaded(names, bad) {
+			t.Fatal(bad)
+		}
+	}
+}
+
+func TestPrivateRuleCache(t *testing.T) {
+	src, tmp := t.TempDir(), t.TempDir()
+	os.Mkdir(filepath.Join(tmp, "rule_provider"), 0700)
+	original := filepath.Join(src, "one.mrs")
+	os.WriteFile(original, []byte("old"), 0600)
+	if !copyRuleCaches(src, tmp, []byte(`path: "./rule_provider/one.mrs"`)) {
+		t.Fatal("copy")
+	}
+	dst := filepath.Join(tmp, "rule_provider", "one.mrs")
+	if b, _ := os.ReadFile(dst); string(b) != "old" {
+		t.Fatal("missing")
+	}
+	os.WriteFile(dst, []byte("bad"), 0600)
+	if b, _ := os.ReadFile(original); string(b) != "old" {
+		t.Fatal("modified")
+	}
+	if !lowPrecheckMemory([]byte("MemAvailable: 18000 kB\nSwapTotal: 190000 kB\nSwapFree: 1200 kB")) || lowPrecheckMemory(nil) {
+		t.Fatal("memory")
+	}
+}
+
 func initCalls(b *v4box) string { l, _ := os.ReadFile(b.initLog); return string(l) }
+
+func TestHotPostcheckRejectsWrongProviders(t *testing.T) {
+	for _, restoreOK := range []bool{true, false} {
+		b, gen, run := hotBox(t)
+		c := &ctlRec{putOK: true, revOK: true, ver: "200"}
+		e, s := hotEngine(b, run, c)
+		e.GenerationID = gen
+		e.Ctl = func(method, path, data string) string {
+			if path == "/providers/rules" && (c.puts == 1 || !restoreOK) {
+				return strings.Replace(c.rules, "\":{\"ruleCount\"", "-missing\":{\"ruleCount\"", 1) + "\n200"
+			}
+			return c.call(method, path, data)
+		}
+		code := e.Apply(context.Background())
+		e.Close()
+		if c.puts != 2 || (restoreOK && code != ExitRestored) || (!restoreOK && code != ExitRestoreF) {
+			t.Fatalf("restore %v: %d %s", restoreOK, code, s.text())
+		}
+	}
+}
 
 func TestHotReloadSuccessNoRestart(t *testing.T) {
 	b, gen, run := hotBox(t)
 	before := initCalls(b)
 	c := &ctlRec{putOK: true, revOK: true, ver: "200"}
-	nextRules := 0
+
 	e, s := hotEngine(b, run, c)
 	e.GenerationID = gen
 	e.Verify = func(context.Context, string, runtime.CoreIdentity) bool { return true }
-	// provider count of the overlay text
+	// provider identities of the overlay text
 	nextGen, _ := os.ReadFile(filepath.Join(compiler.StagingDir(b.staging), "generations", gen, compiler.ConfigName))
-	nextRules = strings.Count(string(nextGen), "\n    behavior: ")
-	c.rules = nextRules
+	c.rules = mockRules(nextGen)
 	code := e.Apply(context.Background())
 	e.Close()
 	if code != ExitOK {
@@ -136,7 +200,7 @@ func TestHotReloadRefreshesLKGFromTheCore(t *testing.T) {
 	e.GenerationID = gen
 	e.Verify = func(context.Context, string, runtime.CoreIdentity) bool { return true }
 	nextGen, _ := os.ReadFile(filepath.Join(compiler.StagingDir(b.staging), "generations", gen, compiler.ConfigName))
-	c.rules = strings.Count(string(nextGen), "\n    behavior: ")
+	c.rules = mockRules(nextGen)
 	code := e.Apply(context.Background())
 	e.Close()
 	if code != ExitOK {
@@ -202,4 +266,39 @@ func TestRestartClassNeedsWindowOnGatedRouter(t *testing.T) {
 		t.Fatalf("confirmed window apply: %d\n%s", code, s.text())
 	}
 	e.Close()
+}
+
+func TestIdenticalHotReloadStillChecksAndReverts(t *testing.T) {
+	b, gen, run := hotBox(t)
+	for i := 0; i < 3; i++ {
+		if i > 0 {
+			gen = b.sync(t)
+		}
+		before, _ := os.Stat(run)
+		c := &ctlRec{putOK: true, revOK: true, ver: "200"}
+		e, s := hotEngine(b, run, c)
+		e.GenerationID = gen
+		e.Ctl = func(method, path, data string) string {
+			if i > 0 && method == "PUT" && strings.Contains(data, ".homenet-new") {
+				t.Fatal("unexpected overlay")
+			}
+			if i == 2 && path == "/providers/rules" && c.puts == 1 {
+				return "{}\n200"
+			}
+			return c.call(method, path, data)
+		}
+		code := e.Apply(context.Background())
+		e.Close()
+		if i == 2 {
+			if code != ExitRestored || c.puts != 2 {
+				t.Fatalf("rollback %d %d", code, c.puts)
+			}
+		} else if code != ExitOK || c.puts != 1 {
+			t.Fatalf("apply %d %d %s", code, c.puts, s.text())
+		}
+		after, err := os.Stat(run)
+		if err != nil || i > 0 && !os.SameFile(before, after) {
+			t.Fatal("running file replaced")
+		}
+	}
 }

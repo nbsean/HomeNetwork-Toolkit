@@ -53,12 +53,18 @@ func CoreSmart(ctx context.Context, run platform.Runner, bin string) string {
 // ("yes" Smart / Oix build, "no" any other build, "" when -v failed), the
 // test OpenClash's init uses before it downloads a Smart core.
 func coreVersionSmart(ctx context.Context, run platform.Runner, bin string) (string, string) {
+	v, s, _ := coreVersionDetails(ctx, run, bin)
+	return v, s
+}
+
+func coreVersionDetails(ctx context.Context, run platform.Runner, bin string) (string, string, string) {
 	ctx, cancel := context.WithTimeout(ctx, collectTimeout)
 	defer cancel()
 	out, _, code, err := run.Run(ctx, bin, []string{"-v"}, nil)
 	if err != nil || code != 0 || len(out) == 0 {
-		return "", ""
+		return "", "", ""
 	}
+	_, flavor := ParseCoreVersion(out)
 	s := strings.ToLower(string(out))
 	smart := "no"
 	if strings.Contains(s, "smart") || strings.Contains(s, "oix") {
@@ -66,9 +72,9 @@ func coreVersionSmart(ctx context.Context, run platform.Runner, bin string) (str
 	}
 	m := reCoreVersion.FindStringSubmatch(string(out))
 	if m == nil {
-		return "", smart
+		return "", smart, flavor
 	}
-	return "v" + m[1] + "." + m[2] + "." + m[3], smart
+	return "v" + m[1] + "." + m[2] + "." + m[3], smart, flavor
 }
 
 // uciSmart reads (never writes) whether OpenClash enables Smart.
@@ -166,10 +172,7 @@ func markPorts(open map[int]bool, p string) {
 // when a core binary is installed (coreOK). warn receives the WAN ports no
 // firewall rule opens (read-only check; nothing is ever written).
 func CompileEnv(ctx context.Context, run platform.Runner, md compiler.Mode, coreBin string, coreOK bool, warn func(string)) (compiler.Env, error) {
-	var p CoreProbe
-	if _, avail, ok := (platform.Config{MeminfoPath: "/proc/meminfo"}).Meminfo(); ok && atoi(avail) >= envProbeMinKiB { // no uci read here
-		p = &execProbe{coreBin}
-	}
+	p := &featureProbe{bin: coreBin, test: &execProbe{coreBin}, memory: probeMemoryOK}
 	return CompileEnvProbe(ctx, run, p, md, coreBin, coreOK, warn)
 }
 
@@ -201,7 +204,11 @@ var outboundProbeCfgs = map[string]string{
 func CompileEnvProbe(ctx context.Context, run platform.Runner, probe CoreProbe, md compiler.Mode, coreBin string, coreOK bool, warn func(string)) (compiler.Env, error) {
 	env := compiler.Env{CoreChecked: coreOK}
 	if coreOK {
-		env.Core, env.CoreSmart = coreVersionSmart(ctx, run, coreBin)
+		if p, ok := probe.(*featureProbe); ok && p.bin == coreBin && p.dir != "" {
+			env.Core, env.CoreSmart = p.version(ctx, run)
+		} else {
+			env.Core, env.CoreSmart = coreVersionSmart(ctx, run, coreBin)
+		}
 		// read-only, and only when the Smart guard can fire (non-Smart core,
 		// intent leaves smart_core to the router settings)
 		env.UCISmart = env.CoreSmart == "no" && compiler.SmartSetting(md) == "" && uciSmart(ctx, run)
