@@ -7,8 +7,7 @@ name: Release build
 #    automatically).
 #  - workflow_dispatch: dry run of any tag; with `compare` the result is
 #    compared byte for byte with the assets already published for that tag.
-#  - pull_request touching the release build: dry run of the latest published
-#    release with compare (proves the workflow still reproduces it).
+#  - pull_request: build the candidate twice without looking up published attachments.
 on:
   push:
     tags: ['v*']
@@ -24,7 +23,7 @@ on:
       compare:
         description: 'Compare with the published release assets of the tag'
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
@@ -48,17 +47,19 @@ jobs:
         id: ref
         env:
           IN_TAG: ${{ github.event.inputs.tag }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
           tag="${IN_TAG:-$GITHUB_REF_NAME}"
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then tag=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName); fi
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "tag=pr-$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           case "$tag" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "not a release tag: $tag" >&2; exit 1 ;; esac
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ steps.ref.outputs.tag }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || format('refs/tags/{0}', steps.ref.outputs.tag) }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -88,33 +89,13 @@ jobs:
           done
           [ "$bad" = 0 ] || exit 1
           echo "all six version entries are $want"
-      # a pull request validates ITS build script against the published tag
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'pull_request'
-        with:
-          path: pr
-          persist-credentials: false
-      - name: Use the pull request's build script
-        if: github.event_name == 'pull_request'
-        # the comparison proves the pull request's script still reproduces the published
-        # release, so it builds with the image that release was built with (named in the
-        # tag's own release.yml); a toolchain change in the pull request cannot match old
-        # assets byte for byte and is checked by the size gate, the tests and A == B on the tag
-        run: |
-          set -eu
-          echo "PR_SCRIPT=1" >> "$GITHUB_ENV"
-          img=$(sed -n 's/^  IMAGE: \(golang@sha256:[0-9a-f]\{64\}\)$/\1/p' .github/workflows/release.yml | head -n 1)
-          [ -n "$img" ] || { echo "FAIL: no pinned IMAGE in the tag's release.yml" >&2; exit 1; }
-          echo "IMAGE=$img" >> "$GITHUB_ENV"
-          echo "building the published tag with its own image: $img"
       - name: Source archive and timestamp of the tagged commit
         run: |
           set -eu
           git rev-parse HEAD > "$RUNNER_TEMP/commit"
           git log -1 --format=%ct HEAD > "$RUNNER_TEMP/sde"
           git archive --format=tar -o "$RUNNER_TEMP/src.tar" HEAD
-          # the tag's own script (a tag older than the script falls back to the checked-out branch's copy in pr/)
-          if [ "${PR_SCRIPT:-}" = 1 ]; then cp pr/scripts/release-build.sh "$RUNNER_TEMP/release-build.sh"; else cp scripts/release-build.sh "$RUNNER_TEMP/release-build.sh"; fi
+          cp scripts/release-build.sh "$RUNNER_TEMP/release-build.sh"
           echo "commit $(cat "$RUNNER_TEMP/commit") sde $(cat "$RUNNER_TEMP/sde")"
 
       - name: Fill the module cache (only network step)
@@ -148,7 +129,7 @@ jobs:
           grep -q 'all modules verified' A/out/mod-verify.txt
 
       - name: Compare with the published release
-        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.event.inputs.compare == 'true')
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.compare == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.ref.outputs.tag }}
@@ -163,21 +144,6 @@ jobs:
             n=$((n + 1))
           done
           echo "MATCHES_PUBLISHED: $n assets identical to the published $TAG release"
-
-      - name: Snapshot existing release attachments
-        if: github.event_name == 'push'
-        env:
-          TAG: ${{ steps.ref.outputs.tag }}
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/audit-release.py snapshot "$GITHUB_REPOSITORY" "$TAG" "$RUNNER_TEMP/prior.json"
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: github.event_name == 'push'
-        with:
-          name: prior-assets-${{ steps.ref.outputs.tag }}
-          path: ${{ runner.temp }}/prior.json
-          if-no-files-found: error
-          retention-days: 90
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

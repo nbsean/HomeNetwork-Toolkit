@@ -20,10 +20,11 @@ func TestContractScalarAndCapabilities(t *testing.T) {
 	want["web_config"] = true // v1.5.0 PR L: console entry
 	want["adopt"], want["rule_sets"] = true, true
 	want["data_refresh"], want["smart_lightgbm"] = true, true // v2.0.0
-	want["rule_sets_inline"], want["via_auto"] = true, true   // v2.1.0
-	want["sub_update"] = true                                 // v2.1.3
-	want["vps_discover"] = true                               // v2.2.0
-	want["vps_nodes"] = true                                  // v2.3.0
+	want["service_routes"] = true
+	want["rule_sets_inline"], want["via_auto"] = true, true // v2.1.0
+	want["sub_update"] = true                               // v2.1.3
+	want["vps_discover"] = true                             // v2.2.0
+	want["vps_nodes"] = true                                // v2.3.0
 	var st map[string]any
 	if err := json.Unmarshal(statusCapabilities(), &st); err != nil || !reflect.DeepEqual(st, want) {
 		t.Fatalf("status.capabilities %s", statusCapabilities())

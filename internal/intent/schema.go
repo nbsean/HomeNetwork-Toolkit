@@ -1,7 +1,9 @@
 package intent
 
 import (
+	_ "embed"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
+	"strings"
 )
 
 // The intent schema is a static table interpreted by one generic walker
@@ -215,6 +217,40 @@ var ruleSetSchema = schema{fields: []field{
 	labelField,
 }, post: postRuleSet}
 
+// Names from MetaCubeX/meta-rules-dat, meta/geo/geosite. Only catalog entries
+// may become provider names, cache filenames and download paths.
+//
+//go:embed service_names.txt
+var serviceNames string
+
+func KnownService(name string) bool {
+	return name != "" && !strings.ContainsAny(name, "\r\n") &&
+		(strings.HasPrefix(serviceNames, name+"\n") || strings.Contains(serviceNames, "\n"+name+"\n"))
+}
+
+var serviceSchema = schema{}
+
+func (v *validator) serviceRoutes(p string, x any) map[string]any {
+	m, ok := x.(map[string]any)
+	if !ok {
+		v.add(p, vault.CodeType)
+		return nil
+	}
+	out := map[string]any{}
+	for key, value := range m {
+		if !KnownService(key) {
+			v.add(join(p, safeKey(key)), vault.CodeUnknownKey)
+			continue
+		}
+		path := join(p, key)
+		target, ok := v.value(path, &field{k: kStr, a: 64}, value)
+		if ok && v.ruleTarget(path, target.(string)) {
+			out[key] = target
+		}
+	}
+	return out
+}
+
 var ruleSchema = schema{fields: []field{
 	{key: "type", k: kEnum, flags: fReq, enum: RuleTypes},
 	{key: "value", k: kStr, flags: fReq, a: maxRuleValue},
@@ -279,6 +315,7 @@ var docSchema = schema{fields: []field{
 	// v1.6.0 PR C: before custom_rules (RULE-SET values reference it); absent
 	// stays absent so existing documents keep their bytes.
 	{key: "rule_sets", k: kList, flags: fOmitAbs, a: 0, b: MaxRuleSets, item: &field{k: kObj, sub: &ruleSetSchema}},
+	{key: "service_routes", k: kObj, sub: &serviceSchema},
 	list("custom_rules", 0, 0, MaxRules, field{k: kObj, sub: &ruleSchema}),
 	list("tunnels", 0, 0, MaxTunnels, field{k: kObj, sub: &tunnelSchema}),
 	{key: "personal_ref", k: kRef, flags: fNull | fNilDef, ref: vault.TypeDomainList},
@@ -315,6 +352,9 @@ func (s *schema) defaults() map[string]any {
 
 // obj validates one object against s; nil when x is not an object.
 func (v *validator) obj(p string, x any, s *schema) map[string]any {
+	if s == &serviceSchema {
+		return v.serviceRoutes(p, x)
+	}
 	m, ok := v.object(p, x, s.keys()...)
 	if !ok {
 		return nil

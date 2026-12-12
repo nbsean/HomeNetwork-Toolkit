@@ -4,8 +4,20 @@ on:
     branches: [dev]
     paths:
       - 'VERSION'
+      - 'THIRD_PARTY_NOTICES.md'
       - 'docs/assets/console-*.png'
       - 'scripts/release-version.py'
+      - 'scripts/service-families.cjs'
+      - 'scripts/service-families.lock.json'
+      - 'internal/intent/service_names.txt'
+      - 'internal/intent/service_families.txt'
+      - 'internal/compiler/tables.go'
+      - 'internal/compiler/service_revision.txt'
+      - 'homenet-web/www/page-routes.js'
+      - 'homenet-web/assets/**'
+      - 'homenet-web/www/lang-en.js'
+      - 'homenet-web/www/app.css'
+      - 'tests/test_service_families.py'
       - 'scripts/capture-doc-screenshots.js'
       - 'scripts/doc-screenshots.Dockerfile'
       - 'homenet-web/tests/ui/package*.json'
@@ -19,3 +31,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Reproduce the five screenshots from the proposed VERSION
         run: python3 scripts/release-version.py --check-screenshots
+  services:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.12.0'
+      - name: Verify pinned service relationships and intersections
+        run: python3 scripts/release-version.py --check-services
+      - name: Check catalog refresh and change detection
+        run: python3 -m unittest discover -s tests -p 'test_service_families.py'

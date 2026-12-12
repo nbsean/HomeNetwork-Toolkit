@@ -324,6 +324,7 @@
       general: clone(d.general) || {},
       self_nodes: nodes.map(n => ({ id: n.id, region: n.region, mode: n.mode, label: n.label || n.id, via: viewVia(n.via) })),
       self_pools: pools,
+      service_routes: clone(d.service_routes || {}),
       custom_rules: clone(d.custom_rules || []),
       /* v2.1.1: AI / high-quality IP split: bound pools and what happens when they all fail */
       sensitive: ['ai', 'hq_ip'].reduce((o, k) => { const s = (d.sensitive && d.sensitive[k]) || {};
@@ -407,6 +408,9 @@
         d.sensitive[k] = x; });
     }
     /* v1.5.0 F: custom rules (ordered) are written only when edited */
+    if (view.service_routes && origView && JSON.stringify(view.service_routes) !== JSON.stringify(origView.service_routes)) {
+      if (Object.keys(view.service_routes).length) d.service_routes = clone(view.service_routes); else delete d.service_routes;
+    }
     if (view.custom_rules && origView && JSON.stringify(view.custom_rules) !== JSON.stringify(origView.custom_rules)) d.custom_rules = clone(view.custom_rules);
     /* v1.5.0 E: node edits (mode / via / region / label) override the pool-level change of the same node */
     const ovn = {};

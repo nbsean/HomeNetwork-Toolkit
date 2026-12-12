@@ -11,14 +11,25 @@ const { sourceKeys, pieces } = require('./lang-keys.js');
 
 const { keys, ctx } = sourceKeys();
 const I = ctx.HomeNetI18n;
-const EN = (() => { let d; const c = { console, HomeNetI18n: { setDict: (x) => { d = x; } } }; c.globalThis = c;
+const EN = (() => { let d; const c = { TextDecoder, console, HomeNetI18n: { setDict: (x) => { d = x; } } }; c.globalThis = c;
   require('node:vm').runInNewContext(require('node:fs').readFileSync(require('./paths.js').WWW + '/lang-en.js', 'utf8'), c); return d; })();
+
+test('offline bundle preserves every translation, service grouping and SVG byte', () => {
+  const { PKG } = require('./paths.js');
+  const asset = name => JSON.parse(require('node:fs').readFileSync(
+    require('node:path').join(PKG, 'assets', name + '.json'), 'utf8'));
+  const data = ctx.HomeNetServiceData;
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(EN)), asset('en'));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(data.brands)), asset('brands'));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(data.serviceCatalog)),
+    asset('services').map(([name, ids]) => [name, ids.split(' ')]));
+});
 
 test('dictionary keys == Chinese segments of app.js / api.js / index.html (both directions)', () => {
   const dict = new Set(Object.keys(EN));
   const missing = [...keys].filter((k) => !dict.has(k)).sort();
   const stale = [...dict].filter((k) => !keys.has(k)).sort();
-  assert.deepStrictEqual(missing, [], 'Chinese UI text without an English entry (add it to www/lang-en.js)');
+  assert.deepStrictEqual(missing, [], 'Chinese UI text without an English entry (add it to assets/en.json)');
   assert.deepStrictEqual(stale, [], 'English entries no longer used by the sources');
   assert.ok(keys.size > 500, 'derivation found too little: ' + keys.size);
 });

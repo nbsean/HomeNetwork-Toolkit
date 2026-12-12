@@ -1,17 +1,188 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Edit VERSION and run with --write to refresh packages, examples and documentation screenshots (Docker)."""
+"""Refresh version references, service relationships (Node) and screenshots (Docker)."""
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
+import json
 import re
 import subprocess
 import tempfile
+import urllib.request
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NUMBER = r"\d+\.\d+\.\d+"
 PACKAGES = ("packaging/homenet", "homenet-web", "luci-app-homenet")
+FAMILIES = "internal/intent/service_families.txt"
+LOCK = "scripts/service-families.lock.json"
+UPSTREAM = "MetaCubeX/meta-rules-dat"
+
+
+def fetch(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "HomeNetwork-Toolkit-release"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        data = response.read(16 * 1024 * 1024 + 1)
+    if not data or len(data) > 16 * 1024 * 1024:
+        raise SystemExit("Empty or oversized service input")
+    return data
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+NAMES = "internal/intent/service_names.txt"
+REVISION = "internal/compiler/service_revision.txt"
+ROUTES = "homenet-web/assets/services.json"
+BUNDLE = "homenet-web/www/lang-en.js"
+API = f"https://api.github.com/repos/{UPSTREAM}"
+
+
+def revision(value):
+    if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{40}", value):
+        raise SystemExit("Invalid upstream revision")
+    return value
+
+
+def catalog(meta):
+    tree = meta
+    for part in ("geo", "geosite", None):
+        result = json.loads(fetch(f"{API}/git/trees/{revision(tree)}"))
+        if result.get("truncated") is not False:
+            raise SystemExit("Incomplete service directory")
+        if part is None:
+            break
+        tree = next((x["sha"] for x in result["tree"]
+                     if x["path"] == part and x["type"] == "tree"), None)
+    names = set()
+    for row in result["tree"]:
+        if row["type"] != "blob" or not row["path"].endswith(".mrs"):
+            continue
+        key = row["path"][:-4]
+        if ("@" in key or key.startswith(("category-", "geolocation-", "tld-"))
+                or key in {"cn", "gfw", "greatfire", "private"}):
+            continue
+        if not re.fullmatch("[a-z0-9][a-z0-9_!.-]*", key) or key in {"constructor", "prototype"}:
+            raise SystemExit("Unsupported service identifier")
+        names.add(key)
+    if not names:
+        raise SystemExit("Empty service directory")
+    return ("\n".join(sorted(names)) + "\n").encode()
+
+
+def web_catalog(names):
+    source = (ROOT / ROUTES).read_bytes()
+    groups = json.loads(source)
+    old = [name for _, row in groups for name in row.split()]
+    new = set(names.decode().split())
+    if len(set(old)) != len(old) or set(old) - new:
+        raise SystemExit("Duplicate or removed service in Web, review saved routes first")
+    added = new - set(old)
+    if not added:
+        return source
+    extra = next((row for row in groups if row[0] == "新增服务"), None)
+    if extra is None:
+        extra = ["新增服务", ""]
+        groups.append(extra)
+    extra[1] = " ".join(sorted(added.union(extra[1].split())))
+    return (json.dumps(groups, ensure_ascii=False, indent=2) + "\n").encode()
+
+
+CSS = "homenet-web/www/app.css"
+
+
+def pack_css():
+    """Keep selectors, values and strings untouched. Only join complete lines."""
+    source = (ROOT / "homenet-web/assets/app.css").read_text(encoding="utf-8")
+    lines = [source.splitlines()[0] + "\n"]
+    for line in re.sub(r"/\*.*?\*/", "", source, flags=re.S).splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if not line.endswith(("{", "}", ";", ",")):
+            raise SystemExit("Unrecognized CSS continuation")
+        if line.endswith(";"):
+            line = re.sub(r"^([-a-z]+): +", r"\1:", line)
+        if line == "}" and lines[-1].endswith(";"):
+            lines[-1] = lines[-1][:-1]
+        if line.endswith(" {"):
+            line = line[:-2] + "{"
+        lines.append(line + ("\n" if line.endswith("}") else ""))
+    return "".join(lines).encode()
+
+
+def pack_web(groups):
+    """Only static JSON is compressed. No code generation from service names."""
+    assets = ROOT / "homenet-web/assets"
+    data = [json.loads((assets / "en.json").read_bytes()), json.loads(groups),
+            json.loads((assets / "brands.json").read_bytes())]
+    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+    encoder = zlib.compressobj(9, wbits=-15)
+    compressed = encoder.compress(raw) + encoder.flush()
+    # Base85 never emits a quote or backslash. Keep the AWK tokenizer's
+    # no-template-literals invariant and limit the length of each JS line.
+    blob = base64.b85encode(compressed, pad=True).replace(b"`", b":").decode()
+    chunks = "+\n".join('"' + blob[i:i+500] + '"' for i in range(0, len(blob), 500))
+    license_text, decoder = (assets / "inflate.min.js").read_text(encoding="utf-8").split("*/", 1)
+    notice = " ".join(license_text[2:].split())
+    loader = (assets / "loader.js").read_text(encoding="utf-8")
+    return (f"// SPDX-License-Identifier: GPL-3.0-or-later AND MIT | {notice}\n"
+            "(function (g) {\n'use strict';\n" + decoder.strip() + "\n"
+            + loader.replace("DATA_LENGTH", str(len(raw))).replace("DATA_B85", chunks)
+            + "})(globalThis);\n").encode()
+
+
+def service_files(refresh):
+    """Refresh from a single revision, or reproduce the reviewed revision."""
+    lock = json.loads((ROOT / LOCK).read_bytes())
+    if not isinstance(lock, dict) or not all(
+        isinstance(lock.get(k), str) and re.fullmatch(pattern, lock[k])
+        for k, pattern in (("meta_commit", "[0-9a-f]{40}"), ("catalog_sha256", "[0-9a-f]{64}"),
+                           ("commit", "[0-9a-f]{40}"), ("source_sha256", "[0-9a-f]{64}"),
+                           ("output_sha256", "[0-9a-f]{64}"))
+    ):
+        raise SystemExit(f"Invalid service snapshot in {LOCK}")
+    commit = lock["commit"]
+    meta = lock["meta_commit"]
+    if refresh:
+        dat, mrs = (json.loads(fetch(f"{API}/commits/{branch}")) for branch in ("release", "meta"))
+        message = dat["commit"]["message"]
+        if not message or message != mrs["commit"]["message"]:
+            raise SystemExit("Upstream DAT and MRS builds differ, retry after publication")
+        commit, meta = revision(dat["sha"]), revision(mrs["sha"])
+    names = catalog(meta)
+    if meta == lock["meta_commit"] and digest(names) != lock["catalog_sha256"]:
+        raise SystemExit("Service directory SHA-256 mismatch")
+    if set((ROOT / NAMES).read_bytes().split()) - set(names.split()):
+        raise SystemExit("Removed service, review saved routes before migration")
+    web = web_catalog(names)
+    data = fetch(f"https://raw.githubusercontent.com/{UPSTREAM}/{commit}/geosite.dat")
+    source = digest(data)
+    if commit == lock["commit"] and source != lock["source_sha256"]:
+        raise SystemExit("Service input SHA-256 mismatch")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "geosite.dat"
+        path.write_bytes(data)
+        proposed = Path(tmp) / "names.txt"
+        proposed.write_bytes(names)
+        output = subprocess.check_output(
+            ["node", "scripts/service-families.cjs", str(path), "--stdout", str(proposed)],
+            cwd=ROOT, timeout=90,
+        )
+    result = {FAMILIES: output, NAMES: names, ROUTES: web}
+    if digest(output) != lock["output_sha256"] or digest(names) != lock["catalog_sha256"]:
+        if not refresh:
+            raise SystemExit("Generated relationships differ from the pinned snapshot; run --write")
+        pin = {"commit": commit, "source_sha256": source, "output_sha256": digest(output),
+               "meta_commit": meta, "catalog_sha256": digest(names)}
+        result[LOCK] = (json.dumps(pin, indent=2) + "\n").encode()
+        lock = pin
+    result[REVISION] = (lock["meta_commit"] + "\n").encode()
+    return result
 
 
 def targets():
@@ -29,7 +200,7 @@ def targets():
     yield "scripts/install-openwrt.sh", rf"(?<=latest\|v){NUMBER}|(?<=latest or v){NUMBER}"
 
 
-def screenshots():
+def screenshots(bundle=None, css=None):
     """Return a complete set before modifying the checkout. Pin fonts, browser and architecture."""
     image = subprocess.check_output([
         "docker", "build", "--platform", "linux/amd64", "--quiet", "-f",
@@ -40,6 +211,11 @@ def screenshots():
         for item in ("VERSION", "contracts/README.md", "homenet-web/www", "homenet-web/tests/paths.js",
                      "homenet-web/tests/ui/stub", "scripts/capture-doc-screenshots.js"):
             command.extend(["--mount", f"type=bind,source={ROOT / item},target=/repo/{item},readonly"])
+        for name, content in ((BUNDLE, bundle), (CSS, css)):
+            if content is not None and content != (ROOT / name).read_bytes():
+                proposed = Path(out) / Path(name).name
+                proposed.write_bytes(content)
+                command.extend(["--mount", f"type=bind,source={proposed},target=/repo/{name},readonly"])
         subprocess.run(command + [
             "--mount", f"type=bind,source={out},target=/output", image,
             "node", "/repo/scripts/capture-doc-screenshots.js",
@@ -51,10 +227,23 @@ def screenshots():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--write", action="store_true", help="update version references and screenshots")
-    mode.add_argument("--check-screenshots", action="store_true", help="also reproduce and verify screenshots")
+    parser.add_argument("--write", action="store_true", help="refresh all release inputs")
+    parser.add_argument("--check-screenshots", action="store_true", help="also reproduce and verify screenshots")
+    parser.add_argument("--check-services", action="store_true", help="reproduce pinned service relationships")
+    parser.add_argument("--write-web", action="store_true", help="rebuild only offline Web assets")
     args = parser.parse_args()
+    if args.write_web:
+        if args.write or args.check_services or args.check_screenshots:
+            parser.error("--write-web must be used alone")
+        outputs = {BUNDLE: pack_web(web_catalog((ROOT / NAMES).read_bytes())), CSS: pack_css()}
+        for name, data in outputs.items():
+            target = ROOT / name
+            if not target.exists() or target.read_bytes() != data:
+                target.write_bytes(data)
+                print(f"Updated {name}")
+        return
+    if args.write and (args.check_screenshots or args.check_services):
+        parser.error("--write cannot be combined with read-only checks")
     version = (ROOT / "VERSION").read_text().strip()
     if not re.fullmatch(NUMBER, version):
         parser.error("expected X.Y.Z in VERSION")
@@ -67,11 +256,26 @@ def main():
             raise SystemExit(f"missing version reference in {name}")
         if updated != source:
             changes[name] = updated.encode()
+    assets = {}
+    if args.write or args.check_services:
+        assets.update(service_files(args.write))
+    else:
+        # Tag builds stay offline. Full regeneration belongs to the preparation PR.
+        lock = json.loads((ROOT / LOCK).read_bytes())
+        names = (ROOT / NAMES).read_bytes()
+        if (digest((ROOT / FAMILIES).read_bytes()) != lock["output_sha256"]
+                or digest(names) != lock["catalog_sha256"]
+                or web_catalog(names) != (ROOT / ROUTES).read_bytes()
+                or (ROOT / REVISION).read_bytes() != (revision(lock["meta_commit"]) + "\n").encode()):
+            raise SystemExit("Service snapshot mismatch")
+    assets[CSS] = pack_css()
+    assets[BUNDLE] = pack_web(assets.get(ROUTES) or (ROOT / ROUTES).read_bytes())
     if args.write or args.check_screenshots:
-        for name, data in screenshots().items():
-            target = ROOT / name
-            if not target.exists() or target.read_bytes() != data:
-                changes[name] = data
+        assets.update(screenshots(assets[BUNDLE], assets[CSS]))
+    for name, data in assets.items():
+        target = ROOT / name
+        if not target.exists() or target.read_bytes() != data:
+            changes[name] = data
     if changes and not args.write:
         raise SystemExit("run python3 scripts/release-version.py --write for " + ", ".join(changes))
     for name, data in changes.items():

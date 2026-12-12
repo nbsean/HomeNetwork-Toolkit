@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 )
 
 // lkgGlob is the v4 subscription cache pattern the LKG backup handles.
@@ -48,9 +50,19 @@ func (e *Engine) saveLKG(nodes map[string]int) {
 		if ok, _ := filepath.Match(lkgGlob, name+".yaml"); !ok || n < 1 || !nonEmptyFile(f) {
 			continue
 		}
-		_ = os.MkdirAll(lkg, 0o700)
-		_ = os.Chmod(lkg, 0o700)
-		if copyAtomic(f, filepath.Join(lkg, filepath.Base(f))) {
+		if platform.EnsurePrivateDir(lkg) != nil {
+			return
+		}
+		dst := filepath.Join(lkg, filepath.Base(f))
+		fi, err := os.Lstat(f)
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || int64(int(fi.Size())) != fi.Size() {
+			continue
+		}
+		data, err := platform.ReadRegularFile(f, int(fi.Size()))
+		if err != nil || int64(len(data)) != fi.Size() || platform.MatchesPrivateFile(dst, data) {
+			continue
+		}
+		if platform.WritePrivateFile(dst, data) == nil {
 			saved++
 		}
 	}

@@ -15,9 +15,10 @@ import (
 func cmdSync(c *cli, _ []string) int {
 	e := c.newEngine()
 	defer e.Close()
-	code := e.Sync(context.Background())
+	ctx := runtime.WithCoreDigest(context.Background())
+	code := e.Sync(ctx)
 	if !c.flags.dryRun {
-		envRefresh(c, false)
+		envRefresh(ctx, c, false)
 	}
 	cliWarnCodes(c, e.WarnCodes)
 	return code
