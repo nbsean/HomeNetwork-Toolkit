@@ -29,7 +29,7 @@ curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetw
 # 1. 预演：确认解析出的版本、架构与下载清单
 sh install-openwrt.sh --dry-run
 
-# 2. 正式安装（可选：--version v4.0.4 / --proxy openclash / --no-luci）
+# 2. 正式安装（可选：--version v4.1.0 / --proxy openclash / --no-luci）
 # 若路由器直连 GitHub 不通且本机已运行 OpenClash，脚本会自动回退走本机代理端口（支持 UCI 认证）
 sh install-openwrt.sh
 ```
@@ -43,9 +43,9 @@ sh install-openwrt.sh
 # BusyBox 的 sha256sum 不支持 --ignore-missing，先过滤出已下载的三个包再校验
 ARCH=aarch64_cortex-a53
 grep -E " (homenet_3\.0\.2-1_${ARCH}|homenet-web_3\.0\.2-1_all|luci-app-homenet_3\.0\.2-1_all)\.ipk$" sha256sums | sha256sum -c -
-opkg install "./homenet_4.0.4-1_${ARCH}.ipk" \
-  ./homenet-web_4.0.4-1_all.ipk \
-  ./luci-app-homenet_4.0.4-1_all.ipk
+opkg install "./homenet_4.1.0-1_${ARCH}.ipk" \
+  ./homenet-web_4.1.0-1_all.ipk \
+  ./luci-app-homenet_4.1.0-1_all.ipk
 ```
 
 - **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件）。
@@ -78,8 +78,10 @@ homenet tidy            # 预览并清理接管引入的重复规则
 ## 5. 升级注意事项
 
 ::: danger 切勿使用 `--force-*`
-升级软件包时直接执行 `opkg install` 同时升级三个包，**不要**加任何 `--force-*` 参数；若遇到依赖报错，请确认 `homenet-web`（需 `homenet >= 2.3.2`）与后端版本匹配。
+升级软件包时直接执行 `opkg install` 同时升级三个包，**不要**加任何 `--force-*` 参数；若遇到依赖报错，请确认 `homenet-web`（需 `homenet >= 4.0.0`）与后端版本匹配。
 :::
 
+- **从 4.0.x 升级到 4.1.0**。先保存可信的升级前备份，妥善保管凭据。一起升级主程序、Web 和 LuCI 包，刷新控制台。旧配置不需要补填服务清单。首次升级后重新同步，检查预览和断联策略再生效。旧的待生效编号不再使用。
+- **需要退回 4.0.x 时**。旧版不认识新增的 `service_routes` 字段。先在新版把服务出口全部恢复默认并保存，确认该字段已移除，或恢复升级前配套的意图与凭据备份。不要把含有新字段的配置直接交给旧版。
 - **sysupgrade**：`homenet` 安装了 `/lib/upgrade/keep.d/homenet`，系统升级时会自动保留 `/etc/homenet/` 中的意图与凭据库。
 - 遇到异常或需要深度排查，请参阅 [故障排查与诊断](/troubleshooting)。

@@ -23,7 +23,7 @@ func cmdDoctor(c *cli, args []string) int {
 	offline := false
 	switch {
 	case len(args) == 1 && args[0] == "--env":
-		return envRefresh(c, true)
+		return envRefresh(context.Background(), c, true)
 	case len(args) == 1 && args[0] == "--offline":
 		offline = true
 	case len(args) > 0:

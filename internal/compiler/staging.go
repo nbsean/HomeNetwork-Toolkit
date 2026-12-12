@@ -14,8 +14,8 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 )
 
-// v4 staging lives in <staging>/v4 (a directory the old staging cleanup
-// never touches):
+// Pending generations are volatile on stock OpenWrt. The applied manifest
+// stays beside the persistent recovery data. Custom staging roots stay intact.
 //
 //	v4/active.json                      manifest of the generation awaiting apply
 //	v4/applied.json                     manifest of the last applied generation
@@ -65,6 +65,13 @@ var (
 // StagingDir is the v4 staging directory under the engine staging dir.
 func StagingDir(stagingRoot string) string { return filepath.Join(stagingRoot, stagingSub) }
 
+func PendingDir(dir string) string {
+	if dir == "/etc/openclash/sec_providers/.staging/v4" {
+		return "/var/run/homenet-v4"
+	}
+	return dir
+}
+
 func newGenID(now time.Time) (string, error) {
 	var b [4]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -79,6 +86,10 @@ func Stage(dir string, v Validated) (Manifest, error) {
 	if !v.ok || len(v.text) == 0 {
 		return Manifest{}, ErrNotValidated
 	}
+	if err := platform.EnsurePrivateDir(dir); err != nil {
+		return Manifest{}, err
+	}
+	dir = PendingDir(dir)
 	gens := filepath.Join(dir, "generations")
 	for _, d := range []string{dir, gens} {
 		if err := platform.EnsurePrivateDir(d); err != nil {
@@ -93,6 +104,12 @@ func Stage(dir string, v Validated) (Manifest, error) {
 	if err := platform.EnsurePrivateDir(gdir); err != nil {
 		return Manifest{}, err
 	}
+	published := false
+	defer func() {
+		if !published {
+			_ = os.RemoveAll(gdir)
+		}
+	}()
 	if err := platform.WritePrivateFile(filepath.Join(gdir, ConfigName), v.text); err != nil {
 		return Manifest{}, err
 	}
@@ -108,6 +125,7 @@ func Stage(dir string, v Validated) (Manifest, error) {
 	if old.GenerationID != "" && old.GenerationID != id && ValidGenerationID(old.GenerationID) {
 		_ = os.RemoveAll(filepath.Join(gens, old.GenerationID))
 	}
+	published = true
 	return man, nil
 }
 
@@ -134,7 +152,9 @@ func readManifest(path string) (Manifest, error) {
 }
 
 // Active is the read-only query of the active generation.
-func Active(dir string) (Manifest, error) { return readManifest(filepath.Join(dir, activeName)) }
+func Active(dir string) (Manifest, error) {
+	return readManifest(filepath.Join(PendingDir(dir), activeName))
+}
 
 // Applied is the read-only query of the last applied generation.
 func Applied(dir string) (Manifest, error) { return readManifest(filepath.Join(dir, appliedName)) }
@@ -184,7 +204,7 @@ func VerifyStaged(dir, want string, md Mode) (Staged, error) {
 	if err != nil {
 		return Staged{}, err
 	}
-	cfg := filepath.Join(dir, "generations", m.GenerationID, ConfigName)
+	cfg := filepath.Join(PendingDir(dir), "generations", m.GenerationID, ConfigName)
 	b, err := platform.ReadRegularFile(cfg, 4<<20)
 	switch {
 	case err != nil:
@@ -206,7 +226,7 @@ func Promote(s Staged, target string) error {
 	if err := platform.EnsurePrivateDir(filepath.Dir(target)); err != nil {
 		return err
 	}
-	return platform.WritePrivateFile(target, b)
+	return platform.WritePrivateIfChanged(target, b)
 }
 
 // MarkApplied records the generation as applied and retires its staging.
@@ -214,6 +234,7 @@ func MarkApplied(dir string, s Staged) error {
 	if err := writeManifest(filepath.Join(dir, appliedName), s.Manifest); err != nil {
 		return err
 	}
+	dir = PendingDir(dir)
 	if cur, err := Active(dir); err == nil && cur.GenerationID == s.Manifest.GenerationID {
 		_ = os.Remove(filepath.Join(dir, activeName))
 	}

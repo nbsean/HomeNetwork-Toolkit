@@ -174,10 +174,377 @@
     }).catch(showError);
   }
 
-  const services = [
-    ['telegram', 'Telegram', 'PROXY'], ['openai', 'OpenAI', 'AI'], ['anthropic', 'Anthropic', 'AI'],
-    ['youtube', 'YouTube', 'YOUTUBE'], ['netflix', 'Netflix', 'NETFLIX']
-  ];
+  // MetaCubeX geosite directory. Service assignments are stored in the intent draft.
+  const { serviceCatalog, brands } = window.HomeNetServiceData;
+  const serviceTitles = {
+    openai: 'OpenAI',
+    anthropic: 'Anthropic',
+    paypal: 'PayPal',
+    youtube: 'YouTube',
+    netflix: 'Netflix',
+    spotify: 'Spotify',
+    github: 'GitHub',
+    google: 'Google',
+    telegram: 'Telegram',
+    microsoft: 'Microsoft',
+    apple: 'Apple',
+    bilibili: '哔哩哔哩',
+    onedrive: 'OneDrive',
+    'google-gemini': 'Google Gemini',
+    'github-copilot': 'GitHub Copilot',
+    'apple-music': 'Apple Music',
+    twitter: 'X（Twitter）',
+    xai: 'xAI',
+  };
+  const serviceDefaults = {
+    openai: 'AI',
+    anthropic: 'AI',
+    paypal: 'HQ_IP',
+    youtube: 'YOUTUBE',
+    netflix: 'NETFLIX',
+    spotify: 'STREAM',
+    github: 'PROXY',
+    google: 'PROXY',
+    telegram: 'PROXY',
+    microsoft: 'DIRECT_FIRST',
+    apple: 'DIRECT_FIRST',
+    bilibili: 'DIRECT',
+  };
+  function element(tag, cls, txt) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (txt) n.textContent = txt;
+    return n;
+  }
+  function button(txt, fn) {
+    const b = element('button', 'btn ghost sm', txt);
+    b.type = 'button';
+    b.onclick = fn;
+    return b;
+  }
+
+  const serviceName = id => serviceTitles[id] || id;
+  // Only IDs and the service draft go to the read-only Go planner.
+  async function servicePlan(d, target, routes, parent = '') {
+    const plan = { target, routes, parent, profile: d.general.rule_profile || 'standard',
+      pools: d.self_pools.map(p => p.id) };
+    const result = await H.api.query('service_rules', { plan }, { silent: true });
+    if (!result?.conflicts || !result.take) throw new Error('服务接管检查不可用');
+    return result;
+  }
+  function mountServices(key) {
+    const d = S.draft;
+    if (!hasCap('service_routes')) return () => {};
+    const base = (id) => serviceDefaults[id] || '';
+    const owner = (id) => d.service_routes[id] || base(id);
+    const label = (t) =>
+      t === 'pool:' ? $('poolLabel').value.trim() || '新落地池' : t ? ruleTargetText(d, t) : '默认规则';
+    const title = serviceName;
+    const catalog = serviceCatalog;
+    const container = document.getElementById('modalBody');
+    const section = element('div', 'field svc-section');
+    const pending = new Map();
+
+    const effective = id => pending.has(id) ? pending.get(id) : owner(id);
+    const selected = id => effective(id) === key;
+    const common = [
+      ['AI', ['openai', 'anthropic', 'google-gemini', 'github-copilot', 'cursor', 'xai']],
+      ['影音', ['youtube', 'netflix', 'spotify', 'bilibili', 'apple-music', 'tiktok']],
+      ['通讯', ['telegram', 'discord', 'twitter']],
+      ['平台与支付', ['microsoft', 'apple', 'google', 'github', 'paypal', 'onedrive']],
+      ['游戏', ['steam', 'epicgames', 'nintendo']],
+    ];
+    const enabled = id => d.general.rule_profile !== 'minimal' || !['youtube', 'netflix', 'spotify'].includes(id);
+    const all = catalog.flatMap(([, ids]) => ids).filter(enabled);
+    const commonIds = new Set(common.flatMap(([, ids]) => ids));
+    const summaries = [];
+    const settings = element('details');
+    const summary = element('summary');
+    const pool = key.startsWith('pool:');
+    const describe = () => {
+      summary.textContent = pool
+        ? '成员与策略  ·  ' + document.querySelector('#poolStrategy').selectedOptions[0].textContent
+        : '全部落地池失效时  →  ' + (document.querySelector('#useReject').checked ? '直接拒绝' : '改走代理出口');
+    };
+    settings.append(summary, ...container.childNodes);
+    container.append(settings, section);
+    settings.open = key === 'pool:';
+    settings.onchange = describe;
+    describe();
+    const headline = element('strong', 'field-label');
+    const tree = element('div');
+    const note = element('div', 'field-hint change-note');
+    note.setAttribute('aria-live', 'polite');
+    document.getElementById('modalFoot').prepend(note);
+    const tools = element('div', 'svc-tools');
+    tools.append(headline);
+    section.append(tools);
+    if (pool)
+      section.append(
+        element('div', 'field-hint', '直接分给此池的服务只用池内节点，全池失效时跳过原组的回落或拒绝设置。'),
+      );
+    const exceptions = element('div', 'svc-exceptions');
+    const saveButton = document.querySelector(pool ? '#poolSave' : '#useSave');
+    note.before(exceptions);
+    section.append(tree);
+    saveButton.addEventListener('click', () => {
+      queueMicrotask(() => {
+        if (settings.querySelector('.field-err:not([style*="display: none"])')) settings.open = true;
+      });
+    });
+    function setOwner(id, value) {
+      if (value === owner(id)) pending.delete(id);
+      else pending.set(id, value);
+    }
+    function toggle(id, on) {
+      if (on === selected(id)) return;
+      if (!on && owner(id) !== key) {
+        pending.delete(id);
+        return;
+      }
+      setOwner(id, on ? key : base(id) === key ? 'PROXY' : base(id));
+    }
+    const current = element('div', 'field-hint');
+    tree.append(current);
+    const more = element('details');
+    const search = element('input', 'input');
+    search.type = 'search';
+    search.placeholder = '查找服务名称';
+    search.setAttribute('aria-label', '查找更多服务');
+    const categoryFilter = element('select', 'select');
+    categoryFilter.setAttribute('aria-label', '更多服务分类');
+    categoryFilter.add(new Option('所有分类', ''));
+    for (const [name] of catalog) categoryFilter.add(new Option(name, name));
+    const results = element('div');
+    let offset = 0;
+    function renderMore() {
+      if (!more.open) return;
+      results.replaceChildren();
+      const query = search.value.trim().toLowerCase();
+      const ids = catalog
+        .filter(([name]) => !categoryFilter.value || name === categoryFilter.value)
+        .flatMap(([, items]) => items)
+        .filter(id => enabled(id) && (query || categoryFilter.value || !commonIds.has(id)) && (id + ' ' + title(id)).toLowerCase().includes(query));
+      const page = ids.slice(offset, offset + 10);
+      results.append(
+        element(
+          'div',
+          'field-hint',
+          ids.length ? offset + 1 + '–' + (offset + page.length) + ' / ' + ids.length : '没有匹配的扩展服务',
+        ),
+      );
+      for (const id of page) {
+        const row = element('div', 'item-row'),
+          field = element('label', 'check-pill'),
+          box = element('input');
+        box.type = 'checkbox';
+        box.checked = selected(id);
+        box.dataset.service = id;
+        box.onchange = () => {
+          toggle(id, box.checked);
+          refresh();
+        };
+        field.append(box, document.createTextNode(title(id)));
+        row.append(field, element('span', 'item-meta', label(effective(id))));
+        results.append(row);
+      }
+      if (offset)
+        results.append(
+          button('上一页', () => {
+            offset -= 10;
+            renderMore();
+          }),
+        );
+      if (offset + 10 < ids.length)
+        results.append(
+          button('下一页', () => {
+            offset += 10;
+            renderMore();
+          }),
+        );
+    }
+    search.oninput = categoryFilter.onchange = () => {
+      offset = 0;
+      renderMore();
+    };
+    more.ontoggle = renderMore;
+    more.append(element('summary', '', '更多服务'), search, categoryFilter, results);
+    let checkVersion = 0;
+    async function checkExceptions() {
+      const version = ++checkVersion;
+      exceptions.replaceChildren();
+      const routes = { ...d.service_routes };
+      for (const [id, to] of pending) {
+        if (to) routes[id] = to;
+        else delete routes[id];
+      }
+      // Opening the editor must never block a strategy-only change.
+      saveButton.disabled = pending.size > 0;
+      if (!pending.size && !Object.values(routes).includes(key)) return;
+      try {
+        const plan = await servicePlan(d, key, routes);
+        if (version !== checkVersion || !exceptions.isConnected) return;
+        saveButton.disabled = false;
+        const children = Object.entries(plan.conflicts);
+        if (!children.length) return;
+        const names = children.map(([id, parent]) =>
+          title(parent) + ' 下的 ' + title(id) + ' → ' + label(effective(id)));
+        const take = button('一并接管 ' + children.length + ' 项', () => {
+          for (const [id, value] of Object.entries(plan.take)) setOwner(id, value);
+          refresh();
+        });
+        exceptions.append(element('span', '', '保存时保留例外 · ' + names.join('、')), take);
+      } catch (_) {
+        if (version !== checkVersion || !exceptions.isConnected) return;
+        exceptions.append('服务接管检查失败', button('重试', checkExceptions));
+      }
+    }
+    function refresh() {
+      const active = all.filter(selected);
+      const extras = active.filter((id) => !commonIds.has(id));
+      current.replaceChildren();
+      if (extras.length) {
+        current.append(document.createTextNode('其他已选 '));
+        const showSelected = (limit) => {
+          for (const id of extras.slice(0, limit))
+            current.append(
+              button(title(id) + ' ×', () => {
+                toggle(id, false);
+                refresh();
+              }),
+            );
+          if (extras.length > limit)
+            current.append(
+              button('展开其余 ' + (extras.length - limit) + ' 项', () => {
+                current.replaceChildren();
+                showSelected(extras.length);
+              }),
+            );
+        };
+        showSelected(6);
+      }
+      renderMore();
+      for (const s of summaries) {
+        const n = s.ids.filter(selected).length;
+        s.box.checked = n === s.ids.length;
+        s.box.indeterminate = n > 0 && n < s.ids.length;
+        s.count.textContent = n + ' / ' + s.ids.length;
+        for (const [id, box] of s.rows) {
+          box.checked = selected(id);
+          box.parentElement.title = title(id) + ' · ' + label(effective(id));
+        }
+      }
+      headline.textContent = '适用服务　已选 ' + active.length + ' 项';
+      undo.hidden = !pending.size;
+      checkExceptions();
+      const moves = [...pending].filter(([id, to]) => to === key && owner(id) &&
+        (d.service_routes[id] || ['AI', 'HQ_IP'].includes(owner(id))));
+      saveButton.textContent = moves.length ? '接管并保存到草稿' : '保存到草稿';
+      const changes = [...pending]
+        .slice(0, 2)
+        .map(([id, to]) => title(id) + '：' + label(owner(id)) + ' → ' + label(to));
+      note.replaceChildren();
+      if (changes.length) {
+        note.append('待保存 ' + pending.size + ' 项 · ' + changes.join('；'));
+        if (pending.size > 2) {
+          const detail = element('details');
+          detail.append(element('summary', '', '查看其余 ' + (pending.size - 2) + ' 项'));
+          for (const [id, to] of [...pending].slice(2))
+            detail.append(element('div', '', title(id) + '：' + label(owner(id)) + ' → ' + label(to)));
+          note.append(detail);
+        }
+      }
+    }
+    for (const [category, items] of common) {
+      const ids = items.filter(id => all.includes(id));
+      if (!ids.length) continue;
+      const group = element('div', 'quick'),
+        head = element('label', 'category'),
+        check = element('input');
+      check.type = 'checkbox';
+      check.dataset.group = category;
+      check.setAttribute('aria-label', '全选' + category);
+      const count = element('small');
+      head.append(check, document.createTextNode(' ' + category), count);
+      const choices = element('div', 'choices'),
+        rows = new Map();
+      for (const id of ids) {
+        const field = element('label', 'check-pill'),
+          box = element('input');
+        box.type = 'checkbox';
+        box.dataset.service = id;
+        box.onchange = () => {
+          toggle(id, box.checked);
+          refresh();
+        };
+        const short = {
+          'google-gemini': 'Gemini',
+          'github-copilot': 'Copilot',
+          twitter: 'X',
+          steam: 'Steam',
+          epicgames: 'Epic Games',
+          nintendo: 'Nintendo',
+          tiktok: 'TikTok',
+          discord: 'Discord',
+          cursor: 'Cursor',
+        };
+        const logo = element('img', 'brand-icon');
+        logo.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(brands[id]);
+        logo.alt = '';
+        logo.classList.toggle(
+          'mono',
+          [
+            'openai',
+            'anthropic',
+            'github-copilot',
+            'cursor',
+            'xai',
+            'twitter',
+            'apple',
+            'github',
+            'epicgames',
+            'tiktok',
+          ].includes(id),
+        );
+        field.append(box, logo, element('span', 'brand-name-label', short[id] || title(id)));
+        choices.append(field);
+        rows.set(id, box);
+      }
+      summaries.push({ ids, box: check, count, rows });
+      check.onchange = () => {
+        for (const id of ids) toggle(id, check.checked);
+        refresh();
+      };
+      group.append(head, choices);
+      tree.append(group);
+    }
+    const undo = button('撤销勾选', () => {
+      pending.clear();
+      refresh();
+    });
+    const reset = button('恢复本组默认', () => {
+      for (const id of all) if (selected(id) || base(id) === key) setOwner(id, base(id));
+      refresh();
+    });
+    tools.append(undo, reset);
+    tree.append(more);
+    refresh();
+    return (finalKey) => {
+      for (const [id, value] of pending) {
+        const to = value === 'pool:' ? finalKey : value;
+        if (to === base(id)) delete d.service_routes[id];
+        else d.service_routes[id] = to;
+      }
+    };
+  }
+  function assignedServices(d) {
+    return [...new Set([...Object.keys(serviceDefaults), 'onedrive', ...Object.keys(d.service_routes || {})])].map(id =>
+      [id, serviceTitles[id] || id, serviceDefaults[id] || '']);
+  }
+  function serviceSummary(d, target) {
+    const names = assignedServices(d).filter(([id, , def]) => (d.service_routes[id] || def) === target).map(row => row[1]);
+    return names.length ? names.slice(0, 3).join('、') + (names.length > 3 ? ' 等 ' + names.length + ' 项' : '') : '未分配服务';
+  }
   let serviceStatus, serviceEpoch = 0, serviceRead = 0, serviceBusy = false;
   function serviceTime(key) {
     if (!serviceStatus) return '读取中';
@@ -187,7 +554,9 @@
     return providers[key] ? fmtAt(providers[key]) : '更新时间未知';
   }
   function serviceTimes(id) {
-    return '<span>域名</span> · ' + esc(serviceTime(id + '_domain')) +
+    const via = serviceStatus?.covered?.[id];
+    return '<span>域名</span> · ' + (via ? esc('由 ' + serviceName(via) + ' 覆盖 · ') : '') +
+      esc(serviceTime((via || id) + '_domain')) +
       (id === 'telegram' ? ' / IP · ' + esc(serviceTime('telegram_ip')) : '');
   }
   async function refreshServiceStatus() {
@@ -200,7 +569,7 @@
       if (epoch === serviceEpoch) {
         serviceBusy = false;
         serviceRead = Date.now();
-        for (const [id] of services) {
+        for (const [id] of assignedServices(S.draft)) {
           const el = $('serviceTime_' + id);
           if (el) el.innerHTML = serviceTimes(id);
         }
@@ -210,20 +579,21 @@
   function serviceCard(d) {
     const routes = d.service_routes || {};
     return '<section class="card" id="cardServices"><div class="card-head"><div><h2 class="card-title">服务分流</h2>' +
-      '<div class="card-sub">MetaCubeX/meta-rules-dat @meta · jsDelivr · 每天检查更新</div></div>' +
+      '<div class="card-sub">MetaCubeX/meta-rules-dat · jsDelivr · 每天检查，去重涉及的规则随版本更新</div></div>' +
       '<button class="btn ghost sm" id="serviceRefresh" type="button">刷新状态</button></div>' +
-      '<div class="row-list">' + services.map(([id, name, def]) => {
-        const inactive = d.general.rule_profile === 'minimal' && ['youtube', 'netflix'].includes(id);
+      '<div class="row-list">' + assignedServices(d).map(([id, name, def]) => {
+        const inactive = d.general.rule_profile === 'minimal' && ['youtube', 'netflix', 'spotify'].includes(id);
         const options = ruleTargets(d).filter(t => t === routes[id] || d.general.rule_profile !== 'minimal' || !['STREAM','YOUTUBE','NETFLIX'].includes(t));
         return '<div class="item-row"><div class="item-main"><div class="item-title">' + name +
           (inactive ? ' <span class="pill">精简模式未启用</span>' : '') + '</div><div class="item-meta" id="serviceTime_' + id + '">' +
           serviceTimes(id) + '</div></div><select class="select" style="width:auto" aria-label="' + name + '" data-service="' + id + '"' +
-          (inactive && !routes[id] ? ' disabled' : '') + '><option value="">跟随默认 · ' + esc(ruleTargetText(d, def)) + '</option>' +
+          (inactive && !routes[id] ? ' disabled' : '') + '><option value="">跟随默认 · ' + esc(def ? ruleTargetText(d, def) : id === 'onedrive' ? 'Microsoft' : '默认规则') + '</option>' +
           options.map(t => '<option value="' + esc(t) + '"' + (routes[id] === t ? ' selected' : '') + '>' +
           esc(ruleTargetText(d, t)) + '</option>').join('') + '</select></div>';
       }).join('') + '</div></section>';
   }
   function renderRoutes() {
+    const servicesOpen = $('serviceDetails')?.open;
     const d = S.draft;
     const pureSelf = d.subs.length === 0;
     const spof = relaySpof(d);
@@ -291,7 +661,7 @@
               '<span class="pill ' + (p.mode === 'direct' ? 'green' : 'accent') + '">' + (p.mode === 'direct' ? '直连' : '经中转') + '</span>' +
               poolUses(d, p.id).map(u => '<span class="pill">' + u + '</span>').join('') + '</div>' +
               '<div class="item-meta">节点：' + esc(p.nodes.map(id => (d.self_nodes.find(n => n.id === id) || { label: id }).label).join('、')) +
-                (p.strategy && p.strategy !== 'fallback' ? ' · ' + esc(STRAT_ZH[p.strategy] || p.strategy) : '') + '</div></div>' +
+                (p.strategy && p.strategy !== 'fallback' ? ' · ' + esc(STRAT_ZH[p.strategy] || p.strategy) : '') + (Object.values(d.service_routes || {}).includes('pool:' + p.id) ? ' · ' + esc(serviceSummary(d, 'pool:' + p.id)) : '') + '</div></div>' +
               '<div class="item-actions">' +
                 '<button type="button" class="btn ghost sm btn-edit-pool" data-id="' + esc(p.id) + '">编辑</button>' +
                 '<button type="button" class="btn ghost danger-text sm btn-del-pool" data-id="' + esc(p.id) + '"' + (poolInUse(d, p.id) ? ' disabled title="正在用作默认或成本优化落地"' : '') + '>删除</button>' +
@@ -309,7 +679,7 @@
               '<div class="item-meta">' + (n.mode === 'relay' && n.via ? nodeViaText(d, n.via) : '直接连接') + '</div></div>' +
               '<div class="item-actions"><button type="button" class="btn ghost sm btn-edit-node" data-id="' + esc(n.id) + '">编辑</button></div></div>').join('') + '</div></details>' +
         '</section>' +
-        (hasCap('service_routes') ? serviceCard(d) : '') +
+        (hasCap('service_routes') ? '<details id="serviceDetails" class="nodes-more"' + (servicesOpen ? ' open' : '') + '><summary class="nodes-more-sum">服务出口与规则更新</summary>' + serviceCard(d) + '</details>' : '') +
         rulesCard(d) +
         '<details class="maint-more" id="routesMore"' + (moreOpen ? ' open' : '') + '><summary class="maint-more-sum">更多设置（' + moreParts.join(' · ') + '）' +
           (moreDirty ? ' <span class="pill amber" id="routesMoreDirty">有未生效修改</span>' : '') +
@@ -323,11 +693,46 @@
     if ($('cardServices')) {
       $('serviceRefresh').addEventListener('click', refreshServiceStatus);
       if (!serviceRead || Date.now() - serviceRead >= 60000) refreshServiceStatus();
-      document.querySelectorAll('[data-service]').forEach(el => el.addEventListener('change', () => {
+      document.querySelectorAll('#cardServices select[data-service]').forEach(el => el.addEventListener('change', async () => {
         d.service_routes = d.service_routes || {};
-        if (el.value) d.service_routes[el.dataset.service] = el.value;
-        else delete d.service_routes[el.dataset.service];
-        render();
+        const id = el.dataset.service, to = el.value;
+        const owner = k => d.service_routes[k] || serviceDefaults[k];
+        const card = $('cardServices');
+        const input = { ...d.service_routes, [id]: to };
+        let plan = { conflicts: {}, take: {} };
+        if (to) {
+          const controls = [...card.querySelectorAll('select:not(:disabled)')];
+          controls.forEach(c => { c.disabled = true; });
+          el.value = d.service_routes[id] || '';
+          try {
+            plan = await servicePlan(d, to, input, id);
+          } catch (_) {
+            if (el.isConnected) toast('服务接管检查失败，已保留原设置');
+            return;
+          } finally {
+            controls.forEach(c => { c.disabled = false; });
+          }
+          if (!el.isConnected || S.draft !== d || $('modalBody')?.querySelector('.svc-section')) return;
+        }
+        const conflicts = Object.keys(plan.conflicts);
+        const apply = take => {
+          if (to) d.service_routes[id] = to;
+          else delete d.service_routes[id];
+          if (take) Object.assign(d.service_routes, plan.take);
+          render();
+        };
+        if (!conflicts.length) return apply(false);
+        el.value = d.service_routes[id] || '';
+        const rows = conflicts.map(k => esc(serviceName(k) + ' → ' + ruleTargetText(d, owner(k))));
+        openModal('是否一并接管？',
+          '<p>' + esc(serviceName(id) + ' → ' + ruleTargetText(d, to)) + '</p><p>以下服务已有独立出口</p>' +
+          rows.join('<br>') + '<p class="field-hint">接管后，列出的服务和 DNS 跟随本次选择。自定义规则与断联设置不变。</p>',
+          '<button type="button" class="btn ghost" data-close>取消</button>' +
+          '<button type="button" class="btn" id="svcKeep">保留例外</button>' +
+          '<button type="button" class="btn primary" id="svcTake">一并接管</button>', () => {
+            $('svcKeep').onclick = () => { closeModal(); apply(false); };
+            $('svcTake').onclick = () => { closeModal(); apply(true); };
+          });
       }));
     }
     let moreWas = moreOpen;
@@ -665,10 +1070,11 @@
   function usesBlock(d) {
     return '<div class="row-list" id="useList">' + USES.filter(u => u[0] === 'def' || u[0] === 'eco' || d.sensitive).map(u => {
       const ids = usePools(d, u[0]), f = useFail(d, u[0]);
+      const caption = ['ai', 'hq_ip'].includes(u[0]) ? serviceSummary(d, u[0] === 'ai' ? 'AI' : 'HQ_IP') : u[2];
       const names = ids.map(id => (d.self_pools.find(p => p.id === id) || { label: id }).label);
       return '<div class="item-row" id="use_' + u[0] + '"><div class="item-main"><div class="item-title"><span>' + u[1] + '</span>' +
           '<span class="pill ' + f[0] + '">' + f[1] + '</span></div>' +
-        '<div class="item-meta">' + u[2] + ' · 落地池：' + esc(names.length ? names.join('、') : '未指定') + '</div></div>' +
+        '<div class="item-meta">' + esc(caption) + ' · 落地池：' + esc(names.length ? names.join('、') : '未指定') + '</div></div>' +
         '<div class="item-actions"><button type="button" class="btn ghost sm btn-edit-use" data-k="' + u[0] + '">编辑</button></div></div>'; }).join('') + '</div>';
   }
   function openUse(k) {
@@ -685,17 +1091,20 @@
           '<label class="check-pill block"><input type="radio" name="useMode" id="useProxy"' + (d.sensitive[k].fail_closed ? '' : ' checked') + '><span>改走代理出口（服务不中断，但出口 IP 会变化）</span></label></div>'
       : '<div class="field"><span class="field-label">落地池失效时</span><div class="card-sub">' +
           (k === 'def' ? '自动改走上游订阅，保证日常上网不中断' : '自动改走日常默认') + '</div></div>';
-    openModal(USE_TITLE[k], '<div class="card-sub" style="margin-bottom:10px;">' + u[2] + '</div>' + pick + fail + '<div class="field-err" id="useE" style="display:none;"></div>',
+    openModal(USE_TITLE[k], '<div class="card-sub" style="margin-bottom:10px;">' + esc(multi ? serviceSummary(d, k === 'ai' ? 'AI' : 'HQ_IP') : u[2]) + '</div>' + pick + fail + '<div class="field-err" id="useE" style="display:none;"></div>',
       '<button type="button" class="btn" id="useCancel">取消</button><button type="button" class="btn primary" id="useSave">保存到草稿</button>',
       () => {
+        const saveServices = multi ? mountServices(k === 'ai' ? 'AI' : 'HQ_IP') : null;
         $('useCancel').addEventListener('click', closeModal);
         $('useSave').addEventListener('click', () => {
           if (!multi) {
             const v = $('useSel').value;
             if (k === 'def') d.general.default_landing_pool = v; else d.general.low_cost_pool = v || null;
           } else {
-            const pools = d.self_pools.filter(p => { const c = $('useP_' + p.id); return c && c.checked; }).map(p => p.id);
+            const checked = d.self_pools.filter(p => $('useP_' + p.id).checked).map(p => p.id);
+            const pools = checked.length === cur.length && cur.every(id => checked.includes(id)) ? cur : checked;
             if (!pools.length && $('useReject').checked && !fieldErr('use', '未选择落地池时「直接拒绝」会拒绝全部这类流量；请至少选择一个落地池，或改为「改走代理出口」')) return;
+            saveServices();
             d.sensitive[k].pools = pools; d.sensitive[k].fail_closed = $('useReject').checked;
           }
           closeModal(); render();
@@ -729,14 +1138,17 @@
         '<option value="' + esc(s) + '"' + ((cur ? cur.strategy || 'fallback' : 'fallback') === s ? ' selected' : '') + '>' + esc(STRAT_ZH[s] || s) + '</option>').join('') + '</select></div>',
       '<button type="button" class="btn ghost" data-close>取消</button><button type="button" class="btn primary" id="poolSave">保存到草稿</button>',
       () => {
+        const saveServices = mountServices('pool:' + (id || ''));
         $('poolSave').addEventListener('click', () => {
           const pid = cur ? cur.id : $('poolId').value.trim();
-          const members = d.self_nodes.map(n => n.id).filter(nid => $('poolM_' + nid) && $('poolM_' + nid).checked);
+          const checked = d.self_nodes.map(n => n.id).filter(nid => $('poolM_' + nid).checked);
+          const members = cur && checked.length === cur.nodes.length && cur.nodes.every(nid => checked.includes(nid)) ? cur.nodes : checked;
           let ok = fieldErr('poolId', !/^[a-z][a-z0-9_]{0,15}$/.test(pid) ? '格式不正确' : (!cur && d.self_pools.some(p => p.id === pid) ? '该标识已存在' : ''));
           ok = fieldErr('poolMembers', !members.length ? '至少选择一个节点' : (members.length > 16 ? '最多 16 个节点' : '')) && ok;
           if (!ok) return;
           const label = $('poolLabel').value.trim() || pid;
           const strategy = $('poolStrategy').value;
+          saveServices('pool:' + pid);
           if (cur) { cur.label = label; cur.nodes = members; cur.strategy = strategy; }
           else d.self_pools.push({ id: pid, label: label, mode: 'direct', nodes: members, strategy: strategy });
           closeModal(); render();

@@ -24,12 +24,12 @@ import (
 // txn or task.
 
 var cfgSubMethods = map[string]cfgMethod{
-	"service_rules": {params: map[string]paramSpec{}, run: runServiceRules},
+	"service_rules": {params: map[string]paramSpec{"plan": {kindObject, false}}, run: runServiceRules},
 	"sub_status":    {params: map[string]paramSpec{}, run: runSubStatus},
 }
 
 func subSignatures() map[string]any {
-	return map[string]any{"service_rules": map[string]any{}, "sub_status": map[string]any{}}
+	return map[string]any{"service_rules": map[string]any{"plan": map[string]any{}}, "sub_status": map[string]any{}}
 }
 
 // subCtlGet is the controller seam (tests): "<body>\n<status>".
@@ -57,7 +57,14 @@ var subCtlGet = func(ctx context.Context, path string) string {
 }
 
 // Only publish update times of built-in service providers.
-func runServiceRules(_ map[string]any) map[string]any {
+func runServiceRules(p map[string]any) map[string]any {
+	if plan, ok := p["plan"].(map[string]any); ok {
+		result, valid := intent.PlanServices(plan)
+		if !valid {
+			return cfgErr(codeInvalidParam)
+		}
+		return result
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	response := subCtlGet(ctx, "/providers/rules")
@@ -70,8 +77,9 @@ func runServiceRules(_ map[string]any) map[string]any {
 	times := map[string]string{}
 	ok := i >= 0 && response[i+1:] == "200" && json.Unmarshal([]byte(response[:i]), &data) == nil && data.Providers != nil
 	if ok {
-		for name := range intent.ServiceProviders {
-			if provider, found := data.Providers[name]; found {
+		for name, provider := range data.Providers {
+			service, domain := strings.CutSuffix(name, "_domain")
+			if name == "telegram_ip" || (domain && intent.KnownService(service)) {
 				times[name] = ""
 				if t, err := time.Parse(time.RFC3339Nano, provider.UpdatedAt); err == nil && !t.IsZero() {
 					times[name] = t.UTC().Format(time.RFC3339)
@@ -79,7 +87,7 @@ func runServiceRules(_ map[string]any) map[string]any {
 			}
 		}
 	}
-	return map[string]any{"available": ok, "providers": times}
+	return map[string]any{"available": ok, "providers": times, "covered": intent.CoveredServices(times)}
 }
 
 func runSubStatus(_ map[string]any) map[string]any {

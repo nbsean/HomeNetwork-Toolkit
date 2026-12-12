@@ -1,0 +1,66 @@
+[
+  [
+    "AI",
+    "openai anthropic google-gemini github-copilot xai perplexity deepseek cursor huggingface poe doubao askdiandian bytedance-ai-!cn cerebras comfy elevenlabs envato google-deepmind groq jetbrains-ai liveperson manus meta-ai trae windsurf xiaomi-ai youmind"
+  ],
+  [
+    "游戏",
+    "steam epicgames nintendo playstation xbox 4399 activision-blizzard aligames asobo bilibili-game bluearchive bluepoch-games bohemia cdprojekt changyou cowlevel curseforge cygames ea embark escapefromtarkov faceit fflogs gaijin gamesplanet garena gog herogame hoyoverse humblebundle hypergryph itchio konami kurogames lowiro mihoyo-cn modrinth nexon nexusmods nikke op osu pandanet pinkcore playcover projectmoon projectsekai pubg purikonejp riot roblox seasun snk steaminventoryhelper steamunlocked supercell take-two tencent-games tiancity trackernetwork ubisoft vatsim vrchat vrzwk wargaming wbgames xd ynoproject yokaverse yostar"
+  ],
+  [
+    "影音与音乐",
+    "youtube netflix spotify bilibili apple-music tiktok twitch disney hulu hbo abema biliintl bahamut 7tv aamgame amc anime apple-podcasts apple-tvplus archiveofourown attwatchtv bandcamp bangumi bestv boomerang bushiroad catchplay chesscom ciweimao copymanga dailymotion dandanplay dandanzan dazn dedao deezer deviantart discoveryplus dlsite douyin douyu duitang fanfiction fengxing ficbook formula1 fqnovel gamersky gimy gitv goodreads hamivideo hunantv huya imdb iqiyi itunes iyf kick kingkonglive kinopoisk kkbox kktv ku6 kuaikan kuaishou lastfm le likee litv lizhi manhuagui manhuaren metacritic mubi mudvod mytvsuper niconico now okko olevod openrec pbs pixiv plutotv pocketcasts pptv primevideo qimao qingtingfm radiko roku rutube sakurafrp showtimeanytime shuqi sling sonemic sonypictures soundcloud subscene taihe taomee tencent-tme tgbus tidal tmdb tvdb tver unext vgtime vimeo visualarts viu volmoe wallhaven wasu webnovel wink wwe xiaoheihe xiaoyuzhou youku yuewen yy zeetv"
+  ],
+  [
+    "通讯与社交",
+    "telegram discord twitter whatsapp signal facebook instagram reddit 2ch 4chan 5ch 6park bluesky ck101 clubhouse coolapk dcard douban dslreports dzen fluxer freenode gracg habr hkgolden hupu intercom keybase lihkg line linkedin linuxdo livejournal mailcom matrix meipian messenger misskey mixi mobile01 nicegram nodeseek ok okjike pixnet protonmail ptt quora rutracker sina slack soyjakparty talkatone teamspeak temp-mail threads viber vk xda xiaohongshu zhihu"
+  ],
+  [
+    "支付与金融",
+    "paypal visa mastercard asproex bestchange binance bitflyer bitsquare boc bybit ccb citic cmb coinone deribit ethereum fibank futu gateio hsbc hsbc-cn huobi ibkr icbc ifast itiger kraken kucoin lighter localbitcoins longbridge n26 nexo okx onekey redotpay safepal sberbank schwab standardchartered straitsx stripe tbank-ru trustwallet unionpay wise wisekey wynd zb"
+  ],
+  [
+    "平台、开发与云服务",
+    "microsoft google apple github onedrive dropbox gitlab 115 aixcoder aliyun-drive anaconda android apifox apipost apple-dev archlinux baltamatica bootstrap braveux canonical ceno cnblogs codeberg cowtransfer csdn dart debian deepin discourse docker embedly epicbrowser facebook-dev fastlane fedora firebase firefox flatpak flutter fontawesome framer freebuff gemfury gitbook github1s golang goproxy grafanalabs hashicorp haskell homebrew huawei-dev intel-dev java jetbrains jfrog juejin kuaiyikeji kubernetes lanzou librewolf mega microsoft-dev mongodb nginx nixos openwrt oschina perl pgyer pikpak pingcap polymer python qt readthedocs redhat redis ruby rubychina rust scala segmentfault sentry sourcehut stackexchange strikingly sxl tencent-dev terabox termux thelinuxfoundation tilda torproject ubuntukylin unity unitychina usersdrive v8 webflow wenshushu wix wordpress xedge"
+  ],
+  [
+    "新闻与出版",
+    "36kr 9news 9to5 afp aljazeera ap aparat appledaily asahi bbc bloomberg boxun c-span cbs cctv chinanews cnbc cnbeta cnn dailymail dw economist falungong filimo forbes fox ft ftv gannett globalvoices globo guo hketgroup huffpost icable ifanr infowars insider ixbt jiemian kyodonews landian londonreal ltn mainichi manorama manoto matters mediachinesegroup medium myradio nbcuniversal neowin newscorp newsmax nhk nikkan-gendai nikkei nytimes oan overclockers-ru phoenix realclear rferl rossiyasegodnya rt rthk ruanmei sankei scmp setn singtaonewscorp sky sohu theguardian theinitium thetype thomsonreuters tmtpost tokyo-sports tvb udn voanews voxmedia wantmedia watchout weiphone xueqiu ycombinator ynet yomiuri zaobao zee"
+  ],
+  [
+    "教育与科研",
+    "17zuoye apa applysquare cambridge cas chaoxing cityu-hk clarivate cnki cuhk doi eduhk elsevier google-scholar hkbu hku hkust hugecore hujiang ieee imperialcollege koolearn mit oup polyu proquest schoopia sci-hub sciencedirect shanbay springer taylorfrancis uoliv wanfang xueersi yuanfudao yuketang z-library zuoyebang"
+  ],
+  [
+    "购物与生活",
+    "800best adidas airbnb autoru aviasales avito bestbuy bestore bitauto booking books cainiao cian costco coupang craigslist deppon divar dmm dongchedi ebay ebuyer eneba farfetch fcbox flowwow funpay ggsel gucci hm homedepot ikea jtexpress kuaidi100 lkcoffee magnit mcdonalds miniso momo mosmetro muji mvideo nike nordstrom oskelly ozon pchome rakuten ruten sf-express shopee shopify sokolov starbucks sto-express suruga-ya target technogym walmart wildberries wish x5 yto-express yundaex zto-express"
+  ],
+  [
+    "网络与工具",
+    "4plebs 928plus agilebits akamai archivetoday baishancloud bitly bitwarden bootcdn boslife cdn77 citizenlab cloudflare cloudflare-cn cloudflare-ipfs cloudns comodo cylink dlercloud drweb duyaoss dwion dynu eset fastly haveibeenpwned hitun imgix internet-archive ipip jsdelivr justmysocks kaspersky lantern lastpass limelight n3ro nexitally ngrok noip nordvpn ookla-speedtest openspeedtest pagecdn paofuyun paskoocheh pinggy qiniu quantil remnawave shadowsockscom shorturl softether squirrelvpn ssrcloud stackpath surflite symantec tailscale teamviewer test-ipv6 tinyurl upai v2ray vilavpn vpngate vrcdn wangsu"
+  ],
+  [
+    "机构与企业",
+    "2gis acer adobe aiqicha alibabacloud alphabet amazon amd anexia asus atlassian att autodesk bandwagonhost beget blurams broadcom canon canva carrotquest chegg cisco cloudcone collabora corel creativecommons csis dell digitalocean dmit duolingo emojipedia envybox espressif f-droid faronics genotek-ru giffgaff gigabyte gmo-internet godaddy grapheneos group-ib headhunter hetzner hinet hkbn hp hpe hubblephone ibm ideco-ru inshot intel intuit ixsystems jlc kakao lg logitech louisvuitton mailru-group megafon meta metabrainz mikrotik mindbox mindgeek motorola mozilla msi mts-ru musixmatch mxroute naver neuralink nic-ru nist nvidia openstreetmap openweather oracle panasonic pccw peppy plex progress qcc qixin qnap qualcomm qwant razer regru rostelecom ruleoflaw salesforce samsung selectel skyperfect smartone snap sony spaceship spacex st synology t2-ru theboringcompany tianyancha timeweb tonec uber ubiquiti ucoz verisign verizon vultr westerndigital xtom yahoo yandex ymtc zscaler"
+  ],
+  [
+    "其他目录项 · 0–C",
+    "0x0 1337x 18comic 2kgames 4pda 51job 54647 58tongcheng 8btc abc accuweather acfun actalis activision adblock adblockplus addthis addtoany adguard adjust adobe-activation aerogard afdian agora airchina airwick aisiku akiko alibaba aliyun amap amazontrust amp amplitude anandtech anker annas-archive anon-v apkcombo apkmirror apkpure apple-cn apple-intelligence apple-pki apple-update aptoide archive arphic artstation auxgroup avaxhome avmoo awempire aws-cn aws azure b3log baidu bamtech barrons bdsmhub beats beisen betboom bethesda betterexplained bilibili-cdn bilibili2 bing bitrix bjyouth blender blizzard blogspot bluepoch bmw boboporn bongacams borneoschematics boylove brazzers bridgestone brightcove brilliant btdig bttzyw buymeacoffee buypass bytedance cabletv calgoncarbon camwhores capitalonline casimages cavporn cdek cern certinomis certum chatango chatwhores cheetahmobile chinabroadnet chinamobile chinapost chinapower chinaso chinatelecom chinatower chinaunicom chinaz clearasil clearbit clips4sale cloudconvert cloudinary cnb cnet code codecademy codeforces coding colorfulclouds comfy-ui-launcher comssone connectivity-check contentful coomer coursera ctexcel ctrip ctyun cuinc cuttly cybertrust"
+  ],
+  [
+    "其他目录项 · D–H",
+    "dangdang ddmaicai decryptipastore demonoid dettol dewu didi digicert digitalplayground dingdatech dingtalk discuz disqus dji dmm-porn dnspod dola dongjiao dowjones dribbble dsn-host duckduckgo duowan durex dyna eastmoney easylist edx egghead ehentai electron eleme embl enfa entermediadb entrust epochmediagroup erolabs espn esri everbright evernote familymart fandom fans66 fansta faststone feedly feishu figma finish flibusta flickr flowus flyio focuschina fonbet fontexplorer fonts fontshop fontsinuse forza freecodecamp fzdm gandi ganji geetest gettyimages getui gfycat gismeteo gitee globalsign glyphs gofundme google-cn google-play google-registry-tld google-registry google-trust-services googlefcm gravatar gree growingio guokr haier hainanairlines haitang hanyi harpercollins hcaptcha hdrezka hentaichen hentaivn heroku heyzo hikvision hinet-eca hisense hkedcity hkt hongkongpost honor hooligapps hotstar httpdns huanghuagang huawei huaweicloud hupun hurricaneelectric"
+  ],
+  [
+    "其他目录项 · I–M",
+    "icloud icloudprivaterelay identrust idg iflytek ihuman iina illgames illusion-nonofficial illusion imagebam imagecurl imageshack imagetwist imgbb imgur infrapedia inoreader intsig isgd ishumei jable japonx javbus javcc javdb javwide jd jianshu jibencaozuo jiguang jinshuju jiyukobo jkf johren jquery jushuitan justav jutongbao jwplayer kaggle kanzhongguo kechuang keep kemono kernel khanacademy kindle kindle4rss kingsoft kinopub kodi kodik konachan kontur kubakuba kugou kuwo lagou laracasts lark-global lark launchpad lavteam lenovo lethalhardcore letsencrypt lianjia liberapay libgen liepin lifewire ligastavok linakesi linguee linotype linux lisiku localizejs lumion lysol madshi mafengwo mailru maocloud mapbox marvel masterclass mdn meadjohnson meduza meitu meituan meizu metart miaomiaozhe microsoft-pki midea mihoyo mindgeek-porn mini miraheze missav misskey-universe mocha mogujie mojang moji monotype moonvy morisawa mortein movefree moxing msn mucinex mydirtyhobby myfonts myoffice-ru mzed"
+  ],
+  [
+    "其他目录项 · N–R",
+    "narwal nationalgeographic netcraze netcup netease netflav netlify newegg newgrounds nga nodejs notion nowcoder npmjs nudevista nurofen nutaku nyaa nypost oculus ogury okaapps oneplus opencollective openjsfoundation opensourceinsights openx oppo oreilly organicmaps origin otpbank pastebin patreon pawchive pearson petrochina picacg picsee pinduoduo pingan pingpe pingsx pinterest piratebay pixhost playboy polocloud polyv pornhub pornpros positive-technologies postimages projectpoi pstorage pubmatic pugpig qcloud qianxin qihoo360 qingcloud quip qweather raiffeisenbank rarbg rb reabble reagroup realitykings realtype rebrandly redtube renren reurl reuters rockstar rsshub-3rd rsshub rumble"
+  ],
+  [
+    "其他目录项 · S–Z",
+    "sb sber scaleflex scenesource sci scp secom sectigo segment sehuatang servicepipe setapp sharepoint sharethis shireyishunjian sinopec sitepoint skillshare skyeng skyworth slideshare smena smtiaojiaoshi smzdm snapcraft snapp snodehome softbank sogou soundofhope sourceforge spacemail spankbang speedtest spiceworks squareup sslcom stage1st starfieldtech starplus startpage starworld staticfile steemit streamable strepsils suishouji sumkoo suning supersonic svp swag swift swisssign symantec-pki taboola taikang taptap tcl teambition techpowerup techtimes ted telekom tencent tendcloud tesla test tex theporndude thescoregroup thesun thetimes tidelift tokyo-toshokan tongcheng tongfang tor tracker translatewiki transtelecom trello trustasia trustwave truyen-hentai tsquare tube8 tubi tumblr tutanota twca twilio typekit typenetwork typography ubuntu uc ucloud udacity udemy umeng uu-chat vancl vanish vaptcha veet vercel verisign-pki vivo vixengroup vmware vodafone vokino volcengine volvo w3schools wanmei weathercn webex webtype wholefoodsmarket whoosh wikidot wikihow wikimedia win-extra win-spy win-update windy winline wistia wiwide wjx wolai woolite wps wsj x xdty xhamster xiaomi-iot xiaomi ximalaya xingkongwuxianmedia xingrz xnxx xunlei xvideos youjizz youporn youquan youzan yuanbei yunfanjiasu yunlaopo z3x-team zdns zendesk zeplin zhangtao zhimeishe zhubajie ziroom zoho zoom zotero zte zynga"
+  ]
+]

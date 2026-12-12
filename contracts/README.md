@@ -11,7 +11,8 @@ This directory is the one place the clients (`luci-app-homenet`, `homenet-web`) 
 | `render_report.schema.json` | `render_report` summary fields (`generation_id`, `can_apply`, `findings`, `diff`, hashes) |
 | `task_status.schema.json` | `task_status` result (state set, result / warn_codes / attribution). For VPS node listing, optional `list_stage_ms` gives elapsed milliseconds for each started stage in order: preflight, upload and hash check, execution, result retrieval. The last entry is provisional while running. |
 | `task_accepted.schema.json` | the immediate `task_start_*` acceptance (`state: queued`) |
-| `capabilities.schema.json` | the feature map |
+| `capabilities.schema.json` | the feature map, including `service_routes` for per-service exits |
+| `service_rules` (read ACL) | Without arguments, reports availability, built-in provider timestamps and domain coverage. With `plan: {profile, target, parent, pools, routes}`, previews conflicts and proposed transfers using IDs only. Neither call changes the intent. |
 | `envelope.schema.json` | the mandatory result envelope (top-level `envelope` on every rpcd reply and CLI JSON document that carries `ok`): `{v: 1, ok, code: "ok" \| E_*, detail_code?, path?}`. Strict (`additionalProperties: false`), closed code sets; also the `state` code set used inside bodies. |
 | `error.schema.json` | the failure reply: `ok:false`, `code`, `envelope`, optional `detail_code`, optional `errors[]{path, code}` |
 | `acl-groups.json` | the 31 `homenet` methods in the read / diag / admin groups, per-package group names and package extras (homenet-web: `session` `access` / `destroy` in read; luci: `uci get` on `homenet_web`) |

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
@@ -80,7 +81,18 @@ func (e *Engine) syncV4(ctx context.Context, md compiler.Mode) int {
 	if err != nil {
 		return e.fail("未找到 v4 骨架文件: " + compiler.SkeletonPath())
 	}
-	env, err := runtime.CompileEnv(ctx, e.runner(), md, e.Env.CoreBin, isExecutable(e.Env.CoreBin), e.Warn)
+	probe := runtime.SyncFeatureProbe(e.Env.CoreBin, e.DryRun)
+	probeCtx, stopProbe := watchPrecheck(ctx, readPressure)
+	if probeCtx.Err() != nil {
+		stopProbe()
+		return e.fail("内存余量不足，取消本次内核探测")
+	}
+	env, err := runtime.CompileEnvProbe(probeCtx, e.runner(), probe, md, e.Env.CoreBin, isExecutable(e.Env.CoreBin), e.Warn)
+	probeErr := probeCtx.Err()
+	stopProbe()
+	if probeErr != nil {
+		return e.fail("内核探测已取消，现有配置未变")
+	}
 	if err != nil {
 		return e.fail("v4 编译未通过: inbound_router_addrs@inbound（无法只读获取路由器自身地址，拒绝生成外部回连入站）")
 	}
@@ -99,7 +111,7 @@ func (e *Engine) syncV4(ctx context.Context, md compiler.Mode) int {
 	if err != nil {
 		return e.fail("v4 代际写入失败")
 	}
-	cfg := filepath.Join(e.v4Staging(), "generations", man.GenerationID, compiler.ConfigName)
+	cfg := filepath.Join(compiler.PendingDir(e.v4Staging()), "generations", man.GenerationID, compiler.ConfigName)
 	e.v4 = &v4State{mode: md, target: e.v4Target()} // precheck links sub_* caches
 	if isExecutable(e.Env.CoreBin) {
 		if !e.corePrecheck(ctx, cfg) {
@@ -187,7 +199,9 @@ func (e *Engine) smartUCI() [][2]string {
 
 // v4Commit records the applied generation (commit tail).
 func (e *Engine) v4Commit() {
-	_ = compiler.MarkApplied(e.v4Staging(), e.v4.staged)
+	if compiler.MarkApplied(e.v4Staging(), e.v4.staged) == nil {
+		e.retainRules(time.Now())
+	}
 }
 
 // v4Verify is the runtime policy check. smartOK is the Smart gate

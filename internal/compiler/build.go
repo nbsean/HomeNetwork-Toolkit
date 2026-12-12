@@ -22,6 +22,7 @@ type selfNode struct {
 
 // plan is the intent reduced to what the compiler needs.
 type plan struct {
+	pinned    map[string]bool
 	subs      []sub
 	regions   []string
 	nodes     []selfNode
@@ -343,19 +344,21 @@ func (p *plan) selfGroups(m *model) {
 	m.addGroup(relay)
 }
 
-// sensitiveGroups is the I-4 shape: fallback [bound pools..., REJECT];
-// fail_closed=false with fallback PROXY ends in Proxies instead. Never
-// DIRECT.
+// Mihomo returns the first entry when no member passes its health check.
+// REJECT fails that check too. Guard both the all-dead case and the normal
+// end of the list, without changing the relative priority of bound pools.
 func (p *plan) sensitiveGroups(m *model) {
 	for _, s := range sensitiveTable {
 		cfg := asMap(p.sensitive[s.key])
 		g := group{name: s.group, typ: "fallback"}
-		for _, id := range asList(cfg["pools"]) {
-			g.proxies = append(g.proxies, poolGroupPrefix+asStr(id))
-		}
 		tail := "REJECT"
 		if cfg["fail_closed"] == false && asStr(cfg["fallback"]) == "PROXY" {
 			tail = gProxies
+		} else if len(asList(cfg["pools"])) > 0 {
+			g.proxies = append(g.proxies, "REJECT")
+		}
+		for _, id := range asList(cfg["pools"]) {
+			g.proxies = append(g.proxies, poolGroupPrefix+asStr(id))
 		}
 		g.proxies = append(g.proxies, tail)
 		m.addGroup(g)
@@ -441,6 +444,19 @@ func (p *plan) rules(doc map[string]any, personal string) []taggedRule {
 	}
 	prof := profileTable[p.profile]
 	routes := asMap(doc["service_routes"])
+	var extra []string
+	for service := range routes {
+		if _, builtin := ruleProviders[service+"_domain"]; !builtin && intent.KnownService(service) {
+			extra = append(extra, service)
+		}
+	}
+	// More specific providers must win even if the parent sorts first.
+	// Alphabet also contains built-in Google and YouTube, so it belongs
+	// immediately after Google in the general tier.
+	sort.Slice(extra, func(i, j int) bool {
+		a, b := intent.ServiceRank(extra[i]), intent.ServiceRank(extra[j])
+		return a < b || a == b && extra[i] < extra[j]
+	})
 	for _, r := range staticRules {
 		if r.seg == segPersonal || prof.skipSeg&(1<<r.seg) != 0 || prof.skipFlags&r.flags != 0 {
 			continue
@@ -450,6 +466,17 @@ func (p *plan) rules(doc map[string]any, personal string) []taggedRule {
 				add(segPersonal, personalRule(d))
 			}
 			personal = ""
+		}
+		// Explicit subservices precede broad application matches and follow
+		// personal and domestic-sensitive exceptions.
+		if r.seg >= segDomesticApps && len(extra) > 0 {
+			for _, service := range extra {
+				if service == "alphabet" {
+					continue
+				}
+				add(segDomesticApps, "RULE-SET,"+service+"_domain,"+resolveRuleTarget(asStr(routes[service])))
+			}
+			extra = nil
 		}
 		if r.seg >= segAdblock && late != nil {
 			for _, s := range late {
@@ -461,7 +488,10 @@ func (p *plan) rules(doc map[string]any, personal string) []taggedRule {
 		if len(routes) != 0 {
 			if rest, ok := strings.CutPrefix(line, "RULE-SET,"); ok {
 				provider, tail, _ := strings.Cut(rest, ",")
-				service := intent.ServiceProviders[provider]
+				service := strings.TrimSuffix(provider, "_domain")
+				if provider == "telegram_ip" {
+					service = "telegram"
+				}
 				if target := asStr(routes[service]); target != "" {
 					_, flags, suffix := strings.Cut(tail, ",")
 					line = "RULE-SET," + provider + "," + resolveRuleTarget(target)
@@ -472,8 +502,22 @@ func (p *plan) rules(doc map[string]any, personal string) []taggedRule {
 			}
 		}
 		add(r.seg, line)
+		if strings.HasPrefix(line, "RULE-SET,google_domain,") && asStr(routes["alphabet"]) != "" {
+			add(r.seg, "RULE-SET,alphabet_domain,"+resolveRuleTarget(asStr(routes["alphabet"])))
+		}
 	}
-	return out
+	p.pinned = map[string]bool{}
+	return compactServices(out, routes, p.pinned)
+}
+
+func providerSource(name string) ([2]string, bool) {
+	if src, ok := ruleProviders[name]; ok {
+		return src, true
+	}
+	if service, ok := strings.CutSuffix(name, "_domain"); ok && intent.KnownService(service) {
+		return [2]string{"domain", "geosite/" + service}, true
+	}
+	return [2]string{}, false
 }
 
 func personalRule(d string) string {

@@ -122,8 +122,35 @@ func TestRuleSetInlineLateDisabled(t *testing.T) {
 	}
 }
 
+func TestServiceExceptionsBeforeFamilies(t *testing.T) {
+	doc := fixtureDoc()
+	doc["service_routes"] = map[string]any{
+		"apple-music": "AI", "onedrive": "HQ_IP", "microsoft": "AI",
+		"disney": "AI", "hulu": "HQ_IP", "alphabet": "AI", "google-gemini": "HQ_IP",
+		"google": "pool:main", "youtube": "HQ_IP",
+	}
+	text := string(mustCompile(t, ruleSetMode(t, doc)).text)
+	m := reread(t, text)
+	for _, pair := range [][2]string{{"onedrive", "microsoft"}, {"hulu", "disney"}, {"google-gemini", "google"}, {"youtube", "google"}, {"google", "alphabet"}} {
+		first, second := pair[0]+"_domain", pair[1]+"_domain"
+		i, j := strings.Index(text, "RULE-SET,"+first+","), strings.Index(text, "RULE-SET,"+second+",")
+		if i < 0 || i >= j {
+			t.Errorf("route order for %v", pair)
+		}
+		pos := map[string]int{}
+		for n, policy := range m.dns.policy {
+			for _, id := range strings.Split(strings.TrimPrefix(policy.key, "rule-set:"), ",") {
+				pos[id] = n + 1
+			}
+		}
+		if pos[first] == 0 || pos[first] >= pos[second] {
+			t.Errorf("DNS order for %v", pair)
+		}
+	}
+}
+
 func TestBuiltinServiceExitAndDNS(t *testing.T) {
-	for _, service := range []string{"telegram", "openai", "anthropic", "youtube", "netflix"} {
+	for _, service := range []string{"telegram", "openai", "anthropic", "youtube", "netflix", "bilibili", "paypal", "apple-music", "google-gemini", "onedrive", "steam", "cursor"} {
 		t.Run(service, func(t *testing.T) {
 			doc := fixtureDoc()
 			doc["service_routes"] = map[string]any{service: "pool:main"}

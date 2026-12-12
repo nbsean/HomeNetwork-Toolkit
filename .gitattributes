@@ -4,6 +4,13 @@
 *.go text eol=lf
 go.mod text eol=lf
 *.tsv text eol=lf
+homenet-web/assets/** text eol=lf
+homenet-web/www/lang-en.js text eol=lf
+homenet-web/www/app.css text eol=lf
+internal/compiler/service_revision.txt text eol=lf
+internal/intent/service_names.txt text eol=lf
+internal/intent/service_families.txt text eol=lf
+scripts/service-families.lock.json text eol=lf
 homenet text eol=lf
 *.yaml text eol=lf
 *.yml text eol=lf

@@ -21,7 +21,7 @@ func builtModel(t *testing.T, doc map[string]any) (*model, expect) {
 	md := mustV4(t, doc)
 	p := newPlan(md.Intent.Doc)
 	m := p.build()
-	m.setRules(p.rules(md.Intent.Doc, personalList(md.Intent.Doc, md.Vault)))
+	m.setRules(p.rules(md.Intent.Doc, personalList(md.Intent.Doc, md.Vault)), false)
 	return m, p.expectOf()
 }
 
