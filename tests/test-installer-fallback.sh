@@ -19,7 +19,7 @@ done
 cat > "$work/bin/uci" <<'EOF'
 #!/bin/sh
 case "$3" in
-  *.enable|*.enabled) echo 1 ;;
+  *.enable|*.enabled) case "$MODE" in direct_retry|partial_offline) exit 1 ;; esac; echo 1 ;;
   *.mixed_port) echo 7890 ;;
   *authentication\[0\]) exit 0 ;;
   *.username) echo fixture ;;
@@ -40,6 +40,7 @@ cat > "$work/bin/curl" <<'EOF'
 #!/bin/sh
 set -eu
 route=direct
+if [ -n "${HTTPS_PROXY:-}" ]; then route=environment; fi
 while [ "$#" -gt 0 ]; do
   case "$1" in
     *fixture-password*) exit 98 ;;
@@ -50,27 +51,52 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
+if [ "$MODE" = direct_retry ] && [ "$name" = latest ] && [ ! -s "$FIXTURE/events" ]; then
+  echo "direct timeout" >> "$FIXTURE/events"
+  exit 28
+fi
+if [ "$route" = direct ] && [ "$name" = homenet-web_9.8.7-1_all.ipk ]; then
+  case "$MODE" in
+    partial|partial_timeout|partial_fallback|partial_offline)
+      if [ ! -e "$out" ] || [ "$MODE" = partial_fallback ] || [ "$MODE" = partial_offline ]; then
+        echo "direct partial" >> "$FIXTURE/events"
+        printf 'partial' > "$out"
+        case "$MODE" in partial_timeout|partial_offline) exit 28 ;; esac
+        exit 18
+      fi ;;
+  esac
+fi
 echo "$route $name" >> "$FIXTURE/events"
-if [ "$MODE" != direct ] && [ "$route" = direct ]; then exit 7; fi
+case "$MODE:$route" in fallback:direct|corrupt:direct|unavailable:direct) exit 7 ;; esac
 if [ "$MODE" = unavailable ]; then exit 7; fi
 if [ "$name" = latest ]; then printf 'Location: https://example.invalid/tag/v9.8.7\r\n' > "$headers"; exit; fi
 cp "$FIXTURE/assets/$name" "$out"
 if [ "$MODE" = corrupt ] && [ "$name" = homenet-web_9.8.7-1_all.ipk ]; then echo broken >> "$out"; fi
 EOF
 chmod +x "$work/bin/"curl "$work/bin/"uci "$work/bin/"opkg
-for MODE in direct fallback unavailable corrupt; do
+for MODE in direct direct_retry fallback unavailable corrupt partial partial_timeout partial_fallback partial_offline manual environment; do
   export MODE
   : > "$work/events"
   status=0
-  sh "$installer" > "$work/log" 2>&1 || status=$?
+  case "$MODE" in
+    manual) sh "$installer" --proxy openclash ;;
+    environment) HTTPS_PROXY=http://127.0.0.1:7890 sh "$installer" ;;
+    *) sh "$installer" ;;
+  esac > "$work/log" 2>&1 || status=$?
   [ -z "$(ls -A "$TMPDIR")" ]
   if grep -q fixture-password "$work/log"; then exit 1; fi
   case "$MODE" in
-    direct|fallback) [ "$status" = 0 ]; grep -qx installed "$work/events" ;;
+    direct|direct_retry|fallback|partial|partial_timeout|partial_fallback|manual|environment) [ "$status" = 0 ]; grep -qx installed "$work/events" ;;
     *) [ "$status" != 0 ]; if grep -qx installed "$work/events"; then exit 1; fi ;;
   esac
   case "$MODE" in
+    manual) [ "$(grep -c '^proxy ' "$work/events")" = 5 ] ;;
+    partial|partial_timeout) [ "$(grep -c '^direct partial' "$work/events")" = 1 ]; grep -qx 'direct homenet-web_9.8.7-1_all.ipk' "$work/events" ;;
+    partial_fallback) [ "$(grep -c '^direct partial' "$work/events")" = 2 ]; [ "$(grep -c '^proxy ' "$work/events")" = 2 ] ;;
+    partial_offline) [ "$(grep -c '^direct partial' "$work/events")" = 2 ] ;;
+    environment) [ "$(grep -c '^environment ' "$work/events")" = 5 ] ;;
     direct) [ "$(grep -c '^direct ' "$work/events")" = 5 ] ;;
+    direct_retry) [ "$(grep -c '^direct ' "$work/events")" = 6 ]; grep -qx 'direct timeout' "$work/events" ;;
     fallback|corrupt) [ "$(grep -c '^direct ' "$work/events")" = 1 ]; [ "$(grep -c '^proxy ' "$work/events")" = 5 ] ;;
     unavailable) grep -qx 'proxy latest' "$work/events" ;;
   esac
