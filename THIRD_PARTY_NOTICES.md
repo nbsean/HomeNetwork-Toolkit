@@ -1,12 +1,12 @@
 # Third-party notices / 第三方声明
 
 HomeNetwork-Toolkit itself is licensed under GPL-3.0-or-later (see `LICENSE`).
-The `homenet` binary statically links the Go standard library and the third-party Go module
-listed below. Their license and notice texts are reproduced here as required for binary
-redistribution.
+The `homenet`, `homenet-access` and `homenet-serve` binaries include the Go standard
+library. The first two also include the YAML module listed below. The license and
+notice texts are reproduced here for binary redistribution.
 
-`homenet` 二进制静态链接了 Go 标准库及下列第三方 Go 模块。按其许可对二进制再分发的要求，
-在此保留其许可与声明原文。
+`homenet`、`homenet-access` 和 `homenet-serve` 均包含 Go 标准库。
+其中前两者还包含下列 YAML 模块。这里保留许可与声明原文，供二进制再分发使用。
 
 | Module | Version | License |
 |---|---|---|

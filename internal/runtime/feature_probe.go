@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 
@@ -76,7 +77,10 @@ func (p *featureProbe) Test(ctx context.Context, cfg []byte) (int, bool) {
 			}
 		}
 	}
-	if !p.memory() {
+	// Only release scratch space on a miss, before checking the same
+	// memory floor and spawning a separate packed core.
+	debug.FreeOSMemory()
+	if !p.memory() || ctx.Err() != nil {
 		return -1, false
 	}
 	code, ran := p.test.Test(ctx, cfg)
@@ -99,6 +103,7 @@ func (p *featureProbe) version(ctx context.Context, run platform.Runner) (string
 	if v, s, _ := cachedVersion(path, digest); s != "" {
 		return v, s
 	}
+	debug.FreeOSMemory()
 	v, s, flavor := coreVersionDetails(ctx, run, p.bin)
 	if s != "" && !p.readOnly {
 		if now, err := policy.SHA256File(p.bin); err == nil && now == digest {
@@ -140,9 +145,22 @@ func syncVersion(ctx context.Context, bin string) (string, string) {
 // The runtime directory is under /var/run, never a user-selected temp path.
 func SyncFeatureProbe(bin string, dryRun bool) CoreProbe {
 	p := &featureProbe{bin: bin, test: &execProbe{bin}, memory: probeMemoryOK, readOnly: dryRun}
-	const dir = "/var/run/homenet"
-	if info, err := os.Lstat(dir); err == nil && info.IsDir() && info.Mode().Perm()&0022 == 0 {
-		p.dir = dir
-	}
+	p.dir = probeCacheDir(platform.DefaultTaskRunDir, dryRun)
 	return p
+}
+
+// CLI sync can precede the first Web task after boot. In that case the
+// tmpfs task directory does not exist yet. Never chmod an existing path.
+func probeCacheDir(dir string, readOnly bool) string {
+	info, err := os.Lstat(dir)
+	if !readOnly && os.IsNotExist(err) {
+		if err = os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+			return ""
+		}
+		info, err = os.Lstat(dir)
+	}
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 {
+		return ""
+	}
+	return dir
 }

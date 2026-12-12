@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -67,6 +68,8 @@ func (e *Engine) corePrecheck(ctx context.Context, cfg string) bool {
 			e.Warn("无法安全复制候选配置的规则缓存，请检查文件类型和大小（合计不超过 16 MiB）")
 			return false
 		}
+		// Retire parsing and digest buffers before the packed core starts.
+		debug.FreeOSMemory()
 		dir = tmp
 	}
 	env := append(os.Environ(),
@@ -83,7 +86,14 @@ func (e *Engine) corePrecheck(ctx context.Context, cfg string) bool {
 			return false
 		}
 	}
+	if raw != nil {
+		e.Log("[precheck:core] 正在校验候选配置")
+	}
+	start := time.Now()
 	out, errb, code, err := platform.ExecRunner{Env: env}.Run(child, e.Env.CoreBin, []string{"-d", dir, "-t", "-f", cfg}, nil)
+	if raw != nil {
+		e.Log("precheck_core_ms=" + strconv.FormatInt(time.Since(start).Milliseconds(), 10))
+	}
 	if child.Err() != nil && ctx.Err() == nil {
 		e.Warn("内存余量下降，已停止候选预检，现有配置未变")
 		return false
@@ -140,6 +150,24 @@ func (e *Engine) fillPrecheckDir(tmp string) {
 // Leave headroom for the live core and precheck on swap-backed routers.
 // Never assume missing counters mean zero memory.
 func (e *Engine) waitPrecheckMemory(ctx context.Context) bool {
+	return e.waitForHeadroom(ctx, func() bool {
+		info, err := os.ReadFile("/proc/meminfo")
+		return err == nil && lowPrecheckMemory(info)
+	}, debug.FreeOSMemory)
+}
+
+func (e *Engine) waitForHeadroom(ctx context.Context, low func() bool, release func()) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if !low() {
+		return true
+	}
+	// Return the compiler's temporary heap once. Never purge system caches
+	// or signal the running core. Recheck the same threshold before spawning.
+	start := time.Now()
+	release()
+	defer func() { e.Log("precheck_wait_ms=" + strconv.FormatInt(time.Since(start).Milliseconds(), 10)) }()
 	// Permit one idle GC cycle in the running core. Leave 45 seconds
 	// of the 180 second sync deadline for compilation and the actual check.
 	const attempts = 45
@@ -147,12 +175,11 @@ func (e *Engine) waitPrecheckMemory(ctx context.Context) bool {
 		if ctx.Err() != nil {
 			return false
 		}
-		info, err := os.ReadFile("/proc/meminfo")
-		if err != nil || !lowPrecheckMemory(info) {
+		if !low() {
 			return true
 		}
 		if i == 0 {
-			e.Warn("可用内存与交换空间不足，等待内核回收（最多 135 秒）")
+			e.Warn("[precheck:wait] 可用内存与交换空间不足，等待内核回收（最多 135 秒）")
 		}
 		if i < attempts {
 			e.sleep(ctx, 3)
@@ -241,11 +268,11 @@ func copyRuleCaches(src, tmp string, raw []byte) bool {
 		if !strings.HasSuffix(name, ".mrs") || !bytes.Contains(raw, []byte("./rule_provider/"+name+"\"")) {
 			continue
 		}
-		data, err := platform.ReadRegularFile(filepath.Join(src, name), left)
-		if err != nil || platform.WritePrivateFile(filepath.Join(tmp, "rule_provider", name), data) != nil {
+		n := platform.CopyRuleCache(filepath.Join(src, name), filepath.Join(tmp, "rule_provider", name), left)
+		if n < 0 {
 			return false
 		}
-		left -= len(data)
+		left -= n
 	}
 	return true
 }

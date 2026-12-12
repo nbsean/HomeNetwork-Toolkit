@@ -48,6 +48,7 @@ func (c *cli) write(w io.Writer, s string) {
 	_, _ = io.WriteString(w, s)
 }
 
+//go:noinline
 func (c *cli) stdout(s string) { c.write(c.outW, s) }
 
 // rawOut writes s to fd 1 unredacted: inbound export/rotate only after guardMethod accepted the body;
@@ -59,13 +60,19 @@ func (c *cli) rawOut(s string) {
 	flushWriter(c.outW)
 	_, _ = os.Stdout.WriteString(s)
 }
+
+//go:noinline
 func (c *cli) stderr(s string) { c.write(c.errW, s) }
 
 // log / warn / err are the bash helpers (homenet:52-54). err only prints;
 // the caller returns exit 1.
+
+//go:noinline
 func (c *cli) log(s string)  { c.stdout("[homenet] " + s + "\n") }
 func (c *cli) warn(s string) { c.stderr("[homenet][WARN] " + s + "\n") }
-func (c *cli) err(s string)  { c.stderr("[homenet][ERR] " + s + "\n") }
+
+//go:noinline
+func (c *cli) err(s string) { c.stderr("[homenet][ERR] " + s + "\n") }
 
 // prompt mirrors bash `read -p`: the prompt goes to stderr, without a
 // trailing newline, and only when stdin is a terminal (so piped menu input

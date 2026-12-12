@@ -75,7 +75,7 @@ jobs:
 
       - name: Build native Go homenet (T-A tests drive it directly, PR-G4)
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$RUNNER_TEMP/homenet-go" ./cmd/homenet
+          sh scripts/build-core.sh amd64 "$RUNNER_TEMP/homenet-go"
           echo "HOMENET_GO_BINARY=$RUNNER_TEMP/homenet-go" >> "$GITHUB_ENV"
 
       - name: Setup Node (pinned; console UI unit tests, node --test only, no npm install)

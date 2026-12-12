@@ -17,6 +17,28 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/runtime"
 )
 
+func TestPrecheckReleaseBeforeWaiting(t *testing.T) {
+	for _, tc := range []struct {
+		lowReads, releases, seconds int
+		ok                          bool
+	}{
+		{0, 0, 0, true}, {1, 1, 0, true}, {3, 1, 6, true}, {100, 1, 135, false},
+	} {
+		reads, releases, seconds := 0, 0, 0
+		e := Engine{Log: func(string) {}, Warn: func(string) {}, Sleep: func(_ context.Context, n int) { seconds += n }}
+		ok := e.waitForHeadroom(context.Background(), func() bool { reads++; return reads <= tc.lowReads }, func() { releases++ })
+		if ok != tc.ok || seconds != tc.seconds || releases != tc.releases {
+			t.Fatalf("%+v: got %t %d %d", tc, ok, seconds, releases)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	e := Engine{}
+	if e.waitForHeadroom(ctx, func() bool { return false }, func() { t.Fatal("released after cancellation") }) {
+		t.Fatal("ignored cancellation")
+	}
+}
+
 func TestPrecheckPressureCancellation(t *testing.T) {
 	for _, tc := range []struct {
 		a, s       string

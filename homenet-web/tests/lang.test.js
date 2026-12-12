@@ -18,11 +18,23 @@ test('offline bundle preserves every translation, service grouping and SVG byte'
   const { PKG } = require('./paths.js');
   const asset = name => JSON.parse(require('node:fs').readFileSync(
     require('node:path').join(PKG, 'assets', name + '.json'), 'utf8'));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(ctx.HomeNetMessages)), asset('messages'));
   const data = ctx.HomeNetServiceData;
   assert.deepStrictEqual(JSON.parse(JSON.stringify(EN)), asset('en'));
   assert.deepStrictEqual(JSON.parse(JSON.stringify(data.brands)), asset('brands'));
   assert.deepStrictEqual(JSON.parse(JSON.stringify(data.serviceCatalog)),
     asset('services').map(([name, ids]) => [name, ids.split(' ')]));
+});
+
+test('the offline bundle restores the complete stylesheet in source order', () => {
+  const { PKG, WWW } = require('./paths.js');
+  const read = file => require('node:fs').readFileSync(file, 'utf8');
+  const sheet = { cssRules: [], insertRule(rule, i) { this.cssRules.splice(i, 0, rule); } };
+  const c = { TextDecoder, document: { querySelector: () => ({ sheet }) }, HomeNetI18n: { setDict() {} } };
+  require('node:vm').runInNewContext(read(WWW + '/lang-en.js'), c);
+  const normalize = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s/g, '').replace(/;}/g, '}');
+  const loaded = read(WWW + '/app.css') + sheet.cssRules.join('');
+  assert.equal(normalize(loaded), normalize(read(PKG + '/assets/app.css')));
 });
 
 test('dictionary keys == Chinese segments of app.js / api.js / index.html (both directions)', () => {

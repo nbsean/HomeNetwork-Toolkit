@@ -21,7 +21,7 @@
 **HomeNetwork-Toolkit** 让你用**声明式意图**管理 OpenWrt 上的 OpenClash（Mihomo 内核）：只需描述想要的策略与分流，由 `homenet` 编译校验，并以**带快照、探活与自动回滚的事务方式**安全发布到路由器。
 
 > [!IMPORTANT]
-> 本项目适合在低内存 OpenWrt 路由器上自维护 OpenClash 的个人用户。它**不是**代理内核、订阅服务或通用防火墙管理器：既不替代 OpenClash / Mihomo，也**从不修改路由器防火墙规则**（VPS 节点管理只增删自己添加的节点端口规则，包括 Docker 和宿主机节点，不碰 SSH 及其他规则）。
+> 本项目适合在低内存 OpenWrt 路由器上自维护 OpenClash 的个人用户。它**不是**代理内核、订阅服务或通用防火墙管理器：既不替代 OpenClash / Mihomo，也**默认不修改路由器防火墙规则**。开发版的[可选接管组件](docs/homenet-web.md)仅在明确授权后维护专用接口规则（VPS 节点管理只增删自己添加的节点端口规则，包括 Docker 和宿主机节点，不碰 SSH 及其他规则）。
 
 ## ✨ 核心亮点
 
@@ -76,9 +76,9 @@
 
 ```sh
 # 先在路由器确认架构：opkg print-architecture
-opkg install ./homenet_4.1.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.1.0-1_all.ipk \
-  ./luci-app-homenet_4.1.0-1_all.ipk
+opkg install ./homenet_4.2.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.2.0-1_all.ipk \
+  ./luci-app-homenet_4.2.0-1_all.ipk
 ```
 
 > [!TIP]
@@ -87,8 +87,10 @@ opkg install ./homenet_4.1.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # 预演：查看识别出的版本、架构与下载清单
-> sh install-openwrt.sh             # 正式安装（可选：--version v4.1.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
+> sh install-openwrt.sh             # 正式安装（可选：--version v4.2.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
 > ```
+
+如需接管专用 WireGuard 接口，可在支持该组件的版本中添加 `--with-access`。已安装的接管包随脚本升级。普通安装不自动接管接口。详见[接管与撤销](docs/homenet-web.md#专用接口接管-可选-homenet-access)。
 
 - **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件），无额外 IPK 依赖。
 - **`homenet-web`**（推荐）：独立完整控制台，安装后浏览器打开 `http://<路由器 LAN 地址>:8090/`（配置见 [docs/homenet-web.md](docs/homenet-web.md)）。
@@ -100,14 +102,16 @@ opkg install ./homenet_4.1.0-1_aarch64_cortex-a53.ipk \
 需要 Go 1.24+（见 [go.mod](go.mod)，正式版使用 Go 1.26.11 构建）、POSIX `sh`、GNU `tar`（busybox tar 会直接报错）和 `gzip`：
 
 ```sh
-# homenet：以 arm64 为例（x86_64 使用 GOARCH=amd64 GOAMD64=v1）
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false \
-  -ldflags="-s -w" -o ./homenet-arm64 ./cmd/homenet
+# homenet：以 arm64 为例（x86_64 将首个参数改为 amd64，打包架构改为 x86_64）
+sh scripts/build-core.sh arm64 ./homenet-arm64
 sh packaging/homenet/build-ipk.sh aarch64_cortex-a53 ./homenet-arm64 ./ipk
 
 # luci-app-homenet 与 homenet-web（架构无关）
 sh luci-app-homenet/build-ipk.sh ./ipk
 sh homenet-web/build-ipk.sh ./ipk
+
+# 可选的专用接管包，按目标设备架构构建
+sh packaging/homenet-access/build-ipk.sh aarch64_cortex-a53 ./ipk
 ```
 
 设置 `SOURCE_DATE_EPOCH` 可获得可复现产物（默认取最近一次提交时间）。正式 Release 由 `scripts/release-build.sh` 在固定镜像 `golang:1.26.11-bookworm` 中离线构建两次并逐字节比对一致后发布。
@@ -232,7 +236,7 @@ flowchart TD
 |---|---|
 | 快照与回滚 | 存放在 `/root/openclash_backups/openclash-backup-<时间>-<pid>-<8hex>.tar.gz`（附 `.sha256`，权限 `0600`，默认保留 2 份），不写 `/tmp`；失败或收到 `SIGINT/SIGTERM` 自动回滚 |
 | 凭据与脱敏 | `/etc/homenet`、`sec_providers`、Nezha 缓存为 `0700`，凭据文件 `0600` 原子写入并拒绝软链；秘密绝不经命令行参数传递，读接口与 CLI 输出强制经脱敏校验 |
-| 网络边界 | `public` 入站仅允许加密协议并强制三段隔离；`homenet doctor` 检查管理 API 绑定与密钥强度；工具**从不修改路由器防火墙**（VPS 节点管理仅维护带 `homenet:` 标记的端口规则） |
+| 网络边界 | `public` 入站仅允许加密协议并强制三段隔离；`homenet doctor` 检查管理 API 绑定与密钥强度；核心包不修改路由器防火墙，可选接管包仅维护授权接口规则（VPS 节点管理仅维护带 `homenet:` 标记的端口规则） |
 | 仓库红线 | 严禁提交真实 IP、UUID、私钥、订阅链接、面板密码或 PAT；[.gitignore](.gitignore) 与 [validate.yml](.github/workflows/validate.yml) 双重拦截。详见 [SECURITY.md](SECURITY.md) |
 
 ---

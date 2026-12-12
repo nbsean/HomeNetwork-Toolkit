@@ -21,5 +21,25 @@ require('terser').minify('(function(){' + source + 'return tinf_uncompress;})()'
   header + '\nconst tinf_uncompress=' + result.code + '\n'));
 ```
 
+The theme and base layout remain in the blocking app.css. The rest of the
+stylesheet is stored as complete CSS rules in the same compressed data bundle
+and appended to the local stylesheet before rendering. Keep the base layout
+before the first .topbar rule and regenerate both files together.
+
 The English dictionary, decoded SVGs and grouped catalog are compared against
 their source files by `node --test homenet-web/tests/lang.test.js`.
+
+The offline QR encoder, WireGuard client importer and portable YAML generator
+are maintained in qr.js, wireguard.js and client-profile.js here. lang.js
+is the source of the translation runtime. Edit app.js and page-*.js in this directory.
+The SDK uses generated copies of app.js, those pages, qr.js and lang.js in www.
+Run these commands from the repository root on the build host. The final
+command checks the generated JavaScript byte for byte. Never use real keys
+in tests.
+
+```sh
+npm ci --prefix homenet-web/assets --ignore-scripts --no-audit --no-fund
+node homenet-web/assets/build-offline.cjs
+python3 scripts/release-version.py --write-web
+node homenet-web/assets/build-offline.cjs --check
+```

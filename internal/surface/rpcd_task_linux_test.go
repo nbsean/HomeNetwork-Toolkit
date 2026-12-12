@@ -147,7 +147,7 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	var m map[string]map[string]any // T-C V2-1: values may be int / table
-	if err := json.Unmarshal(out, &m); err != nil || len(m) != 31 {
+	if err := json.Unmarshal(out, &m); err != nil || len(m) != 34 {
 		t.Fatalf("list: %s", out)
 	}
 	if m["task_start_rollback"]["snapshot"] != "string" || m["task_status"]["task_id"] != "string" || len(m["task_start_rollback"]) != 1 || len(m["task_status"]) != 1 {
@@ -180,8 +180,11 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		"render_report":    {"task_id": isStr},                                // T-C V2-2
 		"task_start_apply": {"generation_id": isStr, "confirm_window": isStr}, // T-C V2-2
 
-		"inbound_rotate": {"ref": isStr, "protocol": isStr, "ss_cipher": isStr}, // T-C V2-3
-		"inbound_export": {"listener_id": isStr, "endpoint_override": isTable},  // T-C V2-3
+		"inbound_rotate":  {"ref": isStr, "protocol": isStr, "ss_cipher": isStr}, // T-C V2-3
+		"access_grant":    {"label": isStr, "device": isStr, "peer": isStr, "revision": isStr, "lan": isArr},
+		"access_manage":   {"request": isTable},
+		"inbound_network": {"listener_id": isStr},
+		"inbound_export":  {"listener_id": isStr, "endpoint_override": isTable}, // T-C V2-3
 
 		"nezha_status":          {},                                                 // T-C V2-4
 		"task_start_nezha_pull": {},                                                 // T-C V2-4

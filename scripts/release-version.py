@@ -95,8 +95,8 @@ def web_catalog(names):
 CSS = "homenet-web/www/app.css"
 
 
-def pack_css():
-    """Keep selectors, values and strings untouched. Only join complete lines."""
+def compact_css():
+    """Only trim declaration separators, never selectors or quoted values."""
     source = (ROOT / "homenet-web/assets/app.css").read_text(encoding="utf-8")
     lines = [source.splitlines()[0] + "\n"]
     for line in re.sub(r"/\*.*?\*/", "", source, flags=re.S).splitlines():
@@ -111,15 +111,51 @@ def pack_css():
             lines[-1] = lines[-1][:-1]
         if line.endswith(" {"):
             line = line[:-2] + "{"
+        if line.endswith("}") and line.count("{") == 1 and not any(
+                token in line for token in ("'", '"', "url(", "\\")):
+            selector, body = line[:-1].split("{")
+            # Also compact single-line rules. Avoid at-rules and nested blocks.
+            if "}" not in body and not selector.startswith("@"):
+                body = re.sub(r"(^|;)\s*([-a-z]+):\s+", r"\1\2:", body.strip().rstrip(";"))
+                line = selector.rstrip() + "{" + body + "}"
         lines.append(line + ("\n" if line.endswith("}") else ""))
     return "".join(lines).encode()
+
+
+def pack_css():
+    # Keep the theme and initial layout in the blocking stylesheet.
+    return compact_css().split(b".topbar{", 1)[0]
+
+
+def style_rules():
+    """Group complete CSSOM rules, retaining nested media/keyframes blocks."""
+    css = compact_css()[len(pack_css()):].decode()
+    if not css.startswith(".topbar{"):
+        raise SystemExit("Missing CSS split point")
+    rules = []
+    depth = start = 0
+    for match in re.finditer(r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[{}]""", css):
+        if match[0] == "{":
+            depth += 1
+        elif match[0] == "}":
+            depth -= 1
+            if not depth:
+                rules.append(css[start:match.end()].strip())
+                start = match.end()
+    if depth or css[start:].strip():
+        raise SystemExit("Incomplete CSS rule")
+    return rules
 
 
 def pack_web(groups):
     """Only static JSON is compressed. No code generation from service names."""
     assets = ROOT / "homenet-web/assets"
-    data = [json.loads((assets / "en.json").read_bytes()), json.loads(groups),
-            json.loads((assets / "brands.json").read_bytes())]
+    messages = json.loads((assets / "messages.json").read_bytes())
+    en = json.loads((assets / "en.json").read_bytes())
+    # Keep Chinese labels together inside the DEFLATE window.
+    keys = sorted(en)
+    data = [messages, keys, [en[k] for k in keys], json.loads(groups),
+            json.loads((assets / "brands.json").read_bytes()), style_rules()]
     raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
     encoder = zlib.compressobj(9, wbits=-15)
     compressed = encoder.compress(raw) + encoder.flush()

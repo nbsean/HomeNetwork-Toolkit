@@ -64,6 +64,32 @@ func TestPackedCoreVersionReuse(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "core-version"), []byte("malformed"), 0600)
 	check("", "no", 5)
 }
+func TestProbeCacheFirstCLI(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "run")
+	if probeCacheDir(dir, true) != "" {
+		t.Fatal("unexpected cache")
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatal("dry-run wrote a directory")
+	}
+	if probeCacheDir(dir, false) != dir || probeCacheDir(dir, true) != dir {
+		t.Fatal("cache not ready")
+	}
+	if st, err := os.Lstat(dir); err != nil || st.Mode().Perm() != 0700 {
+		t.Fatal("unsafe permissions")
+	}
+	if err := os.Chmod(dir, 0777); err != nil {
+		t.Fatal(err)
+	}
+	if probeCacheDir(dir, false) != "" {
+		t.Fatal("accepted writable cache")
+	}
+	link := filepath.Join(root, "alias")
+	if os.Symlink(root, link) == nil && probeCacheDir(link, false) != "" {
+		t.Fatal("followed symlink")
+	}
+}
 func TestRouterAddrsFailClosed(t *testing.T) {
 	for name, f := range map[string]*fakeRun{
 		"ubus missing": {fail: map[string]bool{"ubus": true}},
@@ -169,6 +195,45 @@ func TestCompileEnvCollectsOnlyWhatIsNeeded(t *testing.T) {
 type tier0Probe struct {
 	cfgs []string
 	code int
+}
+
+type batchProbe struct {
+	cfgs         []string
+	reject, skip bool
+}
+
+func (p *batchProbe) Test(_ context.Context, raw []byte) (int, bool) {
+	p.cfgs = append(p.cfgs, string(raw))
+	if p.skip {
+		return -1, false
+	}
+	if p.reject && strings.Contains(string(raw), "xhttp") {
+		return 1, true
+	}
+	return 0, true
+}
+func TestBatchOutboundChecks(t *testing.T) {
+	fs := []string{"anytls", "ca_sha256", "mlkem", "xhttp"}
+	p := &batchProbe{}
+	caps := probeOutbounds(context.Background(), p, fs)
+	if len(p.cfgs) != 1 || strings.Count(p.cfgs[0], "proxies:\n") != 1 || strings.Count(p.cfgs[0], "MATCH,DIRECT") != 1 {
+		t.Fatal("invalid batch")
+	}
+	for _, f := range fs {
+		entry := strings.Replace(strings.TrimPrefix(outboundProbeCfgs[f], "proxies:\n"), "name: p,", "name: p_"+f+",", 1)
+		if !caps[f] || !strings.Contains(p.cfgs[0], entry) {
+			t.Fatal("missing probe", f)
+		}
+	}
+	p = &batchProbe{reject: true}
+	caps = probeOutbounds(context.Background(), p, fs)
+	if len(p.cfgs) != 5 || caps["xhttp"] || !caps["anytls"] || !caps["ca_sha256"] || !caps["mlkem"] {
+		t.Fatal("incorrect fallback")
+	}
+	p = &batchProbe{skip: true}
+	if probeOutbounds(context.Background(), p, fs) != nil || len(p.cfgs) != 1 {
+		t.Fatal("retried after a skipped probe")
+	}
 }
 
 func TestFeatureProbeLowMemory(t *testing.T) {

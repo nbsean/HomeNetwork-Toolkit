@@ -11,15 +11,15 @@
 <title>HomeNet 控制台</title>
 <link rel="stylesheet" href="app.css">
 </head>
-<body data-theme="argon-light">
+<body class="console" data-theme="argon-light">
 
 <div id="appFrame">
   <div id="appScroll">
     <header class="topbar">
       <div class="topbar-inner">
+        <div class="rail">
         <div class="brand-box">
           <span class="brand-name">HomeNet</span>
-          <span class="pill" id="brandPill"><span class="dot gray"></span>未连接</span>
         </div>
         <nav class="nav-tabs" id="mainNav" aria-label="主导航">
           <a class="nav-tab" data-tab="overview" href="#/overview">概览</a>
@@ -27,7 +27,11 @@
           <a class="nav-tab" data-tab="inbound" href="#/inbound">外部回连</a>
           <a class="nav-tab" data-tab="maintenance" href="#/maintenance">维护与同步</a>
         </nav>
-        <div class="session-box">
+        </div>
+        <h1 id="pageTitle"></h1>
+        <span class="pill" id="brandPill"><span class="dot gray"></span>未连接</span>
+        <button class="btn sm gear" id="prefs" aria-controls="preferences" aria-expanded="false">偏好设置</button>
+        <div class="session-box" id="preferences">
           <label class="sr-only" for="selTheme">界面主题</label>
           <select class="select" id="selTheme" aria-label="界面主题">
             <option value="auto">跟随系统</option>
@@ -47,6 +51,7 @@
 
     <div class="task-banner-wrap" id="taskBannerHost"></div>
     <main class="container" id="viewHost"></main>
+    <aside id="railLinks"></aside>
   </div>
 
   <div id="dirtyBarHost"></div>

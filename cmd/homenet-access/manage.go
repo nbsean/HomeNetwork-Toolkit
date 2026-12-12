@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package main
+
+import (
+	"encoding/json"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
+	"io"
+	"net/netip"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type request struct {
+	Action   string `json:"action"`
+	Device   string `json:"device"`
+	Revision string `json:"revision"`
+	Peer     string `json:"peer"`
+	Confirm  bool   `json:"confirm"`
+}
+
+func summary(ps profiles) map[string]any {
+	active := map[string]string{}
+	for d, p := range ps {
+		active[d] = sum(encode(p))
+	}
+	available := []string{}
+	for _, dev := range strings.Fields(run("wg", "show", "interfaces")) {
+		if len(available) < 16 && nameRX.MatchString(dev) && ps[dev].Kind == "" {
+			available = append(available, dev)
+		}
+	}
+	return map[string]any{"managed": active, "available": available}
+}
+
+func preview(ps profiles, d string, fw4 bool) (profile, map[string]any) {
+	out := map[string]any{"ready": false, "fw4": fw4}
+	var selected profile
+	stage := "zone"
+	err := attempt(func() {
+		need(len(ps) < 16 && ps[d].Kind == "", "interface already managed")
+		for _, path := range []string{"/var/run/homenet-wg/" + d, "/etc/homenet/wg-guard/" + d + ".json"} {
+			need(!exists(path), "legacy guard")
+		}
+		z := isolated(d, fw4)
+		stage = "lan"
+		lan := lanDevice()
+		subnet := addresses(lan)
+		need(lan != d && len(subnet) > 0, "LAN unavailable")
+		stage = "peers"
+		l := adapters["wg"].discover(d)
+		for _, n := range subnet {
+			need(!n.Contains(netip.MustParseAddr(l.Gateway)), "LAN overlap")
+			for h := range l.Peers {
+				need(!n.Contains(netip.MustParseAddr(h)), "LAN overlap")
+			}
+		}
+		stage = "route"
+		selected = profile{"wg", l.Server, lan, map[string]grant{}}
+		next := copyProfiles(ps)
+		next[d] = selected
+		o := observe(next, fw4)
+		o.links[d] = l
+		p, v, fault := o.compile(next, true)
+		need(fault == nil && v[d].Revision == revision(d, selected, l), "route unavailable")
+		stage = "tools"
+		for _, tool := range []string{"iptables-save", "iptables-restore"} {
+			need(fw4 || platform.LookPath(tool) != "", "missing firewall tools")
+		}
+		need(exists("/etc/init.d/homenet-access"), "missing service")
+		readRules(fw4)
+		count := 0
+		for _, r := range p {
+			count += len(r)
+		}
+		out["rules"] = count
+		out["peers"] = len(l.Peers)
+		out["lan"] = lan
+		out["zone"] = z
+		out["revision"] = sum(encode([]any{v[d].Revision, ps, z, fw4, p}))
+		out["ready"] = true
+	})
+	if err != nil {
+		out["reason"] = stage
+	}
+	return selected, out
+}
+func copyProfiles(ps profiles) profiles {
+	next := profiles{}
+	for d, p := range ps {
+		next[d] = p
+	}
+	return next
+}
+func diagnostics(ps profiles, d, h string, fw4 bool) map[string]any {
+	p := ps[d]
+	need(p.Kind == "wg", "not managed")
+	out := map[string]any{"verified": false, "handshake": -1}
+	o := observe(ps, fw4)
+	l := o.device(d, p)
+	need(p.Server == l.Server && l.Peers[h] != "", "unknown peer")
+	for _, line := range strings.Split(run("wg", "show", d, "latest-handshakes"), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 || sum(f[0]) != l.Peers[h] {
+			continue
+		}
+		t, e := strconv.ParseInt(f[1], 10, 64)
+		if e == nil && t > 0 && t <= time.Now().Unix() {
+			out["handshake"] = time.Now().Unix() - t
+		}
+	}
+	out["exit"] = peerExit(h)
+	out["dns"] = o.err == nil && attempt(func() { checkDNS(o.core.DNS) }) == nil
+	out["verified"] = attempt(func() { o.sync(ps, "check", "", fw4) }) == nil
+	out["isolated"] = attempt(func() { isolated(d, fw4) }) == nil
+	return out
+}
+func manage(ps profiles, fw4 bool) string {
+	raw, e := io.ReadAll(io.LimitReader(os.Stdin, 1025))
+	need(e == nil && len(raw) <= 1024, "request size")
+	var u request
+	need(json.Unmarshal(raw, &u) == nil, "request format")
+	if u.Action == "list" {
+		return encode(summary(ps))
+	}
+	d := iface(u.Device)
+	pr := ps[d]
+	switch u.Action {
+	case "hosts":
+		need(pr.Kind == "wg", "not managed")
+		return encode(map[string]any{"hosts": reservations(sections("dhcp", "host"), addresses(pr.LAN))})
+	case "diagnose":
+		return encode(diagnostics(ps, d, u.Peer, fw4))
+	case "preview":
+		_, result := preview(ps, d, fw4)
+		return encode(result)
+	case "activate", "withdraw":
+		need(u.Confirm && u.Revision != "", "confirmation required")
+		next := copyProfiles(ps)
+		action := "enable"
+		if u.Action == "activate" {
+			p, result := preview(ps, d, fw4)
+			need(result["ready"] == true && u.Revision == result["revision"], "stale grant")
+			next[d] = p
+		} else {
+			need(pr.Kind == "wg" && u.Revision == sum(encode(pr)), "stale grant")
+			need(attempt(func() { isolated(d, fw4) }) == nil, "unsafe withdrawal")
+			delete(next, d)
+			action = "disable"
+		}
+		const init = "/etc/init.d/homenet-access"
+		if err := attempt(func() {
+			syncRules(next, action, d, fw4)
+			if len(next) == 0 {
+				run(init, "stop")
+				run(init, "disable")
+			} else if u.Action == "activate" {
+				run(init, "enable")
+				run(init, "start")
+			}
+		}); err != nil {
+			// A failed service operation must not leave newly granted permissions.
+			if attempt(func() {
+				syncRules(ps, "restore", "", fw4)
+				if len(ps) == 0 {
+					if exists(active) {
+						need(os.Remove(active) == nil, "policy rollback")
+					}
+				} else {
+					save(active, encode(ps))
+					run(init, "enable")
+					run(init, "start")
+				}
+			}) != nil {
+				panic("recovery required")
+			}
+			panic(err)
+		}
+		return encode(map[string]bool{"applied": true})
+	}
+	panic("invalid operation")
+}

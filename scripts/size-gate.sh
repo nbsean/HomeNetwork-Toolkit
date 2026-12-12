@@ -11,14 +11,11 @@ ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 . "$ROOT/scripts/size-limits.conf"
 OUT="$1"
 VERSION="${2:-}"
-LDFLAGS="-s -w"
-[ -z "$VERSION" ] || LDFLAGS="$LDFLAGS -X main.version=$VERSION"
 mkdir -p "$OUT"
 echo "== gate 1: stripped static build, both arches (hard limit $GO_BIN_HARD B; arm64 warning line $GO_BIN_WARN_ARM64 B)"
 for arch in amd64 arm64; do
   bin="$OUT/homenet-$arch"
-  ( cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOAMD64=v1 go build -trimpath -buildvcs=false \
-      -ldflags="$LDFLAGS" -o "$bin" ./cmd/homenet )
+  ( cd "$ROOT" && sh scripts/build-core.sh "$arch" "$bin" "$VERSION" )
   sz=$(stat -c%s "$bin")
   echo "linux/$arch stripped size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
   [ "$sz" -le "$GO_BIN_HARD" ] || { echo "FAIL: linux/$arch stripped binary $sz B exceeds the hard limit $GO_BIN_HARD B"; exit 1; }
