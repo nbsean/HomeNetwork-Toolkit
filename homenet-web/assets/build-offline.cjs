@@ -3,10 +3,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const terser = require('terser');
-if (require('terser/package.json').version !== '5.44.1') throw Error('Use terser 5.44.1');
+const pinned = require('./package.json').devDependencies.terser;
+if (require('terser/package.json').version !== pinned) throw Error('Use terser ' + pinned);
 async function build(name, inputs) {
   const sources = inputs.map(f => fs.readFileSync(path.join(__dirname, f), 'utf8'));
-  const result = await terser.minify(sources.join('\n'), {compress: {passes: 2}, mangle: true,
+  const result = await terser.minify(sources.join('\n'), {sourceMap: false, compress: {passes: 2}, mangle: true,
     format: {comments: false, max_line_len: 480, wrap_func_args: true}});
   const text = '/* SPDX-License-Identifier: GPL-3.0-or-later */\n' + result.code + '\n';
   const file = path.join(__dirname, '..', 'www', name);
