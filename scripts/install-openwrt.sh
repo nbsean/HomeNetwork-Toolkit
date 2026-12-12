@@ -160,6 +160,9 @@ proxy_hint() {
 }
 
 curl_github() {
+  asset=$1
+  shift
+  set -- "$@" -o "$asset"
   if [ -n "$CURL_CFG" ]; then
     curl -K "$CURL_CFG" --retry 2 --connect-timeout 15 "$@"
     return $?
@@ -168,18 +171,35 @@ curl_github() {
     curl --retry 2 --connect-timeout 15 "$@"
     return $?
   fi
-  # Switch routes before spending a second full connection timeout.
+  # The retry budget bounds when another attempt starts, not download time.
+  # All callers use -o. Only the asset caller supplies a regular output file.
   if curl --retry 1 --retry-max-time 8 --connect-timeout 8 "$@"; then
     return 0
   else
     direct_rc=$?
   fi
+  # A partially received asset is evidence the direct route worked. Retry
+  # it once from byte zero before switching. Never resume across routes.
+  retried=0
+  case "$direct_rc" in
+    18|28|56|92)
+      if [ -f "$asset" ] && [ -s "$asset" ]; then
+        retried=1
+        echo "Direct download interrupted; retrying the file once from the start ..." >&2
+        if curl --connect-timeout 8 "$@"; then
+          return 0
+        else
+          direct_rc=$?
+        fi
+      fi
+      ;;
+  esac
   if setup_openclash_proxy; then
     echo "Direct GitHub connection failed; retrying via local OpenClash proxy (${PROXY}) ..." >&2
     curl -K "$CURL_CFG" --retry 2 --connect-timeout 15 "$@"
     return $?
   fi
-  if [ "$direct_rc" = 28 ]; then
+  if [ "$retried" = 0 ] && [ "$direct_rc" = 28 ]; then
     curl --connect-timeout 8 "$@"
     return $?
   fi
@@ -192,7 +212,7 @@ resolve_latest_tag() {
     exit 1
   fi
   hdr_file="$(mktemp "${TMPDIR:-/tmp}/homenet-hdr.XXXXXX")"
-  if ! curl_github -fsSI -D "$hdr_file" -o /dev/null "https://github.com/${REPO}/releases/latest"; then
+  if ! curl_github /dev/null -fsSI -D "$hdr_file" "https://github.com/${REPO}/releases/latest"; then
     rm -f "$hdr_file"
     echo "ERROR: failed to resolve latest release tag from GitHub redirect" >&2
     proxy_hint
@@ -280,7 +300,7 @@ fi
 
 download() {
   echo "Downloading $1 ..."
-  if ! curl_github -fsSL "${BASE_URL}/$1" -o "${TMPDIR}/$1"; then
+  if ! curl_github "${TMPDIR}/$1" -fsSL "${BASE_URL}/$1"; then
     echo "ERROR: failed to download $1 from ${BASE_URL}/$1" >&2
     proxy_hint
     exit 1
