@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// node scripts/service-families.cjs path/to/geosite.dat [--stdout|--write]
+// MetaCubeX/meta-rules-dat release/geosite.dat (protobuf GeoSiteList).
+// The release input is pinned in scripts/service-families.lock.json.
+// Domain MRS contains full names and suffixes. Never transfer ownership
+// based on a shared CDN, keyword, or regular expression alone.
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+const b = fs.readFileSync(process.argv[2]);
+function fields(b, cb) {
+  let i = 0;
+  function n() {
+    let x = 0,
+      p = 1;
+    while (i < b.length) {
+      const c = b[i++];
+      x += p * (c & 127);
+      if (c < 128 && Number.isSafeInteger(x)) return x;
+      p *= 128;
+    }
+    throw Error('bad varint');
+  }
+  while (i < b.length) {
+    const k = n(),
+      t = k & 7;
+    if (t === 0) cb(k >> 3, n());
+    else if (t === 2) {
+      const size = n();
+      if (size > b.length - i) throw Error('truncated');
+      cb(k >> 3, b.subarray(i, i + size));
+      i += size;
+    } else throw Error('unsupported wire type ' + t);
+  }
+}
+const catalog = fs.readFileSync(process.argv[4] || 'internal/intent/service_names.txt', 'utf8').trim().split(/\s+/);
+const names = new Set(catalog);
+if (names.size !== catalog.length || catalog.some(id => !/^[a-z0-9][a-z0-9_!.-]*$/.test(id)))
+  throw Error('invalid or duplicate service name');
+const services = new Map();
+let ads;
+fields(b, (_, v) => {
+  let key;
+  const domains = new Set();
+  fields(v, (f, v) => {
+    if (f === 1) key = v.toString().toLowerCase();
+    if (f !== 2) return;
+    let t = 0,
+      x;
+    fields(v, (f, w) => {
+      if (f === 1) t = w;
+      if (f === 2) x = w.toString();
+    });
+    if (t === 2 || t === 3) {
+      if (!x) throw Error('missing domain');
+      domains.add((t === 2 ? '.' : '=') + x);
+    }
+  });
+  if (key === 'category-ads-all') ads = domains;
+  if (names.has(key) && domains.size) {
+    if (services.has(key)) throw Error('duplicate service in source');
+    services.set(key, domains);
+  }
+});
+if (services.size !== names.size) throw Error('incomplete service catalog');
+function covers(domains, x) {
+  if (domains.has(x)) return true;
+  for (
+    let y = x.slice(1);
+    y;
+    y = y.includes('.') ? y.slice(y.indexOf('.') + 1) : ''
+  )
+    if (domains.has('.' + y)) return true;
+  return false;
+}
+const parents = new Map();
+for (const [p, d] of services) {
+  const children = [];
+  for (const [c, s] of services) {
+    if (s.size < d.size && [...s].every((x) => covers(d, x))) children.push(c);
+  }
+  if (children.length) parents.set(p, children.sort());
+}
+const keys = [...parents.keys()].sort();
+function rank(k) {
+  return parents.has(k) ? 1 + Math.max(...parents.get(k).map(rank)) : 0;
+}
+if (keys.some((k) => rank(k) > 2))
+  throw Error('new hierarchy depth; review compiler precedence');
+const rows = keys.map((k) => [k, ...parents.get(k)].join(' ')).join('\n');
+// Keep an exception if removing it could expose a different intermediate rule.
+if (!ads?.size) throw Error('missing ad domains');
+const domestic = new Set(
+  [
+    ...fs
+      .readFileSync('internal/compiler/tables.go', 'utf8')
+      .matchAll(/segDomesticApps, 0, "DOMAIN(-SUFFIX)?,([^,]+),DIRECT"/g),
+  ].map((m) => (m[1] ? '.' : '=') + m[2]),
+);
+if (!domestic.size) throw Error('missing domestic rules');
+const children = new Set([...parents.values()].flat());
+const overlaps = new Map();
+const exact = new Map(),
+  suffix = new Map();
+function index(map, key, id) {
+  if (!map.has(key)) map.set(key, new Set());
+  map.get(key).add(id);
+}
+for (const [id, domains] of [
+  ...services,
+  ['@ads', ads],
+  ['@domestic', domestic],
+]) {
+  for (const value of domains) {
+    index(exact, value.slice(1), id);
+    if (value[0] === '.') index(suffix, value.slice(1), id);
+  }
+}
+function link(a, b) {
+  if (a !== b && children.has(a)) index(overlaps, a, b);
+}
+for (const [host, ids] of exact) {
+  for (
+    let h = host;
+    h;
+    h = h.includes('.') ? h.slice(h.indexOf('.') + 1) : ''
+  ) {
+    const matches = h === host ? ids : suffix.get(h);
+    if (matches)
+      for (const x of ids)
+        for (const y of matches) {
+          link(x, y);
+          link(y, x);
+        }
+  }
+}
+// Parent-child intersections are already represented by the coverage rows.
+const blocks = [];
+for (const id of [...children].sort()) {
+  const partial = [...(overlaps.get(id) || [])].filter(
+    (key) => !parents.get(key)?.includes(id) && !parents.get(id)?.includes(key),
+  );
+  if (partial.length) blocks.push(['!' + id, ...partial.sort()].join(' '));
+}
+const output = rows + '\n' + blocks.join('\n') + '\n';
+const path = 'internal/intent/service_families.txt';
+if (process.argv[3] === '--stdout') process.stdout.write(output);
+else if (!fs.existsSync(path) || fs.readFileSync(path, 'utf8') !== output) {
+  if (process.argv[3] !== '--write') throw Error('out of date: ' + path);
+  fs.writeFileSync(path, output);
+}
+console.error(
+  services.size,
+  'services',
+  keys.length,
+  'parents',
+  crypto.createHash('sha256').update(b).digest('hex'),
+);

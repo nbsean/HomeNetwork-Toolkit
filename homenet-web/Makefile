@@ -13,7 +13,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=homenet-web
-PKG_VERSION:=4.0.4
+PKG_VERSION:=4.1.0
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=HomeNetwork Toolkit
@@ -70,6 +70,8 @@ define Package/homenet-web/install
 	$(INSTALL_DATA) ./root/etc/hotplug.d/iface/90-homenet-web $(1)/etc/hotplug.d/iface/90-homenet-web
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d
 	$(INSTALL_DATA) ./root/usr/share/rpcd/acl.d/homenet-web.json $(1)/usr/share/rpcd/acl.d/homenet-web.json
+	$(INSTALL_DIR) $(1)/usr/share/doc/homenet-web
+	$(INSTALL_DATA) ./assets/NOTICE.md $(1)/usr/share/doc/homenet-web/NOTICE.md
 	$(INSTALL_DIR) $(1)/usr/share/homenet/www
 	$(INSTALL_DATA) ./www/index.html $(1)/usr/share/homenet/www/index.html
 	$(call HomeNetWebStrip,css,app.css)

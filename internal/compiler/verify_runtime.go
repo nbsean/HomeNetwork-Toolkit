@@ -149,6 +149,7 @@ func ErrFindings(err error) []Finding { return compileFindings(err) }
 
 // Discard removes a staged generation that failed the core precheck.
 func Discard(dir string, m Manifest) {
+	dir = PendingDir(dir)
 	if cur, err := Active(dir); err == nil && cur.GenerationID == m.GenerationID {
 		_ = platform.RemoveRegularFile(filepath.Join(dir, activeName))
 	}

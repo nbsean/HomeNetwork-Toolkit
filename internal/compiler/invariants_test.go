@@ -14,7 +14,7 @@ func baseModel(t *testing.T) (*model, expect) {
 	md := mustV4(t, fixtureDoc())
 	p := newPlan(md.Intent.Doc)
 	m := p.build()
-	m.setRules(p.rules(md.Intent.Doc, "")) // PR-DNS: also derives ruleSets + dns
+	m.setRules(p.rules(md.Intent.Doc, ""), false) // PR-DNS: also derives ruleSets + dns
 	if fs := checkModel(m, p.expectOf(), ""); hasFail(fs) {
 		t.Fatalf("base model must be clean: %v", fs)
 	}

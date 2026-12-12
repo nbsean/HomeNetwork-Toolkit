@@ -34,7 +34,7 @@ type dnsModel struct {
 
 // setRules installs the checked rule list and derives the declared
 // rule-sets and the dns section from it.
-func (m *model) setRules(rules []taggedRule) {
+func (m *model) setRules(rules []taggedRule, orderedDNS bool) {
 	for _, r := range rules {
 		m.rules = append(m.rules, r.text)
 	}
@@ -45,10 +45,11 @@ func (m *model) setRules(rules []taggedRule) {
 				m.ruleSets[f[1]] = b
 				continue
 			}
-			m.ruleSets[f[1]] = ruleProviders[f[1]][0]
+			src, _ := providerSource(f[1])
+			m.ruleSets[f[1]] = src[0]
 		}
 	}
-	m.dns = deriveDNS(m)
+	m.dns = deriveDNS(m, orderedDNS)
 }
 
 func suffixed(ups []string, group string) []string {
@@ -63,7 +64,7 @@ func suffixed(ups []string, group string) []string {
 // target in rule order (domain rule-sets only; direct-first targets get the
 // domestic DoH, R5), then the domestic key (R4), each rule-set declared in
 // this compile. The default nameserver follows Proxies with no fallback.
-func deriveDNS(m *model) dnsModel {
+func deriveDNS(m *model, ordered bool) dnsModel {
 	d := dnsModel{present: true, respect: dnsRespectRules, defaultNS: dnsDomestic, proxyServer: dnsDomestic,
 		direct: dnsDomestic, nameserver: suffixed(dnsRemote, dnsDefaultGroup)}
 	for _, k := range dnsSystemKeys {
@@ -73,27 +74,37 @@ func deriveDNS(m *model) dnsModel {
 	for _, s := range dnsDirectSets {
 		inDirect[s] = true
 	}
+	// With service overrides, merge adjacent targets only. Reusing an
+	// earlier target could move a parent ahead of its child's DNS policy.
 	var order []string
-	sets := map[string][]string{}
+	var sets [][]string
+	index := map[string]int{}
 	for _, t := range ruleSetTargets(m.rules) {
+		if inDirect[t[0]] && t[1] != "DIRECT" && t[0] == "bilibili_domain" {
+			delete(inDirect, t[0])
+		}
 		if inDirect[t[0]] || m.ruleSets[t[0]] != "domain" || t[1] == "REJECT" {
 			continue
 		}
-		if sets[t[1]] == nil {
+		i, seen := index[t[1]]
+		if !seen || ordered && i != len(order)-1 {
+			i = len(order)
+			index[t[1]] = i
 			order = append(order, t[1])
+			sets = append(sets, nil)
 		}
-		sets[t[1]] = append(sets[t[1]], t[0])
+		sets[i] = append(sets[i], t[0])
 	}
-	for _, g := range order {
+	for i, g := range order {
 		vals := suffixed(dnsRemote, g)
 		if dnsDirectFirst[g] {
 			vals = dnsDomestic
 		}
-		d.policy = append(d.policy, dnsPolicy{"rule-set:" + strings.Join(sets[g], ","), vals})
+		d.policy = append(d.policy, dnsPolicy{"rule-set:" + strings.Join(sets[i], ","), vals})
 	}
 	var direct []string
 	for _, s := range dnsDirectSets {
-		if m.ruleSets[s] == "domain" {
+		if inDirect[s] && m.ruleSets[s] == "domain" {
 			direct = append(direct, s)
 		}
 	}

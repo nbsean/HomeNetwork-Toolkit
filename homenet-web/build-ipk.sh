@@ -19,7 +19,7 @@
 set -eu
 
 PKG_NAME=homenet-web
-PKG_VERSION=4.0.4
+PKG_VERSION=4.1.0
 PKG_RELEASE=1
 PKG_ARCH=all
 
@@ -30,6 +30,7 @@ MANIFEST="
 0755 etc/init.d/homenet-web root/etc/init.d/homenet-web
 0644 etc/hotplug.d/iface/90-homenet-web root/etc/hotplug.d/iface/90-homenet-web
 0644 usr/share/rpcd/acl.d/homenet-web.json root/usr/share/rpcd/acl.d/homenet-web.json
+0644 usr/share/doc/homenet-web/NOTICE.md assets/NOTICE.md
 0644 usr/share/homenet/www/index.html www/index.html
 0644 usr/share/homenet/www/app.css www/app.css
 0644 usr/share/homenet/www/app.js www/app.js

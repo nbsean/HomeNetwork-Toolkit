@@ -14,6 +14,12 @@ import (
 // engine's atomic 0600 write discipline (exclusive create, never create-wide
 // then chmod).
 
+// SHA256Bytes identifies in-memory data using the same encoding as SHA256File.
+func SHA256Bytes(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
 func randHex(n int) string {
 	b := make([]byte, n)
 	if _, err := rand.Read(b); err != nil {

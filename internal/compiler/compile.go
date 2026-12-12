@@ -68,7 +68,7 @@ func CompileEnv(md Mode, skeleton []byte, env Env) (Validated, error) {
 	m := p.build()
 	m.customSets = customSetBehaviors(doc)
 	rules := p.rules(doc, personalList(doc, md.Vault))
-	m.setRules(rules)
+	m.setRules(rules, len(asMap(doc["service_routes"])) > 0)
 	block, bf := inboundBlock(doc, md.Vault, env, m)
 	if hasFail(bf) {
 		return Validated{}, &CompileError{bf}
@@ -139,7 +139,7 @@ func renderBlock(p *plan, m *model, rules []taggedRule, st *vault.Store, doc map
 	for i, r := range rules {
 		texts[i] = r.text
 	}
-	if err := e.rules(texts, customSetSpecs(doc), st); err != nil {
+	if err := e.rules(texts, customSetSpecs(doc), st, p.pinned); err != nil {
 		return nil, err
 	}
 	e.b.WriteString(block)

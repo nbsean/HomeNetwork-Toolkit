@@ -460,11 +460,17 @@ func EnvCheck(ctx context.Context, run platform.Runner, probe CoreProbe, e *plat
 		}
 	}
 	if !m.has(cCoreMissing) && !lowMem {
-		cx, cancel := context.WithTimeout(ctx, envProbeTimeout)
-		out, _, code, err := run.Run(cx, e.CoreBin, []string{"-v"}, nil)
-		cancel()
-		m.add(cCoreExec, err != nil || code != 0)
-		ver, flavor := ParseCoreVersion(out)
+		var ver, flavor string
+		if probe == nil && root == "" {
+			ver, flavor = syncVersion(ctx, e.CoreBin)
+		}
+		if flavor == "" {
+			cx, cancel := context.WithTimeout(ctx, envProbeTimeout)
+			out, _, code, err := run.Run(cx, e.CoreBin, []string{"-v"}, nil)
+			cancel()
+			m.add(cCoreExec, err != nil || code != 0)
+			ver, flavor = ParseCoreVersion(out)
+		}
 		if m.has(cCoreExec) {
 			ver, flavor = "", u
 		}
@@ -552,12 +558,15 @@ func EnvCheck(ctx context.Context, run platform.Runner, probe CoreProbe, e *plat
 // It returns the env object. A record envRender rejects (e.g. a core path
 // with a control byte) is never written: the corrupt shape and an error.
 func EnvRefresh(e *platform.CLIEnv, probe bool) (string, error) {
+	return EnvRefreshContext(context.Background(), e, probe)
+}
+func EnvRefreshContext(ctx context.Context, e *platform.CLIEnv, probe bool) (string, error) {
 	var p CoreProbe
 	if probe {
 		p = &execProbe{e.CoreBin}
 	}
 	b, _ := platform.ReadRegularFile(e.EnvCheckCache, envCacheMax)
-	a := EnvCheck(context.Background(), platform.ExecRunner{}, p, e, "", strings.SplitN(strings.TrimSuffix(string(b), "\n"), " ", rN), time.Now())
+	a := EnvCheck(ctx, platform.ExecRunner{}, p, e, "", strings.SplitN(strings.TrimSuffix(string(b), "\n"), " ", rN), time.Now())
 	line, ok := envRender(envRecordOf(a), time.Time{})
 	if !ok {
 		return envCorrupt(), os.ErrInvalid

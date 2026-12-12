@@ -325,7 +325,10 @@ func (e *emitter) groups(m *model, p *plan) {
 		if g.typ != "select" {
 			e.kv(4, "url", q(probeURL))
 			e.kv(4, "interval", strconv.Itoa(staggered(p.health, g.name)))
-			e.kv(4, "lazy", "true")
+			// Probe the guard even without traffic so recovery never requires
+			// a client request to wake the group.
+			guarded := (g.name == gAI || g.name == gHQ) && len(g.proxies) > 1 && g.proxies[0] == "REJECT"
+			e.kv(4, "lazy", strconv.FormatBool(!guarded))
 			// B1 anti-avalanche: a probe is abandoned after groupTimeoutMS, and
 			// groupMaxFailed dial failures through the group trigger a forced
 			// health check (Mihomo max-failed-times; it does not mark a member
@@ -408,7 +411,7 @@ func customSetSpecs(doc map[string]any) map[string]customSet {
 	return out
 }
 
-func (e *emitter) rules(rules []string, custom map[string]customSet, st *vault.Store) error {
+func (e *emitter) rules(rules []string, custom map[string]customSet, st *vault.Store, pinned map[string]bool) error {
 	used := map[string]bool{}
 	for _, r := range rules {
 		if f := strings.Split(r, ","); f[0] == "RULE-SET" {
@@ -440,13 +443,22 @@ func (e *emitter) rules(rules []string, custom map[string]customSet, st *vault.S
 			e.kv(4, "interval", cs.interval)
 			continue
 		}
-		src := ruleProviders[n]
+		src, ok := providerSource(n)
+		if !ok {
+			return errCred
+		}
 		e.line(2, n+":")
 		e.kv(4, "type", "http")
 		e.kv(4, "behavior", src[0])
 		e.kv(4, "format", "mrs")
-		e.kv(4, "url", q(ruleProviderBase+src[1]+".mrs"))
-		e.kv(4, "path", q("./rule_provider/"+n+".mrs"))
+		base, cache := ruleProviderBase, n
+		if pinned[n] {
+			rev := strings.TrimSpace(serviceRevision)
+			base = strings.Replace(base, "@meta/", "@"+rev+"/", 1)
+			cache = "hn-" + rev + "-" + n
+		}
+		e.kv(4, "url", q(base+src[1]+".mrs"))
+		e.kv(4, "path", q("./rule_provider/"+cache+".mrs"))
 		e.kv(4, "interval", "86400")
 	}
 	e.line(0, "rules:")
