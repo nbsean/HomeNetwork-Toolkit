@@ -100,6 +100,7 @@
                   ({ all: '探活范围：全部线路', active: '探活范围：常用出口组' }[s] || s) + '</option>').join('') + '</select>'
               : '') +
             '<button type="button" class="btn primary" id="btnProbeNow">立即探活</button>' +
+            (hasCap('network_review')?'<button class="btn" id="networkHealth">网络诊断</button><button class="btn" id="routeLookup">分流查询</button>':'') +
             '<button type="button" class="btn" id="btnToggleAudit">' + (S.auditOpen ? '收起安全审计明细' : '展开安全审计明细') +
               (au.error ? '（不可用）' : ((au.fail || au.warn) ? '（' + [au.fail ? au.fail + ' 项失败' : '', au.warn ? au.warn + ' 项告警' : ''].filter(Boolean).join(' · ') + '）' : '')) +
               /* v2.4.x: the audit result as a badge on the button */
@@ -128,6 +129,7 @@
         else showError(e);
       });
     });
+    if ($('networkHealth')) { H.onClick('networkHealth',H.diagnose); H.onClick('routeLookup',H.lookup); }
     H.onClick('btnToggleAudit', () => { S.auditOpen = !S.auditOpen; render(); });
     const sa = $('btnShowAttr'); if (sa) sa.addEventListener('click', () => openAttribution(S.lastFailure));
     const da = $('btnDismissAttr'); if (da) da.addEventListener('click', () => { S.lastFailure = null; render(); });

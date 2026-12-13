@@ -21,11 +21,13 @@ import (
 
 // SubUpdateState is the task outcome (counts only, never a name or a URL).
 type SubUpdateState struct {
-	Sub     string             `json:"sub"`
-	Result  string             `json:"result"` // ok / failed
-	Reason  string             `json:"reason,omitempty"`
-	PIDSame bool               `json:"pid_same"`
-	After   *runtime.SubStatus `json:"after,omitempty"`
+	Added, Removed int                `json:"-"`
+	Compared       bool               `json:"-"`
+	Sub            string             `json:"sub"`
+	Result         string             `json:"result"` // ok / failed
+	Reason         string             `json:"reason,omitempty"`
+	PIDSame        bool               `json:"pid_same"`
+	After          *runtime.SubStatus `json:"after,omitempty"`
 }
 
 var reSubID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,15}$`)
@@ -56,7 +58,8 @@ func (e *Engine) SubUpdate(ctx context.Context, sub string) (int, SubUpdateState
 		st.Reason = "controller_unreachable"
 		return ExitErr, st
 	}
-	if e.subFind(ctx, id.Cfg, sub) == nil {
+	before, members := e.subFind(ctx, id.Cfg, sub)
+	if before == nil {
 		e.Warn("[sub-update] 运行中的配置里没有订阅 " + sub + "：未更新（先检查并生效）")
 		st.Reason = "unknown_sub"
 		return ExitErr, st
@@ -71,12 +74,13 @@ func (e *Engine) SubUpdate(ctx context.Context, sub string) (int, SubUpdateState
 		st.Reason = "download_failed"
 		e.Warn("[sub-update] 订阅 " + sub + " 更新失败（HTTP " + orDash(code) + "）：订阅地址可能不可达；现有节点保持不变，不会自动重试")
 	}
-	st.After = e.subFind(ctx, id.Cfg, sub)
+	var next runtime.SubMembership
+	st.After, next = e.subFind(ctx, id.Cfg, sub)
 	if st.Result == RefreshOK && st.After != nil {
 		e.Log("[sub-update] 订阅 " + sub + " 已更新：节点 " + strconv.Itoa(st.After.Nodes) + " 个")
 	}
 	after, tok2 := e.settleSample(ctx)
-	st.PIDSame = tok2 == "" && after.PID == id.PID
+	st.PIDSame = tok2 == "" && after.PID == id.PID && after.Ticks == id.Ticks
 	if !st.PIDSame {
 		e.Warn("[sub-update] 更新后代理内核进程变化或不可见（PID " + id.PID + " -> " + after.PID + "）")
 	}
@@ -86,18 +90,10 @@ func (e *Engine) SubUpdate(ctx context.Context, sub string) (int, SubUpdateState
 		}
 		return ExitErr, st
 	}
+	st.Added, st.Removed, st.Compared = members.Changes(next)
 	return ExitOK, st
 }
 
-func (e *Engine) subFind(ctx context.Context, cfg, sub string) *runtime.SubStatus {
-	subs, ok := runtime.ParseSubStatus(e.ctlBody(ctx, cfg, "/providers/proxies"))
-	if !ok {
-		return nil
-	}
-	for i := range subs {
-		if subs[i].ID == sub {
-			return &subs[i]
-		}
-	}
-	return nil
+func (e *Engine) subFind(ctx context.Context, cfg, sub string) (*runtime.SubStatus, runtime.SubMembership) {
+	return runtime.SubSnapshot(e.ctlBody(ctx, cfg, "/providers/proxies"), sub)
 }

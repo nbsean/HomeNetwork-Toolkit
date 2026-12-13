@@ -13,12 +13,15 @@ if [ -n "${BUSYBOX:-}" ]; then
   for app in sh tr sed awk grep sha256sum; do ln -s "$BUSYBOX" "$work/bin/$app"; done
 fi
 for name in homenet_9.8.7-1_x86_64 homenet-web_9.8.7-1_all luci-app-homenet_9.8.7-1_all homenet-access_9.8.7-1_x86_64; do
-  echo "$name" > "$work/assets/$name.ipk"
+  printf 'Package: %s\nInstalled-Size: 4096\n' "$name" > "$work/control"
+  tar -czf "$work/control.tar.gz" -C "$work" ./control
+  tar -czf "$work/assets/$name.ipk" -C "$work" ./control.tar.gz
 done
 (cd "$work/assets" && sha256sum *.ipk > sha256sums)
 cat > "$work/bin/uci" <<'EOF'
 #!/bin/sh
 case "$3" in
+  homenet_web.main.enabled) echo 0 ;;
   homenet_web.main.port) echo 18090 ;;
   *.enable|*.enabled) case "$MODE" in direct_retry|partial_offline) exit 1 ;; esac; echo 1 ;;
   *.mixed_port) echo 7890 ;;
@@ -33,9 +36,13 @@ cat > "$work/bin/opkg" <<'EOF'
 set -eu
 case "$1" in
   print-architecture) echo 'arch x86_64 10' ;;
-  status) [ "$2" = homenet-access ] && [ "$MODE" = upgrade ] && echo 'Status: install user installed' ;;
+  --noaction) [ "$2" = install ]; [ "$MODE" != blocked ] ;;
+  status)
+    if [ "$2" = homenet-access ] && [ "$MODE" = upgrade ];then echo 'Status: install user installed';fi
+    case "$MODE" in protected|oldbad|installfail) echo 'Version: 9.8.7-1';; *) if grep -qx installed "$FIXTURE/events";then echo 'Version: 9.8.7-1';fi;; esac ;;
   install)
     shift
+    if [ "$MODE" = installfail ];then echo failed-install >> "$FIXTURE/events";exit 1;fi
     case "$MODE" in
       upgrade|access) [ "$#" = 4 ] ;;
       *) [ "$#" = 3 ] ;;
@@ -45,6 +52,10 @@ case "$1" in
   *) exit 1 ;;
 esac
 EOF
+for tool in ubus jsonfilter;do
+  printf '%s\n' '#!/bin/sh' 'echo 9.8.7-1' > "$work/bin/$tool"
+  chmod +x "$work/bin/$tool"
+done
 cat > "$work/bin/curl" <<'EOF'
 #!/bin/sh
 set -eu
@@ -87,14 +98,16 @@ if [ "$name" = sha256sums ]; then
   esac
 fi
 if [ "$MODE" = damaged ] && [ "$name" = homenet-access_9.8.7-1_x86_64.ipk ]; then echo damaged >> "$out"; fi
+if [ "$MODE" = oldbad ];then case "$out" in */homenet-recovery.*/*.ipk) echo broken >> "$out";;esac;fi
 if [ "$MODE" = corrupt ] && [ "$name" = homenet-web_9.8.7-1_all.ipk ]; then echo broken >> "$out"; fi
 EOF
 chmod +x "$work/bin/"curl "$work/bin/"uci "$work/bin/"opkg
-for MODE in direct direct_retry fallback unavailable corrupt partial partial_timeout partial_fallback partial_offline manual environment access upgrade minimal duplicate missing damaged; do
+for MODE in direct direct_retry fallback unavailable corrupt partial partial_timeout partial_fallback partial_offline manual environment access upgrade minimal blocked duplicate missing damaged protected oldbad installfail; do
   export MODE
   : > "$work/events"
   status=0
   case "$MODE" in
+    protected|oldbad|installfail) mkdir "$work/$MODE"; sh "$installer" --protect "$work/$MODE" ;;
     access|duplicate|missing|damaged) sh "$installer" --with-access ;;
     minimal) sh "$installer" --no-luci --with-access ;;
     manual) sh "$installer" --proxy openclash ;;
@@ -107,9 +120,16 @@ for MODE in direct direct_retry fallback unavailable corrupt partial partial_tim
     access|upgrade|minimal)
       [ "$status" = 0 ]
       grep -qx installed "$work/events"
-      grep -q ':18090/' "$work/log"
+      grep -q 'remains disabled' "$work/log"
       grep -qx 'direct homenet-access_9.8.7-1_x86_64.ipk' "$work/events"
       if [ "$MODE" = minimal ]; then ! grep -q luci-app "$work/events"; fi ;;
+    protected)
+      [ "$status" = 0 ]
+      grep -qx installed "$work/events"
+      (cd "$work/$MODE"/homenet-recovery.* && test -f RECOVER.txt && sha256sum -c sha256sums >/dev/null) ;;
+    oldbad) [ "$status" != 0 ]; ! grep -q 'installed' "$work/events" ;;
+    installfail) [ "$status" != 0 ]; grep -qx failed-install "$work/events"
+      (cd "$work/$MODE"/homenet-recovery.* && test -f RECOVER.txt && sha256sum -c sha256sums >/dev/null) ;;
     direct|direct_retry|fallback|partial|partial_timeout|partial_fallback|manual|environment) [ "$status" = 0 ]; grep -qx installed "$work/events" ;;
     *) [ "$status" != 0 ]; if grep -qx installed "$work/events"; then exit 1; fi ;;
   esac

@@ -3,6 +3,10 @@
 package compiler
 
 import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"io"
 	"slices"
 	"strings"
 )
@@ -76,16 +80,71 @@ func geositeCategories(dat []byte, want []string) map[string][]domainMatcher {
 }
 
 func readCategories(dat []byte, want []string, maxSite int) map[string][]domainMatcher {
+	out, accept := categoryReader(want)
+	pbFields(dat, func(num uint64, wt byte, site []byte, _ uint64) bool {
+		if num == 1 && wt == 2 && (maxSite == 0 || len(site) <= maxSite) {
+			accept(site)
+		}
+		return true
+	})
+	return out
+}
+
+// GeoStream must consume a size-bounded stable cache or return false.
+type GeoStream func(func(io.Reader) bool) bool
+
+const smallSite = 96 << 10
+
+// Never retain the entire GeoSite file on a small router. Only targeted
+// inspection scans oversized categories, and unstable reads discard all hits.
+func streamMatches(ctx context.Context, stream GeoStream, want []string, targets []domainMatcher) map[string][]domainMatcher {
+	out, accept := categoryReader(want)
+	filter := newSiteFilter(want, targets)
+	ok := stream(func(src io.Reader) bool {
+		r := bufio.NewReaderSize(src, 32<<10)
+		scratch := make([]byte, smallSite)
+		for {
+			if ctx.Err() != nil {
+				return false
+			}
+			if _, err := r.Peek(1); err != nil {
+				return err == io.EOF
+			}
+			key, err := binary.ReadUvarint(r)
+			if err != nil || key != 10 {
+				return false
+			}
+			size, err := binary.ReadUvarint(r)
+			if err != nil || size > 6<<20 {
+				return false
+			}
+			if size > smallSite {
+				if !filter.large(ctx, r, int(size), scratch, out) {
+					return false
+				}
+				continue
+			}
+			site := scratch[:size]
+			if _, err := io.ReadFull(r, site); err != nil {
+				return false
+			}
+			accept(site)
+		}
+	})
+	if !ok {
+		return map[string][]domainMatcher{}
+	}
+	return out
+}
+
+func categoryReader(want []string) (map[string][]domainMatcher, func([]byte)) {
 	need := map[string][]string{} // country code -> requested keys
 	for _, w := range want {
 		name, _, _ := strings.Cut(strings.ToLower(w), "@")
 		need[name] = append(need[name], strings.ToLower(w))
 	}
 	out := map[string][]domainMatcher{}
-	pbFields(dat, func(num uint64, wt byte, site []byte, _ uint64) bool {
-		if num != 1 || wt != 2 || maxSite > 0 && len(site) > maxSite {
-			return true
-		}
+	return out, func(site []byte) {
 		var code string
 		pbFields(site, func(n uint64, w byte, d []byte, _ uint64) bool {
 			if n == 1 && w == 2 {
@@ -96,19 +155,15 @@ func readCategories(dat []byte, want []string, maxSite int) map[string][]domainM
 		})
 		keys := need[code]
 		if len(keys) == 0 {
-			return true
+			return
 		}
-		var doms [][]byte
-		pbFields(site, func(n uint64, w byte, d []byte, _ uint64) bool {
-			if n == 2 && w == 2 {
-				doms = append(doms, d)
-			}
-			return true
-		})
 		for _, k := range keys {
 			_, attr, hasAttr := strings.Cut(k, "@")
 			ms := []domainMatcher{}
-			for _, d := range doms {
+			pbFields(site, func(field uint64, wire byte, d []byte, _ uint64) bool {
+				if field != 2 || wire != 2 {
+					return true
+				}
 				typ, val, attrs := uint64(0), "", []string{}
 				pbFields(d, func(n uint64, w byte, x []byte, v uint64) bool {
 					switch {
@@ -127,7 +182,7 @@ func readCategories(dat []byte, want []string, maxSite int) map[string][]domainM
 					return true
 				})
 				if hasAttr && !slices.Contains(attrs, attr) {
-					continue
+					return true
 				}
 				kind := byte('?')
 				switch typ {
@@ -139,10 +194,9 @@ func readCategories(dat []byte, want []string, maxSite int) map[string][]domainM
 					kind = 'f'
 				}
 				ms = append(ms, domainMatcher{kind, val})
-			}
+				return true
+			})
 			out[k] = ms
 		}
-		return true
-	})
-	return out
+	}
 }

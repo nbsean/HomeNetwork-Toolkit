@@ -35,6 +35,8 @@ class TestPublishedAudit(unittest.TestCase):
             ctl = archive({"control": (f"Package: {name}\nArchitecture: {arch}\n"
                                        "Version: 9.8.7-1\nLicense: GPL-3.0-or-later\n").encode()})
             payload = {f"usr/share/doc/{name}/" + k: v for k, v in self.licenses.items()}
+            if name == "homenet-web":
+                payload["usr/share/doc/homenet-web/NOTICE.md"]=b"web notice"
             if name == "homenet-access":
                 for path in ("usr/bin/homenet-access", "etc/init.d/homenet-access", "usr/libexec/homenet-access-watch"):
                     payload[path] = b"binary"
@@ -54,6 +56,8 @@ class TestPublishedAudit(unittest.TestCase):
         self.download = dict(files)
 
     def output(self, args):
+        if args == ("git", "show", f"refs/tags/{TAG}:homenet-web/assets/NOTICE.md"):
+            return b"web notice"
         if args[0] == "git":
             for name, content in self.licenses.items():
                 if args == ("git", "show", f"refs/tags/{TAG}:{name}"):
@@ -99,3 +103,16 @@ class TestPublishedAudit(unittest.TestCase):
         self.download["homenet-serve_linux_arm64"] += b"!"
         with self.assertRaisesRegex(ValueError, "homenet-serve_linux_arm64"):
             self.audit()
+
+    def test_secret_path_and_marker_fail_closed(self):
+        check = runpy.run_path(str(SCRIPT))["safe_archive"]
+        for path,content in [("etc/homenet/intent.json",b"{}"),("usr/bin/x",b"ghp_"+b"x"*32),("../x",b"x")]:
+            with tarfile.open(fileobj=io.BytesIO(archive({path:content}))) as payload:
+                with self.assertRaises(ValueError):
+                    check(payload,"fixture")
+
+    def test_wrong_web_notice_with_valid_checksum(self):
+        original=self.output
+        with patch.object(self,"output",lambda args: b"wrong" if args[-1].endswith("NOTICE.md") else original(args)):
+            with self.assertRaisesRegex(ValueError,"notice mismatch"):
+                self.audit()

@@ -65,6 +65,7 @@ type model struct {
 	topIncl   bool // include-all* seen outside proxy-groups
 	listeners []listenerModel
 	subRules  map[string][]string
+	inlineDNS map[string][]string
 	ruleSets  map[string]string // rule-provider name -> behavior
 	// customSets (v1.6.0 PR C): u-<id> -> behavior of the intent rule sets.
 	customSets map[string]string
@@ -501,11 +502,15 @@ func checkRuleOrder(rules []taggedRule) []Finding {
 	var out []Finding
 	last := uint8(0)
 	for i, r := range rules {
-		if r.seg < last || r.seg == 0 || r.seg > segCount {
+		rank := r.seg
+		if rules[0].seg == segSystem {
+			rank = layerRank[r.seg]
+		}
+		if rank < last || rank == 0 || rank > segCount && rules[0].seg != segSystem {
 			out = append(out, Finding{"rule_order", sevFail, "rules." + segName(r.seg)})
 			break
 		}
-		last = r.seg
+		last = rank
 		if (r.seg == segFinal) != (i == len(rules)-1) {
 			out = append(out, Finding{"rule_final", sevFail, "rules.final"})
 			break
@@ -515,6 +520,9 @@ func checkRuleOrder(rules []taggedRule) []Finding {
 }
 
 func segName(s uint8) string {
+	if k := layerStats[s]; k != 0 {
+		s = k
+	}
 	if int(s) < len(segNames) && s > 0 {
 		return segNames[s]
 	}

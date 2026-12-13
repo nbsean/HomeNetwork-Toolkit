@@ -24,7 +24,7 @@ const NOW = '2026-01-01T00:00:00Z';
 const GEN = 'g4-20260101T000000Z-0000000a';
 const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
-  probe_scope: true, smart_toggle: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, service_routes: true, rule_inspection: true, inbound_quick: true, wg_native: true, sub_update: true, vps_discover: true, vps_nodes: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
+  probe_scope: true, smart_toggle: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, service_routes: true, fast_recovery:true, dns_evidence:true, layered_rules:true, network_review:true, rule_inspection: true, inbound_quick: true, wg_native: true, sub_update: true, vps_discover: true, vps_nodes: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 // intent_get enums: the backend's closed value tables (subset used by the console forms)
 const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: ['memconservative', 'standard'],
   rule_profile: ['standard', 'no_adblock', 'minimal'], listener_modes: ['local', 'public'],
@@ -60,6 +60,7 @@ function fixtureIntent() {
     nezha: { enabled: true, panel_ref: 'nz_panel', pat_ref: 'nz_pat', vps_whitelist: [7, 8] }
   });
   if (scn.nezhaOff) d.nezha = { enabled: false, panel_ref: null, pat_ref: null, vps_whitelist: [] };
+  if (scn.unusedNode) d.self_nodes.push({id:'n3',region:'HK',mode:'direct',via:null,node_ref:'node_n3',label:'QA unused'});
   if (scn.roleVia) d.self_nodes[1].via = { role: 'low_cost' }; // v1.6.0: adopted relay nodes use a front role
   if (scn.pins) {
     // A3: two relay nodes in one pool pinned to different relay regions
@@ -118,10 +119,10 @@ function statusBody() {
 }
 
 function secrets() {
-  const m = (ref, type, host) => ({ ref: ref, type: type, configured: true, host_masked: host, fingerprint: '1a2b3c4d5e6f7a8b', updated_at: NOW, in_use_by: [] });
+  const m = (ref, type, host) => ({ ref: ref, type: type, configured: true, host_masked: host, fingerprint: ref==='sub_spare'&&!scn.duplicateSource?'0f1e2d3c':'1a2b3c4d5e6f7a8b', updated_at: NOW, in_use_by: [] });
   return [m('sub_main', 'url', 'q***.invalid'), m('sub_spare', 'url', 'r***.invalid'), m('node_n1', 'node', null), m('node_n2', 'node', null),
     m('nz_panel', 'url', 'p***.invalid'), m('nz_pat', 'token', null), m('in_l1', 'inbound_cred', null), m('old_unused', 'token', null)]
-    .concat(scn.pins ? [m('node_n3', 'node', null)] : []).concat(Object.keys(extraSecrets).map(r => m(r, extraSecrets[r], null)))
+    .concat((scn.pins||scn.unusedNode) ? [m('node_n3', 'node', null)] : []).concat(Object.keys(extraSecrets).map(r => m(r, extraSecrets[r], null)))
     .filter(s => !deleted[s.ref] && (intentDoc || extraSecrets[s.ref])).map(s => Object.assign(s, { in_use_by: JSON.stringify(intentDoc || {}).includes('"' + s.ref + '"') ? ['intent'] : [] }));
 }
 
@@ -294,6 +295,7 @@ function taskStatus(p) {
   if (t.action === 'sub_update') {
     if (scn.subUpdateFail) return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'SUB_UPDATE_FAILED', reason: 'download_failed' }));
     subUpdated[t.sub] = '2026-12-06T14:06:30Z';
+    base.result={added:5,removed:3};
   }
   return env('task_status', Object.assign(base, { state: 'succeeded', exit_code: 0, result_code: 'OK', reason: null,
     generation_id: t.action === 'sync' || t.action === 'apply' ? GEN : null }));
@@ -364,9 +366,9 @@ function homenet(method, p) {
       if (p.plan?.inspect) {
         const { rules, remove } = p.plan;
         if (remove) return env(method, { remaining: rules.length - remove.length, dns_changed: false });
-        return env(method, { inspection: rules.map((x, i) => ({
+        return env(method, { ...(p.plan.compare?{moves:{"@ads":[42,12],openai:[19,20]},dns_changed:true}:{}),inspection: rules.map((x, i) => ({
           index: i + 1, kind: x.disabled ? 'disabled' : x.value === 'api.example.invalid' ? 'conflict' : 'none',
-          matches: x.disabled ? [] : [{ service: 'google-gemini', target: 'AI', count: 2 }]
+          matches: x.disabled ? [] : [{ service: 'google-gemini', target: 'AI', count: 2,full:!!p.plan.layered }]
         })) });
       }
       if (p.plan) {
@@ -384,17 +386,23 @@ function homenet(method, p) {
       }
       return env('service_rules', {available: true, providers: Object.fromEntries(['telegram_domain', 'telegram_ip', 'openai_domain', 'anthropic_domain', 'youtube_domain', 'netflix_domain'].map(k => [k, '2026-12-10T20:15:00Z']))});
     case 'sub_status': return scn.subStatus === 'error' ? biz('sub_status', 'E_CTL_UNREACHABLE') : env('sub_status', subStatus()); /* v2.1.3 */
+    case 'dns_reconnect':return env(method,{closed:1,complete:true});
+    case 'network_review':
+      if(p.dns_probe)return env(method,{dns:{result:'resolved',stale_group:'AI',path:{group:'AI',exit:'policy'}}});
+      return env(method,p.query?{state:'pending',stage:'ready',active:{kind:'DOMAIN',target:'DIRECT'},preview:{kind:'DOMAIN',index:1,target:'AI',dns:'AI',partial:true},live:{hits:0}}:{health:{groups:{p1:'fixture-pool'},nodes:{n1:{alive:true,delay:62},n2:{alive:false,failures:3,front:true}},selected:{p1:'n1'}}});
     case 'access_manage': {
       const q=p.request;
       if (!scn.wgDemo) return biz(method,'E_VALIDATION');
       if (q.action==='list') return env(method,{available:scn.guard?[]:['wg_home'],managed:scn.guard?{wg_home:'v1'}:{}});
       if (q.action==='preview') return env(method,scn.zoneError?{ready:false,reason:'zone'}:{ready:true,peers:2,fw4:true,zone:'wg_safe',lan:'br-lan',rules:37,revision:'v1'});
-      if (q.action==='hosts') return env(method,{hosts:{'192.168.50.10':'NAS','192.168.50.12':'PC'}});
+      if (q.action==='stale') return env(method,{count:scn.stalePeers?1:0,revision:'v1'});
+      if(q.action==='prune')return env(method,{removed:1});
+      if (q.action==='hosts') return env(method,{pins:scn.pinDemo?{'192.168.50.10/32':'pin-fixture'}:{},hosts:{'192.168.50.10':'NAS','192.168.50.12':'PC'}});
       if (q.action==='diagnose') return env(method,{exit:'direct',verified:true,dns:true,isolated:true,handshake:28});
       if (q.confirm && q.revision==='v1') {scn.guard=q.action==='activate';return env(method,{applied:true});}
       return biz(method,'E_VALIDATION');
     }
-    case 'access_grant': return scn.grantStale ? biz(method, 'E_CONFLICT') : env(method, {});
+    case 'access_grant': if(scn.retryGrant){scn.retryGrant=false;return biz(method,'E_VALIDATION');} return scn.grantStale ? biz(method, 'E_CONFLICT') : env(method, {});
     case 'inbound_network':
       if (p.listener_id) return env(method, { available: true, observed: !!scn.entrySeen });
       return env(method, scn.wgDemo ? {wg:[Buffer.alloc(32, 9).toString('base64')], managed: scn.guard ? {[Buffer.alloc(32, 9).toString('base64')]:JSON.stringify({device:'wg_home',revision:'v1',gateway:'10.2.3.1',clients:{'10.2.3.2':['192.0.2.0/24'],'10.2.3.3':[]}})} : {}, probeHost:'www.baidu.com'} : scn.entryNet || { available: true, addresses: ['2001:db8::5'], ddns: { 'home.example.invalid': true }, ports: [24443, 24444] });

@@ -6,20 +6,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/accesspolicy"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/redact"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
 // Cross-field rules of the schema table (post hooks) and value checks that
 // need more than a type, range or closed set.
-
-// privateNets are the only ranges tunnels, lan_allow and local listeners may
-// use.
-var privateNets = []netip.Prefix{
-	netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"),
-	netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("fc00::/7"),
-}
 
 var (
 	publicProtocols = map[string]bool{"ss2022": true, "anytls": true, "trojan": true, "vless-reality": true}
@@ -212,6 +205,9 @@ func PublicRuleSetURL(s string) bool {
 	return true
 }
 func postRule(v *validator, p string, m, out map[string]any) {
+	if _, ok := out["priority"]; ok && out["late"] == true {
+		v.add(join(p, "priority"), vault.CodeConflict)
+	}
 	t, tok := out["type"].(string)
 	if s, ok := out["value"].(string); ok && tok && t == "RULE-SET" {
 		if !v.sets[setRuleSet][s] {
@@ -390,14 +386,7 @@ func regexOK(s string) bool {
 	return err == nil
 }
 
-func withinPrivate(p netip.Prefix) bool {
-	for _, n := range privateNets {
-		if n.Bits() <= p.Bits() && n.Contains(p.Addr()) {
-			return true
-		}
-	}
-	return false
-}
+func withinPrivate(p netip.Prefix) bool { return accesspolicy.Private(p) }
 
 // cidrValue parses a CIDR (or a bare address as a host prefix) inside the
 // private ranges, in canonical form; record also keeps it as a tunnel

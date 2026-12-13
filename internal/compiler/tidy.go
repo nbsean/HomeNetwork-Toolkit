@@ -144,8 +144,7 @@ type tidyRule struct {
 
 func tidyRules(pl *TidyPlan, in TidyInput) {
 	doc := pl.Doc
-	p := newPlan(doc)
-	tagged := p.rules(doc, "")
+	tagged, _ := inspectRows(doc)
 	// GeoSite categories needed: GEOSITE rules and built-in rule sets.
 	var want []string
 	for _, t := range tagged {
@@ -160,25 +159,10 @@ func tidyRules(pl *TidyPlan, in TidyInput) {
 		}
 	}
 	geo := geositeCategories(in.GeoSite, want)
-	// map emitted custom rules back to custom_rules indexes (quicReject and
-	// innerDownload are first; disabled rules are not emitted; late ones keep their order).
 	cust := asList(doc["custom_rules"])
-	textIdx := map[string][]int{}
-	for i, r := range cust {
-		m := asMap(r)
-		if m["disabled"] == true {
-			continue
-		}
-		t := customRule(m)
-		textIdx[t] = append(textIdx[t], i)
-	}
 	var eff []tidyRule
-	for _, t := range tagged[2:] { // rule 0 (QUIC) and the inner download rule
-		ci := -1
-		if ix := textIdx[t.text]; (t.seg == segCustom || t.seg == segAdblock) && len(ix) > 0 {
-			ci, textIdx[t.text] = ix[0], ix[1:]
-		}
-		eff = append(eff, effRule(t.text, ci, geo, in.Sets))
+	for _, t := range tagged {
+		eff = append(eff, effRule(t.text, t.id-1, geo, in.Sets))
 	}
 	removed := map[int]bool{}
 	for k := len(eff) - 1; k >= 0; k-- {

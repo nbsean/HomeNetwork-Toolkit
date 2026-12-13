@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -296,6 +297,62 @@ func (e *emitter) providers(p *plan, st *vault.Store, subRefs map[string]string)
 	return nil
 }
 
+// Only the selected business group probes its bound pools faster. Keep
+// pool members, provider checks, manual fallback and the weak preset intact.
+func (p *plan) quickCheck(name string) bool {
+	if p.general["network_preset"] == "weak" {
+		return false
+	}
+	for _, s := range sensitiveTable {
+		if name == s.group {
+			cfg := asMap(p.sensitive[s.key])
+			return cfg["fast_recovery"] == true && len(asList(cfg["pools"])) > 0
+		}
+	}
+	return false
+}
+
+type probeSchedule struct {
+	interval        int
+	timeout, failed string
+	lazy            bool
+}
+
+// Share periodic work only if an eager fail-closed group covers exactly
+// the same ordered pools as the fallback group. The latter still verifies
+// its own secondary route while used. Neither proxy list is changed.
+func (p *plan) probeFor(m *model, g group) probeSchedule {
+	guard := (g.name == gAI || g.name == gHQ) && len(g.proxies) > 1 && g.proxies[0] == "REJECT"
+	policy := probeSchedule{staggered(p.health, g.name), groupTimeoutMS, groupMaxFailed, !guard}
+	if !p.quickCheck(g.name) {
+		return policy
+	}
+	policy.interval, policy.failed, policy.lazy = 15, "2", false
+	other := gHQ
+	if g.name == gHQ {
+		policy.interval = 18
+		other = gAI
+	}
+	i, ok := m.gidx[other]
+	if !ok || !p.quickCheck(other) {
+		return policy
+	}
+	strict, backup := g.proxies, m.groups[i].proxies
+	if !guard {
+		strict, backup = backup, strict
+	}
+	if len(strict) < 3 || len(backup) < 2 || strict[0] != "REJECT" || strict[len(strict)-1] != "REJECT" ||
+		backup[len(backup)-1] != gProxies || !slices.Equal(strict[1:len(strict)-1], backup[:len(backup)-1]) {
+		return policy
+	}
+	policy.timeout = "3500"
+	policy.interval = 11
+	if !guard {
+		policy.interval, policy.lazy = 17, true
+	}
+	return policy
+}
+
 func (e *emitter) groups(m *model, p *plan) {
 	e.line(0, "proxy-groups:")
 	for _, g := range m.groups {
@@ -326,21 +383,11 @@ func (e *emitter) groups(m *model, p *plan) {
 		}
 		if g.typ != "select" {
 			e.kv(4, "url", q(probeURL))
-			e.kv(4, "interval", strconv.Itoa(staggered(p.health, g.name)))
-			// Probe the guard even without traffic so recovery never requires
-			// a client request to wake the group.
-			guarded := (g.name == gAI || g.name == gHQ) && len(g.proxies) > 1 && g.proxies[0] == "REJECT"
-			e.kv(4, "lazy", strconv.FormatBool(!guarded))
-			// B1 anti-avalanche: a probe is abandoned after groupTimeoutMS, and
-			// groupMaxFailed dial failures through the group trigger a forced
-			// health check (Mihomo max-failed-times; it does not mark a member
-			// down by itself). 5000 / 5 equal Mihomo's defaults: the keys make
-			// them explicit and stable across cores.
-			// Group-level only: max-failed-times is a group option, and no G2
-			// fixture proves a health-check timeout key on v1.19.2, so the
-			// provider health-check block is left unchanged.
-			e.kv(4, "timeout", groupTimeoutMS)
-			e.kv(4, "max-failed-times", groupMaxFailed)
+			policy := p.probeFor(m, g)
+			e.kv(4, "interval", strconv.Itoa(policy.interval))
+			e.kv(4, "lazy", strconv.FormatBool(policy.lazy))
+			e.kv(4, "timeout", policy.timeout)
+			e.kv(4, "max-failed-times", policy.failed)
 		}
 		if g.typ == "url-test" {
 			e.kv(4, "tolerance", orDefault(p.tolerance, urlTestTolerance))
@@ -413,12 +460,15 @@ func customSetSpecs(doc map[string]any) map[string]customSet {
 	return out
 }
 
-func (e *emitter) rules(rules []string, custom map[string]customSet, st *vault.Store, pinned map[string]bool) error {
+func (e *emitter) rules(rules []string, custom map[string]customSet, st *vault.Store, pinned map[string]bool, inline map[string][]string) error {
 	used := map[string]bool{}
 	for _, r := range rules {
 		if f := strings.Split(r, ","); f[0] == "RULE-SET" {
 			used[f[1]] = true
 		}
+	}
+	for key := range inline {
+		used[key] = true
 	}
 	names := make([]string, 0, len(used))
 	for n := range used {
@@ -427,6 +477,16 @@ func (e *emitter) rules(rules []string, custom map[string]customSet, st *vault.S
 	sort.Strings(names)
 	e.line(0, "rule-providers:")
 	for _, n := range names {
+		if payload, ok := inline[n]; ok {
+			e.line(2, n+":")
+			e.kv(4, "type", "inline")
+			e.kv(4, "behavior", "domain")
+			e.line(4, "payload:")
+			for _, value := range payload {
+				e.line(6, "- "+q(value))
+			}
+			continue
+		}
 		if cs, ok := custom[n]; ok { // v1.6.0 PR C: URL from the vault; v2.1.0: or inline
 			url := cs.url
 			if cs.ref != "" {

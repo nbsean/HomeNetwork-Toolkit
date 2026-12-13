@@ -507,6 +507,9 @@ func (p *plan) rules(doc map[string]any, personal string) []taggedRule {
 		}
 	}
 	p.pinned = map[string]bool{}
+	if p.general["layered_rules"] == true {
+		out = layerRules(out, doc, routes)
+	}
 	return compactServices(out, routes, p.pinned)
 }
 

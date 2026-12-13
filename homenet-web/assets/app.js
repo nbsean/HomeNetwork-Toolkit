@@ -337,7 +337,7 @@
     try { await api.logout(); } catch (_) { /* ignore */ }
     if (S.taskUnsub) { S.taskUnsub(); S.taskUnsub = null; }
     if (H.subPollStop) H.subPollStop();   /* v2.4.5: stop the subscription status poll */
-    S.status = null; S.saved = null; S.draft = null; S.activeTask = null; S.audit = null; S.auditOpen = false;
+    S.nodeDefaults=null; S.changeLog=[]; S.status = null; S.saved = null; S.draft = null; S.activeTask = null; S.audit = null; S.auditOpen = false;
     S.staleDraft = false; S.routesMoreErr = false; S.routesMoreClosed = false; S.rulesOpen = false; S.subReadAt = 0;
     closeModal(); renderTaskBanner(); renderDirtyBar(); lockTaskButtons(); renderSession();
     $('viewHost').innerHTML = ''; $('railLinks').replaceChildren();
@@ -393,24 +393,38 @@
       S.saved = ig.intent;
       S.draft = clone(ig.intent);
       S.enums = ig.enums || {};
-      await loadSide();
+      await loadSide(ig.secrets);
     } catch (e) { showError(e); }
     renderSession();
     render();
   }
-  async function loadSide() {
+  async function loadSide(secrets) {
     const soft = (p, dflt) => p.catch((e) => { if (e && e.code === 'E_AUTH') throw e; return dflt; });
     /* the audit never degrades to an empty (green) list: an error is kept */
     const auditOf = (p) => p.catch((e) => { if (e && e.code === 'E_AUTH') throw e; return { error: (e && e.code) || 'E_UNKNOWN' }; });
     const [au, sn, sl, nz] = await Promise.all([
       auditOf(api.query('audit_v4')), soft(api.query('snapshots'), { items: [] }),
-      soft(api.query('secret_list'), { items: [] }), soft(api.query('nezha_status'), { configured: false, vps: [], lkg_at: '', read_failed: true })
+      secrets || soft(api.query('secret_list'), { items: [] }), soft(api.query('nezha_status'), { configured: false, vps: [], lkg_at: '', read_failed: true })
     ]);
     S.audit = au;
     S.findings = au.findings || [];
     S.generation = au.generation_id || (S.status && S.status.generation_id) || '';
     S.snapshots = sn.items || [];
     S.secrets = sl.items || [];
+    for (const v of nz.vps || []) {
+      const prev = S.nezha?.vps?.find(x=>x.id===v.id);
+      if (!prev?.nodes || !v.nodes || v.status!=='online') continue;
+      const byName=list=>new Map(list.map(n=>[n.name,[n.state,n.protocol,n.port,n.version,n.source].join('/')]));
+      const a=byName(prev.nodes.nodes),b=byName(v.nodes.nodes);
+      const summary={added:[],missing:[],updated:[]};
+      for(const [name,state] of b) {
+        if(!a.has(name))summary.added.push(name);
+        else if(state!==a.get(name))summary.updated.push(name);
+      }
+      for(const name of a.keys())if(!b.has(name))summary.missing.push(name);
+      if(summary.added.length||summary.missing.length||summary.updated.length)v.changes=summary;
+      else if(v.nodes.generated_at===prev.nodes.generated_at)v.changes=prev.changes;
+    }
     S.nezha = nz;
     S.web = hasCap('web_config') ? await soft(api.query('web_config'), null) : null;
     if (hasCap('sub_update')) H.subRecordRead(await soft(api.query('sub_status'), null));
@@ -432,7 +446,7 @@
       /* edits kept over an intent that changed on the router: saving them would overwrite that
          change, so check-and-apply asks first (S.staleDraft) */
       else if (S.saved && prevSaved && diffCount(prevSaved, S.saved) > 0 && S.draft) S.staleDraft = true;
-      await loadSide();
+      await loadSide(ig.secrets);
     } catch (e) { showError(e); }
     if (seq === refreshSeq) { renderSession(); render(); }
   }
@@ -574,11 +588,13 @@
             '<span>' + (busy ? '正在生效，请等待完成…' : '有 <strong>' + n + '</strong> 项修改未生效' + (spof ? ' · <span style="color:var(--amber);">含单点中转风险</span>' : '')) + '</span>' +
           '</div>' +
           '<div class="dirty-actions">' +
+            (n && !busy ? '<button type="button" class="btn sm" id="previewChanges">变更预览</button>' : '') +
             '<button type="button" class="btn sm" id="btnDiscardDraft"' + (busy ? ' disabled' : '') + '>放弃修改</button>' +
             '<button type="button" class="btn primary sm" id="btnValidateApply"' + (busy ? ' disabled' : '') + '>检查并生效</button>' +
           '</div>' +
         '</div>' +
       '</div>';
+    if($('previewChanges'))onClick('previewChanges',H.previewChanges);
     onClick('btnDiscardDraft', () => {
       S.draft = clone(S.saved); S.staleDraft = false; S.routesMoreErr = false; S.routesMoreClosed = false;
       toast('已放弃未生效修改');
@@ -733,7 +749,7 @@
       (async () => {
         try {
           await api.setIntent(clone(d));
-          saved = true; S.saved = clone(d); S.staleDraft = false;
+          H.recordChanges(S.saved,d);saved = true; S.saved = clone(d); S.staleDraft = false;
           const r = await api.startTask('task_start_sync', {});
           unsub = api.subscribeTask(r.task_id, (snap, err) => {
             if (err) { const pe = $('pcErr'); if (pe) pe.innerHTML = errNotice(err); return; }

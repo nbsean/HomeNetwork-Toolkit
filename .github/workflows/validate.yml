@@ -118,19 +118,19 @@ jobs:
 
       - name: Check sensitive content patterns & real UUIDs
         run: |
-          if git grep -nI -E -e '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----' -- ':!.github/workflows/validate.yml' ':!internal/redact/testdata/corpus.txt' ':!internal/redact/redact_test.go'; then
+          if git grep -lI -E -e '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----' -- ':!.github/workflows/validate.yml' ':!internal/redact/testdata/corpus.txt' ':!internal/redact/redact_test.go'; then
             echo "ERROR: Private key header detected!" >&2
             exit 1
           fi
-          if git grep -nI -iE -e '(vless|vmess|trojan|ssr?|hysteria2?|tuic|anytls)://[^[:space:]<]+' -- ':!.github/workflows/validate.yml' ':!internal/redact/testdata/corpus.txt' ':!internal/redact/redact_test.go'; then
+          if git grep -lI -iE -e '(vless|vmess|trojan|ssr?|hysteria2?|tuic|anytls)://[^[:space:]<]+' -- ':!.github/workflows/validate.yml' ':!internal/redact/testdata/corpus.txt' ':!internal/redact/redact_test.go'; then
             echo "ERROR: Proxy protocol URI detected!" >&2
             exit 1
           fi
-          if git grep -nI -E -e '\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})\b' -- ':!.github/workflows/validate.yml' ':!internal/redact/testdata/corpus.txt' ':!internal/redact/redact_test.go'; then
+          if git grep -lI -E -e '\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})\b' -- ':!.github/workflows/validate.yml' ':!internal/redact/testdata/corpus.txt' ':!internal/redact/redact_test.go'; then
             echo "ERROR: Potential API token or GitHub PAT detected!" >&2
             exit 1
           fi
-          if git grep -nI -E -e '\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b' -- ':!.github/workflows/validate.yml' ':!internal/redact/testdata/corpus.txt' ':!internal/redact/redact_test.go'; then
+          if git grep -lI -E -e '\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b' -- ':!.github/workflows/validate.yml' ':!internal/redact/testdata/corpus.txt' ':!internal/redact/redact_test.go'; then
             echo "ERROR: Real UUID literal detected!" >&2
             exit 1
           fi

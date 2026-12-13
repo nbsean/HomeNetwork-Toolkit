@@ -15,10 +15,36 @@ This directory is the one place the clients (`luci-app-homenet`, `homenet-web`) 
 | `service_rules` (read ACL) | Without arguments, reports availability, built-in provider timestamps and domain coverage. With `plan: {profile, target, parent, pools, routes}`, previews conflicts and proposed transfers using IDs only. Neither call changes the intent. |
 | `envelope.schema.json` | the mandatory result envelope (top-level `envelope` on every rpcd reply and CLI JSON document that carries `ok`): `{v: 1, ok, code: "ok" \| E_*, detail_code?, path?}`. Strict (`additionalProperties: false`), closed code sets; also the `state` code set used inside bodies. |
 | `error.schema.json` | the failure reply: `ok:false`, `code`, `envelope`, optional `detail_code`, optional `errors[]{path, code}` |
-| `access_manage` (admin) | Bounded request object. Supports list, preview, activate, withdraw, hosts and diagnose. Activation and withdrawal require confirmation and a fresh revision. |
-| `access_grant` (admin) | Optional label bound to peer identity. Updates one existing managed peer. Requires device, peer, revision from the verified inbound_network view and lan (up to 16 private IPv4 prefixes, empty to revoke). A stale view fails with E_CONFLICT. |
-| `acl-groups.json` | the 34 `homenet` methods in the read / diag / admin groups, per-package group names and package extras (homenet-web: `session` `access` / `destroy` in read; luci: `uci get` on `homenet_web`) |
+| `network_review` (admin) | Local inspection by default. Empty query reports pool health. Explicit dns_probe=true accepts a public domain only, sends an A lookup to the running core and compares encrypted resolver counters. A cache hit or simultaneous activity may preclude attribution. A snapshot: prefix accepts a validated rollback snapshot basename for a read-only comparison. A domain or IP returns a bounded local prediction (preview), the estimate from the running controller's ordered rules (active), and returning connections (live). Missing data stays unknown. Partial estimates can differ from observed traffic. state (applied, pending, drift, unknown) checks saved inputs and the published file against the last applied manifest. stage (ready, stale, none) checks the pending generation. Neither flag implies that a running connection uses that generation. No controller payloads or destinations returned. |
+| `dns_reconnect` (admin) | Requires confirm=true and group AI or HQ_IP. Only the backend can identify and close stale fallback DoH transports after a verified return to a known landing pool. No arbitrary connection IDs, application sessions, persistent changes or global cache flush. |
+| `access_manage` (admin) | Bounded request object. Supports list, preview, activate, withdraw, hosts, stale, prune and diagnose. Activation and withdrawal require confirmation and a fresh revision. |
+| `access_grant` (admin) | Optional pins map selected /32 entries to opaque static reservation tokens. Optional label bound to peer identity. Updates one existing managed peer. Requires device, peer, revision from the verified inbound_network view and lan (up to 16 private IPv4 prefixes, empty to revoke). A stale view fails with E_CONFLICT. |
+| `acl-groups.json` | the 36 `homenet` methods in the read / diag / admin groups, per-package group names and package extras (homenet-web: `session` `access` / `destroy` in read; luci: `uci get` on `homenet_web`) |
 | `uci-homenet_web.json` | `/etc/config/homenet_web` `main`: `port` (default 8090, 1024–65535, reserved 80 / 443 / 9090) and `enabled` (default 1). The file is not called `config.json` because the repository's sensitive-filename guard refuses that name. |
+
+## Layered routing
+
+The optional `general.layered_rules` boolean defaults to false without changing existing documents. The `layered_rules` capability gates the editor. Custom rules accept `priority` values `force`, `normal` and `extra`. A true `late` flag and a priority cannot be combined. Existing early and late rules map to normal and supplemental respectively. With the original order active, supplemental rules use the late slot, and the other two use the early slot.
+
+The existing read-only `service_rules` inspection plan accepts `layered` and `compare` booleans. Comparison returns position pairs in `moves` for the opposite layout and the requested layout, `dns_changed`, findings and a partial flag. Positions start at one, omit personal domains and use zero for an absent rule. A reordered overlap describes a pair of competing rules. A separate earlier rule may still win.
+
+## Optional access helper
+
+The core uses the local `homenet-access` executable. Management requests
+use `manage` with at most 1024 bytes of JSON on stdin. Per-client updates
+use `grant` with at most 4096 bytes. The helper verifies identity and
+revision under its lock. An interface grant takes effect independently
+of a routing draft or rollback. Browser-generated client profiles keep
+their own disconnect choice. Landing-pool fallback remains a separate
+router policy.
+
+The helper can be built and tested separately with
+`go test ./cmd/homenet-access` and
+`sh packaging/homenet-access/build-ipk.sh aarch64_generic /tmp/packages`.
+The package still uses the repository VERSION. The adapter owns discovery,
+identity and handshake reporting. Authorization and fw3/fw4 rendering are
+shared. Only WireGuard is registered. Changes to the JSON contract or
+shared address ranges require integration checks in the core and Web.
 
 ## Schema dialect
 

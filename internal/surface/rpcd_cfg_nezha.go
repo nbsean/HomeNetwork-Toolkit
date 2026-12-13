@@ -59,9 +59,8 @@ func runNezhaStatus(_ map[string]any) map[string]any {
 // discoveredMeta (v2.2.0) is the non-secret summary of the cached discovery
 // export of one VPS: names, regions, protocols, ports and whether each node
 // is already imported. nil when there is none.
-func discoveredMeta(id int, doc map[string]any) map[string]any {
-	e, reject, err := nezha.ReadDiscovered(cfgDir(), id)
-	if err != nil || reject != "" {
+func discoveredMeta(id int, doc map[string]any, e *nezha.Export) map[string]any {
+	if e == nil {
 		return nil
 	}
 	have := map[string]bool{}
@@ -87,13 +86,20 @@ func vpsStatus(st nezha.State, id int, doc map[string]any) map[string]any {
 	if !ok {
 		e = nezha.VPS{VPSID: id, Status: nezha.StatusUnknown, Reason: "never_pulled"}
 	}
-	_, reject, err := nezha.ReadExport(cfgDir(), id)
+	full, reject, err := nezha.ReadExport(cfgDir(), id)
+	var export, disc *nezha.Export
+	if err == nil && reject == "" {
+		export = &full
+	}
+	if d, reject, e := nezha.ReadDiscovered(cfgDir(), id); e == nil && reject == "" {
+		disc = &d
+	}
 	return map[string]any{
 		"vps_id": id, "status": e.Status, "reason": nullable(e.Reason),
 		"last_pull_at": nullable(e.LastPullAt), "last_ok_at": nullable(e.LastOKAt),
-		"export_available": err == nil && reject == "", "export_reject": nullable(e.Reject), "export": exportView(id, e.Export, doc),
-		"discovered": discoveredMeta(id, doc),     // v2.2.0
-		"nodes":      nodesView(id, e.Nodes, doc), // v2.3.0: every node of the VPS (no credential)
+		"export_available": err == nil && reject == "", "export_reject": nullable(e.Reject), "export": exportView(id, e.Export, doc, export),
+		"discovered": discoveredMeta(id, doc, disc),             // v2.2.0
+		"nodes":      nodesView(id, e.Nodes, doc, export, disc), // v2.3.0: every node of the VPS (no credential)
 	}
 }
 
@@ -219,7 +225,7 @@ func plannedIDs(plan []nezha.Planned) []string {
 // router has imported it and from where it can be imported ("export" for
 // HomeNet nodes, "discovered" for third-party ones, "" when neither cache
 // carries it).
-func nodesView(id int, s *nezha.NodesStatus, doc map[string]any) map[string]any {
+func nodesView(id int, s *nezha.NodesStatus, doc map[string]any, export, disc *nezha.Export) map[string]any {
 	if s == nil {
 		return nil
 	}
@@ -232,13 +238,13 @@ func nodesView(id int, s *nezha.NodesStatus, doc map[string]any) map[string]any 
 		}
 	}
 	inExport, inDisc := map[string]bool{}, map[string]bool{}
-	if e, reject, err := nezha.ReadExport(cfgDir(), id); err == nil && reject == "" {
-		for _, n := range e.Nodes {
+	if export != nil {
+		for _, n := range export.Nodes {
 			inExport[n.Name] = true
 		}
 	}
-	if e, reject, err := nezha.ReadDiscovered(cfgDir(), id); err == nil && reject == "" {
-		for _, n := range e.Nodes {
+	if disc != nil {
+		for _, n := range disc.Nodes {
 			inDisc[n.Name] = true
 		}
 	}
@@ -251,9 +257,10 @@ func nodesView(id int, s *nezha.NodesStatus, doc map[string]any) map[string]any 
 		case n.Source == "third" && inDisc[n.Name]:
 			from = "discovered"
 		}
+		nodeID := nezha.NodeID(id, n.Name)
 		list = append(list, map[string]any{"name": n.Name, "protocol": n.Protocol, "port": n.Port, "transport": n.Transport,
 			"shared": n.Shared, "source": n.Source, "engine": n.Engine, "version": n.Version, "state": n.State, "group": n.Group,
-			"actions": n.Actions, "blocked": n.Blocked, "imported": have[nezha.NodeID(id, n.Name)], "import_from": from})
+			"actions": n.Actions, "blocked": n.Blocked, "cert_expires": n.CertExpires, "renew_result": n.RenewResult, "node_id": nodeID, "imported": have[nodeID], "import_from": from})
 	}
 	return map[string]any{"version": s.Version, "generated_at": s.GeneratedAt, "front_port": s.FrontPort, "firewall": s.Firewall,
 		"nodes": list, "groups": s.Groups, "forms": s.Forms}
@@ -262,7 +269,7 @@ func nodesView(id int, s *nezha.NodesStatus, doc map[string]any) map[string]any 
 // exportView (v2.3.2) is the cached export metadata with, per node, whether
 // the router has imported it (the console lists these before the VPS has
 // reported its node list).
-func exportView(id int, e *nezha.ExportMeta, doc map[string]any) any {
+func exportView(id int, e *nezha.ExportMeta, doc map[string]any, full *nezha.Export) any {
 	if e == nil {
 		return nil
 	}
@@ -275,7 +282,7 @@ func exportView(id int, e *nezha.ExportMeta, doc map[string]any) any {
 		}
 	}
 	ports := map[string]string{}
-	if full, reject, err := nezha.ReadExport(cfgDir(), id); err == nil && reject == "" {
+	if full != nil {
 		for _, n := range full.Nodes {
 			ports[n.Name] = n.Fields["port"]
 		}

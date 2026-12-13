@@ -19,6 +19,7 @@ test('offline bundle preserves every translation, service grouping and SVG byte'
   const asset = name => JSON.parse(require('node:fs').readFileSync(
     require('node:path').join(PKG, 'assets', name + '.json'), 'utf8'));
   assert.deepStrictEqual(JSON.parse(JSON.stringify(ctx.HomeNetMessages)), asset('messages'));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(ctx.HomeNetFragments)), asset('markup'));
   const data = ctx.HomeNetServiceData;
   assert.deepStrictEqual(JSON.parse(JSON.stringify(EN)), asset('en'));
   assert.deepStrictEqual(JSON.parse(JSON.stringify(data.brands)), asset('brands'));

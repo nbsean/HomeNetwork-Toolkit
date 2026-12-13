@@ -45,6 +45,36 @@ func snapshotArgs(root string) (ocDir, cfg, landing, hr, rule, secrets string) {
 		filepath.Join(root, "etc/openclash/secrets.yaml")
 }
 
+func TestReadOnlySnapshotReview(t *testing.T) {
+	root, dir := snapshotRootFixture(t)
+	oc := filepath.Join(root, "etc/openclash")
+	cfg := filepath.Join(oc, "config/HomeNet-v4.yaml")
+	if err := os.WriteFile(cfg, []byte("rules: []\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := cmdCreateSnapshot(dir, root, oc, 0, root, cfg)
+	if r.Code != 0 {
+		t.Fatal(r.ErrText)
+	}
+	file := strings.TrimSpace(r.OutText)
+	if err := os.WriteFile(cfg, []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	view := SnapshotReview(dir, file, root)
+	if view["settings"] != "same" || view["policy"] != "replace" {
+		t.Fatal(view)
+	}
+	if b, _ := os.ReadFile(cfg); string(b) != "changed" {
+		t.Fatal("wrote live configuration")
+	}
+	if err := os.WriteFile(file+".sha256", []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if SnapshotReview(dir, file, root) != nil {
+		t.Fatal("unverified snapshot")
+	}
+}
+
 func TestCreateSnapshotWritesManifestAndDigest(t *testing.T) {
 	root, backupDir := snapshotRootFixture(t)
 	ocDir, cfg, landing, hr, rule, secrets := snapshotArgs(root)

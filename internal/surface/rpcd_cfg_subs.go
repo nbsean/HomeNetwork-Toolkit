@@ -34,7 +34,14 @@ func subSignatures() map[string]any {
 
 // subCtlGet is the controller seam (tests): "<body>\n<status>".
 var subCtlGet = func(ctx context.Context, path string) string {
-	cfg := platform.LoadPaths().ResolveAuditConfig()
+	paths := platform.LoadPaths()
+	cfg := paths.ResolveAuditConfig()
+	if path == "/proxies" || path == "/connections" {
+		paths.LoadedConfig = paths.OpenClashDir + "/HomeNet-v4.yaml"
+		if rt := paths.ResolveAuditConfig(); rt != "" {
+			cfg = rt
+		}
+	}
 	if cfg == "" {
 		return ""
 	}
@@ -42,6 +49,16 @@ var subCtlGet = func(ctx context.Context, path string) string {
 	if tok != "" || ep.CtrlConnectHost == "" || ep.CtrlPort < 1 {
 		return ""
 	}
+	return controllerGet(ctx, ep, path)
+}
+
+func controllerGet(ctx context.Context, ep policy.Endpoints, path string) string {
+	return strings.TrimRight(string(controllerBytes(ctx, ep, path, false)), "\n")
+}
+
+// Only the fixed connections/rules pair shares a curl process and one local
+// connection. Keep credentials on stdin and request status per response.
+func controllerBytes(ctx context.Context, ep policy.Endpoints, path string, pair bool) []byte {
 	head := "\n"
 	if ep.Secret != "" {
 		head = "Authorization: Bearer " + ep.Secret + "\n"
@@ -50,10 +67,37 @@ var subCtlGet = func(ctx context.Context, path string) string {
 	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
 		host = "[" + host + "]"
 	}
-	out, _, _, _ := platform.ExecRunner{}.Run(ctx, "curl", []string{"-q", "-s", "--connect-timeout", "2", "--max-time", "5",
-		"--noproxy", "*", "--header", "@-", "--write-out", "\n%{http_code}", "--",
-		"http://" + host + ":" + strconv.Itoa(ep.CtrlPort) + path}, []byte(head))
-	return strings.TrimRight(string(out), "\n")
+	args := []string{"-q", "-s", "--connect-timeout", "2", "--max-time", "5",
+		"--noproxy", "*", "--header", "@-", "--write-out", "\n%{http_code}"}
+	if path == "/proxies" || path == "/connections" {
+		args = append(args, "--max-filesize", "2097152")
+	} else if path == "/rules" {
+		args = append(args, "--max-filesize", "1048576")
+	}
+	if strings.HasPrefix(path, "/connections/") {
+		args = append(args, "--request", "DELETE", "--max-filesize", "1024")
+	}
+	base := "http://" + host + ":" + strconv.Itoa(ep.CtrlPort)
+	if strings.HasPrefix(path, "/dns/query?") {
+		// The public domain and bearer token stay off the process command line.
+		if strings.ContainsAny(ep.Secret+base+path, "\r\n") {
+			return nil
+		}
+		args = []string{"-q", "-s", "--connect-timeout", "2", "--max-time", "4", "--noproxy", "*", "--max-filesize", "65536", "--write-out", "\n%{http_code}", "--config", "-"}
+		head = "url = " + strconv.Quote(base+path) + "\n"
+		if ep.Secret != "" {
+			head += "header = " + strconv.Quote("Authorization: Bearer "+ep.Secret) + "\n"
+		}
+	} else if pair {
+		args = append(args, "--write-out", "\n%{http_code}\x1e", "--", base+"/connections", base+"/rules")
+	} else {
+		args = append(args, "--", base+path)
+	}
+	out, _, rc, e := platform.ExecRunner{}.Run(ctx, "curl", args, []byte(head))
+	if e != nil || rc != 0 {
+		return nil
+	}
+	return out
 }
 
 // Only publish update times of built-in service providers.

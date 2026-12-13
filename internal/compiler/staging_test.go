@@ -136,3 +136,47 @@ func TestUCIIPv6Derivation(t *testing.T) {
 		t.Fatal("ipv6 false -> 0")
 	}
 }
+
+func TestGenerationState(t *testing.T) {
+	md := mustV4(t, fixtureDoc())
+	p := Paths{Staging: filepath.Join(t.TempDir(), "v4"), ConfigDir: t.TempDir()}
+	check := func(state, stage string) {
+		t.Helper()
+		if a, b := GenerationState(p, md); a != state || b != stage {
+			t.Fatalf("got %s %s, want %s %s", a, b, state, stage)
+		}
+	}
+	check("unknown", "none")
+	stage := func() Staged {
+		m, err := Stage(p.Staging, mustCompile(t, md))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := VerifyStaged(p.Staging, m.GenerationID, md)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	st := stage()
+	check("unknown", "ready")
+	if err := Promote(st, ConfigPath(p.ConfigDir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkApplied(p.Staging, st); err != nil {
+		t.Fatal(err)
+	}
+	check("applied", "none")
+	st = stage()
+	check("applied", "ready")
+	old := md.SecretsSHA256
+	md.SecretsSHA256 = "changed"
+	check("pending", "stale")
+	md.SecretsSHA256 = old
+	for _, f := range []string{st.Config, ConfigPath(p.ConfigDir)} {
+		if err := os.WriteFile(f, []byte("changed"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("drift", "stale")
+}

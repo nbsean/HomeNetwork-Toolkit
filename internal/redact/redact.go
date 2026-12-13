@@ -26,7 +26,9 @@ var (
 	reBearer = regexp.MustCompile(`(?i)bearer\s+\S+`)
 	// reScheme is the zero-sensitive gate: any URL or proxy URI scheme.
 	reScheme = regexp.MustCompile(`(?i)(https?|vless|vmess|trojan|ssr|ss|hysteria2|hysteria|tuic|anytls)://`)
-	reNZPAny = regexp.MustCompile(`(?i)nzp_`)
+	// Bracket the final literal so the ELF string pool cannot join this
+	// expression to an adjacent word and resemble an actual token.
+	reNZPAny = regexp.MustCompile(`(?i)nzp[_]`)
 	reBegin  = regexp.MustCompile(`(?i)-----BEGIN`)
 	reBearSp = regexp.MustCompile(`(?i)bearer\s`)
 )

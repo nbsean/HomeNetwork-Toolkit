@@ -99,6 +99,25 @@ func Pull(ctx context.Context, s PullSpec) Outcome {
 	}
 	online, listErr := c.serverList(ctx)
 	for _, id := range sortedIDs(s.Whitelist) {
+		// A node-list action concerns one server. Do not spend its deadline
+		// fetching exports from other servers or mark those exports fresh.
+		if s.listTarget != 0 && id != s.listTarget {
+			old, _ := prev.Find(id)
+			old.VPSID, old.ExportFresh = id, false
+			on, visible := online[id]
+			switch {
+			case listErr != "":
+				old.Status, old.Reason, old.Nodes = StatusUnknown, listErr, nil
+			case !visible:
+				old.Status, old.Reason, old.Nodes = StatusUnknown, "not_listed", nil
+			case !on:
+				old.Status, old.Reason, old.Nodes = StatusOffline, "", nil
+			case old.Status == "":
+				old.Status, old.Reason = StatusUnknown, "never_pulled"
+			}
+			st.VPS = append(st.VPS, old)
+			continue
+		}
 		st.VPS = append(st.VPS, c.pullOne(ctx, s, prev, id, online, listErr, stamp))
 	}
 	if ctx.Err() == context.DeadlineExceeded {
@@ -273,6 +292,8 @@ func finish(s PullSpec, prev State, st State, reason string) Outcome {
 		}
 	}
 	switch {
+	case s.listTarget != 0 && fresh == 1:
+		st.ResultCode = ResultOK
 	case len(st.VPS) > 0 && fresh == len(st.VPS):
 		st.ResultCode = ResultOK
 	case fresh > 0:
@@ -309,7 +330,7 @@ func writeExport(etc string, id int, raw []byte) error {
 	if err := ensureCache(etc); err != nil {
 		return err
 	}
-	return platform.WritePrivateFile(ExportFile(etc, id), raw)
+	return platform.WritePrivateIfChanged(ExportFile(etc, id), raw)
 }
 
 func (s PullSpec) logf(line string) {

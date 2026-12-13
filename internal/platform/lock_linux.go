@@ -134,3 +134,18 @@ func probeLockHeld(path string) error {
 		return fmt.Errorf("lock probe: %w", err)
 	}
 }
+
+// LockHeavy serializes inspection, rule conversion and core preflight across
+// processes. Lock the existing config directory without creating a flash file.
+// The config write lock remains independent.
+func LockHeavy(dir string) (*os.File, error) {
+	f, e := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if e != nil {
+		return nil, e
+	}
+	if e = flockExclusiveNB(f); e != nil {
+		f.Close()
+		return nil, e
+	}
+	return f, nil
+}

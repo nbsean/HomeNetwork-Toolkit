@@ -29,12 +29,18 @@ curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetw
 # 1. 预演：确认解析出的版本、架构与下载清单
 sh install-openwrt.sh --dry-run
 
-# 2. 正式安装（可选：--version v4.2.0 / --proxy openclash / --no-luci）
+# 2. 正式安装（可选：--version v4.3.0 / --proxy openclash / --no-luci）
 # 若路由器直连 GitHub 不通且本机已运行 OpenClash，脚本会自动回退走本机代理端口（支持 UCI 认证）
 sh install-openwrt.sh
 ```
 
 可选的 `--with-access` 用于在支持该组件的版本中额外安装专用接口接管包。脚本自动升级已安装的接管包，默认不会新增接管组件。首次使用请先阅读[接口隔离与授权说明](homenet-web.md)。
+
+#### 受保护升级
+
+正式安装前会检查可用内存和可写空间，按包内声明的安装体积加上 2 MiB 余量预留，不抵扣可能位于只读固件中的旧程序。先做依赖预演，安装后再核对版本、RPC、已启用的 Web 和接管状态。未通过时检查输出，不要重复强装。
+
+升级已有设备时可加 `--protect /mnt/private`，指定管理员独占、空间充足、不会通过网络共享的持久目录。该选项会按当前设备已安装的版本取回并校验旧包，另存配置和恢复说明。恢复目录权限为 0700，可能包含私密凭据，不能上传。旧包无法核验时停止升级。若安装或后检失败，先检查恢复目录内的 RECOVER.txt，保留现场；脚本不会自动强制降级或覆盖当前配置。确认升级稳定后请妥善保存或清理恢复集。
 
 ### 方式 B：手动下载 IPK 安装
 
@@ -45,9 +51,9 @@ sh install-openwrt.sh
 # BusyBox 的 sha256sum 不支持 --ignore-missing，先过滤出已下载的三个包再校验
 ARCH=aarch64_cortex-a53
 grep -E " (homenet_3\.0\.2-1_${ARCH}|homenet-web_3\.0\.2-1_all|luci-app-homenet_3\.0\.2-1_all)\.ipk$" sha256sums | sha256sum -c -
-opkg install "./homenet_4.2.0-1_${ARCH}.ipk" \
-  ./homenet-web_4.2.0-1_all.ipk \
-  ./luci-app-homenet_4.2.0-1_all.ipk
+opkg install "./homenet_4.3.0-1_${ARCH}.ipk" \
+  ./homenet-web_4.3.0-1_all.ipk \
+  ./luci-app-homenet_4.3.0-1_all.ipk
 ```
 
 - **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件）。

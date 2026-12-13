@@ -49,7 +49,14 @@ func (m *model) setRules(rules []taggedRule, orderedDNS bool) {
 			m.ruleSets[f[1]] = src[0]
 		}
 	}
-	m.dns = deriveDNS(m, orderedDNS)
+	if len(rules) > 0 && rules[0].seg == segSystem {
+		m.dns, m.inlineDNS = layerDNS(m)
+		for key := range m.inlineDNS {
+			m.ruleSets[key] = "domain"
+		}
+	} else {
+		m.dns = deriveDNS(m, orderedDNS)
+	}
 }
 
 func suffixed(ups []string, group string) []string {
@@ -191,6 +198,16 @@ func readRuleProviders(m *model, n *policy.BoundedNode) bool {
 	m.ruleSets = map[string]string{}
 	for i, k := range n.Keys {
 		m.ruleSets[k] = scalar(get(n.Vals[i], "behavior"))
+		if strings.HasPrefix(k, inlinePrefix) {
+			list, ok := strList(get(n.Vals[i], "payload"))
+			if !ok || len(list) == 0 || m.ruleSets[k] != "domain" || scalar(get(n.Vals[i], "type")) != "inline" {
+				return false
+			}
+			if m.inlineDNS == nil {
+				m.inlineDNS = map[string][]string{}
+			}
+			m.inlineDNS[k] = list
+		}
 	}
 	return true
 }
@@ -238,7 +255,26 @@ func (c *checker) dnsChecks() {
 			targets[t[0]] = t[1]
 		}
 	}
+	if len(c.m.inlineDNS) > 0 {
+		expected, entries := layerDNS(c.m)
+		if dnsSig(d) != dnsSig(expected) || len(entries) != len(c.m.inlineDNS) {
+			c.add("dns_binding", sevFail, "dns.nameserver-policy")
+		}
+		for k, want := range entries {
+			if !sameList(want, c.m.inlineDNS[k]) {
+				c.add("dns_binding", sevFail, "dns.nameserver-policy")
+			}
+		}
+	}
 	for _, p := range d.policy {
+		for _, v := range p.vals {
+			if _, ok := c.dnsTarget(v); !ok {
+				c.add("dns_target", sevFail, "dns.nameserver-policy")
+			}
+		}
+		if _, ok := c.m.inlineDNS[strings.TrimPrefix(p.key, "rule-set:")]; ok {
+			continue
+		}
 		c.dnsPolicyEntry(p, targets)
 	}
 }
@@ -261,11 +297,6 @@ func (c *checker) dnsTarget(v string) (string, bool) {
 
 func (c *checker) dnsPolicyEntry(p dnsPolicy, targets map[string]string) {
 	path := "dns.nameserver-policy"
-	for _, v := range p.vals {
-		if _, ok := c.dnsTarget(v); !ok {
-			c.add("dns_target", sevFail, path)
-		}
-	}
 	names, isSet := strings.CutPrefix(p.key, "rule-set:")
 	if !isSet {
 		if !strings.HasPrefix(p.key, "+.") || len(p.vals) != 1 || p.vals[0] != "system" {
