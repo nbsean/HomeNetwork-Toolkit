@@ -17,3 +17,5 @@ func AccessTime(fi os.FileInfo) time.Time { return fi.ModTime() }
 
 // TryLockFileNoFollow is unavailable off Linux.
 func TryLockFileNoFollow(path string) (*os.File, error) { return nil, errLinuxOnly }
+
+func LockHeavy(dir string) (*os.File, error) { return nil, errLinuxOnly }

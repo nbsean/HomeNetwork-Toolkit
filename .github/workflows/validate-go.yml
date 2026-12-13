@@ -129,13 +129,20 @@ jobs:
         # -timeout 20m: internal/surface alone ran ~600 s under -race (default 10m cap).
         run: CGO_ENABLED=1 go test -race -count=1 -timeout 20m ./...
 
+      - name: Short routing regression and allocation report
+        run: |
+          set -euo pipefail
+          go test ./internal/compiler -run '^$' -bench '^BenchmarkInspectLarge$' -benchmem -benchtime=3x -count=3 | tee "$RUNNER_TEMP/routing.txt"
+          awk '/^BenchmarkInspectLarge/ { n++; for (i=2;i<=NF;i++) { if ($i=="B/op" && $(i-1)>25165824) bad=1; if ($i=="ns/op" && $(i-1)>1000000000) print "::warning::Routing inspection took over 1 s" } } END { if (n!=3 || bad) exit 1 }' "$RUNNER_TEMP/routing.txt"
+          { echo '### Routing performance'; echo '```'; grep '^BenchmarkInspectLarge' "$RUNNER_TEMP/routing.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: external dependency whitelist (<=2 modules, yaml only)
         run: |
           echo "go list -m all:"
-          go list -m all
-          n=$(go list -m all | wc -l)
+          go list -m all | tee "$RUNNER_TEMP/modules"
+          n=$(wc -l < "$RUNNER_TEMP/modules")
           [ "$n" -le 2 ] || { echo "expected at most 2 modules (main + one yaml module), got $n"; exit 1; }
-          bad=$(go list -m all | tail -n +2 | grep -vE '^(go\.yaml\.in/yaml/v3|gopkg\.in/yaml\.v3) v' || true)
+          bad=$(tail -n +2 "$RUNNER_TEMP/modules" | grep -vE '^(go\.yaml\.in/yaml/v3|gopkg\.in/yaml\.v3) v' || true)
           if [ -n "$bad" ]; then
             echo "unapproved external module(s):"; echo "$bad"; exit 1
           fi

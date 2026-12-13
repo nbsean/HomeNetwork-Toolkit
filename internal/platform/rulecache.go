@@ -27,6 +27,22 @@ func ReadInspectionCache(path string, limit int) []byte {
 	return b
 }
 
+// VisitInspectionCache uses the same no-follow, size and revision checks
+// as the buffered path. The visitor must discard results on failure.
+func VisitInspectionCache(path string, limit int, visit func(io.Reader) bool) bool {
+	f, info := openRuleCache(path, limit)
+	if f == nil {
+		return false
+	}
+	defer f.Close()
+	input := io.LimitedReader{R: f, N: info.Size()}
+	if !visit(&input) || input.N != 0 {
+		return false
+	}
+	after, err := f.Stat()
+	return err == nil && SameRevision(info, after)
+}
+
 func openRuleCache(path string, limit int) (*os.File, os.FileInfo) {
 	if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() {
 		return nil, nil

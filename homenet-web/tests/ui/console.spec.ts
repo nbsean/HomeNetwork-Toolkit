@@ -265,7 +265,7 @@ test('ACME status comes from capabilities + node export + renew task result', as
   await expect(page.locator('#acmeState')).toHaveText('未检查');
   await expect(page.locator('#cardAcme')).toContainText('edge.example.invalid');
   await page.locator('.btn-renew').first().click();
-  await page.fill('#rnPat', 'nzp_qa-canary-renew-0123456789');
+  await page.fill('#rnPat', ['nzp', 'qa'.repeat(13)].join('_'));
   await page.click('#rnGo');
   await expect(page.locator('.task-banner')).toContainText('该服务器有其他操作正在进行，请稍后再试');
   await expect(page.locator('#acmeState')).toContainText('该服务器有其他操作正在进行，请稍后再试');
@@ -532,7 +532,7 @@ test('ACME status label says it is this session only', async ({ page }) => {
   await login(page, { hash: '#/maintenance' });
   await expect(page.locator('#acmeScope')).toHaveText('仅展示本次打开页面后的续期记录，刷新后清空');
   await page.locator('.btn-renew').first().click();
-  await page.fill('#rnPat', 'nzp_qa-canary-renew-0123456789');
+  await page.fill('#rnPat', ['nzp', 'qa'.repeat(13)].join('_'));
   await page.click('#rnGo');
   await expect(page.locator('#cardAcme .item-meta').first()).toContainText('本次会话内最近一次续期结果');
 });
@@ -835,6 +835,79 @@ test('Native WireGuard imports only the local single peer and never posts the pr
   expect(calls.some(c=>JSON.stringify(c).includes(key(6)) || JSON.stringify(c).includes(key(5)))).toBe(false);
   expect(calls.some(c=>['secret_set','intent_set','inbound_rotate','inbound_export'].includes(c.m))).toBe(false);
 });
+test('Static device selection binds a checked address; pruning requires confirmation',async ({page})=>{
+  await reset(page,{wgDemo:true,guard:true,pinDemo:true,stalePeers:true});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnWG');
+  await page.click('#wgAccess');
+  await page.selectOption('#wgPeer','1');
+  await page.getByRole('checkbox',{name:/NAS/}).check();
+  await page.click('#wgSave');
+  await page.click('#wgSetup');
+  expect(calls.find(x=>x.m==='access_grant')?.p.pins).toEqual({'192.168.50.10/32':'pin-fixture'});
+  await page.click('#prunePeers');
+  expect(calls.filter(x=>x.p?.request?.action==='prune')).toHaveLength(0);
+  await page.click('#prunePeers');
+  await expect(page.locator('#wgFile')).toBeVisible();
+  expect(calls.find(x=>x.p?.request?.action==='prune')?.p.request.confirm).toBe(true);
+});
+
+test('Batch import is explicit, single-source, and never submits a deployment token',async({page})=>{
+  await login(page,{hash:'#/maintenance'});
+  const calls=homenetCalls(page);
+  await page.click('.batchImport[data-v="7"][data-src="discovered"]');
+  await expect(page.locator('#manyImport')).toBeDisabled();
+  for(const item of await page.locator('#modalBody input[type=checkbox]').all())await item.check();
+  await page.click('#manyImport');
+  await expect.poll(()=>calls.filter(x=>x.m==='nezha_import').length).toBe(1);
+  expect(calls.find(x=>x.m==='nezha_import')?.p).toEqual({vps_id:7,nodes:['ex_vr_9443','ex_vm_38080'],source:'discovered'});
+});
+
+test('Network review separates saved policy, draft and returning connections without saving', async ({page})=>{
+  await reset(page, {wgDemo:true,guard:true});
+  await login(page);
+  const calls=homenetCalls(page);
+  await page.click('#networkHealth');
+  await expect(page.locator('#networkReview')).toContainText('62 ms');
+  await expect(page.locator('#networkReview')).toContainText('连续失败 3');
+  await page.click('#modalCloseBtn');
+  await page.click('#routeLookup');
+  await page.fill('#routeQuery','test.example.org');
+  await page.click('#routeGo');
+  await expect(page.locator('#routeResult')).toContainText('暂无活跃回包');
+  await expect(page.locator('#routeResult')).toContainText('内核规则预计出口');
+  await expect(page.locator('#routeResult')).toContainText('已生成待应用');
+  expect(calls.some(x=>x.p?.dns_probe)).toBe(false);
+  await page.getByRole('button',{name:'实测 DNS'}).click();
+  await expect(page.locator('#routeResult')).toContainText('已解析');
+  await page.getByRole('button',{name:'重建此组 DNS 连接'}).click();
+  expect(calls.some(x=>x.m==='dns_reconnect')).toBe(false);
+  await page.getByRole('button',{name:'确认重建'}).click();
+  await expect(page.locator('#routeResult')).toContainText('已关闭备用解析连接');
+  expect(calls.find(x=>x.m==='dns_reconnect')?.p).toEqual({group:'AI',confirm:true});
+  await page.selectOption('#routeBasis','draft');
+  await page.click('#routeGo');
+  await expect(page.locator('#routeResult')).toContainText('仅部分规则可判定');
+  expect(calls.filter(x=>x.m==='network_review' && x.p.draft)).toHaveLength(1);
+  expect(calls.some(x=>x.m==='intent_set')).toBe(false);
+});
+
+test('Preview lists unsaved changes and VPS naming uses local form data only',async({page})=>{
+  await login(page,{hash:'#/routes'});
+  const calls=homenetCalls(page);
+  await openRoutesMore(page);
+  await page.locator('label.check-pill',{has:page.locator('input[value="weak"]')}).click();
+  await page.click('#previewChanges');
+  await expect(page.locator('#modalBody')).toContainText('常规设置');
+  await page.click('#modalCloseBtn');
+  await page.click('[data-tab=maintenance]');
+  await page.click('.btn-mn-add[data-id="7"]');
+  await page.click('#suggestNode');
+  await expect(page.locator('#mnF_name')).toHaveValue(/^[a-z]{2}_[a-z0-9]+_1$/);
+  expect(calls.some(x=>x.m==='intent_set'||x.m==='task_start_vps_nodes')).toBe(false);
+});
+
 test('WG wizard needs confirmation and supports withdrawal without touching the router draft',async ({page})=>{
   await reset(page,{wgDemo:true});
   await login(page,{hash:'#/inbound'});
@@ -2274,6 +2347,7 @@ test('v2.1.3 subscription status per row (nodes, update time, traffic, expiry wa
   await expect(page.locator('.btn-sub-update[data-id="s2"]')).toBeDisabled();
   await expect(page.locator('.task-banner.ok')).toBeVisible();
   await expect(page.locator('#subSt_s1')).toContainText('节点 92（在线 85）');
+  await expect(page.locator('#subSt_s1')).toContainText('新增 5 · 移出 3');
   const start = sent.filter((x) => x.m === 'task_start_sub_update');
   expect(start).toHaveLength(1);
   expect(start[0].p).toEqual({ sub: 's1' });
@@ -3285,4 +3359,95 @@ test('service membership transfers between groups without changing failover', as
   const doc = await saveAndCapture(page);
   expect(doc.service_routes).toEqual({openai: 'pool:' + id});
   expect(doc.sensitive.ai.fail_closed).toBe(false);
+});
+
+test('Retry after a failed grant keeps the selected reservation pin',async ({page})=>{
+  await reset(page,{wgDemo:true,guard:true,pinDemo:true,retryGrant:true});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnWG');
+  await page.click('#wgAccess');
+  await page.selectOption('#wgPeer','1');
+  await page.getByRole('checkbox',{name:/NAS/}).check();
+  await page.click('#wgSave');
+  await expect(page.locator('#grantMsg')).toContainText('未能确认授权');
+  await page.fill('#wgName','Tablet');
+  await page.click('#wgSave');
+  await expect.poll(()=>calls.filter(c=>c.m==='access_grant').length).toBe(2);
+  for(const c of calls.filter(c=>c.m==='access_grant'))expect(c.p.pins).toEqual({'192.168.50.10/32':'pin-fixture'});
+});
+
+test('Layered routing previews changes before opt-in and offers conflict choices',async ({page})=>{
+  await reset(page,{caps:true});
+  await login(page,{hash:'#/routes'});
+  const calls=homenetCalls(page);
+  await openRules(page);
+  await page.click('#btnOrder');
+  await expect(page.locator('#orderDiff')).toContainText('广告拦截');
+  await page.click('#modalCloseBtn');
+  await expect(page.locator('#btnOrder')).toContainText('原有顺序');
+  await page.click('#btnOrder');
+  await page.click('#orderApply');
+  await expect(page.locator('#btnOrder')).toContainText('分层匹配');
+  await page.click('#btnAddRule');
+  await expect(page.locator('#rulePriority')).toHaveValue('normal');
+  await page.fill('#ruleValue','api.example.invalid');
+  await page.selectOption('#ruleTarget','DIRECT');
+  await expect(page.locator('#ruleDNS')).toContainText('跟随出口');
+  await page.click('#ruleSave');
+  await page.getByRole('button',{name:'设为强制例外'}).click();
+  await expect(page.locator('.rule-row').filter({hasText:'api.example.invalid'}).last()).toContainText('强制');
+  await page.locator('.rule-row').filter({hasText:'api.example.invalid'}).last().locator('.btn-edit-rule').click();
+  await page.selectOption('#rulePriority','normal');
+  await page.click('#ruleSave');
+  await page.getByRole('button',{name:/改用整个服务/}).click();
+  await expect(page.locator('#modalBody')).toContainText('将移除当前域名规则');
+  await page.locator('#modalBody').getByRole('button',{name:'保存到草稿'}).click();
+  await expect(page.locator('.rule-row').filter({hasText:'api.example.invalid'})).toHaveCount(0);
+  await page.click('#btnOrder');
+  await page.click('#orderApply');
+  await expect(page.locator('#btnOrder')).toContainText('原有顺序');
+  expect(calls.some(x=>x.m==='intent_set')).toBe(false);
+});
+
+test('Fast recovery changes only the selected group and keeps its fallback',async({page})=>{
+  await login(page,{hash:'#/routes'});
+  await page.locator('#use_ai .btn-edit-use').click();
+  await expect(page.locator('#useProxy')).toBeChecked();
+  await page.check('#useFast');
+  await page.click('#useSave');
+  const doc=await saveAndCapture(page);
+  expect(doc.sensitive.ai).toMatchObject({fast_recovery:true,fail_closed:false,fallback:'PROXY'});
+  expect(doc.sensitive.hq_ip.fast_recovery).toBeUndefined();
+});
+
+test('Node batch edits are draft-only and protect assigned nodes',async({page})=>{
+  await login(page,{hash:'#/routes'});
+  await page.click('#routesNodesMore>summary');
+  await page.click('#batchNodes');
+  await page.locator('#batchList input').first().check();
+  await page.check('#batchDrop');
+  await expect(page.locator('#batchApply')).toBeDisabled();
+  await page.uncheck('#batchDrop');
+  await page.locator('#batchList input').nth(1).check();
+  await page.fill('#batchName','QA');
+  await page.click('#batchApply');
+  const doc=await saveAndCapture(page);
+  expect(doc.self_nodes.map((v:any)=>v.label)).toEqual(['QA 01','QA 02']);
+  expect(doc.self_pools.map((v:any)=>v.members)).toEqual([['n1'],['n2']]);
+});
+
+test('Duplicate hint and safe unassigned node removal leave other references untouched',async({page})=>{
+  await reset(page,{caps:true,duplicateSource:true,unusedNode:true});
+  await login(page,{hash:'#/routes'});
+  const calls=homenetCalls(page);
+  await expect(page.locator('.sources')).toContainText('疑似重复');
+  await page.click('#routesNodesMore>summary');
+  await page.click('#batchNodes');
+  await page.locator('#batchList input').last().check();
+  await page.check('#batchDrop');
+  await page.click('#batchApply');
+  const doc=await saveAndCapture(page);
+  expect(doc.self_nodes.map((n:any)=>n.id)).toEqual(['n1','n2']);
+  expect(calls.some(c=>['secret_delete','task_start_vps_nodes'].includes(c.m))).toBe(false);
 });

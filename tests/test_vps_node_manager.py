@@ -123,6 +123,22 @@ class TestNodeManager(unittest.TestCase):
             conf = f.read()
         self.assertIn("default 127.0.0.1:1;", conf)
 
+    @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
+    def test_certificate_status_is_public_metadata_only(self) -> None:
+        self.ok("add", "--vps-id", "29", "--proto", "hysteria2", "--name", "h1", "--region", "JP", "--port", "30443")
+        crt = os.path.join(self.r, "etc/homenet-nodes/h1/tls.crt")
+        subprocess.run(["openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1",
+                        "-days","17","-nodes","-subj","/CN=qa.example.invalid","-keyout",os.devnull,
+                        "-out",crt],check=True,capture_output=True)
+        self.ok("list", "--vps-id", "29")
+        x = self.jload("etc/homenet-export/status.v1.json")
+        self.assertGreater(x["nodes"][0]["cert_expires"], 0)
+        self.assertNotIn("qa.example.invalid",json.dumps(x))
+        self.assertNotIn(self.r,json.dumps(x))
+        os.unlink(crt)
+        self.ok("list","--vps-id","29")
+        self.assertNotIn("cert_expires",self.jload("etc/homenet-export/status.v1.json")["nodes"][0])
+
     def test_export_status_and_permissions(self) -> None:
         self.reality()
         self.ok("add", "--vps-id", "29", "--proto", "hysteria2", "--name", "h1", "--region", "JP", "--port", "30443")

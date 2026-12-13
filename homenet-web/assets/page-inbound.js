@@ -367,7 +367,7 @@
     openModal('接口接管',
       '<div class="field"><label class="field-label" for="wgDev">专用 WireGuard 接口</label>' +
       '<select class="select" id="wgDev">' + all.map(d => '<option>' + esc(d) + '</option>').join('') + '</select></div>' +
-      '<div id="wgPlan" role="status"></div>' +
+      '<div id="wgPlan" role="status"></div><div id="staleBox"></div>' +
       '<div id="wgConsent" hidden><label class="check-pill"><input type="checkbox" id="wgSure">已确认范围，并有独立管理通道</label></div>',
       '<button class="btn" id="wgReturn">返回</button><button class="btn primary" id="wgDo" disabled>确认接管</button>');
     const dev = $('wgDev'), plan = $('wgPlan'), go = $('wgDo'), ack = $('wgSure'), back = $('wgReturn');
@@ -376,6 +376,7 @@
     ack.onchange = () => { go.disabled = !revision || !ack.checked; };
     dev.onchange = async () => {
       const ticket = ++version, device = dev.value;
+      $('staleBox').replaceChildren();
       revision = ''; go.disabled = true; ack.checked = false; $('wgConsent').hidden = true;
       const removing = Object.hasOwn(managed, device);
       go.textContent = removing ? '撤销接管' : '确认接管';
@@ -383,6 +384,17 @@
       plan.textContent = '正在检查环境…';
       if (removing) {
         revision = managed[device];
+        manage('stale',device).then(r=>{
+          if(!plan.isConnected||ticket!==version||!r.count)return;
+          $('staleBox').innerHTML='<button class="btn sm" id="prunePeers">清理失效对端（'+Number(r.count)+'）</button>';
+          $('prunePeers').onclick=async()=>{
+            const b=$('prunePeers');
+            if(!b.dataset.sure){b.dataset.sure='1';b.textContent='确认删除失效授权';return;}
+            dev.disabled=b.disabled=go.disabled=ack.disabled=true;
+            try{await H.api.mutate('access_manage',{request:{device,action:'prune',revision:r.revision,confirm:true}});if(b.isConnected)openWG();}
+            catch(e){showError(e);}
+          };
+        }).catch(()=>{});
         plan.innerHTML = '<p class="notice amber">将移除此接口的授权、设备名称和接管规则。原有隧道及密钥保留，访问权限交回基础防火墙。</p>';
       } else {
         try {
@@ -434,6 +446,7 @@
     try {
       const r = await manage('hosts',p.device);
       if (!root.isConnected) return;
+      root.pins = r.pins || {};
       const list = Object.entries(r.hosts || {});
       if (!list.length) { root.textContent = '暂无可选静态绑定，可手动填写网段。'; return; }
       root.innerHTML = list.map(([ip,name]) => '<label class="check-pill"><input type="checkbox" value="' +
@@ -458,7 +471,7 @@
       '</select></div>' +
       '<div class="field"><label class="field-label" for="wgName">设备名称</label><input class="input" id="wgName" maxlength="24" placeholder="iPhone"></div>' +
       '<div class="field"><button type="button" class="btn sm" id="wgProbe">连接诊断</button><div class="field-hint" id="wgHealth" role="status"></div></div>' +
-      '<div class="field"><div class="field-label">固定内网设备</div><div id="wgHosts"></div></div>' +
+      '<div class="field"><div class="field-label">固定内网设备</div><div class="field-hint" id="wgAlert"></div><div id="wgHosts"></div></div>' +
       '<label class="field-label" for="wgNets">允许访问的家庭网段</label>' +
       '<textarea class="input mono" rows="3" id="wgNets" placeholder="192.168.50.10/32"></textarea>' +
       '<div class="field-hint">每行一个 IPv4 私网 CIDR，最多 16 条。留空仅允许上网。</div>' +
@@ -485,6 +498,7 @@
     sel.onchange = () => {
       const p = current();
       name.value = p.labels?.[p.peer] || '';
+      $('wgAlert').textContent=p.suspended?.[p.peer]?.length?'固定地址绑定变化，相关授权已暂停，请核对后重新选择。':'';
       $('wgHealth').replaceChildren();
       $('wgHosts').replaceChildren(document.createElement('div'));
       pickHosts(p,$('wgHosts').firstChild,box);
@@ -498,9 +512,12 @@
         msg.textContent = '请检查网段格式和数量'; return;
       }
       save.disabled = sel.disabled = box.disabled = name.disabled = back.disabled = true;
-      $('wgHosts').replaceChildren();
+      const hosts=$('wgHosts').firstChild, pins=hosts?.pins || {};
+      hosts.inert=true;
       try {
         const update = {device,peer,revision,lan};
+        const picked=Object.fromEntries(lan.filter(n=>pins[n]).map(n=>[n,pins[n]]));
+        if(Object.keys(picked).length) update.pins=picked;
         if (name.value.trim() !== (current().labels?.[peer] || '')) update.label = name.value.trim();
         await H.api.mutate('access_grant', update);
         if (save.isConnected) { toast('授权已更新，请重新导出客户端配置'); openWG(); }
@@ -510,6 +527,7 @@
         if (e.code === 'E_CONFLICT') {
           msg.textContent = '设备或权限已变化，请返回后重新选择';
         } else {
+          hosts.inert=false;
           msg.textContent = '未能确认授权，请返回核对状态和网段';
           name.disabled = sel.disabled = box.disabled = false;
         }
@@ -528,7 +546,8 @@
         if (!status.isConnected || (!data.available?.length && !Object.keys(data.managed||{}).length)) return;
         $('modalFoot').insertAdjacentHTML('afterbegin','<button class="btn sm" id="wgSetup">接口接管</button>');
         $('wgSetup').onclick = () => openSetup(data);
-        if (!info.wg?.length && Object.keys(data.managed||{}).length) status.textContent='接管尚未就绪，请检查接口和分流服务。';
+        if (data.waiting) status.textContent='接管依赖未就绪，正在等待路由或分流服务恢复。';
+        else if (!info.wg?.length && Object.keys(data.managed||{}).length) status.textContent='接管尚未就绪，请检查接口和分流服务。';
       }).catch(()=>{});
       if (!info.wg?.length) {
         status.textContent = '未检测到已启用的 WireGuard。请先在路由器启用服务端并为此设备添加客户端。';

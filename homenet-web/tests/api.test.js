@@ -486,3 +486,32 @@ test('task polling follows visibility, recovers after disconnect and releases li
   assert.equal(timers.size, 0);
   assert.equal(listeners.size, 0);
 });
+
+test('All client modes keep authorized LAN traffic on the home link across fallback choices', () => {
+  const ctx = { window: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(P.WWW, 'qr.js'), 'utf8'), ctx);
+  const profile = { name: 'HomeOnly', node: '', probe: 'https://example.org' };
+  for (const mode of ['smart', 'all', 'pick']) {
+    for (const fallback of [false, true]) {
+      const yaml = ctx.window.portableProfile(profile, mode, fallback, new Set(['telegram']), ['192.168.50.10/32', 'fd00::1/128']);
+      const rules = yaml.split('rules:\n')[1].trim().split('\n').map(s => JSON.parse(s.trim().slice(2)));
+      const home = fallback ? 'HomeNet' : 'HomeOnly';
+      assert.deepStrictEqual(rules.slice(0, 2), [
+        'IP-CIDR,192.168.50.10/32,HomeOnly,no-resolve', 'IP-CIDR6,fd00::1/128,HomeOnly,no-resolve'
+      ]);
+      assert.strictEqual(yaml.includes('"proxies":["HomeOnly","DIRECT"]'), fallback);
+      assert.strictEqual(rules.at(-1), 'MATCH,' + (mode === 'pick' ? 'DIRECT' : home));
+      if (mode === 'pick') assert.ok(rules.includes('GEOSITE,telegram,' + home));
+      if (mode === 'smart') assert.ok(rules.includes('GEOIP,CN,DIRECT'));
+    }
+  }
+});
+
+test('Concurrent status reads share a request without retaining a stale response', async () => {
+  let count=0;
+  const api=load().createApiClient({invoke:async m=>{assert.strictEqual(m,'status');count++;return {ok:true,capabilities:{}};}},{});
+  await Promise.all([api.getStatus(),api.getStatus()]);
+  assert.strictEqual(count,1);
+  await api.getStatus();
+  assert.strictEqual(count,2);
+});

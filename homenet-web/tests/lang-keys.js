@@ -53,9 +53,9 @@ function sourceKeys() {
       for (const k of ctx.HomeNetI18n.keysOf(value)) keys.add(k);
     }
   }
-  const files = [['app.js', 'js'], ['page-overview.js', 'js'], ['page-routes.js', 'js'], ['page-inbound.js', 'js'], ['page-vps.js', 'js'], ['page-maintenance.js', 'js'], ['api.js', 'js'], ['index.html', 'html']];
+  const files = [['review.js', 'js'], ['app.js', 'js'], ['page-overview.js', 'js'], ['page-routes.js', 'js'], ['page-inbound.js', 'js'], ['page-vps.js', 'js'], ['page-maintenance.js', 'js'], ['api.js', 'js'], ['index.html', 'html']];
   for (const [f, kind] of files) {
-    const source = (f === 'app.js' || f.startsWith('page-')) ? path.join(P.PKG, 'assets') : P.WWW;
+    const source = (f === 'app.js' || f === 'api.js' || f === 'review.js' || f.startsWith('page-')) ? path.join(P.PKG, 'assets') : P.WWW;
     for (const p of pieces(fs.readFileSync(path.join(source, f), 'utf8'), kind)) {
       for (const k of ctx.HomeNetI18n.keysOf(p)) keys.add(k);
     }

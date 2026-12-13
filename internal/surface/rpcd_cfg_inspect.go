@@ -2,9 +2,12 @@
 package surface
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"maps"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -14,6 +17,8 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/runtime"
 )
 
 // Use only provider definitions and pools from the validated local intent.
@@ -22,6 +27,10 @@ func inspectPlan(plan map[string]any) map[string]any {
 	for k, v := range plan {
 		switch k {
 		case "inspect", "rules":
+		case "layered", "compare":
+			if _, ok := v.(bool); !ok {
+				return cfgErr(codeInvalidParam)
+			}
 		case "profile":
 			if _, ok := v.(string); !ok {
 				return cfgErr(codeInvalidParam)
@@ -57,6 +66,9 @@ func inspectPlan(plan map[string]any) map[string]any {
 	if profile, ok := plan["profile"].(string); ok {
 		doc["general"].(map[string]any)["rule_profile"] = profile
 	}
+	if layered, ok := plan["layered"].(bool); ok {
+		doc["general"].(map[string]any)["layered_rules"] = layered
+	}
 	res := intent.Validate(doc, st)
 	if len(res.Errors) > 0 {
 		return cfgErr(codeInvalidParam)
@@ -84,9 +96,40 @@ func inspectPlan(plan map[string]any) map[string]any {
 		}
 		return map[string]any{"remaining": len(kept), "dns_changed": compiler.RuleDNSChanged(res.Doc, after.Doc)}
 	}
-	env := platform.LoadCLIEnv()
+	slot, err := platform.LockHeavy(dir)
+	if err != nil {
+		return cfgErr(codeBusy)
+	}
+	defer slot.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
+	low, read, sites := inspectionReader(ctx)
+	rows, partial := compiler.InspectLocalRules(ctx, res.Doc, low, read, sites)
+	if plan["compare"] == true {
+		diff := compiler.OrderPreview(res.Doc, rows)
+		diff["inspection"] = rows
+		diff["partial"] = partial
+		return diff
+	}
+	current, _ := res.Doc["custom_rules"].([]any)
+	same := slices.EqualFunc(saved, current, func(a, b any) bool {
+		// Both inputs have passed the scalar-only custom rule schema.
+		return maps.Equal(a.(map[string]any), b.(map[string]any))
+	})
+	if len(rows) > 0 && same && ctx.Err() == nil {
+		// A cold curl/controller after a reload can take over a second on
+		// low-memory routers. Keep this inside the overall inspection deadline.
+		probe, stop := context.WithTimeout(ctx, 3*time.Second)
+		defer stop()
+		if body, ok := strings.CutSuffix(subCtlGet(probe, "/rules"), "\n200"); ok && len(body) <= 1<<20 {
+			compiler.AttachRuleHits(res.Doc, rows, runtime.ReviewRules([]byte(body)))
+		}
+	}
+	return map[string]any{"inspection": rows, "partial": partial, "low_memory": low}
+}
+
+func inspectionReader(ctx context.Context) (bool, compiler.CacheReader, compiler.GeoStream) {
+	env := platform.LoadCLIEnv()
 	remaining := 16 << 20
 	mem := platform.LoadPaths()
 	free := func() int {
@@ -127,20 +170,167 @@ func inspectPlan(plan map[string]any) map[string]any {
 		remaining -= len(b)
 		return b
 	}
-	rows, partial := compiler.InspectRules(ctx, res.Doc, low, read)
-	current, _ := res.Doc["custom_rules"].([]any)
-	same := slices.EqualFunc(saved, current, func(a, b any) bool {
-		// Both inputs have passed the scalar-only custom rule schema.
-		return maps.Equal(a.(map[string]any), b.(map[string]any))
-	})
-	if len(rows) > 0 && same && ctx.Err() == nil {
-		// A cold curl/controller after a reload can take over a second on
-		// low-memory routers. Keep this inside the overall inspection deadline.
-		probe, stop := context.WithTimeout(ctx, 3*time.Second)
-		defer stop()
-		if body, ok := strings.CutSuffix(subCtlGet(probe, "/rules"), "\n200"); ok && len(body) <= 1<<20 {
-			compiler.AttachRuleHits(res.Doc, rows, []byte(body))
-		}
+	stream := func(visit func(io.Reader) bool) bool {
+		return ctx.Err() == nil && free() >= 24*1024 && platform.VisitInspectionCache(filepath.Join(env.OpenClashDir, "GeoSite.dat"), 6<<20, visit)
 	}
-	return map[string]any{"inspection": rows, "partial": partial, "low_memory": low}
+	return low, read, stream
+}
+
+func runNetworkReview(p map[string]any) map[string]any {
+	probe := p["dns_probe"] == true
+	if probe && (p["draft"] != nil || !intent.PublicDomain(strings.TrimSuffix(strings.ToLower(p["query"].(string)), "."))) {
+		return cfgErr(codeInvalidParam)
+	}
+	if id, ok := strings.CutPrefix(p["query"].(string), "snapshot:"); ok {
+		if !platform.RollbackSnapshotNameOK(id) || p["draft"] != nil {
+			return cfgErr(codeInvalidParam)
+		}
+		env := platform.LoadCLIEnv()
+		dir := platform.LoadPaths().SnapshotDir
+		if dir != env.BackupDir {
+			return cfgErr(codeInvalidParam)
+		}
+		result := policy.SnapshotReview(dir, filepath.Join(dir, id), env.RestoreRoot)
+		if result == nil {
+			return cfgErr(codeValidation)
+		}
+		return map[string]any{"comparison": result}
+	}
+	q := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(p["query"].(string)), "."))
+	if q != "" && !intent.PublicDomain(q) {
+		a, e := netip.ParseAddr(q)
+		if e != nil || a.Zone() != "" {
+			return cfgErr(codeInvalidParam)
+		}
+		q = a.String()
+	}
+	paths := compiler.DefaultPaths()
+	md := compiler.DetectMode(paths.Etc)
+	saved := md.Intent
+	if !md.V4() || !saved.Valid {
+		return cfgErr(codeInvalidParam)
+	}
+	slot, err := platform.LockHeavy(paths.Etc)
+	if err != nil {
+		return cfgErr(codeBusy)
+	}
+	defer slot.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
+	defer cancel()
+	doc := saved.Doc
+	if d, ok := p["draft"].(map[string]any); ok {
+		v := intent.Validate(d, md.Vault)
+		if q == "" || len(v.Errors) > 0 || v.SchemaNew {
+			return cfgErr(codeInvalidParam)
+		}
+		doc = v.Doc
+	}
+	idx := compiler.IndexForReview(saved.Doc)
+	get, _ := reviewController(ctx)
+	if probe {
+		result := runtime.ProbeDNS(idx, q, get)
+		if _, ok := result["stale_group"]; ok {
+			if state, _ := compiler.GenerationState(paths, md); state != "applied" {
+				delete(result, "stale_group")
+			}
+		}
+		return map[string]any{"dns": result}
+	}
+
+	if q == "" {
+		return map[string]any{"health": runtime.ReviewHealth(idx, get("/proxies"))}
+	}
+	state, stage := compiler.GenerationState(paths, md)
+	data, rules := reviewPair(get("pair"))
+	live := runtime.ReviewLive(idx, q, data)
+	observed := runtime.ReviewRules(rules)
+	low, read, sites := inspectionReader(ctx)
+	preview, active := compiler.CompareRoutes(ctx, doc, q, low, read, sites, observed, idx)
+	return map[string]any{"preview": preview, "active": active, "live": live, "low_memory": low, "state": state, "stage": stage}
+}
+
+// Resolve the running controller once, independent of the saved or staged
+// config. Never use a draft, a user-provided endpoint or a CLI shell seam.
+func reviewController(ctx context.Context) (func(string) []byte, func(string) bool) {
+	unavailable := func(string) []byte { return nil }
+	paths := platform.LoadPaths()
+	enough := func() bool {
+		_, avail, _ := paths.Meminfo()
+		kb, _ := strconv.Atoi(avail)
+		return kb >= 24*1024 && ctx.Err() == nil
+	}
+
+	if !enough() {
+		return unavailable, nil
+	}
+	env := platform.LoadCLIEnv()
+	rt, tok := runtime.Locate(ctx, runtime.LocateEnv{OpenClashDir: env.OpenClashDir, CoreBin: env.CoreBin, ProcRoot: paths.ProcDir}, true, "")
+	if tok != "" {
+		return unavailable, nil
+	}
+	ep, tok := policy.ResolveEndpoints(rt.Cfg)
+	if tok != "" || ep.CtrlConnectHost == "" || ep.CtrlPort < 1 {
+		return unavailable, nil
+	}
+	return func(path string) []byte {
+			if !enough() {
+				return nil
+			}
+			if path == "pair" {
+				return controllerBytes(ctx, ep, "/connections", true)
+			}
+			return checkedBody(controllerBytes(ctx, ep, path, false), 2<<20)
+		}, func(id string) bool {
+			return enough() && string(controllerBytes(ctx, ep, "/connections/"+id, false)) == "\n204"
+		}
+}
+
+// RS cannot occur unescaped in JSON. Fail closed on bad framing, and
+// independently verify each HTTP status and decoded input ceiling.
+func checkedBody(b []byte, limit int) []byte {
+	body, ok := bytes.CutSuffix(b, []byte("\n200"))
+	if !ok || len(body) > limit {
+		return nil
+	}
+	return body
+}
+func reviewPair(b []byte) ([]byte, []byte) {
+	conn, rest, ok := bytes.Cut(b, []byte{0x1e})
+	rules, tail, end := bytes.Cut(rest, []byte{0x1e})
+	if !ok || !end || len(tail) != 0 {
+		return nil, nil
+	}
+	return checkedBody(conn, 2<<20), checkedBody(rules, 1<<20)
+}
+
+func runDNSReconnect(p map[string]any) map[string]any {
+	group, _ := p["group"].(string)
+	if p["confirm"] != true || group != "AI" && group != "HQ_IP" {
+		return cfgErr(codeInvalidParam)
+	}
+	paths := compiler.DefaultPaths()
+	md := compiler.DetectMode(paths.Etc)
+	if !md.V4() {
+		return cfgErr(codeValidation)
+	}
+	state, _ := compiler.GenerationState(paths, md)
+	if state != "applied" {
+		return cfgErr(codeConflict)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	slot, err := platform.LockHeavy(paths.Etc)
+	if err != nil {
+		return cfgErr(codeBusy)
+	}
+	defer slot.Close()
+	get, closeOne := reviewController(ctx)
+	if closeOne == nil {
+		return cfgErr(codeConflict)
+	}
+	count, ok := runtime.ReconnectDNS(compiler.IndexForReview(md.Intent.Doc), group, get, closeOne)
+	if !ok && count == 0 {
+		return cfgErr(codeConflict)
+	}
+	return map[string]any{"closed": count, "complete": ok}
 }

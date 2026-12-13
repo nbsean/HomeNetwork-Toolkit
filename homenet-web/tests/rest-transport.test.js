@@ -9,12 +9,14 @@ const path = require('node:path');
 const vm = require('node:vm');
 const P = require('./paths.js');
 
-const SRC = fs.readFileSync(path.join(P.WWW, 'api.js'), 'utf8');
+const SHIPPED = fs.readFileSync(path.join(P.WWW, 'api.js'), 'utf8');
+// Static analysis depends on readable function names. Runtime tests use the built adapter.
+const SRC = fs.readFileSync(path.join(P.PKG, 'assets', 'api.js'), 'utf8');
 function load() {
   const ctx = { console, setTimeout, clearTimeout, JSON, Promise, Date, Math, TextDecoder, AbortController };
   ctx.globalThis = ctx; ctx.window = ctx;
   vm.createContext(ctx);
-  vm.runInContext(SRC, ctx, { filename: 'api.js' });
+  vm.runInContext(SHIPPED, ctx, { filename: 'api.js' });
   return ctx.HomeNetApi;
 }
 const TOKEN = 'a'.repeat(64);

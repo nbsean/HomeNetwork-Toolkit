@@ -78,12 +78,26 @@ func (e LocateEnv) scanProc() []procMatch {
 		return nil
 	}
 	allowed := e.allowedCores()
+	// /proc exe targets repeat for BusyBox applets. Resolve a path once per
+	// scan. Unreadable exe links still require the original argv fallback.
+	checked := map[string]bool{}
 	var out []procMatch
 	for _, ent := range ents {
 		if !isDigitStr(ent.Name()) {
 			continue
 		}
 		dir := filepath.Join(e.ProcRoot, ent.Name())
+		exe, linkErr := os.Readlink(filepath.Join(dir, "exe"))
+		if linkErr == nil && exe != "" {
+			ok, seen := checked[exe]
+			if !seen {
+				ok = isAllowedCore(allowed, exe)
+				checked[exe] = ok
+			}
+			if !ok {
+				continue
+			}
+		}
 		raw, err := os.ReadFile(filepath.Join(dir, "cmdline"))
 		if err != nil {
 			continue
@@ -97,12 +111,7 @@ func (e LocateEnv) scanProc() []procMatch {
 		if len(toks) == 0 {
 			continue
 		}
-		exe, err := os.Readlink(filepath.Join(dir, "exe"))
-		if err == nil && exe != "" {
-			if !isAllowedCore(allowed, exe) {
-				continue
-			}
-		} else if !isAllowedCore(allowed, toks[0]) {
+		if (linkErr != nil || exe == "") && !isAllowedCore(allowed, toks[0]) {
 			continue
 		}
 		out = append(out, procMatch{ent.Name(), dir, toks, statTicks(dir)})

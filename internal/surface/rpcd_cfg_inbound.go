@@ -20,8 +20,10 @@ import (
 // key marker and any server private key byte.
 
 var cfgInboundMethods = map[string]cfgMethod{
+	"dns_reconnect":   {write: true, run: runDNSReconnect, params: map[string]paramSpec{"group": {kindString, true}, "confirm": {kindBool, true}}},
+	"network_review":  {run: runNetworkReview, params: map[string]paramSpec{"dns_probe": {kindBool, false}, "query": {kindString, true}, "draft": {kindObject, false}}},
 	"access_manage":   {write: true, run: runAccessManage, params: map[string]paramSpec{"request": {kindObject, true}}},
-	"access_grant":    {write: true, run: runAccessGrant, params: map[string]paramSpec{"label": {kindString, false}, "device": {kindString, true}, "peer": {kindString, true}, "revision": {kindString, true}, "lan": {kindArray, true}}},
+	"access_grant":    {write: true, run: runAccessGrant, params: map[string]paramSpec{"pins": {kindObject, false}, "label": {kindString, false}, "device": {kindString, true}, "peer": {kindString, true}, "revision": {kindString, true}, "lan": {kindArray, true}}},
 	"inbound_network": {run: runInboundNetwork, params: map[string]paramSpec{"listener_id": {kindString, false}}},
 	"inbound_rotate": {write: true, run: runInboundRotate, params: map[string]paramSpec{
 		"ref": {kindString, true}, "protocol": {kindString, true}, "ss_cipher": {kindString, false}}},
@@ -31,8 +33,10 @@ var cfgInboundMethods = map[string]cfgMethod{
 
 func inboundSignatures() map[string]any {
 	return map[string]any{
+		"dns_reconnect":   map[string]any{"group": "string", "confirm": true},
+		"network_review":  map[string]any{"dns_probe": true, "query": "string", "draft": map[string]any{}},
 		"access_manage":   map[string]any{"request": map[string]any{}},
-		"access_grant":    map[string]any{"label": "string", "device": "string", "peer": "string", "revision": "string", "lan": []any{}},
+		"access_grant":    map[string]any{"pins": map[string]any{}, "label": "string", "device": "string", "peer": "string", "revision": "string", "lan": []any{}},
 		"inbound_network": map[string]any{"listener_id": "string"},
 		"inbound_rotate":  map[string]any{"ref": "string", "protocol": "string", "ss_cipher": "string"},
 		"inbound_export":  map[string]any{"listener_id": "string", "endpoint_override": map[string]any{}},

@@ -4,7 +4,7 @@ package compiler
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"net/netip"
 	"strings"
 )
 
@@ -13,12 +13,13 @@ import (
 type CacheReader func(file string) []byte
 
 type RuleOverlap struct {
-	Peer    int    `json:"peer"` // one based, zero for a built-in
-	Service string `json:"service,omitempty"`
-	Target  string `json:"target"`
-	Count   int    `json:"count"`
-	Full    bool   `json:"full"`
-	Earlier bool   `json:"earlier"`
+	Reordered bool   `json:"reordered,omitempty"`
+	Peer      int    `json:"peer"` // one based, zero for a built-in
+	Service   string `json:"service,omitempty"`
+	Target    string `json:"target"`
+	Count     int    `json:"count"`
+	Full      bool   `json:"full"`
+	Earlier   bool   `json:"earlier"`
 }
 type RuleFinding struct {
 	Index   int           `json:"index"`
@@ -39,14 +40,11 @@ type inspectionRow struct {
 func inspectRows(doc map[string]any) ([]inspectionRow, map[string]bool) {
 	p := newPlan(doc)
 	tagged := p.rules(doc, "")
-	ids := map[string][]int{}
+	ids := map[taggedRule][]int{}
 	for i, x := range asList(doc["custom_rules"]) {
 		m := asMap(x)
 		if m["disabled"] != true {
-			key := customRule(m)
-			if m["late"] == true {
-				key = "late:" + key
-			}
+			key := taggedRule{customTier(m, p.general["layered_rules"] == true), customRule(m)}
 			ids[key] = append(ids[key], i+1)
 		}
 	}
@@ -54,13 +52,9 @@ func inspectRows(doc map[string]any) ([]inspectionRow, map[string]bool) {
 	for _, t := range tagged[2:] {
 
 		row := inspectionRow{text: t.text, target: ruleTarget(t.text)}
-		key := t.text
-		if t.seg == segAdblock {
-			key = "late:" + key
-		}
-		if a := ids[key]; len(a) > 0 && (t.seg == segCustom || t.seg == segAdblock) {
+		if a := ids[t]; len(a) > 0 {
 			row.id = a[0]
-			ids[key] = a[1:]
+			ids[t] = a[1:]
 		}
 		rows = append(rows, row)
 	}
@@ -74,7 +68,13 @@ func RuleDNSChanged(before, after map[string]any) bool {
 		p := newPlan(d)
 		m := model{customSets: customSetBehaviors(d)}
 		m.setRules(p.rules(d, ""), len(asMap(d["service_routes"])) > 0)
-		return dnsSig(m.dns)
+		var sig strings.Builder
+		sig.WriteString(dnsSig(m.dns))
+		for _, p := range m.dns.policy {
+			sig.WriteString(strings.Join(m.inlineDNS[strings.TrimPrefix(p.key, "rule-set:")], ","))
+			sig.WriteByte('\n')
+		}
+		return sig.String()
 	}
 	return sig(before) != sig(after)
 }
@@ -120,31 +120,30 @@ func inspectTarget(t string) string {
 	return ""
 }
 
+type ObservedRule struct {
+	Type, Payload, Proxy string
+	Extra                struct {
+		HitCount  *uint64
+		MissCount uint64
+		Disabled  bool
+	}
+}
+
 // AttachRuleHits reports only counters, and only for the same position,
 // type, payload and target. Controller resets are not evidence of disuse.
-func AttachRuleHits(doc map[string]any, findings []RuleFinding, body []byte) {
+func AttachRuleHits(doc map[string]any, findings []RuleFinding, observed []ObservedRule) {
 	if asStr(doc["personal_ref"]) != "" {
 		return
 	}
-	var data struct {
-		Rules []struct {
-			Type, Payload, Proxy string
-			Extra                struct {
-				HitCount  *uint64
-				MissCount uint64
-				Disabled  bool
-			}
-		}
-	}
 	rows, _ := inspectRows(doc)
-	if json.Unmarshal(body, &data) != nil || len(data.Rules) != len(rows)+2 {
+	if len(observed) != len(rows)+2 {
 		return
 	}
 	for i, r := range rows {
 		if r.id == 0 || r.id > len(findings) {
 			continue
 		}
-		x := data.Rules[i+2]
+		x := observed[i+2]
 		f := strings.Split(r.text, ",")
 		if !x.Extra.Disabled && strings.EqualFold(strings.ReplaceAll(f[0], "-", ""), x.Type) && f[1] == x.Payload && r.target == x.Proxy {
 			findings[r.id-1].Hits = x.Extra.HitCount
@@ -154,6 +153,14 @@ func AttachRuleHits(doc map[string]any, findings []RuleFinding, body []byte) {
 }
 
 func InspectRules(ctx context.Context, doc map[string]any, low bool, read CacheReader) ([]RuleFinding, bool) {
+	return inspect(ctx, doc, low, read, nil, nil)
+}
+
+// InspectLocalRules enables bounded category streaming for low-memory routers.
+func InspectLocalRules(ctx context.Context, doc map[string]any, low bool, read CacheReader, sites GeoStream) ([]RuleFinding, bool) {
+	return inspect(ctx, doc, low, read, nil, sites)
+}
+func inspect(ctx context.Context, doc map[string]any, low bool, read CacheReader, query *RouteReview, sites GeoStream) ([]RuleFinding, bool) {
 	rows, pinned := inspectRows(doc)
 	custom := customSetSpecs(doc)
 	rules := asList(doc["custom_rules"])
@@ -183,12 +190,35 @@ func InspectRules(ctx context.Context, doc map[string]any, low bool, read CacheR
 		}
 	}
 	var geo map[string][]domainMatcher
-	if len(want) > 0 {
-		limit := 0
-		if low {
-			limit = 96 << 10
+	loadGeo := func() {
+		if len(want) > 0 && geo == nil {
+			limit := 0
+			if low {
+				if sites != nil {
+					targets := []domainMatcher{}
+					if query != nil {
+						targets = append(targets, domainMatcher{'f', query.query})
+					} else {
+						for _, x := range rules {
+							m := asMap(x)
+							if m["disabled"] == true {
+								continue
+							}
+							switch m["type"] {
+							case "DOMAIN":
+								targets = append(targets, domainMatcher{'f', asStr(m["value"])})
+							case "DOMAIN-SUFFIX":
+								targets = append(targets, domainMatcher{'s', asStr(m["value"])})
+							}
+						}
+					}
+					geo = streamMatches(ctx, sites, want, targets)
+					return
+				}
+				limit = smallSite
+			}
+			geo = readCategories(read("GeoSite.dat"), want, limit)
 		}
-		geo = readCategories(read("GeoSite.dat"), want, limit)
 	}
 	partial := low || asStr(doc["personal_ref"]) != ""
 	remainingDomains := 450000
@@ -199,8 +229,11 @@ func InspectRules(ctx context.Context, doc map[string]any, low bool, read CacheR
 		}
 		switch f[0] {
 		case "DOMAIN", "DOMAIN-SUFFIX", "GEOSITE":
+			if f[0] == "GEOSITE" {
+				loadGeo()
+			}
 			e := effRule(r.text, -1, geo, nil)
-			r.domains, r.opaque = e.ms, e.unknown
+			r.domains, r.opaque = e.ms, e.unknown || low && f[0] == "GEOSITE"
 		case "RULE-SET":
 			n := f[1]
 			path := n + ".mrs"
@@ -218,6 +251,7 @@ func InspectRules(ctx context.Context, doc map[string]any, low bool, read CacheR
 				if low {
 					// A GeoSite category is only a hint: MRS may be pinned to
 					// a different revision. Never certify full coverage here.
+					loadGeo()
 					r.domains = geo[strings.TrimPrefix(src[1], "geosite/")]
 					r.opaque = true
 					return
@@ -256,6 +290,10 @@ func InspectRules(ctx context.Context, doc map[string]any, low bool, read CacheR
 			partial = true
 		}
 	}
+	if query != nil {
+		query.lookup(ctx, doc, rows, load, partial)
+		return nil, query.Partial
+	}
 	seen := map[string]int{}
 	var candidates []int
 	for j := range rows {
@@ -280,6 +318,7 @@ func InspectRules(ctx context.Context, doc map[string]any, low bool, read CacheR
 			o.Kind = "unchecked"
 		}
 	}
+	inspectPrefixes(rows, out)
 	if len(candidates) == 0 {
 		return out, partial
 	}
@@ -309,6 +348,11 @@ func InspectRules(ctx context.Context, doc map[string]any, low bool, read CacheR
 			if budget < 0 || ctx.Err() != nil {
 				return out, true
 			}
+			// Two single exact domains can only overlap by equality. Avoid
+			// repeatedly splitting unrelated hostnames in the common case.
+			if len(a.domains) == 1 && len(r.domains) == 1 && a.domains[0].kind == 'f' && r.domains[0].kind == 'f' && a.domains[0].v != r.domains[0].v {
+				continue
+			}
 			count := 0
 			for _, m := range a.domains {
 				if domainCovered(m, index) {
@@ -337,7 +381,7 @@ func InspectRules(ctx context.Context, doc map[string]any, low bool, read CacheR
 				partial = true
 				continue
 			}
-			o.Matches = append(o.Matches, RuleOverlap{r.id, r.service, inspectTarget(r.target), count, full, j < i})
+			o.Matches = append(o.Matches, RuleOverlap{Peer: r.id, Service: r.service, Target: inspectTarget(r.target), Count: count, Full: full, Earlier: j < i})
 			if a.target != r.target {
 				o.Kind = "conflict"
 			} else if o.Kind != "conflict" {
@@ -377,4 +421,54 @@ func inspectDomainLines(b []byte, lines int) ([]domainMatcher, bool) {
 		out = append(out, domainMatcher{kind, strings.ToLower(v)})
 	}
 	return out, limited
+}
+
+// Report address overlaps conservatively. Resolving and no-resolve rules
+// may behave differently for a domain, so they never prove safe deletion.
+func inspectPrefixes(rows []inspectionRow, out []RuleFinding) {
+	type prefixRow struct {
+		i int
+		p netip.Prefix
+	}
+	var ips []prefixRow
+	for i, r := range rows {
+		if !strings.HasPrefix(r.text, "IP-CIDR") {
+			continue
+		}
+		f := strings.SplitN(r.text, ",", 3)
+		if len(f) != 3 {
+			continue
+		}
+		if p, e := netip.ParsePrefix(f[1]); e == nil {
+			ips = append(ips, prefixRow{i, p})
+		}
+	}
+	for _, a := range ips {
+		r := rows[a.i]
+		if r.id == 0 {
+			continue
+		}
+		o := &out[r.id-1]
+		if o.Kind == "duplicate" {
+			continue
+		}
+		o.Kind = "none"
+		o.Total = 1
+		for _, b := range ips {
+			if b.i == a.i || !a.p.Overlaps(b.p) {
+				continue
+			}
+			x := rows[b.i]
+			if r.target != x.target {
+				o.Kind = "conflict"
+			} else if o.Kind != "conflict" {
+				o.Kind = "partial"
+			}
+			if len(o.Matches) >= 12 {
+				o.Limited = true
+				continue
+			}
+			o.Matches = append(o.Matches, RuleOverlap{Peer: x.id, Target: inspectTarget(x.target), Earlier: b.i < a.i, Count: 1})
+		}
+	}
 }

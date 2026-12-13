@@ -22,7 +22,9 @@ const P = require('./paths.js');
 const { contracts } = require('./schema-lite.js');
 
 const C = contracts(P.CONTRACTS);
-const SRC = fs.readFileSync(path.join(P.WWW, 'api.js'), 'utf8');
+const SHIPPED = fs.readFileSync(path.join(P.WWW, 'api.js'), 'utf8');
+// Static analysis depends on readable function names. Runtime tests use the built adapter.
+const SRC = fs.readFileSync(path.join(P.PKG, 'assets', 'api.js'), 'utf8');
 // transport-side codes api.js raises itself (never sent by the backend)
 const CLIENT_CODES = ['E_AUTH', 'E_DENIED', 'E_TRANSPORT', 'E_MALFORMED', 'E_UNKNOWN'];
 
@@ -31,7 +33,7 @@ function loadApi() {
   ctx.globalThis = ctx;
   ctx.window = ctx;
   vm.createContext(ctx);
-  vm.runInContext(SRC, ctx, { filename: 'api.js' });
+  vm.runInContext(SHIPPED, ctx, { filename: 'api.js' });
   return ctx.HomeNetApi;
 }
 

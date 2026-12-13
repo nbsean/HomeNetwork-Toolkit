@@ -154,8 +154,15 @@ def pack_web(groups):
     en = json.loads((assets / "en.json").read_bytes())
     # Keep Chinese labels together inside the DEFLATE window.
     keys = sorted(en)
+    # Reuse existing dictionary strings in page fragments. The page hash
+    # still covers the literal strings and is independent of key numbering.
+    indices = {k: i for i, k in enumerate(keys)}
+    fragments = json.loads((assets / "markup.json").read_bytes())
+    for name, entries in fragments.items():
+        fragments[name] = [indices.get(value, value) for value in entries]
     data = [messages, keys, [en[k] for k in keys], json.loads(groups),
-            json.loads((assets / "brands.json").read_bytes()), style_rules()]
+            json.loads((assets / "brands.json").read_bytes()), style_rules(),
+            fragments]
     raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
     encoder = zlib.compressobj(9, wbits=-15)
     compressed = encoder.compress(raw) + encoder.flush()

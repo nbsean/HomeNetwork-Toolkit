@@ -66,7 +66,7 @@ func TestSubUpdateOK(t *testing.T) {
 	c := &subCtl{put: "204", nodes: 12}
 	e, _ := subEngine(t, c, nil)
 	code, st := e.SubUpdate(context.Background(), "s1")
-	if code != ExitOK || st.Result != RefreshOK || !st.PIDSame || st.After == nil || st.After.Nodes != 90 {
+	if code != ExitOK || st.Result != RefreshOK || !st.PIDSame || st.After == nil || st.After.Nodes != 90 || !st.Compared || st.Added != 78 || st.Removed != 0 {
 		t.Fatalf("code=%d st=%+v", code, st)
 	}
 	puts := 0

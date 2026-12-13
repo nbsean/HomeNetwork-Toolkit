@@ -56,6 +56,16 @@ func (e *Engine) corePrecheck(ctx context.Context, cfg string) bool {
 		if err := os.Remove(cache); err != nil && !os.IsNotExist(err) {
 			return false
 		}
+		slot, lockErr := platform.LockHeavy(e.etcDir())
+		for i := 0; i < 8 && lockErr == platform.ErrLocked && ctx.Err() == nil; i++ {
+			e.sleep(ctx, 1)
+			slot, lockErr = platform.LockHeavy(e.etcDir())
+		}
+		if lockErr != nil {
+			e.Warn("规则检查占用资源，预检已暂停，请稍后重试")
+			return false
+		}
+		defer slot.Close()
 		if !e.waitPrecheckMemory(ctx) {
 			return false
 		}
