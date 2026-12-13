@@ -150,7 +150,7 @@ func writeDiscovered(etc string, id int, raw []byte) error {
 	if err := ensureCache(etc); err != nil {
 		return err
 	}
-	return platform.WritePrivateFile(DiscoveredFile(etc, id), raw)
+	return platform.WritePrivateIfChanged(DiscoveredFile(etc, id), raw)
 }
 
 // clearDiscovered removes a stale discovery cache (a run that found nothing).

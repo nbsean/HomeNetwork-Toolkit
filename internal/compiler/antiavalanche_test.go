@@ -235,3 +235,107 @@ func withoutRejectGuard(t *testing.T, text string) string {
 	}
 	return text
 }
+
+func TestQuickRecoveryOptIn(t *testing.T) {
+	d := fixtureDoc()
+	legacy := dnsText(t, d)
+	for _, s := range []string{"ai", "hq_ip"} {
+		asMap(asMap(d["sensitive"])[s])["fast_recovery"] = true
+	}
+	got := dnsText(t, d)
+	for i, b := range groupBlocks(t, got) {
+		switch {
+		case strings.HasPrefix(b, q(gAI)+"\n"), strings.HasPrefix(b, q(gHQ)+"\n"):
+			seconds := "15"
+			if strings.HasPrefix(b, q(gHQ)) {
+				seconds = "18"
+			}
+			if !strings.Contains(b, "interval: "+seconds+"\n") || !strings.Contains(b, "lazy: false") || !strings.Contains(b, "max-failed-times: 2\n") {
+				t.Fatal("missing fast checks")
+			}
+		default:
+			if groupBlocks(t, legacy)[i] != b {
+				t.Fatal("another group changed")
+			}
+		}
+	}
+	if groupSig(reparseText(t, got), nil) != groupSig(reparseText(t, legacy), nil) {
+		t.Fatal("fallback changed")
+	}
+	asMap(d["general"])["network_preset"] = "weak"
+	weak := dnsText(t, d)
+	for _, s := range []string{"ai", "hq_ip"} {
+		delete(asMap(asMap(d["sensitive"])[s]), "fast_recovery")
+	}
+	if weak != dnsText(t, d) {
+		t.Fatal("weak preset changed")
+	}
+}
+
+func TestSharedQuickRecovery(t *testing.T) {
+	for _, flip := range []bool{false, true} {
+		d := fixtureDoc()
+		fail, allow := "ai", "hq_ip"
+		guard, backup := gAI, gHQ
+		if flip {
+			fail, allow = allow, fail
+			guard, backup = backup, guard
+		}
+		cfg := asMap(d["sensitive"])
+		cfg[fail] = map[string]any{"pools": []any{"main", "ai"}, "fail_closed": true}
+		cfg[allow] = map[string]any{"pools": []any{"main", "ai"}, "fail_closed": false, "fallback": "PROXY"}
+		normal := dnsText(t, d)
+		for _, k := range []string{fail, allow} {
+			asMap(cfg[k])["fast_recovery"] = true
+		}
+		got := dnsText(t, d)
+		check := func(name, block string, interval int, timeout string, lazy bool) {
+			t.Helper()
+			for _, line := range []string{"interval: " + itoa(interval), "lazy: " + boolWord(lazy), "timeout: " + timeout, "max-failed-times: 2"} {
+				if !strings.Contains(block, "\n    "+line+"\n") {
+					t.Fatalf("%s lacks %s", name, line)
+				}
+			}
+		}
+		base := groupBlocks(t, normal)
+		for i, block := range groupBlocks(t, got) {
+			switch {
+			case strings.HasPrefix(block, q(guard)+"\n"):
+				check(guard, block, 11, "3500", false)
+			case strings.HasPrefix(block, q(backup)+"\n"):
+				check(backup, block, 17, "3500", true)
+			case base[i] != block:
+				t.Fatal("unrelated group changed")
+			}
+		}
+		a, b := reparseText(t, normal), reparseText(t, got)
+		if groupSig(a, nil) != groupSig(b, nil) || !sameList(a.rules, b.rules) || dnsSig(a.dns) != dnsSig(b.dns) {
+			t.Fatal("routing or DNS changed")
+		}
+		for _, tc := range []string{"order", "subset", "off", "weak", "two-guards", "two-backups"} {
+			c := layeredDoc()
+			x := map[string]any{"pools": []any{"main", "ai"}, "fail_closed": true, "fast_recovery": true}
+			y := map[string]any{"pools": []any{"main", "ai"}, "fail_closed": false, "fallback": "PROXY", "fast_recovery": true}
+			switch tc {
+			case "order":
+				y["pools"] = []any{"ai", "main"}
+			case "subset":
+				y["pools"] = []any{"main"}
+			case "off":
+				delete(x, "fast_recovery")
+			case "weak":
+				asMap(c["general"])["network_preset"] = "weak"
+			case "two-guards":
+				y["fail_closed"] = true
+				delete(y, "fallback")
+			case "two-backups":
+				x["fail_closed"] = false
+				x["fallback"] = "PROXY"
+			}
+			c["sensitive"] = map[string]any{fail: x, allow: y}
+			if strings.Contains(dnsText(t, c), "timeout: 3500\n") {
+				t.Fatal("unexpected scheduling change", tc)
+			}
+		}
+	}
+}

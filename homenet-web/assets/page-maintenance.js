@@ -283,7 +283,7 @@
 
         (acmeTop ? acmeCard : '') +
 
-        '<section class="card"><div class="card-head"><div><h2 class="card-title">' + H.mark('restore') + '快照与回滚</h2><div class="card-sub">回滚会重启代理内核，断网约 13–19 秒</div></div></div>' +
+        '<section class="card"><div class="card-head"><div><h2 class="card-title">' + H.mark('restore') + '快照与回滚</h2><div class="card-sub">回滚会重启代理内核，断网约 13–19 秒</div></div><button class="btn sm" id="recentChanges">保存记录</button></div>' +
           (S.snapshots.length ? '' : '<div class="card-sub">暂无快照。</div>') +
           '<div class="row-list">' + S.snapshots.map(s =>
             '<div class="item-row"><div class="item-main"><div class="item-title"><span class="mono">' + esc(s.id) + '</span></div>' +
@@ -315,6 +315,7 @@
     H.bindNodes(); /* v2.3.0: page-vps.js */
     H.all('.btn-renew').forEach(b => b.addEventListener('click', () => openRenew(ac.hosts[Number(b.dataset.idx)])));
     const cr = $('btnCaReplace'); if (cr) cr.addEventListener('click', openCaReplace);
+    H.onClick('recentChanges',H.recentChanges);
     H.all('.btn-rb').forEach(b => b.addEventListener('click', () => openRollback(b.dataset.id)));
     const nt = $('btnNezhaTop'); if (nt) nt.addEventListener('click', openNezhaCfg);
     H.onClick('btnNezhaCfg', openNezhaCfg);
@@ -432,10 +433,16 @@
   }
   function openRollback(id) {
     openModal('回滚到 ' + id,
-      '<div class="notice red"><span><strong>断网提醒：</strong>回滚将重启代理内核，全屋网络中断约 <strong>13–19 秒</strong>。未生效的草稿会保留。</span></div>',
+      (H.hasCap('network_review')?'<div id="rbDiff" class="field-hint">正在检查环境…</div>':'') + '<div class="notice red"><span><strong>断网提醒：</strong>回滚将重启代理内核，全屋网络中断约 <strong>13–19 秒</strong>。未生效的草稿会保留。</span></div>',
       '<button type="button" class="btn" id="rbC">取消</button><button type="button" class="btn danger" id="rbGo">确认回滚</button>',
       () => {
         H.onClick('rbC', closeModal);
+        const box=$('rbDiff');
+        if(box)H.api.review('snapshot:'+id).then(r=>{
+          if(!box.isConnected)return;
+          const show=k=>({same:'一致',replace:'替换',remove:'移除',create:'新增'})[k]||'未知';
+          box.textContent='系统设置 · '+show(r.comparison.settings)+' / 分流配置 · '+show(r.comparison.policy);
+        }).catch(()=>{box.textContent='无法预览快照差异';});
         H.onClick('rbGo', () => { closeModal(); runTask('回滚到 ' + id, 'task_start_rollback', { snapshot: id }).catch(showError); });
       });
   }

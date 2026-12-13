@@ -30,8 +30,9 @@ func exists(path string) bool {
 	return v
 }
 func bind(dev, lan, file string) profile {
-	l := adapters["wg"].discover(dev)
-	p := profile{"wg", l.Server, iface(lan), map[string]grant{}}
+	l := driver(defaultKind).discover(dev)
+	need(len(l.Peers) > 0, "no active peers")
+	p := profile{defaultKind, l.Server, iface(lan), map[string]grant{}}
 	var acl map[string][]string
 	load(file, &acl)
 	need(acl != nil, "invalid grants")
@@ -89,9 +90,7 @@ func (o *observation) device(dev string, pr profile) link {
 	if l, ok := o.links[dev]; ok {
 		return l
 	}
-	driver := adapters[pr.Kind]
-	need(driver != nil, "unsupported adapter")
-	l := driver.discover(dev)
+	l := driver(pr.Kind).discover(dev)
 	o.links[dev] = l
 	return l
 }
@@ -105,6 +104,7 @@ func (o *observation) compile(ps profiles, strict bool) (plan, map[string]view, 
 	}
 	c := o.core
 	used := map[string]bool{}
+	directories := map[string]map[string]string{}
 	for _, dev := range keys(ps) {
 		iface(dev)
 		pr := ps[dev]
@@ -115,6 +115,14 @@ func (o *observation) compile(ps profiles, strict bool) (plan, map[string]view, 
 			need(dev != iface(pr.LAN) && dev != c.Tun && pr.LAN != c.Tun && ps[pr.LAN].Kind == "", "interface conflict")
 			l := o.device(dev, pr)
 			v := access(pr, l, strict)
+			if hasPins(pr) {
+				if _, ok := directories[pr.LAN]; !ok {
+					var pins map[string]string
+					attempt(func() { pins = liveBindings(pr.LAN).Pins })
+					directories[pr.LAN] = pins
+				}
+				filterBindings(&v, pr, l, directories[pr.LAN])
+			}
 			need(!used[l.Gateway] && !used[l.Server], "interface overlap")
 			for _, h := range keys(l.Peers) {
 				need(!used[h], "peer overlap")
@@ -133,6 +141,7 @@ func (o *observation) compile(ps profiles, strict bool) (plan, map[string]view, 
 		if err != nil {
 			fault = err
 			p.block(dev)
+			views[dev] = view{Device: dev, Clients: map[string][]string{}}
 		}
 	}
 	return p, views, fault
@@ -163,16 +172,24 @@ func barrier(ps profiles) {
 		save(file, text)
 	}
 }
+func syncEdit(ps profiles, action, dev string, fw4 bool, expected link) string {
+	o := observe(ps, fw4)
+	live := o.device(dev, ps[dev])
+	need(revision(dev, ps[dev], expected) == revision(dev, ps[dev], live), "stale grant")
+	return o.sync(ps, action, dev, fw4)
+}
+
 func syncRules(ps profiles, action, target string, fw4 bool) string {
 	return observe(ps, fw4).sync(ps, action, target, fw4)
 }
 
 func (o *observation) sync(ps profiles, action, target string, fw4 bool) string {
-	change := action == "enable" || action == "disable" || action == "purge"
+	change := action == "enable" || action == "disable" || action == "purge" || action == "grant" || action == "prune"
 	p, v, fault := o.compile(ps, action == "enable" || action == "plan")
-	if fault != nil && action != "restore" && action != "disable" {
+	if fault != nil && action != "restore" && action != "disable" && !(action == "gateway" && o.err == nil) && !((action == "grant" || action == "prune") && v[target].Gateway != "") {
 		panic(fault)
 	}
+
 	if action == "plan" {
 		n := 0
 		for _, rs := range p {
@@ -233,7 +250,13 @@ func (o *observation) sync(ps profiles, action, target string, fw4 bool) string 
 		}
 	}
 	if fault != nil && action == "restore" {
+		save(ram+"/waiting", "dependencies")
 		panic(fault)
+	}
+	if action == "restore" || change {
+		if fault == nil {
+			_ = os.Remove(ram + "/waiting")
+		}
 	}
 	if action == "gateway" {
 		if target != "" {
@@ -261,6 +284,7 @@ func execute(a []string) string {
 	}
 	old := copyProfiles(ps)
 	action := a[0]
+	var expected link
 	dev := ""
 	if len(a) > 1 {
 		dev = iface(a[1])
@@ -277,15 +301,16 @@ func execute(a []string) string {
 		need(json.Unmarshal(raw, &u) == nil, "invalid grant")
 		dev = iface(u.Device)
 		pr := ps[dev]
-		need(pr.Kind == "wg", "not managed")
-		live := adapters[pr.Kind].discover(dev)
-		ps[dev] = u.apply(pr, live)
-		action = "enable"
+		live := driver(pr.Kind).discover(dev)
+		expected = live
+		var pins map[string]string
+		if len(u.Pins) > 0 || len(pr.Clients[u.Peer].Pins) > 0 && len(u.LAN) > 0 {
+			pins = liveBindings(pr.LAN).Pins
+		}
+		ps[dev] = pinUpdate(u, pr, live, pins)
 	case "enable", "plan":
 		need(len(a) == 4, "expected WG device, LAN device and explicit access JSON")
-		for _, path := range []string{"/var/run/homenet-wg/" + dev, "/etc/homenet/wg-guard/" + dev + ".json"} {
-			need(!exists(path), "remove legacy guard first")
-		}
+		driver(defaultKind).checkAttach(dev)
 		ps[dev] = bind(dev, a[2], a[3])
 		need(len(ps) <= 16, "interface limit")
 	case "disable":
@@ -305,8 +330,14 @@ func execute(a []string) string {
 	}
 	fw4 := platform.LookPath("fw4") != ""
 	var result string
-	if err := attempt(func() { result = syncRules(ps, action, dev, fw4) }); err != nil {
-		if action == "enable" || action == "disable" || action == "purge" {
+	if err := attempt(func() {
+		if action == "grant" {
+			result = syncEdit(ps, action, dev, fw4, expected)
+		} else {
+			result = syncRules(ps, action, dev, fw4)
+		}
+	}); err != nil {
+		if action == "grant" || action == "enable" || action == "disable" || action == "purge" {
 			// Restore from the last committed policy. Never read a Web draft.
 			if e := attempt(func() { syncRules(old, "restore", "", fw4) }); e != nil {
 				panic("recovery required")

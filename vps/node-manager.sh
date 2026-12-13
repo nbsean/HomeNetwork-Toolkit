@@ -1470,8 +1470,39 @@ def docker_state(n):
     return out.strip() or "missing"
 
 
+def cert_summary(n, cache):
+    """Optional public-certificate metadata only, once per path per listing."""
+    if n.get("cert") not in ("own", "self", "own_copy"):
+        return {}
+    host = n.get("cert_host", "") if n["cert"] == "own" else ""
+    if host and not re.fullmatch(r"[a-zA-Z0-9.-]{1,253}", host):
+        return {}
+    if not re.fullmatch(r"[a-z0-9_]{1,24}", n["name"]):
+        return {}
+    path = TLS_DIR + "/" + host + ".crt" if host else node_dir(n) + "/tls.crt"
+    if path in cache:
+        return cache[path]
+    info = cache[path] = {}
+    try:
+        import ssl
+        if os.path.isfile(path) and not os.path.islink(path):
+            rc, raw = run(["openssl", "x509", "-in", path, "-noout", "-enddate"], timeout=3)
+            if rc == 0 and raw.startswith("notAfter="):
+                info["cert_expires"] = int(ssl.cert_time_to_seconds(raw.strip().split("=", 1)[1]))
+        if host:
+            with open(ROOT + "/etc/homenet-xray/acme-state.json") as f:
+                state = json.loads(f.read(16384))
+            if isinstance(state, dict) and state.get("host") == host and state.get("last_result") in (
+                    "issued", "renewed", "unchanged", "client_failed", "rolled_back"):
+                info["renew_result"] = state["last_result"]
+    except (ImportError, ValueError, OverflowError, OSError):
+        pass
+    return info
+
+
 def status_nodes(st):
     """every node of this VPS for the router: managed (docker), host, third-party"""
+    cache = {}
     out = []
     managed = {n["name"] for n in st["nodes"]}
     for n in st["nodes"]:
@@ -1486,12 +1517,12 @@ def status_nodes(st):
             out.append({"name": n["name"], "protocol": n["proto"], "port": n["port"], "transport": "udp" if n["proto"] in UDP else "tcp",
                         "shared": False, "source": "host", "engine": eng,
                         "version": VERSIONS[eng] if n.get("bin_version") == VERSIONS[eng] else "outdated",
-                        "state": unit_state(unit_name(n)), "group": "", "actions": ["edit", "remove"], "blocked": {}})
+                        **cert_summary(n, cache), "state": unit_state(unit_name(n)), "group": "", "actions": ["edit", "remove"], "blocked": {}})
             continue
         out.append({"name": n["name"], "protocol": n["proto"], "port": n["port"], "transport": "udp" if n["proto"] in UDP else "tcp",
                     "shared": n["port"] == st["front_port"] and n["proto"] in TLS_SHARED, "source": "docker",
                     "engine": eng, "version": VERSIONS[eng] if n.get("image") == IMAGES[eng] else "outdated",
-                    "state": docker_state(n), "group": n.get("group", ""), "actions": acts, "blocked": {}})
+                    **cert_summary(n, cache), "state": docker_state(n), "group": n.get("group", ""), "actions": acts, "blocked": {}})
     disc = discovered_nodes()
     onodes, ogroups = owners()
     for name, d in sorted(disc.items()):

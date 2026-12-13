@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package main
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/accesspolicy"
+)
 
 type rule struct{ Legacy, Native string }
 type plan map[string][]rule
@@ -50,7 +54,7 @@ func (p plan) attach(dev, lan string, c core, v view, outer []endpoint) {
 			p.add(forward, "-i "+lan+" -o "+dev+" -s "+n+" -d "+h+"/32 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT", "iifname "+encode(lan)+" oifname "+encode(dev)+" ip saddr "+n+" ip daddr "+h+" ct state established,related accept")
 		}
 	}
-	for _, n := range append(private, "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4") {
+	for _, n := range accesspolicy.InterfaceDenials() {
 		p.add(pre, a+"-d "+n+" -j DROP", b+"ip daddr "+n+" drop")
 	}
 	for _, proto := range []string{"udp", "tcp"} {

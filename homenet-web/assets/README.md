@@ -32,8 +32,13 @@ their source files by `node --test homenet-web/tests/lang.test.js`.
 
 The offline QR encoder, WireGuard client importer and portable YAML generator
 are maintained in qr.js, wireguard.js and client-profile.js here. lang.js
-is the source of the translation runtime. Edit app.js and page-*.js in this directory.
-The SDK uses generated copies of app.js, those pages, qr.js and lang.js in www.
+is the source of the translation runtime. Edit api.js, app.js, review.js
+and page-*.js in this directory. The SDK uses generated copies in www.
+The offline build collects static markup and labels from the app and pages
+in markup.json. The data bundle reuses the dictionary index for matching
+labels. The loader restores the literal strings before the app runs. Each
+fragment list is keyed by the hash of the uncompressed strings.
+Always regenerate and stage the page scripts and lang-en.js together.
 Run these commands from the repository root on the build host. The final
 command checks the generated JavaScript byte for byte. Never use real keys
 in tests.

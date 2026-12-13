@@ -40,3 +40,21 @@ func TestParseSubStatus(t *testing.T) {
 		t.Fatal("bad body accepted")
 	}
 }
+
+func TestMembershipChangesAreCountsOnly(t *testing.T) {
+	snap := func(nodes string) SubMembership {
+		_, s := SubSnapshot(`{"providers":{"sub_x":{"proxies":[`+nodes+`]}}}`, "x")
+		return s
+	}
+	a := snap(`{"name":"hidden1"},{"name":"hidden1"},{"name":"same"}`)
+	b := snap(`{"name":"hidden2"},{"name":"same"},{"name":"hidden1"}`)
+	if added, removed, ok := a.Changes(b); !ok || added != 1 || removed != 1 {
+		t.Fatal("replacement or duplicate count lost")
+	}
+	if _, _, ok := a.Changes(snap(`{"alive":true}`)); ok {
+		t.Fatal("missing names counted")
+	}
+	if raw, _ := json.Marshal(a); string(raw) != "{}" {
+		t.Fatal("membership leaked")
+	}
+}

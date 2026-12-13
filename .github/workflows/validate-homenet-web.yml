@@ -39,6 +39,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.12.0'
+          cache: npm
+          cache-dependency-path: homenet-web/assets/package-lock.json
 
       - name: Check generated browser code against readable sources
         run: |
@@ -51,9 +53,9 @@ jobs:
         run: |
           sh homenet-web/build-ipk.sh "$RUNNER_TEMP/a"
           sh homenet-web/build-ipk.sh "$RUNNER_TEMP/b"
-          cmp "$RUNNER_TEMP/a/homenet-web_4.2.0-1_all.ipk" "$RUNNER_TEMP/b/homenet-web_4.2.0-1_all.ipk"
+          cmp "$RUNNER_TEMP/a/homenet-web_4.3.0-1_all.ipk" "$RUNNER_TEMP/b/homenet-web_4.3.0-1_all.ipk"
           www=$(cat homenet-web/www/* | wc -c)
-          ipk=$(wc -c < "$RUNNER_TEMP/a/homenet-web_4.2.0-1_all.ipk")
+          ipk=$(wc -c < "$RUNNER_TEMP/a/homenet-web_4.3.0-1_all.ipk")
           echo "www/ uncompressed: $www B (shipped cap 327680); IPK: $ipk B"
           test "$www" -le 425984  # v2.3.0: source cap 416 KiB (shipped cap 320 KiB unchanged)
 

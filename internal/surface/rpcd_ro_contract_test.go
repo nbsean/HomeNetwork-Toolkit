@@ -20,6 +20,9 @@ func TestContractScalarAndCapabilities(t *testing.T) {
 	want["web_config"] = true // v1.5.0 PR L: console entry
 	want["adopt"], want["rule_sets"] = true, true
 	want["data_refresh"], want["smart_lightgbm"] = true, true // v2.0.0
+	want["fast_recovery"], want["dns_evidence"] = true, true
+	want["layered_rules"] = true
+	want["network_review"] = true
 	want["service_routes"], want["rule_inspection"] = true, true
 	want["rule_sets_inline"], want["via_auto"] = true, true // v2.1.0
 	want["inbound_quick"], want["wg_native"] = true, true

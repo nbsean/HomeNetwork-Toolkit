@@ -1,0 +1,184 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+(function(H){
+  'use strict';
+  const {S,$,esc,openModal,showError,copyText}=H;
+  const row=(k,v)=>'<div class="item-row"><div class="item-main">'+esc(k)+'</div><strong>'+esc(v)+'</strong></div>';
+  const health=x=>x===true?'正常':x===false?'异常':'未知';
+  const title=(items,id)=>items.find(n=>n.id===id)?.label||id||'—';
+  const target=(d,t)=>t?H.ruleTargetText(d,t):'未知';
+  const changed=(a,b)=>JSON.stringify(a)!==JSON.stringify(b);
+  function changes(old,d){
+    const out=[];
+    const add=(k,a,b)=>{if(a!==b)out.push([k,(a??'—')+' → '+(b??'—')]);};
+    add('匹配顺序',old.general.layered_rules?'分层匹配':'原有顺序',d.general.layered_rules?'分层匹配':'原有顺序');
+    for(const id of new Set([...Object.keys(old.service_routes),...Object.keys(d.service_routes)])){
+      const show=x=>x.service_routes[id]?target(x,x.service_routes[id]):'跟随默认';
+      add(id,show(old),show(d));
+    }
+    for(const k of ['ai','hq_ip']){
+      const describe=x=>{const s=x.sensitive[k];return s.pools.map(p=>title(x.self_pools,p)).join(' / ')+(s.fail_closed?' · 拒绝':' · 回落');};
+      add(k==='ai'?'AI 专用':'高质量 IP',describe(old),describe(d));
+      const speed=x=>x.sensitive[k].fast_recovery?'快速恢复':'常规探测';
+      add(k==='ai'?'AI 探测':'高质量 IP 探测',speed(old),speed(d));
+    }
+    for(const [k,label] of [['default_landing_pool','日常默认'],['low_cost_pool','成本优化']])
+      add(label,title(old.self_pools,old.general[k]),title(d.self_pools,d.general[k]));
+    for(const [k,label] of [['custom_rules','自定义规则'],['self_nodes','自建节点'],['self_pools','落地池'],['subs','上游订阅'],['rule_sets','自定义规则集']]){
+      const a=old[k]||[],b=d[k]||[];
+      if(changed(a,b))out.push([label,a.length===b.length?'内容或顺序有变化':a.length+' → '+b.length]);
+    }
+    for(const [k,label] of [['general','常规设置'],['inbound','外部回连'],['nezha','面板设置']]){
+      if(changed(old[k],d[k]))out.push([label,'已修改']);
+    }
+    return out;
+  }
+  const renderRows=lines=>lines.map(x=>row(...x)).join('');
+  H.recordChanges=(a,d)=>{
+    const rows=changes(a,d);
+    if(rows.length)S.changeLog=[{at:new Date().toLocaleString(),rows},...(S.changeLog||[])].slice(0,5);
+  };
+  H.previewChanges=()=>openModal('变更预览',renderRows(changes(S.saved,S.draft))+
+    '<p class="field-hint">对比本页草稿与已保存配置，最终影响以预检为准。</p>',
+    '<button class="btn" data-close>返回</button>');
+  H.recentChanges=()=>openModal('保存记录',
+    '<p class="field-hint">仅本次登录，最近五次保存。生效状态请查看概览。</p>'+
+    (S.changeLog||[]).map(x=>'<details><summary>'+esc(x.at)+'</summary>'+renderRows(x.rows)+'</details>').join('')+
+    '<h3>快照与回滚</h3>'+S.snapshots.map(x=>row(x.at,H.fmtBytes(x.size))).join(''),
+    '<button class="btn" data-close>返回</button>');
+  function routeResult(d,r){
+    const p=r.preview,m=r.live?.match;
+    const lines=[['匹配规则',p.kind?(p.index?'#'+p.index+' · ':'')+p.kind:'未知'],['服务分流',p.service||'—'],['预计出口',target(d,p.target)],['DNS 策略',target(d,p.dns)]];
+    if(p.index){
+      const rule=d.custom_rules[p.index-1];
+      if(rule)lines.push(['匹配位置',d.general.layered_rules?({force:'强制',normal:'普通',extra:'补充'})[rule.priority||(rule.late?'extra':'normal')]:rule.late||rule.priority==='extra'?'后置':'前置']);
+    }
+    if(p.partial)lines.push(['预测限制',r.low_memory?'低内存模式，规则集仅供参考':'部分规则需要连接上下文或本地缓存']);
+    if(['AI','HQ_IP'].includes(p.target)){
+      const route=d.sensitive[p.target==='AI'?'ai':'hq_ip'];
+      if(route.pools.length)lines.push(['落地池',route.pools.map(id=>title(d.self_pools,id)).join(' / ')],['断联策略',route.fail_closed?'直接拒绝':'回落代理']);
+    }
+    const state=({applied:'已核对上次应用',pending:'有待应用',drift:'发布文件有变化'})[r.state]||'未知';
+    const staged=({ready:'已生成待应用',stale:'生成结果已过期'})[r.stage];
+    lines.push(['已保存配置',staged?state+' · '+staged:state],
+      ['内核规则预计出口',r.active?.kind?target(S.saved,r.active.target)+(r.active.partial?' · 结果仅供参考':''):'未知']);
+    const live=m?[m.rule,m.service,m.target&&target(S.saved,m.target),m.pool&&title(S.saved.self_pools,m.pool),m.node&&title(S.saved.self_nodes,m.node),m.exit==='direct'?'直连':'策略节点'].filter(Boolean).join(' → '):
+      !r.live?'未知':r.live.mixed?'多条路径':'暂无活跃回包';
+    return (p.partial?'<div class="notice amber">仅部分规则可判定，结果仅供参考</div>':'')+renderRows(lines)+row('实际回包路径',live);
+  }
+  function addDNSCheck(box,q){
+    if(!H.hasCap('dns_evidence')||!q.includes('.')||/^[.0-9]+$|:/.test(q))return;
+    const btn=document.createElement('button'),out=document.createElement('div');
+    btn.className='btn sm';btn.textContent='实测 DNS';
+    out.className='field-hint';
+    out.textContent='点击后由运行内核向当前解析器查询此域名。';
+    box.append(btn,out);
+    btn.onclick=async()=>{
+      btn.disabled=true;
+      try{
+        const {dns:x}=await H.api.query('network_review',{query:q,dns_probe:true},{silent:true});
+        if(!out.isConnected)return;
+        const p=x.path,d=S.saved;
+        const via=p?[p.group&&target(d,p.group),p.fallback&&'回落代理',p.pool&&title(d.self_pools,p.pool),p.node&&title(d.self_nodes,p.node),p.exit==='direct'?'直连':'策略节点'].filter(Boolean).join(' → '):
+          x.mixed?'多条路径':x.result==='resolved'?'可能命中缓存或连接已结束':'未观察到新增回包';
+        out.innerHTML=row('解析结果',x.result==='resolved'?'已解析':x.result==='no_answer'?'未返回地址':'未知')+
+          row('同期 DNS 回包',via)+'<p>只统计本次查询期间的加密 DNS 流量。缓存和并发查询会影响判断。</p>';
+        if(['AI','HQ_IP'].includes(x.stale_group)){
+          const reset=document.createElement('button');
+          reset.className='btn sm';reset.textContent='重建此组 DNS 连接';
+          const note=document.createElement('p');
+          note.textContent=target(d,x.stale_group)+' · 落地池已恢复，加密 DNS 仍有回落流量。仅关闭此组的备用解析连接，可能中断正在解析的请求。';
+          let confirmed=false;
+          reset.onclick=async()=>{
+            if(!confirmed){confirmed=true;reset.textContent='确认重建';return;}
+            reset.disabled=btn.disabled=true;
+            try{
+              const r=await H.api.mutate('dns_reconnect',{group:x.stale_group,confirm:true});
+              note.textContent=r.complete?'已关闭备用解析连接，请重新实测':'仅部分连接已关闭，请重新实测';
+            }catch(_){note.textContent='状态已变化或连接不可用，请重新实测';}
+            finally{reset.remove();btn.disabled=false;}
+          };
+          out.append(note,reset);
+        }
+      }catch(e){out.textContent=e.code==='E_BUSY'?window.HomeNetMessages.ERR_ZH.E_BUSY:'无法实测，请核对域名与内核状态';}
+      finally{btn.disabled=false;}
+    };
+  }
+  H.lookup=()=>{
+    openModal('分流查询',
+      '<div class="field"><label class="field-label" for="routeQuery">域名或 IP</label><input class="input" id="routeQuery" maxlength="253" autocomplete="off" placeholder="example.org"></div>'+
+      '<div class="btn-row"><select class="select" style="width:auto" id="routeBasis"><option value="saved">已保存配置</option><option value="draft">当前草稿</option></select><button class="btn primary" id="routeGo">查询</button></div>'+
+      '<p class="field-hint">按目标模拟普通连接，不发起访问。实际路径仅统计内核中仍有回包的连接。</p><div id="routeResult" role="status"></div>',
+      '<button class="btn" data-close>返回</button>');
+    const go=$('routeGo'),input=$('routeQuery'),basis=$('routeBasis'),box=$('routeResult');
+    input.oninput=basis.onchange=()=>{box.textContent='';};
+    input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)go.click();};
+    go.onclick=async()=>{
+      const q=input.value.trim(),draft=basis.value==='draft';
+      if(!q||/[\s/?#@]/.test(q)){box.textContent='请仅填写域名或 IP';return;}
+      input.disabled=basis.disabled=go.disabled=true;
+      box.textContent='正在核对规则顺序和本地缓存…';
+      try{
+        const d=draft?S.draft:S.saved;
+        const r=await H.api.review(q,draft?d:null);
+        if(box.isConnected){box.innerHTML=routeResult(d,r);if(!draft)addDNSCheck(box,q);}
+      }catch(e){box.textContent=e.code==='E_BUSY'?window.HomeNetMessages.ERR_ZH.E_BUSY:'查询失败，请检查配置和目标';}
+      finally{go.disabled=input.disabled=basis.disabled=false;}
+    };
+  };
+  H.diagnose=async()=>{
+    openModal('网络诊断','<div id="networkReview">正在检查环境…</div>',
+      '<button class="btn" data-close>关闭</button><button class="btn sm" id="reviewCopy" disabled>复制脱敏报告</button>');
+    const root=$('networkReview'),copy=$('reviewCopy');
+    try{
+      const st=await H.api.getStatus();
+      if(!root.isConnected)return;
+      const fetchPart=k=>H.api.query(k,k==='access_manage'?{request:{action:'list'}}:{},{silent:true}).catch(()=>null);
+      const low=st.mem_free_mib==null||st.mem_free_mib<80;
+      const info=await H.api.review('').catch(()=>({}));
+      if(!root.isConnected)return;
+      const parts=[];
+      if(low){
+        for(const k of ['audit_v4','sub_status','access_manage']){
+          if(!root.isConnected)return;
+          parts.push(await fetchPart(k));
+        }
+      }else parts.push(...await Promise.all(['audit_v4','sub_status','access_manage'].map(fetchPart)));
+      const [au,sub,wg]=parts;
+      if(!root.isConnected)return;
+      const h=info.health,d=S.saved,subs=sub?.available?sub.subs:null;
+      const audit=!au||au.error?null:au.pass;
+      const lines=[['运行状态',health(st.running)],['路由器内存',st.mem_free_mib==null?'未知':st.mem_free_mib+' MiB'],['安全审计',health(audit)],['服务器在线',S.nezha?.vps?.length?S.nezha.vps.filter(v=>v.status==='online').length+' / '+S.nezha.vps.length:'—'],['上游订阅',subs?subs.reduce((a,s)=>a+s.alive,0)+' / '+subs.reduce((a,s)=>a+s.nodes,0):'未知'],['接管接口',wg?String(Object.keys(wg.managed||{}).length):'未知']];
+      const report={running:st.running,freeMiB:st.mem_free_mib,audit,subscriptions:subs?.length,pools:d.self_pools.length,nodes:d.self_nodes.length,down:h?Object.values(h.nodes).filter(x=>x.alive===false).length:null};
+      let html=renderRows(lines);
+      if(st.mem_free_mib!=null&&st.mem_free_mib<48)html+='<p class="notice amber">可用内存较低</p>';
+      if(!st.running||audit===false)html+='<p class="notice amber">请先检查内核状态和安全审计明细</p>';
+      html+='<h3>落地池健康</h3><p class="field-hint">按已保存节点核对内核最近探测。无数据时显示未知，不触发额外测速。</p>';
+      for(const pool of d.self_pools){
+        const selected=h?.selected[pool.id];
+        const up=pool.nodes.filter(id=>h?.nodes[id]?.alive===true&&h.nodes[id].front!==false).length;
+        const missing=pool.nodes.filter(id=>h?.nodes[id]?.alive==null).length;
+        const summary=up?'可用 '+up+' / '+pool.nodes.length:missing?'状态不完整':'无可用节点，请检查前置与落地';
+        const shared=pool.nodes.filter(id=>d.self_pools.some(other=>other!==pool&&other.nodes.includes(id))).length;
+        const members=pool.nodes.map(id=>{
+          const x=h?.nodes[id];
+          return row((id===selected?'✓ ':'')+title(d.self_nodes,id),[health(x?.alive),x?.delay>0?x.delay+' ms':'',x?.front!==undefined?'前置 '+health(x.front):'',x?.failures?'连续失败 '+x.failures:''].filter(Boolean).join(' · '));
+        });
+        html+='<details open><summary>'+esc(pool.label)+' · '+esc(summary)+(shared?' · 共享节点 '+shared:'')+(pool.nodes.length===1?' · 单节点':'')+'</summary>'+members.join('')+(h?.groups?.[pool.id]?'<label class="check-pill"><input type="checkbox" value="'+esc(pool.id)+'">选择探活</label>':'')+'</details>';
+      }
+      if(Object.keys(h?.groups||{}).length)html+='<button class="btn sm" disabled id="probePools">检测选中落地池</button>';
+      root.innerHTML=html+'<p class="field-hint">✓ 表示内核当前选择。连接诊断请进入外部回连。</p>';
+      const test=$('probePools');
+      if(test){
+        const checked=()=>Array.from(root.querySelectorAll('input:checked'),el=>h.groups[el.value]);
+        root.onchange=()=>{test.disabled=!checked().length||checked().length>4||H.taskRunning();if(checked().length>4)H.toast('最多选择四个落地池');};
+        test.onclick=()=>{
+          const groups=checked().join(',');
+          if(!groups||checked().length>4)return;
+          H.closeModal();
+          H.runTask('立即探活','task_start_probe',{groups}).catch(showError);
+        };
+      }
+      copy.disabled=false;copy.onclick=()=>copyText(JSON.stringify(report,null,2));
+    }catch(e){root.textContent='读取失败，请刷新重试';}
+  };
+})(window.HomeNetUI);

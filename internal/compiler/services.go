@@ -22,7 +22,7 @@ func compactServices(rules []taggedRule, routes map[string]any, pinned map[strin
 	type match struct{ id, target string }
 	list := make([]match, len(rules))
 	for i, r := range rules {
-		if r.seg < segDomesticApps || r.seg > segGeneral {
+		if r.seg != segChosen && (r.seg < segDomesticApps || r.seg > segGeneral) {
 			continue
 		}
 		f := strings.Split(r.text, ",")

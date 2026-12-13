@@ -179,6 +179,7 @@ var generalSchema = schema{fields: []field{
 	{key: "geodata_loader", k: kEnum, enum: geodataLoaders, def: "memconservative"},
 	{key: "find_process_mode", k: kEnum, enum: findProcModes, def: "off"},
 	{key: "health_interval_s", k: kInt, a: 60, b: 3600, def: 300},
+	{key: "layered_rules", k: kBool},
 	{key: "rule_profile", k: kEnum, enum: ruleProfiles, def: "standard"},
 	{key: "default_landing_pool", k: kMember, flags: fNull | fNilDef, a: setPool},
 	{key: "low_cost_pool", k: kMember, flags: fNull | fNilDef, a: setPool},
@@ -195,6 +196,7 @@ var generalSchema = schema{fields: []field{
 
 var sensitiveGroupSchema = schema{fields: []field{
 	list("pools", fUniq, 0, MaxSelfPools, field{k: kMember, a: setPool}),
+	{key: "fast_recovery", k: kBool},
 	{key: "fail_closed", k: kBool, def: true},
 	{key: "fallback", k: kEnum, enum: sensitiveFallbk},
 }, post: postSensitive}
@@ -262,6 +264,7 @@ var ruleSchema = schema{fields: []field{
 	// v2.1.0: late rules are emitted after the built-in LAN / domestic tiers
 	// (C3-C6), in the adblock slot C8, keeping their relative list order.
 	{key: "late", k: kBool},
+	{key: "priority", k: kEnum, enum: []string{"force", "normal", "extra"}},
 }, post: postRule}
 
 var tunnelSchema = schema{fields: []field{

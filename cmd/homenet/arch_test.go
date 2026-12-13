@@ -312,18 +312,19 @@ const modPath = "github.com/nbsean/HomeNetwork-Toolkit"
 var internalDeps = map[string][]string{
 	"surface": {"task", "txn", "runtime", "policy", "platform", "redact", "intent", "vault", "compiler", "inbound", "nezha"}, // T-C V2-2: + compiler  // T-C V2-3: + inbound  // T-C V2-4: + nezha
 	// v4 domain packages (T-C, V2-1): one-way, never back into the v3 core.
-	"intent":   {"vault", "platform", "redact"},
-	"vault":    {"policy", "platform", "redact"},
-	"compiler": {"intent", "vault", "policy", "platform", "redact", "inbound"},             // T-C V2-2  // T-C V2-3: + inbound
-	"txn":      {"runtime", "policy", "platform", "redact", "compiler", "intent", "vault"}, // T-C V2-2: + compiler, intent, vault
-	"runtime":  {"policy", "platform", "redact", "intent", "compiler", "inbound", "nezha"}, // T-C V2-2: + intent, compiler  // T-C V2-3: + inbound  // T-C V2-4: + nezha
-	"inbound":  {"intent", "vault", "platform", "redact"},                                  // T-C V2-3
-	"nezha":    {"intent", "vault", "platform", "redact"},                                  // T-C V2-4: never txn
-	"policy":   {"platform", "redact"},
-	"task":     {"platform", "redact"},
-	"redact":   {},
-	"platform": {},
-	"serve":    {}, // v1.4 B4 Route B: HTTP front end, no internal deps (forwards to the router binary by exec)
+	"intent":       {"vault", "platform", "redact", "accesspolicy"},
+	"accesspolicy": {}, // Address boundaries shared with the optional adapter.
+	"vault":        {"policy", "platform", "redact"},
+	"compiler":     {"intent", "vault", "policy", "platform", "redact", "inbound"},             // T-C V2-2  // T-C V2-3: + inbound
+	"txn":          {"runtime", "policy", "platform", "redact", "compiler", "intent", "vault"}, // T-C V2-2: + compiler, intent, vault
+	"runtime":      {"policy", "platform", "redact", "intent", "compiler", "inbound", "nezha"}, // T-C V2-2: + intent, compiler  // T-C V2-3: + inbound  // T-C V2-4: + nezha
+	"inbound":      {"intent", "vault", "platform", "redact", "accesspolicy"},                  // T-C V2-3
+	"nezha":        {"intent", "vault", "platform", "redact"},                                  // T-C V2-4: never txn
+	"policy":       {"platform", "redact"},
+	"task":         {"platform", "redact"},
+	"redact":       {},
+	"platform":     {},
+	"serve":        {}, // v1.4 B4 Route B: HTTP front end, no internal deps (forwards to the router binary by exec)
 }
 
 // internalImports returns the internal package names (e.g. "txn") a file
@@ -351,6 +352,12 @@ func TestInternalDependencyGraph(t *testing.T) {
 					t.Errorf("%s: cmd/homenet may only import internal/surface, got internal/%s", sf.path, dep)
 				}
 			}
+		case sf.pkgPath == "cmd/homenet-access":
+			for _, dep := range internalImports(sf) {
+				if dep != "platform" && dep != "policy" && dep != "accesspolicy" {
+					t.Errorf("%s: optional access helper cannot depend on internal/%s", sf.path, dep)
+				}
+			}
 		case sf.pkgPath == "cmd/homenet-serve": // v1.4 B4: Route B binary
 			for _, dep := range internalImports(sf) {
 				if dep != "serve" && dep != "platform" {
@@ -361,7 +368,7 @@ func TestInternalDependencyGraph(t *testing.T) {
 			pkg := strings.TrimPrefix(sf.pkgPath, "internal/")
 			allowed, known := internalDeps[pkg]
 			if !known {
-				t.Errorf("%s: unknown internal package %q (exactly 13 are allowed)", sf.path, pkg) // T-C V2-4: 11 -> 12; v1.4 B4: + serve
+				t.Errorf("%s: unknown internal package %q (exactly %d are allowed)", sf.path, pkg, len(internalDeps))
 				continue
 			}
 			for _, dep := range internalImports(sf) {

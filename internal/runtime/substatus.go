@@ -4,6 +4,7 @@ package runtime
 
 import (
 	"encoding/json"
+	"hash/maphash"
 	"sort"
 	"strings"
 )
@@ -28,6 +29,38 @@ type SubStatus struct {
 // ParseSubStatus reads the /providers/proxies body. ok is false when the
 // body is not the expected JSON object.
 func ParseSubStatus(body string) ([]SubStatus, bool) {
+	return parseSubs(body, "", nil)
+}
+
+var membershipSeed = maphash.MakeSeed()
+
+// SubMembership contains only ephemeral digests, never provider payloads.
+type SubMembership struct {
+	counts map[uint64]int
+	valid  bool
+}
+
+func SubSnapshot(body, sub string) (*SubStatus, SubMembership) {
+	members := SubMembership{map[uint64]int{}, true}
+	list, ok := parseSubs(body, sub, &members)
+	if !ok || len(list) != 1 {
+		return nil, SubMembership{}
+	}
+	return &list[0], members
+}
+func (m SubMembership) Changes(next SubMembership) (added, removed int, ok bool) {
+	if !m.valid || !next.valid {
+		return 0, 0, false
+	}
+	for k, n := range m.counts {
+		removed += max(0, n-next.counts[k])
+	}
+	for k, n := range next.counts {
+		added += max(0, n-m.counts[k])
+	}
+	return added, removed, true
+}
+func parseSubs(body, sub string, members *SubMembership) ([]SubStatus, bool) {
 	root, ok := decodeJSONObject(body)
 	if !ok {
 		return nil, false
@@ -35,15 +68,26 @@ func ParseSubStatus(body string) ([]SubStatus, bool) {
 	provs, _ := root["providers"].(map[string]any)
 	out := []SubStatus{}
 	for k, v := range provs {
-		if !strings.HasPrefix(k, "sub_") {
+		if !strings.HasPrefix(k, "sub_") || members != nil && k != "sub_"+sub {
 			continue
 		}
 		m, _ := v.(map[string]any)
 		s := SubStatus{ID: strings.TrimPrefix(k, "sub_"), Upload: -1, Download: -1, Total: -1, Expire: -1}
-		ps, _ := m["proxies"].([]any)
+		ps, validList := m["proxies"].([]any)
+		if members != nil && !validList {
+			members.valid = false
+		}
 		s.Nodes = len(ps)
 		for _, p := range ps {
 			pm, _ := p.(map[string]any)
+			if members != nil {
+				name, _ := pm["name"].(string)
+				if name == "" || len(name) > 1024 || len(ps) > 20000 {
+					members.valid = false
+				} else if members.valid {
+					members.counts[maphash.String(membershipSeed, name)]++
+				}
+			}
 			if a, _ := pm["alive"].(bool); a {
 				s.Alive++
 			}

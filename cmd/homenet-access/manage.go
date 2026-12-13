@@ -3,13 +3,11 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"io"
 	"net/netip"
 	"os"
-	"strconv"
-	"strings"
-	"time"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 )
 
 type request struct {
@@ -26,12 +24,18 @@ func summary(ps profiles) map[string]any {
 		active[d] = sum(encode(p))
 	}
 	available := []string{}
-	for _, dev := range strings.Fields(run("wg", "show", "interfaces")) {
-		if len(available) < 16 && nameRX.MatchString(dev) && ps[dev].Kind == "" {
+	devices := candidates()
+	for _, dev := range keys(devices) {
+		if len(available) < 16 && devices[dev] != "" && ps[dev].Kind == "" {
 			available = append(available, dev)
 		}
 	}
-	return map[string]any{"managed": active, "available": available}
+	waiting := false
+	if len(ps) > 0 {
+		_, e := os.Stat(ram + "/waiting")
+		waiting = e == nil
+	}
+	return map[string]any{"managed": active, "available": available, "waiting": waiting}
 }
 
 func preview(ps profiles, d string, fw4 bool) (profile, map[string]any) {
@@ -40,16 +44,17 @@ func preview(ps profiles, d string, fw4 bool) (profile, map[string]any) {
 	stage := "zone"
 	err := attempt(func() {
 		need(len(ps) < 16 && ps[d].Kind == "", "interface already managed")
-		for _, path := range []string{"/var/run/homenet-wg/" + d, "/etc/homenet/wg-guard/" + d + ".json"} {
-			need(!exists(path), "legacy guard")
-		}
+		kind := candidates()[d]
+		a := driver(kind)
+		a.checkAttach(d)
 		z := isolated(d, fw4)
 		stage = "lan"
 		lan := lanDevice()
 		subnet := addresses(lan)
 		need(lan != d && len(subnet) > 0, "LAN unavailable")
 		stage = "peers"
-		l := adapters["wg"].discover(d)
+		l := a.discover(d)
+		need(len(l.Peers) > 0, "no active peers")
 		for _, n := range subnet {
 			need(!n.Contains(netip.MustParseAddr(l.Gateway)), "LAN overlap")
 			for h := range l.Peers {
@@ -57,7 +62,7 @@ func preview(ps profiles, d string, fw4 bool) (profile, map[string]any) {
 			}
 		}
 		stage = "route"
-		selected = profile{"wg", l.Server, lan, map[string]grant{}}
+		selected = profile{kind, l.Server, lan, map[string]grant{}}
 		next := copyProfiles(ps)
 		next[d] = selected
 		o := observe(next, fw4)
@@ -95,21 +100,12 @@ func copyProfiles(ps profiles) profiles {
 }
 func diagnostics(ps profiles, d, h string, fw4 bool) map[string]any {
 	p := ps[d]
-	need(p.Kind == "wg", "not managed")
+	a := driver(p.Kind)
 	out := map[string]any{"verified": false, "handshake": -1}
 	o := observe(ps, fw4)
 	l := o.device(d, p)
 	need(p.Server == l.Server && l.Peers[h] != "", "unknown peer")
-	for _, line := range strings.Split(run("wg", "show", d, "latest-handshakes"), "\n") {
-		f := strings.Fields(line)
-		if len(f) != 2 || sum(f[0]) != l.Peers[h] {
-			continue
-		}
-		t, e := strconv.ParseInt(f[1], 10, 64)
-		if e == nil && t > 0 && t <= time.Now().Unix() {
-			out["handshake"] = time.Now().Unix() - t
-		}
-	}
+	out["handshake"] = a.handshake(d, l.Peers[h])
 	out["exit"] = peerExit(h)
 	out["dns"] = o.err == nil && attempt(func() { checkDNS(o.core.DNS) }) == nil
 	out["verified"] = attempt(func() { o.sync(ps, "check", "", fw4) }) == nil
@@ -128,8 +124,32 @@ func manage(ps profiles, fw4 bool) string {
 	pr := ps[d]
 	switch u.Action {
 	case "hosts":
-		need(pr.Kind == "wg", "not managed")
-		return encode(map[string]any{"hosts": reservations(sections("dhcp", "host"), addresses(pr.LAN))})
+		driver(pr.Kind)
+		return encode(liveBindings(pr.LAN))
+	case "stale", "prune":
+		l := driver(pr.Kind).discover(d)
+		gone := staleGrants(pr, l)
+		token := revision(d, pr, l)
+		if u.Action == "stale" {
+			return encode(map[string]any{"count": len(gone), "revision": token})
+		}
+		need(u.Confirm && u.Revision == token && len(gone) > 0, "stale grant")
+		next := copyProfiles(ps)
+		kept := map[string]grant{}
+		for h, g := range pr.Clients {
+			if l.Peers[h] == g.Identity {
+				kept[h] = g
+			}
+		}
+		pr.Clients = kept
+		next[d] = pr
+		if err := attempt(func() { syncEdit(next, "prune", d, fw4, l) }); err != nil {
+			if attempt(func() { syncRules(ps, "restore", "", fw4) }) != nil {
+				panic("recovery required")
+			}
+			panic(err)
+		}
+		return encode(map[string]any{"removed": len(gone)})
 	case "diagnose":
 		return encode(diagnostics(ps, d, u.Peer, fw4))
 	case "preview":
@@ -144,7 +164,7 @@ func manage(ps profiles, fw4 bool) string {
 			need(result["ready"] == true && u.Revision == result["revision"], "stale grant")
 			next[d] = p
 		} else {
-			need(pr.Kind == "wg" && u.Revision == sum(encode(pr)), "stale grant")
+			need(adapters[pr.Kind] != nil && u.Revision == sum(encode(pr)), "stale grant")
 			need(attempt(func() { isolated(d, fw4) }) == nil, "unsafe withdrawal")
 			delete(next, d)
 			action = "disable"

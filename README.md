@@ -25,6 +25,8 @@
 
 ## ✨ 核心亮点
 
+- **分流诊断和批量管理**。先预览优先级变化，再决定是否开启分层匹配。可核对运行规则、实测 DNS、查看订阅增减，批量整理自建节点。[控制台操作说明](docs/homenet-web.md)
+
 - **零手改 YAML · 声明式编译**：只维护 `intent.json` 与 `secrets.yaml`，编译前执行无环、拨号约束、敏感组隔离等不变量校验，生成带版本摘要的暂存代际。
 - **按服务分流**。在「线路与分流」中为 AI 专用、高质量 IP 或自建落地池勾选服务。可保留独立例外或确认接管，域名 DNS 策略随出口更新。[操作与断联说明](docs/homenet-web.md#service-routing)
 - **事务化发布 · 失败自动回滚**：`apply` 自动完成加锁 → 白名单快照（含 `.sha256`）→ 原子发布 → 探活，任一阶段失败或收到中断信号自动恢复，日常改订阅/规则支持**热重载不断网**。
@@ -76,9 +78,9 @@
 
 ```sh
 # 先在路由器确认架构：opkg print-architecture
-opkg install ./homenet_4.2.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.2.0-1_all.ipk \
-  ./luci-app-homenet_4.2.0-1_all.ipk
+opkg install ./homenet_4.3.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.3.0-1_all.ipk \
+  ./luci-app-homenet_4.3.0-1_all.ipk
 ```
 
 > [!TIP]
@@ -87,7 +89,7 @@ opkg install ./homenet_4.2.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # 预演：查看识别出的版本、架构与下载清单
-> sh install-openwrt.sh             # 正式安装（可选：--version v4.2.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
+> sh install-openwrt.sh             # 正式安装（可选：--version v4.3.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
 > ```
 
 如需接管专用 WireGuard 接口，可在支持该组件的版本中添加 `--with-access`。已安装的接管包随脚本升级。普通安装不自动接管接口。详见[接管与撤销](docs/homenet-web.md#专用接口接管-可选-homenet-access)。

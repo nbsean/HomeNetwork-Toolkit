@@ -240,6 +240,10 @@ func cmdSafeRestore(backupDir, archivePath, restoreRoot string, dryRun bool) Res
 // network-reload prediction, then dry-run report or the real restore.
 // Every helper returns the exact first error line ("" = pass).
 func safeRestoreOutcome(backupDir, archivePath, restoreRoot string, dryRun bool) (string, string, int) {
+	return restoreWithReview(backupDir, archivePath, restoreRoot, dryRun, nil)
+}
+
+func restoreWithReview(backupDir, archivePath, restoreRoot string, dryRun bool, review func(*managedSnapshot, bool)) (string, string, int) {
 	c := &safeRestoreCtx{}
 	realBdir := pyRealpath(backupDir)
 	realArch := pyRealpath(archivePath)
@@ -271,6 +275,9 @@ func safeRestoreOutcome(backupDir, archivePath, restoreRoot string, dryRun bool)
 	}
 	needsNetworkReload := predictNetworkReload(payload, manifest)
 	if dryRun {
+		if review != nil {
+			review(manifest, needsNetworkReload)
+		}
 		c.errf("[dry-run] SHA256 与安全审查通过（MANIFEST_VERIFIED，共 %d 个白名单条目），目标恢复根: %s", len(payload), restoreRoot)
 		return "", c.stderr.String(), 0
 	}

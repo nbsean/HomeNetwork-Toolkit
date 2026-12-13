@@ -53,6 +53,8 @@
 					"inbound_network",
 					"access_grant",
 					"access_manage",
+					"network_review",
+					"dns_reconnect",
 					"nezha_import",
 					"task_start_acme_renew",
 					"web_config_set",

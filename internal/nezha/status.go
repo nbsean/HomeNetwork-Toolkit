@@ -21,18 +21,20 @@ import (
 
 // NodeStatus is one node of the VPS.
 type NodeStatus struct {
-	Name      string            `json:"name"`
-	Protocol  string            `json:"protocol"`
-	Port      int               `json:"port"`
-	Transport string            `json:"transport"`
-	Shared    bool              `json:"shared"`
-	Source    string            `json:"source"`
-	Engine    string            `json:"engine"`
-	Version   string            `json:"version"`
-	State     string            `json:"state"`
-	Group     string            `json:"group"`
-	Actions   []string          `json:"actions"`
-	Blocked   map[string]string `json:"blocked"`
+	CertExpires int64             `json:"cert_expires,omitempty"`
+	RenewResult string            `json:"renew_result,omitempty"`
+	Name        string            `json:"name"`
+	Protocol    string            `json:"protocol"`
+	Port        int               `json:"port"`
+	Transport   string            `json:"transport"`
+	Shared      bool              `json:"shared"`
+	Source      string            `json:"source"`
+	Engine      string            `json:"engine"`
+	Version     string            `json:"version"`
+	State       string            `json:"state"`
+	Group       string            `json:"group"`
+	Actions     []string          `json:"actions"`
+	Blocked     map[string]string `json:"blocked"`
 }
 
 // GroupStatus is the owner of third-party nodes (a service, a container or
@@ -198,7 +200,7 @@ func ParseStatus(raw []byte, vpsID int) (NodesStatus, bool) {
 		return NodesStatus{}, false
 	}
 	for _, n := range d.Nodes {
-		if !reNodeName.MatchString(n.Name) || !slices.Contains(statusProto, n.Protocol) || n.Port < 0 || n.Port > 65535 ||
+		if n.CertExpires < 0 || n.CertExpires > 253402300799 || !slices.Contains([]string{"", "issued", "renewed", "unchanged", "client_failed", "rolled_back"}, n.RenewResult) || !reNodeName.MatchString(n.Name) || !slices.Contains(statusProto, n.Protocol) || n.Port < 0 || n.Port > 65535 ||
 			(n.Transport != "tcp" && n.Transport != "udp") || !slices.Contains(nodeSources, n.Source) ||
 			!reStatusTok.MatchString(n.Engine) || !reStatusTok.MatchString(n.Version) || !reStatusTok.MatchString(n.State) ||
 			(n.Group != "" && !reGroupID.MatchString(n.Group)) || len(n.Actions) > len(nodeActs) || len(n.Blocked) > len(nodeActs) {

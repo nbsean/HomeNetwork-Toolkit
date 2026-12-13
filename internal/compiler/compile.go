@@ -139,7 +139,7 @@ func renderBlock(p *plan, m *model, rules []taggedRule, st *vault.Store, doc map
 	for i, r := range rules {
 		texts[i] = r.text
 	}
-	if err := e.rules(texts, customSetSpecs(doc), st, p.pinned); err != nil {
+	if err := e.rules(texts, customSetSpecs(doc), st, p.pinned, m.inlineDNS); err != nil {
 		return nil, err
 	}
 	e.b.WriteString(block)

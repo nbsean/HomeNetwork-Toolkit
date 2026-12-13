@@ -113,7 +113,7 @@ func saveState(etc string, st State) error {
 	if err != nil {
 		return err
 	}
-	return platform.WritePrivateFile(statePath(etc), append(b, '\n'))
+	return platform.WritePrivateIfChanged(statePath(etc), append(b, '\n'))
 }
 
 // ReadExport returns the cached, re-validated export of one VPS.

@@ -4,11 +4,12 @@ package main
 // Web changes are limited to a single client of a dedicated interface
 // already authorized locally. No device, files, keys or commands are created.
 type update struct {
-	Label    *string  `json:"label"`
-	Device   string   `json:"device"`
-	Peer     string   `json:"peer"`
-	Revision string   `json:"revision"`
-	LAN      []string `json:"lan"`
+	Pins     map[string]string `json:"pins"`
+	Label    *string           `json:"label"`
+	Device   string            `json:"device"`
+	Peer     string            `json:"peer"`
+	Revision string            `json:"revision"`
+	LAN      []string          `json:"lan"`
 }
 
 // Include live peer identity even if that client has no grants. Do not
@@ -17,7 +18,7 @@ func revision(dev string, p profile, l link) string {
 	return sum(encode([]any{dev, p, l.Server, l.Gateway, l.Peers}))
 }
 func (u update) apply(p profile, l link) profile {
-	need(p.Kind == "wg" && l.Server == p.Server && l.Peers[u.Peer] != "", "unknown peer")
+	need(adapters[p.Kind] != nil && l.Server == p.Server && l.Peers[u.Peer] != "", "unknown peer")
 	need(revision(u.Device, p, l) == u.Revision, "stale grant")
 	need(u.LAN != nil && len(u.LAN) <= 16, "invalid grant")
 	seen := map[string]bool{}

@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"strconv"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/accesspolicy"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
@@ -33,10 +34,10 @@ const (
 
 // isolatedNets is segment 3 of the isolation prefix (private and ULA
 // ranges other than lan_allow), always REJECT with no-resolve.
-var isolatedNets = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "fc00::/7", "fe80::/10"}
+var isolatedNets = accesspolicy.Isolated()
 
 // loopbackNets join router_addrs in segment 1 (REJECT, never no-resolve).
-var loopbackNets = []string{"127.0.0.0/8", "::1/128"}
+var loopbackNets = accesspolicy.Loopbacks()
 
 // Listener is one validated intent listener reduced to what is emitted.
 type Listener struct {

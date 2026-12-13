@@ -19,12 +19,17 @@ func TestInspectHits(t *testing.T) {
 	live[2] = map[string]any{"type": "Domain", "proxy": "DIRECT", "payload": "x.invalid", "extra": map[string]any{"hitCount": 5, "missCount": 10}}
 	data, _ := json.Marshal(map[string]any{"rules": live})
 	f := make([]RuleFinding, 1)
-	AttachRuleHits(d, f, data)
+	var decoded struct{ Rules []ObservedRule }
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	AttachRuleHits(d, f, decoded.Rules)
 	if f[0].Hits == nil || *f[0].Hits != 5 || f[0].Misses != 10 {
 		t.Fatal("missing counters")
 	}
 	f[0] = RuleFinding{}
-	AttachRuleHits(d, f, []byte(strings.ReplaceAll(string(data), "DIRECT", "REJECT")))
+	decoded.Rules[2].Proxy = "REJECT"
+	AttachRuleHits(d, f, decoded.Rules)
 	if f[0].Hits != nil {
 		t.Fatal("stale counter")
 	}
@@ -124,5 +129,18 @@ func TestInspectCacheDNS(t *testing.T) {
 	after["custom_rules"] = asList(d["custom_rules"])[1:]
 	if !RuleDNSChanged(d, after) {
 		t.Fatal("missing DNS change")
+	}
+}
+
+func TestInspectPrefixOverlap(t *testing.T) {
+	d := fixtureDoc()
+	d["custom_rules"] = []any{
+		map[string]any{"type": "IP-CIDR", "value": "203.0.113.0/24", "target": "PROXY"},
+		map[string]any{"type": "IP-CIDR", "value": "203.0.113.3/32", "target": "REJECT", "no_resolve": true},
+		map[string]any{"type": "IP-CIDR6", "value": "2001:db8::/48", "target": "AI"},
+	}
+	rows, _ := InspectRules(context.Background(), d, true, func(string) []byte { return nil })
+	if rows[0].Kind != "conflict" || rows[1].Kind != "conflict" || rows[2].Kind != "none" || rows[1].Matches[0].Full || !rows[1].Matches[0].Earlier {
+		t.Fatal(rows)
 	}
 }

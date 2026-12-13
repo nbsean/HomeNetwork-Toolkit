@@ -57,6 +57,29 @@
   const WHY_ZH = window.HomeNetMessages.WHY_ZH;
   function T(l) { return l ? (window.HomeNetI18n && window.HomeNetI18n.lang() === 'en' ? l.en : l.zh) : ''; }
   function nodeView(v) { return v.nodes && v.nodes.version === 2 ? v.nodes : null; }
+  function usingPools(n){
+    return (S.saved?.self_pools||[]).filter(p=>p.nodes.includes(n.node_id)).map(p=>p.label);
+  }
+  function batchImport(v,from){
+    const nodes=v.nodes.nodes.filter(n=>!n.imported&&n.import_from===from);
+    openModal('批量导入',nodes.map((n,i)=>'<label class="check-pill block"><input type="checkbox" value="'+i+'">'+esc(n.name)+' · '+esc(n.protocol)+'</label>').join(''),
+      '<button class="btn" data-close>取消</button><button id="manyImport" class="btn primary" disabled>导入</button>');
+    const root=$('modalBody'),go=$('manyImport');
+    const selected=()=>Array.from(root.querySelectorAll('input:checked'),c=>nodes[c.value].name);
+    root.onchange=()=>{go.disabled=!selected().length;};
+    go.onclick=async()=>{
+      const names=selected();
+      if(!names.length)return;
+      go.disabled=true;
+      try{
+        const req={vps_id:v.id,nodes:names};
+        if(from==='discovered')req.source=from;
+        await H.api.mutate('nezha_import',req);
+        if(go.isConnected)closeModal();
+        toast('已导入 '+names.length+' 个节点');await refreshAfterTask();
+      }catch(e){go.disabled=false;showError(e);}
+    };
+  }
   function nodesBlock(v) {
     if (!hasCap('vps_nodes')) return '';
     const s = nodeView(v);
@@ -74,6 +97,7 @@
       return '<div class="item-meta mn-head">' + (rows ? '已知节点（服务器还没上报完整节点列表，编辑、删除等操作需先「立即拉取状态」或新建一个节点）' : '节点列表：请先「立即拉取状态」或在下方「新建节点」') + '</div>' + rows +
         '<div class="item-meta mn-actions"><button type="button" class="btn sm btn-mn-add" data-id="' + esc(v.id) + '">+ 新建节点</button></div>';
     }    const rows = s.nodes.map(n => {
+      const remaining=n.cert_expires?Math.floor((n.cert_expires*1000-Date.now())/86400000):null;
       const ok = n.state === 'running' || n.state === 'active';
       const btns = ['edit', 'remove', 'takeover', 'restore'].filter(a => n.actions.indexOf(a) >= 0 || (n.blocked && n.blocked[a]))
         .map(a => n.actions.indexOf(a) >= 0
@@ -86,14 +110,26 @@
         '<span class="pill">' + esc(SRC_ZH[n.source] || n.source) + '</span> <span class="mono">' + esc(n.name) + '</span> · ' + esc(NODE_PROTO_ZH[n.protocol] || n.protocol) +
         ' · ' + esc(n.port) + '/' + esc(n.transport) + (n.shared ? ' · 共享' : '') +
         (n.version ? ' · ' + esc(n.engine) + ' ' + esc(n.version === 'outdated' ? '待升级' : n.version) : '') +
+          (remaining!==null?'<span class="pill '+(remaining<0?'red':remaining<=14?'amber':'green')+'">证书 · '+(remaining<0?'已过期':remaining+' 天')+'</span>':'') +
+          (n.renew_result?' · '+esc(({issued:'已签发',renewed:'续期成功',unchanged:'无需更换',rolled_back:'已回滚',client_failed:'续期失败'})[n.renew_result]||'未知'):'') +
+          (usingPools(n).length?' · '+esc(usingPools(n).join(' / ')):'') +
           (n.group ? ' · 同组节点 ' + esc(groupOf(s, n.group).members.length) : '') +
           /* v2.5.0: a disabled third-party node explains itself instead of only a hover title */
           (n.state === 'disabled' ? '<span class="field-hint mn-why">已停用（原程序已停止）：可还原，或移除这条记录</span>' : '') +
           '</div><div class="mn-btns">' + imp + btns + '</div></div>';
     }).join('');
     const outdated = s.nodes.some(n => (n.source === 'docker' || n.source === 'host') && n.version === 'outdated');
-    return '<div class="item-meta mn-head">节点（共享端口 ' + esc(s.front_port) + '/tcp，防火墙 ' + esc(s.firewall) + '）</div>' + rows +
+    const risks=s.nodes.filter(n=>['failed','cleanup_failed','inactive','exited','stopped'].includes(n.state)||['rolled_back','client_failed'].includes(n.renew_result)||n.cert_expires&&n.cert_expires*1000-Date.now()<=14*86400000);
+    const riskBlock=risks.length?'<details><summary>需要关注 · '+risks.length+'</summary>'+risks.map(n=>{
+      const reason=['rolled_back','client_failed'].includes(n.renew_result)?'请核对续期结果':n.cert_expires&&n.cert_expires*1000-Date.now()<=14*86400000?'证书即将到期或已过期':'节点未正常运行';
+      return '<div class="item-meta">'+esc(n.name)+' · '+reason+(usingPools(n).length?' · '+esc(usingPools(n).join(' / ')):'')+'</div>';
+    }).join('')+'</details>':'';
+    const delta=v.changes;
+    const changes=delta?'<details><summary>同步变化</summary>'+[['新增',delta.added],['变化',delta.updated],['不再列出',delta.missing]].filter(x=>x[1].length).map(x=>'<div class="item-meta">'+x[0]+' · '+esc(x[1].join(' / '))+'</div>').join('')+'</details>':'';
+    return riskBlock+changes+'<div class="item-meta mn-head">节点（共享端口 ' + esc(s.front_port) + '/tcp，防火墙 ' + esc(s.firewall) + '）</div>' + rows +
       '<div class="item-meta mn-actions"><button type="button" class="btn sm btn-mn-add" data-id="' + esc(v.id) + '">+ 新建节点</button>' +
+      ['export','discovered'].map(from=>s.nodes.filter(n=>!n.imported&&n.import_from===from).length>1?
+        '<button type="button" class="btn sm batchImport" data-v="'+v.id+'" data-src="'+from+'">'+(from==='export'?'批量导入':'批量导入第三方')+'</button>':'').join('') +
       (outdated ? '<button type="button" class="btn ghost sm btn-mn-up" data-id="' + esc(v.id) + '">升级内核</button>' : '') + '</div>';
   }
   function groupOf(s, gid) { return (s.groups || []).find(g => g.id === gid) || { members: [], others: [], type: '' }; }
@@ -228,7 +264,8 @@
         }).catch(showError), { label: '读取' });
       return;
     }
-    let mi = 0, pi = 0;
+    const last=S.nodeDefaults?.[vpsId];
+    let mi=Math.max(0,methods.findIndex(m=>m.id===last?.method)),pi=Math.max(0,methods[mi].protocols.findIndex(p=>p.id===last?.proto));
     function body() {
       const m = methods[mi], p = m.protocols[Math.min(pi, m.protocols.length - 1)];
       return H.fieldLabel('mnMethod', '部署方式') + '<select class="select" id="mnMethod">' +
@@ -239,6 +276,17 @@
         '<div id="mnFields">' + fieldsHtml(p.fields, 'mnF_') + '</div>';
     }
     function rebind() {
+      const key=$('mnF_name'),region=$('mnF_region');
+      if(key&&region){
+        if(last && REGION_CODES.includes(last.region))region.value=last.region;
+        key.insertAdjacentHTML('afterend','<button type="button" class="btn ghost sm" id="suggestNode">按地区和协议命名</button>');
+        $('suggestNode').onclick=()=>{
+          const proto=methods[mi].protocols[pi].id.replace(/[^a-z0-9]/g,'').slice(0,14);
+          const base=region.value.toLowerCase()+'_'+proto+'_';
+          let i=1;while(s.nodes.some(n=>n.name===base+i))i++;
+          key.value=base+i;
+        };
+      }
       $('mnMethod').addEventListener('change', (e) => { mi = Number(e.target.value); pi = 0; $('mnBody').innerHTML = body(); rebind(); });
       $('mnProto').addEventListener('change', (e) => { pi = Number(e.target.value); $('mnBody').innerHTML = body(); rebind(); });
     }
@@ -246,6 +294,7 @@
       const m = methods[mi], p = m.protocols[pi];
       const r = readFields(p.fields, 'mnF_');
       if (!r.ok) return r;
+      (S.nodeDefaults ||= {})[vpsId]={method:m.id,proto:p.id,region:r.options.region};
       return { ok: true, options: Object.assign({ method: m.id, proto: p.id }, r.options) };
     }, (o, pat) => runNodes(vpsId, '新建节点', 'add', o, pat), { bind: rebind });
   }
@@ -268,7 +317,7 @@
       const intro = n.source === 'third' ? groupWarning(s, n, '编辑前会先把它接管进 Docker（沿用原端口、原凭据）再修改。')
         : (n.source === 'host' && n.actions.indexOf('takeover') >= 0 ? '这是旧版一键部署的宿主机节点，编辑前会先接管进 Docker（沿用原端口、原凭据），之后可随时还原。'
           : (n.source === 'host' ? '直接修改宿主机上的服务；新设置起不来时自动恢复原设置。' : ''));
-      patModal(title, intro, fieldsHtml(fields, 'mnE_', true), () => {
+      patModal(title, intro+(usingPools(n).length?'<br>受影响的落地池 · '+esc(usingPools(n).join(' / ')):''), fieldsHtml(fields, 'mnE_', true), () => {
         const r = readFields(fields, 'mnE_', true);
         if (!r.ok) return r;
         if (!Object.keys(r.options).length) return { ok: false, err: '没有要修改的内容' };
@@ -285,10 +334,13 @@
         : '先停止原服务，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原服务。之后可随时还原。',
       restore: '删除托管容器（如有），重新启用并启动原来的服务、容器或进程。'
     }[act];
-    patModal(title, intro, '', null, (o, pat) => runNodes(vpsId, title, act, { name: name }, pat), { warn: act !== 'restore' && n.source !== 'docker' });
+    const affected=[...new Set(s.nodes.filter(x=>x===n||n.group&&x.group===n.group).flatMap(usingPools))];
+    patModal(title, intro+(affected.length?'<br>受影响的落地池 · '+esc(affected.join(' / ')):''), '', null, (o, pat) => runNodes(vpsId, title, act, { name: name }, pat), { warn: act !== 'restore' && n.source !== 'docker' });
   }
   function openNodeUpgrade(vpsId) {
-    patModal('升级内核 · 服务器 ' + '#' + vpsId, '逐个以本版本固定的镜像重建容器、换上固定版本的宿主机内核，并检查端口；失败的节点回到原版本。', '', null,
+    const s=nodeView((S.nezha.vps||[]).find(v=>v.id===vpsId)||{});
+    const pools=[...new Set((s?.nodes||[]).filter(n=>['host','docker'].includes(n.source)).flatMap(usingPools))];
+    patModal('升级内核 · 服务器 ' + '#' + vpsId, '逐个以本版本固定的镜像重建容器、换上固定版本的宿主机内核，并检查端口；失败的节点回到原版本。'+(pools.length?'<br>受影响的落地池 · '+esc(pools.join(' / ')):''), '', null,
       (o, pat) => runNodes(vpsId, '升级内核', 'upgrade', {}, pat));
   }
   async function importNode(vpsId, name, from) {
@@ -299,6 +351,7 @@
     } catch (e) { showError(e); }
   }
   function bindNodes() {
+    H.all('.batchImport').forEach(b=>b.onclick=()=>batchImport(S.nezha.vps.find(v=>v.id===Number(b.dataset.v)),b.dataset.src));
     H.all('.btn-mn-add').forEach(b => b.addEventListener('click', () => openNodeAdd(Number(b.dataset.id))));
     H.all('.btn-mn-act').forEach(b => b.addEventListener('click', () => openNodeAct(Number(b.dataset.id), b.dataset.name, b.dataset.act)));
     H.all('.btn-mn-up').forEach(b => b.addEventListener('click', () => openNodeUpgrade(Number(b.dataset.id))));

@@ -121,7 +121,7 @@ jobs:
 
       - name: A == B
         run: |
-          set -eu
+          set -euo pipefail
           cd "$RUNNER_TEMP"
           diff -u <(cd A/out && ls -1 | sort) <(cd B/out && ls -1 | sort)
           n=0
@@ -133,7 +133,7 @@ jobs:
           cat A/out/sha256sums
           (cd A/out && sha256sum -c sha256sums)
           if [ -f s/packaging/homenet-access/build-ipk.sh ]; then
-            python3 s/scripts/audit-release.py --local A/out
+            python3 s/scripts/audit-release.py --local A/out | tee -a "$GITHUB_STEP_SUMMARY"
             version=$(cat s/VERSION)
             awk -v v="$version" '/^## / { if (show) exit; show=($2==v); next } show' s/CHANGELOG.md > A/out/changes.txt
             grep -q '^-' A/out/changes.txt || { echo "Missing release notes for $version"; exit 1; }

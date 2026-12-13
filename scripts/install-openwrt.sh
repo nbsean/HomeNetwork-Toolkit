@@ -6,7 +6,7 @@
 # - Downloads release IPKs + sha256sums and verifies every checksum before install
 # - Never passes --force-* flags to opkg
 # Usage:
-#   sh install-openwrt.sh [--version latest|v4.2.0] [--proxy URL] [--no-luci] [--with-access] [--dry-run]
+#   sh install-openwrt.sh [--version latest|v4.3.0] [--proxy URL] [--no-luci] [--with-access] [--protect DIR] [--dry-run]
 set -eu
 
 REPO="nbsean/HomeNetwork-Toolkit"
@@ -15,10 +15,12 @@ PROXY=""
 WITH_LUCI=1
 WITH_ACCESS=0
 DRY_RUN=0
+PROTECT=""
+recovery="not requested"
 
 usage() {
   cat <<'EOF'
-Usage: sh install-openwrt.sh [--version latest|vX.Y.Z] [--proxy URL] [--no-luci] [--with-access] [--dry-run]
+Usage: sh install-openwrt.sh [--version latest|vX.Y.Z] [--proxy URL] [--no-luci] [--with-access] [--protect DIR] [--dry-run]
 
 Options:
   --version TAG   Release tag to install (default: latest)
@@ -26,6 +28,7 @@ Options:
                   If omitted and direct GitHub fails, auto-retries via local OpenClash
   --no-luci       Skip luci-app-homenet
   --with-access   Also install optional homenet-access (auto-upgrade if already installed)
+  --protect DIR   Keep verified old packages and private config under DIR before upgrade
   --dry-run       Print resolved tag, architecture, URLs, and opkg command only
   -h, --help      Show this help message
 EOF
@@ -34,7 +37,7 @@ EOF
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.2.0)" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.3.0)" >&2; exit 2; }
       TAG="$2"
       shift 2
       ;;
@@ -46,6 +49,9 @@ while [ "$#" -gt 0 ]; do
       esac
       shift 2
       ;;
+    --protect)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || exit 2
+      PROTECT="$2"; shift 2 ;;
     --with-access)
       WITH_ACCESS=1
       shift
@@ -306,6 +312,103 @@ download() {
   fi
 }
 
+# The normal path never removes packages, bypasses dependency checks or
+# downgrades. Protected upgrades additionally keep a private recovery set.
+resources() {
+  available=$(awk '$1=="MemAvailable:"{print $2; exit}' /proc/meminfo)
+  case "$available" in ''|*[!0-9]*) echo 'ERROR: memory status unavailable' >&2; return 1;; esac
+  [ "$available" -ge 24576 ] || { echo 'ERROR: less than 24 MiB available memory' >&2; return 1; }
+  mount=/
+  [ ! -d /overlay ] || mount=/overlay
+  free=$(df -k "$mount" | awk 'END {print $(NF-2)}')
+  case "$free" in ''|*[!0-9]*) echo 'ERROR: flash status unavailable' >&2; return 1;; esac
+  [ "$free" -ge "$1" ] || { echo "ERROR: need $1 KiB writable, $free KiB available" >&2; return 1; }
+}
+space_for_packages() {
+  # Use the verified package metadata, never assume a fixed compression
+  # ratio or credit files that may live on a read-only lower filesystem.
+  required=2048
+  for file do
+    bytes=$(tar -xzOf "$TMPDIR/$file" ./control.tar.gz | tar -xzO ./control |
+      awk '$1=="Installed-Size:"{print $2}')
+    case "$bytes" in ''|*[!0-9]*|?????????*) echo "ERROR: invalid Installed-Size for $file" >&2; return 1;; esac
+    required=$((required + (bytes + 1023) / 1024))
+  done
+  resources "$required"
+}
+record_previous() {
+  [ -n "$PROTECT" ] || return 0
+  case "$PROTECT" in /*) ;; *) echo 'ERROR: recovery location must be absolute' >&2; return 1;; esac
+  [ -d "$PROTECT" ] && [ ! -L "$PROTECT" ] || { echo 'ERROR: invalid recovery directory' >&2; return 1; }
+  case "$(cd "$PROTECT" && pwd -P)" in
+    /www|/www/*|/usr/share/homenet/www|/usr/share/homenet/www/*)
+      echo 'ERROR: recovery directory must be outside web roots' >&2; return 1 ;;
+  esac
+  umask 077
+  recovery=$(mktemp -d "$PROTECT/homenet-recovery.XXXXXX")
+  chmod 700 "$recovery"
+  echo "Recovery directory: $recovery"
+  for pkg do
+    name=${pkg%%_*}
+    arch=${pkg#*_*_}
+    old=$(opkg status "$name" | awk '$1=="Version:"{print $2;exit}')
+    [ -n "$old" ] || continue
+    printf '%s\n' "$old" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$' || { echo 'ERROR: unsupported installed version' >&2; return 1; }
+    prior="${name}_${old}_${arch}"
+    url="https://github.com/${REPO}/releases/download/v${old%-*}"
+    sums="$recovery/v${old%-*}.sha256"
+    if [ ! -s "$sums" ]; then curl_github "$sums" -fsSL "$url/sha256sums" || return 1; fi
+    awk -v f="$prior" 'length($1)==64 && $1 ~ /^[0-9a-f]+$/ && $0==$1 "  " f {print;n++} END {exit n!=1}' "$sums" >> "$recovery/sha256sums" || return 1
+    curl_github "$recovery/$prior" -fsSL "$url/$prior" || return 1
+  done
+  [ -s "$recovery/sha256sums" ] || { echo 'ERROR: protected upgrade requires an existing installation' >&2; return 1; }
+  (cd "$recovery" && sha256sum -c sha256sums) || return 1
+  set --
+  for f in etc/config/homenet_web etc/homenet/intent.json etc/homenet/secrets.yaml etc/homenet/access.json;do
+    [ ! -L "/$f" ] || return 1
+    if [ -f "/$f" ]; then set -- "$@" "$f"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    (cd / && sha256sum "$@") >"$recovery/config.sha256" || return 1
+    tar -czf "$recovery/config.tgz" -C / "$@" || return 1
+    tar -tzf "$recovery/config.tgz" >/dev/null || return 1
+    (cd / && sha256sum -c "$recovery/config.sha256") >/dev/null || return 1
+  fi
+  cat >"$recovery/RECOVER.txt" <<'EOF'
+Keep this directory private. Never send config.tgz to another person.
+Use a trusted management channel. From this directory verify sha256sum -c sha256sums.
+Check installed versions with opkg list-installed and compare with the verified
+IPK names here. Check remaining storage and resolve any failed dependency first.
+If the original packages are missing, install only their matching verified IPKs.
+If a higher version is installed, stop and review the downgrade plan manually.
+Compare config.sha256 from / before deciding whether settings need restoring.
+Do not extract over live configuration or remove VPN interfaces automatically.
+After recovery verify RPC, Web, routing, access isolation and original settings.
+EOF
+  (cd "$recovery" && if [ -f config.tgz ]; then sha256sum config.tgz config.sha256 >>sha256sums; fi
+    sha256sum RECOVER.txt >>sha256sums; sha256sum -c sha256sums >/dev/null)
+  echo 'Recovery set verified. Contains private configuration. Keep offline and do not share.'
+}
+check_live() {
+  if [ -f "$recovery/config.sha256" ]; then
+    (cd / && sha256sum -c "$recovery/config.sha256" >/dev/null) || return 1
+  fi
+  for pkg do
+    name=${pkg%%_*}
+    opkg status "$name" | grep -Fqx "Version: ${VER}-1" || return 1
+  done
+  ok=$(ubus call homenet status '{}' 2>/dev/null | jsonfilter -e '@.homenet_version' 2>/dev/null) || return 1
+  [ "$ok" = "${VER}-1" ] || return 1
+  if [ -s /etc/homenet/access.json ]; then /usr/bin/homenet-access check >/dev/null 2>&1 || return 1; fi
+  if [ "$(uci -q get homenet_web.main.enabled 2>/dev/null || :)" != 0 ];then
+    addr=$(ubus call network.interface.lan status | jsonfilter -e '@["ipv4-address"][0].address') || return 1
+    case "$addr" in ''|*[!0-9.]*) return 1;; esac
+    curl -q -fs --noproxy '*' --max-time 4 -o "$TMPDIR/web.check" "http://$addr:$port/" || return 1
+    cmp -s "$TMPDIR/web.check" /usr/share/homenet/www/index.html || return 1
+  fi
+}
+resources 2048
+command -v ubus >/dev/null && command -v jsonfilter >/dev/null || { echo "ERROR: missing ubus or jsonfilter" >&2;exit 1; }
 download "sha256sums"
 # Require exactly one digest for each literal filename, before any install.
 for pkg in "$@"; do
@@ -320,12 +423,29 @@ echo "Verifying SHA-256 checksums ..."
 (
   cd "$TMPDIR"
   sha256sum -c selected.sha256
-  echo "Installing packages via opkg (no --force-* flags) ..."
-  opkg install "$@"
 )
+space_for_packages "$@"
+(cd "$TMPDIR" && opkg --noaction install "$@")
+record_previous "$@"
+resources "$required"
+echo "Installing packages via opkg (no --force-* flags) ..."
+if ! (cd "$TMPDIR" && opkg install "$@");then
+  echo "ERROR: installation failed. No forced downgrade. Recovery: $recovery" >&2
+  exit 1
+fi
 port="$(uci -q get homenet_web.main.port 2>/dev/null || :)"
 case "$port" in ''|*[!0-9]*|??????*) port=8090 ;; esac
 if [ "$port" -lt 1024 ] || [ "$port" -gt 65535 ]; then port=8090; fi
+retries=0
+until check_live "$@"; do
+  retries=$((retries+1))
+  if [ "$retries" -ge 5 ]; then
+    echo "ERROR: post-install verification failed. Check packages, RPC, Web and access status. Recovery: $recovery" >&2
+    exit 1
+  fi
+  sleep 2
+done
+echo 'Installed versions and running services verified.'
 if [ "$(uci -q get homenet_web.main.enabled 2>/dev/null || :)" = 0 ]; then
   echo "Done. The HomeNet console remains disabled."
 else

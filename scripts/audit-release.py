@@ -27,6 +27,36 @@ def member(archive, name):
     return archive.extractfile("./" + name).read()
 
 
+# Reject secrets without ever printing the matched bytes.
+PRIVATE = re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9]{24,}|nzp_[a-zA-Z0-9_-]{16,}|github_pat_[a-zA-Z0-9_]{42,})")
+LINKS = {"usr/libexec/rpcd/homenet": "/usr/bin/homenet",
+         "www/luci-static/resources/homenet-web": "/usr/share/homenet/www"}
+EVIDENCE = {"stdlib-arm64.txt","stdlib-amd64.txt","router-binaries.txt",
+            "go-version.txt","mod-verify.txt","changes.txt"}
+
+
+def safe_archive(archive, package):
+    seen = set()
+    for entry in archive:
+        name = entry.name.removeprefix("./")
+        if name in ("", ".") and entry.isdir():
+            continue
+        require(name not in seen and not name.startswith("/") and
+                not any(p in ("", "..", ".") for p in name.split("/")), "Invalid archive path: " + package)
+        seen.add(name)
+        if entry.isdir():
+            continue
+        if entry.issym():
+            require(package.startswith("luci-app-homenet_") and
+                    LINKS.get(name) == entry.linkname, "Unexpected link: " + package)
+            continue
+        require(entry.isfile() and not entry.mode & 0o6000 and entry.size <= 16 << 20, package)
+        require(not re.search(r"(?i)(?:^|/)(?:secrets?\.ya?ml|intent\.json|access\.json|\.env(?:\..*)?|id_rsa|id_ed25519)$|\.(?:pem|key|p12|pfx|log|bak)$",name),
+                "Private file in " + package)
+        data = archive.extractfile(entry).read()
+        require(not PRIVATE.search(data), "Credential marker in " + package)
+
+
 def verify(repo, tag, folder):
     release = json.loads(output("gh", "release", "view", tag, "-R", repo,
                                 "--json", "tagName,isDraft,isPrerelease,assets"))
@@ -48,7 +78,7 @@ def verify_files(folder, tag, published=None):
     licenses = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
     expected = set(packages + licenses + ["homenet-serve_linux_arm64", "homenet-serve_linux_amd64"])
     if local:
-        assets = {p.name: None for p in folder.iterdir() if p.suffix != ".txt"}
+        assets = {p.name: None for p in folder.iterdir() if p.name not in EVIDENCE}
     else:
         assets = {a["name"]: a for a in published}
         require(len(assets) == len(published), "Duplicate attachment")
@@ -62,6 +92,8 @@ def verify_files(folder, tag, published=None):
     for name, asset in assets.items():
         data = (folder / name).read_bytes()
         digest = hashlib.sha256(data).hexdigest()
+        if name.startswith("homenet-serve_linux_"):
+            require(not PRIVATE.search(data), "Credential marker in " + name)
         if not local:
             require(len(data) == asset["size"] and "sha256:" + digest == asset["digest"], name)
         if name in expected:
@@ -70,15 +102,30 @@ def verify_files(folder, tag, published=None):
         original = ((Path(__file__).resolve().parents[1] / name).read_bytes() if local else
                     output("git", "show", f"refs/tags/{tag}:{name}"))
         require((folder / name).read_bytes() == original, name)
+    sizes = {}
     for package in packages:
         pkg, arch = package.removesuffix(".ipk").split(f"_{version}_")
         with tarfile.open(folder / package) as outer:
+            safe_archive(outer, package)
             with tarfile.open(fileobj=io.BytesIO(member(outer, "control.tar.gz"))) as ctl:
+                safe_archive(ctl, package)
                 fields = member(ctl, "control").decode().splitlines()
                 require(f"Version: {version}" in fields and "License: GPL-3.0-or-later" in fields, package)
                 require(f"Package: {pkg}" in fields and f"Architecture: {arch}" in fields, package)
-            if package in core or package in access:
-                with tarfile.open(fileobj=io.BytesIO(member(outer, "data.tar.gz"))) as payload:
+            with tarfile.open(fileobj=io.BytesIO(member(outer, "data.tar.gz"))) as payload:
+                safe_archive(payload,package)
+                if local:
+                    if package in core:
+                        sizes[arch] = payload.getmember("./usr/bin/homenet").size
+                    if pkg == "homenet-web":
+                        sizes["www"] = sum(e.size for e in payload if e.isfile() and
+                                           e.name.startswith("./usr/share/homenet/www/"))
+                if pkg == "homenet-web" and (local or tuple(map(int, tag[1:].split("."))) >= (4,3,0)):
+                    notice = "homenet-web/assets/NOTICE.md"
+                    original = ((Path(__file__).resolve().parents[1] / notice).read_bytes() if local else
+                                output("git","show",f"refs/tags/{tag}:{notice}"))
+                    require(member(payload,"usr/share/doc/homenet-web/NOTICE.md")==original,"Web notice mismatch")
+                if package in core or package in access:
                     if package in access:
                         for path in ("usr/bin/homenet-access", "etc/init.d/homenet-access",
                                      "usr/libexec/homenet-access-watch"):
@@ -87,6 +134,18 @@ def verify_files(folder, tag, published=None):
                     for name in licenses:
                         require(member(payload, f"usr/share/doc/{pkg}/" + name) ==
                                 (folder / name).read_bytes(), f"{package}/{name}")
+    if local:
+        # Reuse built packages. Report growth against the last stable release.
+        limits = (Path(__file__).resolve().parents[1] / "scripts/size-limits.conf").read_text()
+        caps = {k: int(v) for k, v in re.findall(r"^([A-Z0-9_]+)=(\d+)$", limits, re.M)}
+        for pkg in core:
+            require((folder/pkg).stat().st_size <= caps["HOMENET_IPK_MAX"], pkg)
+        for name, value in sizes.items():
+            limit = caps["WWW_SHIPPED_CAP" if name == "www" else "GO_BIN_HARD"]
+            require(0 < value <= limit, "Size limit: " + name)
+        baseline = {"x86_64": 5607586, "aarch64_generic": 5243042, "www": 316064}
+        for name, size in baseline.items():
+            print(f"SIZE vs v4.2.0 {name}: {sizes[name]} bytes ({sizes[name]-size:+d})")
     return len(assets)
 
 

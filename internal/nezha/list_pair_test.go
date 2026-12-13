@@ -29,6 +29,46 @@ func TestListPairCache(t *testing.T) {
 	verifyListCache(t, PullSpec{URL: testURL, Token: testTok, Whitelist: []int{7}, Call: call, listTarget: 7})
 }
 
+func TestListSingleTarget(t *testing.T) {
+	dir := t.TempDir()
+	panel := goodPanel(t)
+	initial := pull(t, dir, panel, 7, 8)
+	old, _ := initial.State.Find(8)
+	before, err := os.Stat(ExportFile(dir, 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	reads := 0
+	call := func(ctx context.Context, url, tok string, body []byte) (platform.RPCReply, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		var req pairTestRequest
+		if err := json.Unmarshal(body, &req); err != nil {
+			return platform.RPCReply{}, err
+		}
+		if req.Params.Name == "fs.read" {
+			reads++
+			if !bytes.Contains(body, []byte(`"server_id":7`)) {
+				t.Error("read unrelated VPS")
+			}
+			if req.Params.Args.Path == StatusPath {
+				return pairTestFile(req.ID, goodStatus, ""), nil
+			}
+		}
+		return panel.call(ctx, url, tok, body)
+	}
+	result := Pull(context.Background(), PullSpec{Etc: dir, URL: testURL, Token: testTok, Whitelist: []int{7, 8}, Call: call, listTarget: 7})
+	other, _ := result.State.Find(8)
+	if result.ResultCode != ResultOK || reads != 2 || other.ExportFresh || other.Export == nil || other.LastOKAt != old.LastOKAt {
+		t.Fatal("incorrect scope or freshness")
+	}
+	after, err := os.Stat(ExportFile(dir, 7))
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatal("unchanged export rewritten")
+	}
+}
+
 type pairTestRequest struct {
 	ID     int
 	Params struct {

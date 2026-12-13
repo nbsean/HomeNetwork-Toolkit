@@ -25,6 +25,8 @@
 
 ## ✨ Highlights
 
+- **Routing diagnostics and bulk editing**. Preview priority changes before enabling layered routing. Compare running rules, test DNS, review subscription changes and organize local nodes in batches. [Console guide](docs/homenet-web.md)
+
 - **Declarative Compilation, Zero Hand-Edited YAML**: Maintain `intent.json` and `secrets.yaml` only. The compiler verifies cycle-free graphs, dialer constraints, and sensitive-group isolation before staging an immutable generation.
 - **Per-service routing**. Assign services to the AI group, high-quality IP group or a custom pool. Keep individual exceptions or review and transfer them together. Domain DNS policies follow the selected exits. [Routing and failover guide](docs/homenet-web.md#service-routing)
 - **Transactional Apply & Auto-Rollback**: `apply` locks, takes an allowlisted snapshot (with `.sha256`), publishes atomically, and probes health—automatically restoring on any failure or signal. Routine subscription/rule edits **hot-reload without dropping connections**.
@@ -76,9 +78,9 @@ Download the prebuilt IPKs (with `sha256sums`) for your architecture from [GitHu
 
 ```sh
 # Check your router architecture first: opkg print-architecture
-opkg install ./homenet_4.2.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.2.0-1_all.ipk \
-  ./luci-app-homenet_4.2.0-1_all.ipk
+opkg install ./homenet_4.3.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.3.0-1_all.ipk \
+  ./luci-app-homenet_4.3.0-1_all.ipk
 ```
 
 > [!TIP]
@@ -87,7 +89,7 @@ opkg install ./homenet_4.2.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # preview resolved version, arch, and package URLs
-> sh install-openwrt.sh             # install (optional: --version v4.2.0 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
+> sh install-openwrt.sh             # install (optional: --version v4.3.0 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
 > ```
 
 For releases that include the optional dedicated WireGuard component, add `--with-access`. The installer upgrades an existing access package automatically. Installation alone does not take over any interface.

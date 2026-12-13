@@ -126,3 +126,55 @@ func TestCombinedOrder(t *testing.T) {
 		}
 	}
 }
+
+type sampleAdapter struct{ wireguard }
+
+func (sampleAdapter) devices() []string { return []string{"one", "shared", "all", "bad/path"} }
+
+type otherAdapter struct{ wireguard }
+
+func (otherAdapter) devices() []string { return []string{"two", "shared"} }
+func TestAdapterOwnership(t *testing.T) {
+	old := adapters
+	defer func() { adapters = old }()
+	adapters = map[string]adapter{"first": sampleAdapter{}, "second": otherAdapter{}}
+	d := candidates()
+	if d["one"] != "first" || d["two"] != "second" || d["shared"] != "" || len(d) != 3 {
+		t.Fatal(d)
+	}
+	if attempt(func() { driver(d["shared"]) }) == nil {
+		t.Fatal("ambiguous ownership")
+	}
+}
+func TestIsolationOrderBothBackends(t *testing.T) {
+	p := plan{}
+	p.attach("wg0", "br-lan", core{"utun", "7874", "0x162", "198.18.0.10"}, view{Clients: map[string][]string{"10.0.1.1": {"192.168.0.2/32"}}}, nil)
+	for _, native := range []bool{true, false} {
+		var lines []string
+		for _, r := range p["mangle PREROUTING"] {
+			if native {
+				lines = append(lines, r.Native)
+			} else {
+				lines = append(lines, r.Legacy)
+			}
+		}
+		raw := strings.Join(lines, "\n")
+		last := -1
+		local := "--dst-type LOCAL"
+		if native {
+			local = "fib daddr type local"
+		}
+		for _, s := range []string{"dport 53", local, "192.168.0.2/32", "192.168.0.0/16"} {
+			i := strings.Index(raw, s)
+			if i <= last {
+				t.Fatalf("bad priority %s", s)
+			}
+			last = i
+		}
+		for _, r := range p["filter INPUT"] {
+			if strings.Contains(r.Legacy, "ACCEPT") && (!strings.Contains(r.Legacy, "--ctorigdstport 53") || !strings.Contains(r.Native, "ct original proto-dst 53")) {
+				t.Fatal("unexpected input accept")
+			}
+		}
+	}
+}
