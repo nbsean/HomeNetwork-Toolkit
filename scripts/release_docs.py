@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Render release-owned Markdown blocks in memory. No network or checkout writes."""
+from __future__ import annotations
+
 import json
 import re
 

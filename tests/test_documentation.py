@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compare operator-facing examples against the checkout, without network access."""
+from __future__ import annotations
+
 import json
 import re
 import shutil
