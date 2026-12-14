@@ -304,6 +304,7 @@ def main():
     parser.add_argument("--check-screenshots", action="store_true", help="also reproduce and verify screenshots")
     parser.add_argument("--check-services", action="store_true", help="reproduce pinned service relationships")
     parser.add_argument("--write-web", action="store_true", help="rebuild only offline Web assets")
+    parser.add_argument("--screenshot-diff-dir", type=Path, help="Save changed mock screenshots when verification fails")
     args = parser.parse_args()
     if args.write_web:
         if args.write or args.check_services or args.check_screenshots:
@@ -351,6 +352,11 @@ def main():
         if not target.exists() or target.read_bytes() != data:
             changes[name] = data
     if changes and not args.write:
+        if args.check_screenshots and args.screenshot_diff_dir:
+            for name, data in changes.items():
+                if name.startswith("docs/assets/console-") and name.endswith(".png"):
+                    args.screenshot_diff_dir.mkdir(parents=True, exist_ok=True)
+                    (args.screenshot_diff_dir / Path(name).name).write_bytes(data)
         raise SystemExit("run python3 scripts/release-version.py --write for " + ", ".join(changes))
     for name, data in changes.items():
         (ROOT / name).write_bytes(data)
