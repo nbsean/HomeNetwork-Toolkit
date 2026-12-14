@@ -168,6 +168,7 @@ var viaSchema = schema{fields: []field{
 }}
 
 var poolSchema = schema{fields: []field{
+	{key: "front", k: kEnum, enum: []string{"standard", "low_cost", "low_cost_only", "direct"}},
 	{key: "id", k: kID, flags: fReq, a: setPool},
 	list("members", fReq|fUniq, 1, MaxPoolMember, field{k: kMember, a: setNode}),
 	{key: "strategy", k: kEnum, enum: PoolStrategies, def: "fallback"},
@@ -180,6 +181,10 @@ var generalSchema = schema{fields: []field{
 	{key: "find_process_mode", k: kEnum, enum: findProcModes, def: "off"},
 	{key: "health_interval_s", k: kInt, a: 60, b: 3600, def: 300},
 	{key: "layered_rules", k: kBool},
+	{key: "business_rules", k: kBool},
+	{key: "sukka_reject", k: kBool},
+	{key: "business_parts", k: kSkip},
+	{key: "disabled_rules", k: kSkip},
 	{key: "rule_profile", k: kEnum, enum: ruleProfiles, def: "standard"},
 	{key: "default_landing_pool", k: kMember, flags: fNull | fNilDef, a: setPool},
 	{key: "low_cost_pool", k: kMember, flags: fNull | fNilDef, a: setPool},
@@ -246,7 +251,7 @@ func (v *validator) serviceRoutes(p string, x any) map[string]any {
 		}
 		path := join(p, key)
 		target, ok := v.value(path, &field{k: kStr, a: 64}, value)
-		if ok && v.ruleTarget(path, target.(string)) {
+		if ok && (MediaRoute(target.(string)) && !v.minimal || v.ruleTarget(path, target.(string))) {
 			out[key] = target
 		}
 	}
@@ -258,6 +263,7 @@ var ruleSchema = schema{fields: []field{
 	{key: "value", k: kStr, flags: fReq, a: maxRuleValue},
 	{key: "target", k: kStr, flags: fReq, a: 32},
 	{key: "no_resolve", k: kBool},
+	{key: "dns_target", k: kStr, a: 32},
 	// v2.1.0: a disabled rule keeps its place in the list and is not emitted
 	// (absent = enabled, no stored default).
 	{key: "disabled", k: kBool},

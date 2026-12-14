@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
@@ -126,7 +127,7 @@ func runServiceRules(p map[string]any) map[string]any {
 	if ok {
 		for name, provider := range data.Providers {
 			service, domain := strings.CutSuffix(name, "_domain")
-			if name == "telegram_ip" || (domain && intent.KnownService(service)) {
+			if compiler.PublicProvider(name) || name == "telegram_ip" || (domain && intent.KnownService(service)) {
 				times[name] = ""
 				if t, err := time.Parse(time.RFC3339Nano, provider.UpdatedAt); err == nil && !t.IsZero() {
 					times[name] = t.UTC().Format(time.RFC3339)

@@ -73,10 +73,36 @@ func ServiceRank(id string) int {
 	return rank
 }
 
+// MediaRoute is a closed service-only target. The regional path is
+// selected explicitly and falls back to the existing streaming selector.
+func MediaRoute(s string) bool { return s == "MEDIA_JP" || s == "MEDIA_HK" || s == "MEDIA_TW" }
+
 var serviceDefaults = map[string]string{
 	"openai": "AI", "anthropic": "AI", "paypal": "HQ_IP", "youtube": "YOUTUBE",
 	"netflix": "NETFLIX", "spotify": "STREAM", "github": "PROXY", "google": "PROXY",
 	"telegram": "PROXY", "microsoft": "DIRECT_FIRST", "apple": "DIRECT_FIRST", "bilibili": "DIRECT",
+}
+
+// Only catalog services and named business features may be disabled.
+// A stored exit remains validated even while its rule is disabled.
+func disabledRules(raw any) (map[string]any, bool) {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	for id, v := range m {
+		if v != true {
+			return nil, false
+		}
+		switch id {
+		case "@ads", "@domestic", "@downloads", "@downloads_extra", "@apple_cdn", "@ms_cdn", "@steam_cn":
+		default:
+			if id == "cn" || id == "private" || id == "ads" || !KnownService(id) {
+				return nil, false
+			}
+		}
+	}
+	return m, true
 }
 
 // PlanServices is a pure preview over draft IDs, never credentials. Return
@@ -88,7 +114,21 @@ func PlanServices(p map[string]any) (map[string]any, bool) {
 	parent, ok3 := p["parent"].(string)
 	pools, ok4 := p["pools"].([]any)
 	routes, ok5 := p["routes"].(map[string]any)
-	if len(p) != 5 || !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !slices.Contains(ruleProfiles, profile) || len(pools) > MaxSelfPools || (parent != "" && !KnownService(parent)) {
+	business, flag := p["business"].(bool)
+	var disabled map[string]any
+	fields := 5
+	if val, ok := p["disabled"]; ok {
+		var valid bool
+		disabled, valid = disabledRules(val)
+		if !valid {
+			return nil, false
+		}
+		fields++
+	}
+	if flag {
+		fields++
+	}
+	if len(p) != fields || !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !slices.Contains(ruleProfiles, profile) || len(pools) > MaxSelfPools || (parent != "" && !KnownService(parent)) {
 		return nil, false
 	}
 	v := newValidator(nil)
@@ -104,7 +144,7 @@ func PlanServices(p map[string]any) (map[string]any, bool) {
 	if target == "pool:" && parent == "" && len(pools) < MaxSelfPools {
 		v.sets[setPool][""] = true
 	}
-	if !v.ruleTarget("target", target) {
+	if !(MediaRoute(target) && !v.minimal) && !v.ruleTarget("target", target) {
 		return nil, false
 	}
 	checked := v.serviceRoutes("service_routes", routes)
@@ -112,11 +152,22 @@ func PlanServices(p map[string]any) (map[string]any, bool) {
 		return nil, false
 	}
 	owner := func(id string) string {
+		if disabled[id] == true {
+			return ""
+		}
 		if v.minimal && streamTargets[serviceDefaults[id]] {
 			return ""
 		}
 		if value, ok := checked[id].(string); ok {
 			return value
+		}
+		if business {
+			switch id {
+			case "apple-cn":
+				return "DIRECT_FIRST"
+			case "apple-update", "win-update":
+				return "LOW_COST"
+			}
 		}
 		return serviceDefaults[id]
 	}

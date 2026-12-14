@@ -34,6 +34,22 @@ func postDoc(v *validator, _ string, m, out map[string]any) {
 		v.integer("revision", x, 0, 1<<30)
 	}
 	out["schema_version"] = SchemaVersion
+	roles := map[string]bool{"direct": true}
+	for _, a := range intentList(out["airports"]) {
+		if x, ok := a.(map[string]any); ok {
+			if role, ok := x["role"].(string); ok {
+				roles[role] = true
+			}
+		}
+	}
+	roles["low_cost_only"] = roles["low_cost"]
+	for i, a := range intentList(out["self_pools"]) {
+		if x, ok := a.(map[string]any); ok {
+			if front, ok := x["front"].(string); ok && !roles[front] {
+				v.add("self_pools["+strconv.Itoa(i)+"].front", vault.CodeRefMissing)
+			}
+		}
+	}
 	if arr, ok := out["airports"].([]any); ok && len(arr) > 0 {
 		for _, a := range arr {
 			if a.(map[string]any)["role"] == "standard" {
@@ -45,6 +61,12 @@ func postDoc(v *validator, _ string, m, out map[string]any) {
 	}
 	if _, has := m["airports"]; has && out["airports"] == nil {
 		return // airports itself is malformed (already reported)
+	}
+	for _, route := range asServiceMap(out["service_routes"]) {
+		if s, ok := route.(string); ok && MediaRoute(s) {
+			v.add("service_routes", vault.CodeRefMissing)
+			break
+		}
 	}
 	postSelfHosted(v, out)
 }
@@ -74,10 +96,39 @@ func postAirport(v *validator, p string, _, out map[string]any) {
 	}
 }
 
-func postGeneral(v *validator, p string, _, out map[string]any) {
+func asServiceMap(v any) map[string]any { m, _ := v.(map[string]any); return m }
+func intentList(x any) []any            { a, _ := x.([]any); return a }
+
+func postGeneral(v *validator, p string, m, out map[string]any) {
 	fpm, _ := out["find_process_mode"].(string)
+	v.layered = out["layered_rules"] == true
 	v.findProcess = fpm != "off"
 	v.minimal = out["rule_profile"] == "minimal" // v1.6.0 PR C: no stream groups
+	if out["business_rules"] == true && out["layered_rules"] != true {
+		v.add(join(p, "business_rules"), vault.CodeConflict)
+	}
+	if raw, ok := m["disabled_rules"]; ok {
+		key := join(p, "disabled_rules")
+		if disabled, valid := disabledRules(raw); !valid {
+			v.add(key, vault.CodeConflict)
+		} else if len(disabled) > 0 {
+			out["disabled_rules"] = disabled
+		}
+	}
+	if raw, ok := m["business_parts"]; ok {
+		key := join(p, "business_parts")
+		parts, valid := v.object(key, raw, "downloads", "downloads_extra", "ms_cdn", "steam_cn", "apple_cdn")
+		if valid {
+			clean := map[string]any{}
+			for id, x := range parts {
+				path := join(key, id)
+				if t, ok := v.str(path, x, 32); ok && v.ruleTarget(path, t) {
+					clean[id] = t
+				}
+			}
+			out["business_parts"] = clean
+		}
+	}
 	if out["smart_lightgbm"] == true && out["smart_core"] == "off" {
 		v.add(join(p, "smart_lightgbm"), vault.CodeConflict)
 	}
@@ -207,6 +258,14 @@ func PublicRuleSetURL(s string) bool {
 func postRule(v *validator, p string, m, out map[string]any) {
 	if _, ok := out["priority"]; ok && out["late"] == true {
 		v.add(join(p, "priority"), vault.CodeConflict)
+	}
+	if dns, ok := out["dns_target"].(string); ok {
+		key := join(p, "dns_target")
+		if !v.layered || (out["type"] != "DOMAIN" && out["type"] != "DOMAIN-SUFFIX") || out["target"] == "REJECT" || dns == "REJECT" || dns == "DIRECT_FIRST" || dns == "CHINA" {
+			v.add(key, vault.CodeConflict)
+		} else {
+			v.ruleTarget(key, dns)
+		}
 	}
 	t, tok := out["type"].(string)
 	if s, ok := out["value"].(string); ok && tok && t == "RULE-SET" {

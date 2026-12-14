@@ -78,9 +78,9 @@ Download the prebuilt IPKs (with `sha256sums`) for your architecture from [GitHu
 
 ```sh
 # Check your router architecture first: opkg print-architecture
-opkg install ./homenet_4.3.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.3.0-1_all.ipk \
-  ./luci-app-homenet_4.3.0-1_all.ipk
+opkg install ./homenet_4.4.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.4.0-1_all.ipk \
+  ./luci-app-homenet_4.4.0-1_all.ipk
 ```
 
 > [!TIP]
@@ -89,7 +89,7 @@ opkg install ./homenet_4.3.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # preview resolved version, arch, and package URLs
-> sh install-openwrt.sh             # install (optional: --version v4.3.0 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
+> sh install-openwrt.sh             # install (optional: --version v4.4.0 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
 > ```
 
 For releases that include the optional dedicated WireGuard component, add `--with-access`. The installer upgrades an existing access package automatically. Installation alone does not take over any interface.
@@ -148,6 +148,7 @@ homenet tidy            # preview and remove duplicate rules left over from adop
 
 | Area | Capabilities |
 |---|---|
+| **Optional routing (development build)** | Disable individual services or download categories to continue to later rules. Layered domain rules follow the traffic exit by default and can use a separate DNS route. Upgrading keeps the existing order. See [routing settings](docs/homenet-web.md#按需启用规则). |
 | **Declarative Compiler & Vault** | Zero plaintext secrets in `intent.json` (references `secrets.yaml` only); 3-color DFS invariant checks (I-1..I-5) and C1–C10 rule ordering; `.cfg.lock` + `base_revision` optimistic concurrency; stale-generation guard (`E_STALE`); Reality nodes default to `X25519MLKEM768` (configurable per node), and alpha/Smart cores without standard version numbers are verified via in-memory config probes |
 | **Transactional Apply & Rollback** | Allowlisted snapshots (with `.sha256`), pending markers, and health probes; hot-reload via core controller without restarting OpenClash or dnsmasq for routine edits; clear exit codes (`0` ok, `1` preflight/error, `2` rolled back, `3` rollback failed) |
 | **Subscription Status & Failover** | Live node counts, update timestamps, traffic/expiry warnings, and per-subscription manual hot-refresh; relay failover across subscriptions; direct fallback for core rule-set/geo downloads when all proxies are down |

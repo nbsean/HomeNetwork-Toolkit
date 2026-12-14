@@ -141,7 +141,7 @@ class TestHomenetWebPackage(unittest.TestCase):
     def test_makefile_contract(self) -> None:
         mk = _read(MAKEFILE)
         self.assertIn("PKG_NAME:=homenet-web", mk)
-        self.assertIn("PKG_VERSION:=4.3.0", mk)
+        self.assertIn("PKG_VERSION:=4.4.0", mk)
         self.assertIn("PKG_RELEASE:=1", mk)
         self.assertIn("PKG_LICENSE:=GPL-3.0-or-later", mk)
         self.assertIn("DEPENDS:=+uhttpd +uhttpd-mod-ubus +rpcd +homenet", mk)
@@ -345,11 +345,19 @@ class TestHomenetWebPackage(unittest.TestCase):
             code = _read(os.path.join(WWW, name))
             key = re.search(r'HomeNetFragments\["([a-f0-9]+)"\]', code)
             self.assertIsNotNone(key, name)
-            labels.extend(fragments[key[1]][int(i)] for i in re.findall(r'\$h\[(\d+)\]', code))
+            # The generated IIFE destructures its own content-addressed list.
+            params = re.search(r"function\(\[([^\]]*)\]\)", code)
+            self.assertIsNotNone(params, name)
+            ids = [value.strip() for value in params[1].split(",")]
+            self.assertEqual(len(ids), len(fragments[key[1]]), name)
+            self.assertEqual(len(set(ids)), len(ids), name)
+            used = set(re.findall(r"[A-Za-z_$][A-Za-z0-9_$]*", code[params.end():]))
+            self.assertFalse(set(ids) - used, name)
+            labels.extend(fragments[key[1]])
         app += "\n" + "\n".join(labels)
         self.assertIn("探测间隔下限 600 秒", app)
         self.assertIn("url-test 容差 100", app)
-        for s in ("延迟加载", "5 秒超时", "失败 5 次切换", "错峰探测"):
+        for s in ("延迟加载", "5 秒超时", "常规组失败 5 次触发检查", "错峰探测"):
             self.assertIn(s, app)
         for gone in ("超时 8 s", "失败 3 次", "TCP 并发"):
             self.assertNotIn(gone, app)
@@ -391,7 +399,7 @@ class TestHomenetWebPackage(unittest.TestCase):
                 out = os.path.join(base, sub)
                 proc = subprocess.run([sh, BUILD, out], capture_output=True, text=True, timeout=120, env=env)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                ipk = os.path.join(out, "homenet-web_4.3.0-1_all.ipk")
+                ipk = os.path.join(out, "homenet-web_4.4.0-1_all.ipk")
                 digests.append(open(ipk, "rb").read())
             self.assertEqual(digests[0], digests[1], "IPK build is not reproducible")
             with tarfile.open(fileobj=io.BytesIO(digests[0]), mode="r:gz") as outer:
@@ -405,7 +413,7 @@ class TestHomenetWebPackage(unittest.TestCase):
                 self.assertEqual(control.getmember("./postinst").mode & 0o777, 0o755)
                 self.assertEqual(control.getmember("./prerm").mode & 0o777, 0o755)
             self.assertIn("Package: homenet-web\n", ctl)
-            self.assertIn("Version: 4.3.0-1\n", ctl)
+            self.assertIn("Version: 4.4.0-1\n", ctl)
             self.assertIn("Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 4.0.0)\n", ctl)
             self.assertIn("Architecture: all\n", ctl)
             self.assertIn("License: GPL-3.0-or-later\n", ctl)

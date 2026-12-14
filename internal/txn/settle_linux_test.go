@@ -81,6 +81,7 @@ func (s *settleBox) engine() (*Engine, *sink) {
 			return s.ids[i], ""
 		},
 	}
+	e.networkProbe = func(context.Context, string, string) bool { return true }
 	return e, k
 }
 

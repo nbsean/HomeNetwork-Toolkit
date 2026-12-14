@@ -86,12 +86,12 @@ func TestInvariantSensitiveRelayDialerBypassRefused(t *testing.T) {
 	}
 }
 
-func TestInvariantI4RejectsDirectAndWrongTail(t *testing.T) {
+func TestInvariantI4RejectsDirectAndMissingHead(t *testing.T) {
 	m, e := baseModel(t)
 	groupOf(m, gAI).proxies = []string{poolGroupPrefix + "ai", "DIRECT", "REJECT"}
 	mustFind(t, checkModel(m, e, ""), "i4_sensitive_reach")
 	m, e = baseModel(t)
-	groupOf(m, gAI).proxies = []string{"REJECT", poolGroupPrefix + "ai"}
+	groupOf(m, gAI).proxies = []string{poolGroupPrefix + "ai", "REJECT"}
 	mustFind(t, checkModel(m, e, ""), "i4_sensitive_shape")
 	m, e = baseModel(t)
 	groupOf(m, gHQ).typ = "select"

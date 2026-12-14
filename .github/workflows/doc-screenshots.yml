@@ -12,6 +12,7 @@ on:
       - 'internal/intent/service_names.txt'
       - 'internal/intent/service_families.txt'
       - 'internal/compiler/tables.go'
+      - 'internal/compiler/business.go'
       - 'internal/compiler/service_revision.txt'
       - 'homenet-web/www/page-routes.js'
       - 'homenet-web/assets/**'
@@ -30,7 +31,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Reproduce the five screenshots from the proposed VERSION
-        run: python3 scripts/release-version.py --check-screenshots
+        run: python3 scripts/release-version.py --check-screenshots --screenshot-diff-dir "$RUNNER_TEMP/changed-screens"
+      - name: Save changed mock screenshots for comparison
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: changed-doc-screens
+          path: ${{ runner.temp }}/changed-screens/console-*.png
+          if-no-files-found: ignore
+          retention-days: 1
   services:
     runs-on: ubuntu-24.04
     steps:
@@ -40,7 +49,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '22.12.0'
-      - name: Verify pinned service relationships and intersections
+      - name: Verify service relationships and public provider formats
         run: python3 scripts/release-version.py --check-services
       - name: Check catalog refresh and change detection
         run: python3 -m unittest discover -s tests -p 'test_service_families.py'

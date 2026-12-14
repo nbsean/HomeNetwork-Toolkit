@@ -70,7 +70,11 @@ type Engine struct {
 
 	// Ctl (v1.6.0 PR H) replaces the controller HTTP call in tests; it
 	// returns "<body>\n<status>" like the curl invocation.
-	Ctl func(method, path, data string) string
+	Ctl          func(method, path, data string) string
+	NetworkState string
+	NetworkIssue string
+	SourceIssue  string
+	networkProbe func(context.Context, string, string) bool
 
 	// WindowConfirmed (v1.6.0 PR H): the operator confirmed a maintenance
 	// window for a restart-class apply on a router that requires one.

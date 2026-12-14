@@ -97,3 +97,13 @@ func TestDNSObservedAndReconnect(t *testing.T) {
 		t.Fatal("still in fallback")
 	}
 }
+
+func TestReviewSharedPoolHealth(t *testing.T) {
+	idx := compiler.ReviewIndex{Nodes: map[string]string{"std": "n", "n~low_cost": "n"}, Fronts: map[string]string{"n~low_cost": "cheap"}, Pools: map[string]string{"landing": "p"}, Members: map[string][]string{"p": {"n"}}, Variants: map[string]map[string]string{"p": {"n": "n~low_cost"}}}
+	raw := []byte(`{"proxies":{"std":{"alive":true},"n~low_cost":{"alive":false},"cheap":{"alive":false},"landing":{"now":"n~low_cost"}}}`)
+	x := ReviewHealth(idx, raw)
+	b, _ := json.Marshal(x)
+	if !*x["nodes"].(map[string]health)["n"].Alive || *x["per_pool"].(map[string]map[string]health)["p"]["n"].Alive || strings.Contains(string(b), "~") {
+		t.Fatal("wrong branch health or alias exposed")
+	}
+}

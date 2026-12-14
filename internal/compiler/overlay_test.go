@@ -133,3 +133,35 @@ func TestHotReloadable(t *testing.T) {
 		}
 	}
 }
+
+func TestOverlayReplacesOnlyHomeNetInlineDNS(t *testing.T) {
+	d := businessDoc()
+	delete(d, "personal_ref")
+	d["custom_rules"] = []any{}
+	running := dnsText(t, d)
+	g := asMap(d["general"])
+	g["disabled_rules"] = map[string]any{"@ads": true, "@downloads": true, "@apple_cdn": true, "@steam_cn": true, "telegram": true}
+	off := dnsText(t, d)
+	original := reparseText(t, running)
+	changed := reparseText(t, off)
+	if len(original.inlineDNS) == 0 || len(changed.inlineDNS) == 0 {
+		t.Fatal("expected DNS providers")
+	}
+	for _, pair := range [][2]string{{running, off}, {off, running}, {running, dnsText(t, fixtureDoc())}} {
+		prev := strings.Replace(pair[0], "rule-providers:\n", "rule-providers:\n  oc-cn-domain:\n    type: http\n    behavior: domain\n", 1)
+		out, ok := Overlay([]byte(prev), []byte(pair[1]), false)
+		if !ok {
+			t.Fatal("overlay rejected")
+		}
+		actual := reparseText(t, string(out))
+		want := reparseText(t, pair[1])
+		if actual.ruleSets["oc-cn-domain"] != "domain" || len(actual.inlineDNS) != len(want.inlineDNS) || !sameDNS(actual.dns, want.dns) {
+			t.Fatal("stale DNS table or discarded OpenClash provider")
+		}
+		for key, items := range want.inlineDNS {
+			if !sameList(items, actual.inlineDNS[key]) {
+				t.Fatal("stale inline payload")
+			}
+		}
+	}
+}

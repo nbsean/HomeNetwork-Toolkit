@@ -43,6 +43,7 @@ def safe_archive(archive, package):
             continue
         require(name not in seen and not name.startswith("/") and
                 not any(p in ("", "..", ".") for p in name.split("/")), "Invalid archive path: " + package)
+        require(".codex-attachments" not in name.casefold().split("/"), "Local attachment in " + package)
         seen.add(name)
         if entry.isdir():
             continue
@@ -143,9 +144,9 @@ def verify_files(folder, tag, published=None):
         for name, value in sizes.items():
             limit = caps["WWW_SHIPPED_CAP" if name == "www" else "GO_BIN_HARD"]
             require(0 < value <= limit, "Size limit: " + name)
-        baseline = {"x86_64": 5607586, "aarch64_generic": 5243042, "www": 316064}
+        baseline = {"x86_64": 5628066, "aarch64_generic": 5243042, "www": 306559}
         for name, size in baseline.items():
-            print(f"SIZE vs v4.2.0 {name}: {sizes[name]} bytes ({sizes[name]-size:+d})")
+            print(f"SIZE vs v4.3.0 {name}: {sizes[name]} bytes ({sizes[name]-size:+d})")
     return len(assets)
 
 

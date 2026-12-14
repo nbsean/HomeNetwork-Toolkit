@@ -96,12 +96,13 @@ func Overlay(running, gen []byte, smart bool) ([]byte, bool) {
 				text = strings.ReplaceAll(strings.ReplaceAll(text, "\n    type: url-test\n", "\n    type: smart\n"), "\n    type: load-balance\n", "\n    type: smart\n")
 			}
 		case "rule-providers":
-			// keep the providers OpenClash injected: present in the running copy
-			// but referenced by none of its rules (homenet's own sets always are)
+			// Keep providers injected by OpenClash. HomeNet inline DNS sets
+			// are referenced only by nameserver-policy and must be replaced
+			// along with it, even when an edit changes their generated IDs.
 			if ri, rr := findBlock(rb, k), findBlock(rb, "rules"); ri >= 0 {
 				have := splitBlocks(text, 2)
 				for _, p := range splitBlocks(rb[ri].text, 2) {
-					if p.key != "" && findBlock(have, p.key) < 0 && !strings.Contains(rb[rr].text, ","+p.key+",") {
+					if p.key != "" && !strings.HasPrefix(p.key, inlinePrefix) && findBlock(have, p.key) < 0 && !strings.Contains(rb[rr].text, ","+p.key+",") {
 						text = strings.TrimRight(text, "\n") + "\n" + strings.TrimRight(p.text, "\n") + "\n"
 					}
 				}

@@ -5,37 +5,58 @@ const path = require('node:path');
 const terser = require('terser');
 const pinned = require('./package.json').devDependencies.terser;
 if (require('terser/package.json').version !== pinned) throw Error('Use terser ' + pinned);
-// Intern static markup and translated labels only. Never decode script text or use eval.
 const acorn = require('acorn');
 const crypto = require('node:crypto');
 const fragments = {};
 const dictionary = require('./en.json');
-function pool(name, code) {
-  const values = new Map();
-  const replacements = [];
+// Keep script code executable as-is. Store only static strings, including
+// frequently used property names, in the existing content-addressed table.
+async function pool(name, code) {
+  const entries = new Map();
   const tree = acorn.parse(code, {ecmaVersion: 'latest'});
-  function visit(node, parent) {
-    if (!node || typeof node.type !== 'string') return;
-    if (node.type === 'Literal' && typeof node.value === 'string' &&
-        (node.value.length >= 20 && /<\/?[a-z]/i.test(node.value) ||
-          node.value.length >= 5 && Object.hasOwn(dictionary, node.value)) &&
-        !(parent.type === 'Property' && parent.key === node)) {
-      if (!values.has(node.value)) values.set(node.value, values.size);
-      replacements.push([node.start, node.end, values.get(node.value)]);
+  function note(value, start, end, member) {
+    if (!entries.has(value)) entries.set(value, []);
+    entries.get(value).push({start, end, member});
+  }
+  // Keep the package audit's protocol and status guards directly readable.
+  const guards = new Set(['status','contract','HomeNetMessages','REASON_ZH','acme','acme_status']);
+  function visit(n, parent) {
+    if (!n || typeof n.type !== 'string') return;
+    if (n.type === 'Literal' && typeof n.value === 'string' && !guards.has(n.value) &&
+        !(parent.type === 'Property' && parent.key === n) &&
+        !(parent.type === 'ExpressionStatement' && parent.directive)) {
+      note(n.value, n.start, n.end, false);
+    } else if (n.type === 'MemberExpression' && !n.computed && n.property.type === 'Identifier' && !guards.has(n.property.name)) {
+      if (code[n.property.start - 1] !== '.') throw Error('Unexpected property layout in '+name);
+      note(n.property.name, n.property.start - (n.optional ? 0 : 1), n.end, true);
     }
-    for (const item of Object.values(node)) {
-      if (Array.isArray(item)) item.forEach(n => visit(n, node)); else visit(item, node);
+    for (const child of Object.values(n)) {
+      if (Array.isArray(child)) child.forEach(x => visit(x,n));
+      else visit(child,n);
     }
   }
   visit(tree);
-  const list = Array.from(values.keys());
+  const list = [], edits = [], locals = [];
+  if (code.includes('$hn')) throw Error('Reserved identifier in '+name);
+  const ranked = [...entries].sort(([,a],[,b])=>b.length-a.length);
+  for (const [value, refs] of ranked) {
+    const bytes = Buffer.byteLength(value);
+    const known = Object.hasOwn(dictionary,value);
+    const savings = refs.reduce((sum,r)=>sum+bytes+(r.member?-1:2),0);
+    const cost = (known?4:bytes*0.52+3) + refs.length*2+3;
+    if (savings <= cost) continue;
+    const id = '$hn'+list.length;
+    list.push(value);
+    locals.push(id);
+    for (const {start,end,member} of refs) edits.push({start,end,text:member?'['+id+']':'('+id+')'});
+  }
   const key = crypto.createHash('sha256').update(JSON.stringify(list)).digest('hex').slice(0,16);
   fragments[name] = {key,list};
-  if (code.includes('$h')) throw Error('Reserved identifier in '+name);
-  for (const [start,end,id] of replacements.reverse()) {
-    code = code.slice(0,start)+'($h['+id+'])'+code.slice(end);
+  for (const {start,end,text} of edits.sort((a,b)=>b.start-a.start)) {
+    code = code.slice(0,start)+text+code.slice(end);
   }
-  return '(function($h){\n'+code+'\n})(window.HomeNetFragments["'+key+'"]);';
+  const wrapped = '(function(['+locals.join(',')+']){\n'+code+'\n})(window.HomeNetFragments["'+key+'"]);';
+  return (await terser.minify(wrapped, {compress:false, mangle:true, format:{max_line_len:480}})).code;
 }
 async function build(name, inputs) {
   const sources = inputs.map(f => fs.readFileSync(path.join(__dirname, f), 'utf8'));
@@ -44,7 +65,7 @@ async function build(name, inputs) {
   if (name === 'api.js') sources[0] = sources[0].replace(/^  var (?:VIA_)?SUB_KEY = .*$/gm, line => { wire += line+'\n'; return ''; });
   const result = await terser.minify(sources.join('\n'), {sourceMap: false, compress: {passes: 2}, mangle: true,
     format: {comments: false, max_line_len: 480, wrap_func_args: true}});
-  if (name.startsWith('page-') || name === 'app.js') result.code=pool(name,result.code);
+  if (name.startsWith('page-') || name === 'app.js') result.code=await pool(name,result.code);
   const text = '/* SPDX-License-Identifier: GPL-3.0-or-later */\n' + (wire ? '(function(){\n'+wire+result.code+'\n})();' : result.code) + '\n';
   const file = path.join(__dirname, '..', 'www', name);
   if (process.argv.includes('--check')) {
