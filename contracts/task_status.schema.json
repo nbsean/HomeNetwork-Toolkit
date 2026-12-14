@@ -26,7 +26,11 @@
     "generation_id": { "type": ["string", "null"] },
     "list_stage_ms": { "type": "array", "maxItems": 4, "items": { "type": "integer", "minimum": 0 } },
     "log_tail": { "type": "array", "items": { "type": "string" } },
-    "result": { "type": "object" },
+    "result": { "type": "object", "properties": {
+      "network_state": { "enum": ["verified", "restricted", "unverified"] },
+      "network_issue": { "enum": ["reload_request", "controller", "core_changed", "rule_provider", "policy_drift", "egress_dns"] },
+      "source_issue": { "type": "string", "maxLength": 256 }
+    } },
     "warn_codes": { "type": "array", "items": { "type": "string" } },
     "attribution": {
       "type": "object",

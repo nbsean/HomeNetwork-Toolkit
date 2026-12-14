@@ -102,18 +102,32 @@ func (e *Engine) hotApply(ctx context.Context, h *hotState) int {
 		}
 		defer os.Remove(h.loaded)
 	}
+	backup := e.protectRules(ctx, h)
+	if backup.dir != "" {
+		defer e.releaseTemp(backup.dir)
+	}
+	logStart, _ := os.Lstat("/tmp/openclash.log")
+	defer e.sourceWarnings(logStart)
 	sent := e.ctlReload(ctx, h.running, h.loaded)
-	if !sent || !e.hotSettled(ctx, h, true) {
+	valid := sent && e.hotSettled(ctx, h, true)
+	if valid && !e.recoverNetwork(ctx, h, h.next) {
+		e.NetworkIssue = "egress_dns"
+		valid = false
+	}
+	if !valid {
 		if !sent {
+			e.NetworkIssue = "reload_request"
 			e.Warn("热重载请求失败，正在经控制器恢复上一份配置")
 		} else {
 			e.Warn("热重载后检查失败，正在经控制器恢复上一份配置")
 		}
+		e.recoverRules(backup)
 		if !e.ctlReload(ctx, h.running, h.running) || !e.hotSettled(ctx, h, false) {
 			e.RecoveryReason = ReasonHotRevertFailed
 			e.Err("热重载恢复失败：控制器不可用或恢复后检查未通过（不会自动重启 OpenClash，请手动检查）")
 			return ExitRestoreF
 		}
+		e.recoverNetwork(ctx, h, h.prev)
 		e.RecoveryReason = ReasonHotReverted
 		return ExitRestored
 	}
@@ -124,9 +138,12 @@ func (e *Engine) hotApply(ctx context.Context, h *hotState) int {
 	} else {
 		e.v4Commit()
 	}
+
 	e.Log("热重载完成：代理内核进程未变化（PID " + h.pid + "）")
 	// v2.4.0: the caches the reloaded core runs on (nil on any error: no copy)
-	e.saveLKG(runtime.SubNodeCounts(e.ctlBody(ctx, h.running, "/providers/proxies")))
+	nodes := runtime.SubNodeCounts(e.ctlBody(ctx, h.running, "/providers/proxies"))
+	e.providerWarnings(nodes)
+	e.saveLKG(nodes)
 	return ExitOK
 }
 
@@ -142,12 +159,33 @@ func (e *Engine) hotSettled(ctx context.Context, h *hotState, strict bool) bool 
 		e.sleep(ctx, 2)
 		id, tok := e.settleSample(ctx)
 		if tok != "" || id.PID != h.pid {
+			e.NetworkIssue = "core_changed"
 			e.Warn("热重载后代理内核进程变化或不可见")
 			return false
 		}
-		if e.ctlCall(ctx, h.running, "GET", "/version", "") == "200" && rulesLoaded(names, e.ctlBody(ctx, h.running, "/providers/rules")) {
-			return !strict || e.hotVerify(h.loaded)
+		if e.ctlCall(ctx, h.running, "GET", "/version", "") != "200" {
+			if strict {
+				e.NetworkIssue = "controller"
+			}
+			continue
 		}
+		if missing := missingRule(names, e.ctlBody(ctx, h.running, "/providers/rules")); missing != "" {
+			if strict {
+				e.NetworkIssue = "rule_provider"
+			}
+			if i == 2 {
+				e.missingRuleWarning(missing)
+			}
+			continue
+		}
+		if strict {
+			e.NetworkIssue = ""
+			if !e.hotVerify(h.loaded) {
+				e.NetworkIssue = "policy_drift"
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }
@@ -185,19 +223,20 @@ func ruleNames(raw []byte) []string {
 
 // A different non-empty set must not mask a missing provider. OpenClash may
 // inject additional providers, so check the required subset in both directions of apply.
-func rulesLoaded(names []string, body string) bool {
+func rulesLoaded(names []string, body string) bool { return missingRule(names, body) == "" }
+func missingRule(names []string, body string) string {
 	var response struct {
 		Providers map[string]struct{ RuleCount int }
 	}
-	if len(names) == 0 || json.Unmarshal([]byte(body), &response) != nil {
-		return false
+	if len(names) == 0 || json.Unmarshal([]byte(body), &response) != nil || len(response.Providers) == 0 {
+		return "?"
 	}
 	for _, name := range names {
 		if response.Providers[name].RuleCount <= 0 {
-			return false
+			return name
 		}
 	}
-	return true
+	return ""
 }
 
 // ctlCall returns the HTTP status of one controller call.

@@ -273,6 +273,11 @@ test('adapter: task status, failure reason and restored apply', () => {
     result: { attribution: { egress_chain: ['A', 'B'], providers: [{ name: 's', status: 'empty' }], restored_snapshot: 'snap.tar.gz' } }, log_tail: [] }, Date.now());
   assert.strictEqual(rec.result.code, 'APPLY_FAILED_RESTORED');
   assert.strictEqual(rec.result.restored_generation, 'snap.tar.gz');
+  assert.strictEqual(rec.result.network_state, 'unverified');
+  const hot = A.viewTask({action:'apply', state:'recovered',reason:'hot_reload_reverted', result:{network_issue:'rule_provider',network_state:'restricted',source_issue:'订阅 2 更新失败（HTTP 404）'}},Date.now());
+  assert.strictEqual(hot.result.network_state, 'restricted');
+  assert.strictEqual(hot.result.attribution.check, '规则集加载不完整');
+  assert.strictEqual(hot.result.attribution.detail, '订阅 2 更新失败（HTTP 404）');
 });
 
 test('adapter: viewStatus distinguishes loaded OOM count from unknown / unreadable', () => {

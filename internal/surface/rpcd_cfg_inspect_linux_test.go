@@ -79,6 +79,17 @@ func TestLayeredPreviewIsReadOnly(t *testing.T) {
 	if z["dns_changed"] != true || z["moves"] == nil || strings.Contains(js(t, z), "private.example.invalid") {
 		t.Fatal("unsafe or incomplete preview")
 	}
+	plan["business"] = true
+	plan["parts"] = map[string]any{"downloads": "DIRECT"}
+	plan["previous"] = map[string]any{"business": true, "layered": true, "parts": plan["parts"]}
+	same := b.ok("service_rules", args)
+	if same["dns_changed"] != false || js(t, same["moves"]) != "{}" {
+		t.Fatal("wrong comparison baseline")
+	}
+	plan["previous"] = map[string]any{"business": false, "layered": true}
+	if b.ok("service_rules", args)["dns_changed"] != true {
+		t.Fatal("missing policy change")
+	}
 	r["priority"] = "arbitrary"
 	b.fail("service_rules", js(t, args), codeInvalidParam)
 	r["priority"] = "force"
@@ -114,5 +125,46 @@ func TestHeavyReviewBusy(t *testing.T) {
 	b.fail("service_rules", `{"plan":{"inspect":true,"rules":[]}}`, codeBusy)
 	if dirDigest(t, b.etc) != old {
 		t.Fatal("busy path wrote to disk")
+	}
+}
+
+func TestSourcePreviewNoURLs(t *testing.T) {
+	b := newCfgBox(t)
+	b.seed()
+	d := minimalIntent()
+	d["rule_sets"] = []any{map[string]any{"id": "manual", "behavior": "domain", "format": "text", "interval_s": 43200, "url": "https://ruleset.skk.moe/Clash/domainset/download.txt"}}
+	r := map[string]any{"type": "RULE-SET", "value": "manual", "target": "LOW_COST"}
+	d["custom_rules"] = []any{r}
+	b.ok("intent_set", map[string]any{"base_revision": 0, "intent": d})
+	before := dirDigest(t, b.etc)
+	p := map[string]any{"inspect": true, "compare": true, "layered": true, "business": true, "rules": d["custom_rules"]}
+	for _, tc := range []struct{ target, want string }{{"LOW_COST", "shared"}, {"DIRECT", "target"}} {
+		r["target"] = tc.target
+		res := b.ok("service_rules", map[string]any{"plan": p})
+		data := js(t, res["sources"])
+		if strings.Contains(data, "https") || strings.Contains(data, "manual") || !strings.Contains(data, "sk_download") || !strings.Contains(data, tc.want) {
+			t.Fatal("bad summary", data)
+		}
+	}
+	if dirDigest(t, b.etc) != before {
+		t.Fatal("preview wrote files")
+	}
+}
+
+func TestRuleSwitchPreview(t *testing.T) {
+	b := newCfgBox(t)
+	b.seed()
+	b.ok("intent_set", map[string]any{"base_revision": 0, "intent": minimalIntent()})
+	before := dirDigest(t, b.etc)
+	plan := map[string]any{"inspect": true, "compare": true, "rules": []any{}, "business": true, "layered": true, "previous": map[string]any{"disabled": map[string]any{}}, "disabled": map[string]any{"telegram": true, "@downloads": true}}
+	params := map[string]any{"plan": plan}
+	r := b.ok("service_rules", params)
+	if r["dns_changed"] != true || !strings.Contains(js(t, r["exits"]), "telegram") {
+		t.Fatal("missing disabled rule")
+	}
+	plan["disabled"] = map[string]any{"private": true}
+	b.fail("service_rules", js(t, params), codeInvalidParam)
+	if dirDigest(t, b.etc) != before {
+		t.Fatal("preview wrote files")
 	}
 }

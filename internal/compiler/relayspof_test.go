@@ -118,7 +118,7 @@ func TestRelaySPOFLeavesSensitiveFailClosed(t *testing.T) {
 	m := reread(t, string(v.text))
 	for _, s := range sensitiveTable {
 		g := groupOf(m, s.group)
-		if g.proxies[len(g.proxies)-1] != "REJECT" || m.reach(s.group)["DIRECT"] || m.reach(s.group)[gProxies] {
+		if g.proxies[0] != "REJECT" || m.reach(s.group)["DIRECT"] || m.reach(s.group)[gProxies] {
 			t.Fatalf("%s must stay fail-closed: %v", s.group, g.proxies)
 		}
 	}

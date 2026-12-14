@@ -148,6 +148,7 @@ func readGroups(m *model, n *policy.BoundedNode) bool {
 		g.proxies, pok = strList(get(it, "proxies"))
 		g.use, uok = strList(get(it, "use"))
 		g.includeAll = hasIncludeAll(it)
+		g.emptyFallback = scalar(get(it, "empty-fallback"))
 		if g.name == "" || !pok || !uok {
 			return false
 		}

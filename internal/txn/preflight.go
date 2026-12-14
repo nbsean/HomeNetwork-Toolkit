@@ -28,6 +28,21 @@ func (e *Engine) preflightFor(_ context.Context, md compiler.Mode) (string, bool
 	return gid, true
 }
 
+// A cold version probe can unpack an entire core, just like -t. Share
+// the heavy-work slot with rule inspection and release it between phases.
+func (e *Engine) coreSlot(ctx context.Context) (*os.File, error) {
+	for i := 0; ; i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		slot, err := platform.LockHeavy(e.etcDir())
+		if err != platform.ErrLocked || i >= 8 {
+			return slot, err
+		}
+		e.sleep(ctx, 1)
+	}
+}
+
 // corePrecheck ports run_core_precheck (homenet:264-296): `$CORE_BIN -d
 // <dir> -t -f <cfg>` with the low-memory Go runtime knobs; staging configs
 // are checked with private MRS copies and linked geo/subscription assets.
@@ -56,11 +71,7 @@ func (e *Engine) corePrecheck(ctx context.Context, cfg string) bool {
 		if err := os.Remove(cache); err != nil && !os.IsNotExist(err) {
 			return false
 		}
-		slot, lockErr := platform.LockHeavy(e.etcDir())
-		for i := 0; i < 8 && lockErr == platform.ErrLocked && ctx.Err() == nil; i++ {
-			e.sleep(ctx, 1)
-			slot, lockErr = platform.LockHeavy(e.etcDir())
-		}
+		slot, lockErr := e.coreSlot(ctx)
 		if lockErr != nil {
 			e.Warn("规则检查占用资源，预检已暂停，请稍后重试")
 			return false
@@ -92,7 +103,7 @@ func (e *Engine) corePrecheck(ctx context.Context, cfg string) bool {
 		child, stop = watchPrecheck(ctx, readPressure)
 		defer stop()
 		if child.Err() != nil {
-			e.Warn("内存余量不足，停止预检")
+			e.Warn("内存余量不足，停止预检" + pressureDetail(child))
 			return false
 		}
 	}
@@ -105,7 +116,7 @@ func (e *Engine) corePrecheck(ctx context.Context, cfg string) bool {
 		e.Log("precheck_core_ms=" + strconv.FormatInt(time.Since(start).Milliseconds(), 10))
 	}
 	if child.Err() != nil && ctx.Err() == nil {
-		e.Warn("内存余量下降，已停止候选预检，现有配置未变")
+		e.Warn("内存余量下降，已停止候选预检，现有配置未变" + pressureDetail(child))
 		return false
 	}
 	e.passthrough(out, errb)
@@ -199,22 +210,51 @@ func (e *Engine) waitForHeadroom(ctx context.Context, low func() bool, release f
 	return false
 }
 
-func precheckPressure(info []byte) (bool, bool) {
-	v := map[string]int{}
-	for _, line := range strings.Split(string(info), "\n") {
-		f := strings.Fields(line)
-		if len(f) == 3 && f[2] == "kB" {
-			if n, err := strconv.Atoi(f[1]); err == nil {
-				v[f[0]] = n
-			}
+type memorySample struct{ available, free, total int }
+
+func memoryCounters(info []byte) (memorySample, bool) {
+	var m memorySample
+	haveAvail, haveFree := false, false
+	for len(info) > 0 {
+		var line []byte
+		line, info, _ = bytes.Cut(info, []byte("\n"))
+		var dst *int
+		switch {
+		case bytes.HasPrefix(line, []byte("MemAvailable:")):
+			dst = &m.available
+		case bytes.HasPrefix(line, []byte("SwapFree:")):
+			dst = &m.free
+		case bytes.HasPrefix(line, []byte("SwapTotal:")):
+			dst = &m.total
+		default:
+			continue
 		}
+		_, v, _ := bytes.Cut(line, []byte(":"))
+		v, ok := bytes.CutSuffix(bytes.TrimSpace(v), []byte("kB"))
+		if !ok {
+			continue
+		}
+		x, err := strconv.Atoi(string(bytes.TrimSpace(v)))
+		if err != nil || x < 0 {
+			continue
+		}
+		*dst = x
+		haveAvail = haveAvail || dst == &m.available
+		haveFree = haveFree || dst == &m.free
 	}
-	a, ok := v["MemAvailable:"]
-	s, swap := v["SwapFree:"]
-	if !ok || !swap {
+	return m, haveAvail && haveFree
+}
+
+func precheckPressure(info []byte) (bool, bool) {
+	m, ok := memoryCounters(info)
+	if !ok {
 		return false, false
 	}
-	total := v["SwapTotal:"]
+	return m.pressure()
+}
+
+func (m memorySample) pressure() (bool, bool) {
+	a, s, total := m.available, m.free, m.total
 	if total <= 0 {
 		return a < 32*1024, a < 14*1024
 	}
@@ -229,19 +269,36 @@ func lowPrecheckMemory(info []byte) bool {
 	low, _ := precheckPressure(info)
 	return low
 }
-func readPressure() bool {
+
+// Only the sample that caused cancellation is retained. Do not report a
+// fresh sample taken after the child has already released its memory.
+func (m memorySample) Error() string {
+	return "（可用内存 " + strconv.Itoa(m.available) + " KiB，剩余交换空间 " + strconv.Itoa(m.free) + " / " + strconv.Itoa(m.total) + " KiB）"
+}
+func pressureDetail(ctx context.Context) string {
+	if m, ok := context.Cause(ctx).(memorySample); ok {
+		return m.Error()
+	}
+	return ""
+}
+func readPressure() error {
 	info, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
-		return false
+		return nil
 	}
-	_, critical := precheckPressure(info)
-	return critical
+	if m, ok := memoryCounters(info); ok {
+		if _, critical := m.pressure(); critical {
+			return m
+		}
+	}
+	return nil
 }
 
-func watchPrecheck(parent context.Context, critical func() bool) (context.Context, context.CancelFunc) {
-	child, stop := context.WithCancel(parent)
-	if critical() {
-		stop()
+func watchPrecheck(parent context.Context, critical func() error) (context.Context, context.CancelFunc) {
+	child, cancel := context.WithCancelCause(parent)
+	stop := func() { cancel(nil) }
+	if cause := critical(); cause != nil {
+		cancel(cause)
 		return child, stop
 	}
 	go func() {
@@ -252,8 +309,8 @@ func watchPrecheck(parent context.Context, critical func() bool) (context.Contex
 			case <-child.Done():
 				return
 			case <-t.C:
-				if critical() {
-					stop()
+				if cause := critical(); cause != nil {
+					cancel(cause)
 					return
 				}
 			}
@@ -275,7 +332,7 @@ func copyRuleCaches(src, tmp string, raw []byte) bool {
 	left := 16 << 20
 	for _, f := range files {
 		name := f.Name()
-		if !strings.HasSuffix(name, ".mrs") || !bytes.Contains(raw, []byte("./rule_provider/"+name+"\"")) {
+		if !(strings.HasSuffix(name, ".mrs") || strings.HasPrefix(name, "sk_") && strings.HasSuffix(name, ".txt")) || !bytes.Contains(raw, []byte("./rule_provider/"+name+"\"")) {
 			continue
 		}
 		n := platform.CopyRuleCache(filepath.Join(src, name), filepath.Join(tmp, "rule_provider", name), left)

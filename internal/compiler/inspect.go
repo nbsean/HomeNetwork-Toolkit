@@ -4,6 +4,7 @@ package compiler
 import (
 	"bytes"
 	"context"
+	"maps"
 	"net/netip"
 	"strings"
 )
@@ -41,10 +42,11 @@ func inspectRows(doc map[string]any) ([]inspectionRow, map[string]bool) {
 	p := newPlan(doc)
 	tagged := p.rules(doc, "")
 	ids := map[taggedRule][]int{}
+	sources := SourceMatches(doc)
 	for i, x := range asList(doc["custom_rules"]) {
 		m := asMap(x)
 		if m["disabled"] != true {
-			key := taggedRule{customTier(m, p.general["layered_rules"] == true), customRule(m)}
+			key := taggedRule{customTier(m, p.general["layered_rules"] == true), sharedLine(m, sources[i+1])}
 			ids[key] = append(ids[key], i+1)
 		}
 	}
@@ -64,19 +66,14 @@ func inspectRows(doc map[string]any) ([]inspectionRow, map[string]bool) {
 // RuleDNSChanged computes the actual combined policy, including ordering,
 // rather than assuming that the traffic target is also a DNS target.
 func RuleDNSChanged(before, after map[string]any) bool {
-	sig := func(d map[string]any) string {
+	build := func(d map[string]any) model {
 		p := newPlan(d)
-		m := model{customSets: customSetBehaviors(d)}
-		m.setRules(p.rules(d, ""), len(asMap(d["service_routes"])) > 0)
-		var sig strings.Builder
-		sig.WriteString(dnsSig(m.dns))
-		for _, p := range m.dns.policy {
-			sig.WriteString(strings.Join(m.inlineDNS[strings.TrimPrefix(p.key, "rule-set:")], ","))
-			sig.WriteByte('\n')
-		}
-		return sig.String()
+		m := model{dnsVia: p.dnsVia, customSets: customSetBehaviors(d)}
+		m.setRules(p.rules(d, ""), len(activeRoutes(d)) > 0)
+		return m
 	}
-	return sig(before) != sig(after)
+	a, b := build(before), build(after)
+	return !sameDNS(a.dns, b.dns) || !maps.EqualFunc(a.inlineDNS, b.inlineDNS, sameList)
 }
 
 // Compare exact and suffix domains only. Keywords, wildcards and resolving
@@ -242,6 +239,8 @@ func inspect(ctx context.Context, doc map[string]any, low bool, read CacheReader
 					return
 				}
 				path = n + "." + customSetExt[c.format]
+			} else if _, ok := sukka[n]; ok {
+				path = n + ".txt"
 			} else {
 				src, ok := providerSource(n)
 				if !ok || src[0] != "domain" {
@@ -270,7 +269,10 @@ func inspect(ctx context.Context, doc map[string]any, low bool, read CacheReader
 				return
 			}
 			remainingDomains -= lines
-			if c, ok := custom[n]; !ok || c.behavior == "domain" && c.format != "yaml" {
+			if sk, ok := sukka[n]; ok && sk[0] == "classical" {
+				r.domains, r.opaque = setMatchers(b)
+				r.opaque = true
+			} else if c, ok := custom[n]; !ok || c.behavior == "domain" && c.format != "yaml" {
 				r.domains, r.opaque = inspectDomainLines(b, lines)
 			} else {
 				r.domains, r.opaque = setMatchers(b)
@@ -305,6 +307,9 @@ func inspect(ctx context.Context, doc map[string]any, low bool, read CacheReader
 		o.Kind = "none"
 		if id := seen[r.text]; id != 0 {
 			o.Kind = "duplicate"
+			if asMap(rules[r.id-1])["dns_target"] != asMap(rules[id-1])["dns_target"] {
+				o.Kind = "conflict"
+			}
 			o.Matches = []RuleOverlap{{Peer: id, Earlier: true, Full: true, Target: inspectTarget(r.target)}}
 			continue
 		}

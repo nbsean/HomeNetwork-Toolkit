@@ -29,7 +29,7 @@
 
   function chainHtml(pool, it) {
     if (!pool) return '<span class="flow-chip">' + H.mark('device') + '<span>家庭设备</span></span><span aria-hidden="true" class="flow-arrow">→</span><span class="flow-chip primary">' + H.mark('cloud') + '<span>上游订阅兜底</span></span>';
-    const via = pool.mode !== 'relay' ? null : pool.viaRole ? { label: ROLE_ZH[pool.viaRole] || pool.viaRole }
+    const via = pool.front ? (pool.front==="direct"?null:{label:pool.front==='low_cost_only'?'仅低成本':ROLE_ZH[pool.front]}) : pool.mode !== 'relay' ? null : pool.viaRole ? { label: ROLE_ZH[pool.viaRole] || pool.viaRole }
       : pool.via ? (it.subs.find(a => a.id === pool.via) || { label: pool.via }) : null;
     return '<span class="flow-chip">' + H.mark('device') + '<span>家庭设备</span></span><span aria-hidden="true" class="flow-arrow">→</span>' +
       (via ? '<span class="flow-chip">' + H.mark('cloud') + '<span>' + esc(via.label) + '</span>' + '</span><span aria-hidden="true" class="flow-arrow">→</span>' : '') +

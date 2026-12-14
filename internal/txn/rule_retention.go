@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 )
@@ -20,6 +22,8 @@ type ruleHistory struct {
 	Current  string
 	Previous string
 	Files    map[string]int64
+	Active   []string `json:"active,omitempty"`
+	Prior    []string `json:"prior,omitempty"`
 }
 
 // Record only caches seen in successfully promoted compiler output. Never
@@ -50,10 +54,17 @@ func (e *Engine) retainRules(now time.Time) {
 	if h.Files == nil {
 		h.Files = map[string]int64{}
 	}
+	var active []string
 	rev := ""
 	for _, p := range providerPath.FindAllSubmatch(raw, -1) {
 		name, ok := strings.CutPrefix(string(p[1]), "rule_provider/")
 		m := pinnedCache.FindStringSubmatch(name)
+		if ok && m == nil {
+			if url := compiler.ManagedRuleURL(name); url != "" && bytes.Contains(raw, []byte(`url: "`+url+`"`)) {
+				active = append(active, name)
+				h.Files[name] = 0
+			}
+		}
 		if !ok || m == nil {
 			continue
 		}
@@ -69,12 +80,17 @@ func (e *Engine) retainRules(now time.Time) {
 	if rev != "" && rev != h.Current {
 		h.Previous, h.Current = h.Current, rev
 	}
+	slices.Sort(active)
+	if !slices.Equal(active, h.Active) {
+		h.Prior, h.Active = h.Active, active
+	}
 	for name, since := range h.Files {
 		m := pinnedCache.FindStringSubmatch(name)
-		if m == nil {
+		if m == nil && compiler.ManagedRuleURL(name) == "" {
 			return
 		}
-		if m[1] == h.Current || m[1] == h.Previous {
+		protected := m != nil && (m[1] == h.Current || m[1] == h.Previous)
+		if protected || slices.Contains(h.Active, name) || slices.Contains(h.Prior, name) {
 			h.Files[name] = 0
 			continue
 		}

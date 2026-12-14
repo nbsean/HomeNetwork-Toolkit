@@ -88,6 +88,7 @@ func hotEngine(b *v4box, run string, c *ctlRec) (*Engine, *sink) {
 	prev, _ := os.ReadFile(run)
 	c.rules = mockRules(prev)
 	e.Ctl = c.call
+	e.networkProbe = func(context.Context, string, string) bool { return true }
 	return e, s
 }
 
@@ -300,5 +301,90 @@ func TestIdenticalHotReloadStillChecksAndReverts(t *testing.T) {
 		if err != nil || i > 0 && !os.SameFile(before, after) {
 			t.Fatal("running file replaced")
 		}
+	}
+}
+
+func TestRecoveryUsesAppliedPoolsAndOnlyOnce(t *testing.T) {
+	b, gen, run := hotBox(t)
+	c := &ctlRec{putOK: false, revOK: true, ver: "200"}
+	e, s := hotEngine(b, run, c)
+	defer e.Close()
+	e.GenerationID = gen
+	calls := map[string]int{}
+	e.Ctl = func(method, path, data string) string {
+		if strings.HasPrefix(path, "/proxies/") {
+			if method != "GET" || data != "" || strings.Contains(path, "REJECT") {
+				t.Fatal(method, path)
+			}
+			if strings.Contains(path, "/delay?") {
+				calls[path]++
+				return "{\"delay\":42}\n200"
+			}
+			return "{\"now\":\"pool\"}\n200"
+		}
+		return c.call(method, path, data)
+	}
+	if code := e.Apply(context.Background()); code != ExitRestored || e.NetworkState != "verified" || e.NetworkIssue != "reload_request" || len(calls) != 2 {
+		t.Fatal(code, e.NetworkState, calls, s.text())
+	}
+	for _, n := range calls {
+		if n != 1 {
+			t.Fatal("redundant checks")
+		}
+	}
+}
+
+func TestHotRecoveryNeverClaimsUnverifiedEgress(t *testing.T) {
+	for _, restore := range []bool{true, false} {
+		b, gen, run := hotBox(t)
+		c := &ctlRec{putOK: true, revOK: true, ver: "200"}
+		e, s := hotEngine(b, run, c)
+		e.GenerationID = gen
+		count := 0
+		e.networkProbe = func(context.Context, string, string) bool { count++; return restore && c.puts == 2 }
+		code := e.Apply(context.Background())
+		e.Close()
+		if code != ExitRestored || c.puts != 2 || e.NetworkIssue != "egress_dns" || count != 6 || (e.NetworkState == "unverified") == restore {
+			t.Fatal(code, c.puts, count, e.NetworkState, s.text())
+		}
+	}
+}
+func TestHotCacheRecoveryNoOverwriteOrLink(t *testing.T) {
+	root := t.TempDir()
+	tmp := t.TempDir()
+	e := Engine{Warn: func(string) {}}
+	e.Env.RuleDir = root
+	b := ruleBackup{dir: tmp, files: []string{"lost.txt", "empty.txt", "good.txt", "link.txt"}}
+	for _, f := range b.files {
+		if err := os.WriteFile(filepath.Join(tmp, f), []byte("known"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.WriteFile(filepath.Join(root, "empty.txt"), nil, 0600)
+	os.WriteFile(filepath.Join(root, "good.txt"), []byte("new"), 0600)
+	os.Symlink("empty.txt", filepath.Join(root, "link.txt"))
+	e.recoverRules(b)
+	for f, want := range map[string]string{"lost.txt": "known", "empty.txt": "known", "good.txt": "new"} {
+		if got, _ := os.ReadFile(filepath.Join(root, f)); string(got) != want {
+			t.Fatal(f, string(got))
+		}
+	}
+	if _, err := os.Readlink(filepath.Join(root, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestHotProviderWarningRedacted(t *testing.T) {
+	b, gen, run := hotBox(t)
+	e, s := hotEngine(b, run, &ctlRec{putOK: true, ver: "200"})
+	defer e.Close()
+	e.GenerationID = gen
+	if e.Apply(context.Background()) != 0 {
+		t.Fatal(s.text())
+	}
+	e.SourceIssue = ""
+	e.sourceMessages([]byte("[Provider] sub_a pull error: 404 Not Found private-token.value\n[Provider] sub_ax pull error: secret"))
+	e.sourceMessages([]byte("[Provider] sk_reject pull error: private-token"))
+	if e.SourceIssue != "订阅 1 更新失败（HTTP 404）、规则集 sk_reject 更新失败" || strings.Contains(s.text(), "private-token") {
+		t.Fatal(e.SourceIssue)
 	}
 }

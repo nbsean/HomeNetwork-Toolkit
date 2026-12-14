@@ -46,6 +46,7 @@ type validator struct {
 	prio        map[int]bool
 	ports       map[int]bool
 	nets        []netip.Prefix
+	layered     bool
 	findProcess bool
 	minimal     bool // v1.6.0 PR C: rule_profile minimal
 	schema      int

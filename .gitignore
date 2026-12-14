@@ -1,3 +1,6 @@
+# 本地会话附件可能包含真实订阅或设备配置
+/.codex-attachments/
+
 # 结构化单一数据源与本地敏感配置
 **/secrets.yaml
 **/secrets.yml

@@ -21,6 +21,8 @@ func TestContractScalarAndCapabilities(t *testing.T) {
 	want["adopt"], want["rule_sets"] = true, true
 	want["data_refresh"], want["smart_lightgbm"] = true, true // v2.0.0
 	want["fast_recovery"], want["dns_evidence"] = true, true
+	want["business_rules"] = true
+	want["rule_switches"] = true
 	want["layered_rules"] = true
 	want["network_review"] = true
 	want["service_routes"], want["rule_inspection"] = true, true

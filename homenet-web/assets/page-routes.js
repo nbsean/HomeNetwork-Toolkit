@@ -9,7 +9,7 @@
 
   /* ---------------------------------------------------------------- 10. PAGE routes */
   /* v4 defaults that apply to every preset (compiler constants, not preset-specific) */
-  const V4_DEFAULTS = ['延迟加载', '5 秒超时', '失败 5 次切换', '错峰探测'];
+  const V4_DEFAULTS = ['延迟加载', '5 秒超时', '常规组失败 5 次触发检查', '错峰探测'];
 
   /* table-driven form fields (shared by the general / inbound / Nezha forms).
      spec: { k, label, t: 'bool'|'enum'|'int'|'text'|'lines', opts?, min?, max?, hint?, text? }
@@ -53,6 +53,7 @@
         H.onClick('genSave', () => {
           const v = formRead('gen', spec);
           if (!v) return;
+          if(v.rule_profile==='minimal'&&Object.values(S.draft.service_routes||{}).some(x=>media[x]))return toast('请先更换地区流媒体出口');
           /* only keys that differ from the effective value are written, so an untouched form never changes the saved document */
           Object.keys(v).forEach(k => {
             if (v[k] === generalValue(g, k)) return;
@@ -194,7 +195,7 @@
 
   // MetaCubeX geosite directory. Service assignments are stored in the intent draft.
   const { serviceCatalog, brands } = window.HomeNetServiceData;
-  const serviceTitles = window.HomeNetMessages.serviceTitles;
+  const serviceTitles = {...window.HomeNetMessages.serviceTitles,'apple-cn':'Apple 中国','apple-update':'Apple 更新','win-update':'Windows 更新','google-play':'Google Play','google-gemini':'Gemini','github-copilot':'GitHub Copilot'};
   const serviceDefaults = {
     openai: 'AI',
     anthropic: 'AI',
@@ -222,11 +223,21 @@
     return b;
   }
 
+  const off=(d,k)=>d.general.disabled_rules?.[k]===true;
+  function toggleRule(g,k,enabled){
+    if(!enabled)(g.disabled_rules||={})[k]=true;
+    else if(g.disabled_rules){delete g.disabled_rules[k];if(!Object.keys(g.disabled_rules).length)delete g.disabled_rules;}
+  }
+  const offOption=(d,k)=>hasCap('rule_switches')?'<option value="OFF"'+(off(d,k)?' selected':'')+'>不启用</option>':'';
   const serviceName = id => serviceTitles[id] || id;
   // Only IDs and the service draft go to the read-only Go planner.
-  async function servicePlan(d, target, routes, parent = '') {
-    const plan = { target, routes, parent, profile: d.general.rule_profile || 'standard',
+  async function servicePlan(d, target, routes, parent = '', edited=[]) {
+    const plan = { target, routes, parent, ...(d.general.business_rules?{business:true}:{}), profile: d.general.rule_profile || 'standard',
       pools: d.self_pools.map(p => p.id) };
+    if(d.general.disabled_rules){
+      plan.disabled={...d.general.disabled_rules};
+      for(const k of [parent,...edited])delete plan.disabled[k];
+    }
     const result = await H.api.query('service_rules', { plan }, { silent: true });
     if (!result?.conflicts || !result.take) throw new Error('服务接管检查不可用');
     return result;
@@ -234,8 +245,8 @@
   function mountServices(key, client) {
     const d = S.draft;
     if (!client && !hasCap('service_routes')) return () => {};
-    const base = (id) => serviceDefaults[id] || '';
-    const owner = (id) => d.service_routes[id] || base(id);
+    const base = (id) => defaults(d)[id] || '';
+    const owner = (id) => off(d,id)?'':d.service_routes[id] || base(id);
     const label = (t) => client ? (t === key ? '回家' : '本机直连') :
       t === 'pool:' ? $('poolLabel').value.trim() || '新落地池' : t ? ruleTargetText(d, t) : '默认规则';
     const title = serviceName;
@@ -385,7 +396,7 @@
       saveButton.disabled = pending.size > 0;
       if (!pending.size && !Object.values(routes).includes(key)) return;
       try {
-        const plan = await servicePlan(d, key, routes);
+        const plan = await servicePlan(d,key,routes,'',pending.keys());
         if (version !== checkVersion || !exceptions.isConnected) return;
         saveButton.disabled = false;
         const children = Object.entries(plan.conflicts);
@@ -537,17 +548,112 @@
     return (finalKey) => {
       for (const [id, value] of pending) {
         const to = value === 'pool:' ? finalKey : value;
+        toggleRule(d.general,id,true);
         if (to === base(id)) delete d.service_routes[id];
         else d.service_routes[id] = to;
       }
     };
   }
+  const media = { MEDIA_HK:'香港流媒体', MEDIA_TW:'台湾流媒体', MEDIA_JP:'日本流媒体' };
+  const regionsOK = d => d.subs.length && d.general.rule_profile !== 'minimal';
+  const businessDefaults={...serviceDefaults,'apple-cn':'DIRECT_FIRST','apple-update':'LOW_COST','win-update':'LOW_COST'};
+  const defaults=d=>d.general.business_rules?businessDefaults:serviceDefaults;
+  const parts = [
+    ['downloads','大文件下载','LOW_COST'],['downloads_extra','补充下载','LOW_COST'],['apple_cdn','Apple CDN','DIRECT_FIRST'],
+    ['ms_cdn','Microsoft CDN','DIRECT_FIRST'],['steam_cn','Steam 中国','DIRECT_FIRST']
+  ];
+  const sourceNames={sk_download:'Sukka 大文件下载',sk_download_extra:'Sukka 补充下载',sk_apple:'Apple CDN',sk_microsoft:'Microsoft CDN',sk_reject:'Sukka 广告拦截',steam_cn:'Steam 中国',ads:'广告拦截'};
+  function sourceSummary(data,d){
+    const rows=Object.values(data.sources||{});
+    if(!rows.length)return '';
+    const reasons={inactive:'已用自定义规则订阅，无需重复开启',shared:'共用一份下载和缓存，保留原规则',target:'出口不同，按优先级匹配',interval:'更新间隔不同，分别更新',format:'解析设置不同，分别加载',priority:'强制规则保留原解析方式'};
+    const reason=x=>{
+      const rule=d.custom_rules[x.index-1];
+      if(x.reason!=='target'||!rule)return reasons[x.reason]||'请核对设置';
+      const first=rule.priority==='force';
+      return '出口不同，'+(first?'自定义规则':'内置规则')+'先匹配 → '+ruleTargetText(d,first?rule.target:x.target)+'。'+(first?'内置规则':'自定义规则')+' → '+ruleTargetText(d,first?x.target:rule.target);
+    };
+    return '<details open><summary>相同订阅源 · '+rows.length+'</summary>'+rows.map(x=>'<p>#'+esc(String(x.index))+' · '+esc(sourceNames[x.provider]||x.provider)+'<br>'+esc(reason(x))+'</p>').join('')+'</details>';
+  }
+  function memoryHint(mib,active){
+    if(mib==null)return '可用内存未知，建议先保持现状';
+    const hint=active?'已开启，内存紧张时可关闭':mib<112?'余量较小，建议暂不开启':'余量较充足，可按需开启';
+    return '可用内存 '+mib+' MiB · '+hint+'。测试时峰值增加约 24 MiB。';
+  }
+  function dnsLabel(d,r){
+    if(!r||!r.target||r.target==='REJECT')return '';
+    const key=r.dns_target||r.target;
+    return ['DIRECT','DIRECT_FIRST','CHINA'].includes(key)?'国内解析':ruleTargetText(d,key);
+  }
+  function routeText(d,r){
+    if(!r?.target)return '出口待确认';
+    const dns=d.general.layered_rules&&(!r.type||['DOMAIN','DOMAIN-SUFFIX'].includes(r.type))?dnsLabel(d,r):'';
+    return ruleTargetText(d,r.target)+(dns?' · DNS '+dns:'');
+  }
+  const peerRule=(d,m)=>m.peer?d.custom_rules[m.peer-1]:m;
+  const peerName=m=>m.peer?'规则 #'+m.peer:m.service?sourceNames[m.service]||serviceName(m.service):'内置规则';
+  function explain(d,r,m){
+    const other=peerRule(d,m);
+    const name=peerName(m);
+    const winner=m.earlier?name:'本条规则';
+    const route=routeText(d,m.earlier?other:r);
+    return (m.full?'按当前顺序，':'重叠部分，')+'先匹配 '+winner+' → '+route+'。'+(m.earlier?'你的规则排在后面':name+' 排在后面');
+  }
+  function business(d) {
+    const g=d.general, routes=d.service_routes||{}, old=g.business_parts||{};
+    const boxes=[
+      ['常用服务', {HQ_IP:d.sensitive.hq_ip.pools.length?'google telegram':'', LOW_COST:'apple microsoft'}],
+      ['扩充 AI 专用', {AI:d.sensitive.ai.pools.length?'google-gemini github-copilot perplexity xai cursor poe groq huggingface':''}],
+      ['地区流媒体', regionsOK(d)?{MEDIA_HK:'mytvsuper viu',MEDIA_TW:'bahamut hamivideo kktv litv',MEDIA_JP:'abema niconico tver unext radiko'}:{}]
+    ];
+    const visibleParts=parts.filter(([id])=>id!=='downloads_extra'||hasCap('rule_switches'));
+    const statusKeys={downloads:['sk_download'],downloads_extra:['sk_download_extra'],ms_cdn:['sk_microsoft'],apple_cdn:['sk_apple'],steam_cn:['steam_cn']};
+    const fill=boxes.map(([,groups])=>Object.entries(groups).flatMap(([to,ids])=>ids.split(' ').filter(k=>k&&!routes[k]&&!off(d,k)).map(k=>[k,to])));
+    const entries=fill.map((rows,i)=>!rows.length?'':'<label class="check-pill block"><input type="checkbox" id="preset'+i+'"><span>'+boxes[i][0]+'</span></label><div class="field-hint">'+
+      [...new Set(rows.map(r=>r[1]))].map(t=>esc(rows.filter(r=>r[1]===t).map(r=>serviceName(r[0])).join('、')+' → '+ruleTargetText(d,t))).join('<br>')+'</div>').join('');
+    openModal('业务分流',
+      '<label class="check-pill block"><input type="checkbox" id="bizOn"'+(g.business_rules?' checked':'')+'>按用途分层</label>'+
+      '<p class="field-hint">保留强制与个人例外。拦截 → AI 与指定更新 → 国内加速 → 大文件下载 → 常规服务。域名解析默认跟随出口。</p>'+
+      (hasCap('rule_switches')?'<div class="field-hint">不启用时继续匹配后续规则，保留上次出口。拒绝连接会直接中止。</div>'+
+        (g.rule_profile==='standard'||!g.rule_profile?'<label class="check-pill block"><input type="checkbox" id="basicAds"'+(off(d,'@ads')?'':' checked')+'>基础广告拦截</label>':'')+
+        '<label class="check-pill block"><input type="checkbox" id="domesticApps"'+(off(d,'@domestic')?'':' checked')+'>国内常用应用直连</label>':'')+
+      '<details id="bizParts"><summary>下载与加速</summary><div class="field-hint">Sukka · 下载和 CDN，MetaCubeX · Steam 中国。个人例外请在自定义规则中设为强制。</div>'+
+        (g.rule_profile==='standard'||!g.rule_profile?'<label class="check-pill block"><input type="checkbox" id="skReject"'+(g.sukka_reject?' checked':'')+'>附加 Sukka 广告拦截</label><div class="field-hint" id="skAdvice"></div>':'')+visibleParts.map(([id,name,def])=>H.fieldLabel(id,name)+'<select class="select" id="'+id+'"><option value="">'+(id==='downloads_extra'?'跟随大文件下载':'默认 · '+esc(ruleTargetText(d,def)))+'</option>'+offOption(d,'@'+id)+
+        ruleTargets(d).filter(t=>regionsOK(d)||!['STREAM','YOUTUBE','NETFLIX'].includes(t)).map(t=>'<option value="'+esc(t)+'"'+(t===old[id]&&!off(d,'@'+id)?' selected':'')+'>'+(t===old[id]&&off(d,'@'+id)?'恢复 · ':'')+esc(ruleTargetText(d,t))+'</option>').join('')+'</select>'+(g.business_rules&&!off(d,'@'+id)?'<div class="field-hint">'+esc(statusKeys[id].map(serviceTime).join(' / '))+'</div>':'')+'</div>').join('')+'</details>'+
+      (entries?'<p>可选预设</p>'+entries+'<p class="field-hint">只补未指定出口的服务，关闭分层后保留这些选择。地区节点不可用时回落到流媒体组。</p>':''),
+      H.saveButtons('bizPreview','预览变化'));
+    const advice=$('skAdvice');
+    if(advice){
+      const show=st=>{if(advice.isConnected)advice.textContent=memoryHint(st?.mem_free_mib,g.business_rules&&g.sukka_reject);};
+      show(S.status);
+      H.api.getStatus().then(show,()=>show(null));
+    }
+    const update=()=>{if($('skReject'))$('skReject').disabled=!$('bizOn').checked;for(const [id] of visibleParts)$(id).disabled=!$('bizOn').checked;};
+    $('bizOn').onchange=update;
+    update();
+    $('bizPreview').onclick=()=>{
+      const on=$('bizOn').checked, sub={...routes}, values={};
+      fill.forEach((rows,i)=>{if($('preset'+i)?.checked)Object.assign(sub,Object.fromEntries(rows));});
+
+      const proposal={...d,service_routes:sub,general:{...g,layered_rules:on||!!g.layered_rules,business_rules:on,business_parts:on?values:old}};
+      if(g.disabled_rules)proposal.general.disabled_rules={...g.disabled_rules};
+      for(const [key,id] of [['@ads','basicAds'],['@domestic','domesticApps']])if($(id))toggleRule(proposal.general,key,$(id).checked);
+      if(on)for(const [id] of visibleParts){
+        const value=$(id).value;
+        toggleRule(proposal.general,'@'+id,value!=='OFF');
+        const route=value==='OFF'?old[id]:value;
+        if(route)values[id]=route;
+      }
+      if(on&&$('skReject')&&($('skReject').checked||g.sukka_reject))proposal.general.sukka_reject=$('skReject').checked;
+      switchOrder(d,proposal);
+    };
+  }
   function assignedServices(d) {
-    return [...new Set([...Object.keys(serviceDefaults), 'onedrive', ...Object.keys(d.service_routes || {})])].map(id =>
-      [id, serviceTitles[id] || id, serviceDefaults[id] || '']);
+    return [...new Set([...Object.keys(defaults(d)), ...(d.general.business_rules?['google-play']:[]), 'onedrive', ...Object.keys(d.service_routes || {})])].map(id =>
+      [id, serviceTitles[id] || id, defaults(d)[id] || '']);
   }
   function serviceSummary(d, target) {
-    const names = assignedServices(d).filter(([id, , def]) => (d.service_routes[id] || def) === target).map(row => row[1]);
+    const names = assignedServices(d).filter(([id, , def]) => !off(d,id)&&(d.service_routes[id] || def) === target).map(row => row[1]);
     return names.length ? names.slice(0, 3).join('、') + (names.length > 3 ? ' 等 ' + names.length + ' 项' : '') : '未分配服务';
   }
   let checkedProviders = '';
@@ -582,6 +688,7 @@
           $('btnInspect').textContent = '规则已更新 · 复查';
         }
         for (const [id] of assignedServices(S.draft)) {
+          if(off(S.draft,id))continue;
           const el = $('serviceTime_' + id);
           if (el) el.innerHTML = serviceTimes(id);
         }
@@ -592,15 +699,16 @@
     const routes = d.service_routes || {};
     return '<section class="card" id="cardServices"><div class="card-head"><div><h2 class="card-title">服务分流</h2>' +
       '<div class="card-sub">MetaCubeX/meta-rules-dat · jsDelivr · 每天检查，去重涉及的规则随版本更新</div></div>' +
+      (hasCap('business_rules')?'<button class="btn sm" id="bizOpen">业务分流</button>':'')+
       '<button class="btn ghost sm" id="serviceRefresh" type="button">刷新状态</button></div>' +
       '<div class="row-list">' + assignedServices(d).map(([id, name, def]) => {
         const inactive = d.general.rule_profile === 'minimal' && ['youtube', 'netflix', 'spotify'].includes(id);
-        const options = ruleTargets(d).filter(t => t === routes[id] || d.general.rule_profile !== 'minimal' || !['STREAM','YOUTUBE','NETFLIX'].includes(t));
+        const options = ruleTargets(d).concat(hasCap("business_rules")&&regionsOK(d)?Object.keys(media):[]).filter(t => t === routes[id] || d.general.rule_profile !== 'minimal' || !['STREAM','YOUTUBE','NETFLIX'].includes(t));
         return '<div class="item-row"><div class="item-main"><div class="item-title">' + name +
           (inactive ? ' <span class="pill">精简模式未启用</span>' : '') + '</div><div class="item-meta" id="serviceTime_' + id + '">' +
-          serviceTimes(id) + '</div></div><select class="select" style="width:auto" aria-label="' + name + '" data-service="' + id + '"' +
-          (inactive && !routes[id] ? ' disabled' : '') + '><option value="">跟随默认 · ' + esc(def ? ruleTargetText(d, def) : id === 'onedrive' ? 'Microsoft' : '默认规则') + '</option>' +
-          options.map(t => '<option value="' + esc(t) + '"' + (routes[id] === t ? ' selected' : '') + '>' +
+          (off(d,id)?'继续匹配后续规则':serviceTimes(id)) + '</div></div><select class="select" style="width:auto" aria-label="' + name + '" data-service="' + id + '"' +
+          (inactive && !routes[id] ? ' disabled' : '') + '><option value="">跟随默认 · ' + esc(def ? ruleTargetText(d, def) : id === 'onedrive' ? 'Microsoft' : id==='google-play'?'Google':'默认规则') + '</option>' + offOption(d,id) +
+          options.map(t => '<option value="' + esc(t) + '"' + (routes[id] === t && !off(d,id)? ' selected' : '') + '>' + (off(d,id)&&routes[id]===t?'恢复 · ':'') +
           esc(ruleTargetText(d, t)) + '</option>').join('') + '</select></div>';
       }).join('') + '</div></section>';
   }
@@ -655,7 +763,7 @@
   function serviceLogos(d, key) {
     if (!hasCap('service_routes') || !['ai', 'hq_ip'].includes(key)) return '';
     const target = key === 'ai' ? 'AI' : 'HQ_IP';
-    const ids = assignedServices(d).filter(([id, , base]) => (d.service_routes[id] || base) === target);
+    const ids = assignedServices(d).filter(([id, , base]) => !off(d,id)&&(d.service_routes[id] || base) === target);
     return '<span class="logos">' + ids.slice(0, 4).map(([id, label]) => brands[id]
       ? '<img alt="' + esc(label) + '" title="' + esc(label) + '" src="data:image/svg+xml;charset=utf-8,' + encodeURIComponent(brands[id]) + '">' : esc(label))
       .join('') + (ids.length > 4 ? '+' + (ids.length - 4) : '') + '</span>';
@@ -732,18 +840,19 @@
             : '') +
           '<div class="row-list">' + d.self_pools.map((p, i) =>
             '<div class="item-row"><div class="item-main"><div class="item-title"><span>' + esc(p.label) + '</span>' +
-              '<span class="pill ' + (p.mode === 'direct' ? 'green' : 'accent') + '">' + (p.mode === 'direct' ? '直连' : '经中转') + '</span>' +
+              '<span class="pill ' + ((p.front||p.mode) === 'direct' ? 'green' : 'accent') + '">' + (p.front==='low_cost_only'?'仅低成本':fronts[p.front]||(p.mode === 'direct' ? '直连' : '经中转')) + '</span>' +
               poolUses(d, p.id).map(u => '<span class="pill">' + u + '</span>').join('') + '</div>' +
               '<div class="item-meta">节点：' + esc(p.nodes.map(id => (d.self_nodes.find(n => n.id === id) || { label: id }).label).join('、')) +
                 (p.strategy && p.strategy !== 'fallback' ? ' · ' + esc(STRAT_ZH[p.strategy] || p.strategy) : '') + (Object.values(d.service_routes || {}).includes('pool:' + p.id) ? ' · ' + esc(serviceSummary(d, 'pool:' + p.id)) : '') + '</div></div>' +
               '<div class="item-actions">' +
                 moreMenu('<button type="button" class="btn ghost sm btn-edit-pool" data-id="' + esc(p.id) + '">编辑</button>' +
                 '<button type="button" class="btn ghost danger-text sm btn-del-pool" data-id="' + esc(p.id) + '"' + (poolInUse(d, p.id) ? ' disabled title="正在用作默认或成本优化落地"' : '') + '>删除</button>') +
+                (p.front||sharedPool(d,p)?'<button type="button" class="btn sm btn-front" data-id="'+esc(p.id)+'">本池前置</button>':
                 '<select class="select sel-mode" data-idx="' + i + '" style="width:auto;"><option value="direct"' + (p.mode === 'direct' ? ' selected' : '') + '>直连</option>' +
                   '<option value="relay"' + (p.mode === 'relay' ? ' selected' : '') + (pureSelf ? ' disabled' : '') + '>经中转</option></select>' +
                 (p.mode === 'relay'
                   ? '<select class="select sel-via" data-idx="' + i + '" style="width:auto;">' + viaOptions(d).map(o => '<option value="' + esc(o[0]) + '"' + (p.via === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>'
-                  : '') +
+                  : '')) +
               '</div></div>').join('') + '</div>' +
         '</section><section class="routeHub">' +
           '<details id="routesNodesMore"' + (S.routesNodesMore ? ' open' : '') + '>' +
@@ -774,19 +883,21 @@
     };
 
     if ($('cardServices')) {
+      H.onClick('bizOpen',()=>business(d));
       H.onClick('serviceRefresh', refreshServiceStatus);
       if (!serviceRead || Date.now() - serviceRead >= 60000) refreshServiceStatus();
       H.all('#cardServices select[data-service]').forEach(el => el.addEventListener('change', async () => {
         d.service_routes = d.service_routes || {};
         const id = el.dataset.service, to = el.value;
-        const owner = k => d.service_routes[k] || serviceDefaults[k];
+        if(to==='OFF'){toggleRule(d.general,id,false);render();return;}
+        const owner = k => d.service_routes[k] || defaults(d)[k];
         const card = $('cardServices');
         const input = { ...d.service_routes, [id]: to };
         let plan = { conflicts: {}, take: {} };
         if (to) {
           const controls = [...card.querySelectorAll('select:not(:disabled)')];
           controls.forEach(c => { c.disabled = true; });
-          el.value = d.service_routes[id] || '';
+          el.value = off(d,id)?'OFF':d.service_routes[id] || '';
           try {
             plan = await servicePlan(d, to, input, id);
           } catch (_) {
@@ -799,17 +910,18 @@
         }
         const conflicts = Object.keys(plan.conflicts);
         const apply = take => {
+          toggleRule(d.general,id,true);
           if (to) d.service_routes[id] = to;
           else delete d.service_routes[id];
           if (take) Object.assign(d.service_routes, plan.take);
           render();
         };
         if (!conflicts.length) return apply(false);
-        el.value = d.service_routes[id] || '';
-        const rows = conflicts.map(k => esc(serviceName(k) + ' → ' + ruleTargetText(d, owner(k))));
+        el.value = off(d,id)?'OFF':d.service_routes[id] || '';
+        const rows = conflicts.map(k => esc(serviceName(k) + ' · ' + ruleTargetText(d, owner(k))+' → '+ruleTargetText(d,to)));
         openModal('是否一并接管？',
           '<p>' + esc(serviceName(id) + ' → ' + ruleTargetText(d, to)) + '</p><p>以下服务已有独立出口</p>' +
-          rows.join('<br>') + '<p class="field-hint">接管后，列出的服务和 DNS 跟随本次选择。自定义规则与断联设置不变。</p>',
+          rows.join('<br>') + '<p class="field-hint">保留例外会继续使用左侧出口。一并接管会把这些服务和 DNS 改到右侧出口。自定义规则与断联设置不变。</p>',
           '<button type="button" class="btn ghost" data-close>取消</button>' +
           '<button type="button" class="btn" id="svcKeep">保留例外</button>' +
           '<button type="button" class="btn primary" id="svcTake">一并接管</button>', () => {
@@ -829,7 +941,7 @@
     $('routesNodesMore').addEventListener('toggle', (e) => { S.routesNodesMore = e.target.open; });
     H.onClick('btnGeneral', openGeneral);
     H.onClick('btnAddPool', () => openPool(null));
-    H.all('.btn-edit-pool').forEach(b => b.addEventListener('click', () => openPool(b.dataset.id)));
+    H.all('.btn-edit-pool,.btn-front').forEach(b => b.addEventListener('click', () => openPool(b.dataset.id)));
     H.all('.btn-del-pool').forEach(b => b.addEventListener('click', () => {
       const i = d.self_pools.findIndex(p => p.id === b.dataset.id);
       if (i >= 0 && !poolInUse(d, b.dataset.id)) { d.self_pools.splice(i, 1); render(); }
@@ -875,8 +987,9 @@
         '<div class="field-hint" style="margin-top:10px;">只改草稿，「检查并生效」前不会影响路由器；可用「放弃修改」撤销。</div>',
       '<button type="button" class="btn" data-close id="psCancel">取消</button><button type="button" class="btn danger" id="psGo">确认切换</button>',
       () => H.onClick('psGo', () => {
+        if(Object.values(d.service_routes||{}).some(x=>media[x]))return toast('请先更换地区流媒体出口');
         d.subs = []; d.sub_primary = '';
-        d.self_pools.forEach(p => { if (p.mode === 'relay') { p.mode = 'direct'; delete p.via; } });
+        d.self_pools.forEach(p => { delete p.front; if (p.mode === 'relay') { p.mode = 'direct'; delete p.via; } });
         closeModal();
         toast('已切换为纯自建草稿：中转池已改为直连');
         render();
@@ -884,6 +997,7 @@
     H.onClick('btnAddSub', openAddSub);
     H.all('.btn-del-ap').forEach(b => b.addEventListener('click', () => {
       const ap = d.subs[Number(b.dataset.idx)];
+      if((d.subs.length===1&&Object.values(d.service_routes||{}).some(x=>media[x]))||frontInUse(d,ap))return toast('请先更换本池前置或地区流媒体出口');
       d.subs.splice(Number(b.dataset.idx), 1);
       d.self_pools.forEach(p => { if (p.mode === 'relay' && p.via === ap.id) { if (d.subs.length) p.via = hasCap('via_auto') ? 'role:standard' : d.subs[0].id; else { p.mode = 'direct'; delete p.via; } } });
       if (d.sub_primary === ap.id) d.sub_primary = d.subs.length ? d.subs[0].id : '';
@@ -906,7 +1020,7 @@
   const TARGET_ZH = window.HomeNetMessages.TARGET_ZH;
   function ruleTargetText(d, t) {
     if (t.indexOf('pool:') === 0) { const p = d.self_pools.find(x => x.id === t.slice(5)); return '落地池 ' + (p ? p.label : t.slice(5)); }
-    return TARGET_ZH[t] || t;
+    return media[t] || TARGET_ZH[t] || t;
   }
   function ruleTargets(d) {
     const g = ((S.enums && S.enums.rule_targets) || ['DIRECT', 'REJECT', 'PROXY', 'LOW_COST']).filter(t => t !== 'pool:<id>');
@@ -1068,36 +1182,54 @@
       Object.entries(priorities).map(([k,v])=>'<option value="'+k+'"'+(k===tier(r)?' selected':'')+'>'+v+'</option>').join('')+
       '</select><div class="field-hint">强制在广告之前，普通在指定服务之后，补充在默认服务之后。同级按列表顺序。</div></div>';
   }
-  async function switchOrder(d) {
+  async function switchOrder(d,proposal) {
     if (H.diffCount(d.rule_sets, S.saved.rule_sets)) return toast('请先保存规则集变更，再用本地缓存体检');
-    const next=!d.general.layered_rules, snapshot=JSON.stringify(d);
+    const next=proposal?proposal.general.layered_rules:!d.general.layered_rules, snapshot=JSON.stringify(d);
+    if(!next&&d.custom_rules.some(r=>r.dns_target))return toast('请先将独立 DNS 改回跟随出口');
     openModal('匹配顺序预览','<div id="orderDiff">正在核对规则顺序和本地缓存…</div>',
       '<button class="btn" data-close>取消</button><button class="btn primary" id="orderApply" disabled>保存到草稿</button>');
     const box=$('orderDiff'), apply=$('orderApply');
     try{
-      const data=await inspectQuery({...inspectionPlan(d),layered:next,compare:true});
+      const prev=inspectionPlan(d), plan=inspectionPlan(proposal||d);
+      if(hasCap('business_rules')){
+        if(!next)plan.business=false;
+        plan.previous={disabled:prev.disabled,sukka_reject:prev.sukka_reject,layered:prev.layered,business:prev.business,parts:prev.parts,routes:prev.routes};
+      }
+      const data=await inspectQuery({...plan,layered:next,compare:true});
       if(!box.isConnected)return;
       if(!data.moves||!Array.isArray(data.inspection)||typeof data.dns_changed!=='boolean')throw Error();
       const moves=Object.entries(data.moves).sort((a,b)=>a[1][1]-b[1][1]);
       const conflicts=data.inspection.filter(x=>x.kind==='conflict');
       const impact=(x,m)=>{
         const a=ruleTargetText(d,d.custom_rules[x.index-1].target), b=m.target&&ruleTargetText(d,m.target);
-        if(!m.reordered||!b||a===b)return overlapText(d,m);
+        if(!m.reordered||!b||a===b)return explain(proposal||{...d,general:{...d.general,layered_rules:next}},d.custom_rules[x.index-1],m);
         return (m.peer?'#'+m.peer:name(m.service==='ads'?'@ads':m.service))+' · 可能变化 · '+(m.earlier?a+' → '+b:b+' → '+a);
       };
       const name=k=>k==='@ads'?'广告拦截':k.startsWith('#')?k:serviceName(k);
-      box.innerHTML='<strong>'+(next?'原有顺序 → 分层匹配':'分层匹配 → 原有顺序')+'</strong>'+
-        '<p class="field-hint">'+(next?'系统与内网 → 强制 → 个人直连 → 广告 → 指定服务 → 普通 → 默认服务 → 补充 → 国内与兜底':'强制与普通恢复前置，补充恢复后置。自定义域名不再单独生成 DNS 策略。')+'</p>'+
-        '<p class="notice amber">'+(next?'请核对内网例外和广告白名单。原前置规则转为普通，原后置规则转为补充。':'请核对内网例外和广告白名单。')+
+      const mode=x=>x.general.business_rules?'按用途分层':x.general.layered_rules?'分层匹配':'原有顺序';
+      const exitLabel=t=>t?ruleTargetText(d,t):'跟随原有规则';
+      const changes=Object.entries(data.exits||{}).map(([id,[a,b]])=>{
+        const key=id.replace(/^part:/,'@');
+        const label=id.startsWith('part:')?parts.find(p=>p[0]===id.slice(5))?.[1]:serviceName(id);
+        return '<div class="item-row"><span>'+esc(label||id)+'</span><strong>'+esc((prev.disabled?.[key]?'不启用':exitLabel(a))+' → '+(plan.disabled?.[key]?'不启用':exitLabel(b)))+'</strong></div>';
+      });
+      for(const [k,n] of [['@ads','基础广告拦截'],['@domestic','国内常用应用直连']])if(prev.disabled?.[k]!==plan.disabled?.[k])changes.push('<div>'+n+' → '+(plan.disabled?.[k]?'不启用':'开启')+'</div>');
+      if(!!(prev.business&&prev.sukka_reject)!==!!(plan.business&&plan.sukka_reject))changes.push('<div>'+ (plan.business&&plan.sukka_reject?'开启附加拦截':'关闭附加拦截')+'</div>');
+      box.innerHTML='<strong>'+(proposal?mode(d)+' → '+mode(proposal):d.general.business_rules?'按用途分层 → 原有顺序':next?'原有顺序 → 分层匹配':'分层匹配 → 原有顺序')+'</strong>'+
+        sourceSummary(data,proposal||d)+(data.exits?'<details open><summary>出口变化 · '+changes.length+'</summary>'+changes.join('')+'</details>':'')+
+        '<p class="field-hint">'+(plan.business?'强制 → 个人直连 → 国内敏感服务 → 拦截 → AI 与指定更新 → 加速 → 下载 → 指定服务 → 普通 → 默认服务 → 补充':next?'系统与内网 → 强制 → 个人直连 → 广告 → 指定服务 → 普通 → 默认服务 → 补充 → 国内与兜底':'强制与普通恢复前置，补充恢复后置。自定义域名不再单独生成 DNS 策略。')+'</p>'+
+        '<p class="notice amber">'+(plan.business?'业务分流使用内置规则，自定义规则沿用分层优先级。':next?'请核对内网例外和广告白名单。原前置规则转为普通，原后置规则转为补充。':'请核对内网例外和广告白名单。')+
         (data.partial?'仅部分规则可判定，结果仅供参考。':'')+'</p>'+
         '<p>DNS 策略 · '+(data.dns_changed?'有变化':'无变化')+'</p>'+
         (conflicts.length?'<strong>出口冲突</strong>'+conflicts.map(x=>'<p>#'+x.index+' · '+(x.matches||[]).map(m=>esc(impact(x,m))).join('<br>')+'</p>').join(''):'')+
-        '<details open><summary>规则位置变化 · '+moves.length+'</summary><div class="field-hint">序号不计私有名单，位置变化不一定改变出口。</div>'+
+        '<details'+(changes.length?'':' open')+'><summary>规则位置变化 · '+moves.length+'</summary><div class="field-hint">序号不计私有名单，位置变化不一定改变出口。</div>'+
         moves.map(([id,[a,b]])=>'<div class="item-row"><span>'+esc(name(id))+'</span><strong>'+(a||'—')+' → '+(b||'—')+'</strong></div>').join('')+'</details>';
       apply.disabled=false;
       apply.onclick=()=>{
         if(d!==S.draft || snapshot!==JSON.stringify(d))return toast('配置已变化，请重新检查');
+        if(proposal)Object.assign(d,proposal);
         d.general.layered_rules=next;
+        if(!next)delete d.general.business_rules;
         closeModal();render();
       };
     }catch(e){if(box.isConnected)box.textContent=e.code==='E_BUSY'?window.HomeNetMessages.ERR_ZH.E_BUSY:'无法核对优先级，请先保存其他配置后重试';}
@@ -1116,16 +1248,37 @@
       const result=await inspectQuery(plan), row=result.inspection?.[index];
       if(!current() || !row)throw Error();
       if(row.kind!=='conflict')return commit();
-      const hits=(row.matches||[]).filter(m=>m.target!==r.target);
+      const hits=(row.matches||[]).filter(m=>m.target!==r.target||dnsLabel(d,peerRule(d,m))!==dnsLabel(d,r));
+      if(!hits.length)return commit();
+      const earlier=hits.filter(m=>m.earlier);
+      const heading=$('modalTitle'),titleBefore=heading.textContent;
+      const fields=[...form.children,save].map(el=>[el,el.style.display]);
+      const back=()=>{
+        notice.remove();actions.remove();
+        fields.forEach(([el,display])=>{el.style.display=display;});
+        heading.textContent=titleBefore;lock(false);$('ruleTarget').focus();
+      };
       const actions=element('div','btn-row');
+      actions.style.marginTop='12px';
       const notice=element('div','notice amber');
-      notice.textContent='出口冲突 · '+hits.map(m=>overlapText(d,m)).join(' / ')+(result.partial?' · 结果仅供参考':'');
-      const choose=(label,fn)=>actions.append(button(label,()=>{if(current())fn();}));
-      choose('保留原设置',closeModal);
-      choose('按所选优先级保存',commit);
-      if(r.priority!=='force')choose('设为强制例外',()=>{r.priority='force';commit();});
-      const services=[...new Set(hits.filter(m=>m.service && (serviceTitles[m.service]||serviceDefaults[m.service])).map(m=>m.service))];
-      if(services.length===1 && hits.every(m=>m.service===services[0]) && !row.limited && !hits.some(m=>m.peer) && (r.type==='DOMAIN'||hits.every(m=>m.full))){
+      const lines=element('div','');
+      lines.append(element('strong','',r.value),element('p','','你的设置 → '+routeText(d,r)));
+      const top=earlier.length?earlier:hits;
+      top.slice(0,2).forEach(m=>lines.append(element('p','',explain(d,r,m))));
+      if(top.length>2||result.partial||row.limited)lines.append(element('p','','仅显示部分结果，请用规则体检复核'));
+      const canForce=r.priority!=='force'&&earlier.length>0;
+      if(canForce)lines.append(element('div','field-hint','想让这个域名优先使用你的设置，请选「设为强制例外」。系统规则和更早的强制规则仍然优先。'));
+      if(r.priority==='force'&&earlier.length)lines.append(element('div','field-hint','强制规则之间按列表顺序匹配。'));
+      notice.append(lines);
+      const choose=(label,fn,primary=false)=>{
+        const b=button(label,()=>{if(current())fn();});
+        if(primary)b.className='btn primary sm';
+        actions.append(b);
+      };
+      choose('保留顺序并保存',commit,true);
+      if(canForce)choose('设为强制例外',()=>{r.priority='force';commit();});
+      const services=[...new Set(hits.filter(m=>!m.peer&&m.service && (serviceTitles[m.service]||serviceDefaults[m.service])).map(m=>m.service))];
+      if(!r.dns_target && services.length===1 && hits.every(m=>m.service===services[0]) && !row.limited && !hits.some(m=>m.peer) && (r.type==='DOMAIN'||hits.every(m=>m.full))){
         const id=services[0];
         choose('改用整个服务 · '+serviceName(id),async()=>{
           actions.inert=true;
@@ -1137,7 +1290,7 @@
               (i>=0?'将移除当前域名规则':'不再添加域名规则')+(children.length?' · '+children.map(serviceName).join(' / '):'');
             actions.replaceChildren();
             const assign=all=>{
-              d.service_routes[id]=r.target;
+              toggleRule(d.general,id,true);d.service_routes[id]=r.target;
               if(all)Object.assign(d.service_routes,p.take);
               if(i>=0)d.custom_rules.splice(i,1);
               closeModal();render();
@@ -1149,21 +1302,24 @@
           finally{actions.inert=false;}
         });
       }
-      choose('返回编辑',()=>{notice.remove();actions.remove();lock(false);});
-      form.append(notice,actions);actions.scrollIntoView({block:'nearest'});
+      choose('返回编辑',back);
+      heading.textContent='多条规则匹配同一域名';
+      fields.forEach(([el])=>{el.style.display='none';});
+      form.append(notice,actions);actions.firstElementChild.focus();
+
     }catch(e){
       if(!save.isConnected)return;
       lock(false);fieldErr('ruleValue',e.code==='E_BUSY'?window.HomeNetMessages.ERR_ZH.E_BUSY:'无法核对优先级，请先保存其他配置后重试');
     }
   }
   function inspectionPlan(d) {
-    return { inspect: true, ...(hasCap("layered_rules")?{layered:!!d.general.layered_rules}:{}), rules: d.custom_rules || [], routes: d.service_routes || {},
+    return { inspect: true, ...(hasCap('rule_switches')?{disabled:d.general.disabled_rules||{}}:{}), ...(hasCap('business_rules')?{sukka_reject:!!d.general.sukka_reject,business:!!d.general.business_rules,parts:d.general.business_parts||{}}:{}), ...(hasCap("layered_rules")?{layered:!!d.general.layered_rules}:{}), rules: d.custom_rules || [], routes: d.service_routes || {},
       profile: d.general.rule_profile || 'standard' };
   }
   const inspectQuery = plan => H.api.query('service_rules', { plan }, { silent: true });
   const inspectionLabels = window.HomeNetMessages.inspectionLabels;
   function overlapText(d, m) {
-    const name = m.peer ? '规则 #' + m.peer : m.service ? serviceName(m.service) : '内置规则';
+    const name=peerName(m);
     return (m.earlier ? '先匹配 ' : '后匹配 ') + name + (m.target ? ' → ' + ruleTargetText(d, m.target) : '') +
       (m.full ? ' · 覆盖全部已比对域名' : m.count ? ' · 重叠 ' + m.count + ' 项' : '');
   }
@@ -1187,16 +1343,16 @@
       });
       const renderFinding = x => {
         const rule = d.custom_rules[x.index - 1];
-        const safe = x.kind === 'disabled' || x.kind === 'duplicate';
-        const details = (x.matches || []).map(m => esc(overlapText(d, m))).join('<br>');
+        const safe = !rule.dns_target && (x.kind === 'disabled' || x.kind === 'duplicate');
+        const details = (x.matches || []).map(m => esc(x.kind==='conflict'?explain(d,rule,m):overlapText(d,m))).join('<br>');
         return '<div class="item-row"><div class="item-main"><label class="check-pill block">' +
           '<input class="inspect-pick" type="checkbox" value="' + x.index + '"' + (safe ? ' checked' : '') +
           (x.kind === 'unchecked' ? ' disabled' : '') + '><span>#' + x.index + ' · ' + inspectionLabels[x.kind] +
-          ' · ' + esc(rule.value) + '</span></label><div class="item-meta">当前 → ' + esc(ruleTargetText(d, rule.target)) +
+          ' · ' + esc(rule.value) + '</span></label><div class="item-meta">当前 → ' + esc(ruleTargetText(d, rule.target)) + (rule.dns_target?' · DNS → '+esc(ruleTargetText(d,rule.dns_target)):'')+
           (x.total > 1 ? ' · 已比对 ' + x.total + ' 项' : '') + (x.limited ? ' · 结果不完整' : '') +
           (details ? '<br>' + details : '') + '</div></div></div>';
       };
-      const html = [['可直接清理', ['disabled', 'duplicate']], ['出口冲突', ['conflict']], ['覆盖与重叠', ['partial', 'covered', 'unchecked']]]
+      const html = sourceSummary(data,d)+[['可直接清理', ['disabled', 'duplicate']], ['出口冲突', ['conflict']], ['覆盖与重叠', ['partial', 'covered', 'unchecked']]]
         .map(([label, kinds], i) => {
           const group = rows.filter(x => kinds.includes(x.kind));
           return group.length ? '<details class="review-group grp' + i + '"' + (i === 1 ? ' open' : '') + '><summary>' +
@@ -1263,7 +1419,7 @@
     const tgs = []; rs.forEach(r => { if (tgs.indexOf(r.target) < 0) tgs.push(r.target); });
     return '<section class="card" id="cardRules"><div class="card-head"><div><h2 class="card-title">自定义规则（' + rs.length + '/256）</h2>' +
         '<div class="card-sub">'+(d.general.layered_rules?'同级按列表顺序，完整域名与后缀的 DNS 跟随出口':'按顺序匹配，先匹配者生效；默认位于内置分流规则之前')+'</div></div>' +
-        '<div class="item-actions">' + (hasCap('layered_rules')?'<button type="button" class="btn ghost sm" id="btnOrder">'+(d.general.layered_rules?'分层匹配':'原有顺序')+'</button>':'')+(hasCap('rule_inspection') && rs.length ? '<button type="button" class="btn ghost sm" id="btnInspect">规则体检</button>' : '') + '<button type="button" class="btn sm" id="btnAddRule"' + (rs.length >= 256 ? ' disabled' : '') + '>+ 添加规则</button></div></div>' +
+        '<div class="item-actions">' + (hasCap('layered_rules')?'<button type="button" class="btn ghost sm" id="btnOrder">'+(d.general.business_rules?'按用途分层':d.general.layered_rules?'分层匹配':'原有顺序')+'</button>':'')+(hasCap('rule_inspection') && rs.length ? '<button type="button" class="btn ghost sm" id="btnInspect">规则体检</button>' : '') + '<button type="button" class="btn sm" id="btnAddRule"' + (rs.length >= 256 ? ' disabled' : '') + '>+ 添加规则</button></div></div>' +
       (rs.length ? '' : '<div class="card-sub">尚无自定义规则。</div>') +
       (rs.length > 6 ? '<div class="list-tools"><input class="input" id="ruleQ" type="search" placeholder="搜索域名、类型或去向" value="' + esc(RF.q) + '">' +
         '<select class="select" id="ruleT" aria-label="按去向筛选"><option value="">全部去向</option>' + tgs.map(t => '<option value="' + esc(t) + '"' + (RF.t === t ? ' selected' : '') + '>' + esc(ruleTargetText(d, t)) + '</option>').join('') + '</select>' +
@@ -1271,7 +1427,7 @@
       '<div class="row-list">' + (collapsed ? shown.slice(0, 12) : shown).map(x => { const r = x[0], i = x[1];
         return '<div class="item-row rule-row' + (r.disabled ? ' muted' : '') + '"><div class="item-main"><div class="item-title"><span class="pill">' + (i + 1) + '</span><span class="mono">' + esc(r.value) + '</span>' +
             (r.disabled ? '<span class="pill">已停用</span>' : '') + (d.general.layered_rules?'<span class="pill accent">'+priorities[tier(r)]+'</span>':tier(r)==='extra' ? '<span class="pill accent">排在国内直连之后</span>' : '') + '</div>' +
-          '<div class="item-meta">' + esc(RULE_TYPE_ZH[r.type] || r.type) + ' ⟶ ' + esc(ruleTargetText(d, r.target)) + (r.no_resolve ? ' · 不解析域名' : '') + '</div></div>' +
+          '<div class="item-meta">' + esc(RULE_TYPE_ZH[r.type] || r.type) + ' ⟶ ' + esc(ruleTargetText(d, r.target)) + (r.dns_target?' · DNS → '+esc(ruleTargetText(d,r.dns_target)):'') + (r.no_resolve ? ' · 不解析域名' : '') + '</div></div>' +
           '<div class="item-actions">' +
             '<button type="button" class="btn ghost sm btn-rule-up" data-idx="' + i + '" aria-label="上移"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
             '<button type="button" class="btn ghost sm btn-rule-down" data-idx="' + i + '" aria-label="下移"' + (i === rs.length - 1 ? ' disabled' : '') + '>↓</button>' +
@@ -1288,7 +1444,10 @@
     const procOff = (d.general.find_process_mode || 'off') === 'off';
     const draw = () => {
       const t = $('ruleType').value;
-      if($('ruleDNS'))$('ruleDNS').textContent=['DOMAIN','DOMAIN-SUFFIX'].includes(t)&&$('ruleTarget').value!=='REJECT'?'DNS 跟随出口，直连优先使用国内解析':'此规则不单独指定 DNS';
+      const eligible=['DOMAIN','DOMAIN-SUFFIX'].includes(t)&&$('ruleTarget').value!=='REJECT';
+      const dns=$('ruleDNSExit');
+      if(dns){dns.options[0].textContent=eligible?'跟随出口 · '+dnsLabel(d,{target:$('ruleTarget').value}):'跟随出口';dns.disabled=!eligible;dns.closest('.field').hidden=!eligible;}
+      if($('ruleDNS'))$('ruleDNS').textContent=!eligible?'此规则不单独指定 DNS':dns?.value?'仅此规则命中时指定解析出口，连接去向不变':'DNS 跟随出口，直连优先使用国内解析';
       $('ruleNoResolve').disabled = !RULE_IP[t];
       if (!RULE_IP[t]) $('ruleNoResolve').checked = false;
       fieldErr('ruleType', t === 'PROCESS-NAME' && procOff ? '提示：「按进程匹配」已关闭，此规则不会生效（可在「更多设置 → 常规设置」中开启）' : '');
@@ -1302,13 +1461,16 @@
       H.fieldLabel('ruleTarget', '去向') + '<select class="select" id="ruleTarget">' + targets.map(t =>
         '<option value="' + esc(t) + '"' + ((cur ? cur.target : 'DIRECT') === t ? ' selected' : '') + '>' + esc(ruleTargetText(d, t)) + '</option>').join('') + '</select></div>' +
       '<label class="check-pill block"><input type="checkbox" id="ruleNoResolve"' + (cur && cur.no_resolve ? ' checked' : '') + '><span>不解析域名（仅 IP 类规则）</span></label>' +
-      (hasCap('rule_sets_inline') ? (d.general.layered_rules ? priorityField('rulePriority',cur)+'<div class="field-hint" id="ruleDNS"></div>' : '<label class="check-pill block"><input type="checkbox" id="ruleLate"' + (tier(cur)==='extra' ? ' checked' : '') + '><span>排在国内直连之后（适合广告拦截等大列表）</span></label>') +
+      (hasCap('rule_sets_inline') ? (d.general.layered_rules ? priorityField('rulePriority',cur)+
+        (hasCap('business_rules')?H.fieldLabel('ruleDNSExit','DNS 出口')+'<select id="ruleDNSExit" class="select"><option value="">跟随出口</option>'+
+         targets.filter(v=>!['REJECT','DIRECT_FIRST','CHINA'].includes(v)&&(d.general.rule_profile!=='minimal'||!['STREAM','YOUTUBE','NETFLIX'].includes(v))).map(v=>'<option value="'+esc(v)+'"'+(v===cur?.dns_target?' selected':'')+'>'+esc(v==='DIRECT'?'国内解析':ruleTargetText(d,v))+'</option>').join('')+'</select></div>':'')+'<div class="field-hint" id="ruleDNS"></div>' : '<label class="check-pill block"><input type="checkbox" id="ruleLate"' + (tier(cur)==='extra' ? ' checked' : '') + '><span>排在国内直连之后（适合广告拦截等大列表）</span></label>') +
         '<label class="check-pill block"><input type="checkbox" id="ruleOff"' + (cur && cur.disabled ? ' checked' : '') + '><span>暂时停用（保留在列表中）</span></label>' : ''),
       H.saveButtons('ruleSave', '保存到草稿'),
       () => {
         draw();
         $('ruleType').addEventListener('change', draw);
         $('ruleTarget').addEventListener('change',draw);
+        $('ruleDNSExit')?.addEventListener('change',draw);
         if (hasCap('rule_inspection')) {
           const hint = element('div', 'field-hint');
           $('ruleValue').after(hint);
@@ -1329,6 +1491,7 @@
           if (!ok) return;
           if (t === 'IP-CIDR') { const [a, n] = v.split('/'); const m = n === '0' ? 0 : (~0 << (32 - +n)) >>> 0; const ip = a.split('.').reduce((x, o) => (x << 8) + +o, 0) >>> 0; const net = (ip & m) >>> 0; v = [24, 16, 8, 0].map(s => (net >>> s) & 255).join('.') + '/' + n; }
           const r = { type: t, value: v, target: $('ruleTarget').value };
+          if ($('ruleDNSExit')?.value&&!$('ruleDNSExit').disabled)r.dns_target=$('ruleDNSExit').value;
           if (RULE_IP[t] && $('ruleNoResolve').checked) r.no_resolve = true;
           if ($('ruleLate') && $('ruleLate').checked) r.late = true;
           if ($('ruleOff') && $('ruleOff').checked) r.disabled = true;
@@ -1345,7 +1508,7 @@
   /* ---------------------------------------------------------------- v1.5.0 E: pool / node / subscription editors */
   const STRAT_ZH = window.HomeNetMessages.STRAT_ZH;
   function poolInUse(d, id) {
-    return d.custom_rules.some(r=>r.target==='pool:'+id) || Object.values(d.service_routes || {}).includes('pool:' + id) || d.general.default_landing_pool === id || d.general.low_cost_pool === id ||
+    return Object.values(d.general.business_parts||{}).includes('pool:'+id)||d.custom_rules.some(r=>r.target==='pool:'+id||r.dns_target==='pool:'+id) || Object.values(d.service_routes || {}).includes('pool:' + id) || d.general.default_landing_pool === id || d.general.low_cost_pool === id ||
       !!(d.sensitive && ['ai', 'hq_ip'].some(k => d.sensitive[k].pools.indexOf(id) >= 0));
   }
   /* v2.1.1: landing pools by use. Daily default and cost saving pick one pool and fall back to the
@@ -1391,7 +1554,7 @@
           '<label class="check-pill block"><input type="radio" name="useMode" id="useReject"' + (d.sensitive[k].fail_closed ? ' checked' : '') + '><span>直接拒绝</span></label>' +
           '<label class="check-pill block"><input type="radio" name="useMode" id="useProxy"' + (d.sensitive[k].fail_closed ? '' : ' checked') + '><span>改走代理出口</span></label></div><div class="field-hint" id="policyNote"></div></div>' +
         (hasCap('fast_recovery')?'<label class="check-pill block"><input id="useFast" type="checkbox"'+(d.sensitive[k].fast_recovery?' checked':'')+'><span>快速恢复</span></label>'+
-        '<div class="field-hint">通常每 '+(k==='ai'?15:18)+' 秒探测。共用落地池时可自动错峰。增加少量流量。弱网预设下暂停。旧连接需由应用重连。</div>':'')
+        '<div class="field-hint">允许回落时，连续两次拨号失败可触发检查。快速恢复通常每 '+(k==='ai'?10:12)+' 秒探测。共用落地池时可自动错峰。增加少量流量。弱网预设下暂停。旧连接需由应用重连。</div>':'')
       : '<div class="field"><span class="field-label">落地池失效时</span><div class="card-sub">' +
           (k === 'def' ? '自动改走上游订阅，保证日常上网不中断' : '自动改走日常默认') + '</div></div>';
     openModal(USE_TITLE[k], '<div class="card-sub" style="margin-bottom:10px;">' + esc(multi ? serviceSummary(d, k === 'ai' ? 'AI' : 'HQ_IP') : u[2]) + '</div>' + pick + fail + H.errorSlot('useE'),
@@ -1435,6 +1598,10 @@
     return '经中转 · ' + esc(ap ? ap.label : via.upstream) + (via.region ? ' · ' + esc(REGION_ZH[via.region] || via.region) : '');
   }
   function fieldErr(id, msg) { const e = $(id + 'E'); if (e) { e.style.display = msg ? '' : 'none'; e.textContent = msg || ''; } return !msg; }
+  const poolRole=p=>p?.front==='low_cost_only'?'low_cost':p?.front;
+  const frontInUse=(d,a)=>d.self_pools.some(p=>poolRole(p)===a.role)&&!d.subs.some(b=>b!==a&&b.role===a.role);
+  const fronts={direct:'直连', standard:'标准前置',low_cost:'低成本前置'};
+  const sharedPool=(d,p)=>hasCap('business_rules')&&d.self_pools.some(q=>q!==p&&p.nodes.some(id=>q.nodes.includes(id)));
   function openPool(id) {
     const d = S.draft;
     const cur = id ? d.self_pools.find(p => p.id === id) : null;
@@ -1446,10 +1613,20 @@
       '<div class="field"><span class="field-label">成员节点</span><div class="check-stack">' + d.self_nodes.map(n =>
         '<label class="check-pill block"><input type="checkbox" id="poolM_' + esc(n.id) + '" value="' + esc(n.id) + '"' + (cur && cur.nodes.indexOf(n.id) >= 0 ? ' checked' : '') + '><span>' + esc(n.label) + ' · ' + esc(REGION_ZH[n.region] || n.region) + '</span></label>').join('') +
         '</div>' + H.errorSlot('poolMembersE') + '</div>' +
+      (hasCap('business_rules')&&d.subs.length?H.fieldLabel('poolFront','本池前置')+'<select class="select" id="poolFront"><option value="">跟随节点</option>'+
+        Object.keys(fronts).filter(k=>k==='direct'||d.subs.some(a=>a.role===k)||k===poolRole(cur)).map(k=>'<option value="'+k+'"'+(k===poolRole(cur)?' selected':'')+'>'+fronts[k]+'</option>').join('')+'</select>'+
+        '<label class="check-pill block"><input type="checkbox" id="poolFallback"'+(cur?.front==='low_cost_only'?'':' checked')+'>断联时回落到标准前置</label>'+
+        '<div class="field-hint">仅影响本池，不改共享节点和其他池。</div></div>':'')+
       H.fieldLabel('poolStrategy', '选择策略') + '<select class="select" id="poolStrategy">' + strategies.map(s =>
         '<option value="' + esc(s) + '"' + ((cur ? cur.strategy || 'fallback' : 'fallback') === s ? ' selected' : '') + '>' + esc(STRAT_ZH[s] || s) + '</option>').join('') + '</select></div>',
       H.saveButtons('poolSave', '保存到草稿'),
       () => {
+        const front=$('poolFront'), fallback=$('poolFallback');
+        if(front){
+          const show=()=>{ fallback.parentElement.style.display=front.value==='low_cost'?'':'none'; };
+          front.addEventListener('change',show);
+          show();
+        }
         const saveServices = mountServices('pool:' + (id || ''));
         H.onClick('poolSave', () => {
           const pid = cur ? cur.id : $('poolId').value.trim();
@@ -1463,6 +1640,11 @@
           saveServices('pool:' + pid);
           if (cur) { cur.label = label; cur.nodes = members; cur.strategy = strategy; }
           else d.self_pools.push({ id: pid, label: label, mode: 'direct', nodes: members, strategy: strategy });
+          if(front){
+            const pool=cur||d.self_pools.at(-1);
+            if(front.value)pool.front=front.value==='low_cost'&&!fallback.checked?'low_cost_only':front.value;
+            else delete pool.front;
+          }
           closeModal(); render();
         });
       });
@@ -1563,6 +1745,7 @@
               try { S.secrets = (await H.api.query('secret_list')).items || S.secrets; } catch (_) { /* keep */ }
             }
             ap.label = $('apLabel').value.trim() || ap.id;
+            if(ap.role!==$('apRole').value&&frontInUse(d,ap))return toast('请先更换本池前置或地区流媒体出口');
             ap.role = $('apRole').value;
             closeModal(); render();
           } catch (e) { $('apEditSave').disabled = false; showError(e); }

@@ -106,7 +106,12 @@ class TestPublishedAudit(unittest.TestCase):
 
     def test_secret_path_and_marker_fail_closed(self):
         check = runpy.run_path(str(SCRIPT))["safe_archive"]
-        for path,content in [("etc/homenet/intent.json",b"{}"),("usr/bin/x",b"ghp_"+b"x"*32),("../x",b"x")]:
+        for path, content in [
+            ("etc/homenet/intent.json", b"{}"),
+            ("usr/bin/x", b"ghp_" + b"x"*32),
+            ("usr/share/.codex-attachments/upload.txt", b"fixture"),
+            ("../x", b"x"),
+        ]:
             with tarfile.open(fileobj=io.BytesIO(archive({path:content}))) as payload:
                 with self.assertRaises(ValueError):
                     check(payload,"fixture")

@@ -31,6 +31,7 @@
     "backup_failed": "接管前备份失败，未做任何修改",
     "sync_failed": "预检未通过，已撤销接管（路由器未改动）",
     "invariant_violation": "接管后关键开关异常，已恢复原配置",
+    "restored_network_unverified": "已恢复配置文件，出口或 DNS 尚未通过验证",
     "hot_reload_reverted": "热重载未通过检查，已恢复上一份配置（未重启）",
     "hot_reload_revert_failed": "热重载恢复失败，请手动检查代理插件（未自动重启）",
     "maintenance_window_required": "此改动需要重启代理插件，请勾选维护窗口确认后再应用",

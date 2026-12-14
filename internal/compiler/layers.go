@@ -16,13 +16,17 @@ const (
 	segNormal
 	segExtra
 	segChina
+	segProtect
+	segDetail
+	segCDN
+	segFiles
 )
 
-var layerStats = map[uint8]uint8{segSystem: segCustom, segChosen: segGeneral, segNormal: segCustom, segExtra: segCustom, segChina: segGeneral}
+var layerStats = map[uint8]uint8{segDetail: segSensitive, segProtect: segDomesticSensitive, segCDN: segDomesticApps, segFiles: segGeneral, segSystem: segCustom, segChosen: segGeneral, segNormal: segCustom, segExtra: segCustom, segChina: segGeneral}
 var layerRank = map[uint8]uint8{
-	segSystem: 1, segTunnel: 2, segLAN: 3, segCustom: 4, segPersonal: 5, segAdblock: 6,
-	segChosen: 7, segNormal: 8, segDomesticSensitive: 9, segDomesticApps: 10,
-	segSensitive: 11, segGeneral: 12, segExtra: 13, segChina: 14, segFinal: 15,
+	segSystem: 1, segTunnel: 2, segLAN: 3, segCustom: 4, segPersonal: 5, segProtect: 6, segAdblock: 7, segDetail: 8, segCDN: 9, segFiles: 10,
+	segChosen: 11, segNormal: 12, segDomesticSensitive: 13, segDomesticApps: 14,
+	segSensitive: 15, segGeneral: 16, segExtra: 17, segChina: 18, segFinal: 19,
 }
 
 func customTier(m map[string]any, layered bool) uint8 {
@@ -60,12 +64,6 @@ func serviceID(line string) string {
 // every tie, including list order within each tier and Telegram's IP rule.
 func layerRules(base []taggedRule, doc, routes map[string]any) []taggedRule {
 	out := make([]taggedRule, 0, len(base))
-	for _, x := range asList(doc["custom_rules"]) {
-		r := asMap(x)
-		if r["disabled"] != true {
-			out = append(out, taggedRule{customTier(r, true), customRule(r)})
-		}
-	}
 	for i, r := range base {
 		switch {
 		case i < 2:
@@ -93,6 +91,18 @@ func layerRules(base []taggedRule, doc, routes map[string]any) []taggedRule {
 		}
 		out = append(out, r)
 	}
+	if general := asMap(doc["general"]); general["business_rules"] == true {
+		out = businessRules(out, general, routes)
+	}
+	// Business rules are complete before user rules enter the list. Their
+	// original tiers and order stay independent of the selected presets.
+	sources := SourceMatches(doc)
+	for i, x := range asList(doc["custom_rules"]) {
+		r := asMap(x)
+		if r["disabled"] != true {
+			out = append(out, taggedRule{customTier(r, true), sharedLine(r, sources[i+1])})
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if a.seg == segChosen && b.seg == segChosen {
@@ -109,8 +119,17 @@ func OrderPreview(doc map[string]any, findings []RuleFinding) map[string]any {
 	before := maps.Clone(doc)
 	g := maps.Clone(asMap(doc["general"]))
 	g["layered_rules"] = g["layered_rules"] != true
+	if g["layered_rules"] != true {
+		delete(g, "business_rules")
+	}
 	before["general"] = g
-	index := func(d map[string]any) map[string]int {
+	return OrderDelta(before, doc, findings)
+}
+
+// OrderDelta compares validated drafts, including changes to service defaults.
+func OrderDelta(before, doc map[string]any, findings []RuleFinding) map[string]any {
+	index := func(d map[string]any) (map[string]int, map[string]string) {
+		exits := map[string]string{}
 		rows, _ := inspectRows(d)
 		result := map[string]int{}
 		for i, r := range rows {
@@ -125,11 +144,49 @@ func OrderPreview(doc map[string]any, findings []RuleFinding) map[string]any {
 			}
 			if result[id] == 0 {
 				result[id] = i + 3
+				if r.id == 0 && id != "@ads" {
+					exits[id] = inspectTarget(r.target)
+				}
 			}
 		}
-		return result
+		// Also include assigned services whose redundant providers were folded.
+		for k, v := range activeRoutes(d) {
+			if intent.KnownService(k) && exits[k] == "" {
+				exits[k] = asStr(v)
+			}
+		}
+		g := asMap(d["general"])
+		if g["business_rules"] == true {
+			for k, v := range businessDefaults {
+				if asMap(g["disabled_rules"])["@"+k] == true {
+					continue
+				}
+				if k == "downloads_extra" {
+					if t := asStr(asMap(g["business_parts"])["downloads"]); t != "" {
+						v = t
+					}
+				}
+				if to := asStr(asMap(g["business_parts"])[k]); to != "" {
+					v = to
+				}
+				exits["part:"+k] = v
+			}
+		}
+		return result, exits
 	}
-	a, b := index(before), index(doc)
+	a, old := index(before)
+	b, next := index(doc)
+	exits := map[string][2]string{}
+	for id, v := range old {
+		if v != next[id] {
+			exits[id] = [2]string{v, next[id]}
+		}
+	}
+	for id, v := range next {
+		if old[id] == "" && v != "" {
+			exits[id] = [2]string{"", v}
+		}
+	}
 	// A position change alone says nothing about the winner. Mark only
 	// overlapping pairs present in both layouts whose relative order flips.
 	for _, f := range findings {
@@ -157,5 +214,5 @@ func OrderPreview(doc map[string]any, findings []RuleFinding) map[string]any {
 			moves[k] = [2]int{i, b[k]}
 		}
 	}
-	return map[string]any{"moves": moves, "dns_changed": RuleDNSChanged(before, doc)}
+	return map[string]any{"sources": SourceMatches(doc), "exits": exits, "moves": moves, "dns_changed": RuleDNSChanged(before, doc)}
 }

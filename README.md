@@ -78,9 +78,9 @@
 
 ```sh
 # 先在路由器确认架构：opkg print-architecture
-opkg install ./homenet_4.3.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.3.0-1_all.ipk \
-  ./luci-app-homenet_4.3.0-1_all.ipk
+opkg install ./homenet_4.4.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.4.0-1_all.ipk \
+  ./luci-app-homenet_4.4.0-1_all.ipk
 ```
 
 > [!TIP]
@@ -89,7 +89,7 @@ opkg install ./homenet_4.3.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # 预演：查看识别出的版本、架构与下载清单
-> sh install-openwrt.sh             # 正式安装（可选：--version v4.3.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
+> sh install-openwrt.sh             # 正式安装（可选：--version v4.4.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
 > ```
 
 如需接管专用 WireGuard 接口，可在支持该组件的版本中添加 `--with-access`。已安装的接管包随脚本升级。普通安装不自动接管接口。详见[接管与撤销](docs/homenet-web.md#专用接口接管-可选-homenet-access)。
@@ -148,6 +148,7 @@ homenet tidy            # 预览并清理接管引入的重复规则
 
 | 领域 | 能力说明 |
 |---|---|
+| **按需分流（开发版）** | 服务和下载分类可独立停用，流量继续匹配后续规则。域名规则默认跟随出口，也可单独选 DNS。升级原配置不会自动开启分层。详见[分流与个人例外](docs/homenet-web.md#按需启用规则)。 |
 | **声明式编译与凭据隔离** | `intent.json` 零明文凭据，仅引用 `secrets.yaml`；三色 DFS 校验 I-1~I-5 不变量与 C1-C10 规则序；写入带 `.cfg.lock` 与 `base_revision` 乐观锁；`apply --generation` 检测意图/凭据漂移（`E_STALE`）；Reality 节点默认支持 `X25519MLKEM768`（可按节点开关），无标准版本号的 alpha / Smart 内核通过内存配置预检放行 |
 | **事务发布、热重载与回滚** | 白名单快照（附 `.sha256`）+ pending 标记 + 探活；仅改订阅/节点/策略组/规则时经内核控制器热重载，不重启 OpenClash 与 dnsmasq；退出码明确区分成功(`0`) / 预检失败(`1`) / 已回滚(`2`) / 回滚失败(`3`) |
 | **订阅状态与故障切换** | 控制台实时展示订阅在线节点数、更新时间、流量与到期预警并支持单订阅手动热更新；中转节点自动经前置组故障切换；代理全挂时内核规则集/地理数据下载自动直连 |

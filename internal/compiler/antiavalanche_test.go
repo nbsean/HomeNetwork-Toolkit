@@ -222,13 +222,17 @@ func isGuardedBlock(b string) bool {
 		strings.Contains(b, "    proxies:\n      - \"REJECT\"\n      - ")
 }
 
-// Remove only the two intentional changes to these groups for the historical
+// Move the single guard back to the tail and restore lazy probing for the historical
 // byte-for-byte checks. All other fields still contribute to the old hashes.
 func withoutRejectGuard(t *testing.T, text string) string {
 	t.Helper()
 	for _, block := range groupBlocks(t, text) {
 		if isGuardedBlock(block) {
+			if strings.Count(block, "      - \"REJECT\"\n") != 1 {
+				t.Fatal("duplicate guard")
+			}
 			original := strings.Replace(block, "      - \"REJECT\"\n", "", 1)
+			original = strings.Replace(original, "    url:", "      - \"REJECT\"\n    url:", 1)
 			original = strings.Replace(original, "    lazy: false", "    lazy: true", 1)
 			text = strings.Replace(text, block, original, 1)
 		}
@@ -246,9 +250,9 @@ func TestQuickRecoveryOptIn(t *testing.T) {
 	for i, b := range groupBlocks(t, got) {
 		switch {
 		case strings.HasPrefix(b, q(gAI)+"\n"), strings.HasPrefix(b, q(gHQ)+"\n"):
-			seconds := "15"
+			seconds := "10"
 			if strings.HasPrefix(b, q(gHQ)) {
-				seconds = "18"
+				seconds = "12"
 			}
 			if !strings.Contains(b, "interval: "+seconds+"\n") || !strings.Contains(b, "lazy: false") || !strings.Contains(b, "max-failed-times: 2\n") {
 				t.Fatal("missing fast checks")
@@ -335,6 +339,46 @@ func TestSharedQuickRecovery(t *testing.T) {
 			c["sensitive"] = map[string]any{fail: x, allow: y}
 			if strings.Contains(dnsText(t, c), "timeout: 3500\n") {
 				t.Fatal("unexpected scheduling change", tc)
+			}
+		}
+	}
+}
+
+func TestBoundFallbackChecksFailureEarly(t *testing.T) {
+	for _, preset := range []string{"", "weak"} {
+		for _, id := range []string{"ai", "hq_ip"} {
+			d := fixtureDoc()
+			if preset != "" {
+				asMap(d["general"])["network_preset"] = preset
+			}
+			cfg := asMap(asMap(d["sensitive"])[id])
+			cfg["fail_closed"] = false
+			cfg["fallback"] = "PROXY"
+			p := newPlan(d)
+			m := p.build()
+			name := gAI
+			if id == "hq_ip" {
+				name = gHQ
+			}
+			for _, g := range m.groups {
+				check := p.probeFor(m, g)
+				want := groupMaxFailed
+				if g.name == name {
+					want = "2"
+				}
+				if check.failed != want || check.timeout != groupTimeoutMS || check.interval != staggered(p.health, g.name) {
+					t.Fatal("unrelated schedule change", g.name, check)
+				}
+				if g.name == name && (!check.lazy || g.proxies[len(g.proxies)-1] != gProxies) {
+					t.Fatal("lost fallback")
+				}
+			}
+			if !strings.Contains(dnsText(t, d), "max-failed-times: 2\n") {
+				t.Fatal("missing failure trigger")
+			}
+			cfg["pools"] = []any{}
+			if strings.Contains(dnsText(t, d), "max-failed-times: 2\n") {
+				t.Fatal("no primary pool to recover")
 			}
 		}
 	}

@@ -217,3 +217,15 @@ func (r *probeRun) egress() {
 	r.p.Warn("FAIL mixed-port/egress: HTTP=" + orZeros(code))
 	r.allOK = false
 }
+
+// CheckNetwork checks the router resolver and the real authenticated mixed
+// listener. It deliberately does not require a direct or relay role to exist.
+func (p ProbeEnv) CheckNetwork(ctx context.Context, cfg, pid string) bool {
+	r := probeRun{p: p, ctx: ctx, cfg: cfg, allOK: true}
+	if !r.endpoints() || !p.CheckCoreListeners(ctx, pid, r.ep.CtrlConnectHost, strconv.Itoa(r.ep.CtrlPort), r.ep.MixedConnectHost, strconv.Itoa(r.ep.MixedPort)) || !r.curlAvailable() {
+		return false
+	}
+	r.dns()
+	r.egress()
+	return ctx.Err() == nil && r.allOK
+}

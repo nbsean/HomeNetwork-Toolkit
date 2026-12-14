@@ -8,6 +8,7 @@ package compiler
 // Fixed group names.
 const (
 	gStd        = "🚀 标准前置"
+	gLowOnly    = "💰 仅低成本前置"
 	gLow        = "💰 低成本前置"
 	gGlobal     = "🌐 全局FALLBACK"
 	gSelfDirect = "🛡️ 自建直连"
@@ -42,7 +43,7 @@ const (
 	// providerUA is the subscription User-Agent (kept stable: providers
 	// key their output format on it).
 	providerUA = "clash-verge/v1.7.7"
-	// groupTimeoutMS / groupMaxFailed are emitted on every non-select group
+	// groupTimeoutMS / groupMaxFailed set the ordinary non-select defaults
 	// (B1 anti-avalanche): probe timeout in ms, and the number of dial
 	// failures that triggers a forced health check. Both equal Mihomo's
 	// defaults, made explicit so they stay stable across cores.
@@ -81,7 +82,7 @@ var businessTable = [...]string{gProxies, gCost, gDirect1st, gNetflix, gYouTube,
 
 // customTargets maps custom_rules[].target keywords to groups (pool:<id>
 // is handled by the caller).
-var customTargets = map[string]string{"DIRECT": "DIRECT", "REJECT": "REJECT", "PROXY": gProxies, "LOW_COST": gCost,
+var customTargets = map[string]string{"MEDIA_JP": "Media-JP", "MEDIA_HK": "Media-HK", "MEDIA_TW": "Media-TW", "DIRECT": "DIRECT", "REJECT": "REJECT", "PROXY": gProxies, "LOW_COST": gCost,
 	// v1.6.0 PR C: business / sensitive groups
 	"DIRECT_FIRST": gDirect1st, "CHINA": gChina, "AI": gAI, "HQ_IP": gHQ, "STREAM": gStream, "NETFLIX": gNetflix, "YOUTUBE": gYouTube}
 
