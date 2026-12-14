@@ -14,6 +14,12 @@
 
 [在线文档](https://nbsean.github.io/HomeNetwork-Toolkit/) · [快速安装](#快速开始) · [控制台预览](#控制台预览) · [核心能力](#核心能力) · [架构概览](#架构概览) · [升级与回滚](#升级指南) · [安全与合规](#安全与备份)
 
+<!-- release:version -->
+
+**v4.4.1** · [功能版本](docs/homenet-web.md#feature-versions)
+
+<!-- /release:version -->
+
 </div>
 
 ---
@@ -21,7 +27,7 @@
 **HomeNetwork-Toolkit** 让你用**声明式意图**管理 OpenWrt 上的 OpenClash（Mihomo 内核）：只需描述想要的策略与分流，由 `homenet` 编译校验，并以**带快照、探活与自动回滚的事务方式**安全发布到路由器。
 
 > [!IMPORTANT]
-> 本项目适合在低内存 OpenWrt 路由器上自维护 OpenClash 的个人用户。它**不是**代理内核、订阅服务或通用防火墙管理器：既不替代 OpenClash / Mihomo，也**默认不修改路由器防火墙规则**。开发版的[可选接管组件](docs/homenet-web.md)仅在明确授权后维护专用接口规则（VPS 节点管理只增删自己添加的节点端口规则，包括 Docker 和宿主机节点，不碰 SSH 及其他规则）。
+> 本项目适合在低内存 OpenWrt 路由器上自维护 OpenClash 的个人用户。它**不是**代理内核、订阅服务或通用防火墙管理器：既不替代 OpenClash / Mihomo，也**默认不修改路由器防火墙规则**。[可选接管组件](docs/homenet-web.md#dedicated-access)仅在明确授权后维护专用接口规则（VPS 节点管理只增删自己添加的节点端口规则，包括 Docker 和宿主机节点，不碰 SSH 及其他规则）。
 
 ## ✨ 核心亮点
 
@@ -29,11 +35,13 @@
 
 - **零手改 YAML · 声明式编译**：只维护 `intent.json` 与 `secrets.yaml`，编译前执行无环、拨号约束、敏感组隔离等不变量校验，生成带版本摘要的暂存代际。
 - **按服务分流**。在「线路与分流」中为 AI 专用、高质量 IP 或自建落地池勾选服务。可保留独立例外或确认接管，域名 DNS 策略随出口更新。[操作与断联说明](docs/homenet-web.md#service-routing)
-- **事务化发布 · 失败自动回滚**：`apply` 自动完成加锁 → 白名单快照（含 `.sha256`）→ 原子发布 → 探活，任一阶段失败或收到中断信号自动恢复，日常改订阅/规则支持**热重载不断网**。
-- **独立低内存控制台 `homenet-web`**：无构建、纯离线单页应用，专用 `uhttpd` 仅监听 LAN（默认端口 `8090`），路由器**无需 Python / Node.js / bash**，支持浅色/深色主题与中英双语。
+- **事务化发布 · 失败自动回滚**：`apply` 自动完成加锁 → 白名单快照（含 `.sha256`）→ 原子发布 → 探活，探活失败时尝试恢复原配置。日常修改订阅或规则优先热重载，切换期间部分连接可能需要重连。
+- **独立低内存控制台 `homenet-web`**：预先打包的离线单页应用，专用 `uhttpd` 仅监听 LAN（默认端口 `8090`），路由器**无需 Python / Node.js / bash**，支持浅色/深色主题与中英双语。
 - **开箱即用 · 接管或新建**：已在使用 OpenClash 可只读预览并一键接管（失败自动撤销、随时可恢复）；全新环境填入订阅链接即可直接生成可用配置。
 
 ---
+
+<a id="控制台预览"></a>
 
 ## 🖥️ 控制台预览
 
@@ -61,6 +69,8 @@
 
 ---
 
+<a id="快速开始"></a>
+
 ## 🚀 快速开始
 
 ### 运行环境要求
@@ -70,18 +80,23 @@
 | OpenWrt | 21.02 / 23.05 / 24.10（CI 在 OpenWrt 23.05.5 x86_64 rootfs 中完成真实安装测试） |
 | 架构（`homenet`） | `aarch64_cortex-a53` · `aarch64_cortex-a53_neon-vfpv4`（IPQ53xx / 部分 GL.iNet）· `aarch64_generic` · `x86_64`（不提供 armv7 / mipsel） |
 | OpenClash & Mihomo | 必需。`/etc/openclash` 与 `/etc/openclash/core/clash_meta`（最低 `v1.19.2`，Trojan 入站需 `v1.19.3`，AnyTLS 需 `v1.19.34`） |
-| 系统工具 | 需已安装 `curl`（用于探活与 Nezha 调用）；**不需要** Python、Node.js、Ruby 或 bash |
+| 系统工具 | HomeNet 通过 `curl` 探活和调用 Nezha。HomeNet 本身无需 Python、Node.js、Ruby 或 bash。OpenClash 的运行依赖请另按[初始化指南](docs/bootstrap-openclash.md)核对。 |
 
 ### 1. 下载并安装（推荐）
 
-从 [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest) 下载与你的路由器架构匹配的 IPK（附 `sha256sums` 校验），复制到路由器后一条命令安装：
+从 [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest) 下载与你的路由器架构匹配的 IPK（附 `sha256sums` 校验），复制到路由器，按[手动安装指南](docs/getting-started.md)校验每个包后再安装。以下以 `aarch64_cortex-a53` 为例。
+
+<!-- release:install -->
 
 ```sh
-# 先在路由器确认架构：opkg print-architecture
-opkg install ./homenet_4.4.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.4.0-1_all.ipk \
-  ./luci-app-homenet_4.4.0-1_all.ipk
+# 先在路由器确认架构
+opkg print-architecture
+opkg install ./homenet_4.4.1-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.4.1-1_all.ipk \
+  ./luci-app-homenet_4.4.1-1_all.ipk
 ```
+
+<!-- /release:install -->
 
 > [!TIP]
 > 不确定选哪个架构包？可使用 [scripts/install-openwrt.sh](scripts/install-openwrt.sh) 自动追踪最新正式版、匹配 `opkg print-architecture` 并强制校验 `sha256sums`（绝不传递 `--force-*` 参数；优先官方源，不通自动回退 jsDelivr）：
@@ -89,10 +104,10 @@ opkg install ./homenet_4.4.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # 预演：查看识别出的版本、架构与下载清单
-> sh install-openwrt.sh             # 正式安装（可选：--version v4.4.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
+> sh install-openwrt.sh             # 正式安装（可选：--version v4.4.1 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
 > ```
 
-如需接管专用 WireGuard 接口，可在支持该组件的版本中添加 `--with-access`。已安装的接管包随脚本升级。普通安装不自动接管接口。详见[接管与撤销](docs/homenet-web.md#专用接口接管-可选-homenet-access)。
+如需接管专用 WireGuard 接口，可在支持该组件的版本中添加 `--with-access`。已安装的接管包随脚本升级。普通安装不自动接管接口。详见[接管与撤销](docs/homenet-web.md#dedicated-access)。
 
 - **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件），无额外 IPK 依赖。
 - **`homenet-web`**（推荐）：独立完整控制台，安装后浏览器打开 `http://<路由器 LAN 地址>:8090/`（配置见 [docs/homenet-web.md](docs/homenet-web.md)）。
@@ -125,8 +140,8 @@ sh packaging/homenet-access/build-ipk.sh aarch64_cortex-a53 ./ipk
 - **已经在用 OpenClash**：在控制台点击 **「接管现有配置」**，或在终端执行：
   ```sh
   homenet adopt preview                    # 只读预览每一项迁移结果并获取确认码
-  homenet adopt apply --confirm <确认码>    # 备份后接管；失败自动恢复
-  homenet adopt restore                    # 随时可恢复接管前的原配置
+  homenet adopt apply --confirm "$CONFIRM_CODE"  # 先将预览确认码赋给 CONFIRM_CODE
+  # 仅在需要撤销接管时执行 homenet adopt restore
   ```
 - **全新配置**：在控制台点击 **「新建配置」**，填入订阅链接后点 **「检查并生效」** 即可。
 
@@ -137,29 +152,34 @@ homenet                 # 不带参数进入交互菜单
 homenet doctor          # 只读体检（内存、端口、DNS、节点、规则集、数据更新、安全）
 homenet doctor --env    # 运行环境与内核能力探测（JSON）
 homenet sync            # 编译意图 → 不变量检查 → 生成暂存代际 g4-…
-homenet apply --generation "$GENERATION_ID"  # GENERATION_ID 填上一步 sync 输出的代际编号； 事务发布当前暂存代际（仅改订阅/规则/策略时热重载）
-homenet rollback        # 回滚到最近一次快照（支持指定快照文件名）
-homenet tidy            # 预览并清理接管引入的重复规则
+homenet apply --generation "$GENERATION_ID"  # 先将 sync 输出的代际编号赋给 GENERATION_ID
+# 需要重启时，在确认维护窗口后再给 apply 加 --window
+homenet rollback --dry-run  # 仅预演，确认需要回滚后再去掉 --dry-run
+homenet tidy                # 仅预览。确认后用 homenet tidy --apply 写入，再同步并生效
 ```
 
 ---
+
+<a id="核心能力"></a>
 
 ## 🧩 核心能力
 
 | 领域 | 能力说明 |
 |---|---|
-| **按需分流（开发版）** | 服务和下载分类可独立停用，流量继续匹配后续规则。域名规则默认跟随出口，也可单独选 DNS。升级原配置不会自动开启分层。详见[分流与个人例外](docs/homenet-web.md#按需启用规则)。 |
+| **按需分流** | 服务和下载分类可独立停用，流量继续匹配后续规则。域名规则默认跟随出口，也可单独选 DNS。升级原配置不会自动开启分层。详见[分流与个人例外](docs/homenet-web.md#按需启用规则)。 |
 | **声明式编译与凭据隔离** | `intent.json` 零明文凭据，仅引用 `secrets.yaml`；三色 DFS 校验 I-1~I-5 不变量与 C1-C10 规则序；写入带 `.cfg.lock` 与 `base_revision` 乐观锁；`apply --generation` 检测意图/凭据漂移（`E_STALE`）；Reality 节点默认支持 `X25519MLKEM768`（可按节点开关），无标准版本号的 alpha / Smart 内核通过内存配置预检放行 |
 | **事务发布、热重载与回滚** | 白名单快照（附 `.sha256`）+ pending 标记 + 探活；仅改订阅/节点/策略组/规则时经内核控制器热重载，不重启 OpenClash 与 dnsmasq；退出码明确区分成功(`0`) / 预检失败(`1`) / 已回滚(`2`) / 回滚失败(`3`) |
 | **订阅状态与故障切换** | 控制台实时展示订阅在线节点数、更新时间、流量与到期预警并支持单订阅手动热更新；中转节点自动经前置组故障切换；代理全挂时内核规则集/地理数据下载自动直连 |
 | **规则集与地理数据更新** | 「自定义规则集」支持添加、批量导入、停用与排序（私密链接入凭据库）；每周自动热更新 GeoIP / GeoSite 及 Smart 内核 LightGBM 模型，失败保留旧文件不循环重试 |
 | **外部回连与三段隔离** | `local` / `public`（强制加密）监听器各自独立 `sub-rules`，三段隔离私网与路由器地址；支持 `inbound rotate` / `export`（不含服务端私钥） |
-| **Nezha V2 与 VPS 统一节点管理** | 只读 PAT 限定 4 个封闭 MCP 工具与服务器白名单；一次性部署 PAT 仅经标准输入传入，支持 Docker 托管（每节点独立容器、共享端口（默认 443）只读 SNI 分流、接管/编辑/还原、内核滚动升级）、宿主机方式（systemd 服务，六种协议，不需要 Docker，v2.4.0 起）及已有第三方节点识别（`homenet vps discover`），详见 [docs/vps-nodes.md](docs/vps-nodes.md) |
+| **Nezha V2 与 VPS 统一节点管理** | 只读 PAT 限定 4 个封闭 MCP 工具与服务器白名单；部署任务使用单独的一次性 PAT，支持 Docker 托管（每节点独立容器、共享端口（默认 443）只读 SNI 分流、接管/编辑/还原、内核滚动升级）、宿主机方式（systemd 服务，六种协议，不需要 Docker）及已有第三方节点识别（`homenet vps discover`），详见 [docs/vps-nodes.md](docs/vps-nodes.md) |
 | **多入口控制台与体检** | `homenet-web`（独立 LAN 控制台，中英双语）、`luci-app-homenet`（LuCI 1/2 双外壳）、`homenet-serve`（可选独立 REST+SSE 服务，随 Release 附件发布）；`homenet doctor` 只读体检与 Smart 改写 / DNS 跟随漂移检测 |
 
 > 完整版本演进与历史细节请查阅 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
+
+<a id="架构概览"></a>
 
 ## 🏗️ 架构概览
 
@@ -184,7 +204,7 @@ flowchart TD
 | `homenet` | `CGO_ENABLED=0` 静态单二进制，安装为 `/usr/bin/homenet`，经 `/usr/libexec/rpcd/homenet` 软链同时提供 rpcd ubus 后端 |
 | `homenet-web` | 独立离线 SPA 控制台，专用 uhttpd 仅监听 LAN，经同源 `/ubus` 调用 rpcd，不依赖 LuCI（见 [docs/homenet-web.md](docs/homenet-web.md)） |
 | `luci-app-homenet` | LuCI 1（Lua）与 LuCI 2（JS）双外壳；LuCI 2 内嵌完整控制台，LuCI 1 提供状态卡片与独立控制台入口 |
-| 接口契约 | 契约 3（v2.0.0+）：所有 ubus / CLI JSON 统一 `envelope`（`code` / `detail_code`），详见 [contracts/](contracts/README.md)；`homenet-web` 依赖 `homenet (>= 4.0.0)`，`luci-app-homenet` 依赖 `homenet (>= 4.0.0)` |
+| 接口契约 | 契约 4：所有 ubus / CLI JSON 统一 `envelope`（`code` / `detail_code`），详见 [contracts/](contracts/README.md)；`homenet-web` 依赖 `homenet (>= 4.0.0)`，`luci-app-homenet` 依赖 `homenet (>= 4.0.0)` |
 | 托管判定 | 依据 `/etc/homenet/intent.json`（可用 `HOMENET_ETC` 覆盖）：不存在即「未接管」，`sync` / `apply` 拒绝写入，引导走接管或新建 |
 
 <details>
@@ -195,16 +215,16 @@ flowchart TD
 | ACL 组 | 权限 |
 |---|---|
 | `luci-app-homenet` / `homenet-web` | 只读：状态、审计、快照、任务状态、意图与凭据元数据、Nezha 状态、`homenet_web` 端口配置（`homenet-web` 另含 `session.access` / `session.destroy`） |
-| `*-diag` | 发起探活任务、Nezha 拉取任务 |
+| `*-diag` | 探活、Nezha 拉取、数据刷新和订阅更新 |
 | `*-admin` | sync / apply / rollback 任务、意图与凭据写入、入站轮换与导出、Nezha 导入、VPS 节点管理 |
 
 #### 仓库目录与边界
 
 | 路径 | 内容 |
 |---|---|
-| [cmd/homenet](cmd/homenet) | `homenet` 与 `homenet-serve` 二进制入口 |
+| [cmd/](cmd) | 主程序、独立服务和可选接管组件的入口 |
 | [internal/](internal) | `surface`、`txn`、`policy`、`compiler`、`intent`、`vault`、`inbound`、`nezha`、`runtime`、`task`、`platform`、`redact`、`serve` |
-| [contracts/](contracts/README.md) | 契约 3 JSON Schema、ubus 方法清单与 ACL 组定义 |
+| [contracts/](contracts/README.md) | 契约 4 JSON Schema、ubus 方法清单与 ACL 组定义 |
 | [homenet-web/](homenet-web/NOTICE.md) | 独立离线控制台源码、打包脚本与 UI 测试 |
 | [luci-app-homenet/](luci-app-homenet/README.md) | LuCI 1 / LuCI 2 插件外壳与打包脚本 |
 | [packaging/homenet](packaging/homenet) | `homenet` IPK Makefile、`build-ipk.sh` 与 `keep.d` |
@@ -213,8 +233,8 @@ flowchart TD
 | [security/](security/README.md) | VPS 侧 TLS 证书工具 |
 | [vps/](vps) | 仅在 VPS 运行：`node-manager.sh`（统一管理 VPS 上的全部节点：Docker、宿主机、第三方，见 [docs/vps-nodes.md](docs/vps-nodes.md)）、`discover-nodes.sh`（识别已有节点）与 `acme-renew.sh`（证书续期，见 [docs/acme-renew.md](docs/acme-renew.md)） |
 | [scripts/](scripts/README.md) | 发布构建、CI 门禁与 rootfs 冒烟脚本 |
-| [tests/](tests) | Python、JS 与 Playwright UI 测试 |
-| [docs/](docs/ROADMAP.md) | 路线图、专题文档与排障手册 |
+| [tests/](tests) | 仓库级测试。控制台单元测试和浏览器测试见 [homenet-web/tests](homenet-web/tests) |
+| [docs/](docs/index.md) | 路线图、专题文档与排障手册 |
 
 > 边界说明：README 与 `docs/` 不会打进任何 IPK；路由器仅安装各包 Makefile 列出的文件。
 
@@ -222,16 +242,20 @@ flowchart TD
 
 ---
 
+<a id="升级指南"></a>
+
 ## 🔄 升级指南
 
 > [!WARNING]
 > 升级软件包时直接执行 `opkg install`，**不要**使用任何 `--force-*` 参数；若遇到依赖或校验报错，请先排查版本匹配问题。三个软件包请保持同批次升级。
 
-- **sysupgrade 保留配置**：`homenet` 安装了 `/lib/upgrade/keep.d/homenet`，系统升级时自动保留 `/etc/homenet/`（意图、凭据库与 Nezha 缓存）。
-- **从 v1.x 升级到 v2.x**：已接管路由器直接安装三个新 IPK 即可，意图与凭据格式兼容；v1.x 的 v3 模板流程及 `init` / `export` / `pull-vps` / `intent import-v3` / `diag` / `audit` 已移除（请改用 `homenet doctor` 与 `homenet backup`）。
+- **sysupgrade 保留配置**：`homenet` 安装了 `/lib/upgrade/keep.d/homenet`，选择保留配置升级时会保留 `/etc/homenet/`（意图、凭据库与 Nezha 缓存）。
+- 先备份意图和凭据，一并升级已安装的接管包。升级后重新同步并核对预览。详见[升级指南](docs/getting-started.md#受保护升级)。
 - **配置回滚**：执行 `homenet rollback [快照文件名]` 原子恢复；若上次 `apply` 残留未完成事务（`pending` / `tx-state.json`），须先回滚后才可再次发布。
 
 ---
+
+<a id="安全与备份"></a>
 
 ## 🛡️ 安全与备份
 
@@ -240,7 +264,7 @@ flowchart TD
 | 快照与回滚 | 存放在 `/root/openclash_backups/openclash-backup-<时间>-<pid>-<8hex>.tar.gz`（附 `.sha256`，权限 `0600`，默认保留 2 份），不写 `/tmp`；失败或收到 `SIGINT/SIGTERM` 自动回滚 |
 | 凭据与脱敏 | `/etc/homenet`、`sec_providers`、Nezha 缓存为 `0700`，凭据文件 `0600` 原子写入并拒绝软链；秘密绝不经命令行参数传递，读接口与 CLI 输出强制经脱敏校验 |
 | 网络边界 | `public` 入站仅允许加密协议并强制三段隔离；`homenet doctor` 检查管理 API 绑定与密钥强度；核心包不修改路由器防火墙，可选接管包仅维护授权接口规则（VPS 节点管理仅维护带 `homenet:` 标记的端口规则） |
-| 仓库红线 | 严禁提交真实 IP、UUID、私钥、订阅链接、面板密码或 PAT；[.gitignore](.gitignore) 与 [validate.yml](.github/workflows/validate.yml) 双重拦截。详见 [SECURITY.md](SECURITY.md) |
+| 仓库红线 | 严禁提交真实 IP、UUID、私钥、订阅链接、面板密码或 PAT；[.gitignore](.gitignore) 与 [validate.yml](.github/workflows/validate.yml) 仅辅助检查，请在提交前人工复核。详见 [SECURITY.md](SECURITY.md) |
 
 ---
 

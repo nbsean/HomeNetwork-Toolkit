@@ -56,7 +56,16 @@ var ErrInvalidIntent = errors.New("intent.json invalid")
 // is not a fully valid intent (corrupt JSON, schema errors, schema_version
 // above this build, an unreadable vault) is ModeInvalid: callers must
 // refuse to run sync/apply.
-func DetectMode(dir string) Mode {
+func DetectMode(dir string) (mode Mode) {
+	stable, e := intent.ReadFence(dir)
+	if e != nil {
+		return Mode{Kind: ModeInvalid}
+	}
+	defer func() {
+		if !stable() {
+			mode = Mode{Kind: ModeInvalid}
+		}
+	}()
 	ok, err := platform.RegularFileExists(intent.Path(dir))
 	if err == nil && !ok {
 		return Mode{Kind: ModeUnmanaged}
@@ -67,7 +76,7 @@ func DetectMode(dir string) Mode {
 	if err != nil {
 		return bad("intent", vault.CodeType)
 	}
-	st, err := vault.Load(dir)
+	st, sum, err := vault.LoadWithDigest(dir, true)
 	if err != nil {
 		return bad("secrets", vault.CodeType)
 	}
@@ -82,16 +91,7 @@ func DetectMode(dir string) Mode {
 	case !l.Valid:
 		return Mode{Kind: ModeInvalid, Intent: l, Errors: l.Errors}
 	}
-	return Mode{Kind: ModeV4, Intent: l, Vault: st, IntentSHA256: l.SHA256, SecretsSHA256: fileSHA(vault.Path(dir))}
-}
-
-// fileSHA is the hex sha256 of a regular file, "" when absent.
-func fileSHA(path string) string {
-	b, err := platform.ReadRegularFile(path, vault.MaxFileBytes)
-	if err != nil {
-		return ""
-	}
-	return sha256Hex(b)
+	return Mode{Kind: ModeV4, Intent: l, Vault: st, IntentSHA256: l.SHA256, SecretsSHA256: sum}
 }
 
 func sha256Hex(b []byte) string {

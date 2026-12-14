@@ -27,8 +27,8 @@ const cliUsage = `HomeNetwork-Toolkit 统一运维入口 (homenet)
   intent show | validate                   意图文件查看与校验
   secret list                              凭据库（只显示脱敏元数据）
   inbound rotate|export ...                入站回连密钥轮换与导出
-  nezha status | pull | import            Nezha 只读拉取节点导出并手动导入
-  vps deploy ...                           经 Nezha 一键部署节点（部署 PAT 只从标准输入读取）
+  nezha status | pull | import|export     查看状态、只读拉取、手动导入或导出节点
+  vps discover --vps-id <id> --region <区域>  只读识别已有节点（部署 PAT 从标准输入读取）
 
 辅助选项:
   --dry-run                                预演模式（仅校验与打印变更计划，不写入现网目录）

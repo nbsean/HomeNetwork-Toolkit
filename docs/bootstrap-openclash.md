@@ -15,9 +15,10 @@
 ```sh
 sh bootstrap-openclash.sh                # 等同 --check：只报告，不改任何东西
 sh bootstrap-openclash.sh --apply        # 只安装缺失的依赖
+# 同时安装指定 IPK 时，先将文件路径和可信的 64 位小写 SHA-256 分别赋给下面两个变量
 sh bootstrap-openclash.sh --apply \
-  --openclash-ipk /tmp/luci-app-openclash_<版本>_all.ipk \
-  --openclash-sha256 <64 位小写十六进制>
+  --openclash-ipk "$OPENCLASH_IPK" \
+  --openclash-sha256 "$OPENCLASH_SHA256"
 ```
 
 默认模式是 `--check`（演练）：识别防火墙（`/sbin/fw4` → fw4，`/sbin/fw3` → fw3）、包管理器（`apk` 或 `opkg`）以及缺失的包，最后打印摘要；不调用包管理器，不写任何文件。
@@ -28,11 +29,11 @@ sh bootstrap-openclash.sh --apply \
 
 | 包 | 用途 |
 |---|---|
-| `bash`、`curl`、`ca-bundle` | `homenet` 的 IPK 依赖与探活、Nezha 调用 |
+| `bash`、`curl`、`ca-bundle` | OpenClash 脚本环境及 HTTPS 访问。HomeNet 用 `curl` 探活和调用 Nezha，主包未声明额外 IPK 依赖 |
 | `ip-full`、`jsonfilter`、`kmod-tun`、`unzip`、`ruby`、`ruby-yaml`、`dnsmasq-full` | OpenClash 运行依赖 |
 | `kmod-nft-tproxy`（fw4）或 `iptables-mod-tproxy`（fw3） | 透明代理模块 |
 
-`luci-app-openclash` 和 Mihomo 内核只**报告**是否存在。
+默认只报告 `luci-app-openclash` 和 Mihomo 内核是否存在。指定本地 IPK 与校验和并执行 `--apply` 时可安装 OpenClash 插件。脚本不会安装或替换 Mihomo 内核。
 
 ## 安全保证
 

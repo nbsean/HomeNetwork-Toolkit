@@ -168,7 +168,13 @@ func TestCfgIntentSetConflictAndValidationRejected(t *testing.T) {
 	future := minimalIntent()
 	future["schema_version"] = 2
 	b.fail("intent_set", js(t, map[string]any{"base_revision": 1, "intent": future}), "E_SCHEMA_UNSUPPORTED")
-	b.ok("intent_set", map[string]any{"base_revision": 1, "intent": minimalIntent()})
+	if same := b.ok("intent_set", map[string]any{"base_revision": 1, "intent": minimalIntent()}); same["revision"] != float64(1) {
+		t.Fatal("identical document advanced revision")
+	}
+	changed := minimalIntent()
+	changed["airports"].([]any)[0].(map[string]any)["label"] = "edited"
+	b.ok("intent_set", map[string]any{"base_revision": 1, "intent": changed})
+	b.fail("intent_set", js(t, map[string]any{"base_revision": 1, "intent": changed}), codeConflict)
 	if g := b.ok("intent_get", map[string]any{}); g["revision"] != float64(2) {
 		t.Fatalf("revision %v", g["revision"])
 	}

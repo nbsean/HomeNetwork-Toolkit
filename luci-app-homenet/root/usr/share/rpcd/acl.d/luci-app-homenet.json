@@ -52,6 +52,7 @@
 					"task_start_rollback",
 					"intent_set",
 					"secret_set",
+					"secret_batch",
 					"secret_delete",
 					"inbound_rotate",
 					"inbound_export",

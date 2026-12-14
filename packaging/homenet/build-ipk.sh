@@ -16,17 +16,18 @@
 set -eu
 
 PKG_NAME=homenet
-PKG_VERSION=4.4.0
+PKG_VERSION=4.4.1
 PKG_RELEASE=1
 PKG_DEPENDS=""
 
 # "<mode> <destination path> <repo source | @BINARY@>"
-# v2.0.0: no shell scripts run on the router (no Depends: bash).
+# The recovery hook uses /etc/rc.common and BusyBox sh (no bash dependency).
 # VPS management and renewal scripts run only on the managed VPS. The two
 # usr/share/doc/homenet/ entries ship the GPL text and the notices of the Go
 # standard library and go-yaml statically linked into the binary.
 MANIFEST="
 0755 usr/bin/homenet @BINARY@
+0755 etc/init.d/homenet-recover packaging/homenet/recover.init
 0644 usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml openclash/HomeNet-v4.skeleton.yaml
 0755 usr/share/homenet/vps/acme-renew.sh vps/acme-renew.sh
 0755 usr/share/homenet/vps/discover-nodes.sh vps/discover-nodes.sh
@@ -122,7 +123,7 @@ expected=$(printf '%s\n' "$MANIFEST" | awk 'NF { print $2 }' | LC_ALL=C sort)
 
 # v2.4.0: Installed-Size is the uncompressed byte size of data.tar.gz, as OpenWrt's
 # scripts/ipkg-build writes it (was the directory's disk usage in KiB, filesystem dependent)
-pack "$work_dir/data.tar.gz" "$data_dir" ./usr ./lib || die "data.tar.gz failed"
+pack "$work_dir/data.tar.gz" "$data_dir" ./usr ./lib ./etc || die "data.tar.gz failed"
 installed_size=$(gzip -dc "$work_dir/data.tar.gz" | wc -c | tr -d ' ')
 
 {
@@ -146,6 +147,8 @@ EOF
 cat > "$ctrl_dir/postinst" <<'EOF'
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
+/etc/init.d/homenet-recover enable || exit 1
+/etc/init.d/homenet-recover start || exit 1
 [ -e /etc/homenet/data-refresh-off ] || /usr/bin/homenet cron install >/dev/null 2>&1
 exit 0
 EOF
@@ -155,6 +158,7 @@ cat > "$ctrl_dir/prerm" <<'EOF'
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
 [ "$1" = upgrade ] && exit 0
+/etc/init.d/homenet-recover disable
 sed -i '/# homenet-data-refresh$/d' /etc/crontabs/root 2>/dev/null
 /etc/init.d/cron reload >/dev/null 2>&1
 exit 0

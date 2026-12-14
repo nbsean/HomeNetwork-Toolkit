@@ -7,8 +7,8 @@ import (
 )
 
 // v2.3.0 (vps_nodes runner, no txn): the router copy of a node removed on the VPS (task_start_vps_nodes
-// remove). Under .cfg.lock: the self_nodes entry (id nezha.NodeID) leaves
-// intent.json first, then its vault credential; nothing is compiled or
+// remove). Under .cfg.lock: the self_nodes entry (id nezha.NodeID) and its
+// credential are removed together; nothing is compiled or
 // applied. A node still listed in a landing pool is kept and reported, so a
 // pool never silently loses a member (the operator edits the pool first).
 //
@@ -54,14 +54,13 @@ func removeRouterNode(vpsID int, name string) string {
 		if len(v.Errors) > 0 {
 			return map[string]any{"r": "in_pool"} // still referenced elsewhere (e.g. a relay via)
 		}
-		if err := nezhaSaveIntent(tx.dir, v.Doc, cur.Revision+1); err != nil {
-			return map[string]any{"r": "error"}
-		}
 		if t, ok := tx.st.TypeOf(id); ok && t == vault.TypeNode {
 			_ = tx.st.Delete(id)
-			if e := tx.save(); e != nil {
-				return map[string]any{"r": "error"} // intent already clean; an orphan credential is harmless
+			if saveNodePair(tx, v.Doc, cur.Revision+1) != nil {
+				return map[string]any{"r": "error"}
 			}
+		} else if intent.Save(tx.dir, v.Doc, cur.Revision+1) != nil {
+			return map[string]any{"r": "error"}
 		}
 		return map[string]any{"r": "removed"}
 	})

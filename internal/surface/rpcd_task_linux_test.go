@@ -147,7 +147,7 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	var m map[string]map[string]any // T-C V2-1: values may be int / table
-	if err := json.Unmarshal(out, &m); err != nil || len(m) != 36 {
+	if err := json.Unmarshal(out, &m); err != nil || len(m) != 37 {
 		t.Fatalf("list: %s", out)
 	}
 	if m["task_start_rollback"]["snapshot"] != "string" || m["task_status"]["task_id"] != "string" || len(m["task_start_rollback"]) != 1 || len(m["task_status"]) != 1 {
@@ -176,6 +176,7 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		"intent_set":       {"base_revision": isInt, "intent": isTable},
 		"secret_set":       {"ref": isStr, "type": isStr, "value": isStr, "fields": isTable},
 		"secret_delete":    {"ref": isStr},
+		"secret_batch":     {"items": isArr, "rotate": isTable, "initial": isTable},
 		"audit_v4":         {},                                                // T-C V2-2
 		"render_report":    {"task_id": isStr},                                // T-C V2-2
 		"task_start_apply": {"generation_id": isStr, "confirm_window": isStr}, // T-C V2-2

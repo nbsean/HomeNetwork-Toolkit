@@ -14,6 +14,12 @@
 
 [Docs](https://nbsean.github.io/HomeNetwork-Toolkit/) · [Quick Start](#quick-start) · [Console Preview](#console-preview) · [Key Features](#key-features) · [Architecture](#architecture) · [Upgrading](#upgrading) · [Security & License](#security-and-backups)
 
+<!-- release:version -->
+
+**v4.4.1** · [Feature availability](docs/homenet-web.md#feature-versions)
+
+<!-- /release:version -->
+
 </div>
 
 ---
@@ -21,7 +27,7 @@
 **HomeNetwork-Toolkit** brings **declarative intent management** to OpenClash (Mihomo core) on OpenWrt routers. Describe the policy you want; `homenet` compiles and verifies it, then publishes it to your router inside a **snapshot-backed, probed, auto-rolling-back transaction**.
 
 > [!IMPORTANT]
-> Built for individuals running OpenClash on low-memory OpenWrt routers. It is **not** a proxy core, subscription service, or general firewall manager: it never replaces OpenClash or Mihomo, and **leaves the router firewall unchanged by default**. The optional development package `homenet-access` manages firewall rules for explicitly authorized dedicated interfaces (VPS node management only adds/removes the port rules it created for its Docker and host nodes, leaving SSH and all other rules untouched).
+> Built for individuals running OpenClash on low-memory OpenWrt routers. It is **not** a proxy core, subscription service, or general firewall manager: it never replaces OpenClash or Mihomo, and **leaves the router firewall unchanged by default**. The optional [`homenet-access` package](docs/homenet-web.md#dedicated-access) manages firewall rules for explicitly authorized dedicated interfaces (VPS node management only adds/removes the port rules it created for its Docker and host nodes, leaving SSH and all other rules untouched).
 
 ## ✨ Highlights
 
@@ -29,11 +35,13 @@
 
 - **Declarative Compilation, Zero Hand-Edited YAML**: Maintain `intent.json` and `secrets.yaml` only. The compiler verifies cycle-free graphs, dialer constraints, and sensitive-group isolation before staging an immutable generation.
 - **Per-service routing**. Assign services to the AI group, high-quality IP group or a custom pool. Keep individual exceptions or review and transfer them together. Domain DNS policies follow the selected exits. [Routing and failover guide](docs/homenet-web.md#service-routing)
-- **Transactional Apply & Auto-Rollback**: `apply` locks, takes an allowlisted snapshot (with `.sha256`), publishes atomically, and probes health—automatically restoring on any failure or signal. Routine subscription/rule edits **hot-reload without dropping connections**.
-- **Lightweight Standalone Console (`homenet-web`)**: Zero-build offline SPA served by a LAN-only `uhttpd` instance (default port `8090`). Requires **no Python, Node.js, or bash** on the router; supports Light/Dark themes and Chinese/English UI.
+- **Transactional Apply & Auto-Rollback**: `apply` locks, takes an allowlisted snapshot (with `.sha256`), publishes atomically, and probes health. Failed health checks trigger a rollback attempt. Routine subscription and rule edits use hot reload when possible. Some connections may need to reconnect.
+- **Lightweight Standalone Console (`homenet-web`)**: Prebuilt offline SPA served by a LAN-only `uhttpd` instance (default port `8090`). Requires **no Python, Node.js, or bash** on the router; supports Light/Dark themes and Chinese/English UI.
 - **Out-of-the-Box Adopt or Create**: Already using OpenClash? Preview every migrated item read-only and adopt in one click (fully reversible). Starting fresh? Paste a subscription link to generate a working setup immediately.
 
 ---
+
+<a id="console-preview"></a>
 
 ## 🖥️ Console Preview
 
@@ -61,6 +69,8 @@
 
 ---
 
+<a id="quick-start"></a>
+
 ## 🚀 Quick Start
 
 ### Requirements
@@ -70,18 +80,23 @@
 | OpenWrt | 21.02 / 23.05 / 24.10 (CI runs real IPK install tests inside an OpenWrt 23.05.5 x86_64 rootfs) |
 | Architectures | `aarch64_cortex-a53` · `aarch64_cortex-a53_neon-vfpv4` (IPQ53xx / selected GL.iNet) · `aarch64_generic` · `x86_64` (no armv7 / mipsel) |
 | OpenClash & Mihomo | Required. `/etc/openclash` and `/etc/openclash/core/clash_meta` (`>= v1.19.2`; Trojan inbound requires `v1.19.3`, AnyTLS requires `v1.19.34`) |
-| Runtime tools | `curl` (for probes and Nezha API calls); **no** Python, Node.js, Ruby, or bash required on the router |
+| Runtime tools | HomeNet uses `curl` for probes and Nezha. It requires no Python, Node.js, Ruby or bash. Check [OpenClash prerequisites](docs/bootstrap-openclash.md) separately. |
 
 ### 1. Download & Install (Recommended)
 
-Download the prebuilt IPKs (with `sha256sums`) for your architecture from [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest), copy them to your router, and install all three together:
+Download the prebuilt IPKs (with `sha256sums`) for your architecture from [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest), copy them to your router and [verify each package](docs/getting-started.md) before installation. This example uses `aarch64_cortex-a53`.
+
+<!-- release:install -->
 
 ```sh
-# Check your router architecture first: opkg print-architecture
-opkg install ./homenet_4.4.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.4.0-1_all.ipk \
-  ./luci-app-homenet_4.4.0-1_all.ipk
+# Check your router architecture first
+opkg print-architecture
+opkg install ./homenet_4.4.1-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.4.1-1_all.ipk \
+  ./luci-app-homenet_4.4.1-1_all.ipk
 ```
+
+<!-- /release:install -->
 
 > [!TIP]
 > Unsure which architecture package to pick? Use [scripts/install-openwrt.sh](scripts/install-openwrt.sh) to auto-resolve the latest release, detect `opkg print-architecture`, enforce `sha256sums` verification, and install without `--force-*` flags (tries official GitHub raw first, falling back to jsDelivr):
@@ -89,7 +104,7 @@ opkg install ./homenet_4.4.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # preview resolved version, arch, and package URLs
-> sh install-openwrt.sh             # install (optional: --version v4.4.0 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
+> sh install-openwrt.sh             # install (optional: --version v4.4.1 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
 > ```
 
 For releases that include the optional dedicated WireGuard component, add `--with-access`. The installer upgrades an existing access package automatically. Installation alone does not take over any interface.
@@ -125,8 +140,8 @@ Set `SOURCE_DATE_EPOCH` for reproducible builds (defaults to the latest commit t
 - **Already running OpenClash**: click **Adopt existing configuration** in the console, or run:
   ```sh
   homenet adopt preview                     # read-only migration preview + confirmation code
-  homenet adopt apply --confirm <code>      # backup and adopt; rolls back on error
-  homenet adopt restore                     # restore the pre-adoption config at any time
+  homenet adopt apply --confirm "$CONFIRM_CODE"  # set CONFIRM_CODE to the code from preview first
+  # Only run homenet adopt restore to undo adoption.
   ```
 - **Starting from scratch**: click **Create fresh configuration** in the console, enter a subscription URL, and click **Check & Apply**.
 
@@ -137,29 +152,34 @@ homenet                 # interactive menu when invoked without arguments
 homenet doctor          # read-only diagnostics (memory, ports, DNS, nodes, rules, security)
 homenet doctor --env    # environment and core capability probe (JSON)
 homenet sync            # compile intent → invariant checks → stage generation g4-…
-homenet apply --generation "$GENERATION_ID"  # set GENERATION_ID to the ID printed by sync; transactional publish (hot-reloads for subscription/rule/group edits)
-homenet rollback        # restore the latest snapshot (or pass a specific snapshot filename)
-homenet tidy            # preview and remove duplicate rules left over from adoption
+homenet apply --generation "$GENERATION_ID"  # set GENERATION_ID from sync first
+# If a restart is required, add --window only during a maintenance window.
+homenet rollback --dry-run  # preview only. Omit --dry-run to perform the rollback.
+homenet tidy                # preview only. Use homenet tidy --apply to save, then sync and apply.
 ```
 
 ---
+
+<a id="key-features"></a>
 
 ## 🧩 Key Features
 
 | Area | Capabilities |
 |---|---|
-| **Optional routing (development build)** | Disable individual services or download categories to continue to later rules. Layered domain rules follow the traffic exit by default and can use a separate DNS route. Upgrading keeps the existing order. See [routing settings](docs/homenet-web.md#按需启用规则). |
+| **Optional routing** | Disable individual services or download categories to continue to later rules. Layered domain rules follow the traffic exit by default and can use a separate DNS route. Upgrading keeps the existing order. See [routing settings](docs/homenet-web.md#按需启用规则). |
 | **Declarative Compiler & Vault** | Zero plaintext secrets in `intent.json` (references `secrets.yaml` only); 3-color DFS invariant checks (I-1..I-5) and C1–C10 rule ordering; `.cfg.lock` + `base_revision` optimistic concurrency; stale-generation guard (`E_STALE`); Reality nodes default to `X25519MLKEM768` (configurable per node), and alpha/Smart cores without standard version numbers are verified via in-memory config probes |
 | **Transactional Apply & Rollback** | Allowlisted snapshots (with `.sha256`), pending markers, and health probes; hot-reload via core controller without restarting OpenClash or dnsmasq for routine edits; clear exit codes (`0` ok, `1` preflight/error, `2` rolled back, `3` rollback failed) |
 | **Subscription Status & Failover** | Live node counts, update timestamps, traffic/expiry warnings, and per-subscription manual hot-refresh; relay failover across subscriptions; direct fallback for core rule-set/geo downloads when all proxies are down |
 | **Rule Sets & Geo/Model Updates** | Custom rule sets with add, batch import, disable, and ordering (private URLs stored in vault); weekly hot updates for GeoIP/GeoSite and Smart-core LightGBM models without restart |
 | **Isolated Inbound Listeners** | `local` and `public` (encrypted-only) listeners with per-listener `sub-rules` and 3-stage LAN/router isolation; `inbound rotate` & `export` (never exports server private keys) |
-| **Nezha V2 & Unified VPS Node Management** | Read-only PAT limited to 4 closed MCP tools and a server allowlist; one-shot deploy PAT read via stdin; unified management for Docker-hosted nodes (one container per node, shared port (default 443) with read-only SNI routing, adopt/edit/restore, rolling core upgrades), host nodes as systemd services (all six protocols, no Docker; v2.4.0), and existing third-party node discovery (`homenet vps discover`) — see [docs/vps-nodes.md](docs/vps-nodes.md) |
+| **Nezha V2 & Unified VPS Node Management** | Read-only PAT limited to 4 closed MCP tools and a server allowlist; a separate one-time PAT for management tasks; unified management for Docker-hosted nodes (one container per node, shared port (default 443) with read-only SNI routing, adopt/edit/restore, rolling core upgrades), host nodes as systemd services (all six protocols, no Docker), and existing third-party node discovery (`homenet vps discover`) — see [docs/vps-nodes.md](docs/vps-nodes.md) |
 | **Consoles & Diagnostics** | `homenet-web` (standalone LAN console, ZH/EN), `luci-app-homenet` (LuCI 1/2), optional `homenet-serve` (REST+SSE binary in Release assets); `homenet doctor` diagnostics and Smart/DNS drift detection |
 
 > See [CHANGELOG.md](CHANGELOG.md) for full release history and known issues.
 
 ---
+
+<a id="architecture"></a>
 
 ## 🏗️ Architecture
 
@@ -184,7 +204,7 @@ flowchart TD
 | `homenet` | `CGO_ENABLED=0` static single binary at `/usr/bin/homenet`; also runs as the rpcd ubus backend when invoked via `/usr/libexec/rpcd/homenet` |
 | `homenet-web` | Standalone offline SPA served by a LAN-only `uhttpd` over same-origin `/ubus`, independent of LuCI (see [docs/homenet-web.md](docs/homenet-web.md)) |
 | `luci-app-homenet` | Dual LuCI 1 (Lua) / LuCI 2 (JS) shell; embeds the full console on LuCI 2 and provides a status card + launcher on LuCI 1 |
-| Interface Contract | Contract 3 (v2.0.0+): unified JSON `envelope` (`code` / `detail_code`) across ubus and CLI; see [contracts/](contracts/README.md). `homenet-web` requires `homenet (>= 4.0.0)`, `luci-app-homenet` requires `homenet (>= 4.0.0)` |
+| Interface Contract | Contract 4: unified JSON `envelope` (`code` / `detail_code`) across ubus and CLI; see [contracts/](contracts/README.md). `homenet-web` requires `homenet (>= 4.0.0)`, `luci-app-homenet` requires `homenet (>= 4.0.0)` |
 | Managed Detection | Determined by `/etc/homenet/intent.json` (overridable via `HOMENET_ETC`): absent means unmanaged (`sync` / `apply` refuse to write; console offers Adopt or Create) |
 
 <details>
@@ -195,16 +215,16 @@ flowchart TD
 | ACL Group | Permissions |
 |---|---|
 | `luci-app-homenet` / `homenet-web` | Read-only: status, audit, snapshots, task status, intent & credential metadata, Nezha status, `homenet_web` port (`homenet-web` also includes `session.access` / `session.destroy`) |
-| `*-diag` | Start probe tasks and Nezha fetch tasks |
+| `*-diag` | Probes, Nezha pulls, data refreshes and subscription updates |
 | `*-admin` | sync / apply / rollback tasks, intent & credential writes, inbound rotate/export, Nezha import, VPS node management |
 
 #### Repository Layout & Boundaries
 
 | Path | Contents |
 |---|---|
-| [cmd/homenet](cmd/homenet) | Entry points for `homenet` and `homenet-serve` |
+| [cmd/](cmd) | Entry points for the core, standalone server and optional access component |
 | [internal/](internal) | `surface`, `txn`, `policy`, `compiler`, `intent`, `vault`, `inbound`, `nezha`, `runtime`, `task`, `platform`, `redact`, `serve` |
-| [contracts/](contracts/README.md) | Contract 3 JSON schemas, ubus method catalog, and ACL definitions |
+| [contracts/](contracts/README.md) | Contract 4 JSON schemas, ubus method catalog, and ACL definitions |
 | [homenet-web/](homenet-web/NOTICE.md) | Standalone offline console, packaging, and UI tests |
 | [luci-app-homenet/](luci-app-homenet/README.md) | LuCI 1 / LuCI 2 shell and packaging |
 | [packaging/homenet](packaging/homenet) | `homenet` IPK Makefile, `build-ipk.sh`, and `keep.d` |
@@ -213,8 +233,8 @@ flowchart TD
 | [security/](security/README.md) | VPS-side TLS certificate utilities |
 | [vps/](vps) | Run on the VPS only: `node-manager.sh` (manages every node on the VPS: Docker, host, third party; see [docs/vps-nodes.md](docs/vps-nodes.md)), `discover-nodes.sh` (discover existing nodes), and `acme-renew.sh` (certificate renewal, see [docs/acme-renew.md](docs/acme-renew.md)) |
 | [scripts/](scripts/README.md) | Release build, CI gates, and rootfs smoke scripts |
-| [tests/](tests) | Python, JS, and Playwright UI tests |
-| [docs/](docs/ROADMAP.md) | Roadmap, guides, and troubleshooting |
+| [tests/](tests) | Repository tests. See [homenet-web/tests](homenet-web/tests) for Web unit and browser tests. |
+| [docs/](docs/index.md) | Roadmap, guides, and troubleshooting |
 
 > Boundary: READMEs and `docs/` are never packaged into any IPK; only files listed in each package's Makefile are installed on the router.
 
@@ -222,16 +242,20 @@ flowchart TD
 
 ---
 
+<a id="upgrading"></a>
+
 ## 🔄 Upgrading
 
 > [!WARNING]
 > Upgrade packages directly with `opkg install` and **never** pass `--force-*` flags. Upgrade all three packages together.
 
-- **sysupgrade persistence**: `homenet` installs `/lib/upgrade/keep.d/homenet` so `/etc/homenet/` survives firmware upgrades.
-- **From v1.x to v2.x**: managed routers upgrade in place with existing intent and vault formats; legacy v3 templates and `init` / `export` / `pull-vps` / `intent import-v3` / `diag` / `audit` commands were removed (use `homenet doctor` and `homenet backup`).
+- **sysupgrade persistence**: `homenet` installs `/lib/upgrade/keep.d/homenet` to include `/etc/homenet/` when upgrading firmware with settings preserved.
+- Back up the intent and credentials. Upgrade any installed access package together with the core and console, then sync and review the preview. See [protected upgrades](docs/getting-started.md#受保护升级).
 - **Rollback**: run `homenet rollback [snapshot-file]` to restore atomically. If a previous `apply` left a `pending` marker (`tx-state.json`), roll back before applying again.
 
 ---
+
+<a id="security-and-backups"></a>
 
 ## 🛡️ Security and Backups
 
@@ -240,7 +264,7 @@ flowchart TD
 | Snapshots & Rollback | Stored under `/root/openclash_backups/openclash-backup-<time>-<pid>-<8hex>.tar.gz` (`.sha256`, mode `0600`, keeps 2 by default), never in `/tmp`; automatic rollback on error or `SIGINT/SIGTERM` |
 | Credentials & Redaction | `/etc/homenet`, `sec_providers`, and Nezha cache are `0700`; credential files `0600` written atomically with symlink rejection. Secrets are never passed via CLI arguments; read/CLI outputs are redaction-checked |
 | Network Boundaries | `public` inbound requires encrypted protocols with 3-stage isolation; `homenet doctor` checks management API bind/secret strength; only the optional access package manages rules for explicitly authorized router interfaces (VPS node management only manages port rules tagged `homenet:`) |
-| Repository Hygiene | Real IPs, UUIDs, private keys, subscription URLs, passwords, and PATs are strictly forbidden and blocked by [.gitignore](.gitignore) and [validate.yml](.github/workflows/validate.yml). See [SECURITY.md](SECURITY.md) |
+| Repository Hygiene | Real IPs, UUIDs, private keys, subscription URLs, passwords, and PATs are prohibited. Review the diff manually in addition to the checks in [.gitignore](.gitignore) and [validate.yml](.github/workflows/validate.yml). See [SECURITY.md](SECURITY.md) |
 
 ---
 

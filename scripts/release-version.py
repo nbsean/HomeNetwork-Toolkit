@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Refresh version references, service relationships (Node) and screenshots (Docker)."""
+"""Refresh package versions, release documentation, service relationships (Node) and screenshots (Docker)."""
 from __future__ import annotations
 
 import argparse
@@ -13,6 +13,11 @@ import tempfile
 import urllib.request
 import zlib
 from pathlib import Path
+
+if __name__ == "__main__":
+    from release_docs import documentation
+else:
+    from scripts.release_docs import documentation
 
 ROOT = Path(__file__).resolve().parents[1]
 NUMBER = r"\d+\.\d+\.\d+"
@@ -263,7 +268,6 @@ def targets():
         yield f"{package}/Makefile", rf"(?m)(?<=^PKG_VERSION:=){NUMBER}"
         yield f"{package}/build-ipk.sh", rf"(?m)(?<=^PKG_VERSION=){NUMBER}"
     for name in (
-        "README.md", "README.en.md", "docs/getting-started.md",
         ".github/workflows/validate-g3-rootfs-ipk.yml",
         ".github/workflows/validate-homenet-web.yml", "scripts/g3-final-gates.sh",
         "tests/test_luci_app_homenet.py", "homenet-web/tests/test_homenet_web_pkg.py",
@@ -303,9 +307,12 @@ def main():
     parser.add_argument("--write", action="store_true", help="refresh all release inputs")
     parser.add_argument("--check-screenshots", action="store_true", help="also reproduce and verify screenshots")
     parser.add_argument("--check-services", action="store_true", help="reproduce pinned service relationships")
+    parser.add_argument("--write-docs", action="store_true", help="update only release documentation offline")
     parser.add_argument("--write-web", action="store_true", help="rebuild only offline Web assets")
     parser.add_argument("--screenshot-diff-dir", type=Path, help="Save changed mock screenshots when verification fails")
     args = parser.parse_args()
+    if args.write_docs and (args.write_web or args.write or args.check_services or args.check_screenshots):
+        parser.error("--write-docs must be used alone")
     if args.write_web:
         if args.write or args.check_services or args.check_screenshots:
             parser.error("--write-web must be used alone")
@@ -321,7 +328,11 @@ def main():
     version = (ROOT / "VERSION").read_text().strip()
     if not re.fullmatch(NUMBER, version):
         parser.error("expected X.Y.Z in VERSION")
-    changes = {}
+    docs = documentation(ROOT, PACKAGES, version)
+    changes = {name: data for name, data in docs.items() if (ROOT / name).read_bytes() != data}
+    if args.write_docs:
+        write_changes(changes)
+        return
     for name, pattern in targets():
         path = ROOT / name
         source = path.read_text(encoding="utf-8")
@@ -358,6 +369,10 @@ def main():
                     args.screenshot_diff_dir.mkdir(parents=True, exist_ok=True)
                     (args.screenshot_diff_dir / Path(name).name).write_bytes(data)
         raise SystemExit("run python3 scripts/release-version.py --write for " + ", ".join(changes))
+    write_changes(changes)
+
+
+def write_changes(changes):
     for name, data in changes.items():
         (ROOT / name).write_bytes(data)
         print(f"Updated {name}")

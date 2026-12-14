@@ -121,6 +121,13 @@ func Encode(doc map[string]any, revision int) ([]byte, error) {
 	return b, nil
 }
 
+// Unchanged compares the normalized document at the current revision.
+// Never skip a rewrite needed to repair the file's owner, links or mode.
+func Unchanged(dir string, doc map[string]any, revision int) bool {
+	b, err := Encode(doc, revision)
+	return err == nil && platform.MatchesPrivateFile(Path(dir), b)
+}
+
 // Save writes doc as revision atomically (0600) into dir.
 func Save(dir string, doc map[string]any, revision int) error {
 	b, err := Encode(doc, revision)
@@ -166,6 +173,10 @@ func ScanRefs(dir string) ([]RefUse, error) {
 func Lock(dir string) (func(), error) {
 	f, err := platform.TryLockFileNoFollow(filepath.Join(dir, LockName))
 	if err != nil {
+		return nil, err
+	}
+	if err := recoverLocked(dir); err != nil {
+		_ = f.Close()
 		return nil, err
 	}
 	return func() { _ = f.Close() }, nil

@@ -6,10 +6,12 @@ package surface
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"runtime/debug"
 	"time"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/redact"
@@ -32,12 +34,23 @@ func Main(args []string) int {
 	case len(args) > 1 && args[1] == "__rpcd":
 		debug.SetMemoryLimit(24 << 20)
 		return rpcdMain(args[2:])
+	case len(args) == 2 && args[1] == "__cfg-recover":
+		if intent.Recover(cfgDir()) != nil {
+			return 1
+		}
+		return 0
 	case len(args) > 1 && args[1] == "__task-run":
 		return taskRunMain(args[2:])
 	}
 	var rest []string
 	if len(args) > 1 {
 		rest = args[1:]
+	}
+	if err := intent.Recover(cfgDir()); err != nil {
+		if errors.Is(err, platform.ErrLocked) {
+			return emitError("config", "E_BUSY", "task_busy")
+		}
+		return emitError("config", "E_RECOVERY_REQUIRED", "configuration_unavailable")
 	}
 	return cliMain(rest)
 }
@@ -79,6 +92,17 @@ func rpcdMain(args []string) int {
 			return emitError("", "E_USAGE", "usage")
 		}
 		method := args[1]
+		// Both reads enter ReadFence directly, including pending recovery.
+		if method == "intent_get" || method == "secret_list" {
+			return callCfg(method)
+		}
+		if err := intent.Recover(cfgDir()); err != nil {
+			drainStdin()
+			if errors.Is(err, platform.ErrLocked) {
+				return emitCfg(method, cfgErr(codeBusy))
+			}
+			return emitCfg(method, cfgErr("E_RECOVERY_REQUIRED"))
+		}
 		switch {
 		case method == "status" || method == "snapshots":
 			drainStdin()

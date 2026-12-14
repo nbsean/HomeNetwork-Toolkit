@@ -1,15 +1,15 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Nezha V2 节点导出格式（homenet.node-export v1）
 
-本文说明 VPS 侧导出文件的格式，以及路由器侧（`homenet`）如何通过 Nezha V2 MCP **只读**拉取它。路由器从不登录 VPS，也不在 VPS 上执行命令：它只调用 4 个只读工具，只读取一个固定文件。
+本文说明 VPS 侧导出文件的格式，以及路由器侧（`homenet`）如何通过 Nezha V2 MCP **只读**拉取它。日常拉取使用只读令牌，从白名单内的 VPS 读取节点导出和可选的状态文件，不执行远程命令。手动发起的[节点管理任务](./vps-nodes.md)另用部署令牌，权限和操作范围不同。
 
 ## 1. 固定路径与权限
 
 | 项 | 值 |
 |---|---|
-| VPS 侧路径 | `/etc/homenet-export/nodes.v1.json`（固定常量，不可配置；旧版一键部署也写这个路径） |
+| VPS 侧路径 | `/etc/homenet-export/nodes.v1.json`（节点导出），`/etc/homenet-export/status.v1.json`（可选状态，单独校验） |
 | 文件权限 | `0600`，属主为运行 Nezha agent 的用户（agent 需能读取） |
-| 上限 | 64 KiB（65,536 字节），超过即整体拒绝 |
+| 节点导出上限 | 64 KiB（65,536 字节），超过即整体拒绝 |
 | 编码 | UTF-8 JSON，只允许可打印 ASCII 与换行/制表符 |
 
 前提：Nezha agent **必须允许文件读取**。agent 配置了 `disable_command_execute` 时，文件操作也一并关闭，`fs.read` 会返回错误；路由器侧此时把该 VPS 记为「未知」，并保留上一次成功拉取的缓存（LKG），不会记为离线或失败。
@@ -58,16 +58,17 @@
 |---|---|
 | `name` | `^[a-z0-9_]{1,24}$` |
 | `region` | `HK` `TW` `JP` `SG` `US` `KR` `GB` `DE` 之一 |
-| `protocol` | 只允许 `vless-reality`、`anytls`、`hysteria2` 或 `vless-ws-tls` |
+| `protocol` | 只允许 `vless-reality`、`anytls`、`hysteria2`、`vless-ws-tls` 或 `vmess` |
 
 按协议区分的其余字段（与路由器 vault 的 `node` 凭据字段完全一致；`server` 不接受带 zone 的 IPv6 如 `fe80::1%eth0`；出现未知字段即整体拒绝）：
 
 | 协议 | 必填字段 | 可选字段与说明 |
 |---|---|---|
 | `vless-reality` | `server` `port` `uuid` `public_key` | `short_id` `sni` `fingerprint` `flow` `mlkem`（`on`/`off`，缺省 `on`：Xray 26.9.8+ 需内核 ≥ 1.19.9，仅老旧 Xray 1.8 需设 `off`） |
-| `anytls` | `server` `port` `password` | `sni` `fingerprint` |
+| `anytls` | `server` `port` `password` | `sni` `fingerprint` `ca_sha256` |
 | `hysteria2` | `server` `port` `password` `fingerprint`（证书 DER SHA-256，64 位小写十六进制） | `sni` `up` `down` |
-| `vless-ws-tls` | `server` `port` `uuid` `host` `path`（以 `/` 开头）`transport`（`ws` 或 `xhttp`） | `sni` `fingerprint`（详见 [vless-ws-tls.md](vless-ws-tls.md)） |
+| `vless-ws-tls` | `server` `port` `uuid` `host` `path`（以 `/` 开头）`transport`（`ws` 或 `xhttp`） | `sni` `fingerprint` `ca_sha256`（详见 [vless-ws-tls.md](vless-ws-tls.md)） |
+| `vmess` | `server` `port` `uuid` `network` | `network` 为 `ws` 或 `http` 时必填 `path`，可传 `host`。`tcp` 禁止这两项。可选 `cipher`、`tls`，`sni` 仅在 `tls` 为 `"true"` 时可用。 |
 
 ## 3. `nodes_sha256` 算法
 
@@ -89,7 +90,7 @@ doc["nodes_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 - 文件超过 64 KiB，或 `fs.read` 报告被截断；
 - 出现私钥、ACME 或证书材料：任意位置（不区分大小写）出现 `-----begin`、`private`、`privkey`、`acme`、`certificate`、`fullchain`，或出现以 `cert` 开头的键、`key` 键；
-- 节点协议不是 `vless-reality` / `anytls` / `hysteria2` / `vless-ws-tls`（1.0.0-25 及更早版本不认识 `vless-ws-tls`，会整份拒绝）；
+- 协议不在第 2 节列出的允许范围内，或缺少对应的必填字段。
 - `nodes_sha256` 与第 3 节算法的结果不符；
 - 结构不符合第 2 节（未知键、类型错误、字段格式不合法、`vps_id` 与服务器不符）；
 - `fs.read` 返回的 `sha256` 与内容不符。
@@ -105,8 +106,8 @@ doc["nodes_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
 - `server.list` 失败时，仍对白名单内每台 VPS 继续 `fs.read`：在线状态保持「未知」，但导出文件通过校验即照常刷新缓存；
 - 一次拉取的整体时间预算为 78 秒（早于 90 秒任务硬超时）；预算耗尽时整体结果稳定为 `NEZHA_UNKNOWN`（reason `pull_budget`），保留缓存；
 - 缓存位于 `$HOMENET_ETC/cache/nezha/`（目录 0700，`state.json` 与 `export-<vps_id>.json` 0600，原子写，拒绝软链）；
-- 拉取**永不**自动导入或发布。导入需要管理员显式执行 `nezha_import`（或 `homenet nezha import --vps <id> [--node <name>…]`）：先写 `secrets.yaml`，再写 `intent.json`；写 `intent.json` 失败时，在同一把锁内回滚刚写入的凭据。导入后仍需手动 `sync` / `apply`。
-- **重复导入会覆盖**：同一 VPS 的同名节点再次导入时，`self_nodes` 中对应条目（id 由 `vps_id` 与节点名确定）与同名 vault 凭据会被整条替换，之前在这些已导入条目上做的手工修改（例如 `label`、`mode`、`via`）不会保留；其他条目不受影响。
+- 拉取**永不**自动导入或发布。导入需要管理员显式执行 `nezha_import`（或 `homenet nezha import --vps <id> [--node <name>…]`）。导入会更新凭据库和意图，仍需手动同步、检查并生效。
+- **重复导入**时，系统按 VPS 编号和节点名生成的 ID 匹配。命中同一条记录会更新凭据和地区，保留已设置的显示名 `label`、连接模式 `mode` 与前置 `via`。改动上游节点名可能生成新 ID，导入前请核对差异。
 
 ## 6. 只读 PAT 的最小 scope 建议
 
@@ -127,8 +128,4 @@ doc["nodes_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
 | `pat_scope_unbounded` | 令牌没有限定服务器列表 |
 | `vps_not_visible` | 白名单里的某台 VPS 不在令牌的服务器列表中（带 `vps_id`） |
 
-即使令牌权限过高，路由器在结构上也只会发出上述 4 个只读工具调用。
-
-## 7. 旧版一键节点迁移
-
-请在升级前使用 v3.0.3 完成旧节点清理。当前控制台通过节点管理创建 Docker 或 systemd 节点。核对步骤见 [VPS 节点管理](vps-nodes.md)。
+即使令牌权限过高，日常拉取也只使用上述只读工具。

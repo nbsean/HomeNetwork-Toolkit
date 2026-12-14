@@ -1,8 +1,8 @@
 # 备份与快照恢复（Backup）
 
-快照与恢复全部由 `homenet`（Go 二进制）完成，路由器上不运行任何 shell 脚本：
+`homenet` 的 Go 后端负责生成、验证和恢复发布快照。快照覆盖受管的运行配置，升级前还需单独备份意图和凭据。
 
-- `homenet apply` 在发布前生成白名单快照（UCI `openclash` 与生效的 `HomeNet-v4.yaml`），探活失败或收到信号时自动恢复；
+- `homenet apply --generation "$GENERATION_ID"` 在发布前生成白名单快照（UCI `openclash` 与生效的 `HomeNet-v4.yaml`），探活失败或收到可处理的中断信号时尝试恢复；
 - `homenet rollback [快照文件]` 恢复最近或指定快照；
 - `homenet backup list | verify <快照> | prune [--keep N]`：列出快照与受保护标记、只读校验 SHA256 与归档安全性、保留最新 N 份（pending / last / 进行中的快照永不删除）。
 

@@ -15,7 +15,6 @@
     return '<div class="field"><label class="field-label" for="' + id + '">一次性部署 PAT（仅内存直传，不落盘）</label>' +
       '<input class="input" id="' + id + '" type="password" autocomplete="off" value="' + esc(val || '') + '" placeholder="临时 PAT，任务结束即可在面板吊销"></div>';
   }
-  function patOk(v) { return /^nzp_[A-Za-z0-9_-]{16,256}$/.test(v || ''); }
 
   /* ---------------------------------------------------------------- v2.2.0: discover existing nodes
      识别已有节点 pushes a read-only discovery script to the VPS (one-time PAT, same safeguards as the
@@ -194,7 +193,7 @@
       '<button type="button" class="btn" data-close>取消</button><button type="button" class="btn primary" id="' + px + 'Go" disabled>' + esc(label) + '</button>',
       () => {
         if (o && o.bind) o.bind();
-        $(px + 'Pat').addEventListener('input', (e) => { pat = e.target.value; $(px + 'Go').disabled = !patOk(pat); });
+        $(px + 'Pat').addEventListener('input', (e) => { pat = e.target.value; $(px + 'Go').disabled = !H.patOk(pat); });
         $(px + 'Go').addEventListener('click', () => {
           const r = read ? read() : { ok: true, options: {} };
           if (!r.ok) {

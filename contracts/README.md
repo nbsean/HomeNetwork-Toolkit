@@ -19,7 +19,8 @@ This directory is the one place the clients (`luci-app-homenet`, `homenet-web`) 
 | `dns_reconnect` (admin) | Requires confirm=true and group AI or HQ_IP. Only the backend can identify and close stale fallback DoH transports after a verified return to a known landing pool. No arbitrary connection IDs, application sessions, persistent changes or global cache flush. |
 | `access_manage` (admin) | Bounded request object. Supports list, preview, activate, withdraw, hosts, stale, prune and diagnose. Activation and withdrawal require confirmation and a fresh revision. |
 | `access_grant` (admin) | Optional pins map selected /32 entries to opaque static reservation tokens. Optional label bound to peer identity. Updates one existing managed peer. Requires device, peer, revision from the verified inbound_network view and lan (up to 16 private IPv4 prefixes, empty to revoke). A stale view fails with E_CONFLICT. |
-| `acl-groups.json` | the 36 `homenet` methods in the read / diag / admin groups, per-package group names and package extras (homenet-web: `session` `access` / `destroy` in read; luci: `uci get` on `homenet_web`) |
+| `secret_batch` (admin) | Validate 1–64 items in one request. Optional `initial` and `rotate` are mutually exclusive. Enforce the 64 KiB request limit. On recovery failure, stop with `E_RECOVERY_REQUIRED`. |
+| `acl-groups.json` | the allowed `homenet` methods in the read / diag / admin groups, per-package group names and package extras (homenet-web: `session` `access` / `destroy` in read; luci: `uci get` on `homenet_web` and `session.access`) |
 | `uci-homenet_web.json` | `/etc/config/homenet_web` `main`: `port` (default 8090, 1024–65535, reserved 80 / 443 / 9090) and `enabled` (default 1). The file is not called `config.json` because the repository's sensitive-filename guard refuses that name. |
 
 ## Layered routing
@@ -65,7 +66,7 @@ The reply schemas are **permissive for additive fields**: their objects keep `ad
 
 - Every file carries `"x-contract-version": 4`, equal to the backend's `contract` and `contract_max` (`internal/surface/rpcd_ro_contract.go`).
 - Contract 4 removes the one-click cleanup method and requires explicit generation IDs for apply.
-- Contract 3 is the v2.0.0 production baseline. There is no compatibility shape for earlier development contracts: bodies carry no free-text `error` / `detail` / `reason`, state values are ASCII codes, and the envelope is mandatory.
+- Contract 3 was the v2.0.0 production baseline. There is no compatibility shape for earlier development contracts: bodies carry no free-text `error` / `detail` / `reason`, state values are ASCII codes, and the envelope is mandatory.
 - An additive change (a new optional key, capability, error code, detail code or method) updates the schema in the same PR that changes the backend output.
 - A breaking change needs a new contract generation; the three packages then move together (`Depends: homenet (>= …)` on both frontends).
 
