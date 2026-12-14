@@ -14,6 +14,7 @@
     "present": { "type": "boolean" },
     "valid": { "type": "boolean" },
     "revision": { "type": "integer" },
+    "config_recovery": { "enum": ["restored", "committed", "discarded"] },
     "sha256_prefix": { "type": ["string", "null"] },
     "intent": { "type": ["object", "null"] },
     "errors": {

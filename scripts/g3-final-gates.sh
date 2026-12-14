@@ -40,7 +40,7 @@ KEEPD_DST="lib/upgrade/keep.d/homenet"
 KEEPD_SRC="packaging/homenet/keep.d/homenet"
 while read -r _mode dst src; do
   [ "$src" = "@BINARY@" ] && continue
-  # V2-1: the single sysupgrade keep list is the only entry outside the share prefix.
+  # V2-1: the sysupgrade keep list has a fixed destination.
   if [ "$dst" = "$KEEPD_DST" ]; then
     [ "$src" = "$KEEPD_SRC" ] || { echo "FAIL: $KEEPD_DST must come from $KEEPD_SRC, got $src"; exit 1; }
     continue
@@ -51,6 +51,10 @@ while read -r _mode dst src; do
       [ "$dst" = "$DOC_PREFIX$src" ] || { echo "FAIL: $src must install at $DOC_PREFIX$src, got $dst"; exit 1; }
       continue ;;
   esac
+  if [ "$dst" = "etc/init.d/homenet-recover" ]; then
+    [ "$src" = "packaging/homenet/recover.init" ] || { echo "FAIL: unexpected recovery hook source"; exit 1; }
+    continue
+  fi
   [ "$dst" = "$SHARE_PREFIX$src" ] || { echo "FAIL: $src must install at $SHARE_PREFIX$src, got $dst"; exit 1; }
 done < "$TMP/manifest.txt"
 for n in LICENSE THIRD_PARTY_NOTICES.md; do
@@ -66,9 +70,9 @@ build_and_check() {
   pkgarch="$1"; bin="$2"
   out="$TMP/ipk-$pkgarch"
   sh "$PKG/build-ipk.sh" "$pkgarch" "$bin" "$out"
-  ipk="$out/homenet_4.4.0-1_${pkgarch}.ipk"
+  ipk="$out/homenet_4.4.1-1_${pkgarch}.ipk"
   sz=$(stat -c%s "$ipk")
-  echo "homenet_4.4.0-1_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
+  echo "homenet_4.4.1-1_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
   [ "$sz" -le "$HOMENET_IPK_MAX" ] || { echo "FAIL: $pkgarch IPK exceeds $HOMENET_IPK_MAX B"; exit 1; }
   x="$out/x"; mkdir -p "$x/outer" "$x/root" "$x/ctrl"
   tar -xzf "$ipk" -C "$x/outer"
@@ -138,10 +142,10 @@ if env HOMENET_SHARE_DIR="$IROOT/usr/share/homenet" OPENCLASH_DIR="$SFIX/oc" BAC
   echo "FAIL: sync passed on an unmanaged router"; cat "$SFIX/out-un.txt"; exit 1
 fi
 grep -q '尚未由 HomeNet 管理' "$SFIX/out-un.txt" || { echo "FAIL: unmanaged refusal text"; cat "$SFIX/out-un.txt"; exit 1; }
-echo "== gate 5: no router-side shell script except the four VPS scripts; no /bin/bash reference in the binary"
+echo "== gate 5: only the recovery init hook and the three VPS scripts; no /bin/bash reference in the binary"
 awk '$2 ~ /\.sh$/ {print $1, $2, $3}' "$TMP/manifest.txt" > "$TMP/sh-pkg.txt"
 printf '%s\n' "0755 ${SHARE_PREFIX}vps/acme-renew.sh vps/acme-renew.sh" "0755 ${SHARE_PREFIX}vps/discover-nodes.sh vps/discover-nodes.sh" "0755 ${SHARE_PREFIX}vps/node-manager.sh vps/node-manager.sh" > "$TMP/sh-want.txt"
-diff -u "$TMP/sh-want.txt" "$TMP/sh-pkg.txt" || { echo "FAIL: the only packaged scripts must be the four VPS scripts"; exit 1; }
+diff -u "$TMP/sh-want.txt" "$TMP/sh-pkg.txt" || { echo "FAIL: unexpected packaged .sh scripts"; exit 1; }
 for vs in acme-renew.sh discover-nodes.sh node-manager.sh; do
   VPS_INST="$IROOT/${SHARE_PREFIX}vps/$vs"
   [ -f "$VPS_INST" ] || { echo "FAIL: $VPS_INST not installed"; exit 1; }
@@ -151,7 +155,9 @@ for vs in acme-renew.sh discover-nodes.sh node-manager.sh; do
   echo "$a  /${SHARE_PREFIX}vps/$vs  mode=755  SHA256_MATCH (VPS script, never run on the router)"
 done
 if grep -q '/bin/bash' "$TMP/homenet-amd64"; then echo "FAIL: the binary references /bin/bash"; exit 1; fi
-echo "no router-side shell scripts; binary has no /bin/bash reference"
+test -x "$IROOT/etc/init.d/homenet-recover"
+sh -n "$IROOT/etc/init.d/homenet-recover"
+echo "OpenWrt recovery hook present; binary has no /bin/bash reference"
 
 echo "== gate 6: installed homenet runs backup / doctor natively (no bash on PATH)"
 LFIX="$TMP/native"

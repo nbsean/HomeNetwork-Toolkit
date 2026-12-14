@@ -6,4 +6,4 @@
 - **Third-party code and artwork:** the offline bundle includes tiny-inflate and service selector artwork. Their notices are in `assets/NOTICE.md`, installed as `/usr/share/doc/homenet-web/NOTICE.md`.
   - `www/qr.js` is a project-original offline QR SVG encoder. It is not derived from, and does not bundle, a third-party library.
   - The test-only tooling under `tests/` is never packaged. Its Playwright dev dependency is pinned in `tests/ui/package-lock.json`.
-- **Contract:** the package talks to the backend only over `/ubus`, as described in the repository's `contracts/` directory.
+- **Contract:** the packaged console uses `/ubus` with uhttpd. The optional `homenet-serve` binary serves the same assets over REST/SSE. Both use the method definitions in `contracts/`.

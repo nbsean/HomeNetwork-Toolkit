@@ -13,7 +13,7 @@ hero:
       text: 控制台指南
       link: /homenet-web
     - theme: alt
-      text: 分流与 DNS（开发版）
+      text: 分流与 DNS
       link: /homenet-web#按需启用规则
     - theme: alt
       text: 下载最新版本
@@ -25,14 +25,20 @@ features:
     details: 只维护 intent.json 与 secrets.yaml，编译前执行无环、拨号约束与敏感组隔离校验，生成带版本摘要的暂存代际。
   - icon: 🛡️
     title: 事务发布 · 自动回滚与热重载
-    details: 自动完成加锁、白名单快照（含 SHA-256）、原子发布与探活；失败自动恢复，日常改订阅与规则热重载不断网。
+    details: 应用前保留快照，发布后检查连接与 DNS。日常改订阅与规则优先热重载，检查失败时尝试回滚。
   - icon: 🖥️
     title: 轻量独立控制台 homenet-web
-    details: 无构建纯离线单页应用，专用 uhttpd 仅监听 LAN，无需 Python / Node.js / bash，支持浅色/深色主题与中英双语。
+    details: 预先打包的离线单页应用，专用 uhttpd 仅监听 LAN，无需 Python / Node.js / bash，支持浅色/深色主题与中英双语。
   - icon: ☁️
     title: VPS 统一节点管理
     details: 对接 Nezha V2，支持 Docker 托管（443 共享端口只读 SNI 分流）、宿主机 systemd 全六种协议部署（无需 Docker）与已有第三方节点识别接管。
 ---
+
+<!-- release:version -->
+
+**文档版本 v4.4.1** · [功能版本](./homenet-web.md#feature-versions)
+
+<!-- /release:version -->
 
 ## 控制台预览
 

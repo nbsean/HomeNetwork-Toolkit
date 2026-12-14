@@ -4,13 +4,13 @@
 
 在 OpenWrt LuCI 中使用 HomeNetwork-Toolkit 控制台的插件。插件**不复制业务引擎**，只授权、调用、展示。
 
-## LuCI 2：内嵌完整控制台（v1.5.0）
+## LuCI 2：内嵌完整控制台
 
 - 菜单 **服务 → HomeNet** 直接显示完整的 `homenet-web` 控制台（与独立控制台外观完全相同），不跳转到 8090 端口，也不需要再次登录：控制台在同源框架中使用当前 LuCI 登录会话与 ubus 路径（只在内存中读取，不写入任何存储或地址）。
-- 实现：本插件安装一个链接 `/www/luci-static/resources/homenet-web -> /usr/share/homenet/www`（不复制文件），视图 `view/homenet/console.js` 以框架方式加载 `homenet-web/index.html`。框架隔离样式：路由器主题与控制台互不影响。
+- 实现：本插件安装一个链接 `/www/luci-static/resources/homenet-web -> /usr/share/homenet/www`（不复制文件），视图 `view/homenet/console.js` 以框架方式加载 `/luci-static/resources/homenet-web/index.html`。框架隔离样式：路由器主题与控制台互不影响。
 - 未安装 `homenet-web` 时链接失效，页面显示安装提示。
 
-## LuCI 1：精简卡片（v1.5.0）
+## LuCI 1：精简卡片
 
 - 基于 OpenWrt 21.02 的 LuCI 1 固件只有一个页面：使用与控制台相同视觉语言的状态卡片（运行状态、当前代际、配置模式、审计失败 / 告警计数），以及独立控制台的**启用开关**、**端口**与「打开 HomeNet 控制台」按钮（`http://<当前访问地址>:<端口>/`，控制台关闭或未运行时按钮不可用并给出提示）。
 - 保存走 LuCI 的 CSRF 令牌（仅 POST），控制器在当前会话的 rpcd ACL 允许 `web_config_set` 后才调用，从不以 root 直调。
@@ -70,7 +70,7 @@ time ubus call homenet snapshots '{}'
 
 ## 布局
 
-- `/usr/libexec/rpcd/homenet` — 安装时创建的软链，指向 `/usr/bin/homenet`（Go rpcd 后端：只读 status / snapshots / audit_v4 等与 task_* 方法；契约 3，每个回复带 envelope），仓库内不再有 sh handler。
+- `/usr/libexec/rpcd/homenet` — 安装时创建的软链，指向 `/usr/bin/homenet`（Go rpcd 后端：只读 status / snapshots / audit_v4 等与 task_* 方法；契约 4，每个回复带 envelope），仓库内不再有 sh handler。
 - `root/usr/share/rpcd/acl.d/luci-app-homenet.json` — ACL（read / diag / admin 三组；read 组含 `homenet_web` UCI 只读与 `session.access`）。
 - `root/usr/share/luci/menu.d/luci-app-homenet.json` — 菜单（服务 → HomeNet，单一入口）。
 - `htdocs/luci-static/resources/view/homenet/console.js` — LuCI 2 内嵌控制台视图。

@@ -77,7 +77,6 @@ func (e *Engine) Adopt(ctx context.Context, req AdoptReq) int {
 	}
 	e.Log("接管前备份: " + filepath.Base(dir))
 	if code := e.adoptWrite(ad); code != "" {
-		e.adoptUndo(ctx, req, dir)
 		return e.adoptFail(code, "写入 v4 意图失败，已撤销")
 	}
 	if req.Overwrite != "" && isFile(req.Overwrite) {
@@ -197,6 +196,16 @@ func (e *Engine) adoptWrite(ad compiler.Adoption) string {
 	if platform.EnsurePrivateDir(dir) != nil {
 		return "write_failed"
 	}
+	release, err := intent.Lock(dir)
+	if err != nil {
+		return "write_failed"
+	}
+	defer release()
+	for _, path := range []string{vault.Path(dir), intent.Path(dir)} {
+		if ok, e := platform.RegularFileExists(path); e != nil || ok {
+			return "already_v4"
+		}
+	}
 	st := vault.New()
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, c := range ad.Creds {
@@ -208,11 +217,12 @@ func (e *Engine) adoptWrite(ad compiler.Adoption) string {
 	if len(res.Errors) > 0 {
 		return "intent_invalid"
 	}
-	if vault.Save(dir, st) != nil {
+	a, err := st.Encode()
+	if err != nil {
 		return "write_failed"
 	}
-	if intent.Save(dir, res.Doc, 1) != nil {
-		_ = os.Remove(vault.Path(dir))
+	b, err := intent.Encode(res.Doc, 1)
+	if err != nil || platform.WritePrivatePair(vault.Path(dir), a, intent.Path(dir), b) != nil {
 		return "write_failed"
 	}
 	return ""

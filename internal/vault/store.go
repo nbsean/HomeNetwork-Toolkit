@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -74,19 +75,30 @@ func Path(dir string) string { return filepath.Join(dir, FileName) }
 // store. A symlink, an oversized file or any format violation is ErrCorrupt;
 // a newer schema_version is ErrSchemaUnsupported.
 func Load(dir string) (*Store, error) {
+	s, _, err := LoadWithDigest(dir, false)
+	return s, err
+}
+
+// LoadWithDigest optionally hashes the same bounded bytes used for parsing.
+func LoadWithDigest(dir string, hash bool) (*Store, string, error) {
 	b, err := platform.ReadRegularFile(Path(dir), MaxFileBytes)
 	if os.IsNotExist(err) {
-		return New(), nil
+		return New(), "", nil
 	}
 	if err != nil {
-		return nil, ErrCorrupt
+		return nil, "", ErrCorrupt
 	}
 	s, err := Decode(b)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	s.Present = true
-	return s, nil
+	var digest string
+	if hash {
+		sum := sha256.Sum256(b)
+		digest = hex.EncodeToString(sum[:])
+	}
+	return s, digest, nil
 }
 
 // Decode parses store bytes strictly.
@@ -270,6 +282,16 @@ func (s *Store) Refs() []string {
 // Len is the number of stored credentials.
 func (s *Store) Len() int { return len(s.refs) }
 
+// PutIfChanged keeps the timestamp of an identical, already validated
+// credential. Never compare the shortened public fingerprint for equality.
+func (s *Store) PutIfChanged(ref string, c Cred, stamp string) error {
+	old, ok := s.refs[ref]
+	if ok && old.UpdatedAt != "" && old.Type == c.Type && old.Value == c.Value && maps.Equal(old.Fields, c.Fields) {
+		return nil
+	}
+	return s.Put(ref, c, stamp)
+}
+
 // Put stores c under ref with updatedAt, creating the salt on first write.
 func (s *Store) Put(ref string, c Cred, updatedAt string) error {
 	if !RefRE.MatchString(ref) || !knownType(c.Type) {
@@ -382,5 +404,5 @@ func Save(dir string, s *Store) error {
 	if err != nil {
 		return err
 	}
-	return platform.WritePrivateFile(Path(dir), b)
+	return platform.WritePrivateIfChanged(Path(dir), b)
 }

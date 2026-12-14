@@ -335,7 +335,8 @@ function homenet(method, p) {
   switch (method) {
     case 'status': return statusBody();
     case 'intent_get': {
-      const r = env('intent_get', { present: !!intentDoc, valid: !!intentDoc, revision: rev, intent: intentDoc ? JSON.parse(JSON.stringify(intentDoc)) : null, errors: [], enums: JSON.parse(JSON.stringify(ENUMS)), secrets_meta: [], contract: scn.contract });
+      const r = env('intent_get', { present: !!intentDoc, valid: !!intentDoc, revision: rev, intent: intentDoc ? JSON.parse(JSON.stringify(intentDoc)) : null, errors: [], enums: JSON.parse(JSON.stringify(ENUMS)), secrets_meta: secrets(), contract: scn.contract });
+      if (scn.configRecovery) r.config_recovery = scn.configRecovery;
       if (scn.contract_max) r.contract_max = scn.contract_max;
       // the static capabilities tables are always present (contracts/intent_get.schema.json);
       // the Contract v3 feature keys only with caps
@@ -358,7 +359,16 @@ function homenet(method, p) {
     case 'task_start_probe': return newTask('probe');
     case 'task_start_sync': return newTask('sync');
     case 'task_start_apply': lastApplyParams = p; return newTask('apply', { rev: rev });
+    case 'secret_batch': {
+      if (scn.rejectBatchOnce) { scn.rejectBatchOnce = false; return biz(method, 'E_INTERNAL'); }
+      if (p.initial && rev !== 0) return biz(method, 'E_CONFLICT');
+      for (const item of p.items) extraSecrets[item.ref] = item.type;
+      if (p.rotate) extraSecrets[p.rotate.ref] = 'inbound_cred';
+      if (p.initial) { intentDoc = p.initial; rev++; }
+      return env(method, p.initial ? { revision: rev } : {});
+    }
     case 'secret_set':
+      if (scn.rejectSecretOnce) { scn.rejectSecretOnce = false; return biz(method, 'E_INVALID_PARAM'); }
       if (!p.ref || !p.type) return biz(method, 'E_INVALID_PARAM');
       extraSecrets[p.ref] = p.type;
       return env(method, { secret: { ref: p.ref, type: p.type, configured: true, host_masked: null, fingerprint: '9f8e7d6c5b4a3921', updated_at: NOW, in_use_by: [] } });

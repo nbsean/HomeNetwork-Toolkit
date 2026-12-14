@@ -7,6 +7,7 @@ import (
 	"runtime/debug"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/runtime"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/task"
@@ -36,6 +37,11 @@ func taskRunMain(args []string) int {
 	}
 	defer clear(secret)
 	resolve := func(action string, params map[string]string) (task.Action, bool) {
+		if intent.Recover(cfgDir()) != nil {
+			return func(context.Context, io.Writer) task.Result {
+				return task.Result{ExitCode: 1, ResultCode: "E_RECOVERY_REQUIRED"}
+			}, true
+		}
 		if action == "vps_renew" || action == "vps_discover" || action == "vps_nodes" { // no txn
 			s := secret
 			secret = nil

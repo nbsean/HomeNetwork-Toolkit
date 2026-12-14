@@ -97,8 +97,8 @@ func TestCfgGuardRejectsCredentialLikeOutput(t *testing.T) {
 
 func TestCfgSignaturesCoverTheMethodTable(t *testing.T) {
 	sig := cfgSignatures()
-	if len(sig) != 5 || len(cfgMethods) != 5 {
-		t.Fatalf("5 methods expected")
+	if len(sig) != 6 || len(cfgMethods) != 6 {
+		t.Fatalf("6 methods expected")
 	}
 	for name, m := range cfgMethods {
 		s, ok := sig[name].(map[string]any)

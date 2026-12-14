@@ -4,7 +4,7 @@
 本指南带你从零完成 **HomeNetwork-Toolkit** 在 OpenWrt 路由器上的安装、接管现有配置（或全新创建）以及日常运维。
 
 ::: warning 安全边界说明
-HomeNetwork-Toolkit **不是**代理内核、订阅服务或通用防火墙管理器：既不替代 OpenClash / Mihomo，也**从不修改路由器防火墙规则**（VPS 侧节点管理仅维护带 `homenet:` 标记的端口规则）。
+HomeNetwork-Toolkit 依赖 OpenClash 和 Mihomo。常规安装不改路由器防火墙。可选的 [homenet-access](./homenet-web.md#dedicated-access) 只在你明确启用后维护专用接口的规则。VPS 节点管理只维护自己创建的端口规则。
 :::
 
 ## 1. 运行环境要求
@@ -14,7 +14,7 @@ HomeNetwork-Toolkit **不是**代理内核、订阅服务或通用防火墙管�
 | **OpenWrt** | 面向 21.02 / 23.05 / 24.10（CI 在 OpenWrt 23.05.5 x86_64 rootfs 完成真实安装测试） |
 | **支持架构** | `aarch64_cortex-a53` · `aarch64_cortex-a53_neon-vfpv4`（IPQ53xx / 部分 GL.iNet）· `aarch64_generic` · `x86_64`（不提供 armv7 / mipsel） |
 | **OpenClash & Mihomo** | 必需。`/etc/openclash` 与 `/etc/openclash/core/clash_meta`（最低 `v1.19.2`，Trojan 入站需 `v1.19.3`，AnyTLS 需 `v1.19.34`） |
-| **系统工具** | 需已安装 `curl`；**不需要** Python、Node.js、Ruby 或 bash |
+| **系统工具** | HomeNet 需要 `curl`，自身无需 Python、Node.js、Ruby 或 bash。OpenClash 另有[运行依赖](./bootstrap-openclash.md)，包括 Ruby 和 bash。 |
 
 ## 2. 安装软件包
 
@@ -29,12 +29,12 @@ curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetw
 # 1. 预演：确认解析出的版本、架构与下载清单
 sh install-openwrt.sh --dry-run
 
-# 2. 正式安装（可选：--version v4.4.0 / --proxy openclash / --no-luci）
+# 2. 正式安装（可选：--version v4.4.1 / --proxy openclash / --no-luci）
 # 若路由器直连 GitHub 不通且本机已运行 OpenClash，脚本会自动回退走本机代理端口（支持 UCI 认证）
 sh install-openwrt.sh
 ```
 
-可选的 `--with-access` 用于在支持该组件的版本中额外安装专用接口接管包。脚本自动升级已安装的接管包，默认不会新增接管组件。首次使用请先阅读[接口隔离与授权说明](homenet-web.md)。
+可选的 `--with-access` 用于在支持该组件的版本中额外安装专用接口接管包。脚本自动升级已安装的接管包，默认不会新增接管组件。首次使用请先阅读[接口隔离与授权说明](./homenet-web.md#dedicated-access)。
 
 #### 受保护升级
 
@@ -44,20 +44,27 @@ sh install-openwrt.sh
 
 ### 方式 B：手动下载 IPK 安装
 
-从 [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest) 下载对应架构的 3 个 `.ipk` 与 `sha256sums`，复制到路由器校验后一次安装：
+从 [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest) 下载同一版本的主程序、Web、LuCI 和 `sha256sums`，放在路由器的同一个空目录。先运行 `opkg print-architecture`，再将示例中的 `ARCH` 改成设备支持的架构。以下命令会逐个核对文件名和校验和，缺项、重复或不匹配时停止安装。
+
+<!-- release:install -->
 
 ```sh
-# 确认架构：opkg print-architecture（例如 aarch64_cortex-a53）
-# BusyBox 的 sha256sum 不支持 --ignore-missing，先过滤出已下载的三个包再校验
-ARCH=aarch64_cortex-a53
-grep -E " (homenet_3\.0\.2-1_${ARCH}|homenet-web_3\.0\.2-1_all|luci-app-homenet_3\.0\.2-1_all)\.ipk$" sha256sums | sha256sum -c -
-opkg install "./homenet_4.4.0-1_${ARCH}.ipk" \
-  ./homenet-web_4.4.0-1_all.ipk \
-  ./luci-app-homenet_4.4.0-1_all.ipk
+(
+  set -eu
+  ARCH=aarch64_cortex-a53
+  set -- "homenet_4.4.1-1_${ARCH}.ipk" homenet-web_4.4.1-1_all.ipk luci-app-homenet_4.4.1-1_all.ipk
+  for pkg do
+    hash=$(awk -v name="$pkg" '$2 == name { n++; h=$1 } END { if (n != 1) exit 1; print h }' sha256sums)
+    printf '%s  %s\n' "$hash" "$pkg" | sha256sum -c -
+  done
+  opkg install "./$1" "./$2" "./$3"
+)
 ```
 
+<!-- /release:install -->
+
 - **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件）。
-- **`homenet-web`**（推荐）：独立完整控制台，浏览器打开 `http://<路由器 LAN 地址>:8090/`（详见 [独立控制台文档](/homenet-web)）。
+- **`homenet-web`**（推荐）：独立完整控制台，浏览器打开 `http://<路由器 LAN 地址>:8090/`（详见 [独立控制台文档](./homenet-web.md)）。
 - **`luci-app-homenet`**（可选）：LuCI 2 内嵌完整控制台，LuCI 1 提供状态卡片与控制台入口。
 
 ## 3. 接管现有配置或新建
@@ -67,8 +74,8 @@ opkg install "./homenet_4.4.0-1_${ARCH}.ipk" \
 - **已经在用 OpenClash**：点击 **「接管现有配置」**，只读预览每一项迁移结果后一键接管（失败自动撤销，随时可恢复）；或在终端执行：
   ```sh
   homenet adopt preview                    # 只读预览并获取确认码
-  homenet adopt apply --confirm <确认码>    # 备份后接管
-  homenet adopt restore                    # 随时恢复接管前的原配置
+  homenet adopt apply --confirm "$CONFIRM_CODE"  # 先把预览确认码填入 CONFIRM_CODE，再执行接管
+  # 仅在需要撤销接管时执行 homenet adopt restore
   ```
 - **还没有配置**：点击 **「新建配置」**，填入订阅链接后点 **「检查并生效」** 即可。
 
@@ -78,10 +85,13 @@ opkg install "./homenet_4.4.0-1_${ARCH}.ipk" \
 homenet                 # 不带参数进入交互菜单
 homenet doctor          # 只读体检（内存、端口、DNS、节点、规则集、安全）
 homenet sync            # 编译意图 → 不变量检查 → 生成暂存代际
-homenet apply --generation "$GENERATION_ID"  # GENERATION_ID 填上一步 sync 输出的代际编号； 事务发布（仅改订阅/规则/策略组时热重载不断网）
-homenet rollback        # 原子回滚到最近一次快照
-homenet tidy            # 预览并清理接管引入的重复规则
+homenet apply --generation "$GENERATION_ID"  # 先将上一步输出的代际编号赋给 GENERATION_ID
+# 以下命令按需分别使用
+homenet rollback --dry-run  # 预演回滚，确认后去掉 --dry-run 才会执行
+homenet tidy                # 只预览规则整理，确认后用 homenet tidy --apply 写入，再同步并生效
 ```
+
+仅修改订阅或规则时，系统优先尝试热重载。若提示需要重启，请安排维护窗口，确认可以短暂断网后再给 `apply` 加 `--window`。若显示已回滚但连接仍不通，请检查节点及 DNS，详见[故障排查](./troubleshooting.md)。
 
 ## 5. 升级注意事项
 
@@ -89,7 +99,7 @@ homenet tidy            # 预览并清理接管引入的重复规则
 升级软件包时直接执行 `opkg install` 同时升级三个包，**不要**加任何 `--force-*` 参数；若遇到依赖报错，请确认 `homenet-web`（需 `homenet >= 4.0.0`）与后端版本匹配。
 :::
 
-- **从 4.0.x 或 4.1.x 升级**。先保存可信的升级前备份，妥善保管凭据。一起升级主程序、Web 和 LuCI 包，刷新控制台。旧配置不需要补填服务清单。首次升级后重新同步，检查预览和断联策略再生效。旧的待生效编号不再使用。如已安装专用接口接管包，请一并升级，核验设备授权后重新导出客户端配置。
-- **需要退回 4.0.x 时**。旧版不认识新增的 `service_routes` 字段。先在新版把服务出口全部恢复默认并保存，确认该字段已移除，或恢复升级前配套的意图与凭据备份。不要把含有新字段的配置直接交给旧版。
-- **sysupgrade**：`homenet` 安装了 `/lib/upgrade/keep.d/homenet`，系统升级时会自动保留 `/etc/homenet/` 中的意图与凭据库。
-- 遇到异常或需要深度排查，请参阅 [故障排查与诊断](/troubleshooting)。
+- 安装前备份意图和凭据，已安装接管包时一并升级。升级后刷新控制台，重新同步并检查预览和断联策略，再确认生效。
+- 迁移早期部署、降级或处理无清单备份时，请先阅读[旧版迁移与恢复](./legacy-migration.md)。
+- **sysupgrade**：`homenet` 安装了 `/lib/upgrade/keep.d/homenet`，选择保留配置升级时会保留 `/etc/homenet/` 中的意图与凭据库。
+- 遇到异常或需要深度排查，请参阅 [故障排查与诊断](./troubleshooting.md)。

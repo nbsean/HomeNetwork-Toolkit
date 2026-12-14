@@ -628,12 +628,14 @@
     let readSeq = 0;
     async function getIntent() {
       const seq = ++readSeq;
-      const [ig, sl] = await Promise.all([invoke('intent_get'), invoke('secret_list')]);
-      const view = viewIntent(ig.intent || {}, sl.secrets || []);
+      const ig = await invoke('intent_get');
+      // Keep the credential metadata and the document on the same snapshot.
+      const secrets = Array.isArray(ig.secrets_meta) ? ig.secrets_meta : (await invoke('secret_list')).secrets || [];
+      const view = viewIntent(ig.intent || {}, secrets);
       /* v2.4.x: only the newest read updates the cache the next save is based on (an older answer
          arriving late would put an old revision and document back) */
-      if (seq === readSeq) { secretsCache = sl.secrets || []; rawDoc = ig.intent || {}; revision = ig.revision || 0; origView = view; }
-      return { revision: ig.revision || 0, intent: clone(view), secrets: viewSecrets(sl), enums: ig.enums || {}, contract_max: ig.contract_max };
+      if (seq === readSeq) { secretsCache = secrets; rawDoc = ig.intent || {}; revision = ig.revision || 0; origView = view; }
+      return { recovery: ig.config_recovery, revision: ig.revision || 0, intent: clone(view), secrets: viewSecrets({ secrets }), enums: ig.enums || {}, contract_max: ig.contract_max };
     }
 
     const READ = {
@@ -711,13 +713,13 @@
       }),
       viaRisks: (view) => (rawDoc ? viaRisks(view, rawDoc, origView) : []),
       /* v2.0.0 fresh setup: the first intent of an unmanaged router (base
-         revision 0; the referenced credentials are stored first). */
+         revision 0, including the subscription in the same commit). */
       createIntent: async (sub) => {
         const ap = { id: sub.id, role: 'standard', priority: 1, subscription_ref: sub.ref };
         if (sub.label && sub.label !== sub.id) ap.label = sub.label.slice(0, 32);
         const doc = { schema_version: 1 };
         doc[SUB_KEY] = [ap];
-        const r = await invoke('intent_set', { base_revision: 0, intent: doc });
+        const r = await invoke('secret_batch', { items: [{ ref: sub.ref, type: 'url', value: sub.url }], initial: doc });
         if (typeof r.revision === 'number') revision = r.revision;
         rawDoc = clone(doc);
         origView = viewIntent(rawDoc, secretsCache);
@@ -746,6 +748,14 @@
       },
       /* read-only methods: audit_v4, snapshots, secret_list, render_report, nezha_status, sub_status */
       query: (method, params, opts) => (opts && opts.silent ? transport.invoke(method, params || {}, opts) : invoke(method, params)).then(r => (READ[method] ? READ[method](r) : r)),
+      // Never downgrade a multi-write to sequential calls, even on an older backend.
+      saveSecrets: async (items, rotate) => {
+        statusRead = null;
+        if (!items.length) {
+          if (rotate) await invoke('inbound_rotate', rotate);
+        } else if (items.length === 1 && !rotate) await invoke('secret_set', items[0]);
+        else await invoke('secret_batch', { items, rotate });
+      },
       /* non-task admin methods: secret_set / secret_delete, inbound_rotate / inbound_export, nezha_import */
       mutate: (method, params) => {
         statusRead=null;

@@ -7,6 +7,7 @@ import (
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/nezha"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
@@ -31,9 +32,16 @@ func nezhaSignatures() map[string]any {
 	}
 }
 
-// nezhaSaveIntent is the intent write of nezha_import (a test seam for the
-// rollback path; production never reassigns it).
-var nezhaSaveIntent = intent.Save
+// All imports (including automated imports) use the same durable pair.
+var saveNodePair = (*cfgTx).saveIntentPair
+
+func (tx *cfgTx) saveIntentPair(doc map[string]any, rev int) map[string]any {
+	data, err := intent.Encode(doc, rev)
+	if err != nil {
+		return cfgErr(codeInternal)
+	}
+	return tx.savePair(intent.Path(tx.dir), data)
+}
 
 func runNezhaStatus(_ map[string]any) map[string]any {
 	v := readCfgView()
@@ -158,59 +166,36 @@ func importLocked(tx *cfgTx, id int, names []string, discovered bool) map[string
 	if !ok {
 		return cfgValidation(vault.ValidationErrors{{Path: "nodes", Code: vault.CodeRefMissing}})
 	}
-	undo, e := putPlanned(tx, plan)
-	if e != nil {
-		return e
+	stamp := nowStamp()
+	for _, pl := range plan {
+		if typ, ok := tx.st.TypeOf(pl.ID); ok && typ != vault.TypeNode {
+			return cfgValidation(vault.ValidationErrors{{Path: "nodes", Code: vault.CodeConflict}})
+		}
+		if tx.st.PutIfChanged(pl.ID, pl.Cred(), stamp) != nil {
+			return cfgErr(codeInternal)
+		}
 	}
 	res := intent.Validate(nezha.MergeSelfNodes(cur.Doc, plan), tx.st)
 	if len(res.Errors) > 0 {
 		return cfgValidation(res.Errors)
 	}
-	if e := tx.save(); e != nil {
-		return e
+	rev := cur.Revision
+	unchanged := false
+	if intent.Unchanged(tx.dir, res.Doc, rev) {
+		raw, err := tx.st.Encode()
+		unchanged = err == nil && platform.MatchesPrivateFile(vault.Path(tx.dir), raw)
 	}
-	if err := nezhaSaveIntent(tx.dir, res.Doc, cur.Revision+1); err != nil {
-		undo() // R5: same lock, restore the vault entries just written
-		_ = tx.save()
-		return cfgErr(codeInternal)
+	if !unchanged {
+		rev++
+		if e := saveNodePair(tx, res.Doc, rev); e != nil {
+			return e
+		}
 	}
-	out := map[string]any{"revision": cur.Revision + 1, "vps_id": id, "imported": plannedIDs(plan)}
+	out := map[string]any{"revision": rev, "vps_id": id, "imported": plannedIDs(plan)}
 	if discovered {
 		out["source"] = "discovered"
 	}
 	return out
-}
-
-// putPlanned stores the planned node credentials in memory and returns the
-// undo that restores every entry it touched.
-func putPlanned(tx *cfgTx, plan []nezha.Planned) (func(), map[string]any) {
-	type prior struct {
-		c  vault.Cred
-		ok bool
-	}
-	old := map[string]prior{}
-	for _, pl := range plan {
-		if t, ok := tx.st.TypeOf(pl.ID); ok && t != vault.TypeNode {
-			return nil, cfgValidation(vault.ValidationErrors{{Path: "nodes", Code: vault.CodeConflict}})
-		}
-		c, ok := tx.st.Cred(pl.ID)
-		old[pl.ID] = prior{c, ok}
-	}
-	stamp := nowStamp()
-	for _, pl := range plan {
-		if tx.st.Put(pl.ID, pl.Cred(), stamp) != nil {
-			return nil, cfgErr(codeInternal)
-		}
-	}
-	return func() {
-		for ref, o := range old {
-			if o.ok {
-				_ = tx.st.Put(ref, o.c, o.c.UpdatedAt)
-			} else {
-				_ = tx.st.Delete(ref)
-			}
-		}
-	}, nil
 }
 
 func plannedIDs(plan []nezha.Planned) []string {

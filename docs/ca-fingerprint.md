@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # 可选 CA 证书指纹：`ca_sha256`
 
-v1.3 B3a 起，`vless-ws-tls` 与 `anytls` 节点凭据可以带一个可选的 `ca_sha256`。它与其他凭据一样**只写不读**：写入后任何读取接口都不会返回它的值。
+`vless-ws-tls` 与 `anytls` 节点凭据可以带一个可选的 `ca_sha256`。它与其他凭据一样**只写不读**：写入后任何读取接口都不会返回它的值。
 
 ## 取值与比对方式
 

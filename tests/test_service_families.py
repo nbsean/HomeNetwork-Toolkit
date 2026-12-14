@@ -71,6 +71,7 @@ class ServiceRelease(unittest.TestCase):
         self.screens = self.enterContext(patch.object(release, "screenshots", return_value={}))
         self.enterContext(patch.object(release, "ROOT", self.root))
         self.enterContext(patch.object(release, "targets", return_value=[]))
+        self.enterContext(patch.object(release, "documentation", return_value={}))
         self.enterContext(patch.object(release, "fetch", side_effect=self.fetch))
 
     def fetch(self, url):

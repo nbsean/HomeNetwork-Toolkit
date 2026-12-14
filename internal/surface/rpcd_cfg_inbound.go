@@ -50,18 +50,27 @@ func clientPath(dir, ref string) string {
 	return filepath.Join(dir, exportDirName, "inbound-"+ref+".client.json")
 }
 
-func runInboundRotate(p map[string]any) map[string]any {
+func rotationFields(p map[string]any) (map[string]string, map[string]any) {
 	ref, proto := p["ref"].(string), p["protocol"].(string)
 	cipher, _ := p["ss_cipher"].(string)
 	if e := refErr(ref); e != nil {
-		return e
+		return nil, e
 	}
 	if spec, ok := intent.Protocol(proto); !ok || !spec.Inbound() {
-		return cfgValidation(vault.ValidationErrors{{Path: "protocol", Code: vault.CodeEnum}})
+		return nil, cfgValidation(vault.ValidationErrors{{Path: "protocol", Code: vault.CodeEnum}})
 	}
 	fields, err := inbound.Generate(proto, cipher)
 	if err != nil {
-		return cfgValidation(vault.ValidationErrors{{Path: "ss_cipher", Code: vault.CodeEnum}})
+		return nil, cfgValidation(vault.ValidationErrors{{Path: "ss_cipher", Code: vault.CodeEnum}})
+	}
+	return fields, nil
+}
+
+func runInboundRotate(p map[string]any) map[string]any {
+	ref := p["ref"].(string)
+	fields, e := rotationFields(p)
+	if e != nil {
+		return e
 	}
 	return withVault(func(tx *cfgTx) map[string]any { return rotateLocked(tx, ref, fields) })
 }
@@ -88,11 +97,8 @@ func rotateLocked(tx *cfgTx, ref string, fields map[string]string) map[string]an
 	if err := tx.st.Put(ref, vault.Cred{Type: vault.TypeInboundCred, Fields: fields}, nowStamp()); err != nil {
 		return cfgErr(codeInternal)
 	}
-	if e := tx.save(); e != nil {
+	if e := tx.savePair(path, append(b, '\n')); e != nil {
 		return e
-	}
-	if err := platform.WritePrivateFile(path, append(b, '\n')); err != nil {
-		return cfgErr(codeInternal)
 	}
 	return map[string]any{"one_time_client": client, "export_path": path, exemptSecretsKey: []string{fields["private_key"]}}
 }

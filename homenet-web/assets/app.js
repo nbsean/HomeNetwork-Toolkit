@@ -54,6 +54,31 @@
     const card = document.querySelector('#modalHost .modal-card');
     return card ? [...card.querySelectorAll(FOCUSABLE)].filter(el => el.offsetParent !== null) : [];
   }
+  // Only enter after validation. Keep the lock tied to this dialog, even
+  // if navigation or session expiry replaces it before the RPC returns.
+  async function withSave(id, write, fail = showError) {
+    const btn = $(id);
+    if (!btn || btn.disabled) return;
+    const controls = [...$('modalMask').querySelectorAll('button:enabled,input:enabled,textarea:enabled,select:enabled')];
+    const draft = S.draft;
+    const current = () => btn.isConnected && draft === S.draft;
+    controls.forEach(c => { c.disabled = true; });
+    try { await write(current); }
+    catch (e) { if (current()) fail(e); }
+    finally { controls.forEach(c => { c.disabled = false; }); }
+  }
+  function validHost(host) {
+    if (!host.includes(':')) return host.length <= 253 && host.split('.').every(x => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(x));
+    if (!/^[a-f0-9:.]+$/i.test(host)) return false;
+    try { return new URL('https://[' + host + ']').hostname.startsWith('['); } catch (_) { return false; }
+  }
+  function validPort(port) { return /^[1-9][0-9]{0,4}$/.test(port) && Number(port) <= 65535; }
+  function validSecretURL(url) {
+    const m = /^https:\/\/(?:\[([a-fA-F0-9:.]+)\]|([^\/:?#]+))(?::([0-9]+))?(?:[\/?#]|$)/.exec(url);
+    return !!m && (!m[1] || m[1].includes(':')) && validHost(m[1] || m[2]) && (!m[3] || validPort(m[3])) &&
+      !/[\x00-\x20\x7f-\x9f\\]/.test(url) && new TextEncoder().encode(url).length <= 2048;
+  }
+  function patOk(v) { return /^nzp_[A-Za-z0-9_-]{16,256}$/.test(v || ''); }
   function openModal(title, bodyHtml, footHtml, onMount, onCleanup) {
     const opener = modalOpener || (document.activeElement !== document.body ? document.activeElement : null);
     closeModal();
@@ -71,7 +96,7 @@
         '</div>' +
       '</div>';
     onClick('modalCloseBtn', closeModal);
-    onClick('modalMask', (e) => { if (e.target.id === 'modalMask') closeModal(); });
+    onClick('modalMask', (e) => { if (e.target.id === 'modalMask' && !$('modalCloseBtn').disabled) closeModal(); });
     document.querySelectorAll('#modalFoot [data-close]').forEach(b => b.addEventListener('click', closeModal));
     if (typeof onMount === 'function') onMount();
     /* v2.4.x: focus moves into the dialog unless onMount already placed it there */
@@ -83,7 +108,7 @@
   }
   document.addEventListener('keydown', (e) => {
     if (!$('modalHost').firstChild || $('authHost').firstChild) return;
-    if (e.key === 'Escape') { closeModal(); return; }
+    if (e.key === 'Escape') { if (!$('modalCloseBtn')?.disabled) closeModal(); return; }
     if (e.key !== 'Tab') return;
     /* v2.4.x: Tab / Shift+Tab stay inside the dialog */
     const f = modalFocusables();
@@ -264,6 +289,7 @@
   }
   function errText(e) {
     if (!e) return '未知错误';
+    if (e.code === 'E_RECOVERY_REQUIRED') return '配置恢复未完成，已暂停读写。请检查存储空间和备份文件。';
     let t = (ERR_ZH[e.code] || e.code || '错误');
     if (e.code === 'E_VALIDATION' && e.path) t += '：字段 ' + e.path;
     if (e.code === 'E_RATE_LIMIT' && e.retry_after_s) t += '，请 ' + e.retry_after_s + ' 秒后重试';
@@ -390,6 +416,9 @@
     try {
       const [st, ig] = await Promise.all([api.getStatus(), api.getIntent()]);
       S.status = st;
+      if (ig.recovery === 'restored') toast('上次保存中断，已恢复原配置和凭据');
+      else if (ig.recovery === 'committed') toast('上次保存已完成，已清理临时文件');
+      else if (ig.recovery === 'discarded') toast('上次保存中断，原配置未改变');
       S.saved = ig.intent;
       S.draft = clone(ig.intent);
       S.enums = ig.enums || {};
@@ -892,7 +921,7 @@
   const H = window.HomeNetUI = window.HomeNetUI || {};
   Object.defineProperty(H, 'api', { get: () => api });
   Object.defineProperty(H, 'transport', { get: () => transport });
-  Object.assign(H, { all: selector => document.querySelectorAll(selector), mark, symbol, onClick, fieldLabel, errorSlot, saveButtons, setTaskNote, fmtBytes, fmtDay, $, Api, PRESETS, PROTO_ZH, REGION_ZH, ROLE_ZH, S, auditState, capList, caps, clone, closeModal, copyText, diffCount, driftLines, errNotice, errText, esc, fieldHtml, fieldRead, findingText, fmtAt, formRead, freeRef, hasCap, openApplyModal, openAttribution, openModal, reasonText, refreshAfterTask, relaySpof, render, runTask, secretOf, showError, taskRunning, techDetails, toast });
+  Object.assign(H, { withSave, validHost, validPort, validSecretURL, patOk, all: selector => document.querySelectorAll(selector), mark, symbol, onClick, fieldLabel, errorSlot, saveButtons, setTaskNote, fmtBytes, fmtDay, $, Api, PRESETS, PROTO_ZH, REGION_ZH, ROLE_ZH, S, auditState, capList, caps, clone, closeModal, copyText, diffCount, driftLines, errNotice, errText, esc, fieldHtml, fieldRead, findingText, fmtAt, formRead, freeRef, hasCap, openApplyModal, openAttribution, openModal, reasonText, refreshAfterTask, relaySpof, render, runTask, secretOf, showError, taskRunning, techDetails, toast });
 
   /* ---------------------------------------------------------------- 18. router + render */
   const ROUTES = { overview: () => H.renderOverview(), routes: () => H.renderRoutes(), inbound: () => H.renderInbound(), maintenance: () => H.renderMaintenance() };
