@@ -322,15 +322,40 @@ type probeSchedule struct {
 // the same ordered pools as the fallback group. The latter still verifies
 // its own secondary route while used. Neither proxy list is changed.
 func (p *plan) probeFor(m *model, g group) probeSchedule {
-	guard := (g.name == gAI || g.name == gHQ) && len(g.proxies) > 1 && g.proxies[0] == "REJECT"
+	guard := (g.name == gAI || g.name == gHQ || g.name == gLowOnly) && len(g.proxies) > 1 && g.proxies[0] == "REJECT"
 	policy := probeSchedule{staggered(p.health, g.name), groupTimeoutMS, groupMaxFailed, !guard}
+	// A blocked first hop stops receiving traffic. Recheck its subscription
+	// groups, never all their members. A second health mark on the landing
+	// pool can otherwise keep a business group blocked for another full cycle.
+	if g.name == gLowOnly {
+		policy.interval = 60
+		if p.general["network_preset"] == "weak" {
+			policy.interval = 75
+		}
+	} else if p.general["network_preset"] == "weak" && (g.name == gAI || g.name == gHQ) {
+		for _, pool := range p.pools {
+			if pool["front"] == "low_cost_only" && slices.Contains(g.proxies, poolGroupPrefix+asStr(pool["id"])) {
+				policy.interval = 90
+				if g.name == gHQ {
+					policy.interval = 97
+				}
+				break
+			}
+		}
+	}
+	// An allowed fallback should recheck its primary during the core's
+	// own dial attempts. Never retry a user request in HomeNet or change
+	// the member order. Keep lazy checks intact.
+	if (g.name == gAI || g.name == gHQ) && len(g.proxies) > 1 && g.proxies[len(g.proxies)-1] == gProxies {
+		policy.failed = "2"
+	}
 	if !p.quickCheck(g.name) {
 		return policy
 	}
-	policy.interval, policy.failed, policy.lazy = 15, "2", false
+	policy.interval, policy.failed, policy.lazy = 10, "2", false
 	other := gHQ
 	if g.name == gHQ {
-		policy.interval = 18
+		policy.interval = 12
 		other = gAI
 	}
 	i, ok := m.gidx[other]
@@ -341,8 +366,8 @@ func (p *plan) probeFor(m *model, g group) probeSchedule {
 	if !guard {
 		strict, backup = backup, strict
 	}
-	if len(strict) < 3 || len(backup) < 2 || strict[0] != "REJECT" || strict[len(strict)-1] != "REJECT" ||
-		backup[len(backup)-1] != gProxies || !slices.Equal(strict[1:len(strict)-1], backup[:len(backup)-1]) {
+	if len(strict) < 2 || len(backup) < 2 || strict[0] != "REJECT" ||
+		backup[len(backup)-1] != gProxies || !slices.Equal(strict[1:], backup[:len(backup)-1]) {
 		return policy
 	}
 	policy.timeout = "3500"
@@ -358,6 +383,9 @@ func (e *emitter) groups(m *model, p *plan) {
 	for _, g := range m.groups {
 		e.line(2, "- name: "+q(g.name))
 		e.kv(4, "type", g.typ)
+		if g.emptyFallback != "" {
+			e.kv(4, "empty-fallback", g.emptyFallback)
+		}
 		if len(g.use) > 0 {
 			e.line(4, "use:")
 			for _, u := range g.use {
@@ -512,6 +540,13 @@ func (e *emitter) rules(rules []string, custom map[string]customSet, st *vault.S
 		e.line(2, n+":")
 		e.kv(4, "type", "http")
 		e.kv(4, "behavior", src[0])
+		if sk, ok := sukka[n]; ok {
+			e.kv(4, "format", "text")
+			e.kv(4, "url", q(sukkaBase+sk[1]+".txt"))
+			e.kv(4, "path", q("./rule_provider/"+n+".txt"))
+			e.kv(4, "interval", "43200")
+			continue
+		}
 		e.kv(4, "format", "mrs")
 		base, cache := ruleProviderBase, n
 		if pinned[n] {

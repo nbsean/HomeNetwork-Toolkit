@@ -84,7 +84,7 @@ func Tidy(in TidyInput) TidyPlan {
 		for _, x := range redundantSets {
 			red = red || strings.HasPrefix(id, x[0]) && setTarget[id] == x[1]
 		}
-		if red {
+		if red && asMap(doc["general"])["business_rules"] != true {
 			drop[id] = true
 			pl.DropSets = append(pl.DropSets, id)
 			if r := asStr(m["url_ref"]); r != "" {
@@ -114,7 +114,7 @@ func Tidy(in TidyInput) TidyPlan {
 			if drop[id] {
 				continue
 			}
-			if strings.HasPrefix(id, "reject") && m["target"] == "REJECT" && m["late"] != true {
+			if asMap(doc["general"])["layered_rules"] != true && strings.HasPrefix(id, "reject") && m["target"] == "REJECT" && m["late"] != true {
 				m["late"] = true
 				pl.Late = append(pl.Late, id)
 			}
@@ -172,6 +172,9 @@ func tidyRules(pl *TidyPlan, in TidyInput) {
 		}
 		m := asMap(cust[r.ci])
 		row := TidyRule{Index: r.ci, Type: asStr(m["type"]), Value: asStr(m["value"]), Target: asStr(m["target"])}
+		if m["dns_target"] != nil {
+			continue
+		} // An equal traffic route can still use a different resolver.
 		if r.typ == "OTHER" || r.unknown || len(r.ms) != 1 || m["type"] == "RULE-SET" || m["type"] == "GEOSITE" {
 			continue // IP / process / port rules and rule sets are never proven redundant here
 		}

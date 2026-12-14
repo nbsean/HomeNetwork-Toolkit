@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
@@ -22,14 +23,15 @@ type dnsPolicy struct {
 // fake-ip-filter, use-hosts and ipv6 are never read (OpenClash rewrites
 // them); proxyServer is read for the compile-time check only.
 type dnsModel struct {
-	present     bool
-	respect     string
-	fallback    bool
-	defaultNS   []string
-	proxyServer []string
-	direct      []string
-	nameserver  []string
-	policy      []dnsPolicy
+	followDirect bool
+	present      bool
+	respect      string
+	fallback     bool
+	defaultNS    []string
+	proxyServer  []string
+	direct       []string
+	nameserver   []string
+	policy       []dnsPolicy
 }
 
 // setRules installs the checked rule list and derives the declared
@@ -50,7 +52,14 @@ func (m *model) setRules(rules []taggedRule, orderedDNS bool) {
 		}
 	}
 	if len(rules) > 0 && rules[0].seg == segSystem {
-		m.dns, m.inlineDNS = layerDNS(m)
+		compact := false
+		for _, r := range rules {
+			if r.seg == segProtect {
+				compact = true
+				break
+			}
+		}
+		m.dns, m.inlineDNS = layerDNS(m, compact)
 		for key := range m.inlineDNS {
 			m.ruleSets[key] = "domain"
 		}
@@ -145,7 +154,7 @@ func dnsBlock(d dnsModel, ind string) string {
 	list("default-nameserver", d.defaultNS)
 	list("proxy-server-nameserver", d.proxyServer)
 	list("direct-nameserver", d.direct)
-	b.WriteString(ind + "direct-nameserver-follow-policy: false\n")
+	b.WriteString(ind + "direct-nameserver-follow-policy: " + boolWord(d.followDirect) + "\n")
 	b.WriteString(ind + "nameserver-policy:\n")
 	for _, p := range d.policy {
 		b.WriteString(ind + "  " + q(p.key) + ":\n")
@@ -162,7 +171,7 @@ func readDNS(m *model, n *policy.BoundedNode) bool {
 	if n == nil || n.Kind != policy.YMap {
 		return false
 	}
-	d := dnsModel{present: true, respect: scalar(get(n, "respect-rules")), fallback: get(n, "fallback") != nil}
+	d := dnsModel{followDirect: scalar(get(n, "direct-nameserver-follow-policy")) == "true", present: true, respect: scalar(get(n, "respect-rules")), fallback: get(n, "fallback") != nil}
 	ok := true
 	for _, f := range []struct {
 		key string
@@ -256,8 +265,16 @@ func (c *checker) dnsChecks() {
 		}
 	}
 	if len(c.m.inlineDNS) > 0 {
-		expected, entries := layerDNS(c.m)
-		if dnsSig(d) != dnsSig(expected) || len(entries) != len(c.m.inlineDNS) {
+		compact := false
+		for k := range c.m.inlineDNS {
+			if strings.HasPrefix(k, inlinePrefix+"b") {
+				compact = true
+				break
+			}
+		}
+		c.m.dnsVia = c.exp.dnsVia
+		expected, entries := layerDNS(c.m, compact)
+		if !sameDNS(d, expected) || len(entries) != len(c.m.inlineDNS) {
 			c.add("dns_binding", sevFail, "dns.nameserver-policy")
 		}
 		for k, want := range entries {
@@ -272,7 +289,9 @@ func (c *checker) dnsChecks() {
 				c.add("dns_target", sevFail, "dns.nameserver-policy")
 			}
 		}
-		if _, ok := c.m.inlineDNS[strings.TrimPrefix(p.key, "rule-set:")]; ok {
+		// Mixed keys have already passed the full ordered signature and
+		// payload check above, including every referenced external set.
+		if len(c.m.inlineDNS) > 0 && (strings.HasPrefix(p.key, "rule-set:"+inlinePrefix) || strings.Contains(p.key, ","+inlinePrefix)) {
 			continue
 		}
 		c.dnsPolicyEntry(p, targets)
@@ -306,7 +325,7 @@ func (c *checker) dnsPolicyEntry(p dnsPolicy, targets map[string]string) {
 	}
 	direct, remote := 0, map[string]bool{}
 	for _, s := range strings.Split(names, ",") {
-		if c.m.ruleSets[s] != "domain" {
+		if !c.m.domainPolicy(s) {
 			c.add("dns_ruleset", sevFail, path)
 			continue
 		}
@@ -339,11 +358,25 @@ func (c *checker) dnsPolicyEntry(p dnsPolicy, targets map[string]string) {
 	}
 }
 
-func sameList(a, b []string) bool { return strings.Join(a, "\n") == strings.Join(b, "\n") }
+func sameList(a, b []string) bool { return slices.Equal(a, b) }
 
-// dnsSig is the runtime comparison (R6): only fields OpenClash leaves
+// sameDNS compares the ordered bindings directly, without constructing
+// two copies of the full DNS configuration. Only fields OpenClash leaves
 // alone. listen, fake-ip-filter, use-hosts, ipv6 and proxy-server-nameserver
 // (OpenClash may append to it) are never compared.
+func sameDNS(a, b dnsModel) bool {
+	if a.followDirect != b.followDirect || a.present != b.present || a.respect != b.respect || a.fallback != b.fallback || !sameList(a.nameserver, b.nameserver) || !sameList(a.defaultNS, b.defaultNS) || !sameList(a.direct, b.direct) || len(a.policy) != len(b.policy) {
+		return false
+	}
+	for i, p := range a.policy {
+		if p.key != b.policy[i].key || !sameList(p.vals, b.policy[i].vals) {
+			return false
+		}
+	}
+	return true
+}
+
+// dnsSig keeps the historical test fingerprints stable.
 func dnsSig(d dnsModel) string {
 	var b strings.Builder
 	b.WriteString(boolWord(d.present) + "|" + d.respect + "|" + boolWord(d.fallback) + "\n")

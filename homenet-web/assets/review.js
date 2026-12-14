@@ -10,9 +10,11 @@
   function changes(old,d){
     const out=[];
     const add=(k,a,b)=>{if(a!==b)out.push([k,(a??'—')+' → '+(b??'—')]);};
+    add('按用途分层',old.general.business_rules?'开启':'关闭',d.general.business_rules?'开启':'关闭');
     add('匹配顺序',old.general.layered_rules?'分层匹配':'原有顺序',d.general.layered_rules?'分层匹配':'原有顺序');
-    for(const id of new Set([...Object.keys(old.service_routes),...Object.keys(d.service_routes)])){
-      const show=x=>x.service_routes[id]?target(x,x.service_routes[id]):'跟随默认';
+    for(const id of new Set([...Object.keys(old.service_routes),...Object.keys(d.service_routes),...Object.keys(old.general.disabled_rules||{}),...Object.keys(d.general.disabled_rules||{})])){
+      if(id.startsWith('@')){const enabled=x=>x.general.disabled_rules?.[id]?'不启用':'开启';add(({'@ads':'基础广告拦截','@domestic':'国内常用应用直连','@downloads':'大文件下载','@downloads_extra':'补充下载','@ms_cdn':'Microsoft CDN','@apple_cdn':'Apple CDN','@steam_cn':'Steam 中国'})[id]||id,enabled(old),enabled(d));continue;}
+      const show=x=>x.general.disabled_rules?.[id]?'不启用':x.service_routes[id]?target(x,x.service_routes[id]):'跟随默认';
       add(id,show(old),show(d));
     }
     for(const k of ['ai','hq_ip']){
@@ -154,13 +156,13 @@
       if(!st.running||audit===false)html+='<p class="notice amber">请先检查内核状态和安全审计明细</p>';
       html+='<h3>落地池健康</h3><p class="field-hint">按已保存节点核对内核最近探测。无数据时显示未知，不触发额外测速。</p>';
       for(const pool of d.self_pools){
-        const selected=h?.selected[pool.id];
-        const up=pool.nodes.filter(id=>h?.nodes[id]?.alive===true&&h.nodes[id].front!==false).length;
-        const missing=pool.nodes.filter(id=>h?.nodes[id]?.alive==null).length;
+        const selected=h?.selected[pool.id], nodes=pool.front?h?.per_pool?.[pool.id]:h?.nodes;
+        const up=pool.nodes.filter(id=>nodes?.[id]?.alive===true&&nodes[id].front!==false).length;
+        const missing=pool.nodes.filter(id=>nodes?.[id]?.alive==null).length;
         const summary=up?'可用 '+up+' / '+pool.nodes.length:missing?'状态不完整':'无可用节点，请检查前置与落地';
         const shared=pool.nodes.filter(id=>d.self_pools.some(other=>other!==pool&&other.nodes.includes(id))).length;
         const members=pool.nodes.map(id=>{
-          const x=h?.nodes[id];
+          const x=nodes?.[id];
           return row((id===selected?'✓ ':'')+title(d.self_nodes,id),[health(x?.alive),x?.delay>0?x.delay+' ms':'',x?.front!==undefined?'前置 '+health(x.front):'',x?.failures?'连续失败 '+x.failures:''].filter(Boolean).join(' · '));
         });
         html+='<details open><summary>'+esc(pool.label)+' · '+esc(summary)+(shared?' · 共享节点 '+shared:'')+(pool.nodes.length===1?' · 单节点':'')+'</summary>'+members.join('')+(h?.groups?.[pool.id]?'<label class="check-pill"><input type="checkbox" value="'+esc(pool.id)+'">选择探活</label>':'')+'</details>';

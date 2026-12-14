@@ -325,6 +325,10 @@ limitations under the License.
    limitations under the License.
 ```
 
+## Optional routing data
+
+Business routing can fetch rule sets directly from [Sukka's Ruleset](https://github.com/SukkaW/Surge) (AGPL-3.0 for the referenced lists) and [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat). These rule files are managed by the running core and are not bundled with HomeNet. Refer to the upstream projects for the respective data sources and terms.
+
 ## Service selector assets
 
 Iconify Logos 1.2.21 and Simple Icons 1.2.106 (CC0-1.0). Brand marks belong to their respective owners. The service name index uses MetaCubeX/meta-rules-dat and v2fly/domain-list-community category names. Rule files are retrieved on demand.

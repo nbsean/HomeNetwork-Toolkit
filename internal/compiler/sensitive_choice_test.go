@@ -8,7 +8,7 @@ import (
 )
 
 // v2.1.1 console choice per sensitive group: "refuse" (fail_closed true,
-// fallback REJECT) ends the group in REJECT with no relaxed warning; "proxy"
+// fallback REJECT) starts the group with REJECT with no relaxed warning; "proxy"
 // (fail_closed false, fallback PROXY) ends it in Proxies and warns
 // sensitive_<key>_relaxed. The two groups are independent.
 func TestSensitiveChoicePerGroup(t *testing.T) {
@@ -20,7 +20,7 @@ func TestSensitiveChoicePerGroup(t *testing.T) {
 	v := mustCompile(t, mustV4(t, d))
 	text := string(v.text)
 	ai := groupOf(newPlan(d).build(), gAI)
-	if strings.Join(ai.proxies, ",") != "REJECT,"+poolGroupPrefix+"ai,REJECT" {
+	if strings.Join(ai.proxies, ",") != "REJECT,"+poolGroupPrefix+"ai" {
 		t.Fatalf("missing all-dead guard: %v", ai.proxies)
 	}
 	if groupOf(newPlan(d).build(), gHQ).proxies[0] != poolGroupPrefix+"main" {
@@ -36,7 +36,7 @@ func TestSensitiveChoicePerGroup(t *testing.T) {
 		lines := strings.Split(strings.TrimSpace(b), "\n")
 		return strings.TrimSpace(lines[len(lines)-1])
 	}
-	if got := tail(gAI); got != `- "REJECT"` {
+	if got := tail(gAI); got != `- "`+poolGroupPrefix+`ai"` {
 		t.Fatalf("AI (refuse) ends with %s", got)
 	}
 	if got := tail(gHQ); got != `- "`+gProxies+`"` {

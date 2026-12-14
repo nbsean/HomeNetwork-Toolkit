@@ -45,3 +45,24 @@ func TestServiceCatalog(t *testing.T) {
 		}
 	}
 }
+
+func TestBusinessTakeover(t *testing.T) {
+	p := map[string]any{"profile": "standard", "business": true, "routes": map[string]any{"apple": "AI"}, "target": "AI", "parent": "apple", "pools": []any{}}
+	r, ok := PlanServices(p)
+	if !ok || r["take"].(map[string]string)["apple-cn"] != "AI" || r["take"].(map[string]string)["apple-update"] != "AI" {
+		t.Fatal("hidden business exceptions")
+	}
+	delete(p, "business")
+	r, ok = PlanServices(p)
+	if !ok || r["take"].(map[string]string)["apple-cn"] != "" {
+		t.Fatal("legacy takeover changed")
+	}
+}
+
+func TestDisabledChildIsNotTakenOver(t *testing.T) {
+	p := map[string]any{"profile": "standard", "routes": map[string]any{"google": "AI", "google-gemini": "HQ_IP"}, "target": "AI", "parent": "google", "pools": []any{}, "disabled": map[string]any{"google-gemini": true}}
+	r, ok := PlanServices(p)
+	if !ok || r["take"].(map[string]string)["google-gemini"] != "" {
+		t.Fatal("disabled child should stay off")
+	}
+}

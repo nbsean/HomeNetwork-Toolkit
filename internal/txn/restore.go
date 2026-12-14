@@ -116,7 +116,20 @@ func (e *Engine) restoredHealthy(ctx context.Context) bool {
 	}
 	// v1.5.0 PR A: a bare pgrep accepted a core that lived for one look
 	// before OpenClash's start_fail disabled it (seen on a real router).
-	return e.settledHealthy(ctx)
+	if !e.settledHealthy(ctx) {
+		return false
+	}
+	id, tok := e.settleSample(ctx)
+	if tok != "" {
+		e.RecoveryReason = ReasonUnstable
+		return false
+	}
+	raw, err := platform.ReadRegularFile(id.Cfg, 4<<20)
+	if err != nil || !e.recoverNetwork(ctx, &hotState{running: id.Cfg, pid: id.PID}, raw) {
+		e.RecoveryReason = "restored_network_unverified"
+		return false
+	}
+	return true
 }
 
 func intOr(raw string, def int) int {

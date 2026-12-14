@@ -46,6 +46,14 @@ func TestV420RoutingSignatures(t *testing.T) {
 				doc["tunnels"] = []any{}
 			}
 			m := reparseText(t, dnsText(t, doc))
+			// Reconstruct only the redundant trailing guard emitted in 4.2.
+			// Keep every pool, ordering, rule and DNS field in the signature.
+			for _, name := range []string{gAI, gHQ} {
+				g := groupOf(m, name)
+				if len(g.proxies) > 1 && g.proxies[0] == "REJECT" {
+					g.proxies = append(g.proxies, "REJECT")
+				}
+			}
 			sum := sha256Hex([]byte(strings.Join(m.rules, "\n") + "\n" + dnsSig(m.dns) + "\n" + groupSig(m, nil)))
 			if sum != want {
 				t.Fatalf("routing, DNS or group drift from v4.2.0 in %s", tc)

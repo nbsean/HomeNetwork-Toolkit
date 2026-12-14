@@ -27,7 +27,7 @@ func inspectPlan(plan map[string]any) map[string]any {
 	for k, v := range plan {
 		switch k {
 		case "inspect", "rules":
-		case "layered", "compare":
+		case "sukka_reject", "business", "layered", "compare":
 			if _, ok := v.(bool); !ok {
 				return cfgErr(codeInvalidParam)
 			}
@@ -35,7 +35,7 @@ func inspectPlan(plan map[string]any) map[string]any {
 			if _, ok := v.(string); !ok {
 				return cfgErr(codeInvalidParam)
 			}
-		case "routes":
+		case "disabled", "parts", "previous", "routes":
 			if _, ok := v.(map[string]any); !ok {
 				return cfgErr(codeInvalidParam)
 			}
@@ -60,15 +60,18 @@ func inspectPlan(plan map[string]any) map[string]any {
 	doc := l.Doc
 	saved, _ := doc["custom_rules"].([]any)
 	doc["custom_rules"] = rules
-	if routes, ok := plan["routes"].(map[string]any); ok {
-		doc["service_routes"] = routes
+	apply := func(d, step map[string]any) {
+		g := d["general"].(map[string]any)
+		for k, key := range map[string]string{"disabled": "disabled_rules", "sukka_reject": "sukka_reject", "layered": "layered_rules", "profile": "rule_profile", "business": "business_rules", "parts": "business_parts"} {
+			if val, ok := step[k]; ok {
+				g[key] = val
+			}
+		}
+		if val, ok := step["routes"]; ok {
+			d["service_routes"] = val
+		}
 	}
-	if profile, ok := plan["profile"].(string); ok {
-		doc["general"].(map[string]any)["rule_profile"] = profile
-	}
-	if layered, ok := plan["layered"].(bool); ok {
-		doc["general"].(map[string]any)["layered_rules"] = layered
-	}
+	apply(doc, plan)
 	res := intent.Validate(doc, st)
 	if len(res.Errors) > 0 {
 		return cfgErr(codeInvalidParam)
@@ -106,7 +109,19 @@ func inspectPlan(plan map[string]any) map[string]any {
 	low, read, sites := inspectionReader(ctx)
 	rows, partial := compiler.InspectLocalRules(ctx, res.Doc, low, read, sites)
 	if plan["compare"] == true {
-		diff := compiler.OrderPreview(res.Doc, rows)
+		var diff map[string]any
+		if prev, ok := plan["previous"].(map[string]any); ok {
+			before := maps.Clone(doc)
+			before["general"] = maps.Clone(doc["general"].(map[string]any))
+			apply(before, prev)
+			old := intent.Validate(before, st)
+			if len(old.Errors) > 0 {
+				return cfgErr(codeInvalidParam)
+			}
+			diff = compiler.OrderDelta(old.Doc, res.Doc, rows)
+		} else {
+			diff = compiler.OrderPreview(res.Doc, rows)
+		}
 		diff["inspection"] = rows
 		diff["partial"] = partial
 		return diff
@@ -125,7 +140,7 @@ func inspectPlan(plan map[string]any) map[string]any {
 			compiler.AttachRuleHits(res.Doc, rows, runtime.ReviewRules([]byte(body)))
 		}
 	}
-	return map[string]any{"inspection": rows, "partial": partial, "low_memory": low}
+	return map[string]any{"sources": compiler.SourceMatches(res.Doc), "inspection": rows, "partial": partial, "low_memory": low}
 }
 
 func inspectionReader(ctx context.Context) (bool, compiler.CacheReader, compiler.GeoStream) {

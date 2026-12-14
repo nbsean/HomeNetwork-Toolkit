@@ -52,10 +52,19 @@ func TestPrecheckPressureCancellation(t *testing.T) {
 		}
 	}
 	n := 0
-	ctx, stop := watchPrecheck(context.Background(), func() bool { n++; return n > 1 })
+	ctx, stop := watchPrecheck(context.Background(), func() error {
+		n++
+		if n > 1 {
+			return memorySample{11000, 5, 188412}
+		}
+		return nil
+	})
 	defer stop()
 	select {
 	case <-ctx.Done():
+		if !strings.Contains(pressureDetail(ctx), "11000 KiB") {
+			t.Fatal("lost triggering sample")
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("pressure did not cancel child")
 	}
@@ -263,5 +272,140 @@ func TestFlashPending(t *testing.T) {
 	os.WriteFile(p, []byte("b"), 0600)
 	if compiler.Promote(s, e.v4Target()) != compiler.ErrStale {
 		t.Fatal("tampered source accepted")
+	}
+}
+
+func TestColdProbeUsesHeavySlot(t *testing.T) {
+	b := cacheFixture(t)
+	b.EtcDir = t.TempDir()
+	waits := 0
+	b.Sleep = func(context.Context, int) { waits++ }
+	held, err := platform.LockHeavy(b.EtcDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if f, err := b.coreSlot(context.Background()); err != platform.ErrLocked || f != nil || waits != 8 {
+		t.Fatal("cold probe overlapped an inspection or did not respect retry limit", err, waits)
+	}
+	held.Close()
+	slot, err := b.coreSlot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot.Close()
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if f, err := b.coreSlot(canceled); err != context.Canceled || f != nil {
+		t.Fatal("canceled probe started")
+	}
+}
+
+func TestPressureDetailsAndBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		info      string
+		low, stop bool
+	}{
+		{"MemAvailable: 32768 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB", false, false},
+		{"MemAvailable: 14336 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB", true, false},
+		{"MemAvailable: 14335 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB", true, true},
+		{"SwapFree: 1000 kB\nSwapTotal: 188412 kB\nMemAvailable: 32100 kB", true, true},
+		{"MemAvailable: 35000 kB\nSwapFree: 2000 kB\nSwapTotal: 188412 kB", true, true},
+		{"MemAvailable: 123 kB", false, false},
+	} {
+		low, stop := precheckPressure([]byte(tc.info))
+		if low != tc.low || stop != tc.stop {
+			t.Fatal(tc.info, low, stop)
+		}
+	}
+	ctx, stop := watchPrecheck(context.Background(), func() error { return memorySample{5000, 10, 40000} })
+	defer stop()
+	if ctx.Err() == nil || !strings.Contains(pressureDetail(ctx), "10 / 40000 KiB") {
+		t.Fatal("missed initial cancellation details")
+	}
+	if pressureDetail(context.Background()) != "" {
+		t.Fatal("false pressure")
+	}
+}
+
+func TestSukkaCacheIsolation(t *testing.T) {
+	e := cacheFixture(t)
+	path := filepath.Join(e.Env.RuleDir, "sk_download.txt")
+	raw := []byte("    path: \"./rule_provider/sk_download.txt\"\n")
+	tmp := t.TempDir()
+	if err := os.Mkdir(filepath.Join(tmp, "rule_provider"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.Env.CoreBin, []byte("core"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	key := e.precheckKey(raw)
+	if key == "" || !copyRuleCaches(e.Env.RuleDir, tmp, raw) {
+		t.Fatal("missing Sukka cache")
+	}
+	if err := os.WriteFile(path, []byte("second"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(tmp, "rule_provider", "sk_download.txt"))
+	if err != nil || string(b) != "first" || key == e.precheckKey(raw) {
+		t.Fatal("stale or shared cache")
+	}
+}
+
+func TestBusinessCacheRetention(t *testing.T) {
+	e := cacheFixture(t)
+	now := time.Now()
+	dir := e.Env.RuleDir
+	write := func(path, body string) {
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply := func(day int, names ...string) {
+		var text string
+		for _, name := range names {
+			url := compiler.ManagedRuleURL(name)
+			if url == "" {
+				t.Fatal(name)
+			}
+			text += "    url: \"" + url + "\"\n    path: \"./rule_provider/" + name + "\"\n"
+		}
+		write(e.v4Target(), text)
+		e.v4.staged.Manifest.ConfigSHA256 = policy.SHA256Bytes([]byte(text))
+		e.retainRules(now.Add(time.Duration(day) * 24 * time.Hour))
+	}
+	for _, n := range []string{"sk_download.txt", "sk_reject.txt", "steam_cn.mrs", "openai_domain.mrs", "u-custom.txt", "sk_apple.txt"} {
+		write(filepath.Join(dir, n), "fixture")
+	}
+	for _, n := range []string{"sk_fake.txt", "u-custom.txt", "../sk_download.txt", "other.mrs"} {
+		if compiler.ManagedRuleURL(n) != "" {
+			t.Fatal("unknown source", n)
+		}
+	}
+	apply(0, "sk_download.txt", "sk_reject.txt", "steam_cn.mrs")
+	apply(1, "openai_domain.mrs")
+	apply(10, "openai_domain.mrs")
+	if _, err := os.Stat(filepath.Join(dir, "sk_download.txt")); err != nil {
+		t.Fatal("lost rollback cache")
+	}
+	apply(11, "openai_domain.mrs", "telegram_domain.mrs")
+	write(filepath.Join(e.Env.ConfigDir, "other.yaml"), "path: ./rule_provider/sk_reject.txt")
+	apply(17, "openai_domain.mrs", "telegram_domain.mrs")
+	if _, err := os.Stat(filepath.Join(dir, "sk_download.txt")); err != nil {
+		t.Fatal("grace period ignored")
+	}
+	apply(19, "openai_domain.mrs", "telegram_domain.mrs")
+	for _, n := range []string{"sk_download.txt", "steam_cn.mrs"} {
+		if _, err := os.Stat(filepath.Join(dir, n)); !os.IsNotExist(err) {
+			t.Fatal("unused cache retained", n)
+		}
+	}
+	for _, n := range []string{"openai_domain.mrs", "sk_reject.txt", "u-custom.txt", "sk_apple.txt"} {
+		if _, err := os.Stat(filepath.Join(dir, n)); err != nil {
+			t.Fatal("protected cache removed", n)
+		}
 	}
 }

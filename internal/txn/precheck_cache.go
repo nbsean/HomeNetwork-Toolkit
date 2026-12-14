@@ -56,7 +56,7 @@ func (e *Engine) inputKey(ctx context.Context, raw []byte) string {
 	for _, p := range paths {
 		name := string(p[1])
 		if strings.HasPrefix(name, "rule_provider/") {
-			if !strings.HasSuffix(name, ".mrs") || !add(filepath.Join(e.Env.RuleDir, filepath.Base(name))) {
+			if !(strings.HasSuffix(name, ".mrs") || strings.HasPrefix(name, "rule_provider/sk_") && strings.HasSuffix(name, ".txt")) || !add(filepath.Join(e.Env.RuleDir, filepath.Base(name))) {
 				return ""
 			}
 		} else if !strings.HasPrefix(name, "proxy_provider/sub_") || !strings.HasSuffix(name, ".yaml") || !add(filepath.Join(e.Env.OpenClashDir, name)) {

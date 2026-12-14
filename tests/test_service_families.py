@@ -52,7 +52,7 @@ class ServiceRelease(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        for name in ("scripts/service-families.cjs", release.LOCK, "internal/compiler/tables.go"):
+        for name in ("scripts/service-families.cjs", release.LOCK, "internal/compiler/business.go", "internal/compiler/tables.go"):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, self.root / name)
         self.table = self.root / release.FAMILIES
@@ -74,6 +74,13 @@ class ServiceRelease(unittest.TestCase):
         self.enterContext(patch.object(release, "fetch", side_effect=self.fetch))
 
     def fetch(self, url):
+        if url.startswith("https://ruleset.skk.moe/Clash/"):
+            if "/non_ip/" in url:
+                return b"DOMAIN,first.example\nDOMAIN-SUFFIX,second.example\n"
+            return b"first.example\n+.second.example\n"
+        if url.endswith("/steam@cn.mrs"):
+            return bytes.fromhex("28b52ffd") + bytes(24)
+
         if "/commits/" in url:
             version = "other" if self.mismatch and url.endswith("/meta") else "same"
             return json.dumps({"sha": self.commit, "commit": {"message": version}}).encode()
@@ -88,6 +95,14 @@ class ServiceRelease(unittest.TestCase):
     def invoke(self, flag):
         with patch.object(sys, "argv", ["release-version.py", flag]):
             release.main()
+
+    def test_business_sources_reject_unsafe_or_empty_input(self):
+        self.invoke("--write")
+        before = self.table.read_bytes(), self.lock.read_bytes()
+        for data in (b"IP-CIDR,192.0.2.0/24", b"# empty", b"<html>"):
+            with patch.object(release, "fetch", return_value=data), self.assertRaises(SystemExit):
+                release.verify_business_sources()
+        self.assertEqual(before, (self.table.read_bytes(), self.lock.read_bytes()))
 
     def test_catalog_changes_are_coordinated(self):
         self.invoke("--write")

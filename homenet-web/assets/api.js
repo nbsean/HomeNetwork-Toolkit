@@ -314,6 +314,7 @@
       const roles = uniq(relays.map(n => (n.via && n.via.role) || ''));
       const mode = ms.length && relays.length === ms.length ? 'relay' : 'direct';
       const v = { id: p.id, label: p.label || p.id, mode: mode, nodes: (p.members || []).slice(), strategy: p.strategy };
+      if (p.front) v.front = p.front;
       if (mode === 'relay') v.via = vias[0] || '';
       /* v1.6.0: all members relay by one front role (adopted pools) -> show the role, not an empty upstream */
       if (mode === 'relay' && !vias.length && roles.length === 1 && roles[0]) { v.viaRole = roles[0]; v.via = 'role:' + roles[0]; }
@@ -372,6 +373,9 @@
   function wireIntent(view, rawDoc, origView) {
     const d = clone(rawDoc) || {};
     d.general = Object.assign({}, rawDoc.general || {}, view.general || {});
+    if (!view.general.disabled_rules)delete d.general.disabled_rules;
+    if (!view.general.business_rules) delete d.general.business_rules;
+    if (!Object.keys(view.general.business_parts||{}).length)delete d.general.business_parts;
     if (d.general.network_preset === undefined) delete d.general.network_preset;
     if (!view.general || view.general.smart_core === undefined) delete d.general.smart_core; /* v1.5.0: unset = keep router settings */
     const rawSubs = {};
@@ -431,13 +435,14 @@
       if (v.label && v.label !== v.id) n.label = v.label; else delete n.label;
     });
     /* v1.5.0 E: pools are rewritten only when a pool was added, removed or edited (id / label / members / strategy) */
-    const poolKey = (ps) => JSON.stringify((ps || []).map(p => [p.id, p.label, p.nodes, p.strategy || 'fallback']));
+    const poolKey = (ps) => JSON.stringify((ps || []).map(p => [p.id, p.label, p.nodes, p.front, p.strategy || 'fallback']));
     if (origView && poolKey(view.self_pools) !== poolKey(origView.self_pools)) {
       const rawPools = {};
       (rawDoc.self_pools || []).forEach(p => { rawPools[p.id] = p; });
       d.self_pools = view.self_pools.map(p => {
         const x = Object.assign({}, rawPools[p.id] || { id: p.id });
         x.members = p.nodes.slice();
+        if(p.front)x.front=p.front;else delete x.front;
         if (p.strategy && p.strategy !== 'fallback') x.strategy = p.strategy; else if (x.strategy !== undefined && x.strategy !== 'fallback') delete x.strategy;
         if (p.label && p.label !== p.id) x.label = p.label; else delete x.label;
         return x;
@@ -477,7 +482,7 @@
     const orig = {};
     ((origView && origView.self_pools) || []).forEach(p => { orig[p.id] = p; });
     /* v1.5.0 E: a newly added pool (no saved counterpart) never re-moded its member nodes */
-    return (view.self_pools || []).filter(p => { const o = orig[p.id]; return o && !(o.mode === p.mode && (o.via || '') === (p.via || '')); });
+    return (view.self_pools || []).filter(p => { const o = orig[p.id]; return o && !p.front && !(o.mode === p.mode && (o.via || '') === (p.via || '')); });
   }
   /* A3: an upstream change copies the node's existing via and changes only
      the upstream id, so a pinned relay region survives. role selects an
@@ -511,7 +516,7 @@
   }
 
   const TASK_STATE = { queued: 'running', running: 'running', succeeded: 'ok' };
-  const STATE_ZH = { queued: '排队中', running: '执行中', succeeded: '完成', failed: '失败', recovered: '失败 · 已自动恢复',
+  const STATE_ZH = { queued: '排队中', running: '执行中', succeeded: '完成', failed: '失败', recovered: '失败 · 已退回上次配置',
     recovery_failed: '失败 · 自动恢复未成功', timed_out: '超时' };
 
   function viewTask(t, startedAt) {
@@ -530,12 +535,14 @@
     if (!running) {
       if (t.action === 'apply' && t.state === 'recovered') {
         const at = (t.result && t.result.attribution) || t.attribution || {};
+        const info = t.result || {};
+        const why = ({reload_request:'内核未接受重载请求',controller:'控制器未就绪',rule_provider:'规则集加载不完整',core_changed:'内核进程发生变化',policy_drift:'加载后的策略与预期不符',egress_dns:'日常出口或 DNS 检查失败'})[info.network_issue];
         s.result = {
-          code: 'APPLY_FAILED_RESTORED', candidate: t.generation_id || '', restored_generation: at.restored_snapshot || '',
+          code: 'APPLY_FAILED_RESTORED', candidate: t.generation_id || '', restored_generation: at.restored_snapshot || '', network_state: info.network_state || 'unverified',
           attribution: {
-            stage: 'apply', check: t.result_code || 'health_check',
-            detail: (at.egress_chain || []).join(' → ') || '—',
-            likely_cause: (at.providers || []).filter(p => p.status !== 'ok').map(p => p.name + '：' + p.status).join('；') || (t.reason || '—'),
+            stage: '应用配置', check: why || '生效检查',
+            detail: info.source_issue || (at.egress_chain || []).join(' → ') || why || '未记录具体检查项',
+            likely_cause: (info.network_issue === 'rule_provider' ? '请检查规则来源和本地缓存' : '') || (at.providers || []).filter(p => p.status !== 'ok').map(p => p.name + '：' + p.status).join('；') || why || '请查看任务日志',
             changed_keys: [], downtime_s: null, restore_s: null
           }
         };

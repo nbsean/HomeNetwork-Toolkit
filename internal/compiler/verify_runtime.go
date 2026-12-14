@@ -46,7 +46,7 @@ func VerifyRuntime(renderedPath, runtimePath string, md Mode, smartOK bool) []Fi
 		}
 	}
 	// R6: the dns fields OpenClash never rewrites (dnsSig).
-	if dnsSig(ren.dns) != dnsSig(run.dns) {
+	if !sameDNS(ren.dns, run.dns) {
 		out = append(out, Finding{"runtime_drift", sevFail, "dns"})
 	}
 	// OpenClash may append to proxy-server-nameserver (yml_change.sh:913-931):
@@ -90,6 +90,9 @@ func groupSig(m, base *model) string {
 			typ = base.groups[i].typ
 		}
 		b.WriteString(g.name + "|" + typ + "|" + strings.Join(g.proxies, ",") + "|" + strings.Join(g.use, ",") + "\n")
+		if g.emptyFallback != "" {
+			b.WriteString("empty-fallback|" + g.emptyFallback + "\n")
+		}
 	}
 	return b.String()
 }
@@ -156,4 +159,53 @@ func Discard(dir string, m Manifest) {
 	if ValidGenerationID(m.GenerationID) {
 		_ = os.RemoveAll(filepath.Join(dir, "generations", m.GenerationID))
 	}
+}
+
+// RecoveryPools derives targets from the active generation, including after a
+// rollback. Probe named groups only, never individual subscription nodes.
+func RecoveryPools(raw []byte) (pools, groups []string) {
+	root, err := policy.ParseBoundedYAML(raw, policy.MaxRuntimePolicyBytes, policy.MaxYAMLAliases)
+	if err != nil || root.Kind != policy.YMap {
+		return
+	}
+	m, ok := modelFromYAML(root)
+	if !ok {
+		return
+	}
+	seen := map[string]bool{}
+	// A guard that is on REJECT cannot rediscover a healthy first hop by
+	// probing a landing node. Refresh its low-cost groups before the pools.
+	if i, ok := m.gidx[gLowOnly]; ok {
+		for _, name := range m.groups[i].proxies {
+			if strings.HasPrefix(name, subGroupPrefix) && !seen[name] {
+				pools = append(pools, name)
+				seen[name] = true
+			}
+		}
+	}
+	for _, name := range []string{gProxies, gAI, gHQ} {
+		i, found := m.gidx[name]
+		if !found {
+			continue
+		}
+		bound := false
+		for _, member := range m.groups[i].proxies {
+			if !strings.HasPrefix(member, poolGroupPrefix) {
+				continue
+			}
+			bound = true
+			if !seen[member] {
+				pools = append(pools, member)
+				seen[member] = true
+			}
+		}
+		if bound && name != gProxies {
+			groups = append(groups, name)
+		}
+	}
+	return
+}
+
+func RecoveryDelayPath(group string) string {
+	return "/proxies/" + policy.URLQuote(group) + "/delay?timeout=3500&expected=204&url=" + policy.URLQuote(probeURL)
 }

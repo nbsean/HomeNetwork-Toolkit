@@ -22,6 +22,8 @@ type selfNode struct {
 
 // plan is the intent reduced to what the compiler needs.
 type plan struct {
+	dnsVia    map[string]string
+	media     map[string]bool
 	pinned    map[string]bool
 	subs      []sub
 	regions   []string
@@ -86,6 +88,7 @@ func regionRow(code string) int {
 
 func newPlan(doc map[string]any) *plan {
 	p := &plan{general: asMap(doc["general"]), sensitive: asMap(doc["sensitive"]), nameUsed: map[string]bool{}}
+	p.dnsVia = customDNS(doc)
 	if p.profile = asStr(p.general["rule_profile"]); p.profile == "" {
 		p.profile = "standard"
 	}
@@ -110,6 +113,14 @@ func newPlan(doc map[string]any) *plan {
 	}
 	sort.SliceStable(p.subs, func(i, j int) bool { return p.subs[i].priority < p.subs[j].priority })
 	p.regions = planRegions(doc)
+	for _, t := range activeRoutes(doc) {
+		if intent.MediaRoute(asStr(t)) {
+			if p.media == nil {
+				p.media = map[string]bool{}
+			}
+			p.media[asStr(t)] = true
+		}
+	}
 	var raw []selfNode // the id-based names are reserved before any label is applied
 	for _, n := range asList(doc["self_nodes"]) {
 		m := asMap(n)
@@ -122,12 +133,18 @@ func newPlan(doc map[string]any) *plan {
 	for _, x := range asList(doc["self_pools"]) {
 		p.pools = append(p.pools, asMap(x))
 	}
+	p.poolVariants()
 	return p
 }
 
 // planRegions: the regions with self nodes or relay pins, in table order.
 func planRegions(doc map[string]any) []string {
 	want := map[string]bool{}
+	for _, t := range activeRoutes(doc) {
+		if intent.MediaRoute(asStr(t)) {
+			want[strings.TrimPrefix(asStr(t), "MEDIA_")] = true
+		}
+	}
 	for _, n := range asList(doc["self_nodes"]) {
 		m := asMap(n)
 		want[asStr(m["region"])] = true
@@ -238,6 +255,7 @@ func (p *plan) selfNode(m map[string]any) selfNode {
 // build expands the plan into the structural model (no credentials).
 func (p *plan) build() *model {
 	m := newModel()
+	m.dnsVia = p.dnsVia
 	for _, n := range p.nodes {
 		m.addProxy(proxyNode{name: n.name, dialer: n.dialer})
 	}
@@ -307,6 +325,13 @@ func (p *plan) frontendGroups(m *model) {
 	low.proxies = append(low.proxies, gStd)
 	m.addGroup(std)
 	m.addGroup(low)
+	if names := p.strictFront(); names != nil {
+		// Empty low-cost subscriptions must not silently dial directly.
+		for _, name := range names[1:] {
+			m.groups[m.gidx[name]].emptyFallback = "REJECT"
+		}
+		m.addGroup(group{name: gLowOnly, typ: "fallback", proxies: names})
+	}
 }
 
 func (p *plan) nodeName(id string) string {
@@ -325,13 +350,16 @@ func (p *plan) selfGroups(m *model) {
 			g.typ = "fallback"
 		}
 		for _, id := range asList(pool["members"]) {
-			g.proxies = append(g.proxies, p.nodeName(asStr(id)))
+			g.proxies = append(g.proxies, p.nodeName(poolMember(pool, asStr(id), p.nodes)))
 		}
 		m.addGroup(g)
 	}
 	direct := group{name: gSelfDirect, typ: "fallback"}
 	relay := group{name: gSelfRelay, typ: "fallback"}
 	for _, n := range p.nodes {
+		if strings.Contains(n.id, "~") {
+			continue
+		}
 		if n.mode == "relay" {
 			relay.proxies = append(relay.proxies, n.name)
 		} else {
@@ -345,22 +373,24 @@ func (p *plan) selfGroups(m *model) {
 }
 
 // Mihomo returns the first entry when no member passes its health check.
-// REJECT fails that check too. Guard both the all-dead case and the normal
-// end of the list, without changing the relative priority of bound pools.
+// Keep exactly one REJECT at the head of a guarded group. A final
+// REJECT adds nothing: failed health checks already select the head.
 func (p *plan) sensitiveGroups(m *model) {
 	for _, s := range sensitiveTable {
 		cfg := asMap(p.sensitive[s.key])
 		g := group{name: s.group, typ: "fallback"}
-		tail := "REJECT"
+		tail := ""
 		if cfg["fail_closed"] == false && asStr(cfg["fallback"]) == "PROXY" {
 			tail = gProxies
-		} else if len(asList(cfg["pools"])) > 0 {
+		} else {
 			g.proxies = append(g.proxies, "REJECT")
 		}
 		for _, id := range asList(cfg["pools"]) {
 			g.proxies = append(g.proxies, poolGroupPrefix+asStr(id))
 		}
-		g.proxies = append(g.proxies, tail)
+		if tail != "" {
+			g.proxies = append(g.proxies, tail)
+		}
 		m.addGroup(g)
 	}
 }
@@ -394,6 +424,12 @@ func (p *plan) businessGroups(m *model) {
 		sel(gNetflix, gProxies, gCost)
 		sel(gYouTube, gProxies, gCost)
 		sel(gStream, gProxies, gCost)
+		for _, r := range p.regions {
+			key := "MEDIA_" + r
+			if p.media[key] && len(p.subs) > 0 {
+				m.addGroup(group{name: customTargets[key], typ: "fallback", proxies: []string{p.regionFailover(r), gStream}})
+			}
+		}
 	}
 	sel(gChina, "DIRECT", gProxies)
 	sel(gNoMatch, gProxies, "DIRECT")
@@ -409,7 +445,7 @@ func DefaultEgress(doc map[string]any) []string {
 
 // expectOf derives the I-4 expectation from the plan.
 func (p *plan) expectOf() expect {
-	e := expect{sensitive: map[string]bool{}}
+	e := expect{strictFront: p.strictFront(), dnsVia: p.dnsVia, sensitive: map[string]bool{}}
 	for _, s := range sensitiveTable {
 		e.sensitive[s.group] = asMap(p.sensitive[s.key])["fail_closed"] != false
 	}
@@ -443,7 +479,8 @@ func (p *plan) rules(doc map[string]any, personal string) []taggedRule {
 		}
 	}
 	prof := profileTable[p.profile]
-	routes := asMap(doc["service_routes"])
+	routes := activeRoutes(doc)
+	off := asMap(p.general["disabled_rules"])
 	var extra []string
 	for service := range routes {
 		if _, builtin := ruleProviders[service+"_domain"]; !builtin && intent.KnownService(service) {
@@ -501,7 +538,12 @@ func (p *plan) rules(doc map[string]any, personal string) []taggedRule {
 				}
 			}
 		}
-		add(r.seg, line)
+		// Keep the Alphabet insertion point even when Google itself is off.
+		id := serviceID(line)
+		disabled := len(off) > 0 && (off[id] == true || id == "ads" && off["@ads"] == true || r.seg == segDomesticApps && id == "" && off["@domestic"] == true)
+		if !disabled {
+			add(r.seg, line)
+		}
 		if strings.HasPrefix(line, "RULE-SET,google_domain,") && asStr(routes["alphabet"]) != "" {
 			add(r.seg, "RULE-SET,alphabet_domain,"+resolveRuleTarget(asStr(routes["alphabet"])))
 		}
@@ -514,6 +556,12 @@ func (p *plan) rules(doc map[string]any, personal string) []taggedRule {
 }
 
 func providerSource(name string) ([2]string, bool) {
+	if src, ok := sukka[name]; ok {
+		return src, true
+	}
+	if name == "steam_cn" {
+		return [2]string{"domain", "geosite/steam@cn"}, true
+	}
 	if src, ok := ruleProviders[name]; ok {
 		return src, true
 	}

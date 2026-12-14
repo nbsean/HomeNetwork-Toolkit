@@ -30,6 +30,8 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 		return nil
 	}
 	nodes := map[string]health{}
+	variants := map[string]map[string]health{}
+	byName := map[string]health{}
 	groups := map[string]string{}
 	selected := map[string]string{}
 	for name, id := range idx.Nodes {
@@ -38,7 +40,7 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 			continue
 		}
 		x := health{Alive: a.Alive}
-		if front := idx.Fronts[id]; front != "" {
+		if front := idx.Fronts[name]; front != "" {
 			x.Front = body.Proxies[front].Alive
 		}
 		if count := len(a.History); count > 0 {
@@ -47,7 +49,10 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 				x.Failures++
 			}
 		}
-		nodes[id] = x
+		byName[name] = x
+		if !strings.Contains(name, "~") {
+			nodes[id] = x
+		}
 	}
 	for group, id := range idx.Pools {
 		a, ok := body.Proxies[group]
@@ -55,6 +60,14 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 			continue
 		}
 		groups[id] = group
+		if names := idx.Variants[id]; len(names) > 0 {
+			variants[id] = map[string]health{}
+			for member, name := range names {
+				if x, ok := byName[name]; ok {
+					variants[id][member] = x
+				}
+			}
+		}
 		now := idx.Nodes[a.Now]
 		for _, member := range idx.Members[id] {
 			if now != "" && member == now {
@@ -63,7 +76,7 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 			}
 		}
 	}
-	return map[string]any{"nodes": nodes, "selected": selected, "groups": groups}
+	return map[string]any{"per_pool": variants, "nodes": nodes, "selected": selected, "groups": groups}
 }
 func ReviewLive(idx compiler.ReviewIndex, q string, b []byte) map[string]any {
 	var body struct {

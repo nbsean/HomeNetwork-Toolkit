@@ -24,7 +24,7 @@ const NOW = '2026-01-01T00:00:00Z';
 const GEN = 'g4-20260101T000000Z-0000000a';
 const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
-  probe_scope: true, smart_toggle: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, service_routes: true, fast_recovery:true, dns_evidence:true, layered_rules:true, network_review:true, rule_inspection: true, inbound_quick: true, wg_native: true, sub_update: true, vps_discover: true, vps_nodes: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
+  probe_scope: true, smart_toggle: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, service_routes: true, fast_recovery:true, dns_evidence:true, rule_switches:true,business_rules:true, layered_rules:true, network_review:true, rule_inspection: true, inbound_quick: true, wg_native: true, sub_update: true, vps_discover: true, vps_nodes: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 // intent_get enums: the backend's closed value tables (subset used by the console forms)
 const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: ['memconservative', 'standard'],
   rule_profile: ['standard', 'no_adblock', 'minimal'], listener_modes: ['local', 'public'],
@@ -59,8 +59,13 @@ function fixtureIntent() {
     ] },
     nezha: { enabled: true, panel_ref: 'nz_panel', pat_ref: 'nz_pat', vps_whitelist: [7, 8] }
   });
+  if(scn.duplicateSukka){
+    d.rule_sets=[{id:'manual',behavior:'domain',format:'text',url:'https://ruleset.skk.moe/Clash/domainset/download.txt',interval_s:43200}];
+    d.custom_rules=[{type:'RULE-SET',value:'manual',target:'LOW_COST'}];
+  }
   if (scn.nezhaOff) d.nezha = { enabled: false, panel_ref: null, pat_ref: null, vps_whitelist: [] };
   if (scn.unusedNode) d.self_nodes.push({id:'n3',region:'HK',mode:'direct',via:null,node_ref:'node_n3',label:'QA unused'});
+  if(scn.costFront)d[SUB][1].role='low_cost';
   if (scn.roleVia) d.self_nodes[1].via = { role: 'low_cost' }; // v1.6.0: adopted relay nodes use a front role
   if (scn.pins) {
     // A3: two relay nodes in one pool pinned to different relay regions
@@ -366,9 +371,9 @@ function homenet(method, p) {
       if (p.plan?.inspect) {
         const { rules, remove } = p.plan;
         if (remove) return env(method, { remaining: rules.length - remove.length, dns_changed: false });
-        return env(method, { ...(p.plan.compare?{moves:{"@ads":[42,12],openai:[19,20]},dns_changed:true}:{}),inspection: rules.map((x, i) => ({
+        return env(method, { sources:scn.duplicateSukka&&p.plan.business?{1:{index:1,provider:'sk_download',reason:'shared'}}:{},...(p.plan.compare?{exits:p.plan.business?{"part:downloads":["",p.plan.parts.downloads||"LOW_COST"],google:["PROXY","HQ_IP"]}:{},moves:{"@ads":[42,12],openai:[19,20]},dns_changed:true}:{}),inspection: rules.map((x, i) => ({
           index: i + 1, kind: x.disabled ? 'disabled' : x.value === 'api.example.invalid' ? 'conflict' : 'none',
-          matches: x.disabled ? [] : [{ service: 'google-gemini', target: 'AI', count: 2,full:!!p.plan.layered }]
+          matches: x.disabled ? [] : [{ service: 'google-gemini', target: 'AI', earlier:x.priority!=='force', count: 2,full:!!p.plan.layered }]
         })) });
       }
       if (p.plan) {

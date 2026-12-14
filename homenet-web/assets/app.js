@@ -829,7 +829,11 @@
               openAttribution(snap.result);
             } else {
               S.lastFailure = null;
-              if (snap.state === 'ok') toast('已应用 ' + cand);
+              if (snap.state === 'ok') {
+                const info = snap.result || {};
+                const note = info.network_state === 'restricted' ? '专用组仍拒绝或未确认，已保留断联策略' : '';
+                toast(['已应用 ' + cand, note, info.source_issue].filter(Boolean).join(' · '));
+              }
               else if (snap.reason && REASON_ZH[snap.reason]) openModal('应用未成功 · 需要人工处理',
                 '<div class="notice red"><span><strong>' + esc(snap.result_code || snap.state) + '</strong>：' + esc(reasonText(snap.reason)) + '</span></div>' +
                 '<div class="field-hint" style="margin-top:8px;">未完成事务的记录已保留，可在「维护与同步 → 快照与回滚」中重试回滚。</div>',
@@ -851,8 +855,10 @@
 
   function openAttribution(f) {
     const a = f.attribution;
-    openModal('应用失败 · 已自动恢复',
-      '<div class="notice red" style="margin-bottom:12px;"><span>候选代际 <span class="mono">' + esc(f.candidate) + '</span> 未通过健康检查，路由器已自动恢复到 <span class="mono">' + esc(f.restored_generation) + '</span>。现网当前可用；你的草稿已保留。</span></div>' +
+    const status = f.network_state === 'verified' ? '日常出口和 DNS 已验证。' :
+      f.network_state === 'restricted' ? '日常出口和 DNS 已验证，专用组仍拒绝或未确认。' : '尚未确认网络恢复，请检查出口和 DNS。';
+    openModal('应用失败 · 已退回上次配置',
+      '<div class="notice red" style="margin-bottom:12px;"><span>已退回上次配置。' + esc(status) + '你的草稿已保留。</span></div>' +
       '<div class="card-sub" style="margin-bottom:8px;font-weight:600;color:var(--text-2);">失败归因</div>' +
       '<div class="attr-grid" style="margin-bottom:14px;">' +
         '<span>失败阶段</span><span class="mono">' + esc(a.stage) + '</span>' +

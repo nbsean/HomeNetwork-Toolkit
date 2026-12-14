@@ -152,8 +152,17 @@ func engineAction(run func(context.Context, *txn.Engine) int) task.Action {
 		}
 		// B4 (Contract v2): warn codes of the sync/apply generation, and the
 		// structured attribution of a recovered apply.
-		if e.WarnCodes != nil {
+		if e.WarnCodes != nil || e.NetworkState != "" || e.NetworkIssue != "" {
 			res.Data = map[string]any{"warn_codes": e.WarnCodes}
+			if e.NetworkState != "" {
+				res.Data["network_state"] = e.NetworkState
+			}
+			if e.NetworkIssue != "" {
+				res.Data["network_issue"] = e.NetworkIssue
+			}
+			if e.SourceIssue != "" {
+				res.Data["source_issue"] = e.SourceIssue
+			}
 			if code == txn.ExitRestored && e.Attribution != nil {
 				res.Data["attribution"] = e.Attribution
 			}

@@ -68,7 +68,7 @@ func CompileEnv(md Mode, skeleton []byte, env Env) (Validated, error) {
 	m := p.build()
 	m.customSets = customSetBehaviors(doc)
 	rules := p.rules(doc, personalList(doc, md.Vault))
-	m.setRules(rules, len(asMap(doc["service_routes"])) > 0)
+	m.setRules(rules, len(activeRoutes(doc)) > 0)
 	block, bf := inboundBlock(doc, md.Vault, env, m)
 	if hasFail(bf) {
 		return Validated{}, &CompileError{bf}
@@ -192,7 +192,7 @@ func recheckDNS(text []byte, exp expect, want []string, subs map[string][]string
 	if !subRulesEqual(m.subRules, subs) {
 		fs = append(fs, Finding{"i5_rules_drift", sevFail, "sub-rules"})
 	}
-	if dns != nil && (dnsSig(m.dns) != dnsSig(*dns) || !sameList(m.dns.proxyServer, dns.proxyServer)) {
+	if dns != nil && (!sameDNS(m.dns, *dns) || !sameList(m.dns.proxyServer, dns.proxyServer)) {
 		fs = append(fs, Finding{"i5_dns_drift", sevFail, "dns"})
 	}
 	for i := range fs {

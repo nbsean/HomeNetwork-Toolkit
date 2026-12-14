@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"slices"
 	"strings"
 )
 
@@ -33,10 +34,11 @@ type Finding struct {
 }
 
 type group struct {
-	name, typ  string
-	proxies    []string
-	use        []string
-	includeAll bool
+	name, typ     string
+	proxies       []string
+	use           []string
+	includeAll    bool
+	emptyFallback string
 }
 
 // proxyNode: tlsBypass is set by the re-parse only (v1.3 B2 audit rule
@@ -56,6 +58,7 @@ type provider struct {
 // model is the structural view of one v4 config: no credential ever lives
 // here (proxies keep only name and dialer-proxy).
 type model struct {
+	dnsVia    map[string]string
 	groups    []group
 	gidx      map[string]int
 	proxies   []proxyNode
@@ -88,13 +91,15 @@ func (m *model) addProxy(p proxyNode) {
 
 // expect is what the intent demands of the sensitive groups.
 type expect struct {
-	sensitive map[string]bool // group name -> fail_closed
+	strictFront []string
+	dnsVia      map[string]string
+	sensitive   map[string]bool // group name -> fail_closed
 }
 
-// isFrontend reports membership of the frontend set F: the two relay
+// isFrontend reports membership of the frontend set F: the relay
 // frontends, the global fallback and every pure subscription group.
 func isFrontend(name string) bool {
-	if name == gStd || name == gLow || name == gGlobal || strings.HasPrefix(name, subGroupPrefix) || strings.HasSuffix(name, backupSuffix) {
+	if name == gStd || name == gLow || name == gLowOnly || name == gGlobal || strings.HasPrefix(name, subGroupPrefix) || strings.HasSuffix(name, backupSuffix) {
 		return true
 	}
 	return regionGroupID(name) != ""
@@ -311,6 +316,23 @@ func (c *checker) acyclic() {
 // frontends is I-2: nothing reachable from F may be a self node, a self
 // group or a self provider.
 func (c *checker) frontends() {
+	if want := c.exp.strictFront; want != nil {
+		i, ok := c.m.gidx[gLowOnly]
+		if !ok || len(want) < 2 || c.m.groups[i].typ != "fallback" || len(c.m.groups[i].use) != 0 || !slices.Equal(c.m.groups[i].proxies, want) {
+			c.add("i2_strict_front", sevFail, "groups."+gLowOnly)
+		}
+		for _, name := range want[1:] {
+			i, ok := c.m.gidx[name]
+			if !ok {
+				c.add("i2_strict_front", sevFail, "groups."+name)
+				continue
+			}
+			g := c.m.groups[i]
+			if len(g.proxies) != 0 || len(g.use) != 1 || g.use[0] != providerPrefix+strings.TrimPrefix(name, subGroupPrefix) || g.emptyFallback != "REJECT" {
+				c.add("i2_strict_front", sevFail, "groups."+name)
+			}
+		}
+	}
 	for _, g := range c.m.groups {
 		if !isFrontend(g.name) {
 			continue
@@ -329,6 +351,8 @@ func (c *checker) relays() {
 	for _, p := range c.m.proxies {
 		relay := strings.Contains(p.name, "-Self-Relay-")
 		switch {
+		case strings.HasSuffix(p.name, "~low_cost_only") && p.dialer != gLowOnly:
+			c.add("i3_relay_dialer", sevFail, "proxies."+p.name)
 		case relay && (p.dialer == "" || !isFrontend(p.dialer)):
 			c.add("i3_relay_dialer", sevFail, "proxies."+p.name)
 		case !relay && p.dialer != "":
@@ -354,7 +378,7 @@ func (c *checker) sensitive() {
 			c.add("sensitive_"+sensitiveKey(name)+"_relaxed", sevWarn, "groups."+name)
 			continue
 		}
-		if g.typ != "fallback" || len(g.proxies) == 0 || g.proxies[len(g.proxies)-1] != "REJECT" {
+		if g.typ != "fallback" || len(g.proxies) == 0 || g.proxies[0] != "REJECT" || slices.Contains(g.proxies[1:], "REJECT") {
 			c.add("i4_sensitive_shape", sevFail, "groups."+name)
 		}
 		for x := range r {

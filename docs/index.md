@@ -13,6 +13,9 @@ hero:
       text: 控制台指南
       link: /homenet-web
     - theme: alt
+      text: 分流与 DNS（开发版）
+      link: /homenet-web#按需启用规则
+    - theme: alt
       text: 下载最新版本
       link: https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest
 

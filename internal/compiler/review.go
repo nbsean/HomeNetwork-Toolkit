@@ -170,13 +170,15 @@ func (q *RouteReview) lookup(ctx context.Context, doc map[string]any, rows []ins
 		}
 		if doc != nil && !ip && (f[0] == "DOMAIN" || f[0] == "DOMAIN-SUFFIX") && asMap(doc["general"])["layered_rules"] == true && r.target != "REJECT" {
 			q.DNS = q.Target
-			if dnsDirectFirst[r.target] {
+			if via := customDNS(doc)[r.text]; via != "" {
+				q.DNS = inspectTarget(via)
+			} else if dnsDirectFirst[r.target] {
 				q.DNS = "DIRECT"
 			}
 		}
 		if doc != nil && !ip && f[0] == "RULE-SET" {
-			m := model{customSets: customSetBehaviors(doc)}
-			m.setRules(newPlan(doc).rules(doc, ""), len(asMap(doc["service_routes"])) > 0)
+			m := model{dnsVia: customDNS(doc), customSets: customSetBehaviors(doc)}
+			m.setRules(newPlan(doc).rules(doc, ""), len(activeRoutes(doc)) > 0)
 			for _, d := range m.dns.policy {
 				if !strings.HasPrefix(d.key, "rule-set:") || !strings.Contains(","+strings.TrimPrefix(d.key, "rule-set:")+",", ","+f[1]+",") || len(d.vals) == 0 {
 					continue
@@ -199,20 +201,28 @@ func (q *RouteReview) lookup(ctx context.Context, doc map[string]any, rows []ins
 type ReviewIndex struct {
 	Nodes, Fronts, Pools, Targets map[string]string
 	Members                       map[string][]string
+	Variants                      map[string]map[string]string
 }
 
 func IndexForReview(doc map[string]any) ReviewIndex {
 	p := newPlan(doc)
-	x := ReviewIndex{map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}, map[string][]string{}}
+	x := ReviewIndex{map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}, map[string][]string{}, map[string]map[string]string{}}
 	for _, n := range p.nodes {
-		x.Nodes[n.name] = n.id
-		x.Fronts[n.id] = n.dialer
+		id, _, _ := strings.Cut(n.id, "~")
+		x.Nodes[n.name] = id
+		x.Fronts[n.name] = n.dialer
 	}
 	for _, pool := range p.pools {
 		id := asStr(pool["id"])
 		x.Pools[poolGroupPrefix+id] = id
 		for _, v := range asList(pool["members"]) {
 			x.Members[id] = append(x.Members[id], asStr(v))
+			if pool["front"] != nil {
+				if x.Variants[id] == nil {
+					x.Variants[id] = map[string]string{}
+				}
+				x.Variants[id][asStr(v)] = p.nodeName(poolMember(pool, asStr(v), p.nodes))
+			}
 		}
 	}
 	for k, v := range customTargets {

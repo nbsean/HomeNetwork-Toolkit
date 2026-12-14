@@ -81,17 +81,31 @@ func (e *Engine) syncV4(ctx context.Context, md compiler.Mode) int {
 	if err != nil {
 		return e.fail("未找到 v4 骨架文件: " + compiler.SkeletonPath())
 	}
+	coreOK := isExecutable(e.Env.CoreBin)
+	var slot *os.File
+	if coreOK {
+		slot, err = e.coreSlot(ctx)
+		if err != nil {
+			return e.fail("内核探测无法取得资源锁，现有配置未变")
+		}
+	}
 	probe := runtime.SyncFeatureProbe(e.Env.CoreBin, e.DryRun)
 	probeCtx, stopProbe := watchPrecheck(ctx, readPressure)
 	if probeCtx.Err() != nil {
+		if slot != nil {
+			slot.Close()
+		}
 		stopProbe()
-		return e.fail("内存余量不足，取消本次内核探测")
+		return e.fail("内存余量不足，取消本次内核探测" + pressureDetail(probeCtx))
 	}
-	env, err := runtime.CompileEnvProbe(probeCtx, e.runner(), probe, md, e.Env.CoreBin, isExecutable(e.Env.CoreBin), e.Warn)
+	env, err := runtime.CompileEnvProbe(probeCtx, e.runner(), probe, md, e.Env.CoreBin, coreOK, e.Warn)
+	if slot != nil {
+		slot.Close()
+	}
 	probeErr := probeCtx.Err()
 	stopProbe()
 	if probeErr != nil {
-		return e.fail("内核探测已取消，现有配置未变")
+		return e.fail("内核探测已取消，现有配置未变" + pressureDetail(probeCtx))
 	}
 	if err != nil {
 		return e.fail("v4 编译未通过: inbound_router_addrs@inbound（无法只读获取路由器自身地址，拒绝生成外部回连入站）")

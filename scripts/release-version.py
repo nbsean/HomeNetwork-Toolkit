@@ -179,6 +179,36 @@ def pack_web(groups):
             + "})(globalThis);\n").encode()
 
 
+def verify_business_sources():
+    """Check public provider formats without bundling the downloaded lists."""
+    source = (ROOT / "internal/compiler/business.go").read_text(encoding="utf-8")
+    base = "https://ruleset.skk.moe/Clash/"
+    rows = re.findall(r'"(sk_[a-z_]+)":\s+\{"(domain|classical)", "([a-z_/]+)"\}', source)
+    required = {"sk_download", "sk_download_extra", "sk_apple", "sk_microsoft", "sk_reject"}
+    if (len(rows) != len(required) or {k for k, _, _ in rows} != required
+            or f'const sukkaBase = "{base}"' not in source):
+        raise SystemExit("Review business provider catalog")
+    for name, behavior, path in rows:
+        raw = fetch(base + path + ".txt").decode("utf-8-sig")
+        count = 0
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if behavior == "classical":
+                kind, _, line = line.partition(",")
+                if kind not in ("DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-WILDCARD"):
+                    raise SystemExit(f"Non-domain predicate in {name}")
+            if not line or re.search(r'[\s,<>]', line):
+                raise SystemExit(f"Invalid domain entry in {name}")
+            count += 1
+        if count < 2:
+            raise SystemExit(f"Empty or incomplete business provider: {name}")
+    steam = fetch("https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/steam@cn.mrs")
+    if len(steam) < 16 or not steam.startswith(bytes.fromhex("28b52ffd")):
+        raise SystemExit("Invalid Steam China MRS header")
+
+
 def service_files(refresh):
     """Refresh from a single revision, or reproduce the reviewed revision."""
     lock = json.loads((ROOT / LOCK).read_bytes())
@@ -302,6 +332,7 @@ def main():
     assets = {}
     if args.write or args.check_services:
         assets.update(service_files(args.write))
+        verify_business_sources()
     else:
         # Tag builds stay offline. Full regeneration belongs to the preparation PR.
         lock = json.loads((ROOT / LOCK).read_bytes())
