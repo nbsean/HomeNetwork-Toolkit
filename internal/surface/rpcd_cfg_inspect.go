@@ -48,11 +48,18 @@ func inspectPlan(plan map[string]any) map[string]any {
 		}
 	}
 	dir := cfgDir()
+	stable, err := intent.ReadFence(dir)
+	if err != nil {
+		return cfgErr("E_RECOVERY_REQUIRED")
+	}
 	st, code := loadVault(dir)
 	if code != "" {
 		return cfgErr(code)
 	}
 	l, err := intent.Load(dir, st)
+	if !stable() {
+		return cfgErr(codeBusy)
+	}
 	rules, ok := plan["rules"].([]any)
 	if err != nil || !l.Valid || !ok {
 		return cfgErr(codeInvalidParam)

@@ -169,7 +169,7 @@
         H.onClick('qRetry', quickEntry);
         options();
         H.onClick('qSave', async () => {
-          const btn = $('qSave'), m = mode(), host = $('qHost').value;
+          const m = mode(), host = $('qHost').value;
           const register = m.local && !net.registered?.[host];
           if (!host || (register && !$('qConsent').checked) || draft !== S.draft || ib.listeners.length >= 4) return;
           let n = 1;
@@ -183,28 +183,24 @@
           if (add && draft.tunnelIDs.length + ib.listeners.filter(l => l.quickCIDR).length >= 16) {
             $('qError').textContent = '隧道数量已达上限'; return;
           }
-          btn.disabled = true;
-          try {
+          await H.withSave('qSave', async current => {
             const view = await createEntry(rule, host);
-            if (!btn.isConnected || draft !== S.draft) return;
+            if (!current()) return;
             if (register) view.quickCIDR = cidr;
             ib.listeners.push(view);
             if (enable) ib.enabled = true;
             closeModal(); render(); toast('已添加入口（草稿），检查并生效后启用');
-          } catch (err) {
-            if (btn.isConnected) { btn.disabled = false; showError(err); }
-          }
+          });
         });
       });
   }
 
   async function createEntry(rule, host) {
     const ref = freeRef('ep_' + rule.id);
-    await H.api.mutate('secret_set', { ref, type: 'endpoint', fields: { host } });
     rule.endpoint_ref = ref;
     rule.cred_ref = freeRef('in_' + rule.id);
-    await H.api.mutate('inbound_rotate', { ref: rule.cred_ref, protocol: rule.protocol });
-    S.secrets = (await H.api.query('secret_list')).items || S.secrets;
+    await H.api.saveSecrets([{ ref, type: 'endpoint', fields: { host } }], { ref: rule.cred_ref, protocol: rule.protocol });
+    try { S.secrets = (await H.api.query('secret_list')).items || S.secrets; } catch (_) { /* metadata only */ }
     return Api.listenerView(rule, r => S.secrets.find(s => s.ref === r)?.host_masked || '');
   }
 
@@ -262,7 +258,7 @@
           $('lnw6').style.display = $('lnw7').style.display = p === 'vless-reality' ? '' : 'none';
         };
         $('ln2').addEventListener('change', sync); sync();
-        H.onClick('lnSave', () => saveListener(idx, raw, spec).catch((err) => { $('lnSave').disabled = false; showError(err); }));
+        H.onClick('lnSave', () => saveListener(idx, raw, spec));
       },
       () => { ['lnCert', 'lnKey', 'lnEpHost', 'lnEpPort'].forEach(id => { const el = $(id); if (el) el.value = ''; }); });
   }
@@ -285,40 +281,46 @@
     if (needCert && (!!cert !== !!key || (!cert && !raw.cert_ref))) { certE.style.display = ''; certE.textContent = '该协议需要证书与私钥（两项都填）'; return null; }
     const epHost = $('lnEpHost').value.trim(), epPort = $('lnEpPort').value.trim(), epE = $('lnEpE');
     epE.style.display = 'none';
-    if ((epPort && !epHost && !raw.endpoint_ref) || (epPort && !/^[0-9]{1,5}$/.test(epPort))) { epE.style.display = ''; epE.textContent = '请先填写主机名；端口为 1–65535'; return null; }
+    if ((epHost && !H.validHost(epHost)) || $('lnEpPort').validity.badInput || (epPort && (!epHost || !H.validPort(epPort)))) { epE.style.display = ''; epE.textContent = '请先填写主机名；端口为 1–65535'; return null; }
 
-    $('lnSave').disabled = true;
     const out = clone(raw);
     const put = (k, val, dflt) => { if (val === dflt && !(k in raw)) delete out[k]; else out[k] = val; };
     out.id = v.id; out.mode = v.mode; out.protocol = v.protocol; out.listen = v.listen; out.port = v.port;
     put('route_mode', v.route_mode, 'split_isolated');
-    if (needCert && cert) {
-      const ref = raw.cert_ref || freeRef('cert_' + v.id);
-      await H.api.mutate('secret_set', { ref: ref, type: 'pem_pair', fields: { cert: cert, key: key } });
-      out.cert_ref = ref;
-    }
-    if (!needCert) delete out.cert_ref;
-    if (epHost) {
-      const ref = raw.endpoint_ref || freeRef('ep_' + v.id), fields = { host: epHost };
-      if (epPort) fields.external_port = epPort;
-      await H.api.mutate('secret_set', { ref: ref, type: 'endpoint', fields: fields });
-      out.endpoint_ref = ref;
-    }
-    if (reality && v.reality_dest) out.reality_dest = v.reality_dest; else delete out.reality_dest;
-    if (reality && v.reality_server_names.length) out.reality_server_names = v.reality_server_names; else delete out.reality_server_names;
-    if (isNew || v.protocol !== raw.protocol || !raw.cred_ref) {
-      const ref = freeRef('in_' + v.id);
-      await H.api.mutate('inbound_rotate', { ref: ref, protocol: v.protocol });
-      out.cred_ref = ref;
-    }
-    ['lnCert', 'lnKey', 'lnEpHost', 'lnEpPort'].forEach(id => { $(id).value = ''; });
-    try { S.secrets = (await H.api.query('secret_list')).items || S.secrets; } catch (_) { /* masked hosts refresh on next load */ }
-    const hostOf = (r) => (S.secrets.find(s => s.ref === r) || {}).host_masked || '';
-    const view = Api.listenerView(out, hostOf);
-    if (!isNew && ib.listeners[idx].quickCIDR && out.listen === raw.listen) view.quickCIDR = ib.listeners[idx].quickCIDR;
-    if (isNew) ib.listeners.push(view); else ib.listeners[idx] = view;
-    closeModal(); render();
-    toast(isNew ? '已添加入口（草稿），检查并生效后启用' : '已修改入口（草稿）');
+    await H.withSave('lnSave', async current => {
+      const items = [];
+      let rotate;
+      if (needCert && cert) {
+        const ref = raw.cert_ref || freeRef('cert_' + v.id);
+        items.push({ ref: ref, type: 'pem_pair', fields: { cert: cert, key: key } });
+        out.cert_ref = ref;
+      }
+      if (!needCert) delete out.cert_ref;
+      if (epHost) {
+        const ref = raw.endpoint_ref || freeRef('ep_' + v.id), fields = { host: epHost };
+        if (epPort) fields.external_port = epPort;
+        items.push({ ref: ref, type: 'endpoint', fields: fields });
+        out.endpoint_ref = ref;
+      }
+      if (reality && v.reality_dest) out.reality_dest = v.reality_dest; else delete out.reality_dest;
+      if (reality && v.reality_server_names.length) out.reality_server_names = v.reality_server_names; else delete out.reality_server_names;
+      if (isNew || v.protocol !== raw.protocol || !raw.cred_ref) {
+        const ref = freeRef('in_' + v.id);
+        rotate = { ref, protocol: v.protocol };
+        out.cred_ref = ref;
+      }
+      await H.api.saveSecrets(items, rotate);
+      if (!current()) return;
+      ['lnCert', 'lnKey', 'lnEpHost', 'lnEpPort'].forEach(id => { $(id).value = ''; });
+      try { S.secrets = (await H.api.query('secret_list')).items || S.secrets; } catch (_) { /* masked hosts refresh on next load */ }
+      if (!current()) return;
+      const hostOf = (r) => (S.secrets.find(s => s.ref === r) || {}).host_masked || '';
+      const view = Api.listenerView(out, hostOf);
+      if (!isNew && ib.listeners[idx].quickCIDR && out.listen === raw.listen) view.quickCIDR = ib.listeners[idx].quickCIDR;
+      if (isNew) ib.listeners.push(view); else ib.listeners[idx] = view;
+      closeModal(); render();
+      toast(isNew ? '已添加入口（草稿），检查并生效后启用' : '已修改入口（草稿）');
+    });
   }
 
   function clientOptions(b, state) {

@@ -11,6 +11,7 @@ internal/compiler/service_revision.txt text eol=lf
 internal/intent/service_names.txt text eol=lf
 internal/intent/service_families.txt text eol=lf
 scripts/service-families.lock.json text eol=lf
+scripts/doc-features.json text eol=lf
 homenet text eol=lf
 *.yaml text eol=lf
 *.yml text eol=lf
@@ -19,4 +20,5 @@ homenet text eol=lf
 .gitignore text eol=lf
 *.ts text eol=lf
 
+packaging/homenet/recover.init text eol=lf
 packaging/homenet-access/** text eol=lf

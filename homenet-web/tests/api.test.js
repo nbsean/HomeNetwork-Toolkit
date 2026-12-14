@@ -357,26 +357,26 @@ test('adapter: a relay pool reached by front role carries viaRole (v1.6.0 adopti
   assert.deepStrictEqual(v.self_pools.map((p) => [p.id, p.via, p.viaRole || '']), [['land', 'role:standard', 'standard'], ['land_low', 'role:low_cost', 'low_cost'], ['mix', '', ''], ['up', 's1', '']]);
 });
 
-test('v2.0.0 fresh setup: createIntent writes revision 0 with one standard subscription', async () => {
+test('v2.0.0 fresh setup: createIntent atomically initializes with one standard subscription', async () => {
   const Api = load();
   let sent = null;
   const u = fakeUbus((sid, obj, m, params) => {
     if (obj === 'session') return OK({ ubus_rpc_session: 'S1' });
-    if (m === 'intent_set') { sent = params; return H({ ok: true, revision: 1 }); }
+    if (m === 'secret_batch') { sent = params; return H({ ok: true, revision: 1 }); }
     return { result: [3] };
   });
   const api = Api.createApiClient(Api.createRpcTransport({ fetch: u.fetch }), {});
   await api.login('root', 'pw');
-  const r = await api.createIntent({ id: 'sub_a', ref: 'sub_a_url', label: 'Home' });
+  const r = await api.createIntent({ id: 'sub_a', ref: 'sub_a_url', label: 'Home', url: 'https://test.example.invalid/sub' });
   assert.strictEqual(r.revision, 1);
-  assert.strictEqual(sent.base_revision, 0);
-  assert.strictEqual(sent.intent.schema_version, 1);
-  const subs = Object.keys(sent.intent).filter(k => k !== 'schema_version');
+  assert.deepStrictEqual(sent.items, [{ref:'sub_a_url',type:'url',value:'https://test.example.invalid/sub'}]);
+  assert.strictEqual(sent.initial.schema_version, 1);
+  const subs = Object.keys(sent.initial).filter(k => k !== 'schema_version');
   assert.strictEqual(subs.length, 1);
-  const list = sent.intent[subs[0]];
+  const list = sent.initial[subs[0]];
   assert.strictEqual(list.length, 1);
   assert.deepStrictEqual(JSON.parse(JSON.stringify(list[0])), { id: 'sub_a', role: 'standard', priority: 1, subscription_ref: 'sub_a_url', label: 'Home' });
-  assert.ok(!JSON.stringify(sent).includes('https://'), 'the URL never travels with the intent');
+  assert.ok(!JSON.stringify(sent.initial).includes('https://'), 'the URL never enters the intent document');
 });
 
 test('v2.1.0 adapter: rule sets round-trip (inline url or vault ref) and relay via auto / region', () => {
@@ -519,4 +519,26 @@ test('Concurrent status reads share a request without retaining a stale response
   assert.strictEqual(count,1);
   await api.getStatus();
   assert.strictEqual(count,2);
+});
+
+test('getIntent reuses metadata from the same snapshot; only absent metadata needs another read', async () => {
+  const Api = load();
+  let extra = 0;
+  const items = [{ ref: 'sub_main', type: 'url', configured: true, fingerprint: '11112222' }];
+  let meta = items;
+  const u = fakeUbus((sid, obj, m) => {
+    if (obj === 'session') return OK({ ubus_rpc_session: 'S1' });
+    if (m === 'intent_get') return H({ ok: true, revision: 3, intent: {}, secrets_meta: meta });
+    if (m === 'secret_list') { extra++; return H({ ok: true, secrets: items }); }
+    return { result: [3] };
+  });
+  const api = Api.createApiClient(Api.createRpcTransport({ fetch: u.fetch }), {});
+  await api.login('root', 'pw');
+  assert.strictEqual((await api.getIntent()).secrets.items[0].fp, '11112222');
+  meta = [];
+  assert.strictEqual((await api.getIntent()).secrets.items.length, 0);
+  assert.strictEqual(extra, 0);
+  meta = undefined;
+  assert.strictEqual((await api.getIntent()).secrets.items[0].ref, 'sub_main');
+  assert.strictEqual(extra, 1);
 });

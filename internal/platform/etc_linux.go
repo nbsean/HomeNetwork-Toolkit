@@ -43,8 +43,12 @@ func TryLockFileNoFollow(path string) (*os.File, error) {
 	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
 		f.Close()
 		return nil, ErrNotRegular
+	} else if st.Mode() != 0o600 {
+		if err := f.Chmod(0o600); err != nil {
+			f.Close()
+			return nil, err
+		}
 	}
-	_ = f.Chmod(0o600)
 	if err := flockExclusiveNB(f); err != nil {
 		f.Close()
 		return nil, err

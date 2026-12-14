@@ -6,14 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
 
-	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/nezha"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 )
@@ -173,11 +171,14 @@ func TestNezhaImportWritesSecretsThenIntent(t *testing.T) {
 			t.Fatalf("import touched %s", p)
 		}
 	}
-	// re-import is idempotent (same id replaced, revision bumps)
+	// Identical imports do not advance the revision. Adding jp1 still does.
+	if again := b.ok("nezha_import", map[string]any{"vps_id": 7, "nodes": []any{"jp2"}}); again["revision"] != float64(2) {
+		t.Fatal("unchanged import advanced revision")
+	}
 	b.ok("nezha_import", map[string]any{"vps_id": 7})
 	g := b.ok("intent_get", map[string]any{})
 	nodes := g["intent"].(map[string]any)["self_nodes"].([]any)
-	if len(nodes) != 3 {
+	if len(nodes) != 3 || g["revision"] != float64(3) {
 		t.Fatalf("self_nodes %d", len(nodes))
 	}
 }
@@ -219,27 +220,23 @@ func TestNezhaImportBusyUnderCfgLock(t *testing.T) {
 	}
 }
 
-// In-process: the intent write fails after secrets.yaml was written; the
-// vault is restored to its exact prior content within the same lock.
+// No eager vault write is allowed before the paired commit.
 func TestNezhaImportRollsBackSecretsWhenIntentWriteFails(t *testing.T) {
 	b := nzBox(t)
 	writeCachedExport(t, b.etc, 7, nzExport(t, 7, nzNode("jp1")))
 	t.Setenv("HOMENET_ETC", b.etc)
 	secBefore, _ := os.ReadFile(filepath.Join(b.etc, "secrets.yaml"))
 	docBefore, _ := os.ReadFile(filepath.Join(b.etc, "intent.json"))
-	var order []string
-	orig := nezhaSaveIntent
-	t.Cleanup(func() { nezhaSaveIntent = orig })
-	nezhaSaveIntent = func(dir string, doc map[string]any, rev int) error {
-		sec, _ := os.ReadFile(filepath.Join(dir, "secrets.yaml"))
-		if strings.Contains(string(sec), nezha.NodeID(7, "jp1")+":") {
-			order = append(order, "secrets-written-first")
-		}
-		return errors.New("disk full")
+	orig := saveNodePair
+	t.Cleanup(func() { saveNodePair = orig })
+	called := false
+	saveNodePair = func(tx *cfgTx, doc map[string]any, rev int) map[string]any {
+		_, called = tx.st.TypeOf(nezha.NodeID(7, "jp1"))
+		return cfgErr(codeInternal)
 	}
 	out := runNezhaImport(map[string]any{"vps_id": json.Number("7")})
-	if out["code"] != codeInternal || len(order) != 1 {
-		t.Fatalf("out %v order %v", out["code"], order)
+	if out["code"] != codeInternal || !called {
+		t.Fatalf("out %v called %v", out["code"], called)
 	}
 	secAfter, _ := os.ReadFile(filepath.Join(b.etc, "secrets.yaml"))
 	docAfter, _ := os.ReadFile(filepath.Join(b.etc, "intent.json"))
@@ -249,7 +246,7 @@ func TestNezhaImportRollsBackSecretsWhenIntentWriteFails(t *testing.T) {
 	if string(secAfter) != string(secBefore) {
 		t.Fatal("secrets.yaml differs from its prior content")
 	}
-	nezhaSaveIntent = intent.Save
+	saveNodePair = orig
 	if out := runNezhaImport(map[string]any{"vps_id": json.Number("7")}); out["revision"] != 2 {
 		t.Fatalf("retry after rollback: %v", out)
 	}

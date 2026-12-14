@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
@@ -54,7 +55,17 @@ type Config struct {
 var ErrNotConfigured = errors.New("nezha not configured")
 
 // LoadConfig resolves the intent section and its two credentials.
-func LoadConfig(etc string) (Config, error) {
+func LoadConfig(etc string) (cfg Config, failure error) {
+	stable, e := intent.ReadFence(etc)
+	if e != nil {
+		return Config{}, e
+	}
+	defer func() {
+		if !stable() {
+			cfg = Config{}
+			failure = platform.ErrLocked
+		}
+	}()
 	st, err := vault.Load(etc)
 	if err != nil {
 		return Config{}, ErrNotConfigured

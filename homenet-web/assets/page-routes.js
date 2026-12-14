@@ -1083,11 +1083,11 @@
     }));
   }
   /* saves one set: a public URL inline, a private one via secret_set (ref rs_<id>) */
-  async function putRuleSet(d, i, id, url, beh, fmt, target, label, priv, late) {
+  function putRuleSet(items, d, i, id, url, beh, fmt, target, label, priv, late) {
     const cur = i >= 0 ? d.rule_sets[i] : null;
     const s = { id: id, label: label, behavior: beh, format: fmt, url: '', url_ref: '', interval_s: cur ? cur.interval_s : 0, host: '' };
     if (url) {
-      if (priv) { await H.api.mutate('secret_set', { ref: 'rs_' + id, type: 'url', value: url }); s.url_ref = 'rs_' + id; }
+      if (priv) { items.push({ ref: 'rs_' + id, type: 'url', value: url }); s.url_ref = 'rs_' + id; }
       else s.url = url;
       s.host = (/^https:\/\/([^\/?#:]+)/.exec(url) || [])[1] || '';
     } else if (cur) { s.url = cur.url; s.url_ref = cur.url_ref; s.host = cur.host; }
@@ -1100,6 +1100,14 @@
     if(d.general.layered_rules)n.priority=typeof late==='string'?late:late?'extra':'normal';
     else if(late)n.late=true;
     if(!r){if(beh==='ipcidr')n.no_resolve=true;d.custom_rules.push(n);}
+  }
+  function stagedSets(d) {
+    return { general: d.general, rule_sets: d.rule_sets.slice(), custom_rules: (d.custom_rules || []).map(r => ({ ...r })) };
+  }
+  function commitSets(d, next) {
+    d.rule_sets = next.rule_sets;
+    d.custom_rules = next.custom_rules;
+    closeModal(); render();
   }
   function openRuleSet(i) {
     const d = S.draft;
@@ -1125,12 +1133,16 @@
           if (!cur && !$('rsId').value) $('rsId').value = (u.replace(/[?#].*$/, '').split('/').pop() || '').toLowerCase().replace(/\.[a-z]+$/, '').replace(/[^a-z0-9]+/g, '_').replace(/^[^a-z]+/, '').slice(0, 32); });
         H.onClick('rsSave', async () => {
           const u = $('rsUrl').value.trim(), id = cur ? cur.id : $('rsId').value.trim();
-          let ok = fieldErr('rsUrl', !u && !cur ? '请输入链接' : (u && !/^https:\/\/[a-z0-9.-]+/i.test(u) ? '请输入以 https 开头的链接' : ''));
+          let ok = fieldErr('rsUrl', !u && !cur ? '请输入链接' : (u && !H.validSecretURL(u) ? '请输入以 https 开头的链接' : ''));
           ok = fieldErr('rsId', !/^[a-z][a-z0-9_]{0,31}$/.test(id) ? '格式不正确' : (!cur && d.rule_sets.some(s => s.id === id) ? '该标识已存在' : '')) && ok;
           if (!ok) return;
           const priv = $('rsPriv').checked || (u && rsPrivate(u));
-          try { await putRuleSet(d, i, id, u, $('rsBeh').value, $('rsFmt').value, $('rsTarget').value, $('rsLabel').value.trim(), priv, $('rsPriority')?.value || $('rsLate')?.checked); closeModal(); render(); }
-          catch (e) { showError(e); }
+          await H.withSave('rsSave', async current => {
+            const next = stagedSets(d), items = [];
+            putRuleSet(items, next, i, id, u, $('rsBeh').value, $('rsFmt').value, $('rsTarget').value, $('rsLabel').value.trim(), priv, $('rsPriority')?.value || $('rsLate')?.checked);
+            await H.api.saveSecrets(items);
+            if (current()) commitSets(d, next);
+          });
         });
       });
   }
@@ -1154,6 +1166,7 @@
             const ui = f.findIndex(x => x.toLowerCase().indexOf('https:') === 0);
             if (ui < 0) { errs.push((k + 1) + ': 缺少 https 链接'); return; }
             const u = f[ui], rest = f.filter((x, j) => j !== ui);
+            if (!H.validSecretURL(u)) { errs.push((k + 1) + ': 请输入以 https 开头的链接'); return; }
             const tg = rest.map(x => byText[x.toLowerCase()]).find(Boolean);
             if (!tg) { errs.push((k + 1) + ': 去向不正确'); return; }
             let id = rest.find(x => /^[a-z][a-z0-9_]{0,31}$/.test(x) && !byText[x.toLowerCase()]) || (u.replace(/[?#].*$/, '').split('/').pop() || 'set').toLowerCase().replace(/\.[a-z]+$/, '').replace(/[^a-z0-9]+/g, '_').replace(/^[^a-z]+/, '').slice(0, 32) || 'set';
@@ -1161,10 +1174,18 @@
             rows.push({ id: id, url: u, target: tg });
           });
           if (!fieldErr('rsBatch', errs.length ? errs.slice(0, 4).join('；') : (!rows.length ? '没有可导入的行' : (d.rule_sets.length + rows.length > 64 ? '超过 64 个规则集上限' : '')))) return;
-          try {
-            for (const r of rows) { const g = rsGuess(r.url); await putRuleSet(d, -1, r.id, r.url, g.behavior, g.format, r.target, '', rsPrivate(r.url), $('rsBatchPriority')?.value || ($('rsBatchLate')?.checked && r.target === 'REJECT')); }
-            closeModal(); toast('已导入 ' + rows.length + ' 个规则集到草稿'); render();
-          } catch (e) { showError(e); }
+          const priority = $('rsBatchPriority')?.value, late = $('rsBatchLate')?.checked;
+          await H.withSave('rsBatchSave', async current => {
+            const next = stagedSets(d), items = [];
+            for (const r of rows) {
+              const g = rsGuess(r.url);
+              putRuleSet(items, next, -1, r.id, r.url, g.behavior, g.format, r.target, '', rsPrivate(r.url), priority || (late && r.target === 'REJECT'));
+            }
+            await H.api.saveSecrets(items);
+            if (!current()) return;
+            commitSets(d, next);
+            toast('已导入 ' + rows.length + ' 个规则集到草稿');
+          });
         });
       });
   }
@@ -1735,20 +1756,20 @@
       H.saveButtons('apEditSave', '保存到草稿'),
       () => {
         H.onClick('apEditSave', async () => {
-          const url = $('apUrl').value.trim();
-          if (url && !fieldErr('apUrl', /^https?:\/\/[a-z0-9.-]+/i.test(url) ? '' : '请输入有效的订阅链接')) return;
-          $('apEditSave').disabled = true;
-          try {
+          const url = $('apUrl').value.trim(), label = $('apLabel').value.trim() || ap.id, role = $('apRole').value;
+          if (!fieldErr('apUrl', url && !H.validSecretURL(url) ? '请输入有效的订阅链接' : '')) return;
+          if (role !== ap.role && frontInUse(d, ap)) return toast('请先更换本池前置或地区流媒体出口');
+          await H.withSave('apEditSave', async current => {
             if (url) {
               await H.api.mutate('secret_set', { ref: ap.subscription_ref, type: 'url', value: url });
+              if (!current()) return;
               $('apUrl').value = '';
               try { S.secrets = (await H.api.query('secret_list')).items || S.secrets; } catch (_) { /* keep */ }
             }
-            ap.label = $('apLabel').value.trim() || ap.id;
-            if(ap.role!==$('apRole').value&&frontInUse(d,ap))return toast('请先更换本池前置或地区流媒体出口');
-            ap.role = $('apRole').value;
+            if (!current()) return;
+            Object.assign(ap, { label, role });
             closeModal(); render();
-          } catch (e) { $('apEditSave').disabled = false; showError(e); }
+          });
         });
       }, () => { const u = $('apUrl'); if (u) u.value = ''; });
   }
@@ -1768,16 +1789,18 @@
         H.onClick('apCancel', closeModal);
         H.onClick('apSave', async () => {
           const v = $('inpApUrl').value.trim();
-          if (!/^https?:\/\/[a-z0-9.-]+/i.test(v)) { const e = $('apErr'); e.style.display = 'block'; e.textContent = '请输入有效的订阅链接'; return; }
-          try {
+          if (!H.validSecretURL(v)) { const e = $('apErr'); e.style.display = 'block'; e.textContent = '请输入有效的订阅链接'; return; }
+          const label = $('inpApLabel').value.trim() || id;
+          await H.withSave('apSave', async current => {
             await H.api.mutate('secret_set', { ref: ref, type: 'url', value: v });
+            if (!current()) return;
             $('inpApUrl').value = '';
-            d.subs.push({ id: id, label: $('inpApLabel').value.trim() || id, priority: n + 1, role: 'standard', regions: [], subscription_ref: ref });
+            d.subs.push({ id: id, label, priority: n + 1, role: 'standard', regions: [], subscription_ref: ref });
             if (!d.sub_primary) d.sub_primary = id;
             closeModal();
             try { S.secrets = (await H.api.query('secret_list')).items || S.secrets; } catch (_) { /* keep */ }
             render();
-          } catch (e) { showError(e); }
+          });
         });
       });
   }

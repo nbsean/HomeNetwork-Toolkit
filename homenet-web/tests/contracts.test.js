@@ -179,7 +179,7 @@ test('mock transport: wire-shaped audit_v4, error codes and capability names', a
 const READS = {
   'status.schema.json': ['contract', 'contract_max', 'capabilities', 'runtime.state', 'runtime.uptime_seconds', 'memory.total_kb',
     'memory.available_kb', 'oom.state', 'oom.count', 'tx.pending_present', 'tx.generation_id', 'uci.core_type', 'data_refresh', 'homenet_version', 'env'],
-  'intent_get.schema.json': ['intent', 'revision', 'enums', 'contract_max'],
+  'intent_get.schema.json': ['intent', 'revision', 'enums', 'contract_max', 'config_recovery', 'secrets_meta'],
   'audit_v4.schema.json': ['mode', 'generation_id', 'pass', 'intent_drift', 'summary', 'summary.fail', 'summary.warn', 'findings[].code',
     'findings[].severity', 'findings[].path'],
   'render_report.schema.json': ['generation_id', 'can_apply', 'diff', 'findings[].code', 'findings[].severity'],

@@ -62,14 +62,19 @@ type cfgMethod struct {
 	run    func(p map[string]any) map[string]any
 }
 
+var secretParams = map[string]paramSpec{
+	"ref": {kindString, true}, "type": {kindString, true}, "value": {kindString, false}, "fields": {kindObject, false},
+}
+
 // cfgMethods is the fixed v4 method table.
 var cfgMethods = map[string]cfgMethod{
 	"intent_get":  {params: map[string]paramSpec{}, run: runIntentGet},
 	"secret_list": {params: map[string]paramSpec{}, run: runSecretList},
 	"intent_set": {write: true, run: runIntentSet, params: map[string]paramSpec{
 		"base_revision": {kindInt, true}, "intent": {kindObject, true}}},
-	"secret_set": {write: true, run: runSecretSet, params: map[string]paramSpec{
-		"ref": {kindString, true}, "type": {kindString, true}, "value": {kindString, false}, "fields": {kindObject, false}}},
+	"secret_set": {write: true, run: runSecretSet, params: secretParams},
+	"secret_batch": {write: true, run: runSecretBatch, params: map[string]paramSpec{
+		"items": {kindArray, true}, "rotate": {kindObject, false}, "initial": {kindObject, false}}},
 	"secret_delete": {write: true, run: runSecretDelete, params: map[string]paramSpec{"ref": {kindString, true}}},
 }
 
@@ -80,6 +85,7 @@ func cfgSignatures() map[string]any {
 		"intent_get": map[string]any{}, "secret_list": map[string]any{},
 		"intent_set":    map[string]any{"base_revision": 0, "intent": map[string]any{}},
 		"secret_set":    map[string]any{"ref": "string", "type": "string", "value": "string", "fields": map[string]any{}},
+		"secret_batch":  map[string]any{"items": []any{}, "rotate": map[string]any{}, "initial": map[string]any{}},
 		"secret_delete": map[string]any{"ref": "string"},
 	}
 }
@@ -152,18 +158,22 @@ func readCfgParams(r io.Reader, spec map[string]paramSpec) (map[string]any, bool
 		}
 		delete(m, rpcSessionKey)
 	}
+	return m, validParams(m, spec)
+}
+
+func validParams(m map[string]any, spec map[string]paramSpec) bool {
 	for k, v := range m {
 		ps, known := spec[k]
 		if !known || !kindOK(ps.kind, v) {
-			return nil, false
+			return false
 		}
 	}
 	for k, ps := range spec {
 		if _, has := m[k]; ps.required && !has {
-			return nil, false
+			return false
 		}
 	}
-	return m, true
+	return true
 }
 
 func kindOK(k paramKind, v any) bool {
@@ -362,6 +372,8 @@ func withCfgLock(fn func(dir string) map[string]any) map[string]any {
 	}
 	release, err := intent.Lock(dir)
 	switch {
+	case errors.Is(err, platform.ErrPair):
+		return cfgErr("E_RECOVERY_REQUIRED")
 	case errors.Is(err, platform.ErrLocked):
 		return cfgErr(codeBusy)
 	case err != nil:
@@ -391,8 +403,20 @@ type cfgView struct {
 }
 
 // readCfgView loads both files without writing anything.
-func readCfgView() cfgView {
+func readCfgView() (v cfgView) {
 	dir := cfgDir()
+	stable, err := intent.ReadFence(dir)
+	if errors.Is(err, platform.ErrLocked) {
+		return cfgView{Code: codeBusy}
+	}
+	if err != nil {
+		return cfgView{Code: "E_RECOVERY_REQUIRED"}
+	}
+	defer func() {
+		if !stable() {
+			v = cfgView{Code: codeBusy}
+		}
+	}()
 	st, code := loadVault(dir)
 	if code != "" {
 		return cfgView{Code: code}

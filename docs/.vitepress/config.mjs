@@ -61,6 +61,7 @@ export default defineConfig({
       {
         text: '参考与历史',
         items: [
+          { text: '旧版迁移与恢复', link: '/legacy-migration' },
           { text: '历史记录与边界说明', link: '/ROADMAP' }
         ]
       }

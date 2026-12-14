@@ -73,13 +73,14 @@
           const miss = [['server', 1], ['port', 1]].concat(NODE_FORM[proto].map(x => [x[0], x[2]])).filter(x => x[1] && !f[x[0]]);
           if (miss.length || !c.ok) { $('nfErr').innerHTML = '<div class="field-err">' + (miss.length ? '请填写必填字段' : 'CA 指纹格式不正确') + '</div>'; return; }
           if (c.raw && pinProtos.indexOf(proto) >= 0) f.ca_sha256 = c.raw;
-          try {
+          await H.withSave('nfSave', async current => {
             await H.api.mutate('secret_set', { ref: $('caRef').value, type: 'node', fields: f });
+            if (!current()) return;
             closeModal();
             toast('节点凭据已保存（只写，不回显）');
             try { S.secrets = (await H.api.query('secret_list')).items || S.secrets; } catch (_) { /* keep */ }
             render();
-          } catch (e) { $('nfErr').innerHTML = errNotice(e); }
+          }, e => { $('nfErr').innerHTML = errNotice(e); });
         });
       }, () => { H.all('#modalBody input').forEach(i => { i.value = ''; }); });
   }
@@ -149,16 +150,15 @@
           const bad = pr.err || (used.indexOf(pr.v) >= 0 ? '该端口已被占用或保留' : '');
           errEl.style.display = bad ? '' : 'none'; errEl.textContent = bad;
           if (bad) return;
-          $('webSave').disabled = true;
-          try {
+          await H.withSave('webSave', async current => {
             await H.api.mutate('web_config_set', { enabled: en, port: pr.v });
+            if (!current()) return;
             S.web = Object.assign({}, w, { enabled: en, port: pr.v, running: en });
             closeModal(); render();
             toast(en ? '已保存，控制台地址：' + webUrl(pr.v) : '已关闭独立控制台');
-          } catch (e) {
-            $('webSave').disabled = false;
+          }, e => {
             if (e.code === 'E_VALIDATION') { errEl.style.display = ''; errEl.textContent = '该端口不可用（超出范围或与已用端口冲突）'; } else showError(e);
-          }
+          });
         });
       });
   }
@@ -361,7 +361,7 @@
       fieldHtml('nz1', spec[1], n.vps_whitelist.map(String)) +
       '<div class="field"><span class="field-label">允许调用的只读工具（只读显示）</span><div>' + (tools.length ? tools.map(x => '<span class="pill mono">' + esc(x) + '</span>').join(' ') : '—') + '</div></div>',
       '<button type="button" class="btn" data-close>取消</button><button type="button" class="btn primary" id="nzSave">保存到草稿</button>',
-      () => H.onClick('nzSave', () => saveNezhaCfg(spec).catch((e) => { $('nzSave').disabled = false; showError(e); })),
+      () => H.onClick('nzSave', () => saveNezhaCfg(spec)),
       () => { ['nzUrl', 'nzTok'].forEach(id => { const el = $(id); if (el) el.value = ''; }); });
   }
 
@@ -374,21 +374,27 @@
     const ids = wl.map(s => /^[1-9][0-9]{0,9}$/.test(s) ? Number(s) : NaN);
     if (!errAt('nz1E', ids.some(x => !(x >= 1 && x <= 2147483647)) ? '每行一个正整数' : (new Set(ids).size !== ids.length ? '有重复的 ID' : (ids.length > 16 ? '最多 16 个' : '')))) return;
     const url = $('nzUrl').value.trim(), tok = $('nzTok').value.trim();
-    if (!errAt('nzUrlE', url && !/^https?:\/\/[^\s/?#]+/i.test(url) ? '请输入 http(s):// 开头的面板地址' : '')) return;
+    if (!errAt('nzUrlE', url && !H.validSecretURL(url) ? '请输入以 https 开头的链接' : '')) return;
+    if (!errAt('nzTokE', tok && !H.patOk(tok) ? '只读令牌格式不正确' : '')) return;
     const hasUrl = !!url || (!!n.panel_ref && secretOf(n.panel_ref).configured), hasTok = !!tok || (!!n.pat_ref && secretOf(n.pat_ref).configured);
     if (!errAt('nzTokE', v.enabled && (!hasUrl || !hasTok) ? '启用前需要面板地址与只读令牌' : '')) return;
-    $('nzSave').disabled = true;
     const urlRef = n.panel_ref || freeRef('nz_panel'), tokRef = n.pat_ref || freeRef('nz_pat');
-    if (url) await H.api.mutate('secret_set', { ref: urlRef, type: 'url', value: url });
-    if (tok) await H.api.mutate('secret_set', { ref: tokRef, type: 'token', value: tok });
-    $('nzUrl').value = ''; $('nzTok').value = '';
-    if (url) n.panel_ref = urlRef;
-    if (tok) n.pat_ref = tokRef;
-    n.enabled = v.enabled;
-    n.vps_whitelist = ids;
-    try { S.secrets = (await H.api.query('secret_list')).items || S.secrets; } catch (_) { /* metadata refreshes on next load */ }
-    closeModal(); render();
-    toast('已更新节点面板设置（草稿）');
+    await H.withSave('nzSave', async current => {
+      const items = [];
+      if (url) items.push({ ref: urlRef, type: 'url', value: url });
+      if (tok) items.push({ ref: tokRef, type: 'token', value: tok });
+      await H.api.saveSecrets(items);
+      if (!current()) return;
+      $('nzUrl').value = ''; $('nzTok').value = '';
+      try { S.secrets = (await H.api.query('secret_list')).items || S.secrets; } catch (_) { /* metadata refreshes on next load */ }
+      if (!current()) return;
+      if (url) n.panel_ref = urlRef;
+      if (tok) n.pat_ref = tokRef;
+      n.enabled = v.enabled;
+      n.vps_whitelist = ids;
+      closeModal(); render();
+      toast('已更新节点面板设置（草稿）');
+    });
   }
 
   /* v1.4 B3: credential store overview; only references the saved intent
@@ -451,7 +457,7 @@
      A router without an intent (audit mode "unmanaged") shows two ways in:
      adopt the proxy plugin configuration it already runs (adopt_preview ->
      task_start_adopt), or create a fresh configuration from a subscription
-     link (secret_set -> intent_set rev 0 -> the normal check-and-apply flow).
+     link (secret_batch at rev 0 -> the normal check-and-apply flow).
      Never a dead end: both stay available until one of them succeeds. */
   function unmanaged() { return !!(S.audit && S.audit.mode === 'unmanaged'); }
 
@@ -489,19 +495,19 @@
         H.onClick('freshSave', async () => {
           const url = $('inpFreshUrl').value.trim();
           const err = $('freshErr');
-          if (!/^https:\/\/[a-z0-9.-]+/i.test(url)) { err.style.display = 'block'; err.textContent = '请输入以 https 开头的订阅链接'; return; }
-          const btn = $('freshSave'); btn.disabled = true;
-          try {
-            await H.api.mutate('secret_set', { ref: 'sub_a_url', type: 'url', value: url });
+          if (!H.validSecretURL(url)) { err.style.display = 'block'; err.textContent = '请输入以 https 开头的订阅链接'; return; }
+          const label = $('inpFreshLabel').value.trim() || 'Home';
+          await H.withSave('freshSave', async current => {
+            await H.api.createIntent({ id: 'sub_a', ref: 'sub_a_url', label, url });
+            if (!current()) return;
             $('inpFreshUrl').value = '';
-            await H.api.createIntent({ id: 'sub_a', ref: 'sub_a_url', label: $('inpFreshLabel').value.trim() || 'Home' });
             closeModal();
             S.draft = null;
             await refreshAfterTask();
             S.route = 'overview';
             toast('已保存新配置，请检查并生效');
             if (!unmanaged()) openApplyModal();
-          } catch (e) { btn.disabled = false; err.style.display = 'block'; err.textContent = errText(e); }
+          }, e => { err.style.display = 'block'; err.textContent = errText(e); });
         });
       });
   }

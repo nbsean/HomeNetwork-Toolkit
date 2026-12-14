@@ -1,16 +1,13 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # 独立控制台 `homenet-web`（Route A）
 
-v1.3 起，HomeNet 的完整控制台由独立软件包 `homenet-web` 提供：一个只监听 LAN 地址的专用 uhttpd 实例，提供离线单页应用，并把同源的 `/ubus` JSON-RPC 请求转给 rpcd。它不依赖 LuCI，也不改动路由器现有的 uhttpd（LuCI）配置。
+HomeNet 的完整控制台由独立软件包 `homenet-web` 提供：一个只监听 LAN 地址的专用 uhttpd 实例，提供离线单页应用，并把同源的 `/ubus` JSON-RPC 请求转给 rpcd。它不依赖 LuCI，也不改动路由器现有的 uhttpd（LuCI）配置。
 
 *English summary: `homenet-web` starts a dedicated uhttpd instance bound only to the LAN IPv4 address (plus one optional ULA/global IPv6) on port 8090 by default. It serves the offline SPA from `/usr/share/homenet/www` and proxies same-origin `/ubus` to rpcd. Without a LAN IPv4 address it does not start (fail-closed). It never binds a wildcard or WAN address, never uses `-a` (ACL bypass) or `-X` (CGI), and never touches `/etc/config/uhttpd` or the firewall.*
 
 ## 安装
 
-```sh
-opkg install homenet_*.ipk                    # 后端（已安装可跳过）
-opkg install homenet-web_*_all.ipk
-```
+按[安装与快速上手](./getting-started.md)核对架构和校验和，一起安装同版本的 `homenet` 和 `homenet-web`。不需要 LuCI 时，自动安装脚本可加 `--no-luci`。
 
 依赖：`uhttpd`、`uhttpd-mod-ubus`、`rpcd`、`homenet (>= 4.0.0)`。安装脚本会重载 rpcd（加载新的 ACL）、启用并启动服务。浏览器打开 `http://<路由器 LAN 地址>:8090/`，用路由器账户登录（默认用户名 `root`，可修改）。
 
@@ -51,15 +48,64 @@ uhttpd -f -h /usr/share/homenet/www -u /ubus -D -S -R -n 3 -p <LAN4>:<端口> [-
 
 LAN 接口重新启动（`ifup lan`，例如地址变化）时，`/etc/hotplug.d/iface/90-homenet-web` 会重启已启用的服务，以重新解析监听地址。日志：`logread -e homenet-web`。
 
+<a id="rpcd-permissions"></a>
+
 ## 权限（rpcd ACL）
 
-`/usr/share/rpcd/acl.d/homenet-web.json` 定义三个组，方法划分与 `luci-app-homenet` 相同，另加 `session.access` / `session.destroy`（测试 `homenet-web/tests/test_homenet_web_pkg.py` 逐项比对）：
+`/usr/share/rpcd/acl.d/homenet-web.json` 定义三个组，方法划分与 `luci-app-homenet` 相同，额外的会话权限单列。
 
-| 组 | 方法（共 32 个，以 `contracts/acl-groups.json` 为准） |
+<!-- release:acl -->
+
+| 权限组 | HomeNet 接口（共 37 个） |
 |---|---|
-| `homenet-web`（只读，12） | `status`、`snapshots`、`task_status`、`intent_get`、`secret_list`、`audit_v4`、`render_report`、`nezha_status`、`web_config`、`adopt_preview`、`sub_status`、`service_rules`；以及 `session.access`、`session.destroy`（判断会话是否仍然有效、退出登录） |
+| `homenet-web`（12） | `status`、`snapshots`、`task_status`、`intent_get`、`secret_list`、`audit_v4`、`render_report`、`nezha_status`、`web_config`、`adopt_preview`、`sub_status`、`service_rules` |
 | `homenet-web-diag`（4） | `task_start_probe`、`task_start_nezha_pull`、`task_start_data_refresh`、`task_start_sub_update` |
-| `homenet-web-admin`（16） | `task_start_sync`、`task_start_apply`、`task_start_rollback`、`intent_set`、`secret_set`、`secret_delete`、`inbound_rotate`、`inbound_export`、`inbound_network`、`nezha_import`、`task_start_acme_renew`、`web_config_set`、`task_start_adopt`、`task_start_adopt_restore`、`task_start_vps_discover`、`task_start_vps_nodes` |
+| `homenet-web-admin`（21） | `task_start_sync`、`task_start_apply`、`task_start_rollback`、`intent_set`、`secret_set`、`secret_batch`、`secret_delete`、`inbound_rotate`、`inbound_export`、`inbound_network`、`access_grant`、`access_manage`、`network_review`、`dns_reconnect`、`nezha_import`、`task_start_acme_renew`、`web_config_set`、`task_start_adopt`、`task_start_adopt_restore`、`task_start_vps_discover`、`task_start_vps_nodes` |
+
+只读组另含 `session.access`、`session.destroy`，不计入上表。
+
+<!-- /release:acl -->
+
+<a id="feature-versions"></a>
+
+## 功能版本
+
+<!-- release:features -->
+
+| 功能 | 首次支持 |
+|---|---|
+| 按服务选择出口 | v4.1.0 |
+| 专用 WireGuard 接口接管 | v4.2.0 |
+| 分层匹配与网络诊断 | v4.3.0 |
+| 按用途分层与本池前置 | v4.4.0 |
+| 批量保存与中断恢复 | v4.4.1 |
+
+<!-- /release:features -->
+
+### 批量保存
+
+Web 在同一次保存涉及多份凭据时使用管理员接口 `secret_batch`，包括节点面板、批量私密规则集、回连入口和首次配置。每次允许 1–64 项，整个请求沿用 64 KiB 限制。重复引用、字段错误、引用冲突或配置锁被占用都会拒绝整批操作。前端只在成功后更新草稿，失败可直接重试。请将 Web、后端和权限文件配套升级，旧后端不支持时不会改用逐条写入。
+
+保存时仍检查版本、引用和内容。配置与磁盘上的规范内容一致且文件权限等检查通过时，保留原版本号。重复提交相同凭据会保留更新时间。主动轮换回连凭据仍会生成新凭据。读取配置时优先使用同一份响应中的凭据摘要，旧接口缺少摘要时再单独查询。
+
+<a id="save-recovery"></a>
+
+### 保存中断后的恢复
+
+单文件保存使用原子替换。首次配置、首次接管写入、回连凭据轮换、VPS 节点导入和移除涉及两份文件时，共用配置锁和恢复记录。回连客户端文件、配置与凭据的恢复只涉及路由器本地文件。远端 VPS 操作、OpenClash 应用和网络回滚各自沿用原有流程。保存成功后再放弃草稿，已成功保存的凭据仍然保留。未提交的浏览器输入不会写进恢复记录。
+
+| 中断时的状态 | 后续处理 |
+|---|---|
+| `.cfg-stage` 正在准备，或回滚已完成 | 清理临时文件，保留原配置 |
+| `.cfg-txn` 尚未提交 | 先核验两个目标和所需备份，再恢复旧文件。首次创建的文件会撤销。恢复中再次中断，下次继续 |
+| `.cfg-done` 已提交 | 保留新配置并清理临时文件 |
+| 需要恢复但记录损坏、文件不符或备份不可用 | 停止配置读写，返回 `E_RECOVERY_REQUIRED` |
+
+启动时由 `/etc/init.d/homenet-recover` 在网络服务前检查。Web、命令行、编译和任务访问配置时也会检查，无需重启路由器。恢复结果通过 `intent_get.config_recovery` 提供，保存在运行目录中，重启后清除。恢复记录只包含版本、文件标识与摘要。暂存文件及备份包含敏感信息，目录仅限管理员访问，禁止公开上传。
+
+若恢复受阻，请先检查可用空间、文件系统和本机备份。不要手动删除事务目录或逐个覆盖文件。排除问题后可执行 `/etc/init.d/homenet-recover start` 重试。恢复依赖底层文件系统支持同卷硬链接、原子重命名和持久化同步。硬件损坏、磁盘丢失或存储控制器未执行同步请求时仍需外部备份。
+
+## 登录与权限分配
 
 `session.login` 不需要 ACL（rpcd 对匿名会话开放）。
 
@@ -80,41 +126,41 @@ config login
 
 ## 会话与前端约束
 
-- **会话与令牌**：登录得到的 `ubus_rpc_session` 只保存在页面内存（闭包变量）中，刷新或关闭页面即失效；不使用 `localStorage` / `sessionStorage` / Cookie，也不写入 URL；退出登录调用 `session.destroy`。
+- **会话与令牌**：登录得到的 `ubus_rpc_session` 只保存在页面内存（闭包变量）中，刷新或关闭页面后前端不再保留它，服务端会话以注销或超时为准；不使用 `localStorage` / `sessionStorage` / Cookie，也不写入 URL；退出登录调用 `session.destroy`。
 - **会话过期与重试**：显式操作遇到会话过期（rpcd `-32002` 且会话已失效）时弹出重新登录框，登录后**只重试一次**原请求。
 - **订阅状态后台轮询**：打开「线路与分流」时每 45 秒静默刷新一次订阅状态：
   - 后台刷新遇到会话过期不弹登录框，等下次显式操作时再提示；
   - 超过 4 分钟无键鼠、触控或切页操作即暂停刷新，保留 rpcd 的 5 分钟空闲超时；回到页面后立即补刷一次；
   - 连续两次读取失败时保留上次数字并提示「当前显示的是 HH:MM 读取的状态」，下次读通后自动消失。
-- **零外部请求与契约判定**：页面无任何外链请求；`www/` 只含真实 `/ubus` 传输（测试桩在 `homenet-web/tests/`，打包脚本发现即拒绝）。功能显隐按后端 `contract_max >= 4` 与 `capabilities` 判定，详见 [contracts/](https://github.com/nbsean/HomeNetwork-Toolkit/blob/main/contracts/README.md)。
-- **任务条与草稿保护（v2.4.1 起）**：
+- **零外部请求与契约判定**：页面无任何外链请求；`www/` 支持同源 `/ubus` 和独立服务的 REST/SSE 传输（测试桩在 `homenet-web/tests/`，打包脚本发现即拒绝）。功能显隐按后端 `contract_max >= 4` 与 `capabilities` 判定，详见 [contracts/](https://github.com/nbsean/HomeNetwork-Toolkit/blob/main/contracts/README.md)。
+- **任务条与草稿保护**：
   - 任务执行中显示流动进度条与已耗时（不猜假百分比），关键结论（云防火墙端口、CDN 警告、升级汇总与失败节点）常驻任务条直至手动关闭；
   - 任何刷新仅在草稿未被编辑时同步最新配置，避免覆盖未保存修改或误删刚导入/删除的节点。
-- **界面布局（v2.4.2 起）**：
+- **界面布局**：
   - 「线路与分流」：常规设置、全局网络预设与自定义规则集收入「更多设置」（有未生效修改或预检命中时自动展开），自建节点列表收入「自建节点」。点击出口策略卡片可以编辑落地池和断联方式。订阅详情与删除操作在每行的「•••」菜单中，手机上的主题、语言和退出选项在「偏好设置」中；
   - 「维护与同步」：以「节点管理与同步」置顶（顶部带「面板设置」快捷入口），低频维护项收入原生 `<details>` 分组（展开状态仅存内存），未配置面板时面板卡片置顶。退出登录会清空本次会话的全部页面状态。
 - **证书状态推导**：不设单独后端方法，由 `capabilities.acme`、导出中的自有域名与最近一次 `task_start_acme_renew` 结果推导。
 
 ## Route A 与 Route B
 
-- **Route A（本包）**：浏览器 → 专用 uhttpd（LAN）→ `/ubus` → rpcd → `homenet`。路由器上不增加任何 Go HTTP 代码。
+- **Route A（本包）**：浏览器 → 专用 uhttpd（LAN）→ `/ubus` → rpcd → `homenet`。无需启动独立的 `homenet-serve`。
 - **Route B（见下方 `homenet-serve`）**：独立 HTTP 接口（内存中的 Bearer 令牌 + `fetch`/SSE 流式任务事件）。前端的 `apiClient`（`login` / `logout` / `call` / `subscribeTask`）与传输无关，启动时自动探测并切换传输层，页面不变；仍不使用浏览器存储或 Cookie。
 
 ## 独立服务模式 `homenet-serve`（Route B）
 
-v1.4 起提供一个可选的独立服务程序 `homenet-serve`：不经过 uhttpd 与 rpcd，直接提供同一套控制台页面，并把每个调用转给 `homenet __rpcd call <方法>`（与 rpcd 使用的同一条契约路径），因此路由器上的 `homenet` 程序本身不含任何 HTTP 代码。它**不在任何 IPK 中**，以单独的二进制随 Release 发布，适合在路由器上临时启用，或在开发机上对接测试数据。
+提供一个可选的独立服务程序 `homenet-serve`：不经过 uhttpd 与 rpcd，直接提供同一套控制台页面，并把每个调用转给 `homenet __rpcd call <方法>`（与 rpcd 使用的同一条契约路径），因此主程序 `homenet` 无需额外监听 HTTP 端口。它**不在任何 IPK 中**，以单独的二进制随 Release 发布，适合在路由器上临时启用，或在开发机上对接测试数据。
 
-*English summary: `homenet-serve` is an optional standalone binary (not packaged in any IPK). It serves the same console and forwards each call to `homenet __rpcd call <method>`. REST: `POST /api/v1/call/<method>` (only the 31 contract methods in `contracts/acl-groups.json`), task progress as SSE at `GET /api/v1/tasks/<id>/events`, `GET /api/v1/health` without auth. One in-memory Bearer token (generated per run and printed once to stderr, or `HOMENET_SERVE_TOKEN`), constant-time comparison, never logged. Default bind `127.0.0.1:8091`; a non-loopback address needs `--allow-remote`. No RBAC, no TLS/ACME, no database.*
+*English summary: `homenet-serve` is an optional standalone binary (not packaged in any IPK). It serves the same console and forwards each call to `homenet __rpcd call <method>`. REST: `POST /api/v1/call/<method>` (only methods listed in `contracts/acl-groups.json`), task progress as SSE at `GET /api/v1/tasks/<id>/events`, `GET /api/v1/health` without auth. One in-memory Bearer token (generated per run and printed once to stderr, or `HOMENET_SERVE_TOKEN`), constant-time comparison, never logged. Default bind `127.0.0.1:8091`; a non-loopback address needs `--allow-remote`. No RBAC, no TLS/ACME, no database.*
 
 ```sh
 homenet-serve --homenet /usr/bin/homenet --www /usr/share/homenet/www          # 默认 127.0.0.1:8091
 # 启动时在标准错误输出一次访问令牌；浏览器打开页面后，在登录框输入该令牌
-ssh -L 8091:127.0.0.1:8091 root@<路由器>                                      # 推荐：经 SSH 隧道访问
+ssh -N -L 8091:127.0.0.1:8091 "root@$ROUTER"  # 在电脑另开终端，先把 ROUTER 设为路由器地址
 ```
 
 - 只监听回环地址；绑定其它地址必须显式加 `--allow-remote`，且请求为明文 HTTP，只应在可信网络内使用。
 - 令牌：每次启动随机生成 32 字节（64 位十六进制），只保存在进程内存，只在启动时输出到标准错误一次；也可用环境变量 `HOMENET_SERVE_TOKEN`（至少 32 个字符）指定。浏览器端只保存在页面内存中，不写入存储、Cookie 或 URL。
-- 接口：`POST /api/v1/call/<方法>`（只接受 `contracts/acl-groups.json` 中的 32 个方法，请求体为参数 JSON，最大 64 KiB），`GET /api/v1/tasks/<task_id>/events`（SSE，任务结束或客户端断开即关闭，最多 8 路），`GET /api/v1/health`（无需令牌）。未认证返回 401 `E_AUTH`。
+- 接口：`POST /api/v1/call/<方法>`（只接受 `contracts/acl-groups.json` 列出的方法，见[权限表](#rpcd-permissions)，请求体为参数 JSON，最大 64 KiB），`GET /api/v1/tasks/<task_id>/events`（SSE，任务结束或客户端断开即关闭，最多 8 路），`GET /api/v1/health`（无需令牌）。未认证返回 401 `E_AUTH`。
 - 控制台页面在启动时探测 `api/v1/health`：由 `homenet-serve` 提供时使用令牌登录与 REST/SSE；由 uhttpd 提供时照旧使用 `/ubus`。
 - 不做的事（按设计）：没有多用户与权限分级、没有 TLS 证书申请、没有数据库；需要这些能力时请使用 Route A。
 
@@ -122,7 +168,7 @@ ssh -L 8091:127.0.0.1:8091 root@<路由器>                                     
 
 ## 按服务选择出口
 
-在「线路与分流」中，编辑 **AI 专用**、**高质量 IP** 或一个 **自建落地池**。服务目录来自 MetaCubeX/meta-rules-dat。打开目录不会加载全部规则文件，最终配置只引用所需的规则集。旧版后端没有声明服务能力时，控制台隐藏相应入口。
+在「线路与分流」中，编辑 **AI 专用**、**高质量 IP** 或一个 **自建落地池**。服务目录来自 MetaCubeX/meta-rules-dat。打开目录不会加载全部规则文件，最终配置只引用所需的规则集。后端没有声明服务能力时，控制台隐藏相应入口。
 
 1. 在「适用服务」勾选单项，或勾选常用分类标题选择该行全部服务。「更多服务」可按分类筛选或搜索。精简模式不启用 YouTube、Netflix 和 Spotify 的独立规则。
 2. 核对弹窗底部的变动。例如把 Google 分给新池时，如果 YouTube 已有独立出口，默认保留该例外。选择「一并接管」才会一起转移。接管检查失败时可以重试，原配置不会因此被覆盖。
@@ -148,9 +194,11 @@ ssh -L 8091:127.0.0.1:8091 root@<路由器>                                     
 - 未接管的接口仍由原生 WG 防火墙区域管理，不继承回连监听器的隔离规则。专用 IPv4 接口可按下文启用接管。
 - 与「快速配置 → 已有 VPN」不同，后者仍通过现有隧道访问 SS2022 入口。如需原有监听器的完整隔离与分流，可继续使用该方式。
 
+<a id="dedicated-access"></a>
+
 ### 专用接口接管（可选 homenet-access）
 
-本地开发版首先支持专用 WireGuard 接口。普通回连、已有 VPN 监听和原生 WG 文件导出不要求安装接管包。安装本身不授权接口，不创建 WG 对端，也不自动开放公网端口。只在明确启用后改动指定接口相关的防火墙规则。安装配套版本的核心、Web 与接管包后，管理员可通过 Web 向导或命令行接管现有专用接口。原有客户端导出流程保持不变。
+`homenet-access` 当前支持专用 WireGuard 接口。普通回连、已有 VPN 监听和原生 WG 文件导出不要求安装接管包。安装本身不授权接口，不创建 WG 对端，也不自动开放公网端口。只在明确启用后改动指定接口相关的防火墙规则。安装配套版本的核心、Web 与接管包后，管理员可通过 Web 向导或命令行接管现有专用接口。原有客户端导出流程保持不变。
 
 #### 环境与边界
 
@@ -190,7 +238,7 @@ homenet-access check
 
 使用配套版本的核心程序和 Web，以管理员登录「外部回连 → 原生 WireGuard → 设备授权」。只有已接管且核验通过的接口才提供此入口。选择设备后可设置最多 24 个字符的名称，支持中英文字母、数字、空格、括号、点、下划线和短横线。名称绑定当前对端身份，仅用作管理备注，不会写入导出密钥。勾选固定内网设备可添加对应的 /32，也可逐行填写允许访问的私有 IPv4 网段。只授权一台 NAS 时可填其地址加 /32。清空后点「撤销内网权限」会保留该设备的公网分流能力。修改后重新导出设备配置，避免旧的客户端路由仍指向已经撤销的目标。
 
-设备勾选只列出当前 LAN 中地址唯一的静态 DHCP 绑定，最多 64 项。新版配套组件会同时记录勾选地址的绑定摘要。地址、绑定或所在网段发生变化，下一次复核会暂停不匹配的授权。复核由配置重载事件触发，并有低频定期检查。绑定恢复后一致的授权可以恢复。该检查依据路由器登记的信息，无法验证实际在线设备的硬件身份。请在重新分配地址前先撤权。旧版本已保存的授权和手动填写的网段仍按地址处理，需要通过新版勾选并提交才能绑定。不能用手动大网段覆盖已勾选的设备。已删除或更换身份的客户端可在接口接管中确认清理失效授权。
+设备勾选只列出当前 LAN 中地址唯一的静态 DHCP 绑定，最多 64 项。配套组件会同时记录勾选地址的绑定摘要。地址、绑定或所在网段发生变化，下一次复核会暂停不匹配的授权。复核由配置重载事件触发，并有低频定期检查。绑定恢复后一致的授权可以恢复。该检查依据路由器登记的信息，无法验证实际在线设备的硬件身份。请在重新分配地址前先撤权。没有绑定摘要的授权和手填网段按地址处理，需重新勾选设备并提交才能绑定。不能用手动大网段覆盖已勾选的设备。已删除或更换身份的客户端可在接口接管中确认清理失效授权。
 
 点击「连接诊断」可查看最近一次 WG 握手距今多久、TCP 与 UDP DNS 监听、接管与隔离规则核验，以及当前有回包连接的出口类别。出口根据本机控制器的实时状态判断，仅显示直连、策略节点、混合、空闲或未知。已有连接不一定仍有活动。没有可识别回包时不会推断设备断网。界面不提供公网出口 IP、访问目标、具体代理名称或密钥。DNS 监听和规则核验不能证明所有客户端应用都使用了家庭 DNS。
 
@@ -309,13 +357,7 @@ AI 专用和高质量 IP 选择回落且已绑定落地池时，连续两次拨�
 
 **English quick guide.** Edit a group or pool on the routing page, choose services and review exceptions before saving. Sync, review and apply. To undo an assignment, restore its default exit and repeat these steps. Assign a service to a business group to use its failover policy. A direct assignment to a pool uses only its members. After upgrading or rebooting, sync again before applying pending changes.
 
-## 版本准备 PR 中的截图和服务关系
-
-修改仓库根目录的 `VERSION` 后，运行 `python3 scripts/release-version.py --write`。准备环境需要 Python 3、Node.js 22 和 Docker。脚本同步版本引用，刷新服务关系，并通过 Docker 中固定版本的 Chromium 打开本地模拟控制台，生成总览（浅色和深色）、线路、入站和维护五张截图。首次运行需要下载镜像和锁定的测试依赖，截图阶段仅使用容器内的回环网络。
-
-版本准备会核对 MetaCubeX/meta-rules-dat 的 `release` 和 `meta` 发布标记，再按两个固定提交读取 geosite.dat 和实际可下载的 MRS 目录。新增服务进入“新增服务”分类。移除已支持的服务、目录截断、发布标记不一致或输入校验失败时，停止更新并保留已有文件。仅当目录或服务关系有变化时更新锁定版本。完整包含关系只记录一次，部分重叠另行记录。
-
-### 业务规则来源和个人例外
+## 业务规则来源和个人例外
 
 按用途分层时，业务预览及规则体检会列出与内置 Sukka 规则同址的公开订阅。地址、内容类型、格式、更新间隔和出口一致且解析行为不变时，编译器只生成一个订阅源。自定义规则的优先级和手动选择保留。含凭据的引用不参与比对。出口冲突、更新周期不同或强制的传统格式规则继续独立处理。停用内置功能后仍可用原有自定义规则。
 
@@ -323,7 +365,7 @@ AI 专用和高质量 IP 选择回落且已绑定落地池时，连续两次拨�
 
 业务分流不自带个人域名补丁。Sukka 的 [大文件下载](https://ruleset.skk.moe/Clash/domainset/download.txt)、[补充下载](https://ruleset.skk.moe/Clash/non_ip/download.txt)、[Apple CDN](https://ruleset.skk.moe/Clash/domainset/apple_cdn.txt)、[Microsoft CDN](https://ruleset.skk.moe/Clash/non_ip/microsoft_cdn.txt)和可选的[域名拦截](https://ruleset.skk.moe/Clash/domainset/reject.txt)由内核每 12 小时检查更新。MetaCubeX 规则按现有周期更新。版本准备会检查公开清单能否读取、域名格式和 Steam 中国区文件头，不会下载到发布包内。运行时这些规则只引用公开地址，安装包没有附带第三方规则文件。首次使用需能访问上游，命中范围可能随上游更新而变化。内核只用传统格式规则中的域名条件参与 DNS 匹配。
 
-例如，特定下载主机需要单独走低成本线路时，可添加完整域名规则并指定成本优化。若希望连接直连、解析走高质量 IP，选择直连和高质量 IP，并核对该组的断联选择。请勿把宽泛父域作为个人修补的默认范围。旧本地预览草稿的独立 Google 下载、GitHub 下载和 Play CDN 选项已移除，请先放弃旧草稿并重选。已发布的 v4.3.0 配置默认不会启用这些新选项。
+例如，特定下载主机需要单独走低成本线路时，可添加完整域名规则并指定成本优化。若希望连接直连、解析走高质量 IP，选择直连和高质量 IP，并核对该组的断联选择。请勿把宽泛父域作为个人修补的默认范围。
 
 显式指定的服务和父级走同一出口，且中间没有冲突时，可以省去重复的子规则。参与这次去重判断的父规则和需要排除重叠的中间规则使用锁定版本和独立缓存，下次更新目录或关系时随新版本切换。其余内置规则仍按原周期更新。切换服务归属不会改动手动回落或拒绝选项。
 

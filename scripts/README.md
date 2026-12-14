@@ -3,16 +3,12 @@
 
 CI、发布与路由器端辅助脚本：
 
-- `install-openwrt.sh`：路由器上运行的安装/升级辅助脚本，自动识别 `opkg print-architecture`、解析最新正式版 tag、强制校验 `sha256sums`，并调用 `opkg install`（绝不传递 `--force-*` 参数；支持 `--dry-run` / `--version` / `--no-luci`）。
+- `install-openwrt.sh`：路由器上运行的安装/升级辅助脚本，自动识别 `opkg print-architecture`、解析最新正式版 tag、强制校验 `sha256sums`，并调用 `opkg install`（绝不传递 `--force-*` 参数；支持 `--dry-run` / `--version` / `--no-luci` / `--proxy` / `--with-access` / `--protect`）。
 - `bootstrap-openclash.sh`：干净 OpenWrt（21.02 / fw3 及以上 / fw4）上检查并安装 OpenClash 依赖，默认只检查（`--check`）。只用于干净环境，GL.iNet 固件上拒绝（`--force` 可越过），其中一款厂商衍生固件机型上永远拒绝。见 [docs/bootstrap-openclash.md](../docs/bootstrap-openclash.md)。
 - `release-build.sh`：离线可复现发布构建脚本（由 `.github/workflows/release.yml` 与本地发布共用）。
 - `g2-final-gates.sh` / `g3-final-gates.sh` / `size-gate.sh` / `size-limits.conf`：CI 门禁、二进制与前端体积上限统一配置。
 
----
-
-本文档以 GPL-3.0-or-later 授权发布。
-
-### 可选的低峰值内核准备
+## 可选的低峰值内核准备
 
 仅适用于可信、已用 UPX 压缩的 Linux Mihomo 可执行文件。在有 Python 3 和 UPX 的电脑上运行。先用发布方校验和确认输入来源，或用已核实的本机内核摘要确认副本一致。不要对来源不明的文件运行解包工具。
 
@@ -28,9 +24,25 @@ python3 scripts/prepare-mihomo-core.py ./clash_meta ./mihomo.unpacked --sha256 "
 - 先在隔离环境核对输出摘要、版本、完整配置静态检查和实际启动。保留可回退的原件。更换内核会改变摘要，原有预检缓存不会跨内核复用。
 - 更新 OpenClash 内核时，重新核对文件形式和摘要。解压副本仅用于本地部署，不随 HomeNet 发包。不要把可执行文件、订阅或配置提交到仓库。
 
-### 版本验收
+## 版本准备
+
+修改仓库根目录的 `VERSION` 后，运行 `python3 scripts/release-version.py --write`。准备环境需要 Python 3、Node.js 22 和 Docker。脚本同步版本引用，刷新服务关系，并通过 Docker 中固定版本的 Chromium 打开本地模拟控制台，生成总览（浅色和深色）、线路、入站和维护五张截图。首次运行需要下载镜像和锁定的测试依赖，截图阶段仅使用容器内的回环网络。
+
+版本准备会核对 MetaCubeX/meta-rules-dat 的 `release` 和 `meta` 发布标记，再按两个固定提交读取 geosite.dat 和实际可下载的 MRS 目录。新增服务进入“新增服务”分类。移除已支持的服务、目录截断、发布标记不一致或输入校验失败时，停止更新并保留已有文件。仅当目录或服务关系有变化时更新锁定版本。完整包含关系只记录一次，部分重叠另行记录。
+
+同一命令也会生成文档。只想在本地刷新文档时用 `python3 scripts/release-version.py --write-docs`，无需联网或 Docker。生成器仅写入有变化的文件，手写说明保留在 `<!-- release:... -->` 标记外。
+
+- 安装示例使用根目录的 `VERSION`，包名、发布序号和通用架构来自各包的 `build-ipk.sh`。中英文 README、快速上手和网站使用同一版本。
+- Web 权限表、接口数和契约号取自 `contracts/acl-groups.json`。会话权限单列。接口重复或权限组异常会中止生成。
+- 功能首次支持的版本记在 `scripts/doc-features.json`。每项填写名称、关联接口，以及已确定的 `since` 或待发布的 `after`，两者只能选一个。新功能随下一版发布时，`after` 填当前基线。首次准备更高版本会将其改为对应的 `since`，以后不再跟随版本递增。仅为确实会随该版交付的功能添加记录，审核时将清单和文档一起核对。
+
+## 版本验收
 
 - 版本号以 `VERSION` 为准。运行 `python3 scripts/release-version.py` 检查版本引用、已锁定的服务关系摘要和离线资源。文档截图由固定浏览器镜像和模拟数据生成。
 - `go test ./internal/compiler -run TestV420RoutingSignatures` 检查十种旧配置的分流、DNS 和分组摘要。参考值来自正式版标签，不能直接用候选版结果覆盖。
 - `go test ./internal/compiler -run '^$' -bench BenchmarkInspectLarge -benchmem -benchtime=3x -count=3` 输出大型规则体检耗时和分配量。已有 RPC 响应和内存上限检查仍执行。
 - `python3 scripts/audit-release.py --local 目录` 检查待发布清单、校验和、包内路径、敏感文件、许可证、Web 声明及体积。体积变化以 v4.2.0 为基准。线上发布后仅核查当前标签。
+
+---
+
+本文档以 GPL-3.0-or-later 授权发布。

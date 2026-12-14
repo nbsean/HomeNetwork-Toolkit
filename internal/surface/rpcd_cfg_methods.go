@@ -9,7 +9,7 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
-// The 5 v4 configuration methods. Read methods (intent_get, secret_list)
+// The v4 configuration methods. Read methods (intent_get, secret_list)
 // only read; write methods run under .cfg.lock. No response ever carries a
 // credential value: only redacted metadata (vault.Meta).
 
@@ -19,6 +19,9 @@ func runIntentGet(_ map[string]any) map[string]any {
 		return cfgErr(v.Code)
 	}
 	out := intentBody(v.Loaded)
+	if n := intent.RecoveryNotice(); n != "" {
+		out["config_recovery"] = n
+	}
 	out["enums"] = intent.Enums()
 	out["secrets_meta"] = v.Secrets
 	addContract(out, intentCapabilities()) // rpcd_ro_contract.go: contract 2, contract_max, capabilities
@@ -58,7 +61,10 @@ func withVault(fn func(tx *cfgTx) map[string]any) map[string]any {
 
 // save writes the vault, mapping an oversize store to E_VALIDATION.
 func (tx *cfgTx) save() map[string]any {
-	err := vault.Save(tx.dir, tx.st)
+	return saveError(vault.Save(tx.dir, tx.st))
+}
+
+func saveError(err error) map[string]any {
 	var ve vault.ValidationErrors
 	switch {
 	case err == nil:
@@ -87,6 +93,10 @@ func runIntentSet(p map[string]any) map[string]any {
 			return cfgErr(codeSchemaUnsupported)
 		case len(res.Errors) > 0:
 			return cfgValidation(res.Errors)
+		}
+		// Conflict detection and validation above are mandatory even for a no-op.
+		if cur.Present && cur.Valid && intent.Unchanged(tx.dir, res.Doc, cur.Revision) {
+			return map[string]any{"revision": cur.Revision}
 		}
 		rev := cur.Revision + 1
 		switch err := intent.Save(tx.dir, res.Doc, rev); {
@@ -127,29 +137,45 @@ func refErr(ref string) map[string]any {
 	return cfgValidation(vault.ValidationErrors{{Path: "ref", Code: vault.CodePattern}})
 }
 
-func runSecretSet(p map[string]any) map[string]any {
+func parseSecret(p map[string]any) (vault.Cred, map[string]any) {
 	ref := p["ref"].(string)
 	if e := refErr(ref); e != nil {
-		return e
+		return vault.Cred{}, e
 	}
 	value, fields, ok := secretInput(p)
 	if !ok {
-		return cfgValidation(vault.ValidationErrors{{Path: "fields", Code: vault.CodeType}})
+		return vault.Cred{}, cfgValidation(vault.ValidationErrors{{Path: "fields", Code: vault.CodeType}})
 	}
 	cred, errs := vault.Validate(p["type"].(string), value, fields)
 	if len(errs) > 0 {
-		return cfgValidation(errs)
+		return vault.Cred{}, cfgValidation(errs)
 	}
+	return cred, nil
+}
+
+func (tx *cfgTx) putSecret(ref string, cred vault.Cred) map[string]any {
+	old, exists := tx.st.TypeOf(ref)
+	switch {
+	case exists && old == vault.TypeInboundCred:
+		return cfgValidation(vault.ValidationErrors{{Path: "ref", Code: vault.CodeConflict}})
+	case exists && old != cred.Type && len(tx.inUse[ref]) > 0:
+		return inUseErr(tx.inUse[ref])
+	}
+	if err := tx.st.PutIfChanged(ref, cred, nowStamp()); err != nil {
+		return cfgErr(codeInternal)
+	}
+	return nil
+}
+
+func runSecretSet(p map[string]any) map[string]any {
+	cred, e := parseSecret(p)
+	if e != nil {
+		return e
+	}
+	ref := p["ref"].(string)
 	return withVault(func(tx *cfgTx) map[string]any {
-		old, exists := tx.st.TypeOf(ref)
-		switch {
-		case exists && old == vault.TypeInboundCred:
-			return cfgValidation(vault.ValidationErrors{{Path: "ref", Code: vault.CodeConflict}})
-		case exists && old != cred.Type && len(tx.inUse[ref]) > 0:
-			return inUseErr(tx.inUse[ref])
-		}
-		if err := tx.st.Put(ref, cred, nowStamp()); err != nil {
-			return cfgErr(codeInternal)
+		if e := tx.putSecret(ref, cred); e != nil {
+			return e
 		}
 		if e := tx.save(); e != nil {
 			return e

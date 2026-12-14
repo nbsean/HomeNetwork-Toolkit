@@ -833,7 +833,7 @@ test('Native WireGuard imports only the local single peer and never posts the pr
   await page.click('#btnCloseExp');
   await noSecretInPage(page,[key(6),key(5)]);
   expect(calls.some(c=>JSON.stringify(c).includes(key(6)) || JSON.stringify(c).includes(key(5)))).toBe(false);
-  expect(calls.some(c=>['secret_set','intent_set','inbound_rotate','inbound_export'].includes(c.m))).toBe(false);
+  expect(calls.some(c=>['secret_batch','secret_set','intent_set','inbound_rotate','inbound_export'].includes(c.m))).toBe(false);
 });
 test('Static device selection binds a checked address; pruning requires confirmation',async ({page})=>{
   await reset(page,{wgDemo:true,guard:true,pinDemo:true,stalePeers:true});
@@ -1096,7 +1096,7 @@ test('Quick inbound IPv6 with DDNS preserves routing and skips occupied ports', 
   await page.click('#qSave');
   await expect(page.locator('.listener-card')).toHaveCount(3);
   await noSecretInPage(page, ['QA-ONE-TIME-CANARY-0001']);
-  expect(sent.find(x => x.m === 'secret_set')!.p.fields.host).toBe('home.example.invalid');
+  expect(sent.find(x => x.m === 'secret_batch')!.p.items[0].fields.host).toBe('home.example.invalid');
   await saveAll(page, sent);
   const doc = intentOf(sent);
   expect(doc.inbound.listeners[2]).toMatchObject({ listen:'::', protocol:'ss2022', mode:'public', port:24444, route_mode:'home_direct' });
@@ -1129,7 +1129,7 @@ test('Quick inbound no address and no traffic never reports success', async ({pa
   await page.locator('.verify-entry').first().click();
   await page.click('#verifyNow');
   await expect(page.locator('#verifyResult')).toContainText('暂未观察');
-  expect(calls.some(x=>['secret_set','intent_set','inbound_rotate'].includes(x.m))).toBe(false);
+  expect(calls.some(x=>['secret_batch','secret_set','intent_set','inbound_rotate'].includes(x.m))).toBe(false);
 });
 
 test('Quick inbound dual-stack and cancellation on mobile', async ({page}) => {
@@ -1158,14 +1158,24 @@ test('B2 inbound: add a public trojan listener; exact payloads; certificate and 
   await page.fill('#lnCert', QA_CERT);
   await page.fill('#lnKey', QA_KEY);
   await page.fill('#lnEpHost', 'home.example.com');
+  for (const port of ['0', '65536', '0443']) {
+    await page.fill('#lnEpPort', port);
+    await page.click('#lnSave');
+    await expect(page.locator('#lnEpE')).toBeVisible();
+    await expect(page.locator('#lnSave')).toBeEnabled();
+    expect(sent.filter(x => ['secret_batch', 'secret_set', 'inbound_rotate'].includes(x.m))).toHaveLength(0);
+  }
   await page.fill('#lnEpPort', '40445');
   await page.click('#lnSave');
   await expect(page.locator('#modalHost')).toBeEmpty();
   await expect(page.locator('.listener-card')).toHaveCount(3);
-  const ss = sent.filter((x) => x.m === 'secret_set');
-  expect(ss.map((x) => [x.p.ref, x.p.type])).toEqual([['cert_tj', 'pem_pair'], ['ep_tj', 'endpoint']]);
-  expect(ss[1].p.fields).toEqual({ host: 'home.example.com', external_port: '40445' });
-  expect(sent.find((x) => x.m === 'inbound_rotate')!.p).toEqual({ ref: 'in_tj', protocol: 'trojan' });
+  const batch = sent.filter(x => x.m === 'secret_batch');
+  expect(batch).toHaveLength(1);
+  expect(sent.filter(x => ['secret_set', 'inbound_rotate'].includes(x.m))).toHaveLength(0);
+  const ss = batch[0].p.items;
+  expect(ss.map((x: any) => [x.ref, x.type])).toEqual([['cert_tj', 'pem_pair'], ['ep_tj', 'endpoint']]);
+  expect(ss[1].fields).toEqual({ host: 'home.example.com', external_port: '40445' });
+  expect(batch[0].p.rotate).toEqual({ ref: 'in_tj', protocol: 'trojan' });
   await noSecretInPage(page, [QA_KEY_BODY, 'QA-ONE-TIME-CANARY-0001']);
   const doc = await saveAndCapture(page);
   const tj = doc.inbound.listeners.find((l: any) => l.id === 'tj');
@@ -1198,7 +1208,7 @@ test('B2 inbound: early refusals (reserved / duplicate port, public + local-only
   await page.fill('#ln3', '0.0.0.0');
   await page.click('#lnSave');
   await expect(page.locator('#lnCertE')).toHaveText('该协议需要证书与私钥（两项都填）');
-  expect(sent.filter((x) => ['secret_set', 'inbound_rotate', 'intent_set'].includes(x.m))).toEqual([]);
+  expect(sent.filter((x) => ['secret_batch', 'secret_set', 'inbound_rotate', 'intent_set'].includes(x.m))).toEqual([]);
 });
 
 test('B2 inbound: edit keeps the credential unless the protocol changes; reality fields only for vless-reality', async ({ page }) => {
@@ -1264,7 +1274,7 @@ test('B2 inbound: listener modal fits at 390x844 and 1440x900 in both themes', a
   }
 });
 /* ---------------------------------------------------------------- v1.4 B3: Nezha panel settings + credential delete (0 B Go) */
-const QA_PAT = 'nzr_' + 'QAREADONLYTOKENCANARY0001';
+const QA_PAT = 'nzp_' + 'QAREADONLYTOKENCANARY0001';
 
 test('B3 nezha: card shows stored metadata only; empty secret fields send nothing; whitelist edit writes only that key', async ({ page }) => {
   const sent = homenetCalls(page);
@@ -1286,17 +1296,24 @@ test('B3 nezha: card shows stored metadata only; empty secret fields send nothin
   expect(doc.nezha).toEqual({ enabled: true, panel_ref: 'nz_panel', pat_ref: 'nz_pat', vps_whitelist: [7, 8, 9] });
 });
 
-test('B3 nezha: new URL + token go to secret_set once, are never kept, and refs stay', async ({ page }) => {
+test('B3 nezha: new URL + token go to secret_batch once, are never kept, and refs stay', async ({ page }) => {
   const sent = homenetCalls(page);
   await login(page, { hash: '#/maintenance' });
   await openMore(page);
   await page.click('#btnNezhaCfg');
   await page.fill('#nzUrl', 'https://panel.example.com');
+  await page.fill('#nzTok', 'bad-token');
+  await page.click('#nzSave');
+  await expect(page.locator('#nzTokE')).toContainText('格式不正确');
+  await expect(page.locator('#nzSave')).toBeEnabled();
+  expect(sent.filter(x => ['secret_set', 'secret_batch'].includes(x.m))).toHaveLength(0);
   await page.fill('#nzTok', QA_PAT);
   await page.click('#nzSave');
   await expect(page.locator('#modalHost')).toBeEmpty();
-  const ss = sent.filter((x) => x.m === 'secret_set');
-  expect(ss.map((x) => x.p)).toEqual([{ ref: 'nz_panel', type: 'url', value: 'https://panel.example.com' }, { ref: 'nz_pat', type: 'token', value: QA_PAT }]);
+  const batch = sent.filter(x => x.m === 'secret_batch');
+  expect(batch).toHaveLength(1);
+  expect(sent.filter(x => x.m === 'secret_set')).toHaveLength(0);
+  expect(batch[0].p.items).toEqual([{ ref: 'nz_panel', type: 'url', value: 'https://panel.example.com' }, { ref: 'nz_pat', type: 'token', value: QA_PAT }]);
   await noSecretInPage(page, [QA_PAT, 'panel.example.com']);
   await page.click('#btnNezhaCfg');
   await expect(page.locator('#nzTok')).toHaveValue('');                          // never re-filled
@@ -1877,8 +1894,8 @@ test('v2.0.0 onboarding: create stores the link write-only, writes revision 1, o
   await expect(page.locator('#modalHost .modal-card')).toContainText('检查并生效');
   expect(await page.content()).not.toContain('QA-FRESH-CANARY');
   const st = (await (await page.request.get('/__ctl/state')).json()) as { counts: Record<string, number> };
-  expect(st.counts.intent_set).toBeGreaterThanOrEqual(1);                 // revision 1, then the precheck save of the apply flow
-  expect(st.counts.secret_set).toBe(1);
+  expect(st.counts.secret_batch).toBe(1);
+  expect(st.counts.secret_set || 0).toBe(0);
 });
 
 test('v2.0.0 onboarding: adoption preview shows hashes only; every sign-off + window gates the start', async ({ page }) => {
@@ -3610,4 +3627,198 @@ test('Pool fallback is scoped to a low-cost first hop',async({page})=>{
   expect(d.self_nodes[1].via).toEqual({airport:'s1'});
   expect(d.sensitive.ai.fail_closed).toBe(false);
   expect(d.sensitive.hq_ip.fail_closed).toBe(true);
+});
+
+test('subscription edit: a referenced role blocks the entire edit, cancel and retry stay safe', async ({ page }) => {
+  await reset(page, { caps: true, costFront: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await page.click('#btnAddPool');
+  await page.fill('#poolId', 'qaonly');
+  await page.check('#poolM_n2');
+  await page.selectOption('#poolFront', 'low_cost');
+  await page.click('#poolSave');
+  const open = () => page.locator('.btn-edit-ap[data-idx="1"]').click();
+  await open();
+  const old = await page.inputValue('#apLabel');
+  const url = 'https://sub.example.invalid/new';
+  for (const link of ['', url]) {
+    await page.fill('#apLabel', 'QA changed');
+    await page.selectOption('#apRole', 'standard');
+    await page.fill('#apUrl', link);
+    await page.click('#apEditSave');
+    await expect(page.locator('#toastHost')).toContainText('请先更换本池前置或地区流媒体出口');
+    await expect(page.locator('#apEditSave')).toBeEnabled();
+    await expect(page.locator('#apUrl')).toHaveValue(link);
+    await page.click('#modalFoot [data-close]');
+    await open();
+    await expect(page.locator('#apLabel')).toHaveValue(old);
+    await expect(page.locator('#apRole')).toHaveValue('low_cost');
+    await expect(page.locator('#apUrl')).toHaveValue('');
+  }
+  await page.fill('#apLabel', 'QA approved');
+  await page.fill('#apUrl', url);
+  await page.selectOption('#apRole', 'standard');
+  await page.click('#apEditSave');
+  expect(sent.filter(x => ['secret_set', 'intent_set'].includes(x.m))).toHaveLength(0);
+  await page.selectOption('#apRole', 'low_cost');
+  await page.click('#apEditSave');
+  await expect(page.locator('#modalHost')).toBeEmpty();
+  expect(sent.filter(x => x.m === 'secret_set').map(x => x.p)).toEqual([{ref: 'sub_spare', type: 'url', value: url}]);
+  await open();
+  await expect(page.locator('#apLabel')).toHaveValue('QA approved');
+  await expect(page.locator('#apRole')).toHaveValue('low_cost');
+});
+
+test('subscription edit: a failed vault write unlocks the dialog and permits one retry', async ({ page }) => {
+  await reset(page, { caps: true, rejectSecretOnce: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await page.locator('.btn-edit-ap[data-idx="1"]').click();
+  await page.fill('#apLabel', 'QA retry');
+  await page.fill('#apUrl', 'https://sub.example.invalid/new');
+  await page.click('#apEditSave');
+  await expect(page.locator('#toastHost')).not.toBeEmpty();
+  await expect(page.locator('#apEditSave')).toBeEnabled();
+  await expect(page.locator('#apLabel')).toBeEditable();
+  await expect(page.locator('#dirtyBarHost')).toBeEmpty();
+  await page.click('#apEditSave');
+  await expect(page.locator('#modalHost')).toBeEmpty();
+  await expect(page.locator('#viewHost')).toContainText('QA retry');
+  expect(sent.filter(x => x.m === 'secret_set')).toHaveLength(2);
+});
+
+test('rule set batch: validate all rows before writing and discard partial draft on failure', async ({ page }) => {
+  await reset(page, { caps: true, rejectSecretOnce: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await openRoutesMore(page);
+  await page.click('#btnRsBatch');
+  const priv = 'https://rules.example.invalid/sub/abc,成本优化出口,dl_priv';
+  await page.fill('#rsBatch', priv + '\nhttps://bad.example.invalid:99999/list,REJECT');
+  await page.click('#rsBatchSave');
+  await expect(page.locator('#rsBatchE')).toContainText('2:');
+  expect(sent.filter(x => x.m === 'secret_set')).toHaveLength(0);
+  await page.fill('#rsBatch', 'https://rules.example.invalid/List/domainset/reject.conf,REJECT\n' + priv);
+  await page.click('#rsBatchSave');
+  await expect(page.locator('#toastHost')).not.toBeEmpty();
+  await expect(page.locator('#rsBatchSave')).toBeEnabled();
+  await page.click('#rsBatchSave');
+  await expect(page.locator('#cardRuleSets .item-row')).toHaveCount(2);
+  expect(sent.filter(x => x.m === 'secret_set').map(x => x.p.ref)).toEqual(['rs_dl_priv', 'rs_dl_priv']);
+});
+
+test('subscription edit: a strict pool accepts another provider and a pending save is single-flight', async ({ page }) => {
+  await reset(page, { caps: true, costFront: true });
+  const sent = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  await page.click('#btnAddPool');
+  await page.fill('#poolId', 'strict');
+  await page.check('#poolM_n2');
+  await page.selectOption('#poolFront', 'low_cost');
+  await page.uncheck('#poolFallback');
+  await page.click('#poolSave');
+  const edit = (i: number) => page.locator('.btn-edit-ap[data-idx="' + i + '"]').click();
+  await edit(1);
+  await page.selectOption('#apRole', 'standard');
+  await page.click('#apEditSave');
+  await expect(page.locator('#apEditSave')).toBeEnabled();
+  await page.click('#modalFoot [data-close]');
+  await edit(0);
+  await page.selectOption('#apRole', 'low_cost');
+  await page.click('#apEditSave');
+  await edit(1);
+  await page.selectOption('#apRole', 'standard');
+  await page.fill('#apUrl', 'https://sub.example.invalid/new');
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/ubus', async route => {
+    if (route.request().postDataJSON().params?.[2] === 'secret_set') await gate;
+    await route.continue();
+  });
+  try {
+    await page.click('#apEditSave');
+    await expect(page.locator('#apEditSave')).toBeDisabled();
+    await expect(page.locator('#apRole')).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#apEditSave')).toBeVisible();
+    await page.dispatchEvent('#apEditSave', 'click');
+  } finally { release(); }
+  await expect(page.locator('#modalHost')).toBeEmpty();
+  expect(sent.filter(x => x.m === 'secret_set')).toHaveLength(1);
+  const doc = await saveAndCapture(page);
+  expect(doc.airports.map((a: any) => a.role)).toEqual(['low_cost', 'standard']);
+  expect(doc.self_pools[2].front).toBe('low_cost_only');
+});
+
+for (const area of ['panel', 'listener', 'rules', 'setup']) {
+  test('atomic credentials: ' + area + ' failure keeps the draft and retry submits one batch', async ({ page }) => {
+    await reset(page, { caps: true, rejectBatchOnce: true, unmanaged: area === 'setup' });
+    const sent = homenetCalls(page);
+    let save = '', done = '';
+    const draft = () => page.evaluate(() => JSON.stringify((window as any).HomeNetUI.S.draft));
+    if (area === 'panel') {
+      await login(page, { hash: '#/maintenance' });
+      await openMore(page);
+      await page.click('#btnNezhaCfg');
+      await page.fill('#nzUrl', 'https://panel.example.invalid');
+      await page.fill('#nzTok', QA_PAT);
+      await page.fill('#nz1', '7');
+      save = '#nzSave';
+    } else if (area === 'listener') {
+      await login(page, { hash: '#/inbound' });
+      await page.click('#btnAddLn');
+      await page.fill('#ln0', 'tj');
+      await page.selectOption('#ln1', 'public');
+      await page.selectOption('#ln2', 'trojan');
+      await page.fill('#ln3', '::');
+      await page.fill('#ln4', '24445');
+      await page.fill('#lnCert', QA_CERT);
+      await page.fill('#lnKey', QA_KEY);
+      await page.fill('#lnEpHost', 'home.example.invalid');
+      save = '#lnSave'; done = '.listener-card';
+    } else if (area === 'rules') {
+      await login(page, { hash: '#/routes' });
+      await page.locator('.btn-edit-ap[data-idx="1"]').click();
+      await page.fill('#apLabel', 'QA unsaved edit');
+      await page.click('#apEditSave');
+      await openRoutesMore(page);
+      await page.click('#btnRsBatch');
+      await page.fill('#rsBatch', 'https://rules.example.invalid/sub/abc,成本优化出口,dl_one\nhttps://rules.example.invalid/sub/xyz,成本优化出口,dl_two');
+      save = '#rsBatchSave'; done = '#cardRuleSets .item-row';
+    } else {
+      await login(page);
+      await page.click('#btnOnbFresh');
+      await page.fill('#inpFreshUrl', 'https://sub.example.invalid/new');
+      save = '#freshSave';
+    }
+    const before = await draft();
+    await page.click(save);
+    await expect(page.locator(save)).toBeEnabled();
+    await expect(page.locator(area === 'setup' ? '#freshErr' : '#toastHost')).not.toBeEmpty();
+    expect(sent.filter(x => x.m === 'secret_batch')).toHaveLength(1);
+    expect(sent.filter(x => ['intent_set','secret_set','inbound_rotate'].includes(x.m))).toHaveLength(0);
+    expect(await draft() === before).toBe(true);
+    if (area === 'rules') await expect(page.locator('#viewHost')).toContainText('QA unsaved edit');
+    else if (area !== 'setup') await expect(page.locator('#dirtyBarHost')).toBeEmpty();
+    if (done) await expect(page.locator(done)).toHaveCount(area === 'rules' ? 0 : 2);
+    await page.click(save);
+    await expect(page.locator(save)).toHaveCount(0);
+    const calls = sent.filter(x => x.m === 'secret_batch');
+    expect(calls).toHaveLength(2);
+    expect(calls[0].p).toEqual(calls[1].p);
+    expect(calls[0].p.items).toHaveLength(area === 'setup' ? 1 : 2);
+    expect(sent.filter(x => ['secret_set','inbound_rotate'].includes(x.m))).toHaveLength(0);
+    if (done) await expect(page.locator(done)).toHaveCount(area === 'rules' ? 2 : 3);
+    if (area === 'setup') await expect(page.locator('#onboarding')).toHaveCount(0);
+  });
+}
+
+test('recovery shows a redacted outcome without changing the draft', async ({ page }) => {
+  await reset(page, { caps: true, configRecovery: 'restored' });
+  const sent = homenetCalls(page);
+  await login(page);
+  await expect(page.locator('#toastHost')).toContainText('上次保存中断，已恢复原配置和凭据');
+  await expect(page.locator('#dirtyBarHost')).toBeEmpty();
+  expect(sent.some(c => ['intent_set','secret_set','secret_batch'].includes(c.m))).toBe(false);
 });

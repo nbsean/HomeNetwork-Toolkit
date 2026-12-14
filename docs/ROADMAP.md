@@ -30,7 +30,7 @@
 
 ## 实机验证
 
-- 各正式版本的实机验证范围与尚未覆盖的路径，见 [CHANGELOG.md](https://github.com/nbsean/HomeNetwork-Toolkit/blob/main/CHANGELOG.md) 对应版本的「已知问题与限制」。
+- 已发布版本的变化见 [CHANGELOG.md](https://github.com/nbsean/HomeNetwork-Toolkit/blob/main/CHANGELOG.md)。验证范围以对应版本明确记录的环境和结果为准。
 
 ## 明确不做（Out of Scope）
 

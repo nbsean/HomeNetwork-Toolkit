@@ -46,7 +46,7 @@ func TestCLIHelpAndUnknown(t *testing.T) {
 			t.Fatalf("%q: rc=%d out=%q err=%q", args, c, o, e)
 		}
 	}
-	for _, gone := range []string{" init ", " export ", "pull-vps", "import-v3", "secrets.yaml", "landing_nodes"} {
+	for _, gone := range []string{" init ", " export ", "vps deploy", "pull-vps", "import-v3", "secrets.yaml", "landing_nodes"} {
 		if strings.Contains(cliUsage, gone) {
 			t.Fatalf("help still mentions %q", gone)
 		}

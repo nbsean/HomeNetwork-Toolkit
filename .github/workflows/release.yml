@@ -207,7 +207,7 @@ jobs:
 
           ### 安装
 
-          先在路由器执行 \`opkg print-architecture\` 确认架构，再下载对应的 \`homenet\` 包与两个 \`all\` 包：
+          先在路由器执行 \`opkg print-architecture\` 确认架构，再下载对应的 \`homenet\` 包与两个 \`all\` 包。请先核对校验和，再将下方 ARCH 改为设备对应的架构。
 
           | 架构后缀 | 适用设备参考 |
           |---|---|
@@ -217,7 +217,8 @@ jobs:
           | \`x86_64\` | x86 软路由 / 虚拟机 |
 
           \`\`\`sh
-          opkg install ./homenet_${VER}-1_<arch>.ipk \\
+          ARCH=aarch64_cortex-a53
+          opkg install "./homenet_${VER}-1_\${ARCH}.ipk" \\
             ./homenet-web_${VER}-1_all.ipk \\
             ./luci-app-homenet_${VER}-1_all.ipk
           \`\`\`
@@ -232,7 +233,7 @@ jobs:
           sha256sum -c sha256sums
           \`\`\`
 
-          本草稿由离线可复现发布流程生成（两次独立构建逐字节一致 A == B）；发布前请核对附件与变更说明。
+          两次独立离线构建的附件逐字节一致。上方命令用于校验全部附件。只安装部分软件包时，可按[手动安装指南](https://github.com/nbsean/HomeNetwork-Toolkit/blob/${TAG}/docs/getting-started.md)逐包核对。
 
           ### 许可与源码
 
