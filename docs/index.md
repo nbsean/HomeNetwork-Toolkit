@@ -36,9 +36,11 @@ features:
 
 <!-- release:version -->
 
-**文档版本 v4.4.1** · [功能版本](./homenet-web.md#feature-versions)
+**文档版本 v4.5.0** · [功能版本](./homenet-web.md#feature-versions)
 
 <!-- /release:version -->
+
+[设置流媒体出口与自动复测](./homenet-web.md#media-exits) · 可选订阅地区或落地池，分别指定断联时回落或拒绝。
 
 ## 控制台预览
 

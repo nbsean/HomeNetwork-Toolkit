@@ -159,6 +159,33 @@ func Active(dir string) (Manifest, error) {
 // Applied is the read-only query of the last applied generation.
 func Applied(dir string) (Manifest, error) { return readManifest(filepath.Join(dir, appliedName)) }
 
+// SaveAppliedRecord keeps only metadata for a managed snapshot, never the draft or secrets.
+func SaveAppliedRecord(dir, cfg, record string) error {
+	m, err := Applied(dir)
+	if err != nil {
+		return nil
+	}
+	raw, err := platform.ReadRegularFile(cfg, 4<<20)
+	if err != nil || sha256Hex(raw) != m.ConfigSHA256 {
+		return nil
+	}
+	return writeManifest(record, m)
+}
+
+// RestoreAppliedRecord is called only after a verified, healthy restore. A missing
+// legacy record or a mismatch must never make a different generation look applied.
+func RestoreAppliedRecord(dir, cfg, record string) error {
+	m, err := readManifest(record)
+	if err != nil {
+		return err
+	}
+	raw, err := platform.ReadRegularFile(cfg, 4<<20)
+	if err != nil || sha256Hex(raw) != m.ConfigSHA256 {
+		return ErrStale
+	}
+	return writeManifest(filepath.Join(dir, appliedName), m)
+}
+
 // GroupNames is the read-only set of proxy-group names of the applied
 // (live) generation and the active (staged) one, from their manifests'
 // structural stats (B1: task_start_probe groups validation). ok=false

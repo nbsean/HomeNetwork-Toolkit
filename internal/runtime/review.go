@@ -4,6 +4,8 @@ package runtime
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
@@ -14,7 +16,10 @@ import (
 // Controller-supplied node names, hosts, addresses and provider URLs stay local.
 type proxyStats struct {
 	Alive   *bool
+	Type    string
+	Fixed   string
 	Now     string
+	All     []string
 	History []struct{ Delay int }
 }
 type health struct {
@@ -41,7 +46,17 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 		}
 		x := health{Alive: a.Alive}
 		if front := idx.Fronts[name]; front != "" {
-			x.Front = body.Proxies[front].Alive
+			f := body.Proxies[front]
+			x.Front = f.Alive
+			// A fallback can report alive while its selected REJECT adapter
+			// blocks traffic. Report the selection without altering the core.
+			if f.Now == "REJECT" {
+				x.Front = nil
+				if idx.Paths[front][f.Now] == "REJECT" && slices.Contains(f.All, f.Now) {
+					available := false
+					x.Front = &available
+				}
+			}
 		}
 		if count := len(a.History); count > 0 {
 			x.Delay = a.History[count-1].Delay
@@ -76,7 +91,80 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 			}
 		}
 	}
-	return map[string]any{"per_pool": variants, "nodes": nodes, "selected": selected, "groups": groups}
+	return map[string]any{"paths": pathSelections(idx, body.Proxies), "blocked": blockedMedia(idx, body.Proxies), "per_pool": variants, "nodes": nodes, "selected": selected, "groups": groups, "media": mediaPaths(idx, body.Proxies)}
+}
+
+// Only return the selected member if it is in both the declared path
+// and the live group. Never return arbitrary controller names or addresses.
+func pathSelections(idx compiler.ReviewIndex, proxies map[string]proxyStats) map[string]string {
+	out := map[string]string{}
+	for name, refs := range idx.Paths {
+		live, ok := proxies[name]
+		if !ok || live.Now == "" || !slices.Contains(live.All, live.Now) {
+			continue
+		}
+		if ref := refs[live.Now]; ref != "" && live.Now != name {
+			out[refs[name]] = ref
+		}
+	}
+	return out
+}
+
+func MediaTarget(t string) bool {
+	return t == "YOUTUBE" || t == "NETFLIX" || t == "STREAM"
+}
+
+// Follow controller selections. Return only known IDs and member positions.
+func mediaPaths(idx compiler.ReviewIndex, proxies map[string]proxyStats) map[string][]string {
+	out := map[string][]string{}
+	for name, target := range idx.Targets {
+		if !MediaTarget(target) {
+			continue
+		}
+		var path []string
+		for range 10 {
+			a, ok := proxies[name]
+			if !ok {
+				break
+			}
+			next := a.Now
+			if idx.Subscriptions[name] != "" && strings.EqualFold(a.Type, "smart") && len(a.All) > 0 && next != "REJECT" && next != "DIRECT" && !slices.Contains(a.All, next) {
+				out[target] = append(path, "SMART")
+				break
+			}
+			if next == "" {
+				break
+			}
+			if len(a.All) > 0 && !slices.Contains(a.All, next) {
+				break
+			}
+			if next == "REJECT" || next == "DIRECT" {
+				out[target] = append(path, next)
+				break
+			}
+			if idx.Subscriptions[name] != "" {
+				if n := slices.Index(a.All, next); n >= 0 {
+					out[target] = append(path, "#"+strconv.Itoa(n+1))
+				}
+				break
+			}
+			if id := idx.Pools[name]; id != "" {
+				if node := idx.Nodes[next]; node != "" && slices.Contains(idx.Members[id], node) {
+					out[target] = append(path, "node:"+node)
+				}
+				break
+			}
+			if id := idx.Pools[next]; id != "" {
+				path = append(path, "pool:"+id)
+			} else if ref := idx.Subscriptions[next]; ref != "" {
+				path = append(path, ref)
+			} else if t := idx.Targets[next]; t == "PROXY" || t == "LOW_COST" {
+				path = append(path, t)
+			}
+			name = next
+		}
+	}
+	return out
 }
 func ReviewLive(idx compiler.ReviewIndex, q string, b []byte) map[string]any {
 	var body struct {
@@ -141,4 +229,24 @@ func ReviewRules(raw []byte) []compiler.ObservedRule {
 		return nil
 	}
 	return body.Rules
+}
+
+// A newly started fallback may report REJECT before its first probe. Only
+// present "waiting" while no member has reported a result.
+func blockedMedia(idx compiler.ReviewIndex, proxies map[string]proxyStats) map[string]string {
+	out := map[string]string{}
+	for name, key := range idx.Targets {
+		g := proxies[name]
+		if !MediaTarget(key) || !strings.EqualFold(g.Type, "fallback") || g.Now != "REJECT" || len(g.All) < 2 || g.All[0] != "REJECT" {
+			continue
+		}
+		out[key] = "waiting"
+		for _, child := range g.All[1:] {
+			if p, ok := proxies[child]; !ok || len(p.History) > 0 {
+				out[key] = "reject"
+				break
+			}
+		}
+	}
+	return out
 }

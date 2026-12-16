@@ -34,11 +34,13 @@ type Finding struct {
 }
 
 type group struct {
-	name, typ     string
-	proxies       []string
-	use           []string
-	includeAll    bool
-	emptyFallback string
+	name, typ                          string
+	proxies                            []string
+	use                                []string
+	includeAll                         bool
+	emptyFallback                      string
+	probeURL, expectedStatus, interval string
+	filter                             string
 }
 
 // proxyNode: tlsBypass is set by the re-parse only (v1.3 B2 audit rule
@@ -91,6 +93,8 @@ func (m *model) addProxy(p proxyNode) {
 
 // expect is what the intent demands of the sensitive groups.
 type expect struct {
+	paths       map[string][]string
+	dialers     map[string]string
 	strictFront []string
 	dnsVia      map[string]string
 	sensitive   map[string]bool // group name -> fail_closed
@@ -122,13 +126,8 @@ func (m *model) isSelf(name string) bool {
 	return isProxy || isSelfGroup(name)
 }
 
-// selectEdges are the routing edges of a group (members and providers).
-// dialer-proxy edges are deliberately not routing edges: a relay node's
-// traffic leaves through its dialer only as transport, and I-3 pins every
-// dialer into F (which I-2 proves never reaches a self node). Counting the
-// dialer edge in I-2/I-4 reach sets would make every sensitive pool that
-// binds a relay node "reach" a subscription group and break I-4 by design;
-// excluding it leaves no bypass because I-3 rejects any dialer outside F.
+// Transport is checked separately: a dialer must be in F or be an
+// explicitly declared first hop whose self-hosted members have no dialer.
 func (m *model) selectEdges(name string) []string {
 	i, ok := m.gidx[name]
 	if !ok {
@@ -195,6 +194,7 @@ func checkModel(m *model, exp expect, pfx string) []Finding {
 	c.references()
 	c.acyclic()
 	c.frontends()
+	c.paths()
 	c.relays()
 	c.sensitive()
 	c.providers()
@@ -338,22 +338,21 @@ func (c *checker) frontends() {
 			continue
 		}
 		for x := range c.m.reach(g.name) {
-			if c.m.isSelf(x) || strings.HasPrefix(x, "provider:self") {
+			if customPath(x) || c.m.isSelf(x) || strings.HasPrefix(x, "provider:self") {
 				c.add("i2_frontend_reaches_self", sevFail, "groups."+g.name)
 			}
 		}
 	}
 }
 
-// relays is I-3: a relay node's dialer-proxy lands in F (never a self or
-// high-risk group); a direct node has none.
+// I-3: a direct node has no dialer. Relay dialers are constrained by paths and I-2.
 func (c *checker) relays() {
 	for _, p := range c.m.proxies {
 		relay := strings.Contains(p.name, "-Self-Relay-")
 		switch {
 		case strings.HasSuffix(p.name, "~low_cost_only") && p.dialer != gLowOnly:
 			c.add("i3_relay_dialer", sevFail, "proxies."+p.name)
-		case relay && (p.dialer == "" || !isFrontend(p.dialer)):
+		case relay && (p.dialer == "" || (!isFrontend(p.dialer) && !firstHop(p.dialer))):
 			c.add("i3_relay_dialer", sevFail, "proxies."+p.name)
 		case !relay && p.dialer != "":
 			c.add("i3_relay_dialer", sevFail, "proxies."+p.name)

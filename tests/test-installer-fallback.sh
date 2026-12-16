@@ -7,6 +7,15 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/bin" "$work/assets" "$work/tmp"
 export TMPDIR="$work/tmp" FIXTURE="$work"
+# Redirect installed payload paths in this fixture only. The public installer
+# must always verify the real root, irrespective of environment variables.
+# shellcheck disable=SC2016
+sed 's|"${member#.}"|"$FIXTURE/root${member#.}"|' "$installer" > "$work/install"
+installer="$work/install"
+mkdir -p "$work/root/etc/config" "$work/root/usr/libexec/rpcd" "$work/data/usr/libexec/rpcd" "$work/data/etc/config"
+echo customized > "$work/root/etc/config/homenet_web"
+ln -s /usr/bin/homenet "$work/data/usr/libexec/rpcd/homenet"
+echo default > "$work/data/etc/config/homenet_web"
 unset https_proxy HTTPS_PROXY all_proxy ALL_PROXY http_proxy HTTP_PROXY
 export PATH="$work/bin:$PATH"
 if [ -n "${BUSYBOX:-}" ]; then
@@ -15,7 +24,12 @@ fi
 for name in homenet_9.8.7-1_x86_64 homenet-web_9.8.7-1_all luci-app-homenet_9.8.7-1_all homenet-access_9.8.7-1_x86_64; do
   printf 'Package: %s\nInstalled-Size: 4096\n' "$name" > "$work/control"
   tar -czf "$work/control.tar.gz" -C "$work" ./control
-  tar -czf "$work/assets/$name.ipk" -C "$work" ./control.tar.gz
+  file=${name%%_*}
+  echo "$name" > "$work/data/usr/$file"
+  set -- "./usr/$file" ./etc/config/homenet_web
+  if [ "$file" = luci-app-homenet ]; then set -- "$@" ./usr/libexec/rpcd/homenet; fi
+  tar -czf "$work/data.tar.gz" -C "$work/data" "$@"
+  tar -czf "$work/assets/$name.ipk" -C "$work" ./control.tar.gz ./data.tar.gz
 done
 (cd "$work/assets" && sha256sum *.ipk > sha256sums)
 cat > "$work/bin/uci" <<'EOF'
@@ -36,10 +50,16 @@ cat > "$work/bin/opkg" <<'EOF'
 set -eu
 case "$1" in
   print-architecture) echo 'arch x86_64 10' ;;
+  compare-versions) [ "$2" = 9.8.6-1 ] && [ "$3" = '<' ] && [ "$4" = 9.8.7-1 ] ;;
   --noaction) [ "$2" = install ]; [ "$MODE" != blocked ] ;;
   status)
     if [ "$2" = homenet-access ] && [ "$MODE" = upgrade ];then echo 'Status: install user installed';fi
-    case "$MODE" in protected|oldbad|installfail) echo 'Version: 9.8.7-1';; *) if grep -qx installed "$FIXTURE/events";then echo 'Version: 9.8.7-1';fi;; esac ;;
+    if grep -qx installed "$FIXTURE/events";then echo 'Version: 9.8.7-1';exit 0;fi
+    case "$MODE" in
+      newer) echo 'Version: 9.8.7-2' ;;
+      upgrade) echo 'Version: 9.8.6-1' ;;
+      protected|oldbad|installfail|same|stale|badlink) echo 'Version: 9.8.7-1' ;;
+    esac ;;
   install)
     shift
     if [ "$MODE" = installfail ];then echo failed-install >> "$FIXTURE/events";exit 1;fi
@@ -48,6 +68,7 @@ case "$1" in
       *) [ "$#" = 3 ] ;;
     esac
     for pkg do cmp "$pkg" "$FIXTURE/assets/${pkg##*/}"; done
+    if [ "$MODE" = skipped ];then echo stale > "$FIXTURE/root/usr/homenet";fi
     echo installed >> "$FIXTURE/events" ;;
   *) exit 1 ;;
 esac
@@ -102,8 +123,13 @@ if [ "$MODE" = oldbad ];then case "$out" in */homenet-recovery.*/*.ipk) echo bro
 if [ "$MODE" = corrupt ] && [ "$name" = homenet-web_9.8.7-1_all.ipk ]; then echo broken >> "$out"; fi
 EOF
 chmod +x "$work/bin/"curl "$work/bin/"uci "$work/bin/"opkg
-for MODE in direct direct_retry fallback unavailable corrupt partial partial_timeout partial_fallback partial_offline manual environment access upgrade minimal blocked duplicate missing damaged protected oldbad installfail; do
+for MODE in direct direct_retry fallback unavailable corrupt partial partial_timeout partial_fallback partial_offline manual environment access upgrade minimal blocked duplicate missing damaged protected oldbad installfail same stale newer skipped badlink; do
   export MODE
+  cp "$work"/data/usr/homenet* "$work/data/usr/luci-app-homenet" "$work/root/usr/"
+  target=/usr/bin/homenet
+  if [ "$MODE" = badlink ]; then target=/wrong; fi
+  ln -sfn "$target" "$work/root/usr/libexec/rpcd/homenet"
+  if [ "$MODE" = stale ];then echo stale > "$work/root/usr/homenet-web";fi
   : > "$work/events"
   status=0
   case "$MODE" in
@@ -117,6 +143,13 @@ for MODE in direct direct_retry fallback unavailable corrupt partial partial_tim
   [ -z "$(ls -A "$TMPDIR")" ]
   if grep -q fixture-password "$work/log"; then exit 1; fi
   case "$MODE" in
+    same) [ "$status" = 0 ]; grep -qx installed "$work/events" ;;
+    stale|newer|badlink)
+      [ "$status" != 0 ]; if grep -qx installed "$work/events"; then exit 1; fi
+      grep -q "No packages changed" "$work/log" ;;
+    skipped)
+      [ "$status" != 0 ]; grep -qx installed "$work/events"
+      grep -q 'installed files differ' "$work/log" ;;
     access|upgrade|minimal)
       [ "$status" = 0 ]
       grep -qx installed "$work/events"

@@ -250,9 +250,9 @@ func TestQuickRecoveryOptIn(t *testing.T) {
 	for i, b := range groupBlocks(t, got) {
 		switch {
 		case strings.HasPrefix(b, q(gAI)+"\n"), strings.HasPrefix(b, q(gHQ)+"\n"):
-			seconds := "10"
+			seconds := "69"
 			if strings.HasPrefix(b, q(gHQ)) {
-				seconds = "12"
+				seconds = "72"
 			}
 			if !strings.Contains(b, "interval: "+seconds+"\n") || !strings.Contains(b, "lazy: false") || !strings.Contains(b, "max-failed-times: 2\n") {
 				t.Fatal("missing fast checks")
@@ -301,13 +301,14 @@ func TestSharedQuickRecovery(t *testing.T) {
 				}
 			}
 		}
+		interval := map[string]int{gAI: 69, gHQ: 72}
 		base := groupBlocks(t, normal)
 		for i, block := range groupBlocks(t, got) {
 			switch {
 			case strings.HasPrefix(block, q(guard)+"\n"):
-				check(guard, block, 11, "3500", false)
+				check(guard, block, interval[guard], groupTimeoutMS, false)
 			case strings.HasPrefix(block, q(backup)+"\n"):
-				check(backup, block, 17, "3500", true)
+				check(backup, block, interval[backup], groupTimeoutMS, false)
 			case base[i] != block:
 				t.Fatal("unrelated group changed")
 			}

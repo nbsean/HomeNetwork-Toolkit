@@ -24,7 +24,7 @@ const NOW = '2026-01-01T00:00:00Z';
 const GEN = 'g4-20260101T000000Z-0000000a';
 const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
-  probe_scope: true, smart_toggle: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, service_routes: true, fast_recovery:true, dns_evidence:true, rule_switches:true,business_rules:true, layered_rules:true, network_review:true, rule_inspection: true, inbound_quick: true, wg_native: true, sub_update: true, vps_discover: true, vps_nodes: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
+  probe_scope: true, smart_toggle: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, service_routes: true, fast_recovery:true, dns_evidence:true, rule_switches:true,media_exits:true,path_groups:true,business_rules:true, layered_rules:true, network_review:true, rule_inspection: true, inbound_quick: true, wg_native: true, sub_update: true, vps_discover: true, vps_nodes: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 // intent_get enums: the backend's closed value tables (subset used by the console forms)
 const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: ['memconservative', 'standard'],
   rule_profile: ['standard', 'no_adblock', 'minimal'], listener_modes: ['local', 'public'],
@@ -97,6 +97,7 @@ function reset(over) {
   counts = {};
   rev = 1;
   intentDoc = fixtureIntent();
+  if(scn.streamSwitch)intentDoc.general.media_exits={youtube:{members:["sub:s1:JP","pool:p2","sub:s2:HK"],fail_closed:true}};
   appliedRev = scn.applied ? rev : 0;
   /* v2.0.0: an unmanaged router (no intent.json yet) */
   if (scn.unmanaged) { rev = 0; intentDoc = null; appliedRev = 0; }
@@ -230,7 +231,7 @@ function subStatus() {
   if (scn.subStatus === 'down') return { available: false, reason: 'controller_unreachable', subs: [], at: NOW };
   const day = 86400, now = Math.floor(Date.parse('2026-12-06T14:05:00Z') / 1000), G = 1073741824;
   return { available: true, at: NOW, subs: [
-    { id: 's1', nodes: subUpdated.s1 ? 92 : 90, alive: subUpdated.s1 ? 85 : 80, updated_at: subUpdated.s1 || '2026-12-06T14:02:15Z',
+    { id: 's1', regions:{JP:[9,10],HK:[40,44],DE:[0,0],GB:[0,2]}, nodes: subUpdated.s1 ? 92 : 90, alive: subUpdated.s1 ? 85 : 80, updated_at: subUpdated.s1 || '2026-12-06T14:02:15Z',
       upload: 432785225, download: 12630609039, total: 1000 * G, expire: now + 120 * day },
     { id: 's2', nodes: 117, alive: 114, updated_at: '2026-12-05T12:09:03Z', upload: 0, download: 236 * G, total: 250 * G, expire: now + 5 * day }
   ] };
@@ -403,8 +404,14 @@ function homenet(method, p) {
     case 'sub_status': return scn.subStatus === 'error' ? biz('sub_status', 'E_CTL_UNREACHABLE') : env('sub_status', subStatus()); /* v2.1.3 */
     case 'dns_reconnect':return env(method,{closed:1,complete:true});
     case 'network_review':
-      if(p.dns_probe)return env(method,{dns:{result:'resolved',stale_group:'AI',path:{group:'AI',exit:'policy'}}});
-      return env(method,p.query?{state:'pending',stage:'ready',active:{kind:'DOMAIN',target:'DIRECT'},preview:{kind:'DOMAIN',index:1,target:'AI',dns:'AI',partial:true},live:{hits:0}}:{health:{groups:{p1:'fixture-pool'},nodes:{n1:{alive:true,delay:62},n2:{alive:false,failures:3,front:true}},selected:{p1:'n1'}}});
+      if(scn.lowReview&&!p.query)return env(method,{health:{low_memory:true}});
+      if(p.query?.startsWith('service:')){
+        const result=scn.siteReplies?.shift();
+        if(result==='busy')return biz(method,'E_BUSY');
+        return env(method,result||{http:204,ms:126});
+      }
+      if(p.dns_probe){const group=p.query==='video.example.org'?'YOUTUBE':'AI';return env(method,{dns:{result:'resolved',stale_group:group,path:{group,exit:'policy'}}});}
+      return env(method,p.query?{state:'pending',stage:'ready',active:{kind:'DOMAIN',target:'DIRECT'},preview:{kind:'DOMAIN',index:1,target:'AI',dns:'AI',partial:true},live:{hits:0}}:{health:{switches:scn.streamSwitch?{YOUTUBE:{to:'pool:p2',from:'sub:s1:JP',at:1796622000,recheck:'site'}}:{},media:{YOUTUBE:scn.streamSwitch?['pool:p2','node:n2']:['PROXY','pool:p1','node:n1'],NETFLIX:['PROXY','sub:s1','SMART'],STREAM:['LOW_COST','pool:p2','node:n2']},groups:{p1:'fixture-pool'},nodes:{n1:{alive:true,delay:62},n2:{alive:false,failures:3,front:true}},selected:{p1:'n1'}}});
     case 'access_manage': {
       const q=p.request;
       if (!scn.wgDemo) return biz(method,'E_VALIDATION');

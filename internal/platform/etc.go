@@ -2,6 +2,8 @@ package platform
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -32,6 +34,22 @@ func ReadRegularFile(path string, max int) ([]byte, error) {
 // ReadRegularFileInfo is ReadRegularFile plus the fstat FileInfo of the
 // descriptor the bytes were read from (no second, racy stat by path).
 func ReadRegularFileInfo(path string, max int) ([]byte, os.FileInfo, error) {
+	f, st, err := openRegular(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(b) > max {
+		return nil, nil, ErrTooLarge
+	}
+	return b, st, nil
+}
+
+func openRegular(path string) (*os.File, os.FileInfo, error) {
 	fi, err := os.Lstat(path)
 	if err != nil {
 		return nil, nil, err
@@ -43,19 +61,37 @@ func ReadRegularFileInfo(path string, max int) ([]byte, os.FileInfo, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	defer f.Close()
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
+		f.Close()
 		return nil, nil, ErrNotRegular
 	}
-	b, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
+	return f, st, nil
+}
+
+// RegularSHA256 checks the same file and size bounds as ReadRegularFile.
+// A busy router need not keep a second copy of a large policy in memory.
+func RegularSHA256(path string, max int) (string, error) {
+	f, st, err := openRegular(path)
 	if err != nil {
-		return nil, nil, err
+		return "", err
 	}
-	if len(b) > max {
-		return nil, nil, ErrTooLarge
+	defer f.Close()
+	if st.Size() > int64(max) {
+		return "", ErrTooLarge
 	}
-	return b, st, nil
+	h := sha256.New()
+	n, err := io.CopyBuffer(h, io.LimitReader(f, int64(max)+1), make([]byte, 8192))
+	if err != nil {
+		return "", err
+	}
+	if n > int64(max) {
+		return "", ErrTooLarge
+	}
+	if n != st.Size() {
+		return "", io.ErrUnexpectedEOF
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // EnsurePrivateDir creates dir (0700) when missing and rejects a symlink or

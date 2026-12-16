@@ -70,7 +70,16 @@ func controllerBytes(ctx context.Context, ep policy.Endpoints, path string, pair
 	}
 	args := []string{"-q", "-s", "--connect-timeout", "2", "--max-time", "5",
 		"--noproxy", "*", "--header", "@-", "--write-out", "\n%{http_code}"}
-	if path == "/proxies" || path == "/connections" {
+	if path == "front-burst" {
+		path = "/connections"
+		args = append(args, "--max-filesize", "32768")
+	} else if path == "front-burst-end" {
+		path = "/connections"
+		args = append(args, "--max-filesize", "16384")
+	} else if path == "front-streams" {
+		path = "/connections"
+		args = append(args, "--max-filesize", "262144")
+	} else if path == "/proxies" || path == "/connections" {
 		args = append(args, "--max-filesize", "2097152")
 	} else if path == "/rules" {
 		args = append(args, "--max-filesize", "1048576")
@@ -88,6 +97,22 @@ func controllerBytes(ctx context.Context, ep policy.Endpoints, path string, pair
 		head = "url = " + strconv.Quote(base+path) + "\n"
 		if ep.Secret != "" {
 			head += "header = " + strconv.Quote("Authorization: Bearer "+ep.Secret) + "\n"
+		}
+	} else if strings.HasPrefix(path, "/proxies/") {
+		parts := strings.Split(path, "\x1e")
+		if len(parts) > 3 {
+			return nil
+		}
+		args = append(args, "--max-filesize", "65536")
+		if len(parts) > 1 {
+			args = append(args, "--write-out", "\n%{http_code}\x1e")
+		}
+		args = append(args, "--")
+		for _, part := range parts {
+			if !strings.HasPrefix(part, "/proxies/") {
+				return nil
+			}
+			args = append(args, base+part)
 		}
 	} else if pair {
 		args = append(args, "--write-out", "\n%{http_code}\x1e", "--", base+"/connections", base+"/rules")
@@ -151,7 +176,7 @@ func runSubStatus(_ map[string]any) map[string]any {
 		res["reason"] = "controller_unreachable"
 		return res
 	}
-	subs, ok := runtime.ParseSubStatus(body)
+	subs, ok := runtime.RegionalStatus(body)
 	if !ok {
 		res["reason"] = "controller_unreachable"
 		return res

@@ -58,3 +58,19 @@ func TestMembershipChangesAreCountsOnly(t *testing.T) {
 		t.Fatal("membership leaked")
 	}
 }
+
+func TestRegionalStatus(t *testing.T) {
+	body := `{"providers":{"sub_a":{"proxies":[{"name":"private日本","alive":true},{"name":"Osaka jp","alive":false},{"name":"香港 node","alive":false}]},"sub_b":{"proxies":[{"name":"missing"}]}}}`
+	subs, ok := RegionalStatus(body)
+	if !ok || len(subs) != 2 || len(subs[0].Regions) != 8 || subs[0].Regions["JP"] != [2]int{1, 2} || subs[0].Regions["HK"] != [2]int{0, 1} || subs[0].Regions["US"] != [2]int{} || subs[1].Regions != nil {
+		t.Fatal(subs)
+	}
+	raw, _ := json.Marshal(subs)
+	if strings.Contains(string(raw), "private") || strings.Contains(string(raw), "missing") {
+		t.Fatal("unexpected provider label")
+	}
+	old, _ := ParseSubStatus(body)
+	if old[0].Regions != nil {
+		t.Fatal("unrequested statistics")
+	}
+}

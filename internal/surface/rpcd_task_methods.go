@@ -7,11 +7,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/redact"
@@ -197,7 +197,7 @@ func checkStartParams(action string, p map[string]string) string {
 			continue
 		}
 		if action == "sub_update" && k == "sub" { // v2.1.3: the intent airport id grammar
-			if !reSubParam.MatchString(v) {
+			if !intent.ValidID(v) {
 				return "invalid_sub"
 			}
 			continue
@@ -220,9 +220,6 @@ func checkStartParams(action string, p map[string]string) string {
 	}
 	return ""
 }
-
-// reSubParam is the intent airport id grammar (v2.1.3 task_start_sub_update).
-var reSubParam = regexp.MustCompile(`^[a-z][a-z0-9_]{0,15}$`)
 
 // taskBusy reports a held task lock (probe only; released at once).
 func taskBusy() bool {

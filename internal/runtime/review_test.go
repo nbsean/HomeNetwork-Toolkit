@@ -3,11 +3,17 @@ package runtime
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 )
+
+// Generate synthetic controller IDs only in test fixtures.
+func testConnectionID(n int) string {
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", n, 0, 0x4000, 0x8000, n)
+}
 
 func TestReviewPrivacy(t *testing.T) {
 	d := compiler.ReviewIndex{}
@@ -39,7 +45,7 @@ func TestControllerReviewBoundaries(t *testing.T) {
 
 func TestDNSObservedAndReconnect(t *testing.T) {
 	idx := compiler.ReviewIndex{Pools: map[string]string{"landing": "pool"}, Targets: map[string]string{"backup": "AI", "guard": "HQ_IP", "Proxies": "PROXY"}}
-	id := strings.Join([]string{"12345678", "1234", "1234", "1234", "123456789abc"}, "-")
+	id := testConnectionID(1)
 	item := `{"id":"` + id + `","metadata":{"network":"tcp","type":"Inner","destinationIP":"1.1.1.1","destinationPort":"443"},"chains":["sensitive-name","Proxies","backup"],"upload":110,"download":50}`
 	before, after := "{}", item
 	group := `{"alive":true,"now":"landing"}`
@@ -105,5 +111,354 @@ func TestReviewSharedPoolHealth(t *testing.T) {
 	b, _ := json.Marshal(x)
 	if !*x["nodes"].(map[string]health)["n"].Alive || *x["per_pool"].(map[string]map[string]health)["p"]["n"].Alive || strings.Contains(string(b), "~") {
 		t.Fatal("wrong branch health or alias exposed")
+	}
+}
+
+func TestMediaPathPrivacy(t *testing.T) {
+	idx := compiler.ReviewIndex{Targets: map[string]string{"YouTube": "YOUTUBE"}, Subscriptions: map[string]string{"jp": "sub:a:JP"}}
+	x := ReviewHealth(idx, []byte(`{"proxies":{"YouTube":{"now":"jp"},"jp":{"now":"private.example","all":["other","private.example"]}}}`))
+	b, _ := json.Marshal(x)
+	if strings.Contains(string(b), "private") || !strings.Contains(string(b), `"YOUTUBE":["sub:a:JP","#2"]`) {
+		t.Fatal("wrong or unredacted path")
+	}
+	x = ReviewHealth(idx, []byte(`{"proxies":{"YouTube":{"now":"jp"},"jp":{"type":"Smart","now":"private.example","all":["another"]}}}`))
+	b, _ = json.Marshal(x)
+	if strings.Contains(string(b), "private") || !strings.Contains(string(b), `"YOUTUBE":["sub:a:JP","SMART"]`) {
+		t.Fatal("smart selection not reported safely")
+	}
+}
+
+func TestMediaDNSReconnect(t *testing.T) {
+	idx := compiler.ReviewIndex{Subscriptions: map[string]string{"jp": "sub:a:JP"}, Pools: map[string]string{"pool": "p"}, Targets: map[string]string{"YouTube": "YOUTUBE", "Netflix": "NETFLIX", "Proxies": "PROXY"}}
+	id := testConnectionID(1)
+	row := `{"id":"` + id + `","metadata":{"network":"tcp","type":"Inner","destinationIP":"1.1.1.1","destinationPort":"443"},"chains":["provider-name","jp","YouTube"],"upload":110,"download":50}`
+	group := `{"type":"Fallback","alive":true,"now":"pool"}`
+	rows := row
+	calls := 0
+	get := func(path string) []byte {
+		switch path {
+		case "/proxies/YouTube":
+			return []byte(group)
+		case "/connections":
+			calls++
+			if calls == 1 {
+				return []byte(`{"connections":[]}`)
+			}
+			return []byte(`{"connections":[` + rows + `]}`)
+		}
+		return []byte(`{"Status":0,"Answer":[{"type":1,"data":"192.0.2.1"}]}`)
+	}
+	x := ProbeDNS(idx, "example.org", get)
+	if x["stale_group"] != "YOUTUBE" {
+		t.Fatal(x)
+	}
+	for _, now := range []string{"pool", "Proxies", "REJECT", "jp", "unknown"} {
+		group = `{"type":"Fallback","alive":true,"now":"` + now + `"}`
+		n, ok := ReconnectDNS(idx, "YOUTUBE", get, func(s string) bool { return s == id })
+		if ok != (now != "jp" && now != "unknown") || ok != (n == 1) {
+			t.Fatal(now, n, ok)
+		}
+	}
+	group = `{"type":"Fallback","alive":false,"now":"REJECT"}`
+	deny := func(string) bool { t.Fatal("unrelated connection closed"); return false }
+	for _, rows = range []string{strings.Replace(row, "YouTube", "Netflix", 1), strings.Replace(row, "jp", "private", 1), strings.Replace(row, "Inner", "HTTP", 1)} {
+		ReconnectDNS(idx, "YOUTUBE", get, deny)
+	}
+	rows = row
+	group = `{"type":"Selector","alive":true,"now":"pool"}`
+	ReconnectDNS(idx, "YOUTUBE", get, deny)
+}
+
+func TestAutomaticMediaDNS(t *testing.T) {
+	idx := compiler.ReviewIndex{Subscriptions: map[string]string{"jp": "sub:a:JP"}, Pools: map[string]string{"pool": "p"}, Targets: map[string]string{"YouTube": "YOUTUBE", "Netflix": "NETFLIX", "Proxies": "PROXY"}}
+	id := testConnectionID(1)
+	row := `{"id":"` + id + `","metadata":{"network":"tcp","type":"Inner","destinationIP":"1.1.1.1","destinationPort":"443"},"chains":["private","jp","YouTube"],"upload":50,"download":100}`
+	netflix := strings.NewReplacer("YouTube", "Netflix", id, testConnectionID(2)).Replace(row)
+	browser := strings.NewReplacer("Inner", "HTTP", id, testConnectionID(3)).Replace(row)
+	rows := `{"connections":[` + strings.Join([]string{row, netflix, browser}, ",") + "]}"
+	exits := map[string]any{"youtube": map[string]any{"members": []any{"sub:a:JP", "pool:p"}, "fail_closed": true}}
+	events := map[string]MediaEvent{}
+	now := "jp"
+	order := `"REJECT","jp","pool"`
+	calls, closes := 0, 0
+	get := func(p string) []byte {
+		if p == "/connections" {
+			calls++
+			return []byte(rows)
+		}
+		if p != "/proxies/YouTube" {
+			t.Fatal("unexpected path", p)
+		}
+		return []byte(`{"type":"Fallback","now":"` + now + `","alive":true,"all":[` + order + `]}`)
+	}
+	tick := func() bool {
+		return ObserveMedia(idx, false, exits, events, nil, 42, get, func(s string) bool {
+			if s != id {
+				t.Fatal("unrelated connection")
+			}
+			closes++
+			return closes > 1
+		})
+	}
+	if !tick() || tick() || calls != 1 || closes != 0 || events["YOUTUBE"].At != 0 {
+		t.Fatal("initial or unchanged selection")
+	}
+	now = "pool"
+	if !tick() || !events["YOUTUBE"].Retry || closes != 1 {
+		t.Fatal("missing retry")
+	}
+	if !tick() || tick() || closes != 2 || events["YOUTUBE"] != (MediaEvent{To: "pool:p", From: "sub:a:JP", At: 42}) {
+		t.Fatal("failed retry", events)
+	}
+	now = "REJECT"
+	order = `"REJECT","pool","jp"`
+	if tick() || closes != 2 {
+		t.Fatal("drifted group allowed")
+	}
+	order = `"REJECT","jp","pool"`
+	if !tick() || closes != 3 || events["YOUTUBE"].To != "REJECT" {
+		t.Fatal("strict guard")
+	}
+	now = "jp"
+	if !tick() || closes != 3 || events["YOUTUBE"].From != "REJECT" {
+		t.Fatal("recovery")
+	}
+}
+
+func TestDNSBatches(t *testing.T) {
+	idx := compiler.ReviewIndex{Subscriptions: map[string]string{"jp": "sub:a:JP"}, Pools: map[string]string{"pool": "p"}, Targets: map[string]string{"YouTube": "YOUTUBE"}}
+	ids := []string{}
+	for n := 1; n <= 9; n++ {
+		ids = append(ids, testConnectionID(n))
+	}
+	now := "pool"
+	get := func(p string) []byte {
+		if p != "/connections" {
+			return []byte(`{"type":"Fallback","now":"` + now + `","alive":true}`)
+		}
+		rows := []string{}
+		for _, id := range ids {
+			rows = append(rows, `{"id":"`+id+`","metadata":{"network":"tcp","type":"Inner","destinationIP":"1.1.1.1","destinationPort":"443"},"chains":["x","jp","YouTube"],"upload":1,"download":1}`)
+		}
+		return []byte(`{"connections":[` + strings.Join(rows, ",") + "]}")
+	}
+	closeOne := func(id string) bool {
+		if ids[0] != id {
+			t.Fatal("unexpected id")
+		}
+		ids = ids[1:]
+		return true
+	}
+	for i, want := range []int{4, 4, 1} {
+		if n, ok := reconnect(idx, "YOUTUBE", "pool", get, closeOne); n != want || ok != (i == 2) {
+			t.Fatal(n, ok)
+		}
+		now = "jp"
+		if n, ok := reconnect(idx, "YOUTUBE", "pool", get, closeOne); n != 0 || ok {
+			t.Fatal("stale choice")
+		}
+		now = "pool"
+	}
+}
+
+func TestMediaWaiting(t *testing.T) {
+	idx := compiler.ReviewIndex{Targets: map[string]string{"m": "STREAM"}}
+	for _, tc := range []struct{ now, his, want string }{{"REJECT", "[]", "waiting"}, {"REJECT", "[{\"delay\":0}]", "reject"}, {"hk", "[]", ""}} {
+		raw := []byte(`{"proxies":{"m":{"type":"Fallback","all":["REJECT","hk"],"now":"` + tc.now + `"},"hk":{"history":` + tc.his + `}}}`)
+		h := ReviewHealth(idx, raw)
+		if h["blocked"].(map[string]string)["STREAM"] != tc.want {
+			t.Fatal(h)
+		}
+	}
+}
+
+func TestMediaRecoveryBounded(t *testing.T) {
+	idx := compiler.ReviewIndex{Subscriptions: map[string]string{"hk": "sub:b:HK"}, Targets: map[string]string{"海外流媒体": "STREAM", "Proxies": "PROXY"}}
+	cfg := map[string]any{"members": []any{"sub:b:HK"}, "fail_closed": true, "service_probe": true}
+	exits := map[string]any{"stream": cfg}
+	ev := map[string]MediaEvent{}
+	b := map[string]MediaBudget{}
+	order, now := `"REJECT","hk"`, "REJECT"
+	var site, generic int
+	get := func(p string) []byte {
+		if p == "/connections" {
+			return []byte(`{"connections":[]}`)
+		}
+		if strings.Contains(p, "/delay?") {
+			if !strings.HasPrefix(p, "/proxies/hk/delay?") {
+				t.Fatal("unexpected exit")
+			}
+			if strings.Contains(p, "open.spotify.com") {
+				if !strings.Contains(p, "expected=200-399") {
+					t.Fatal("wrong status range")
+				}
+				site++
+				return nil
+			}
+			if !strings.Contains(p, "www.gstatic.com") {
+				t.Fatal("unknown endpoint")
+			}
+			generic++
+			return []byte(`{"delay":220}`)
+		}
+		return []byte(`{"type":"Fallback","alive":true,"now":"` + now + `","all":[` + order + `]}`)
+	}
+	tick := func(at int64) {
+		ObserveMedia(idx, false, exits, ev, b, at, get, func(string) bool { t.Fatal("unexpected close"); return false })
+	}
+	tick(10)
+	tick(15)
+	if site != 0 || generic != 0 {
+		t.Fatal("early probe")
+	}
+	order = `"REJECT","changed"`
+	tick(20)
+	if site != 0 {
+		t.Fatal("unverified member probed")
+	}
+	order = `"REJECT","hk"`
+	for _, at := range []int64{21, 22, 31, 41, 51, 61, 71, 91, 120, 200, 400} {
+		tick(at)
+	}
+	if site != 4 || generic != 4 || ev["STREAM"].Recheck != "site" || ev["STREAM"].To != "REJECT" {
+		t.Fatal(site, generic, ev)
+	}
+	now = "hk"
+	tick(410)
+	tick(420)
+	if len(b) != 0 || ev["STREAM"].Recheck != "" || site != 4 || generic != 4 {
+		t.Fatal("unexpected steady probe")
+	}
+	delete(cfg, "service_probe")
+	cfg["fail_closed"] = false
+	now = "Proxies"
+	order = `"hk","Proxies"`
+	tick(430)
+	tick(440)
+	if site != 4 || generic != 5 || ev["STREAM"].To != "PROXY" {
+		t.Fatal("default must not contact service or force selection")
+	}
+}
+
+func TestMediaRecheckAfterFailure(t *testing.T) {
+	c := mediaCandidate{group: "海外流媒体", member: "region", site: true, budget: MediaBudget{Tried: 1}}
+	for _, tc := range []struct {
+		site, base bool
+		want       string
+	}{{true, true, "checked"}, {false, true, "site"}, {false, false, "unconfirmed"}, {true, false, "checked"}} {
+		var order string
+		got := checkMember(c, func(path string) []byte {
+			ok := tc.base
+			if strings.Contains(path, "open.spotify.com") {
+				order += "s"
+				ok = tc.site
+			} else {
+				order += "g"
+			}
+			if ok {
+				return []byte(`{"delay":250}`)
+			}
+			return nil
+		})
+		if got != tc.want || order != "gs" {
+			t.Fatal(got, order)
+		}
+	}
+}
+func TestMediaRecheckSkipsStaleSelection(t *testing.T) {
+	idx := compiler.ReviewIndex{Subscriptions: map[string]string{"sub": "sub:a"}, Targets: map[string]string{"YouTube": "YOUTUBE"}}
+	exits := map[string]any{"youtube": map[string]any{"members": []any{"sub:a"}, "fail_closed": true, "service_probe": true}}
+	b := map[string]MediaBudget{"YOUTUBE": {Due: 10}}
+	e := map[string]MediaEvent{"YOUTUBE": {To: "REJECT"}}
+	calls := 0
+	get := func(path string) []byte {
+		calls++
+		if path != "/proxies/YouTube" {
+			t.Fatal("stale probe", path)
+		}
+		if calls == 1 {
+			return []byte(`{"type":"Fallback","now":"REJECT","all":["REJECT","sub"]}`)
+		}
+		return []byte(`{"type":"Fallback","now":"sub","all":["REJECT","sub"]}`)
+	}
+	if ObserveMedia(idx, true, exits, e, b, 20, get, nil) || calls != 1 || b["YOUTUBE"] != (MediaBudget{Due: 10}) {
+		t.Fatal("handoff must sample the group without probing or using a retry")
+	}
+	calls = 0
+	if ObserveMedia(idx, false, exits, e, b, 20, get, nil) || calls != 2 || b["YOUTUBE"].Tried != 0 {
+		t.Fatal("charged stale sample")
+	}
+}
+
+func TestPathSelectionPrivacy(t *testing.T) {
+	idx := compiler.ReviewIndex{Paths: map[string]map[string]string{"hub": {"hub": "front:mygroup", "allowed": "node:a"}}}
+	for _, name := range []string{"allowed", "private.example.invalid", ""} {
+		data := map[string]proxyStats{"hub": {Now: name, All: []string{name}}}
+		sel := pathSelections(idx, data)
+		if name == "allowed" {
+			if sel["front:mygroup"] != "node:a" {
+				t.Fatal("lost allowed selection")
+			}
+		} else if len(sel) != 0 {
+			t.Fatal("unknown selection")
+		}
+	}
+}
+
+func TestFastSharedChecks(t *testing.T) {
+	idx := compiler.ReviewIndex{Pools: map[string]string{"P": "main"}, Targets: map[string]string{"a": "AI", "h": "HQ_IP", "y": "YOUTUBE", "Proxies": "PROXY"}}
+	a := map[string]any{"pools": []any{"main"}, "fast_recovery": true, "fail_closed": true}
+	h := map[string]any{"pools": []any{"main"}, "fast_recovery": true, "fail_closed": false, "fallback": "PROXY"}
+	exits := map[string]any{"ai": a, "hq_ip": h, "youtube": map[string]any{"members": []any{"pool:main"}, "fail_closed": true}}
+	ev := map[string]MediaEvent{}
+	budgets := map[string]MediaBudget{}
+	hits := 0
+	get := func(path string) []byte {
+		switch path {
+		case "/proxies/a", "/proxies/y":
+			return []byte(`{"type":"Fallback","all":["REJECT","P"],"now":"REJECT"}`)
+		case "/proxies/h":
+			return []byte(`{"type":"Fallback","alive":true,"all":["P","Proxies"],"now":"Proxies"}`)
+		case "/connections":
+			return []byte(`{"connections":[]}`)
+		}
+		if strings.HasPrefix(path, "/proxies/P/delay?") && strings.Contains(path, "www.gstatic.com") {
+			hits++
+			return []byte(`{"delay":23}`)
+		}
+		t.Fatal(path)
+		return nil
+	}
+	tick := func(at int64) {
+		ObserveMedia(idx, false, exits, ev, budgets, at, get, func(string) bool { t.Fatal("unexpected DNS close"); return false })
+	}
+	tick(1)
+	tick(4)
+	if hits != 0 || ev["AI"].To != "REJECT" || ev["HQ_IP"].To != "PROXY" {
+		t.Fatal("early or forced selection")
+	}
+	tick(7)
+	tick(10)
+	if hits != 1 || len(budgets) != 3 {
+		t.Fatal(hits, budgets)
+	}
+	for _, b := range budgets {
+		if b.Tried != 1 {
+			t.Fatal("duplicate recheck", b)
+		}
+	}
+	idx.Weak = true
+	clear(ev)
+	clear(budgets)
+	tick(20)
+	if len(budgets) != 1 || budgets["YOUTUBE"].Due == 0 {
+		t.Fatal("weak network", budgets)
+	}
+	idx.Weak = false
+	delete(a, "fast_recovery")
+	h["pools"] = []any{"wrong"}
+	tick(21)
+	if len(budgets) != 1 {
+		t.Fatal("inactive or mismatched group", budgets)
 	}
 }

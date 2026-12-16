@@ -149,6 +149,12 @@ func readGroups(m *model, n *policy.BoundedNode) bool {
 		g.use, uok = strList(get(it, "use"))
 		g.includeAll = hasIncludeAll(it)
 		g.emptyFallback = scalar(get(it, "empty-fallback"))
+		g.filter = scalar(get(it, "filter"))
+		if mediaProbeGroup(g) {
+			g.probeURL = scalar(get(it, "url"))
+			g.expectedStatus = scalar(get(it, "expected-status"))
+			g.interval = scalar(get(it, "interval"))
+		}
 		if g.name == "" || !pok || !uok {
 			return false
 		}

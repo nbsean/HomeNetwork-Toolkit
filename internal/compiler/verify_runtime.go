@@ -90,8 +90,14 @@ func groupSig(m, base *model) string {
 			typ = base.groups[i].typ
 		}
 		b.WriteString(g.name + "|" + typ + "|" + strings.Join(g.proxies, ",") + "|" + strings.Join(g.use, ",") + "\n")
+		if mediaProbeGroup(g) {
+			b.WriteString("media-probe|" + g.probeURL + "|" + g.expectedStatus + "|" + g.interval + "\n")
+		}
 		if g.emptyFallback != "" {
 			b.WriteString("empty-fallback|" + g.emptyFallback + "\n")
+			if g.filter != "" {
+				b.WriteString("filter|" + g.filter + "\n")
+			}
 		}
 	}
 	return b.String()
@@ -183,14 +189,40 @@ func RecoveryPools(raw []byte) (pools, groups []string) {
 			}
 		}
 	}
-	for _, name := range []string{gProxies, gAI, gHQ} {
+	targets := []string{gProxies, gAI, gHQ, gNetflix, gYouTube, gStream}
+	// Never warm a guarded selector on REJECT. Probe its known first-hop
+	// members before landing pools, at most once per distinct member.
+	used := map[string]bool{}
+	for _, n := range m.proxies {
+		if firstHop(n.dialer) {
+			used[n.dialer] = true
+		}
+	}
+	for _, g := range m.groups {
+		if used[g.name] {
+			for _, x := range g.proxies {
+				_, self := m.pidx[x]
+				if !seen[x] && (self || strings.HasPrefix(x, subGroupPrefix) || regionGroupID(x) != "") {
+					pools = append(pools, x)
+					seen[x] = true
+				}
+			}
+		} else if strings.HasPrefix(g.name, exitPrefix) {
+			targets = append(targets, g.name)
+		}
+	}
+	for _, name := range targets {
 		i, found := m.gidx[name]
 		if !found {
 			continue
 		}
+		g := m.groups[i]
+		if streamGroups[name] && g.typ != "fallback" {
+			continue
+		}
 		bound := false
-		for _, member := range m.groups[i].proxies {
-			if !strings.HasPrefix(member, poolGroupPrefix) {
+		for _, member := range g.proxies {
+			if !strings.HasPrefix(member, poolGroupPrefix) && !((streamGroups[name] || strings.HasPrefix(name, exitPrefix)) && (strings.HasPrefix(member, subGroupPrefix) || regionGroupID(member) != "")) {
 				continue
 			}
 			bound = true
@@ -208,4 +240,18 @@ func RecoveryPools(raw []byte) (pools, groups []string) {
 
 func RecoveryDelayPath(group string) string {
 	return "/proxies/" + policy.URLQuote(group) + "/delay?timeout=3500&expected=204&url=" + policy.URLQuote(probeURL)
+}
+
+// MediaDelayPath only accepts a compiler-known group and its verified
+// member. Match the exact URL and status range used by the core's fallback.
+func MediaDelayPath(group, member string, site bool) string {
+	key := mediaKey(group)
+	if key == "" || member == "" {
+		return ""
+	}
+	url, status := probeURL, "204"
+	if site {
+		url, status = mediaEndpoint(key)
+	}
+	return "/proxies/" + policy.URLQuote(member) + "/delay?timeout=2200&expected=" + policy.URLQuote(status) + "&url=" + policy.URLQuote(url)
 }

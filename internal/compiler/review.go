@@ -4,6 +4,8 @@ package compiler
 import (
 	"context"
 	"net/netip"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
@@ -196,17 +198,48 @@ func (q *RouteReview) lookup(ctx context.Context, doc map[string]any, rows []ins
 	q.Partial = true
 }
 
+// RegionFilters shares exactly the compiler's subscription matchers. Build
+// them only for subscription reads, never at process startup.
+func RegionFilters() map[string]*regexp.Regexp {
+	filters := make(map[string]*regexp.Regexp, len(regionTable))
+	for _, r := range regionTable {
+		filters[r.code] = regexp.MustCompile(r.filter)
+	}
+	return filters
+}
+
 // ReviewIndex translates only validated names. It contains no credentials,
 // raw endpoints or controller data and is never serialized.
 type ReviewIndex struct {
+	FastFronts, FrontPools        map[string][]string
+	Weak                          bool
+	Paths                         map[string]map[string]string
 	Nodes, Fronts, Pools, Targets map[string]string
+	Subscriptions                 map[string]string
 	Members                       map[string][]string
 	Variants                      map[string]map[string]string
 }
 
 func IndexForReview(doc map[string]any) ReviewIndex {
 	p := newPlan(doc)
-	x := ReviewIndex{map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}, map[string][]string{}, map[string]map[string]string{}}
+	x := ReviewIndex{Weak: p.general["network_preset"] == "weak", Nodes: map[string]string{}, Fronts: map[string]string{}, Pools: map[string]string{}, Targets: map[string]string{}, Subscriptions: map[string]string{}, Members: map[string][]string{}, Variants: map[string]map[string]string{}}
+	yt := asMap(asMap(p.general["media_exits"])["youtube"])
+	if yt["service_probe"] == true {
+		for _, item := range asList(yt["members"]) {
+			ref := asStr(item)
+			if pair, ok := strings.CutPrefix(ref, "sub:"); ok {
+				if id, region, scoped := strings.Cut(pair, ":"); scoped && regionRow(region) >= 0 {
+					x.Subscriptions[youtubeRegionGroup(region, id)] = ref
+				}
+			}
+		}
+	}
+	for _, s := range p.subs {
+		x.Subscriptions[subGroupPrefix+s.id] = "sub:" + s.id
+		for _, r := range regionTable {
+			x.Subscriptions[regionGroup(r.code, s.id)] = "sub:" + s.id + ":" + r.code
+		}
+	}
 	for _, n := range p.nodes {
 		id, _, _ := strings.Cut(n.id, "~")
 		x.Nodes[n.name] = id
@@ -217,12 +250,61 @@ func IndexForReview(doc map[string]any) ReviewIndex {
 		x.Pools[poolGroupPrefix+id] = id
 		for _, v := range asList(pool["members"]) {
 			x.Members[id] = append(x.Members[id], asStr(v))
-			if pool["front"] != nil {
+			if p.fastPaths != nil {
+				node := p.nodeName(poolMember(pool, asStr(v), p.nodes))
+				front := x.Fronts[node]
+				if p.fastPaths[front] && !slices.Contains(x.FrontPools[front], poolGroupPrefix+id) {
+					if x.FrontPools == nil {
+						x.FrontPools = map[string][]string{}
+					}
+					x.FrontPools[front] = append(x.FrontPools[front], poolGroupPrefix+id)
+				}
+			}
+			if poolFront(pool) != "" {
 				if x.Variants[id] == nil {
 					x.Variants[id] = map[string]string{}
 				}
 				x.Variants[id][asStr(v)] = p.nodeName(poolMember(pool, asStr(v), p.nodes))
 			}
+		}
+	}
+	for _, g := range p.extra {
+		if firstHop(g.name) && !strings.HasPrefix(g.name, frontPrefix) {
+			continue
+		}
+		if x.Paths == nil {
+			x.Paths = map[string]map[string]string{}
+		}
+		key := "exit:" + strings.TrimPrefix(g.name, exitPrefix)
+		if firstHop(g.name) {
+			key = "front:" + strings.TrimPrefix(g.name, frontPrefix)
+		}
+		if firstHop(g.name) && p.fastPaths[g.name] {
+			if x.FastFronts == nil {
+				x.FastFronts = map[string][]string{}
+			}
+			x.FastFronts[g.name] = g.proxies
+		}
+		refs := map[string]string{g.name: key}
+		for _, name := range g.proxies {
+			switch {
+			case x.Subscriptions[name] != "":
+				refs[name] = x.Subscriptions[name]
+			case x.Pools[name] != "":
+				refs[name] = "pool:" + x.Pools[name]
+			case x.Nodes[name] != "":
+				refs[name] = "node:" + x.Nodes[name]
+			case name == gStd:
+				refs[name] = "standard"
+			case name == gProxies:
+				refs[name] = "PROXY"
+			case name == "REJECT" || name == "DIRECT":
+				refs[name] = name
+			}
+		}
+		x.Paths[g.name] = refs
+		if id, ok := strings.CutPrefix(g.name, exitPrefix); ok {
+			x.Targets[g.name] = "exit:" + id
 		}
 	}
 	for k, v := range customTargets {

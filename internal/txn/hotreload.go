@@ -3,9 +3,11 @@
 package txn
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -31,6 +33,7 @@ const (
 
 // hotState is what the hot path decided (nil = restart class).
 type hotState struct {
+	changed bool
 	running string // the running copy the core was started with
 	prev    []byte // its bytes before the reload
 	next    []byte // the overlay
@@ -66,7 +69,7 @@ func (e *Engine) hotPlan(ctx context.Context) *hotState {
 	if !ok {
 		return nil
 	}
-	return &hotState{running: id.Cfg, prev: run, next: ov, pid: id.PID}
+	return &hotState{changed: !bytes.Equal(prevGen, nextGen), running: id.Cfg, prev: run, next: ov, pid: id.PID}
 }
 
 // windowRequired: this router gates restart-class applies behind an
@@ -94,6 +97,13 @@ func (e *Engine) uciChanges(ctx context.Context) bool {
 // hotApply runs the hot path; it returns the apply exit code.
 func (e *Engine) hotApply(ctx context.Context, h *hotState) int {
 	e.Log("[apply] 热重载：仅订阅 / 节点 / 策略组 / 规则变化，经控制器重新加载，不重启 OpenClash 与 dnsmasq")
+	var snap string
+	if h.changed {
+		snap = e.createSnapshot()
+		if snap == "" {
+			return e.fail("热重载前无法创建可恢复快照，已中止，未修改现网")
+		}
+	}
 	h.loaded = h.running
 	if !platform.MatchesPrivateFile(h.running, h.next) {
 		h.loaded = h.running + ".homenet-new"
@@ -137,6 +147,13 @@ func (e *Engine) hotApply(ctx context.Context, h *hotState) int {
 		e.Warn("热重载已生效，但写回配置文件失败；下次重启 OpenClash 前请重新执行生效")
 	} else {
 		e.v4Commit()
+		if snap != "" {
+			if writeMarker(e.backup("last"), filepath.Base(snap)) != nil {
+				e.Warn("热重载成功，但上次快照标记写入失败，请手动选择快照 " + filepath.Base(snap))
+			} else {
+				e.prune(e.Env.KeepSnapshots)
+			}
+		}
 	}
 
 	e.Log("热重载完成：代理内核进程未变化（PID " + h.pid + "）")

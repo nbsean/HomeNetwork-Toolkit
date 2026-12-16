@@ -219,7 +219,12 @@ func runNetworkReview(p map[string]any) map[string]any {
 		return map[string]any{"comparison": result}
 	}
 	q := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(p["query"].(string)), "."))
-	if q != "" && !intent.PublicDomain(q) {
+	key, service := strings.CutPrefix(q, "service:")
+	if service {
+		if probe || p["draft"] != nil || !runtime.MediaTarget(strings.ToUpper(key)) {
+			return cfgErr(codeInvalidParam)
+		}
+	} else if q != "" && !intent.PublicDomain(q) {
 		a, e := netip.ParseAddr(q)
 		if e != nil || a.Zone() != "" {
 			return cfgErr(codeInvalidParam)
@@ -247,8 +252,46 @@ func runNetworkReview(p map[string]any) map[string]any {
 		}
 		doc = v.Doc
 	}
-	idx := compiler.IndexForReview(saved.Doc)
 	get, _ := reviewController(ctx)
+	if service {
+		start := time.Now()
+		raw := get(q)
+		status, _ := strconv.Atoi(string(raw))
+		r := map[string]any{"http": status, "ms": time.Since(start).Milliseconds()}
+		if status == 0 {
+			r["phase"] = "unavailable"
+			if len(raw) > 0 {
+				r["phase"] = string(raw)
+				idx := compiler.IndexForReview(saved.Doc)
+				h := runtime.ReviewHealth(idx, get("/proxies"))
+				blocked, _ := h["blocked"].(map[string]string)
+				if reason := blocked[serviceGroup(saved.Doc, key)]; reason != "" {
+					r["group_state"] = reason
+				} else if ctx.Err() == nil && time.Since(start) < 3*time.Second {
+					// A TLS failure through a proxy is not proof of a DNS failure.
+					host := map[string]string{"stream": "open.spotify.com", "netflix": "www.netflix.com", "youtube": "www.youtube.com"}[key]
+					var answer struct {
+						Status *int
+						Answer []struct {
+							Type int
+							Data string
+						}
+					}
+					if json.Unmarshal(get("/dns/query?name="+host+"&type=A"), &answer) == nil && answer.Status != nil {
+						r["dns"] = "no_answer"
+						for _, a := range answer.Answer {
+							if ip, e := netip.ParseAddr(a.Data); e == nil && ip.Is4() && a.Type == 1 && *answer.Status == 0 {
+								r["dns"] = "resolved"
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+		return r
+	}
+	idx := compiler.IndexForReview(saved.Doc)
 	if probe {
 		result := runtime.ProbeDNS(idx, q, get)
 		if _, ok := result["stale_group"]; ok {
@@ -260,7 +303,20 @@ func runNetworkReview(p map[string]any) map[string]any {
 	}
 
 	if q == "" {
-		return map[string]any{"health": runtime.ReviewHealth(idx, get("/proxies"))}
+		health := runtime.ReviewHealth(idx, get("/proxies"))
+		if health == nil && !reviewMemory(platform.LoadPaths()) {
+			return map[string]any{"health": map[string]any{"low_memory": true}}
+		}
+		if health != nil {
+			if m, e := compiler.Applied(paths.Staging); e == nil && m.IntentSHA256 == md.IntentSHA256 && m.SecretsSHA256 == md.SecretsSHA256 {
+				st := loadMedia(paths, m.GenerationID)
+				health["switches"] = st.Events
+				if len(st.Fronts) > 0 {
+					health["front_checks"] = st.Fronts
+				}
+			}
+		}
+		return map[string]any{"health": health}
 	}
 	state, stage := compiler.GenerationState(paths, md)
 	data, rules := reviewPair(get("pair"))
@@ -271,15 +327,19 @@ func runNetworkReview(p map[string]any) map[string]any {
 	return map[string]any{"preview": preview, "active": active, "live": live, "low_memory": low, "state": state, "stage": stage}
 }
 
+func reviewMemory(paths platform.Config) bool {
+	_, avail, _ := paths.Meminfo()
+	kb, _ := strconv.Atoi(avail)
+	return kb >= 24*1024
+}
+
 // Resolve the running controller once, independent of the saved or staged
 // config. Never use a draft, a user-provided endpoint or a CLI shell seam.
 func reviewController(ctx context.Context) (func(string) []byte, func(string) bool) {
 	unavailable := func(string) []byte { return nil }
 	paths := platform.LoadPaths()
 	enough := func() bool {
-		_, avail, _ := paths.Meminfo()
-		kb, _ := strconv.Atoi(avail)
-		return kb >= 24*1024 && ctx.Err() == nil
+		return ctx.Err() == nil && reviewMemory(paths)
 	}
 
 	if !enough() {
@@ -297,6 +357,12 @@ func reviewController(ctx context.Context) (func(string) []byte, func(string) bo
 	return func(path string) []byte {
 			if !enough() {
 				return nil
+			}
+			if strings.HasPrefix(path, "/proxies/") && strings.Contains(path, "\x1e") {
+				return controllerBytes(ctx, ep, path, false)
+			}
+			if key, ok := strings.CutPrefix(path, "service:"); ok {
+				return checkService(ctx, ep, key)
 			}
 			if path == "pair" {
 				return controllerBytes(ctx, ep, "/connections", true)
@@ -327,7 +393,7 @@ func reviewPair(b []byte) ([]byte, []byte) {
 
 func runDNSReconnect(p map[string]any) map[string]any {
 	group, _ := p["group"].(string)
-	if p["confirm"] != true || group != "AI" && group != "HQ_IP" {
+	if p["confirm"] != true || group != "AI" && group != "HQ_IP" && !runtime.MediaTarget(group) {
 		return cfgErr(codeInvalidParam)
 	}
 	paths := compiler.DefaultPaths()

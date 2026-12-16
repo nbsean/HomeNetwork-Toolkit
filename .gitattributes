@@ -21,4 +21,5 @@ homenet text eol=lf
 *.ts text eol=lf
 
 packaging/homenet/recover.init text eol=lf
+packaging/homenet/media.init text eol=lf
 packaging/homenet-access/** text eol=lf

@@ -542,3 +542,23 @@ test('getIntent reuses metadata from the same snapshot; only absent metadata nee
   assert.strictEqual((await api.getIntent()).secrets.items[0].ref, 'sub_main');
   assert.strictEqual(extra, 1);
 });
+
+test('Single-hop paths: automatic members and mixed paths survive draft round trips', () => {
+  const {viewIntent,wireIntent}=load()._adapter;
+  const raw={airports:[],general:{default_landing_pool:'both'},self_nodes:[
+    {id:'one',region:'HK',mode:'direct',via:null},
+    {id:'two',region:'JP',mode:'relay',via:{front_group:'home'}}],
+    front_groups:[{id:'home',members:['node:one'],fallback:'reject'}],
+    self_pools:[{id:'both',members:['one','two']},{id:'jp',members:[],auto:{region:'JP'}}],
+    exit_groups:[{id:'music',members:['pool:jp'],fail_closed:true}]};
+  const v=viewIntent(raw,[]),d=JSON.parse(JSON.stringify(v));
+  assert.equal(d.self_pools[0].mode,'mixed');
+  assert.deepStrictEqual(d.self_pools[1].nodes,['two']);
+  d.self_pools[0].label='New';
+  d.exit_groups[0].fail_closed=false;
+  const doc=JSON.parse(JSON.stringify(wireIntent(d,raw,v)));
+  assert.deepStrictEqual(doc.self_nodes,raw.self_nodes);
+  assert.deepStrictEqual(doc.self_pools[1],raw.self_pools[1]);
+  assert.deepStrictEqual(doc.front_groups,raw.front_groups);
+  assert.equal(doc.exit_groups[0].fail_closed,false);
+});

@@ -75,7 +75,7 @@ func ParseInterfaceDump(b []byte) ([]netip.Prefix, error) {
 	for p := range seen {
 		out = append(out, p)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Addr().Less(out[j].Addr()) })
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Addr().Less(out[j].Addr()) })
 	return out, nil
 }
 
