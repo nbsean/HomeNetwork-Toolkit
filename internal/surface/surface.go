@@ -34,6 +34,10 @@ func Main(args []string) int {
 	case len(args) > 1 && args[1] == "__rpcd":
 		debug.SetMemoryLimit(24 << 20)
 		return rpcdMain(args[2:])
+	case len(args) == 2 && (args[1] == "__media-check" || args[1] == "__media-hint" || args[1] == "__media-burst"):
+		debug.SetMemoryLimit(24 << 20)
+		platform.SetUmask077()
+		return checkMedia(args[1])
 	case len(args) == 2 && args[1] == "__cfg-recover":
 		if intent.Recover(cfgDir()) != nil {
 			return 1

@@ -36,6 +36,41 @@ func TestReadRegularFileRejectsOversizeAndDirectory(t *testing.T) {
 	}
 }
 
+func TestRegularSHA256(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "policy")
+	if _, err := RegularSHA256(path, 20); !os.IsNotExist(err) {
+		t.Fatalf("missing: %v", err)
+	}
+	if _, err := RegularSHA256(dir, 20); err != ErrNotRegular {
+		t.Fatalf("directory: %v", err)
+	}
+	for _, n := range []int{0, 1, 8192, 65537} {
+		data := make([]byte, n)
+		for i := range data {
+			data[i] = byte(i)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := RegularSHA256(path, n); err != nil || got != digest(data) {
+			t.Fatalf("size %d: wrong digest or error: %v", n, err)
+		}
+		if n > 0 {
+			if got, err := RegularSHA256(path, n-1); got != "" || err != ErrTooLarge {
+				t.Fatalf("oversize: %v", err)
+			}
+		}
+	}
+	link := path + ".link"
+	if err := os.Symlink(path, link); err != nil {
+		t.Skip(err)
+	}
+	if _, err := RegularSHA256(link, 65537); err != ErrNotRegular {
+		t.Fatalf("symlink: %v", err)
+	}
+}
+
 func TestWritePrivateFileAndEnsureDir(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "etc")
 	if err := EnsurePrivateDir(dir); err != nil {

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 )
@@ -32,6 +33,10 @@ func (e *Engine) createSnapshot() string {
 	}
 	archive := strings.TrimRight(out, "\n")
 	if archive == "" || !isFile(archive) {
+		return ""
+	}
+	if compiler.SaveAppliedRecord(e.v4Staging(), e.liveCfg(), archive+".applied.json") != nil {
+		removeSnapshot(archive)
 		return ""
 	}
 	return archive
@@ -135,7 +140,7 @@ func (e *Engine) pruneList(keep int) []snapFile {
 // removeSnapshot deletes the archive, then its checksum (a checksum without
 // its archive is harmless; the reverse would leave an unverifiable archive).
 func removeSnapshot(path string) bool {
-	for _, f := range []string{path, path + ".sha256"} {
+	for _, f := range []string{path, path + ".sha256", path + ".applied.json"} {
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
 			return false
 		}

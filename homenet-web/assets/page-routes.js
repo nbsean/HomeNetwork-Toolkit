@@ -53,6 +53,7 @@
         H.onClick('genSave', () => {
           const v = formRead('gen', spec);
           if (!v) return;
+          if(v.rule_profile==='minimal'&&Object.keys(g.media_exits||{}).length)return toast('请先将流媒体策略恢复默认');
           if(v.rule_profile==='minimal'&&Object.values(S.draft.service_routes||{}).some(x=>media[x]))return toast('请先更换地区流媒体出口');
           /* only keys that differ from the effective value are written, so an untouched form never changes the saved document */
           Object.keys(v).forEach(k => {
@@ -142,6 +143,8 @@
       const st = await H.api.query('sub_status', null, { silent: true });
       if (ep !== subEpoch) return;                           // finished after logout / re-login
       if (!subRecordRead(st)) return;
+      if($('mediaGroup')?.open)$('mediaGroup').ontoggle?.();
+      if($('exitRegion'))$('exitRegion').dispatchEvent(new Event('refresh'));
       (S.draft.subs || []).forEach(ap => {
         const el = $('subSt_' + ap.id), html = subLine(ap.id);
         if(el && html && (!previous?.available || JSON.stringify(previous.subs?.find(s=>s.id===ap.id))!==JSON.stringify(st.subs?.find(s=>s.id===ap.id))))el.outerHTML=html;
@@ -234,6 +237,11 @@
   async function servicePlan(d, target, routes, parent = '', edited=[]) {
     const plan = { target, routes, parent, ...(d.general.business_rules?{business:true}:{}), profile: d.general.rule_profile || 'standard',
       pools: d.self_pools.map(p => p.id) };
+    if(pathsEnabled()){
+     const ids=(d.exit_groups||[]).map(g=>g.id);
+     if(target.startsWith('exit:')&&!ids.includes(target.slice(5)))ids.push(target.slice(5));
+     if(ids.length)plan.exits=ids;
+    }
     if(d.general.disabled_rules){
       plan.disabled={...d.general.disabled_rules};
       for(const k of [parent,...edited])delete plan.disabled[k];
@@ -248,7 +256,7 @@
     const base = (id) => defaults(d)[id] || '';
     const owner = (id) => off(d,id)?'':d.service_routes[id] || base(id);
     const label = (t) => client ? (t === key ? '回家' : '本机直连') :
-      t === 'pool:' ? $('poolLabel').value.trim() || '新落地池' : t ? ruleTargetText(d, t) : '默认规则';
+      t===key&&key.startsWith('exit:')?$('pathLabel').value.trim()||'自定义出口组':t === 'pool:' ? $('poolLabel').value.trim() || '新落地池' : t ? ruleTargetText(d, t) : '默认规则';
     const title = serviceName;
     const catalog = serviceCatalog;
     const container = client ? client.root : $('modalBody');
@@ -270,9 +278,9 @@
     const summaries = [];
     const settings = element('details');
     const summary = element('summary');
-    const pool = key.startsWith('pool:');
+    const pool = key.startsWith('pool:'),exit=key.startsWith('exit:');
     const describe = () => {
-      summary.textContent = pool
+      summary.textContent = exit?'出口顺序 · '+$('pathFail').selectedOptions[0].textContent:pool
         ? '成员与策略  ·  ' + document.querySelector('#poolStrategy').selectedOptions[0].textContent
         : '全部落地池失效时  →  ' + (document.querySelector('#useReject').checked ? '直接拒绝' : '改走代理出口');
     };
@@ -297,7 +305,7 @@
         element('div', 'field-hint', '直接分给此池的服务只用池内节点，全池失效时跳过原组的回落或拒绝设置。'),
       );
     const exceptions = element('div', 'svc-exceptions');
-    const saveButton = document.querySelector(pool ? '#poolSave' : '#useSave');
+    const saveButton = document.querySelector(exit?'#pathSave':pool ? '#poolSave' : '#useSave');
     note.before(exceptions);
     section.append(tree);
     if (!client) saveButton.addEventListener('click', () => {
@@ -769,11 +777,435 @@
       .join('') + (ids.length > 4 ? '+' + (ids.length - 4) : '') + '</span>';
   }
 
+  const mediaRegions={HK:'香港',TW:'台湾',JP:'日本',SG:'新加坡',US:'美国',KR:'韩国',GB:'英国',DE:'德国'};
+  const streams={youtube:'YouTube',netflix:'Netflix',stream:'海外流媒体'};
+  const memberUsed=(d,ref)=>Object.values(d.general.media_exits||{}).some(x=>x.members.some(m=>m===ref||m.startsWith(ref+':')));
+  function exitName(d,ref){
+    const [kind,id,r]=ref.split(':');
+    if(!id)return ref[0]==='#'?'节点 '+ref:({PROXY:'日常默认',LOW_COST:'成本优化',REJECT:'拒绝',DIRECT:'直连',SMART:'智能选择'})[ref]||ref;
+    const items=kind==='sub'?d.subs:kind==='pool'?d.self_pools:d.self_nodes;
+    return (items.find(x=>x.id===id)?.label||id)+(kind==='sub'?' · '+(r?mediaRegions[r]||r:'全部'):'');
+  }
+  function exitSummary(d,k){
+    const cfg=d.general.media_exits?.[k];
+    return cfg?cfg.members.map(m=>exitName(d,m)).join(' → ')+(cfg.fail_closed?' · 断联拒绝':' · 回落日常默认')+(cfg.service_probe?' · 服务探活':''):'日常默认 / 成本优化';
+  }
+  H.exitSummary=exitSummary;
+  const aliasFor=k=>k==='stream'?'spotify':k;
+  function ownerNote(d,k){
+    const id=aliasFor(k), name=k==='stream'?'Spotify':streams[k], t=d.service_routes[id];
+    return off(d,id)?name+' 规则已关闭':t&&t!==k.toUpperCase()?name+' 已单独指定 '+ruleTargetText(d,t):'';
+  }
+  function pureChoices(d){
+    const row=(id,name,extra)=>'<label class="field"><span class="field-label">'+esc(name)+'</span><select class="select" id="'+id+'"><option value="">请选择替代出口</option>'+extra+
+      d.self_pools.map(p=>'<option value="pool:'+esc(p.id)+'">'+esc(p.label)+'</option>').join('')+'</select></label>';
+    let html=d.general.default_landing_pool?'':row('psDefault','日常默认','');
+    for(const [k,c] of Object.entries(d.general.media_exits||{})){
+      if(!c.members.some(m=>m.startsWith('sub:')))continue;
+      html+=row('ps_'+k,streams[k]+' · '+exitSummary(d,k),
+        (c.members.some(m=>m.startsWith('pool:'))?'<option value="keep">只保留原落地池</option>':'')+'<option value="reset">恢复默认</option>');
+    }
+    const regions=Object.keys(d.service_routes).filter(id=>media[d.service_routes[id]]);
+    if(regions.length)html+=row('psRegion',regions.map(serviceName).join('、'),'<option value="reset">恢复默认</option>');
+    return html?'<div id="psChoices">'+html+'<p class="field-hint">替换订阅时保留原断联策略，重复落地池只保留第一次。恢复默认会移除该项独立设置。</p></div>':'';
+  }
+  function resolvePure(d){
+    if(!d.self_nodes.length||!d.self_pools.length){toast('请先添加自建节点和落地池');return false;}
+    const missing=[...H.all('#psChoices select')].find(s=>!s.value);
+    if(missing){missing.focus();toast('请选择替代出口');return false;}
+    if($('psDefault'))d.general.default_landing_pool=$('psDefault').value.slice(5);
+    const exits=d.general.media_exits;
+    for(const [k,c] of Object.entries(exits||{})){
+      const v=$('ps_'+k)?.value;
+      if(v==='reset')delete exits[k];
+      else if(v)c.members=[...new Set(c.members.map(m=>m.startsWith('sub:')?v:m).filter(m=>m!=='keep'))];
+    }
+    if(exits&&!Object.keys(exits).length)delete d.general.media_exits;
+    const region=$('psRegion')?.value;
+    if(region)for(const id in d.service_routes)if(media[d.service_routes[id]]){
+      if(region==='reset')delete d.service_routes[id];else d.service_routes[id]=region;
+    }
+    for(const n of d.self_nodes)if(n.mode==='relay'&&!n.via?.front_group){n.mode='direct';n.via=null;}
+    return true;
+  }
+  function mediaExtras(d,k){
+    return '<div class="field"><button type="button" class="btn sm" id="checkSite">检测 '+(k==='stream'?'Spotify':streams[k])+'</button> <span class="field-hint" id="siteResult" role="status">按当前生效规则访问，不检测播放权限</span></div>'+
+      '<details id="copyExits"><summary>同步到其他策略组</summary><div class="field-hint">同时覆盖顺序和断联策略，不改变服务归属或定时探活</div>'+
+      Object.keys(streams).filter(x=>x!==k).map(x=>'<label class="check-pill block"><input type="checkbox" value="'+x+'">'+streams[x]+' · '+esc(ownerNote(d,x)||exitSummary(d,x))+'</label>').join('')+'</details>';
+  }
+  const blockedState={waiting:'等待首次探活，当前拒绝',reject:'策略已拒绝，等待探活恢复'};
+  const probeErrors={dns:'DNS 解析失败',timeout:'检测超时',tls:'站点握手失败',certificate:'证书校验失败',connect:'连接失败',busy:'路由器忙',unavailable:'暂时无法检测'};
+  function siteResult(r){
+    if(r.http)return 'HTTP '+r.http+' · '+r.ms+' ms · '+(r.http>=200&&r.http<300?'站点可达':r.http>=300&&r.http<400?'站点重定向':'站点返回异常');
+    return [blockedState[r.group_state]||probeErrors[r.phase]||'未取得响应',r.dns==='resolved'?'DNS 有应答':r.dns==='no_answer'?'DNS 无有效应答':''].filter(Boolean).join(' · ');
+  }
+  async function checkSite(k){
+    const btn=$('checkSite'),msg=$('siteResult');
+    btn.disabled=true;msg.textContent='检测中…';
+    const once=()=>H.api.query('network_review',{query:'service:'+k},{silent:true}).catch(e=>({phase:e?.code==='E_BUSY'?'busy':'unavailable'}));
+    try{
+      const first=await once();
+      if(!btn.isConnected)return;
+      msg.textContent=siteResult(first);
+      // Retry just this explicit diagnostic, never the user's connection.
+      if(first.group_state||first.phase==='certificate'||first.phase==='unavailable'||first.http&&first.http<500)return;
+      msg.textContent+=' · 2.5 秒后复核';
+      await new Promise(done=>setTimeout(done,2500));
+      if(!btn.isConnected)return;
+      const next=await once();
+      msg.textContent=siteResult(first)+' → 复核 · '+siteResult(next);
+    }finally{btn.disabled=false;}
+  }
+  function mediaBlock(d){
+    if(!hasCap('media_exits')||d.general.rule_profile==='minimal')return '';
+    return '<details id="mediaGroup"'+($('mediaGroup')?.open?' open':'')+'><summary>流媒体策略<span>3 个策略组</span></summary>'+
+      Object.entries(streams).map(([k,name])=>{
+        const logo=brands[k]?'<img alt="" src="data:image/svg+xml;charset=utf-8,'+encodeURIComponent(brands[k])+'">':symbol('M5 4L20 12L5 20Z');
+        return '<button class="mediaLine" data-media="'+k+'"><span class="pico">'+logo+'</span><span><strong>'+name+'</strong><span class="item-meta">'+esc(ownerNote(d,k))+'</span><span class="item-meta">'+esc((JSON.stringify(d.general.media_exits?.[k])!==JSON.stringify(S.saved.general.media_exits?.[k])?'草稿 · ':'')+exitSummary(d,k))+'</span><span class="item-meta" id="live_'+k+'"></span><span class="item-meta" id="recent_'+k+'"></span></span><span>›</span></button>';
+      }).join('')+'</details>';
+  }
+  // One read per rendered page. A monitor pass can hold the shared lock
+  // for up to five seconds. Retry only contention, never a write or probe.
+  let healthRead;
+  function readHealth(el){
+    const owner=$('poolRefresh')||el;
+    if(healthRead?.owner===owner)return healthRead.job;
+    const read=async()=>{
+      for(const delay of [0,400,1200,2000,2300]){
+        if(delay)await new Promise(done=>setTimeout(done,delay));
+        if(!owner.isConnected)return;
+        try{return (await H.api.review('')).health;}
+        catch(e){if(e?.code!=='E_BUSY')return;}
+      }
+      return {busy:true};
+    };
+    const job=read().finally(()=>{if(healthRead?.owner===owner)healthRead=null;});
+    healthRead={owner,job};
+    return job;
+  }
+  function bindMedia(d){
+    const root=$('mediaGroup');
+    if(!root)return;
+    let reading=false;
+    const read=async()=>{
+      if(!root.open||reading)return;
+      reading=true;
+      const h=await readHealth(root);
+      reading=false;
+      if(!root.isConnected)return;
+      poolStatus(h);
+      for(const k in streams){
+        const code=k.toUpperCase(), a=h?.media?.[code], e=h?.switches?.[code];
+        const cfg=S.saved.general.media_exits?.[k], list=cfg?.members||[], pos=list.indexOf(a?.[0]);
+        const backup=pos<0?'':list[pos+1]||(cfg.fail_closed?'REJECT':'PROXY');
+        const line=$('live_'+k);
+        line.textContent=a?'内核当前 · '+a.map(t=>exitName(S.saved,t)).join(' → ')+(backup?'　备选 · '+exitName(S.saved,backup):''):'当前选择未知';
+        if(h?.busy)line.textContent=probeErrors.busy;
+        if(h?.blocked?.[code])line.textContent=blockedState[h.blocked[code]];
+        if(cfg&&e?.recheck&&e.to===a?.[0]&&pos!==0){
+          const status={site:'通用检测通过，站点检测未通过',checked:'复测通过，等待确认出口',unconfirmed:'尚未确认出口可用'}[e.recheck];
+          if(status)line.textContent+=' · '+status;
+        }
+        const recent=$('recent_'+k);
+        recent.textContent='';
+        if(cfg&&e?.at&&e.from&&e.to===a?.[0]){
+          const why=e.to==='REJECT'?'全部不可用，已拒绝':e.to==='PROXY'?'全部不可用，已回落':pos===0?'首选恢复':list.indexOf(e.from)<0||pos<list.indexOf(e.from)?'优先出口恢复':'优先出口不可用';
+          recent.textContent=fmtAt(new Date(e.at*1000).toISOString()).slice(5)+' · '+why+' · '+exitName(S.saved,e.from)+' → '+exitName(S.saved,e.to);
+        }
+        if(e?.retry&&e.to===a?.[0])recent.textContent+=' · DNS 待复查';
+      }
+    };
+    root.ontoggle=read;
+    root.querySelectorAll('button').forEach(b=>b.onclick=()=>editMedia(d,b.dataset.media));
+  }
+  function editMedia(d,k){
+    const cfg=d.general.media_exits?.[k], order=[...(cfg?.members||[])];
+    const note=ownerNote(d,k), assigned=serviceSummary(d,k.toUpperCase());
+    const option=(id,t)=>'<option value="'+esc(id)+'">'+esc(t)+'</option>';
+    const options=(items,prefix)=>items.map(x=>option(prefix+x.id,x.label)).join('');
+    openModal(streams[k]+' 出口',
+      '<div class="field-hint">服务分流 · '+esc(assigned)+'</div>'+
+      (note?'<p class="notice amber">'+esc(note)+'。本次只改策略组，请在「服务分流」恢复默认后再使用。</p>':'')+
+      '<div class="field-hint">默认由内核在日常默认与成本优化中选择。添加出口后按顺序切换，DNS 跟随本组。</div>'+
+      '<div id="exitOrder"></div><div class="exitPick"><select class="select" aria-label="可用出口" id="exitAdd">'+option('','添加出口…')+
+      (d.self_pools.length?'<optgroup label="自建落地池">'+options(d.self_pools,'pool:')+'</optgroup>':'')+
+      (d.subs.length?'<optgroup label="上游订阅">'+options(d.subs,'sub:')+'</optgroup>':'')+'</select>'+
+      '<select class="select" id="exitRegion" aria-label="订阅地区" hidden>'+option('','全部地区')+(S.enums?.regions||Object.keys(mediaRegions)).map(r=>option(r,mediaRegions[r]||r)).join('')+'</select>'+
+      '<button class="btn" id="exitPlus" disabled>添加</button></div><div id="exitCount" class="field-hint" role="status"></div>'+
+      '<div id="exitFail"><div class="field-label">全部出口不可用时</div><div class="failSwitch">'+
+      [['reject','直接拒绝'],['proxy','回落日常默认']].map(([v,n])=>'<label class="check-pill block"><input type="radio" name="exitFail" value="'+v+'"'+((cfg?.fail_closed!==false)===(v==='reject')?' checked':'')+'>'+n+'</label>').join('')+'</div>'+
+      '<label class="check-pill block"><input type="checkbox" id="siteAuto"'+(cfg?.service_probe?' checked':'')+'>用 '+(k==='stream'?'Spotify':streams[k])+' 定时探活</label>'+
+      '<div class="field-hint" id="siteHint" hidden>应用后定期访问该站点，结果参与本组切换。增加少量流量，不检测播放权限。</div></div>'+mediaExtras(d,k),
+      '<button class="btn ghost" id="exitReset">恢复默认</button><button class="btn primary" id="exitSave">保存到草稿</button>',()=>{
+        $('checkSite').onclick=()=>checkSite(k);
+        const auto=$('siteAuto');
+        auto.onchange=()=>{$('siteHint').hidden=!auto.checked;};
+        auto.onchange();
+        const pick=$('exitAdd'),region=$('exitRegion'),plus=$('exitPlus');
+        const value=()=>pick.value+(pick.value.startsWith('sub:')&&region.value?':'+region.value:'');
+        const update=()=>{
+          region.hidden=!pick.value.startsWith('sub:');
+          const current=region.selectedOptions[0];
+          const empty=!region.hidden&&current.disabled;
+          $('exitCount').textContent=region.hidden?'':empty?'该地区没有节点，请更换地区':current.dataset.hint||'暂无地区统计，仍可添加';
+          plus.disabled=!pick.value||empty||order.length>=16||order.includes(value());
+          $('exitSave').disabled=!!pick.value;
+        };
+        const draw=()=>{
+          $('exitOrder').innerHTML=order.map((t,i)=>'<div class="item-row"><span class="pill accent">'+(i+1)+'</span><strong class="item-main">'+esc(exitName(d,t))+'</strong>'+
+            '<button class="btn ghost sm" aria-label="上移" data-up="'+i+'"'+(!i?' disabled':'')+'>↑</button><button class="btn ghost sm" aria-label="移除" data-remove="'+i+'">×</button></div>').join('')||'<p class="notice">默认 · 日常默认 / 成本优化</p>';
+          $('exitFail').hidden=$('copyExits').hidden=!order.length;
+          if(!order.length){auto.checked=false;auto.onchange();}
+          if(!order.length)H.all('#copyExits input').forEach(x=>x.checked=false);
+          pick.value=region.value='';
+          update();
+        };
+        const counts=()=>{
+          const st=S.subStatus, sub=st?.available&&st.subs?.find(x=>'sub:'+x.id===pick.value);
+          for(const opt of region.options){
+            const pair=opt.value?sub?.regions?.[opt.value]:sub&&[sub.alive,sub.nodes];
+            opt.textContent=(opt.value?mediaRegions[opt.value]:'全部地区')+(pair?' · '+pair.join('/'):'');
+            opt.disabled=pair?.[1]===0;
+            opt.dataset.hint=pair?(pair[0]?'在线 / 总数 · 按最近探活统计':'暂无在线节点，可保留等待恢复'):'';
+          }
+          update();
+        };
+        region.addEventListener('refresh',counts);
+        pick.onchange=()=>{region.value='';counts();};
+        region.onchange=update;
+        plus.onclick=()=>{order.push(value());draw();};
+        $('exitOrder').onclick=e=>{
+          const {up,remove}=e.target.dataset;
+          if(up>0)order.splice(up-1,0,order.splice(up,1)[0]);
+          else if(remove!=null)order.splice(remove,1);
+          else return;
+          draw();
+        };
+        $('exitReset').onclick=()=>{order.length=0;draw();};
+        $('exitSave').onclick=()=>{
+          const exits={...d.general.media_exits};
+          if(order.length){
+            const keys=[k,...Array.from(H.all('#copyExits input:checked'),x=>x.value)];
+            const reject=document.querySelector('[name=exitFail]:checked').value==='reject';
+            for(const key of keys){
+              const enabled=key===k?auto.checked:exits[key]?.service_probe;
+              exits[key]={members:[...order],fail_closed:reject};
+              if(enabled)exits[key].service_probe=true;
+            }
+          }
+          else delete exits[k];
+          if(Object.keys(exits).length)d.general.media_exits=exits;
+          else delete d.general.media_exits;
+          closeModal();render();
+        };
+        draw();
+      });
+  }
+
+  // Resolve dependencies in the draft. Never infer a live route from this graph.
+  function affected(d,kind,id){
+    const sub=kind==='sub'&&d.subs.find(a=>a.id===id), hit=new Set(), targets=new Set();
+    for(const p of d.self_pools){
+      const usesNode=pathNodes(d,p).some(({id:n})=>{
+        const node=d.self_nodes.find(x=>x.id===n), v=node?.via;
+        const front=p.front_group||(!p.front&&v?.front_group);
+        const group=front&&d.front_groups.find(g=>g.id===front);
+        if(group&&(group.members.some(m=>m===kind+':'+id||m.startsWith(kind+':'+id+':'))||sub&&group.fallback==='standard'))return true;
+        return kind==='node'?id===n:sub&&!p.front_group&&!p.front&&node?.mode==='relay'&&(v?.upstream?v.upstream===id:v?.role?v.role===sub.role:!!v?.region);
+      });
+      if(kind==='pool'&&p.id===id||usesNode||sub&&(poolRole(p)===sub.role||p.front==='low_cost'&&sub.role==='standard'||!p.front&&p.mode==='relay'&&(p.via===id||p.via==='role:'+sub.role))){
+        targets.add('pool:'+p.id);
+        if(kind!=='pool')hit.add(p.label);
+      }
+    }
+    if(sub)targets.add('PROXY');
+    for(const [k,label] of USES){
+      const key=({def:'PROXY',eco:'LOW_COST'})[k]||k.toUpperCase();
+      if(usePools(d,k).some(p=>targets.has('pool:'+p))||targets.has(key)||targets.has('PROXY')&&(k==='eco'||d.sensitive?.[k]?.fail_closed===false)){
+        targets.add(key);hit.add(label);
+      }
+    }
+    for(const [k,name] of Object.entries(streams)){
+      const c=d.general.media_exits?.[k];
+      if(c?c.members.some(m=>targets.has(m)||sub&&m.split(':')[0]==='sub'&&m.split(':')[1]===id)||!c.fail_closed&&targets.has('PROXY'):targets.has('PROXY')||targets.has('LOW_COST')){
+        targets.add(k.toUpperCase());hit.add(name);
+      }
+    }
+    for(const g of d.exit_groups||[]){
+      if(g.members.some(m=>targets.has(m)||sub&&(m==='sub:'+id||m.startsWith('sub:'+id+':')))||!g.fail_closed&&targets.has('PROXY')){
+        targets.add('exit:'+g.id);hit.add(g.label||g.id);
+      }
+    }
+    for(const [key,name,def] of assignedServices(d)){
+      const t=d.service_routes[key]||def;
+      if(!off(d,key)&&(targets.has(t)||sub&&media[t]))hit.add(name);
+    }
+    d.custom_rules.forEach((r,i)=>{
+      if(targets.has(r.target)||targets.has(r.dns_target))hit.add('#'+(i+1)+(r.dns_target?' · DNS '+ruleTargetText(d,r.dns_target):''));
+    });
+    return [...hit];
+  }
+  function impact(d,kind,id){
+    const items=affected(d,kind,id);
+    return items.length?'<details class="field"><summary>可能影响 · '+items.length+'</summary><p class="field-hint">'+esc(items.join('、'))+'<br>DNS 跟随对应出口，单独指定的 DNS 保持原设置。</p></details>':'';
+  }
+  H.affected=affected;
+  function poolStatus(h){
+    if(h?.busy){
+      for(const el of H.all('[data-path-live],[data-pool-health]'))el.textContent=probeErrors.busy;
+      return;
+    }
+    for(const el of H.all('[data-path-live]')){
+      const key=el.dataset.pathLive,ref=h?.paths?.[key],s=h?.front_checks?.[key];
+      el.textContent=ref?'当前选择 · '+(ref==='standard'?fronts.standard:exitName(S.saved,ref)):h?.low_memory?'内存不足，等待复核':'等待复核';
+      if(ref&&s?.to===ref&&s.recheck) el.textContent+=' · '+({target:'检测地址可能异常',landing:'前置正常，请检查落地',unconfirmed:'前置待确认'}[s.recheck]||'正在复核');
+    }
+    for(const el of H.all('[data-pool-health]')){
+      const id=el.dataset.poolHealth,p=S.saved.self_pools.find(x=>x.id===id);
+      if(!p){el.textContent='尚未生效';continue;}
+      const selected=h?.selected?.[id], nodes=(p.front||p.front_group)?h?.per_pool?.[id]:h?.nodes;
+      const stat=nodes?.[selected];
+      const alive=p.nodes.filter(n=>nodes?.[n]?.alive&&nodes[n].front!==false).length;
+      const missing=p.nodes.some(n=>nodes?.[n]?.alive==null);
+      el.textContent=!nodes?'当前选择未知':['生效中',missing?'状态不完整':'可用 '+alive+'/'+p.nodes.length,
+        selected?exitName(S.saved,'node:'+selected):'',stat?.alive&&stat.delay>0?stat.delay+' ms':'',
+        stat?.front===false?'前置异常':stat?.front?'前置正常':''].filter(Boolean).join(' · ');
+    }
+  }
+  function sortPools(d,cur){
+    let order=[...cur];
+    const box=$('useOrder');
+    const draw=()=>{
+      const checked=d.self_pools.filter(p=>$('useP_'+p.id).checked).map(p=>p.id);
+      order=order.filter(id=>checked.includes(id)).concat(checked.filter(id=>!order.includes(id)));
+      box.innerHTML=order.length<2?'':order.map((id,i)=>'<div class="item-row"><span class="pill accent">'+(i+1)+'</span><span class="item-main">'+esc(exitName(d,'pool:'+id))+'</span><button class="btn ghost sm" data-rank="'+i+'" aria-label="上移"'+(!i?' disabled':'')+'>↑</button></div>').join('');
+    };
+    for(const p of d.self_pools)$('useP_'+p.id).onchange=draw;
+    box.onclick=e=>{const i=Number(e.target.dataset.rank);if(i>0){order.splice(i-1,0,order.splice(i,1)[0]);draw();}};
+    draw();return ()=>order;
+  }
+  H.locateField=path=>{
+    const [section,key]=String(path).split(/[.\[\]]+/), i=Number(key);
+    const d=S.draft;
+    const id=({subs:'btnAddSub',self_pools:'poolList',self_nodes:'routesNodesMore',custom_rules:'ruleDetails',service_routes:'serviceDetails',sensitive:'useList'})[section]||
+      ({media_exits:'mediaGroup',default_landing_pool:'use_def',low_cost_pool:'use_eco'})[key]||'routesMore';
+    const el=$(id)||$('strategy');
+    if(!el)return;
+    if(el.tagName==='DETAILS')el.open=true;
+    el.scrollIntoView({block:'center'});
+    if(id==='mediaGroup'){
+      const k=path.split('.')[2];
+      if($(id)&&Object.hasOwn(streams,k))editMedia(d,k);
+    }else if(section==='self_pools'&&d.self_pools[i])openPool(d.self_pools[i].id);
+    else if(section==='self_nodes'&&d.self_nodes[i])openNode(d.self_nodes[i].id);
+    else if(section==='subs'){
+      const sub=d.subs.find(a=>a.id===d.sub_primary);
+      const index=d.subs.indexOf([sub,...d.subs.filter(a=>a!==sub)][i]);
+      if(index>=0)openEditSub(index);
+    }
+    else if(section==='custom_rules'&&d.custom_rules[i])openRule(i);
+    else if(section==='sensitive'&&['ai','hq_ip'].includes(key))openUse(key);
+    else if(id==='use_def'||id==='use_eco')openUse(id.slice(4));
+  };
+  // Keep selection separate from transport. A front can never list a pool,
+  // another group or a relay node. The backend rechecks references on save.
+  const pathsEnabled=()=>hasCap('path_groups');
+  const pathGroups=d=>[...(d.front_groups||[]),...(d.exit_groups||[])];
+  const usesSub=(d,id)=>pathGroups(d).some(g=>g.members.some(m=>m.startsWith('sub:')&&(!id||m.split(':')[1]===id)));
+  const groupName=(groups,id)=>groups?.find(x=>x.id===id)?.label||id;
+  const groupFront=(d,id)=>groupName(d.front_groups,id);
+  const groupOptions=(d,id)=>(d.front_groups||[]).map(g=>'<option value="front:'+esc(g.id)+'"'+(id===g.id?' selected':'')+'>'+esc(g.label||g.id)+'</option>').join('');
+  const pathRegions=(d,pick)=>((S.enums&&S.enums.regions)||Object.keys(REGION_ZH)).map(r=>'<option value="'+esc(r)+'"'+(pick===r?' selected':'')+'>'+esc(mediaRegions[r]||r)+'</option>').join('');
+  const autoIDs=(d,a)=>window.HomeNetApi.autoIDs(d.self_nodes,a);
+  function pathNodes(d,p){
+    const ids=p.auto?autoIDs(d,p.auto):p.nodes;
+    return ids.map(id=>d.self_nodes.find(n=>n.id===id)).filter(Boolean);
+  }
+  function poolInfo(d,p){
+    const ns=pathNodes(d,p);
+    const routes=new Set(ns.map(n=>JSON.stringify(n.via||null)));
+    const multi=routes.size>1;
+    const pinned=ns.length&&ns.every(n=>n.via?.upstream&&n.via.upstream===ns[0].via.upstream);
+    const special=!pinned&&(multi||ns.some(n=>n.via?.front_group||n.via?.region));
+    const direct=ns.filter(n=>n.mode==='direct').length;
+    const name=p.front_group?groupFront(d,p.front_group):p.front==='low_cost_only'?'仅低成本':fronts[p.front]||
+      (p.auto||special||p.mode==='mixed'?(!ns.length?'无匹配节点':direct===ns.length?'直连':direct?'混合 · 直连 '+direct+' / 中转 '+(ns.length-direct):multi?'多条中转':'经中转'):p.mode==='direct'?'直连':'经中转');
+    return {name:(p.auto?'自动 · ':'')+name,locked:special||p.auto||p.front_group||p.mode==='mixed',labels:ns.map(n=>n.label).join('、')};
+  }
+  function frontClash(d,id,nodes){
+    return d.front_groups?.find(x=>x.id===id)?.members.some(m=>m.startsWith('node:')&&nodes.includes(m.slice(5)));
+  }
+  const pathFallback={reject:'拒绝连接',standard:'回落标准前置',direct:'直接连接落地节点'};
+  const pathTail=g=>g.fallback?pathFallback[g.fallback]:g.fail_closed?'拒绝连接':'回落日常默认';
+  function pathPanel(d){
+    if(!pathsEnabled())return '';
+    return '<details id="pathPanel"'+($('pathPanel')?.open?' open':'')+'><summary>自定义线路<span>前置组 '+d.front_groups.length+' <bdi>/ 出口组 '+d.exit_groups.length+'</bdi></span></summary>'+
+      ['front_groups','exit_groups'].map(key=>{
+        const front=key==='front_groups',title=front?'前置组':'出口组';
+        return '<div class="item-row"><strong class="item-main">'+title+'</strong><button class="btn sm" data-path="'+key+'"'+(d[key].length>=8?' disabled':'')+'>'+(front?'+ 添加前置组':'+ 添加出口组')+'</button></div>'+
+         d[key].map(g=>'<div class="item-row"><div class="item-main"><strong translate="no">'+esc(g.label||g.id)+'</strong><div class="item-meta">'+esc(g.members.map((x,i)=>(i?'备用 '+i:'首选')+' · '+exitName(d,x)).join('　'))+'</div><div class="item-meta">全部断联 · '+pathTail(g)+(g.fast_recovery?' · 快速恢复':'')+'</div><div class="item-meta" data-path-live="'+(front?'front:':'exit:')+esc(g.id)+'"></div></div><button class="btn sm" data-path="'+key+'" data-id="'+esc(g.id)+'">编辑</button></div>').join('');
+      }).join('')+'</details>';
+  }
+  function pathEditor(d,key,g){
+    const front=key==='front_groups', list=d[key],members=[...(g?.members||[])];
+    const taken=new Set([...d.subs,...d.self_nodes,...d.self_pools,...pathGroups(d),...(d.tunnelIDs||[])].map(x=>x.id||x));
+    let i=1,id=g?.id;
+    if(!id){do{id=(front?'front_':'exit_')+i++;}while(taken.has(id));}
+    const target='exit:'+id;
+    const primary=front?d.self_nodes.filter(n=>n.mode==='direct'):d.self_pools;
+    const title=front?(g?'编辑前置组':'添加前置组'):(g?'编辑出口组':'添加出口组');
+    const options=primary.map(n=>(front?'node:':'pool:')+n.id).concat(d.subs.map(a=>'sub:'+a.id));
+    const opts=options.map(x=>'<option value="'+esc(x)+'">'+esc(x.startsWith('sub:')?groupName(d.subs,x.slice(4)):exitName(d,x))+'</option>').join('');
+    const foot=(g?'<button class="btn ghost danger-text" id="pathDelete">删除</button>':'')+H.saveButtons('pathSave','保存到草稿');
+    openModal(title,
+      H.fieldLabel('pathLabel','显示名称')+'<input class="input" maxlength="32" id="pathLabel" value="'+esc(g?.label||'')+'"></div>'+
+      '<div class="field"><div class="field-label">'+(front?'前置顺序 · 仅直连节点和订阅':'出口顺序 · 落地池和订阅')+'</div><div id="pathList"></div>'+
+      '<div class="exitPick"><select class="select" id="pathPick" aria-label="选择线路"><option value="">添加线路…</option>'+opts+'</select>'+
+      '<select class="select" id="pathRegion" aria-label="订阅地区" hidden><option value="">不限地区</option>'+pathRegions(d)+'</select><button class="btn sm" id="pathAdd">添加</button></div></div>'+
+      H.fieldLabel('pathFail','全部断联时')+'<select class="select" id="pathFail"><option value="reject">拒绝连接</option>'+
+      (front?((d.subs.length?'<option value="standard">回落标准前置</option>':'')+'<option value="direct">直接连接落地节点</option>'):'<option value="proxy">回落日常默认</option>')+'</select></div>'+
+      (front?'<label class="check-pill block"><input id="pathFast" type="checkbox"'+(g?.fast_recovery?' checked':'')+'><span>快速恢复</span></label><div class="field-hint">平时保留低频检查，断联后按需复测，切换时重连相关 DNS。</div>':'')+
+      '<div class="field-hint" id="pathHint"></div>',foot,()=>{
+       const fail=$('pathFail'),pick=$('pathPick'),region=$('pathRegion');
+       fail.value=g?.fallback||(g?.fail_closed===false?'proxy':'reject');
+       pick.onchange=()=>{region.hidden=!pick.value.startsWith('sub:');region.value='';};
+       const draw=()=>{
+        $('pathList').innerHTML=members.map((m,j)=>'<div class="item-row path-member"><span class="item-main">'+(j+1)+' · '+esc(exitName(d,m))+'</span><button class="btn sm" aria-label="上移" data-pup="'+j+'"'+(!j?' disabled':'')+'>↑</button><button class="btn sm" aria-label="移除" data-pdel="'+j+'">×</button></div>').join('');
+        for(const b of H.all('[data-pup]'))b.onclick=()=>{const j=+b.dataset.pup;members.splice(j-1,0,...members.splice(j,1));draw()};
+        for(const b of H.all('[data-pdel]'))b.onclick=()=>{members.splice(+b.dataset.pdel,1);draw()};
+        $('pathHint').textContent=fail.value==='direct'?'前置全部不可用时，路由器会直接连接落地节点。':front?'本组只负责第一跳，不能再经过其他前置。':'DNS 跟随本组出口。';
+       };
+       draw();fail.onchange=draw;
+       $('pathAdd').onclick=()=>{
+        const m=pick.value+(!region.hidden&&region.value?':'+region.value:'');
+        if(!pick.value||members.includes(m)||members.length>=16)return toast('请选择未添加的线路，最多 16 条');
+        members.push(m);pick.value="";pick.onchange();draw();
+       };
+       const services=front?null:mountServices(target);
+       if(g)$('pathDelete').onclick=()=>{
+        if(front?d.self_nodes.some(n=>n.via?.front_group===id)||d.self_pools.some(p=>p.front_group===id):
+         [d.service_routes,d.general.business_parts].some(x=>Object.values(x||{}).includes(target))||d.custom_rules.some(r=>[r.target,r.dns_target].includes(target)))return toast('此组仍在使用，请先修改关联线路或规则');
+        list.splice(list.indexOf(g),1);closeModal();render();
+       };
+       $('pathSave').onclick=()=>{
+        if(pick.value)return toast('请先添加所选线路或清空选择');
+        const label=$('pathLabel').value.trim();
+        if(!label||!members.length||!fail.value)return toast('请填写名称、选择线路和断联策略');
+        if(list.some(x=>x!==g&&x.label===label))return toast('名称已存在');
+        if(front&&d.self_pools.some(p=>p.front_group===id&&pathNodes(d,p).some(n=>members.includes('node:'+n.id))))return toast('前置节点不能同时作为本池落地');
+        const next={id,label,members,...(front?{fallback:fail.value}:{fail_closed:fail.value==='reject'})};
+        if(front&&$('pathFast').checked)next.fast_recovery=true;
+        if(g)list[list.indexOf(g)]=next;else list.push(next);
+        if(services)services(target);closeModal();render();
+       };
+      });
+  }
   function renderRoutes() {
     const rulesOpen = $('ruleDetails')?.open ?? S.rulesOpen;
     const servicesOpen = $('serviceDetails')?.open;
     const d = S.draft;
     const pureSelf = d.subs.length === 0;
+    const pathOpen=!!$('pathPanel')?.open;
     const spof = relaySpof(d);
     const preset = d.general.network_preset || 'standard';
     const showPreset = hasCap('network_preset');
@@ -793,7 +1225,7 @@
         '</section>'
       : '';
     const moreParts = ['常规设置'].concat(showPreset ? ['全局网络预设'] : [], hasCap('rule_sets_inline') ? ['自定义规则集'] : []);
-    const moreDirty = !!(S.saved && (H.diffCount(d.general, S.saved.general) > 0 || H.diffCount(d.rule_sets, S.saved.rule_sets) > 0));
+    const moreDirty = !!(S.saved && (H.diffCount({...d.general,media_exits:null}, {...S.saved.general,media_exits:null}) > 0 || H.diffCount(d.rule_sets, S.saved.rule_sets) > 0));
     const moreAuto = moreDirty || !!S.routesMoreErr;
     if (!moreAuto) S.routesMoreClosed = false;
     const moreOpen = S.routesMore || (moreAuto && !S.routesMoreClosed);
@@ -810,7 +1242,7 @@
               '<button type="button" class="btn sm" id="btnAddSub"' + (d.subs.length >= 8 ? ' disabled' : '') + '>+ 添加订阅源</button>' +
             '</div></div>' +
           (pureSelf
-            ? '<div class="notice"><span><strong>纯自建模式：</strong>未配置任何上游订阅。所有流量只走自建落地池；不生成订阅兜底组，自建全部离线时境外访问将中断（按设计 fail-closed）。中转池必须改为直连。</span></div>'
+            ? '<div class="notice"><span><strong>纯自建模式：</strong>未配置任何上游订阅。所有流量只走自建落地池；不生成订阅兜底组，自建全部离线时境外访问将中断（按设计 fail-closed）。可选直连自建节点作为前置。</span></div>'
             : '<div class="sourceHead"><span>订阅源</span><span>在线节点</span><span>已用流量</span><span>到期日期</span><span>操作</span></div>' +
               '<div class="row-list">' + d.subs.map((ap, i) => {
                 const sec = secretOf(ap.subscription_ref);
@@ -830,9 +1262,9 @@
         '</section>' +
 
         '<section class="card strategy" id="strategy"><div class="card-head"><div><h2 class="card-title">出口策略</h2>' +
-            '<div class="card-sub">目标网站看到的最终出口 · 每个池可设为直连或经上游订阅中转</div></div>' +
-            '<div class="item-actions"><button type="button" class="btn sm" id="btnAddPool"' + (d.self_pools.length >= 16 || !d.self_nodes.length ? ' disabled' : '') + '>+ 添加落地池</button></div></div>' +
-          usesBlock(d) +
+            '<div class="card-sub">按用途选择出口，连接方式可在落地池中调整</div></div>' +
+            '<div class="item-actions"><button type="button" class="btn sm" id="poolRefresh">查看状态</button><button type="button" class="btn sm" id="btnAddPool"' + (d.self_pools.length >= 16 || !d.self_nodes.length ? ' disabled' : '') + '>+ 添加落地池</button></div></div>' +
+          usesBlock(d) + mediaBlock(d) + pathPanel(d) +
           '<h3 id="poolList" class="card-title sub-head">全部落地池（' + d.self_pools.length + '）</h3>' +
           (spof
             ? '<details class="notice amber risk"><summary>中转单点风险 · 查看详情</summary><span>所有「经中转」的落地池都经由同一个上游订阅（' +
@@ -840,14 +1272,14 @@
             : '') +
           '<div class="row-list">' + d.self_pools.map((p, i) =>
             '<div class="item-row"><div class="item-main"><div class="item-title"><span>' + esc(p.label) + '</span>' +
-              '<span class="pill ' + ((p.front||p.mode) === 'direct' ? 'green' : 'accent') + '">' + (p.front==='low_cost_only'?'仅低成本':fronts[p.front]||(p.mode === 'direct' ? '直连' : '经中转')) + '</span>' +
+              '<span class="pill ' + ((!p.front_group&&(p.front||p.mode)==='direct'&&!poolInfo(d,p).locked) ? 'green' : 'accent') + '">' + esc(poolInfo(d,p).name) + '</span>' +
               poolUses(d, p.id).map(u => '<span class="pill">' + u + '</span>').join('') + '</div>' +
-              '<div class="item-meta">节点：' + esc(p.nodes.map(id => (d.self_nodes.find(n => n.id === id) || { label: id }).label).join('、')) +
-                (p.strategy && p.strategy !== 'fallback' ? ' · ' + esc(STRAT_ZH[p.strategy] || p.strategy) : '') + (Object.values(d.service_routes || {}).includes('pool:' + p.id) ? ' · ' + esc(serviceSummary(d, 'pool:' + p.id)) : '') + '</div></div>' +
+              '<div class="item-meta">节点：' + esc(poolInfo(d,p).labels) +
+                (p.strategy && p.strategy !== 'fallback' ? ' · ' + esc(STRAT_ZH[p.strategy] || p.strategy) : '') + (Object.values(d.service_routes || {}).includes('pool:' + p.id) ? ' · ' + esc(serviceSummary(d, 'pool:' + p.id)) : '') + '</div><div class="item-meta" data-pool-health="'+esc(p.id)+'"></div></div>' +
               '<div class="item-actions">' +
                 moreMenu('<button type="button" class="btn ghost sm btn-edit-pool" data-id="' + esc(p.id) + '">编辑</button>' +
                 '<button type="button" class="btn ghost danger-text sm btn-del-pool" data-id="' + esc(p.id) + '"' + (poolInUse(d, p.id) ? ' disabled title="正在用作默认或成本优化落地"' : '') + '>删除</button>') +
-                (p.front||sharedPool(d,p)?'<button type="button" class="btn sm btn-front" data-id="'+esc(p.id)+'">本池前置</button>':
+                (p.front||sharedPool(d,p)||poolInfo(d,p).locked?'<button type="button" class="btn sm btn-front" data-id="'+esc(p.id)+'">本池前置</button>':
                 '<select class="select sel-mode" data-idx="' + i + '" style="width:auto;"><option value="direct"' + (p.mode === 'direct' ? ' selected' : '') + '>直连</option>' +
                   '<option value="relay"' + (p.mode === 'relay' ? ' selected' : '') + (pureSelf ? ' disabled' : '') + '>经中转</option></select>' +
                 (p.mode === 'relay'
@@ -878,6 +1310,12 @@
         '</div></details></section>' +
       '</div>';
     configureRows();
+    const panel=$('pathPanel');
+    if(panel){
+      let wasOpen=pathOpen;
+      panel.ontoggle=()=>{if(panel.isConnected&&panel.open&&!wasOpen&&pathGroups(d).length)$('poolRefresh')?.click();wasOpen=panel.open};
+    }
+    for(const b of H.all('[data-path]'))b.onclick=()=>pathEditor(d,b.dataset.path,d[b.dataset.path].find(g=>g.id===b.dataset.id));
     $('ruleDetails').ontoggle = e => {
       if (e.target.isConnected) S.rulesOpen = e.target.open;
     };
@@ -939,7 +1377,17 @@
       else S.routesMore = open;
     });
     $('routesNodesMore').addEventListener('toggle', (e) => { S.routesNodesMore = e.target.open; });
+    bindMedia(d);
     H.onClick('btnGeneral', openGeneral);
+    H.onClick('poolRefresh',async()=>{
+      const btn=$('poolRefresh');
+      btn.disabled=true;
+      btn.textContent='正在复核';
+      const info=await readHealth(btn);
+      if(!btn.isConnected)return;
+      poolStatus(info);
+      btn.disabled=false;btn.textContent='刷新状态';
+    });
     H.onClick('btnAddPool', () => openPool(null));
     H.all('.btn-edit-pool,.btn-front').forEach(b => b.addEventListener('click', () => openPool(b.dataset.id)));
     H.all('.btn-del-pool').forEach(b => b.addEventListener('click', () => {
@@ -984,19 +1432,22 @@
         '<li>删除全部上游订阅（当前 ' + d.subs.length + '）</li>' +
         '<li>经订阅中转的落地池全部改为直连</li>' +
         '<li>没有订阅兜底：自建节点全部不可用时，境外访问会中断（fail-closed），不会回落到订阅</li></ul></div>' +
-        '<div class="field-hint" style="margin-top:10px;">只改草稿，「检查并生效」前不会影响路由器；可用「放弃修改」撤销。</div>',
+        '<div class="field-hint" style="margin-top:10px;">只改草稿，「检查并生效」前不会影响路由器；可用「放弃修改」撤销。</div>'+pureChoices(d),
       '<button type="button" class="btn" data-close id="psCancel">取消</button><button type="button" class="btn danger" id="psGo">确认切换</button>',
       () => H.onClick('psGo', () => {
-        if(Object.values(d.service_routes||{}).some(x=>media[x]))return toast('请先更换地区流媒体出口');
+        if(usesSub(d)||d.front_groups?.some(g=>g.fallback==='standard'))return toast('请先移除前置组和出口组中的订阅及标准前置回落');
+        if(!resolvePure(d))return;
         d.subs = []; d.sub_primary = '';
-        d.self_pools.forEach(p => { delete p.front; if (p.mode === 'relay') { p.mode = 'direct'; delete p.via; } });
+        d.self_pools.forEach(p => { if(p.front!=='direct')delete p.front; delete p.viaRole; if (p.mode === 'relay'&&!p.nodes.some(x=>d.self_nodes.find(n=>n.id===x)?.via?.front_group)) { p.mode = 'direct'; delete p.via; } });
         closeModal();
-        toast('已切换为纯自建草稿：中转池已改为直连');
+        toast('已切换为纯自建草稿，保留自建前置');
         render();
       })));
     H.onClick('btnAddSub', openAddSub);
     H.all('.btn-del-ap').forEach(b => b.addEventListener('click', () => {
       const ap = d.subs[Number(b.dataset.idx)];
+      if(usesSub(d,ap.id)||d.subs.length===1&&d.front_groups?.some(g=>g.fallback==='standard'))return toast('请先更换前置组或出口组中的订阅');
+      if(memberUsed(d,'sub:'+ap.id))return toast('请先从流媒体策略移除此订阅');
       if((d.subs.length===1&&Object.values(d.service_routes||{}).some(x=>media[x]))||frontInUse(d,ap))return toast('请先更换本池前置或地区流媒体出口');
       d.subs.splice(Number(b.dataset.idx), 1);
       d.self_pools.forEach(p => { if (p.mode === 'relay' && p.via === ap.id) { if (d.subs.length) p.via = hasCap('via_auto') ? 'role:standard' : d.subs[0].id; else { p.mode = 'direct'; delete p.via; } } });
@@ -1019,12 +1470,13 @@
   const RULE_IP = { 'IP-CIDR': 1, 'IP-CIDR6': 1, GEOIP: 1 };
   const TARGET_ZH = window.HomeNetMessages.TARGET_ZH;
   function ruleTargetText(d, t) {
+    if(t.startsWith('exit:'))return '出口组 '+groupName(d.exit_groups,t.slice(5));
     if (t.indexOf('pool:') === 0) { const p = d.self_pools.find(x => x.id === t.slice(5)); return '落地池 ' + (p ? p.label : t.slice(5)); }
     return media[t] || TARGET_ZH[t] || t;
   }
   function ruleTargets(d) {
     const g = ((S.enums && S.enums.rule_targets) || ['DIRECT', 'REJECT', 'PROXY', 'LOW_COST']).filter(t => t !== 'pool:<id>');
-    return g.concat(d.self_pools.map(p => 'pool:' + p.id));
+    return g.concat(d.self_pools.map(p => 'pool:' + p.id),(d.exit_groups||[]).map(g=>'exit:'+g.id));
   }
   /* client-side check mirrors the backend closed rules; intent_set / sync stay authoritative */
   function ruleValueErr(type, v) {
@@ -1529,7 +1981,7 @@
   /* ---------------------------------------------------------------- v1.5.0 E: pool / node / subscription editors */
   const STRAT_ZH = window.HomeNetMessages.STRAT_ZH;
   function poolInUse(d, id) {
-    return Object.values(d.general.business_parts||{}).includes('pool:'+id)||d.custom_rules.some(r=>r.target==='pool:'+id||r.dns_target==='pool:'+id) || Object.values(d.service_routes || {}).includes('pool:' + id) || d.general.default_landing_pool === id || d.general.low_cost_pool === id ||
+    return d.exit_groups?.some(g=>g.members.includes('pool:'+id))||memberUsed(d,'pool:'+id)||Object.values(d.general.business_parts||{}).includes('pool:'+id)||d.custom_rules.some(r=>r.target==='pool:'+id||r.dns_target==='pool:'+id) || Object.values(d.service_routes || {}).includes('pool:' + id) || d.general.default_landing_pool === id || d.general.low_cost_pool === id ||
       !!(d.sensitive && ['ai', 'hq_ip'].some(k => d.sensitive[k].pools.indexOf(id) >= 0));
   }
   /* v2.1.1: landing pools by use. Daily default and cost saving pick one pool and fall back to the
@@ -1548,7 +2000,7 @@
   }
   function poolUses(d, id) { return USES.filter(u => usePools(d, u[0]).indexOf(id) >= 0).map(u => u[1]); }
   function useFail(d, k) {
-    if (k === 'def') return ['amber', '失效改走上游订阅'];
+    if (k === 'def') return d.subs.length?['amber', '失效改走上游订阅']:['green','失效即拒绝'];
     if (k === 'eco') return ['amber', '失效改走日常默认'];
     return d.sensitive[k].fail_closed ? ['green', '失效即拒绝'] : ['amber', '失效改走代理'];
   }
@@ -1559,7 +2011,7 @@
       const names = ids.map(id => (d.self_pools.find(p => p.id === id) || { label: id }).label);
       return '<div class="item-row" id="use_' + u[0] + '"><span class="pico">' + symbol(paths[u[0]]) + '</span><div class="item-main"><div class="item-title"><span>' + u[1] + '</span>' +
           '<span class="pill ' + f[0] + '">' + f[1] + '</span></div>' +
-        '<div class="item-meta" title="' + esc(caption) + '">' + esc(names.length ? names.join('、') : '未指定') + serviceLogos(d, u[0]) + '</div></div>' +
+        '<div class="item-meta" title="' + esc(caption) + '">' + esc(names.length ? names.join(' → ') : '未指定') + serviceLogos(d, u[0]) + '</div></div>' +
         '<div class="item-actions"><button type="button" class="btn ghost sm btn-edit-use" aria-label="' + esc(USE_TITLE[u[0]]) + '" data-k="' + u[0] + '">›</button></div></div>'; }).join('') + '</div>';
   }
   function openUse(k) {
@@ -1575,12 +2027,13 @@
           '<label class="check-pill block"><input type="radio" name="useMode" id="useReject"' + (d.sensitive[k].fail_closed ? ' checked' : '') + '><span>直接拒绝</span></label>' +
           '<label class="check-pill block"><input type="radio" name="useMode" id="useProxy"' + (d.sensitive[k].fail_closed ? '' : ' checked') + '><span>改走代理出口</span></label></div><div class="field-hint" id="policyNote"></div></div>' +
         (hasCap('fast_recovery')?'<label class="check-pill block"><input id="useFast" type="checkbox"'+(d.sensitive[k].fast_recovery?' checked':'')+'><span>快速恢复</span></label>'+
-        '<div class="field-hint">允许回落时，连续两次拨号失败可触发检查。快速恢复通常每 '+(k==='ai'?10:12)+' 秒探测。共用落地池时可自动错峰。增加少量流量。弱网预设下暂停。旧连接需由应用重连。</div>':'')
+        '<div class="field-hint">平时保留低频检查，断联后按需复测。弱网预设下暂停。旧连接需由应用重连。</div>':'')
       : '<div class="field"><span class="field-label">落地池失效时</span><div class="card-sub">' +
-          (k === 'def' ? '自动改走上游订阅，保证日常上网不中断' : '自动改走日常默认') + '</div></div>';
-    openModal(USE_TITLE[k], '<div class="card-sub" style="margin-bottom:10px;">' + esc(multi ? serviceSummary(d, k === 'ai' ? 'AI' : 'HQ_IP') : u[2]) + '</div>' + pick + fail + H.errorSlot('useE'),
+          (k === 'def' ? (d.subs.length?'自动改走上游订阅，保证日常上网不中断':'失效即拒绝') : '自动改走日常默认') + '</div></div>';
+    openModal(USE_TITLE[k], '<div class="card-sub" style="margin-bottom:10px;">' + esc(multi ? serviceSummary(d, k === 'ai' ? 'AI' : 'HQ_IP') : u[2]) + '</div>' + pick + (multi?'<div id="useOrder"></div>':'')+ fail + H.errorSlot('useE'),
       '<button type="button" class="btn" id="useCancel">取消</button><button type="button" class="btn primary" id="useSave">保存到草稿</button>',
       () => {
+        const ordered=multi?sortPools(d,cur):null;
         const saveServices = multi ? mountServices(k === 'ai' ? 'AI' : 'HQ_IP') : null;
         if (multi) {
           const note = () => { $('policyNote').textContent = $('useReject').checked ? '全部离线时停止连接，避免出口 IP 改变。' : '全部离线时改走代理，出口 IP 可能变化。'; };
@@ -1593,8 +2046,7 @@
             const v = $('useSel').value;
             if (k === 'def') d.general.default_landing_pool = v; else d.general.low_cost_pool = v || null;
           } else {
-            const checked = d.self_pools.filter(p => $('useP_' + p.id).checked).map(p => p.id);
-            const pools = checked.length === cur.length && cur.every(id => checked.includes(id)) ? cur : checked;
+            const pools=ordered();
             if (!pools.length && $('useReject').checked && !fieldErr('use', '未选择落地池时「直接拒绝」会拒绝全部这类流量；请至少选择一个落地池，或改为「改走代理出口」')) return;
             saveServices();
             if($('useFast')){
@@ -1613,32 +2065,82 @@
     return (hasCap('via_auto') ? o : []).concat(d.subs.map(a => [a.id, '固定 · ' + a.label]));
   }
   function nodeViaText(d, via) {
-    if (via.role) return '经中转 · 自动：' + (ROLE_ZH[via.role] || via.role);
+    if(via.front_group)return '经中转 · '+esc(groupFront(d,via.front_group));
+    if (via.role) return '经中转 · 自动：' + (ROLE_ZH[via.role] || via.role)+(via.region?' · '+(REGION_ZH[via.region]||via.region):'');
     if (via.region && !via.upstream) return '经中转 · 自动：' + (REGION_ZH[via.region] || via.region) + '地区（多订阅故障切换）';
     const ap = d.subs.find(a => a.id === via.upstream);
     return '经中转 · ' + esc(ap ? ap.label : via.upstream) + (via.region ? ' · ' + esc(REGION_ZH[via.region] || via.region) : '');
   }
   function fieldErr(id, msg) { const e = $(id + 'E'); if (e) { e.style.display = msg ? '' : 'none'; e.textContent = msg || ''; } return !msg; }
   const poolRole=p=>p?.front==='low_cost_only'?'low_cost':p?.front;
-  const frontInUse=(d,a)=>d.self_pools.some(p=>poolRole(p)===a.role)&&!d.subs.some(b=>b!==a&&b.role===a.role);
+  const frontInUse=(d,a)=>(d.self_pools.some(p=>poolRole(p)===a.role)||d.self_nodes.some(n=>n.via?.role===a.role&&n.via?.region))&&!d.subs.some(b=>b!==a&&b.role===a.role);
   const fronts={direct:'直连', standard:'标准前置',low_cost:'低成本前置'};
-  const sharedPool=(d,p)=>hasCap('business_rules')&&d.self_pools.some(q=>q!==p&&p.nodes.some(id=>q.nodes.includes(id)));
+  const sharedPool=(d,p)=>hasCap('business_rules')&&d.self_pools.some(q=>q!==p&&pathNodes(d,p).some(n=>pathNodes(d,q).includes(n)))||p.nodes.some(id=>d.front_groups?.some(g=>g.members.includes('node:'+id)));
+  function autoFields(d,cur){
+    if(!pathsEnabled())return '';
+    const a=cur?.auto;
+    return '<label class="check-pill block"><input type="checkbox" id="autoPool"'+(a?' checked':'')+'>按地区和连接方式自动分组</label>'+
+    '<div id="autoFields"><div class="grid-2"><select class="select" aria-label="落地地区" id="autoRegion"><option value="">全部地区</option>'+pathRegions(d,a?.region)+'</select>'+
+    '<select class="select" aria-label="节点连接方式" id="autoMode"><option value="">全部连接方式</option><option value="direct"'+(a?.mode==='direct'?' selected':'')+'>直连</option><option value="relay"'+(a?.mode==='relay'?' selected':'')+'>中转</option></select></div>'+
+    '<div class="field-hint">按节点原始连接方式筛选。取消勾选可排除节点。</div></div>';
+  }
+  function poolPreview(d,cur){
+    const enabled=$('autoPool'),reg=$('autoRegion'),mode=$('autoMode'),front=$('poolFront');
+    if(!enabled)return ()=>null;
+    const boxes=d.self_nodes.map(n=>$('poolM_'+n.id));
+    let pinned=boxes.map(x=>x.checked);
+    const excluded=new Set(cur?.auto?.exclude||[]);
+    function value(){
+      if(!enabled.checked)return null;
+      const a={};
+      if(reg.value)a.region=reg.value;
+      if(mode.value)a.mode=mode.value;
+      if(excluded.size)a.exclude=[...excluded];
+      return a;
+    }
+    function update(){
+      const a=value(),filter=a&&autoIDs(d,{...a,exclude:[]});
+      $('autoFields').hidden=!a;
+      const paths=[];
+      d.self_nodes.forEach((n,i)=>{
+        const box=boxes[i],available=!a||filter.includes(n.id);
+        box.parentElement.style.display=available?'':'none';box.disabled=!available;
+        box.checked=a?available&&!excluded.has(n.id):pinned[i];
+        if(!box.checked)return;
+        const f=front?.value;
+        const via=f?.startsWith('front:')?f.slice(6):!f?n.via?.front_group:'';
+        const group=d.front_groups.find(g=>g.id===via);
+        const source=group?esc(group.members.map(x=>exitName(d,x)).join(' / '))+'（'+pathTail(group)+'）':
+          f?esc(fronts[f]):n.via?nodeViaText(d,n.via):'直连';
+        paths.push(source+' → '+esc(n.label));
+      });
+      $('poolPreview').innerHTML=paths.join('<br>')||'暂无匹配节点';
+    }
+    boxes.forEach((b,i)=>b.onchange=()=>{
+     const id=d.self_nodes[i].id;
+     if(enabled.checked){if(b.checked)excluded.delete(id);else excluded.add(id);}
+     else pinned[i]=b.checked;
+     update();
+    });
+    for(const el of [enabled,reg,mode,front])el?.addEventListener('change',update);
+    update();return value;
+  }
   function openPool(id) {
     const d = S.draft;
     const cur = id ? d.self_pools.find(p => p.id === id) : null;
     const strategies = (S.enums && S.enums.pool_strategies) || ['fallback', 'url-test', 'load-balance'];
-    openModal(cur ? '编辑落地池' : '添加落地池',
+    openModal(cur ? '编辑落地池' : '添加落地池', (cur?impact(d,'pool',id):'')+
       H.fieldLabel('poolId', '标识') + '<input class="input mono" id="poolId" value="' + esc(cur ? cur.id : '') + '"' + (cur ? ' disabled' : '') + ' spellcheck="false">' +
         '<div class="field-hint">小写字母开头，可含数字和下划线，最多 16 个字符</div>' + H.errorSlot('poolIdE') + '</div>' +
       H.fieldLabel('poolLabel', '显示名称') + '<input class="input" id="poolLabel" value="' + esc(cur && cur.label !== cur.id ? cur.label : '') + '" maxlength="32"></div>' +
-      '<div class="field"><span class="field-label">成员节点</span><div class="check-stack">' + d.self_nodes.map(n =>
+      autoFields(d,cur)+'<div class="field"><span class="field-label">成员节点</span><div class="check-stack">' + d.self_nodes.map(n =>
         '<label class="check-pill block"><input type="checkbox" id="poolM_' + esc(n.id) + '" value="' + esc(n.id) + '"' + (cur && cur.nodes.indexOf(n.id) >= 0 ? ' checked' : '') + '><span>' + esc(n.label) + ' · ' + esc(REGION_ZH[n.region] || n.region) + '</span></label>').join('') +
         '</div>' + H.errorSlot('poolMembersE') + '</div>' +
-      (hasCap('business_rules')&&d.subs.length?H.fieldLabel('poolFront','本池前置')+'<select class="select" id="poolFront"><option value="">跟随节点</option>'+
-        Object.keys(fronts).filter(k=>k==='direct'||d.subs.some(a=>a.role===k)||k===poolRole(cur)).map(k=>'<option value="'+k+'"'+(k===poolRole(cur)?' selected':'')+'>'+fronts[k]+'</option>').join('')+'</select>'+
+      ((hasCap('business_rules')&&d.subs.length||pathsEnabled()&&(d.front_groups.length||cur?.front))?H.fieldLabel('poolFront','本池前置')+'<select class="select" id="poolFront"><option value="">跟随节点</option>'+
+        groupOptions(d,cur?.front_group)+Object.keys(fronts).filter(k=>k==='direct'||d.subs.some(a=>a.role===k)||k===poolRole(cur)).map(k=>'<option value="'+k+'"'+(k===poolRole(cur)?' selected':'')+'>'+fronts[k]+'</option>').join('')+'</select>'+
         '<label class="check-pill block"><input type="checkbox" id="poolFallback"'+(cur?.front==='low_cost_only'?'':' checked')+'>断联时回落到标准前置</label>'+
         '<div class="field-hint">仅影响本池，不改共享节点和其他池。</div></div>':'')+
-      H.fieldLabel('poolStrategy', '选择策略') + '<select class="select" id="poolStrategy">' + strategies.map(s =>
+      '<div id="poolPreview" class="field-hint" aria-live="polite"></div>'+H.fieldLabel('poolStrategy', '选择策略') + '<select class="select" id="poolStrategy">' + strategies.map(s =>
         '<option value="' + esc(s) + '"' + ((cur ? cur.strategy || 'fallback' : 'fallback') === s ? ' selected' : '') + '>' + esc(STRAT_ZH[s] || s) + '</option>').join('') + '</select></div>',
       H.saveButtons('poolSave', '保存到草稿'),
       () => {
@@ -1648,22 +2150,27 @@
           front.addEventListener('change',show);
           show();
         }
+        const auto=poolPreview(d,cur);
         const saveServices = mountServices('pool:' + (id || ''));
         H.onClick('poolSave', () => {
           const pid = cur ? cur.id : $('poolId').value.trim();
           const checked = d.self_nodes.map(n => n.id).filter(nid => $('poolM_' + nid).checked);
-          const members = cur && checked.length === cur.nodes.length && cur.nodes.every(nid => checked.includes(nid)) ? cur.nodes : checked;
+          const members = cur && !cur.auto && !auto() && checked.length === cur.nodes.length && cur.nodes.every(nid => checked.includes(nid)) ? cur.nodes : checked;
           let ok = fieldErr('poolId', !/^[a-z][a-z0-9_]{0,15}$/.test(pid) ? '格式不正确' : (!cur && d.self_pools.some(p => p.id === pid) ? '该标识已存在' : ''));
           ok = fieldErr('poolMembers', !members.length ? '至少选择一个节点' : (members.length > 16 ? '最多 16 个节点' : '')) && ok;
           if (!ok) return;
+          if(front?.value.startsWith('front:')&&frontClash(d,front.value.slice(6),members))return toast('前置节点不能同时作为本池落地');
           const label = $('poolLabel').value.trim() || pid;
           const strategy = $('poolStrategy').value;
           saveServices('pool:' + pid);
           if (cur) { cur.label = label; cur.nodes = members; cur.strategy = strategy; }
           else d.self_pools.push({ id: pid, label: label, mode: 'direct', nodes: members, strategy: strategy });
+          const pool=cur||d.self_pools.at(-1);
+          if(auto()){pool.auto=auto();pool.nodes=members;}else delete pool.auto;
           if(front){
-            const pool=cur||d.self_pools.at(-1);
-            if(front.value)pool.front=front.value==='low_cost'&&!fallback.checked?'low_cost_only':front.value;
+            delete pool.front_group;delete pool.front;
+            if(front.value.startsWith('front:'))pool.front_group=front.value.slice(6);
+            else if(front.value)pool.front=front.value==='low_cost'&&!fallback.checked?'low_cost_only':front.value;
             else delete pool.front;
           }
           closeModal(); render();
@@ -1671,7 +2178,7 @@
       });
   }
   function batchNodes(d) {
-    const list=d.self_nodes, pools=id=>d.self_pools.filter(p=>p.nodes.includes(id));
+    const list=d.self_nodes, pools=id=>d.self_pools.filter(p=>pathNodes(d,p).some(n=>n.id===id)||p.auto?.exclude?.includes(id)).concat(d.front_groups.filter(g=>g.members.includes('node:'+id)));
     const names=xs=>xs.map(p=>p.label||p.id).join(' / ');
     const choices=list.map((n,i)=>'<label class="check-pill block"><input type="checkbox" value="'+i+'"><span>'+esc(n.label)+' · '+esc(names(pools(n.id))||'未加入池')+'</span></label>').join('');
     openModal('批量管理节点', '<div id="batchList">'+choices+'</div>'+
@@ -1707,37 +2214,47 @@
     if (!n) return;
     const regions = (S.enums && S.enums.regions) || Object.keys(REGION_ZH);
     const via = n.via || {};
-    const curVia = via.role ? 'role:' + via.role : (via.upstream || (via.region ? 'role:standard' : (hasCap('via_auto') ? 'role:standard' : (d.subs[0] && d.subs[0].id) || '')));
-    const draw = () => { const relay = $('nodeMode').value === 'relay'; $('nodeVia').disabled = !relay || !d.subs.length; $('nodeViaRegion').disabled = !relay || !d.subs.length; };
-    openModal('编辑自建节点',
+    const canRelay=d.subs.length||d.front_groups.length;
+    const curVia=via.front_group?'front:'+via.front_group:via.role?'role:'+via.role:via.upstream||(via.region&&pathsEnabled()?'any':hasCap('via_auto')?'role:standard':d.subs[0]?.id);
+    const choices=d.subs.length?viaOptions(d):[];
+    if(pathsEnabled()&&d.subs.length)choices.push(['any','自动 · 跨订阅同地区']);
+    const draw=()=>{
+      const relay=$('nodeMode').value==='relay',sel=$('nodeVia');
+      sel.disabled=!relay||!canRelay;
+      $('nodeViaRegion').disabled=sel.disabled||sel.value.startsWith('front:');
+    };
+    openModal('编辑自建节点',impact(d,'node',id)+
       H.fieldLabel('nodeLabel', '显示名称') + '<input class="input" id="nodeLabel" value="' + esc(n.label !== n.id ? n.label : '') + '" maxlength="32"></div>' +
       H.fieldLabel('nodeRegion', '节点地区') + '<select class="select" id="nodeRegion">' + regions.map(r =>
         '<option value="' + esc(r) + '"' + (n.region === r ? ' selected' : '') + '>' + esc((REGION_ZH[r] || r) + ' · ' + r) + '</option>').join('') + '</select></div>' +
       H.fieldLabel('nodeMode', '连接方式') + '<select class="select" id="nodeMode">' +
         '<option value="direct"' + (n.mode === 'direct' ? ' selected' : '') + '>直连</option>' +
-        '<option value="relay"' + (n.mode === 'relay' ? ' selected' : '') + (d.subs.length ? '' : ' disabled') + '>经中转</option></select>' +
-        (d.subs.length ? '' : '<div class="field-hint">未配置上游订阅，只能直连</div>') + '</div>' +
-      H.fieldLabel('nodeVia', '中转上游') + '<select class="select" id="nodeVia">' + viaOptions(d).map(o =>
+        '<option value="relay"' + (n.mode === 'relay' ? ' selected' : '') + (canRelay ? '' : ' disabled') + '>经中转</option></select>' +
+        (canRelay ? '' : '<div class="field-hint">请先创建自建前置组或添加订阅</div>') + '</div>' +
+      H.fieldLabel('nodeVia', '中转上游') + '<select class="select" id="nodeVia">' + groupOptions(d,via.front_group)+choices.map(o =>
         '<option value="' + esc(o[0]) + '"' + (curVia === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>' +
-        '<div class="field-hint">「自动」在当前订阅失效时切换到其他订阅；「固定」只经指定订阅（该订阅故障时此节点不可用）</div></div>' +
+        '<div class="field-hint">指定地区时只用该角色的同地区线路。如需所有订阅，选择跨订阅同地区。自建前置组只允许一跳。</div></div>' +
       H.fieldLabel('nodeViaRegion', '中转地区（可选）') + '<select class="select" id="nodeViaRegion"><option value="">不限</option>' + regions.map(r =>
         '<option value="' + esc(r) + '"' + (via.region === r ? ' selected' : '') + '>' + esc((REGION_ZH[r] || r) + ' · ' + r) + '</option>').join('') + '</select></div>',
       H.saveButtons('nodeSave', '保存到草稿'),
       () => {
         draw();
-        $('nodeMode').addEventListener('change', draw);
+        $('nodeMode').addEventListener('change', draw);$('nodeVia').onchange=draw;
         H.onClick('nodeSave', () => {
-          const relay = $('nodeMode').value === 'relay' && d.subs.length;
+          const relay = $('nodeMode').value === 'relay' && canRelay;
+          const sel=$('nodeVia').value,reg=$('nodeViaRegion').value;
+          if(relay){
+            if(d.front_groups.some(g=>g.members.includes('node:'+n.id)))return toast('该节点正在充当前置，不能再中转');
+            if(sel==='any'&&!reg)return toast('请选择中转地区');
+            if(sel.startsWith('role:')&&reg&&pathsEnabled()&&!d.subs.some(a=>a.role===sel.slice(5)))return toast('该角色没有可用订阅');
+          }
           const orig = JSON.stringify([n.mode, n.region, n.label, n.via]);
           n.label = $('nodeLabel').value.trim() || n.id;
           n.region = $('nodeRegion').value;
           n.mode = relay ? 'relay' : 'direct';
-          if (relay) {
-            const sel = $('nodeVia').value, reg = $('nodeViaRegion').value;
-            /* v2.1.0: auto + region = cross-subscription region failover; auto alone = the role front; fixed = one subscription */
-            const v = sel.indexOf('role:') === 0 ? (reg && hasCap('via_auto') ? { region: reg } : { role: sel.slice(5) }) : (reg ? { upstream: sel, region: reg } : { upstream: sel });
-            n.via = v;
-          } else n.via = null;
+          const region=reg?{region:reg}:{};
+          n.via=!relay?null:sel.startsWith('front:')?{front_group:sel.slice(6)}:
+            sel==='any'?region:sel.startsWith('role:')?(reg&&!pathsEnabled()?region:{role:sel.slice(5),...region}):{upstream:sel,...region};
           closeModal(); render();
         });
       });
@@ -1747,7 +2264,7 @@
     const ap = d.subs[i];
     if (!ap) return;
     const roles = (S.enums && S.enums.roles) || Object.keys(ROLE_ZH);
-    openModal('编辑上游订阅',
+    openModal('编辑上游订阅',impact(d,'sub',ap.id)+
       H.fieldLabel('apLabel', '显示名称') + '<input class="input" id="apLabel" value="' + esc(ap.label !== ap.id ? ap.label : '') + '" maxlength="32"></div>' +
       H.fieldLabel('apRole', '角色') + '<select class="select" id="apRole">' + roles.map(r =>
         '<option value="' + esc(r) + '"' + (ap.role === r ? ' selected' : '') + '>' + esc(ROLE_ZH[r] || r) + '</option>').join('') + '</select></div>' +

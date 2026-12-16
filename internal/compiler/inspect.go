@@ -111,6 +111,9 @@ func inspectTarget(t string) string {
 			return name
 		}
 	}
+	if strings.HasPrefix(t, exitPrefix) {
+		return "exit:" + strings.TrimPrefix(t, exitPrefix)
+	}
 	if strings.HasPrefix(t, poolGroupPrefix) {
 		return "pool:" + strings.TrimPrefix(t, poolGroupPrefix)
 	}

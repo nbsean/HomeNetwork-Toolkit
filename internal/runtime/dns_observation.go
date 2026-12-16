@@ -5,18 +5,20 @@ import (
 	"encoding/json"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
-	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 )
 
 // The controller exposes connection counters, not per-DNS-request trace IDs.
 // Retain only local counter IDs and redacted paths for the duration of a probe.
 type dnsCounter struct {
-	up, down uint64
-	path     dnsPath
-	fallback bool
+	up, down     uint64
+	path         dnsPath
+	fallback     bool
+	via          string
+	front, start string
 }
 type dnsPath struct {
 	Exit     string `json:"exit"`
@@ -26,11 +28,11 @@ type dnsPath struct {
 	Node     string `json:"node,omitempty"`
 }
 
-func dnsCounters(idx compiler.ReviewIndex, raw []byte) map[string]dnsCounter {
+func dnsCounters(idx *compiler.ReviewIndex, raw []byte) map[string]dnsCounter {
 	var b struct {
 		DownloadTotal *uint64
 		Connections   []struct {
-			ID               string
+			ID, Start        string
 			Metadata         struct{ Type, Network, DestinationIP, DestinationPort string }
 			Chains           []string
 			Upload, Download uint64
@@ -69,7 +71,17 @@ func dnsCounters(idx compiler.ReviewIndex, raw []byte) map[string]dnsCounter {
 		outer := idx.Targets[x.Chains[len(x.Chains)-1]]
 		fallback = fallback && outer == p.Group && (outer == "AI" || outer == "HQ_IP") && x.Chains[0] != "REJECT" && x.Chains[0] != "DIRECT"
 		p.Fallback = fallback
-		rows[x.ID] = dnsCounter{x.Upload, x.Download, p, fallback}
+		c := dnsCounter{up: x.Upload, down: x.Download, path: p, fallback: fallback}
+		if len(x.Chains) >= 2 && p.Node != "" {
+			c.front, c.start = idx.Fronts[x.Chains[0]], x.Start
+		}
+		if MediaTarget(outer) && len(x.Chains) >= 3 {
+			via := x.Chains[len(x.Chains)-2]
+			if knownMediaExit(idx, via) {
+				c.via = via
+			}
+		}
+		rows[x.ID] = c
 	}
 	return rows
 }
@@ -77,7 +89,7 @@ func dnsCounters(idx compiler.ReviewIndex, raw []byte) map[string]dnsCounter {
 // ProbeDNS is explicitly requested. Ignore stale connections, idle pools,
 // one-way handshakes, failed answers and ambiguous simultaneous paths.
 func ProbeDNS(idx compiler.ReviewIndex, q string, get func(string) []byte) map[string]any {
-	before := dnsCounters(idx, get("/connections"))
+	before := dnsCounters(&idx, get("/connections"))
 	var answer struct {
 		Status *int
 		Answer []struct {
@@ -103,32 +115,38 @@ func ProbeDNS(idx compiler.ReviewIndex, q string, get func(string) []byte) map[s
 	if res["result"] != "resolved" || before == nil {
 		return res
 	}
-	after := dnsCounters(idx, get("/connections"))
-	var chosen dnsPath
-	fallback := false
+	after := dnsCounters(&idx, get("/connections"))
+	var chosen dnsCounter
 	for id, n := range after {
 		old := before[id]
 		if n.up <= old.up || n.down <= old.down {
 			continue
 		}
-		if chosen.Exit != "" && chosen != n.path {
+		if chosen.path.Exit != "" && (chosen.path != n.path || chosen.via != n.via) {
 			res["mixed"] = true
 			return res
 		}
-		chosen = n.path
-		fallback = fallback || n.fallback
+		chosen = n
 	}
-	if chosen.Exit != "" {
-		res["path"] = chosen
+	if chosen.path.Exit != "" {
+		res["path"] = chosen.path
 	}
-	if fallback && currentPool(idx, chosen.Group, get) != "" {
-		res["stale_group"] = chosen.Group
+	if (chosen.fallback || chosen.via != "") && chosen.stale(currentExit(&idx, chosen.path.Group, get)) {
+		res["stale_group"] = chosen.path.Group
 	}
 	return res
 }
 
-func currentPool(idx compiler.ReviewIndex, group string, get func(string) []byte) string {
-	if group != "AI" && group != "HQ_IP" {
+func knownMediaExit(idx *compiler.ReviewIndex, name string) bool {
+	return idx.Pools[name] != "" || idx.Subscriptions[name] != "" || idx.Targets[name] == "PROXY"
+}
+
+func (c dnsCounter) stale(now string) bool {
+	return now != "" && (c.fallback || c.via != "" && c.via != now)
+}
+
+func currentExit(idx *compiler.ReviewIndex, group string, get func(string) []byte) string {
+	if group != "AI" && group != "HQ_IP" && !MediaTarget(group) {
 		return ""
 	}
 	for name, key := range idx.Targets {
@@ -138,8 +156,16 @@ func currentPool(idx compiler.ReviewIndex, group string, get func(string) []byte
 		var x struct {
 			Now   string
 			Alive bool
+			Type  string
 		}
-		if json.Unmarshal(get("/proxies/"+policy.URLQuote(name)), &x) == nil && x.Alive {
+		if readProxy(get, name, &x) != nil {
+			return ""
+		}
+		if MediaTarget(group) {
+			if strings.EqualFold(x.Type, "Fallback") && (x.Now == "REJECT" || x.Alive && knownMediaExit(idx, x.Now)) {
+				return x.Now
+			}
+		} else if x.Alive {
 			return idx.Pools[x.Now]
 		}
 	}
@@ -148,32 +174,46 @@ func currentPool(idx compiler.ReviewIndex, group string, get func(string) []byte
 
 var dnsID = regexp.MustCompile("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 
-// Only terminate the core's own fallback DoH transports after its group
-// has actually returned to a known landing pool. Never accept IDs over RPC.
+// Recheck the group's choice before closing stale internal DoH transports.
+// Never accept connection IDs over RPC.
 func ReconnectDNS(idx compiler.ReviewIndex, group string, get func(string) []byte, closeOne func(string) bool) (int, bool) {
-	pool := currentPool(idx, group, get)
-	if pool == "" {
+	n, ok := reconnect(idx, group, "", get, closeOne)
+	return n, ok && n > 0
+}
+
+func reconnect(idx compiler.ReviewIndex, group, expected string, get func(string) []byte, closeOne func(string) bool) (int, bool) {
+	now := currentExit(&idx, group, get)
+	if now == "" || expected != "" && now != expected {
 		return 0, false
 	}
-	rows := dnsCounters(idx, get("/connections"))
+	rows := dnsCounters(&idx, get("/connections"))
 	if rows == nil {
 		return 0, false
 	}
 	var ids []string
 	for id, c := range rows {
-		if c.fallback && c.path.Group == group && c.down > 0 && c.up > 0 && dnsID.MatchString(id) {
+		if c.stale(now) && c.path.Group == group && c.down > 0 && c.up > 0 && dnsID.MatchString(id) {
 			ids = append(ids, id)
 		}
 	}
-	if len(ids) == 0 || len(ids) > 4 || currentPool(idx, group, get) != pool {
+	if currentExit(&idx, group, get) != now {
 		return 0, false
 	}
+	return closeDNS(ids, closeOne)
+}
+
+const maxDNSCloses = 4
+
+func closeDNS(ids []string, closeOne func(string) bool) (int, bool) {
+	// Bound work per tick. The next observation re-reads the connections
+	// and revalidates the group, never carrying connection IDs across ticks.
+	slices.Sort(ids)
 	count := 0
-	for _, id := range ids {
+	for _, id := range ids[:min(maxDNSCloses, len(ids))] {
 		if !closeOne(id) {
 			return count, false
 		}
 		count++
 	}
-	return count, true
+	return count, count == len(ids)
 }

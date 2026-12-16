@@ -1824,3 +1824,40 @@ body.console[data-theme=argon-dark]{--bg:#0e1525;--surface:#182237;--subtle:#202
 .console .listener-card .listener-meta-grid{grid-template-columns:1fr}
 .console .flow-chip>span:not(.sectionMark){font-size:11.5px}
 }
+
+.console #mediaGroup{margin-top:12px;border-block:1px solid var(--border)}
+.console #mediaGroup summary,.mediaLine,.exitPick{display:flex;gap:12px;align-items:center}
+.console #mediaGroup summary{padding:14px 4px;font-weight:600;cursor:pointer}
+#mediaGroup summary span{margin-left:auto;font-weight:400;font-size:12px}
+#mediaGroup summary:after{content:"⌄"}
+#mediaGroup[open] summary:after{transform:rotate(180deg)}
+.mediaLine{background:none;border:0;border-top:1px solid var(--border);color:inherit;font:inherit;text-align:left;padding:12px 4px;width:100%;cursor:pointer}
+.mediaLine:hover{background:var(--tint)}
+.mediaLine>span:nth-child(2){flex:1;min-width:0}
+.mediaLine .item-meta{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mediaLine img{width:22px}
+.console .mediaLine [id^=live_]{color:var(--blue)}
+.exitPick{margin:16px 0;gap:6px}
+.exitPick .select{min-width:0;flex:1}
+.exitPick .btn{flex:none}
+#exitCount:not(:empty){margin:-6px 0 14px}
+.mediaLine .item-meta[id]{white-space:normal;overflow-wrap:anywhere}
+.mediaLine .item-meta:empty,#exitCount:empty{display:none}
+@media(max-width:480px){.exitPick{flex-wrap:wrap}.exitPick .select:first-child{flex-basis:100%}}
+#exitRegion[hidden],#exitFail[hidden],#pathRegion[hidden]{display:none}
+.console #pathPanel>summary{display:flex;gap:8px;align-items:center;padding:14px 4px;font-weight:600;cursor:pointer}
+#pathPanel>summary span{margin-left:auto;font-weight:400;font-size:12px}
+#pathPanel>summary:after{content:"⌄"}
+#pathPanel[open]>summary:after{transform:rotate(180deg)}
+.console #pathList .path-member{display:flex;align-items:center;gap:6px;flex-wrap:nowrap}
+#pathList .path-member .item-main{flex:1;min-width:0;overflow-wrap:anywhere}
+#poolPreview:not(:empty){margin:10px 0;overflow-wrap:anywhere}
+#exitOrder strong{overflow-wrap:anywhere}
+.console #exitOrder .item-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:6px;align-items:center}
+#exitOrder .btn{min-width:34px;min-height:36px}
+#exitOrder .btn:disabled{visibility:hidden}
+
+#copyExits{margin-top:10px}
+#copyExits summary,#psChoices .field-label{cursor:pointer;font-weight:600}
+#psChoices .field-label,#copyExits label,#useOrder .item-main{overflow-wrap:anywhere}
+[data-pool-health]:empty{display:none}

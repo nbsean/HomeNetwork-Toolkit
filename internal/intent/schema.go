@@ -105,6 +105,8 @@ const (
 	setNode
 	setPool
 	setRuleSet // v1.6.0 PR C
+	setFront
+	setExit
 	setCount
 )
 
@@ -164,18 +166,34 @@ var nodeSchema = schema{fields: []field{
 }, post: postNode}
 
 var viaSchema = schema{fields: []field{
-	{key: "airport", k: kSkip}, {key: "region", k: kSkip}, {key: "role", k: kSkip},
+	{key: "front_group", k: kSkip}, {key: "airport", k: kSkip}, {key: "region", k: kSkip}, {key: "role", k: kSkip},
 }}
 
 var poolSchema = schema{fields: []field{
+	{key: "front_group", k: kMember, a: setFront}, {key: "auto", k: kObj, sub: &autoSchema},
 	{key: "front", k: kEnum, enum: []string{"standard", "low_cost", "low_cost_only", "direct"}},
 	{key: "id", k: kID, flags: fReq, a: setPool},
-	list("members", fReq|fUniq, 1, MaxPoolMember, field{k: kMember, a: setNode}),
+	list("members", fReq|fUniq, 0, MaxPoolMember, field{k: kMember, a: setNode}),
 	{key: "strategy", k: kEnum, enum: PoolStrategies, def: "fallback"},
 	labelField,
 }}
 
+// A missing policy keeps the original Mihomo selector. Explicit policies
+// must choose their failure behaviour; never infer permission to fall back.
+var mediaExit = schema{fields: []field{
+	list("members", fReq|fUniq, 1, 16, field{k: kStr, a: 32}),
+	{key: "fail_closed", k: kBool, flags: fReq},
+	{key: "service_probe", k: kBool},
+}, post: postMediaExit}
+
+var mediaExits = schema{fields: []field{
+	{key: "youtube", k: kObj, sub: &mediaExit},
+	{key: "netflix", k: kObj, sub: &mediaExit},
+	{key: "stream", k: kObj, sub: &mediaExit},
+}}
+
 var generalSchema = schema{fields: []field{
+	{key: "media_exits", k: kObj, sub: &mediaExits},
 	{key: "ipv6", k: kBool, def: true},
 	{key: "geodata_loader", k: kEnum, enum: geodataLoaders, def: "memconservative"},
 	{key: "find_process_mode", k: kEnum, enum: findProcModes, def: "off"},
@@ -318,7 +336,9 @@ var docSchema = schema{fields: []field{
 	// B2: 0 upstream subscriptions (`airports`) is the pure self-hosted mode (rules in postDoc).
 	list("airports", 0, 0, MaxAirports, field{k: kObj, sub: &airportSchema}),
 	list("self_nodes", 0, 0, MaxSelfNodes, field{k: kObj, sub: &nodeSchema}),
+	{key: "front_groups", k: kList, flags: fOmitAbs, b: 8, item: &field{k: kObj, sub: &frontSchema}},
 	list("self_pools", 0, 0, MaxSelfPools, field{k: kObj, sub: &poolSchema}),
+	{key: "exit_groups", k: kList, flags: fOmitAbs, b: 8, item: &field{k: kObj, sub: &exitSchema}},
 	{key: "general", k: kObj, flags: fNullAbs | fDefObj, sub: &generalSchema},
 	{key: "sensitive", k: kObj, flags: fNullAbs | fDefObj, sub: &sensitiveSchema},
 	// v1.6.0 PR C: before custom_rules (RULE-SET values reference it); absent

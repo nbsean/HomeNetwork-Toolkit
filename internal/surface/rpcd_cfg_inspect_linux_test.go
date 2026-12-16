@@ -2,9 +2,13 @@
 package surface
 
 import (
-	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/runtime"
 )
 
 func TestInspectionRPC(t *testing.T) {
@@ -43,7 +47,7 @@ func TestNetworkReviewDoesNotSaveDraftOrEchoDestination(t *testing.T) {
 	if strings.Contains(raw, "review.example.org") || !strings.Contains(raw, "REJECT") {
 		t.Fatal("unexpected review")
 	}
-	for _, q := range []string{"https://example.org/path", "snapshot:../test", "bad domain", "::1%eth0"} {
+	for _, q := range []string{"https://example.org/path", "snapshot:../test", "service:custom", "service:youtube/path", "service:https://example.org", "bad domain", "::1%eth0"} {
 		b.fail("network_review", js(t, map[string]any{"query": q}), codeInvalidParam)
 	}
 	if old != dirDigest(t, b.etc) {
@@ -166,5 +170,352 @@ func TestRuleSwitchPreview(t *testing.T) {
 	b.fail("service_rules", js(t, params), codeInvalidParam)
 	if dirDigest(t, b.etc) != before {
 		t.Fatal("preview wrote files")
+	}
+}
+
+func TestMediaSampleOnce(t *testing.T) {
+	idx := compiler.ReviewIndex{Targets: map[string]string{"a": "YOUTUBE", "b": "STREAM", "c": "NETFLIX"}}
+	exits := map[string]any{"youtube": true, "stream": true}
+	for _, bad := range []bool{false, true} {
+		calls := 0
+		get := mediaSample(idx, exits, func(path string) []byte {
+			calls++
+			if calls > 1 {
+				return []byte("fresh")
+			}
+			ps := strings.Split(path, "\x1e")
+			if len(ps) != 2 {
+				t.Fatal("not batched")
+			}
+			if bad {
+				return []byte("bad\n200\x1e")
+			}
+			var out string
+			for _, p := range ps {
+				if p == "/proxies/a" {
+					out += "ok\n200\x1e"
+				} else if p == "/proxies/b" {
+					out += "no\n403\x1e"
+				} else {
+					t.Fatal("inactive target")
+				}
+			}
+			return []byte(out)
+		})
+		if a := get("/proxies/a"); bad && a != nil || !bad && string(a) != "ok" || get("/proxies/b") != nil || calls != 1 {
+			t.Fatal("invalid batch")
+		}
+		if string(get("/proxies/a")) != "fresh" || calls != 2 {
+			t.Fatal("stale verification")
+		}
+	}
+}
+
+func TestSingleFrontSampleOnce(t *testing.T) {
+	idx := compiler.ReviewIndex{FastFronts: map[string][]string{"a": {"f"}}}
+	for _, body := range []string{"initial\x1e", "initial\x1esecond", "initial\n200\x1e", strings.Repeat("x", 65537)} {
+		calls := 0
+		get := frontSample(idx, func(path string) []byte {
+			calls++
+			if calls == 1 {
+				return []byte(body)
+			}
+			return []byte("fresh")
+		})
+		if get("/proxies/a") != nil || calls != 1 || string(get("/proxies/a")) != "fresh" || calls != 2 {
+			t.Fatal("bad single response or stale retry")
+		}
+	}
+	calls := 0
+	get := frontSample(idx, func(path string) []byte {
+		calls++
+		if path != "/proxies/a" {
+			t.Fatal(path)
+		}
+		if calls == 1 {
+			return []byte("initial")
+		}
+		return []byte("fresh")
+	})
+	if calls != 1 || string(get("/proxies/a")) != "initial" || calls != 1 {
+		t.Fatal("missing or duplicate initial read", calls)
+	}
+	if string(get("/proxies/a")) != "fresh" || calls != 2 {
+		t.Fatal("stale verification", calls)
+	}
+}
+
+func TestFrontSampleOnce(t *testing.T) {
+	idx := compiler.ReviewIndex{FastFronts: map[string][]string{"a": {"first"}, "b": {"second"}}}
+	for _, bad := range []string{"", "truncated", "oversized"} {
+		calls := 0
+		get := frontSample(idx, func(path string) []byte {
+			calls++
+			if calls > 1 {
+				if path != "/proxies/a" && path != "/proxies/b" {
+					t.Fatal("unexpected verification", path)
+				}
+				return []byte("fresh")
+			}
+			if bad == "truncated" {
+				return []byte("ok\n200\x1e")
+			}
+			var out string
+			for _, p := range strings.Split(path, "\x1e") {
+				switch p {
+				case "/proxies/a":
+					if bad == "oversized" {
+						out += strings.Repeat("x", 65537)
+					}
+					out += "ok\n200\x1e"
+				case "/proxies/b":
+					out += "no\n403\x1e"
+				default:
+					t.Fatal("wrong path", p)
+				}
+			}
+			return []byte(out)
+		})
+		a, b := get("/proxies/a"), get("/proxies/b")
+		if calls != 1 || b != nil || bad != "" && a != nil || bad == "" && string(a) != "ok" {
+			t.Fatal("invalid batch", bad, calls)
+		}
+		if string(get("/proxies/b")) != "fresh" || string(get("/proxies/a")) != "fresh" || calls != 3 {
+			t.Fatal("stale verification")
+		}
+	}
+}
+
+func TestServiceErrors(t *testing.T) {
+	for rc, want := range map[int]string{6: "dns", 7: "connect", 28: "timeout", 35: "tls", 60: "certificate"} {
+		if serviceError(rc) != want {
+			t.Fatal(rc)
+		}
+	}
+}
+
+func TestServiceGroup(t *testing.T) {
+	off, routes := map[string]any{}, map[string]any{}
+	doc := map[string]any{"general": map[string]any{"disabled_rules": off}, "service_routes": routes}
+	if serviceGroup(doc, "stream") != "STREAM" {
+		t.Fatal("missing default")
+	}
+	routes["spotify"] = "DIRECT"
+	if serviceGroup(doc, "stream") != "" {
+		t.Fatal("dormant group")
+	}
+	routes["spotify"] = "YOUTUBE"
+	if serviceGroup(doc, "stream") != "YOUTUBE" {
+		t.Fatal("override")
+	}
+	off["spotify"] = true
+	if serviceGroup(doc, "stream") != "" {
+		t.Fatal("disabled rule")
+	}
+}
+
+func TestFiveRecoveryTargets(t *testing.T) {
+	cfg := map[string]any{"fast_recovery": true}
+	g := map[string]any{"media_exits": map[string]any{"youtube": true, "stream": true, "netflix": true}}
+	doc := map[string]any{"sensitive": map[string]any{"ai": cfg, "hq_ip": cfg}}
+	exits := recoveryTargets(g, doc)
+	idx := compiler.ReviewIndex{Targets: map[string]string{"a": "YOUTUBE", "b": "STREAM", "c": "NETFLIX", "d": "AI", "e": "HQ_IP"}}
+	calls := 0
+	get := mediaSample(idx, exits, func(path string) []byte {
+		calls++
+		ps := strings.Split(path, "\x1e")
+		if len(ps) > 3 {
+			t.Fatal("batch exceeded")
+		}
+		if len(ps) == 1 {
+			return []byte("fresh")
+		}
+		var out string
+		for _, p := range ps {
+			out += p + "\n200\x1e"
+		}
+		return []byte(out)
+	})
+	for k := range idx.Targets {
+		p := "/proxies/" + k
+		if string(get(p)) != p {
+			t.Fatal("missing", p)
+		}
+	}
+	if calls != 2 || string(get("/proxies/a")) != "fresh" {
+		t.Fatal(calls)
+	}
+	g["network_preset"] = "weak"
+	if len(recoveryTargets(g, doc)) != 3 {
+		t.Fatal("unexpected acceleration")
+	}
+}
+
+func TestFrontCapacity(t *testing.T) {
+	idx := compiler.ReviewIndex{
+		FastFronts: map[string][]string{"a": {"x"}},
+		FrontPools: map[string][]string{"a": {"p"}},
+	}
+	for _, c := range []struct {
+		first, second         int
+		free, parallel, light bool
+	}{
+		{0, 45000, false, false, false},
+		{30719, 45000, false, false, false},
+		{30720, 32767, true, false, false},
+		{32767, 0, true, false, false},
+		{32767, 32768, true, false, true},
+		{32767, 45000, true, false, true},
+		{32768, 0, false, false, true},
+		{40959, 0, false, false, true},
+		{40960, 0, false, true, false},
+	} {
+		calls, released := 0, 0
+		p, l, _ := frontCapacity(idx, func() int {
+			calls++
+			if released == 0 {
+				return c.first
+			}
+			return c.second
+		}, func() { released++ })
+		if p != c.parallel || l != c.light || c.free != (released == 1) || released > 1 || calls != 1+released {
+			t.Fatal(c, p, l, calls, released)
+		}
+	}
+	skip := func() {
+		t.Helper()
+		if p, l, idle := frontCapacity(idx, func() int { return 32000 }, func() { t.Fatal("ineligible release") }); p || l || idle {
+			t.Fatal("ineligible local read")
+		}
+	}
+	idx.Weak = true
+	skip()
+	idx.Weak = false
+	idx.FrontPools["a"] = []string{"p", "q"}
+	skip()
+	idx.FrontPools["a"] = []string{"p"}
+	idx.FastFronts["b"] = []string{"y"}
+	idx.FastFronts["c"] = []string{"z"}
+	skip()
+}
+
+func TestFrontBurstHeadroom(t *testing.T) {
+	var calls, reads, kb int
+	get := burstReader(func() int { reads++; return kb }, func(path string) []byte {
+		calls++
+		return []byte(path)
+	})
+	if string(get("front-burst")) != "front-burst" || string(get("/proxies/A")) != "/proxies/A" || reads != 0 || calls != 2 {
+		t.Fatal("unexpected additional work", reads, calls)
+	}
+	for _, kb = range []int{0, 24575, 32767, 32768, 40960} {
+		calls, reads = 0, 0
+		if (get("front-burst-end") != nil) != (kb >= 32768) || reads != 1 || (calls != 0) != (kb >= 32768) {
+			t.Fatal("end read crossed memory guard", kb, reads, calls)
+		}
+	}
+}
+
+func TestFrontWaitReady(t *testing.T) {
+	idx := compiler.ReviewIndex{
+		FastFronts: map[string][]string{"a": {"x"}},
+		FrontPools: map[string][]string{"a": {"p"}},
+	}
+	for _, c := range []struct {
+		before, end int
+		reads, want int
+	}{
+		{0, 46080, 0, 20},
+		{24575, 46080, 0, 20},
+		{24576, 32767, 1, 20},
+		{29984, 32768, 1, 23},
+		{30004, 46080, 1, 23},
+		{32767, 0, 1, 20},
+		{32767, 32768, 1, 23},
+	} {
+		p, l, allowed := frontCapacity(idx, func() int { return c.before }, func() {})
+		if p || l {
+			t.Fatal("previous worker received extra permissions", c)
+		}
+		reads := 0
+		free := func() int { reads++; return c.end }
+		for _, rc := range []int{0, 10, 11, 12, 21, 22, 23, 30, 31, 32} {
+			if idleFrontDelay(rc, allowed, free) != rc || reads != 0 {
+				t.Fatal("changed ongoing work", rc, reads)
+			}
+		}
+		if got := idleFrontDelay(20, allowed, free); got != c.want || reads != c.reads {
+			t.Fatal(c, got, reads)
+		}
+	}
+}
+
+func TestMediaSnapshotBounded(t *testing.T) {
+	p := compiler.Paths{RunDir: t.TempDir()}
+	st := loadMedia(p, "one")
+	st.Budgets["front:a"] = runtime.MediaBudget{Quiet: 5, Seen: 80, Due: 83, Water: 20, Other: 11}
+	if !saveMedia(p, st) {
+		t.Fatal("failed to store short observation")
+	}
+	fi, err := os.Stat(mediaFile(p))
+	if err != nil || fi.Mode().Perm() != 0600 {
+		t.Fatal("snapshot is not private")
+	}
+	if len(loadMedia(p, "two").Budgets) != 0 {
+		t.Fatal("stale observation survived a configuration change")
+	}
+	st.Generation = strings.Repeat("X", 4096)
+	if saveMedia(p, st) {
+		t.Fatal("accepted oversize snapshot")
+	}
+	if loadMedia(p, "one").Budgets["front:a"] != st.Budgets["front:a"] {
+		t.Fatal("failed write replaced valid snapshot")
+	}
+}
+
+func TestMediaDelay(t *testing.T) {
+	low := mediaState{Budgets: map[string]runtime.MediaBudget{"front:a": {Due: 103}}}
+	if got := mediaDelay(compiler.ReviewIndex{}, low, false, false, false, 100, 103); got != 10 {
+		t.Fatal("extra wake below memory threshold", got)
+	}
+	if got := mediaDelay(compiler.ReviewIndex{}, low, false, true, true, 100, 103); got != 30 {
+		t.Fatal("ordinary transition used up the overdue handoff", got)
+	}
+	// A pending landing and a full transition must not hide a timed
+	// recovery. The init script grants at most one overdue handoff.
+	low.Budgets["front:a"] = runtime.MediaBudget{Due: 103, Pending: 1}
+	if got := mediaDelay(compiler.ReviewIndex{}, low, false, true, true, 100, 103); got != 32 {
+		t.Fatal("serial transition hid overdue recovery", got)
+	}
+	for _, c := range []struct {
+		light bool
+		end   int64
+	}{{false, 103}, {true, 102}} {
+		if got := mediaDelay(compiler.ReviewIndex{}, low, false, c.light, true, 100, c.end); got != 30 {
+			t.Fatal("unexpected overdue handoff", got)
+		}
+	}
+	for _, tc := range []struct {
+		key            string
+		weak, parallel bool
+		due            int64
+		suspect        string
+		want           int
+	}{
+		{"front:a", false, false, 100, "", 10},
+		{"front:a", false, false, 101, "", 32},
+		{"front:a", false, false, 103, "", 32},
+		{"front:a", false, false, 104, "", 11},
+		{"front:a", false, false, 105, "", 12},
+		{"front:a", false, false, 106, "", 10},
+		{"front:a", false, false, 103, "landing", 11},
+		{"front:a", true, false, 103, "", 10},
+		{"front:a", false, true, 103, "", 11},
+		{"youtube", false, false, 103, "", 10},
+	} {
+		st := mediaState{Budgets: map[string]runtime.MediaBudget{tc.key: {Due: tc.due, Suspect: tc.suspect}}}
+		if got := mediaDelay(compiler.ReviewIndex{Weak: tc.weak}, st, tc.parallel, !tc.parallel, false, 100, 103); got != tc.want {
+			t.Fatal(tc, got)
+		}
 	}
 }

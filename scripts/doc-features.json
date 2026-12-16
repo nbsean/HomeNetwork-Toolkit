@@ -3,5 +3,7 @@
   {"name": "专用 WireGuard 接口接管", "since": "4.2.0", "method": "access_grant"},
   {"name": "分层匹配与网络诊断", "since": "4.3.0", "method": "network_review"},
   {"name": "按用途分层与本池前置", "since": "4.4.0", "method": "intent_set"},
-  {"name": "批量保存与中断恢复", "method": "secret_batch", "since": "4.4.1"}
+  {"name": "批量保存与中断恢复", "method": "secret_batch", "since": "4.4.1"},
+  {"name": "流媒体出口与自动复测", "method": "network_review", "since": "4.5.0"},
+  {"name": "单层自建前置与自定义出口组", "method": "intent_set", "since": "4.5.0"}
 ]

@@ -22,6 +22,8 @@ type selfNode struct {
 
 // plan is the intent reduced to what the compiler needs.
 type plan struct {
+	extra     []group
+	fastPaths map[string]bool
 	dnsVia    map[string]string
 	media     map[string]bool
 	pinned    map[string]bool
@@ -130,16 +132,29 @@ func newPlan(doc map[string]any) *plan {
 	for _, n := range asList(doc["self_nodes"]) {
 		p.nodes = append(p.nodes, p.selfNode(asMap(n)))
 	}
-	for _, x := range asList(doc["self_pools"]) {
-		p.pools = append(p.pools, asMap(x))
-	}
-	p.poolVariants()
+	p.paths(doc)
 	return p
 }
 
 // planRegions: the regions with self nodes or relay pins, in table order.
 func planRegions(doc map[string]any) []string {
 	want := map[string]bool{}
+	for _, key := range []string{"front_groups", "exit_groups"} {
+		for _, g := range asList(doc[key]) {
+			for _, item := range asList(asMap(g)["members"]) {
+				if parts := strings.Split(asStr(item), ":"); len(parts) == 3 {
+					want[parts[2]] = true
+				}
+			}
+		}
+	}
+	for _, policy := range asMap(asMap(doc["general"])["media_exits"]) {
+		for _, item := range asList(asMap(policy)["members"]) {
+			if parts := strings.Split(asStr(item), ":"); len(parts) == 3 {
+				want[parts[2]] = true
+			}
+		}
+	}
 	for _, t := range activeRoutes(doc) {
 		if intent.MediaRoute(asStr(t)) {
 			want[strings.TrimPrefix(asStr(t), "MEDIA_")] = true
@@ -169,6 +184,20 @@ func (p *plan) regionFailover(region string) string {
 		return regionGroup(region, p.subs[0].id)
 	}
 	return regionTable[regionRow(region)].flag + " " + region + backupSuffix
+}
+
+const youtubeRegionSuffix = " · YouTube"
+
+func mediaProbeGroup(g group) bool {
+	return g.typ == "fallback" && (streamGroups[g.name] || strings.HasSuffix(g.name, youtubeRegionSuffix) && regionGroupID(g.name) != "")
+}
+
+// Only an explicitly site-tested YouTube region gets its own provider
+// fallback. OpenClash can turn a shared url-test into Smart; after an
+// outage Smart can reject this one site even when every node passes.
+// Keep shared relay, subscription and other media groups unchanged.
+func youtubeRegionGroup(region, id string) string {
+	return regionGroup(region, id) + youtubeRegionSuffix
 }
 
 func regionGroup(region, id string) string {
@@ -235,6 +264,10 @@ func (p *plan) selfNode(m map[string]any) selfNode {
 		n.name = p.selfNodeName(n, label)
 		via := asMap(m["via"])
 		switch {
+		case via["front_group"] != nil:
+			n.dialer = frontPrefix + asStr(via["front_group"])
+		case via["role"] != nil && via["region"] != nil:
+			n.dialer = p.roleRegion(asStr(via["role"]), asStr(via["region"]))
 		case asStr(via["role"]) == "low_cost":
 			n.dialer = gLow
 		case asStr(via["role"]) != "":
@@ -267,6 +300,7 @@ func (p *plan) build() *model {
 	p.selfGroups(m)
 	p.sensitiveGroups(m)
 	p.businessGroups(m)
+	p.addPaths(m)
 	return m
 }
 
@@ -350,7 +384,12 @@ func (p *plan) selfGroups(m *model) {
 			g.typ = "fallback"
 		}
 		for _, id := range asList(pool["members"]) {
-			g.proxies = append(g.proxies, p.nodeName(poolMember(pool, asStr(id), p.nodes)))
+			name := p.nodeName(poolMember(pool, asStr(id), p.nodes))
+			g.proxies = append(g.proxies, name)
+			// Check the effective variant, including an explicit pool override.
+			if i, ok := m.pidx[name]; ok && p.fastPaths[m.proxies[i].dialer] {
+				p.fastPaths[g.name] = true
+			}
 		}
 		m.addGroup(g)
 	}
@@ -421,9 +460,14 @@ func (p *plan) businessGroups(m *model) {
 	sel := func(name string, members ...string) { m.addGroup(group{name: name, typ: "select", proxies: members}) }
 	sel(gDirect1st, "DIRECT", gProxies)
 	if p.profile != "minimal" {
-		sel(gNetflix, gProxies, gCost)
-		sel(gYouTube, gProxies, gCost)
-		sel(gStream, gProxies, gCost)
+		for _, name := range []string{gNetflix, gYouTube, gStream} {
+			cfg := asMap(asMap(p.general["media_exits"])[mediaKey(name)])
+			if len(cfg) == 0 {
+				sel(name, gProxies, gCost)
+				continue
+			}
+			m.addGroup(p.pathGroup(m, name, cfg))
+		}
 		for _, r := range p.regions {
 			key := "MEDIA_" + r
 			if p.media[key] && len(p.subs) > 0 {
@@ -436,6 +480,18 @@ func (p *plan) businessGroups(m *model) {
 	m.addGroup(group{name: gDownload, typ: "fallback", proxies: []string{gProxies, "DIRECT"}})
 }
 
+func mediaKey(name string) string {
+	switch name {
+	case gNetflix:
+		return "netflix"
+	case gYouTube:
+		return "youtube"
+	case gStream:
+		return "stream"
+	}
+	return ""
+}
+
 // DefaultEgress is the configured member list of Proxies for a valid v4
 // intent (B2 failure attribution when the controller cannot be read).
 func DefaultEgress(doc map[string]any) []string {
@@ -446,6 +502,18 @@ func DefaultEgress(doc map[string]any) []string {
 // expectOf derives the I-4 expectation from the plan.
 func (p *plan) expectOf() expect {
 	e := expect{strictFront: p.strictFront(), dnsVia: p.dnsVia, sensitive: map[string]bool{}}
+	if len(p.extra) > 0 {
+		e.paths = map[string][]string{}
+		e.dialers = map[string]string{}
+		for _, g := range p.extra {
+			e.paths[g.name] = g.proxies
+		}
+		for _, n := range p.nodes {
+			if firstHop(n.dialer) {
+				e.dialers[n.name] = n.dialer
+			}
+		}
+	}
 	for _, s := range sensitiveTable {
 		e.sensitive[s.group] = asMap(p.sensitive[s.key])["fail_closed"] != false
 	}
@@ -490,7 +558,7 @@ func (p *plan) rules(doc map[string]any, personal string) []taggedRule {
 	// More specific providers must win even if the parent sorts first.
 	// Alphabet also contains built-in Google and YouTube, so it belongs
 	// immediately after Google in the general tier.
-	sort.Slice(extra, func(i, j int) bool {
+	sort.SliceStable(extra, func(i, j int) bool {
 		a, b := intent.ServiceRank(extra[i]), intent.ServiceRank(extra[j])
 		return a < b || a == b && extra[i] < extra[j]
 	})
@@ -579,6 +647,9 @@ func personalRule(d string) string {
 }
 
 func resolveRuleTarget(t string) string {
+	if id, ok := strings.CutPrefix(t, "exit:"); ok {
+		return exitPrefix + id
+	}
 	target, ok := customTargets[t]
 	if !ok {
 		target = poolGroupPrefix + strings.TrimPrefix(t, "pool:")

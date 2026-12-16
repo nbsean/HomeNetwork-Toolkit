@@ -51,6 +51,10 @@ while read -r _mode dst src; do
       [ "$dst" = "$DOC_PREFIX$src" ] || { echo "FAIL: $src must install at $DOC_PREFIX$src, got $dst"; exit 1; }
       continue ;;
   esac
+  if [ "$dst" = "etc/init.d/homenet-media" ]; then
+    [ "$src" = "packaging/homenet/media.init" ] || { echo "FAIL: unexpected media hook source"; exit 1; }
+    continue
+  fi
   if [ "$dst" = "etc/init.d/homenet-recover" ]; then
     [ "$src" = "packaging/homenet/recover.init" ] || { echo "FAIL: unexpected recovery hook source"; exit 1; }
     continue
@@ -70,14 +74,23 @@ build_and_check() {
   pkgarch="$1"; bin="$2"
   out="$TMP/ipk-$pkgarch"
   sh "$PKG/build-ipk.sh" "$pkgarch" "$bin" "$out"
-  ipk="$out/homenet_4.4.1-1_${pkgarch}.ipk"
+  ipk="$out/homenet_4.5.0-1_${pkgarch}.ipk"
   sz=$(stat -c%s "$ipk")
-  echo "homenet_4.4.1-1_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
+  echo "homenet_4.5.0-1_${pkgarch}.ipk size: $sz bytes ($(awk -v s="$sz" 'BEGIN{printf "%.2f", s/1048576}') MiB)"
   [ "$sz" -le "$HOMENET_IPK_MAX" ] || { echo "FAIL: $pkgarch IPK exceeds $HOMENET_IPK_MAX B"; exit 1; }
   x="$out/x"; mkdir -p "$x/outer" "$x/root" "$x/ctrl"
   tar -xzf "$ipk" -C "$x/outer"
   tar -xzf "$x/outer/control.tar.gz" -C "$x/ctrl"
   tar -xzf "$x/outer/data.tar.gz" -C "$x/root"
+  # Keep the SDK and the standalone package lifecycle identical, including
+  # Make's doubled dollars in the upgrade argument and the cron marker.
+  for hook in postinst prerm; do
+    sh -n "$x/ctrl/$hook"
+    awk -v hook="$hook" '$0=="define Package/homenet/" hook {found=1; next}
+      found && $0=="endef" {exit}
+      found {gsub(/\$\$/, "$"); print}' "$PKG/Makefile" > "$x/$hook.expected"
+    diff -u "$x/$hook.expected" "$x/ctrl/$hook"
+  done
   cat "$x/ctrl/control"
   grep -qx "Architecture: $pkgarch" "$x/ctrl/control" || { echo "FAIL: $pkgarch control Architecture"; exit 1; }
   if [ -n "$sh_dep" ]; then
@@ -155,6 +168,8 @@ for vs in acme-renew.sh discover-nodes.sh node-manager.sh; do
   echo "$a  /${SHARE_PREFIX}vps/$vs  mode=755  SHA256_MATCH (VPS script, never run on the router)"
 done
 if grep -q '/bin/bash' "$TMP/homenet-amd64"; then echo "FAIL: the binary references /bin/bash"; exit 1; fi
+test -x "$IROOT/etc/init.d/homenet-media"
+sh -n "$IROOT/etc/init.d/homenet-media"
 test -x "$IROOT/etc/init.d/homenet-recover"
 sh -n "$IROOT/etc/init.d/homenet-recover"
 echo "OpenWrt recovery hook present; binary has no /bin/bash reference"

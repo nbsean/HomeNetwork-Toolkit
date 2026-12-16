@@ -27,7 +27,7 @@ func strOrNull(s string) any {
 }
 
 var (
-	reGen = regexp.MustCompile(`^gen-[A-Za-z0-9._-]{1,128}$`)
+	reGen = regexp.MustCompile(`^gen-[A-Za-z0-9._-]+$`)
 	reTS  = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$`)
 )
 
@@ -39,7 +39,7 @@ func txPhaseValue(v string) string {
 }
 
 func txGenerationValue(v string) string {
-	if reGen.MatchString(v) {
+	if len(v) <= len("gen-")+128 && reGen.MatchString(v) {
 		return v
 	}
 	return redact.Redacted
@@ -122,7 +122,7 @@ func (w statusWarnings) array() []any {
 	return arr
 }
 
-func configObject(cfg platform.Config, auditCfg, pid string, hasPid bool) map[string]any {
+func configObject(cfg platform.Config, auditCfg, loaded string, hasPid bool) map[string]any {
 	ocPresent := isDir(cfg.OpenClashDir)
 	cfgState := "unknown"
 	if isRegular(auditCfg) {
@@ -131,19 +131,20 @@ func configObject(cfg platform.Config, auditCfg, pid string, hasPid bool) map[st
 		cfgState = "not_configured"
 	}
 	loadedState := "unknown"
-	if hasPid && cfg.CoreConfigMatch(pid, auditCfg) {
+	if loaded != "" {
 		loadedState = "loaded"
-	} else if hasPid {
-		loadedState = "unknown"
-	} else if ocPresent {
-		loadedState = "not_loaded"
+	} else if !hasPid {
+		loaded = cfg.LoadedConfig // retain the offline path hint, never evidence
+		if ocPresent {
+			loadedState = "not_loaded"
+		}
 	}
 	return map[string]any{
 		"openclash_dir": clean(cfg.OpenClashDir),
 		"present":       ocPresent,
 		"state":         cfgState,
 		"config_path":   strOrNull(clean(auditCfg)),
-		"loaded_config": clean(cfg.LoadedConfig),
+		"loaded_config": clean(loaded),
 		"loaded_state":  loadedState,
 		"source":        "uci+filesystem+proc",
 	}
@@ -249,8 +250,9 @@ func txObject(cfg platform.Config, w *statusWarnings) map[string]any {
 func Status(cfg platform.Config) map[string]any {
 	var w statusWarnings
 	auditCfg := cfg.ResolveAuditConfig()
-	pid, hasPid := cfg.FindCorePID()
-	config := configObject(cfg, auditCfg, pid, hasPid)
+	pid, loaded := cfg.RunningCore(auditCfg)
+	hasPid := pid != ""
+	config := configObject(cfg, auditCfg, loaded, hasPid)
 	if !commandExists("uci") {
 		w.add("uci_unavailable")
 	}

@@ -158,6 +158,12 @@ func TestHotPostcheckRejectsWrongProviders(t *testing.T) {
 
 func TestHotReloadSuccessNoRestart(t *testing.T) {
 	b, gen, run := hotBox(t)
+	old, err := compiler.Applied(compiler.StagingDir(b.staging))
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := filepath.Join(b.bdir, "last")
+	prev := markerRef(last)
 	before := initCalls(b)
 	c := &ctlRec{putOK: true, revOK: true, ver: "200"}
 
@@ -184,6 +190,24 @@ func TestHotReloadSuccessNoRestart(t *testing.T) {
 	}
 	if !strings.Contains(s.text(), "热重载完成") || c.puts != 1 {
 		t.Fatalf("calls %v\n%s", c.calls, s.text())
+	}
+	if next := markerRef(last); next == "" || next == prev {
+		t.Fatal("stale rollback snapshot")
+	}
+	dir := compiler.StagingDir(b.staging)
+	if compiler.RestoreAppliedRecord(dir, b.v4Target(), filepath.Join(b.bdir, markerRef(last))+".applied.json") == nil {
+		t.Fatal("record from a different config accepted")
+	}
+	r, log := b.engine(true)
+	defer r.Close()
+	if r.Rollback(context.Background(), "") != ExitOK {
+		t.Fatal(log.text())
+	}
+	if a, err := compiler.Applied(compiler.StagingDir(b.staging)); err != nil || a.GenerationID != old.GenerationID {
+		t.Fatal("wrong restored generation")
+	}
+	if src, err := os.ReadFile(b.v4Target()); err != nil || strings.Contains(string(src), "hot.example") {
+		t.Fatal("wrong restored source")
 	}
 }
 
@@ -226,11 +250,16 @@ func TestHotReloadRevertAndRestoreFailedNeverRestarts(t *testing.T) {
 		b, gen, run := hotBox(t)
 		before := initCalls(b)
 		prev, _ := os.ReadFile(run)
+		last := filepath.Join(b.bdir, "last")
+		old := markerRef(last)
 		c := &ctlRec{putOK: false, revOK: tc.revOK, ver: "200"}
 		e, s := hotEngine(b, run, c)
 		e.GenerationID = gen
 		code := e.Apply(context.Background())
 		e.Close()
+		if old != markerRef(last) {
+			t.Fatal("failed reload changed rollback target")
+		}
 		if code != tc.code || e.RecoveryReason != tc.reason {
 			t.Fatalf("%s: code=%d reason=%q\n%s", tc.name, code, e.RecoveryReason, s.text())
 		}
@@ -275,6 +304,8 @@ func TestIdenticalHotReloadStillChecksAndReverts(t *testing.T) {
 		if i > 0 {
 			gen = b.sync(t)
 		}
+		last := filepath.Join(b.bdir, "last")
+		prev := markerRef(last)
 		before, _ := os.Stat(run)
 		c := &ctlRec{putOK: true, revOK: true, ver: "200"}
 		e, s := hotEngine(b, run, c)
@@ -296,6 +327,9 @@ func TestIdenticalHotReloadStillChecksAndReverts(t *testing.T) {
 			}
 		} else if code != ExitOK || c.puts != 1 {
 			t.Fatalf("apply %d %d %s", code, c.puts, s.text())
+		}
+		if i > 0 && prev != markerRef(last) {
+			t.Fatal("identical reload replaced rollback target")
 		}
 		after, err := os.Stat(run)
 		if err != nil || i > 0 && !os.SameFile(before, after) {

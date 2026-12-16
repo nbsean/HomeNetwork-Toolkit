@@ -318,12 +318,82 @@ type probeSchedule struct {
 	lazy            bool
 }
 
-// Share periodic work only if an eager fail-closed group covers exactly
-// the same ordered pools as the fallback group. The latter still verifies
-// its own secondary route while used. Neither proxy list is changed.
+func (p *plan) fastPool(m *model, g group) bool {
+	if !strings.HasPrefix(g.name, poolGroupPrefix) || (g.typ != "fallback" && g.typ != "url-test") || len(g.proxies) == 0 || len(g.proxies) > 3 {
+		return false
+	}
+	for _, member := range g.proxies {
+		i, ok := m.pidx[member]
+		if !ok || !p.fastPaths[m.proxies[i].dialer] {
+			return false
+		}
+	}
+	return true
+}
+
+// Only the fastest of identical fail-closed guards needs to wake a
+// shared pool when idle. Mihomo stores health per member and probe URL.
+// Different member order, service checks and non-opted paths stay separate.
+func (p *plan) sharedCheck(m *model, g group) bool {
+	if len(g.proxies) != 2 || g.proxies[0] != "REJECT" || !p.fastPaths[g.proxies[1]] || p.general["network_preset"] == "weak" {
+		return false
+	}
+	i, ok := m.gidx[g.proxies[1]]
+	if !ok || !p.fastPool(m, m.groups[i]) {
+		return false
+	}
+	url, _ := p.groupProbe(g)
+	if url != probeURL {
+		return false
+	}
+	for _, name := range []string{gYouTube, gNetflix, gStream, gAI, gHQ} {
+		if name == g.name {
+			break
+		}
+		i, ok := m.gidx[name]
+		if !ok || !streamGroups[name] && !p.quickCheck(name) {
+			continue
+		}
+		other := m.groups[i]
+		u, _ := p.groupProbe(other)
+		if other.typ == "fallback" && u == url && slices.Equal(g.proxies, other.proxies) {
+			return true
+		}
+	}
+	return false
+}
+
+// Keep a slow independent check even on idle reject guards. The observer
+// accelerates only a confirmed outage; provider schedules stay independent.
 func (p *plan) probeFor(m *model, g group) probeSchedule {
-	guard := (g.name == gAI || g.name == gHQ || g.name == gLowOnly) && len(g.proxies) > 1 && g.proxies[0] == "REJECT"
+	guard := (g.name == gAI || g.name == gHQ || g.name == gLowOnly || customPath(g.name)) && len(g.proxies) > 1 && g.proxies[0] == "REJECT"
 	policy := probeSchedule{staggered(p.health, g.name), groupTimeoutMS, groupMaxFailed, !guard}
+	// Preserve the core's lazy/guard behavior.
+	if p.fastPaths[g.name] {
+		policy.failed = "2"
+		// Exercise only a recently used landing. Keep the independent
+		// fail-closed guard and all subscription schedules intact.
+		if policy.lazy && p.fastPool(m, g) {
+			pace := 30 * len(g.proxies)
+			if p.general["network_preset"] == "weak" {
+				pace *= 2
+			}
+			policy.interval = min(policy.interval, pace)
+		}
+		return policy
+	}
+	if streamGroups[g.name] && g.typ == "fallback" {
+		policy.interval, policy.lazy, policy.failed = 60, p.sharedCheck(m, g), "2"
+		if p.general["network_preset"] == "weak" {
+			policy.interval = 90
+		}
+		if g.name == gNetflix {
+			policy.interval += 3
+		} else if g.name == gStream {
+			policy.interval += 6
+		}
+		return policy
+	}
 	// A blocked first hop stops receiving traffic. Recheck its subscription
 	// groups, never all their members. A second health mark on the landing
 	// pool can otherwise keep a business group blocked for another full cycle.
@@ -349,33 +419,35 @@ func (p *plan) probeFor(m *model, g group) probeSchedule {
 	if (g.name == gAI || g.name == gHQ) && len(g.proxies) > 1 && g.proxies[len(g.proxies)-1] == gProxies {
 		policy.failed = "2"
 	}
-	if !p.quickCheck(g.name) {
-		return policy
-	}
-	policy.interval, policy.failed, policy.lazy = 10, "2", false
-	other := gHQ
-	if g.name == gHQ {
-		policy.interval = 12
-		other = gAI
-	}
-	i, ok := m.gidx[other]
-	if !ok || !p.quickCheck(other) {
-		return policy
-	}
-	strict, backup := g.proxies, m.groups[i].proxies
-	if !guard {
-		strict, backup = backup, strict
-	}
-	if len(strict) < 2 || len(backup) < 2 || strict[0] != "REJECT" ||
-		backup[len(backup)-1] != gProxies || !slices.Equal(strict[1:], backup[:len(backup)-1]) {
-		return policy
-	}
-	policy.timeout = "3500"
-	policy.interval = 11
-	if !guard {
-		policy.interval, policy.lazy = 17, true
+	if p.quickCheck(g.name) {
+		policy.interval, policy.failed, policy.lazy = 69, "2", g.typ == "fallback" && p.sharedCheck(m, g)
+		if g.name == gHQ {
+			policy.interval = 72
+		}
 	}
 	return policy
+}
+
+// Only explicit media groups may send periodic requests to service origins.
+// These are fixed HTTPS endpoints, never addresses from a subscription.
+func (p *plan) groupProbe(g group) (string, string) {
+	key := mediaKey(g.name)
+	if key != "" && g.typ == "fallback" && asMap(asMap(p.general["media_exits"])[key])["service_probe"] == true {
+		return mediaEndpoint(key)
+	}
+	return probeURL, ""
+}
+
+func mediaEndpoint(key string) (string, string) {
+	switch key {
+	case "stream":
+		return "https://open.spotify.com/", "200-399"
+	case "netflix":
+		return "https://www.netflix.com/", "200-399/405" // This origin may reject HEAD.
+	case "youtube":
+		return "https://www.youtube.com/generate_204", "204"
+	}
+	return probeURL, ""
 }
 
 func (e *emitter) groups(m *model, p *plan) {
@@ -410,7 +482,11 @@ func (e *emitter) groups(m *model, p *plan) {
 			continue
 		}
 		if g.typ != "select" {
-			e.kv(4, "url", q(probeURL))
+			url, expected := p.groupProbe(g)
+			e.kv(4, "url", q(url))
+			if expected != "" {
+				e.kv(4, "expected-status", q(expected))
+			}
 			policy := p.probeFor(m, g)
 			e.kv(4, "interval", strconv.Itoa(policy.interval))
 			e.kv(4, "lazy", strconv.FormatBool(policy.lazy))

@@ -117,6 +117,15 @@ func PlanServices(p map[string]any) (map[string]any, bool) {
 	business, flag := p["business"].(bool)
 	var disabled map[string]any
 	fields := 5
+	var exits []any
+	if raw, has := p["exits"]; has {
+		var ok bool
+		exits, ok = raw.([]any)
+		if !ok || len(exits) > 8 {
+			return nil, false
+		}
+		fields++
+	}
 	if val, ok := p["disabled"]; ok {
 		var valid bool
 		disabled, valid = disabledRules(val)
@@ -133,6 +142,13 @@ func PlanServices(p map[string]any) (map[string]any, bool) {
 	}
 	v := newValidator(nil)
 	v.minimal = profile == "minimal"
+	for _, item := range exits {
+		id, ok := v.id("exit", item)
+		if !ok {
+			return nil, false
+		}
+		v.sets[setExit][id] = true
+	}
 	for _, pool := range pools {
 		id, ok := v.id("pool", pool)
 		if !ok {

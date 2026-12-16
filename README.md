@@ -16,7 +16,7 @@
 
 <!-- release:version -->
 
-**v4.4.1** · [功能版本](docs/homenet-web.md#feature-versions)
+**v4.5.0** · [功能版本](docs/homenet-web.md#feature-versions)
 
 <!-- /release:version -->
 
@@ -30,6 +30,10 @@
 > 本项目适合在低内存 OpenWrt 路由器上自维护 OpenClash 的个人用户。它**不是**代理内核、订阅服务或通用防火墙管理器：既不替代 OpenClash / Mihomo，也**默认不修改路由器防火墙规则**。[可选接管组件](docs/homenet-web.md#dedicated-access)仅在明确授权后维护专用接口规则（VPS 节点管理只增删自己添加的节点端口规则，包括 Docker 和宿主机节点，不碰 SSH 及其他规则）。
 
 ## ✨ 核心亮点
+
+- **自定义线路**。直连自建节点或订阅可作一层前置。前置和出口分别选择回落或拒绝，快速恢复按需复测。
+
+- **流媒体出口与自动恢复**。为 YouTube、Netflix 和海外流媒体单独排列落地池、订阅或地区。可选择断联回落或拒绝。真实站点探活默认关闭，按组开启。[设置流媒体策略](docs/homenet-web.md#media-exits)
 
 - **分流诊断和批量管理**。先预览优先级变化，再决定是否开启分层匹配。可核对运行规则、实测 DNS、查看订阅增减，批量整理自建节点。[控制台操作说明](docs/homenet-web.md)
 
@@ -91,9 +95,9 @@
 ```sh
 # 先在路由器确认架构
 opkg print-architecture
-opkg install ./homenet_4.4.1-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.4.1-1_all.ipk \
-  ./luci-app-homenet_4.4.1-1_all.ipk
+opkg install ./homenet_4.5.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.5.0-1_all.ipk \
+  ./luci-app-homenet_4.5.0-1_all.ipk
 ```
 
 <!-- /release:install -->
@@ -104,7 +108,7 @@ opkg install ./homenet_4.4.1-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # 预演：查看识别出的版本、架构与下载清单
-> sh install-openwrt.sh             # 正式安装（可选：--version v4.4.1 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
+> sh install-openwrt.sh             # 正式安装（可选：--version v4.5.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
 > ```
 
 如需接管专用 WireGuard 接口，可在支持该组件的版本中添加 `--with-access`。已安装的接管包随脚本升级。普通安装不自动接管接口。详见[接管与撤销](docs/homenet-web.md#dedicated-access)。
@@ -251,6 +255,7 @@ flowchart TD
 
 - **sysupgrade 保留配置**：`homenet` 安装了 `/lib/upgrade/keep.d/homenet`，选择保留配置升级时会保留 `/etc/homenet/`（意图、凭据库与 Nezha 缓存）。
 - 先备份意图和凭据，一并升级已安装的接管包。升级后重新同步并核对预览。详见[升级指南](docs/getting-started.md#受保护升级)。
+- 推荐使用安装脚本。它会拒绝降级，并在包版本相同但程序文件不同的情况下停止。安装后还会核对程序文件和 LuCI 链接。手动安装时，`opkg` 提示已是最新并不能证明候选版已被替换。
 - **配置回滚**：执行 `homenet rollback [快照文件名]` 原子恢复；若上次 `apply` 残留未完成事务（`pending` / `tx-state.json`），须先回滚后才可再次发布。
 
 ---

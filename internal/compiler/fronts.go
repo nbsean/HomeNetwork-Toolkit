@@ -4,14 +4,20 @@ package compiler
 // A pool-specific route is a derived proxy with the original credential
 // reference. No credential or extra node is persisted. "~" is outside
 // both the node ID grammar and the label alphabet.
+func poolFront(pool map[string]any) string {
+	if id := asStr(pool["front_group"]); id != "" {
+		return frontPrefix + id
+	}
+	return asStr(pool["front"])
+}
 func poolMember(pool map[string]any, id string, nodes []selfNode) string {
-	role := asStr(pool["front"])
+	role := poolFront(pool)
 	if role == "" {
 		return id
 	}
 	for _, n := range nodes {
 		if n.id == id {
-			if role == "standard" && n.dialer == gStd || role == "low_cost" && n.dialer == gLow || role == "direct" && n.mode == "direct" {
+			if role == n.dialer || role == "standard" && n.dialer == gStd || role == "low_cost" && n.dialer == gLow || role == "direct" && n.mode == "direct" {
 				return id
 			}
 			return id + "~" + role
@@ -22,7 +28,7 @@ func poolMember(pool map[string]any, id string, nodes []selfNode) string {
 
 func (p *plan) poolVariants() {
 	for _, pool := range p.pools {
-		role := asStr(pool["front"])
+		role := poolFront(pool)
 		if role == "" {
 			continue
 		}
@@ -38,6 +44,9 @@ func (p *plan) poolVariants() {
 				}
 				src.id = key
 				src.mode, src.dialer = "relay", gStd
+				if firstHop(role) {
+					src.dialer = role
+				}
 				switch role {
 				case "low_cost":
 					src.dialer = gLow

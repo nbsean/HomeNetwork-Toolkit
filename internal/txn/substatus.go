@@ -4,11 +4,11 @@ package txn
 
 import (
 	"context"
-	"regexp"
 	"strconv"
 	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/runtime"
 )
 
@@ -30,10 +30,8 @@ type SubUpdateState struct {
 	After          *runtime.SubStatus `json:"after,omitempty"`
 }
 
-var reSubID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,15}$`)
-
 // ValidSubID: the intent airport id grammar.
-func ValidSubID(s string) bool { return reSubID.MatchString(s) }
+func ValidSubID(s string) bool { return intent.ValidID(s) }
 
 // SubUpdate refreshes one subscription provider.
 func (e *Engine) SubUpdate(ctx context.Context, sub string) (int, SubUpdateState) {

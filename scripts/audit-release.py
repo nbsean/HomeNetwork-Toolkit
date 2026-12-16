@@ -144,9 +144,9 @@ def verify_files(folder, tag, published=None):
         for name, value in sizes.items():
             limit = caps["WWW_SHIPPED_CAP" if name == "www" else "GO_BIN_HARD"]
             require(0 < value <= limit, "Size limit: " + name)
-        baseline = {"x86_64": 5628066, "aarch64_generic": 5243042, "www": 306559}
+        baseline = {"x86_64": 5742754, "aarch64_generic": 5243042, "www": 285714}
         for name, size in baseline.items():
-            print(f"SIZE vs v4.3.0 {name}: {sizes[name]} bytes ({sizes[name]-size:+d})")
+            print(f"SIZE vs v4.4.1 {name}: {sizes[name]} bytes ({sizes[name]-size:+d})")
     return len(assets)
 
 

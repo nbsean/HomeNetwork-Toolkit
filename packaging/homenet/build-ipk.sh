@@ -16,7 +16,7 @@
 set -eu
 
 PKG_NAME=homenet
-PKG_VERSION=4.4.1
+PKG_VERSION=4.5.0
 PKG_RELEASE=1
 PKG_DEPENDS=""
 
@@ -28,6 +28,7 @@ PKG_DEPENDS=""
 MANIFEST="
 0755 usr/bin/homenet @BINARY@
 0755 etc/init.d/homenet-recover packaging/homenet/recover.init
+0755 etc/init.d/homenet-media packaging/homenet/media.init
 0644 usr/share/homenet/openclash/HomeNet-v4.skeleton.yaml openclash/HomeNet-v4.skeleton.yaml
 0755 usr/share/homenet/vps/acme-renew.sh vps/acme-renew.sh
 0755 usr/share/homenet/vps/discover-nodes.sh vps/discover-nodes.sh
@@ -149,6 +150,8 @@ cat > "$ctrl_dir/postinst" <<'EOF'
 [ -n "${IPKG_INSTROOT}" ] && exit 0
 /etc/init.d/homenet-recover enable || exit 1
 /etc/init.d/homenet-recover start || exit 1
+/etc/init.d/homenet-media enable || exit 1
+/etc/init.d/homenet-media restart || exit 1
 [ -e /etc/homenet/data-refresh-off ] || /usr/bin/homenet cron install >/dev/null 2>&1
 exit 0
 EOF
@@ -157,6 +160,8 @@ chmod 0755 "$ctrl_dir/postinst"
 cat > "$ctrl_dir/prerm" <<'EOF'
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
+/etc/init.d/homenet-media stop
+/etc/init.d/homenet-media disable
 [ "$1" = upgrade ] && exit 0
 /etc/init.d/homenet-recover disable
 sed -i '/# homenet-data-refresh$/d' /etc/crontabs/root 2>/dev/null

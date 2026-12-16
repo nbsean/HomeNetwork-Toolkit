@@ -29,7 +29,7 @@ type RefUse struct {
 
 var (
 	reID       = regexp.MustCompile(`^[a-z][a-z0-9_]{0,15}$`)
-	reSafeKey  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+	reSafeKey  = vault.RefRE
 	reGeo      = regexp.MustCompile(`^[A-Za-z0-9_!.@-]{1,64}$`)
 	reToolName = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,63}$`)
 	reToolDeny = regexp.MustCompile(`(?i)(write|exec|run|shell|delete|remove|update|create|set|put|post|patch|kill|restart|reboot|upload|install|terminal|command|cmd|deploy)`)
@@ -224,13 +224,16 @@ func (v *validator) ruleSetID(path string, x any) (string, bool) {
 	return s, true
 }
 
+// ValidID checks the common identifier grammar, without a uniqueness check.
+func ValidID(s string) bool { return reID.MatchString(s) }
+
 // id validates an ID and enforces file-wide uniqueness.
 func (v *validator) id(path string, x any) (string, bool) {
 	s, ok := v.str(path, x, 16)
 	if !ok {
 		return "", false
 	}
-	if !reID.MatchString(s) {
+	if !ValidID(s) {
 		v.add(path, vault.CodePattern)
 		return "", false
 	}
