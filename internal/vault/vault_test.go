@@ -459,3 +459,14 @@ func TestLoadMissingIsEmpty(t *testing.T) {
 		t.Fatalf("missing store: %v", err)
 	}
 }
+
+func TestPATBoundaries(t *testing.T) {
+	for _, n := range []int{15, 16, 256, 257} {
+		tok := "nzp_" + strings.Repeat("a", n)
+		_, errs := Validate(TypeToken, &tok, nil)
+		want := n >= 16 && n <= 256
+		if (len(errs) == 0) != want || ValidPAT([]byte(tok)) != want {
+			t.Fatal(n)
+		}
+	}
+}

@@ -5,8 +5,11 @@ package runtime
 import (
 	"encoding/json"
 	"hash/maphash"
+	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 )
 
 // v2.1.3 subscription status: what the running core reports for every
@@ -16,20 +19,25 @@ import (
 
 // SubStatus is one sub_<id> provider.
 type SubStatus struct {
-	ID        string `json:"id"`         // the intent airport id (provider name without "sub_")
-	Nodes     int    `json:"nodes"`      // proxies in the provider
-	Alive     int    `json:"alive"`      // proxies whose last health check succeeded
-	UpdatedAt string `json:"updated_at"` // RFC 3339 (core clock), "" when never fetched
-	Upload    int64  `json:"upload"`     // bytes; -1 = not reported
-	Download  int64  `json:"download"`
-	Total     int64  `json:"total"`
-	Expire    int64  `json:"expire"` // unix seconds; 0 = no expiry, -1 = not reported
+	Regions   map[string][2]int `json:"regions,omitempty"` // online, total; absent for incomplete data
+	ID        string            `json:"id"`                // the intent airport id (provider name without "sub_")
+	Nodes     int               `json:"nodes"`             // proxies in the provider
+	Alive     int               `json:"alive"`             // proxies whose last health check succeeded
+	UpdatedAt string            `json:"updated_at"`        // RFC 3339 (core clock), "" when never fetched
+	Upload    int64             `json:"upload"`            // bytes; -1 = not reported
+	Download  int64             `json:"download"`
+	Total     int64             `json:"total"`
+	Expire    int64             `json:"expire"` // unix seconds; 0 = no expiry, -1 = not reported
 }
 
 // ParseSubStatus reads the /providers/proxies body. ok is false when the
 // body is not the expected JSON object.
 func ParseSubStatus(body string) ([]SubStatus, bool) {
-	return parseSubs(body, "", nil)
+	return parseSubs(body, "", nil, false)
+}
+
+func RegionalStatus(body string) ([]SubStatus, bool) {
+	return parseSubs(body, "", nil, true)
 }
 
 var membershipSeed = maphash.MakeSeed()
@@ -42,7 +50,7 @@ type SubMembership struct {
 
 func SubSnapshot(body, sub string) (*SubStatus, SubMembership) {
 	members := SubMembership{map[uint64]int{}, true}
-	list, ok := parseSubs(body, sub, &members)
+	list, ok := parseSubs(body, sub, &members, false)
 	if !ok || len(list) != 1 {
 		return nil, SubMembership{}
 	}
@@ -60,13 +68,17 @@ func (m SubMembership) Changes(next SubMembership) (added, removed int, ok bool)
 	}
 	return added, removed, true
 }
-func parseSubs(body, sub string, members *SubMembership) ([]SubStatus, bool) {
+func parseSubs(body, sub string, members *SubMembership, regional bool) ([]SubStatus, bool) {
 	root, ok := decodeJSONObject(body)
 	if !ok {
 		return nil, false
 	}
 	provs, _ := root["providers"].(map[string]any)
 	out := []SubStatus{}
+	var filters map[string]*regexp.Regexp
+	if regional {
+		filters = compiler.RegionFilters()
+	}
 	for k, v := range provs {
 		if !strings.HasPrefix(k, "sub_") || members != nil && k != "sub_"+sub {
 			continue
@@ -78,6 +90,12 @@ func parseSubs(body, sub string, members *SubMembership) ([]SubStatus, bool) {
 			members.valid = false
 		}
 		s.Nodes = len(ps)
+		if regional && validList && len(ps) <= 20000 {
+			s.Regions = map[string][2]int{}
+			for code := range filters {
+				s.Regions[code] = [2]int{}
+			}
+		}
 		for _, p := range ps {
 			pm, _ := p.(map[string]any)
 			if members != nil {
@@ -88,7 +106,25 @@ func parseSubs(body, sub string, members *SubMembership) ([]SubStatus, bool) {
 					members.counts[maphash.String(membershipSeed, name)]++
 				}
 			}
-			if a, _ := pm["alive"].(bool); a {
+			a, hasAlive := pm["alive"].(bool)
+			if s.Regions != nil {
+				name, _ := pm["name"].(string)
+				if name == "" || len(name) > 1024 || !hasAlive {
+					s.Regions = nil
+				} else {
+					for code, pattern := range filters {
+						if pattern.MatchString(name) {
+							c := s.Regions[code]
+							if a {
+								c[0]++
+							}
+							c[1]++
+							s.Regions[code] = c
+						}
+					}
+				}
+			}
+			if a {
 				s.Alive++
 			}
 		}
@@ -100,7 +136,7 @@ func parseSubs(body, sub string, members *SubMembership) ([]SubStatus, bool) {
 		}
 		out = append(out, s)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, true
 }
 

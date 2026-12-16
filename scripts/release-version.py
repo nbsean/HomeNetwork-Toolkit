@@ -169,7 +169,9 @@ def pack_web(groups):
             json.loads((assets / "brands.json").read_bytes()), style_rules(),
             fragments]
     raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
-    encoder = zlib.compressobj(9, wbits=-15)
+    # Smaller DEFLATE blocks keep the different dictionaries for CSS,
+    # translations and markup local. The browser still inflates the same JSON.
+    encoder = zlib.compressobj(9, wbits=-15, memLevel=6)
     compressed = encoder.compress(raw) + encoder.flush()
     # Base85 never emits a quote or backslash. Keep the AWK tokenizer's
     # no-template-literals invariant and limit the length of each JS line.

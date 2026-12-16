@@ -41,11 +41,11 @@ const (
 var (
 	// RefRE is the credential reference name pattern.
 	RefRE      = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
-	reToken    = regexp.MustCompile(`^nzp_[A-Za-z0-9_-]{16,256}$`) // the Nezha PAT form (read-only and one-time deploy tokens)
+	reToken    = regexp.MustCompile(`^nzp_[A-Za-z0-9_-]+$`) // the Nezha PAT form (read-only and one-time deploy tokens)
 	reNodeUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$`)
 	rePubKey   = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 	reShortID  = regexp.MustCompile(`^([0-9a-fA-F]{2}){0,8}$`)
-	reFieldKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+	reFieldKey = RefRE
 )
 
 // Fingerprints accepted for node.fingerprint (uTLS client hello presets).
@@ -193,7 +193,7 @@ func checkValue(typ, raw string) (string, ValidationErrors) {
 			return bad(CodePattern)
 		}
 	case TypeToken:
-		if !reToken.MatchString(v) {
+		if !validPATLength(len(v)) || !reToken.MatchString(v) {
 			return bad(CodePattern)
 		}
 	}
@@ -534,4 +534,8 @@ func checkInboundCred(f map[string]string) ValidationErrors {
 
 // ValidPAT reports whether tok has the Nezha PAT form (nzp_ + 16-256 of
 // [A-Za-z0-9_-]); the read-only token and the one-time deploy PAT share it.
-func ValidPAT(tok []byte) bool { return reToken.Match(tok) }
+func ValidPAT(tok []byte) bool { return validPATLength(len(tok)) && reToken.Match(tok) }
+
+// The anchored pattern is ASCII-only. Keep the exact bounds without
+// compiling hundreds of optional repetitions on each short CLI invocation.
+func validPATLength(n int) bool { return n >= len("nzp_")+16 && n <= len("nzp_")+256 }

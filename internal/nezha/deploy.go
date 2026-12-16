@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -91,10 +90,6 @@ const (
 	scopeRead  = "nezha:server:read" // v2.3.2: discovery reads its result back
 )
 
-var (
-	reDeployHost = regexp.MustCompile(`^[a-zA-Z0-9.-]{3,128}$`)
-)
-
 // DeployRequest is the validated whitelist of the Nezha task methods: node
 // management (`nodes.go`), discovery (`discover.go`) and renewal (`renew.go`). The retired one-click deploy mode has no request shape.
 type DeployRequest struct {
@@ -109,7 +104,9 @@ type DeployRequest struct {
 // ValidPAT reports a syntactically valid deploy PAT.
 func ValidPAT(tok []byte) bool { return vault.ValidPAT(tok) }
 
-func validHost(s string) bool { return reDeployHost.MatchString(s) && vault.ValidDomain(s) }
+func validHost(s string) bool {
+	return len(s) >= 3 && len(s) <= 128 && vault.ValidDomain(s)
+}
 
 // hy2Name mirrors deploy-node.sh hy2_name (B4): vault.ValidDomain (labels
 // 1-63, total <= 253, no empty label, no '-' at a label edge) plus

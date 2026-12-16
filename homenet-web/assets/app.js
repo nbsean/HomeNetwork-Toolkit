@@ -239,7 +239,7 @@
 
   /* relay_spof mirror of audit_v4 (client hint only; the server is authoritative) */
   function relaySpof(it) {
-    const relays = it.self_pools.filter(p => p.mode === 'relay');
+    const relays = it.self_pools.filter(p => p.mode === 'relay' && p.via && !p.front_group && !p.front);
     if (!relays.length || relays.some(p => /^role:/.test(p.via))) return false; /* v2.1.0: a role front fails over across subscriptions */
     const vias = {};
     relays.forEach(p => { vias[p.via] = 1; });
@@ -809,7 +809,19 @@
       if (pe) pe.innerHTML = (extra ? extra : errNotice(e)) + (e.code === 'E_VALIDATION' ? '<div class="field-hint">请在「线路与分流」修正字段 <span class="mono">' + esc(e.path) + '</span> 后重试。</div>' : '');
       const f = $('modalFoot'); if (f) f.innerHTML = '<button type="button" class="btn" id="vaCancel">关闭</button>';
       const c = $('vaCancel'); if (c) c.addEventListener('click', closeModal);
-      const morePath = (p) => /^(general|rule_sets)\b/.test(String(p || ''));
+      const path=e.path||e.errors?.[0]?.path||'';
+      if(f&&e.code==='E_VALIDATION'&&path){
+        const jump=document.createElement('button');
+        jump.className='btn primary';jump.textContent='定位修改';
+        jump.onclick=()=>{
+          closeModal();
+          if(S.route==='routes')H.locateField(path);
+          else if(location.protocol==='about:'){document.querySelector('a[href="#/routes"]').click();H.locateField(path);}
+          else {window.addEventListener('hashchange',()=>H.locateField(path),{once:true});location.hash='#/routes';}
+        };
+        f.append(jump);
+      }
+      const morePath = (p) => /^(general(?!\.(media_exits|default_landing_pool|low_cost_pool))|rule_sets)\b/.test(String(p || ''));
       if ((e && e.code === 'E_VALIDATION' && (morePath(e.path) || (Array.isArray(e.errors) && e.errors.some(x => morePath(x && x.path))))) ||
           (Array.isArray(logs) && logs.some(l => /smart_core_mismatch/.test(String(l))))) {
         S.routesMoreErr = true; S.routesMoreClosed = false;

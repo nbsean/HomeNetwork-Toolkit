@@ -38,9 +38,6 @@ func modeFindings(md Mode) []Finding {
 // published file is not proof of the current in-memory controller state.
 func GenerationState(p Paths, md Mode) (string, string) {
 	state, stage := "unknown", "none"
-	matches := func(m Manifest) bool {
-		return md.V4() && m.IntentSHA256 == md.IntentSHA256 && m.SecretsSHA256 == md.SecretsSHA256
-	}
 	if m, e := Active(p.Staging); e == nil {
 		stage = "stale"
 		if _, err := VerifyStaged(p.Staging, m.GenerationID, md); err == nil {
@@ -48,19 +45,29 @@ func GenerationState(p Paths, md Mode) (string, string) {
 		}
 	}
 	if m, e := Applied(p.Staging); e == nil {
-		b, err := platform.ReadRegularFile(ConfigPath(p.ConfigDir), policy.MaxRuntimePolicyBytes)
-		switch {
-		case err != nil:
-			state = "unknown"
-		case sha256Hex(b) != m.ConfigSHA256:
-			state = "drift"
-		case !matches(m):
-			state = "pending"
-		default:
-			state = "applied"
-		}
+		state = AppliedState(p, md, m)
 	}
 	return state, stage
+}
+
+// AppliedState checks the running generation without loading unrelated staged drafts.
+func AppliedState(p Paths, md Mode, m Manifest) string {
+	matches := func(m Manifest) bool {
+		return md.V4() && m.IntentSHA256 == md.IntentSHA256 && m.SecretsSHA256 == md.SecretsSHA256
+	}
+	var state string
+	digest, err := platform.RegularSHA256(ConfigPath(p.ConfigDir), policy.MaxRuntimePolicyBytes)
+	switch {
+	case err != nil:
+		state = "unknown"
+	case digest != m.ConfigSHA256:
+		state = "drift"
+	case !matches(m):
+		state = "pending"
+	default:
+		state = "applied"
+	}
+	return state
 }
 
 // Audit builds the audit_v4 body.

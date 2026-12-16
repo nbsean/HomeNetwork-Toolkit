@@ -6,7 +6,7 @@
 # - Downloads release IPKs + sha256sums and verifies every checksum before install
 # - Never passes --force-* flags to opkg
 # Usage:
-#   sh install-openwrt.sh [--version latest|v4.4.1] [--proxy URL] [--no-luci] [--with-access] [--protect DIR] [--dry-run]
+#   sh install-openwrt.sh [--version latest|v4.5.0] [--proxy URL] [--no-luci] [--with-access] [--protect DIR] [--dry-run]
 set -eu
 
 REPO="nbsean/HomeNetwork-Toolkit"
@@ -37,7 +37,7 @@ EOF
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.4.1)" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.5.0)" >&2; exit 2; }
       TAG="$2"
       shift 2
       ;;
@@ -336,6 +336,62 @@ space_for_packages() {
   done
   resources "$required"
 }
+# Derive the installed-file checks from the already verified IPK. Stream
+# large executables rather than unpacking a second copy into router RAM.
+payload_digests() {
+  ipk="$TMPDIR/$1"
+  tar -xzOf "$ipk" ./data.tar.gz | tar -tz > "$TMPDIR/members" || return 1
+  : > "$ipk.check"
+  : > "$ipk.links"
+  while IFS= read -r member; do
+    case "$member" in
+      */|./etc/config/homenet_web) continue ;;
+      ./usr/libexec/rpcd/homenet|./www/luci-static/resources/homenet-web)
+        # LuCI links point outside its package. Check their destinations
+        # separately, never hash the dereferenced backend or directory.
+        case "$member" in
+          ./usr/*) target=/usr/bin/homenet ;;
+          *) target=/usr/share/homenet/www ;;
+        esac
+        printf '%s %s\n' "${member#.}" "$target" >> "$ipk.links" || return 1
+        continue ;;
+      *'/../'*|*[!A-Za-z0-9_./-]*) return 1 ;;
+      ./usr/*|./etc/*|./www/*|./lib/*) ;;
+      *) return 1 ;;
+    esac
+    # POSIX sh only reports the last pipeline exit code. Check the inner
+    # tar separately so a missing member cannot look like an empty file.
+    : > "$TMPDIR/read-ok"
+    digest=$(tar -xzOf "$ipk" ./data.tar.gz |
+      (tar -xzO "$member" && echo ok > "$TMPDIR/read-ok") | sha256sum) || return 1
+    [ -s "$TMPDIR/read-ok" ] || return 1
+    printf '%s  %s\n' "${digest%% *}" "${member#.}" >> "$ipk.check" || return 1
+  done < "$TMPDIR/members"
+  [ -s "$ipk.check" ]
+}
+check_payload() {
+  while read -r link target; do
+    [ -L "$link" ] && [ "$(readlink "$link")" = "$target" ] || return 1
+  done < "$TMPDIR/$1.links"
+  sha256sum -c "$TMPDIR/$1.check" >/dev/null 2>&1
+}
+preflight_versions() {
+  for file do
+    name=${file%%_*}
+    old=$(opkg status "$name" | awk '$1=="Version:"{print $2;exit}')
+    if [ -n "$old" ] && [ "$old" != "${VER}-1" ]; then
+      opkg compare-versions "$old" '<' "${VER}-1" || {
+        echo "ERROR: $name $old cannot be upgraded to ${VER}-1. No packages changed." >&2
+        return 1
+      }
+    fi
+    payload_digests "$file" || { echo "ERROR: invalid package contents for $name" >&2; return 1; }
+    if [ "$old" = "${VER}-1" ] && ! check_payload "$file"; then
+      echo "ERROR: $name $old has different installed files. Use a newer package revision. No packages changed." >&2
+      return 1
+    fi
+  done
+}
 record_previous() {
   [ -n "$PROTECT" ] || return 0
   case "$PROTECT" in /*) ;; *) echo 'ERROR: recovery location must be absolute' >&2; return 1;; esac
@@ -425,6 +481,7 @@ echo "Verifying SHA-256 checksums ..."
   sha256sum -c selected.sha256
 )
 space_for_packages "$@"
+preflight_versions "$@"
 (cd "$TMPDIR" && opkg --noaction install "$@")
 record_previous "$@"
 resources "$required"
@@ -433,6 +490,12 @@ if ! (cd "$TMPDIR" && opkg install "$@");then
   echo "ERROR: installation failed. No forced downgrade. Recovery: $recovery" >&2
   exit 1
 fi
+for pkg do
+  check_payload "$pkg" || {
+    echo "ERROR: installed files differ from $pkg. Recovery: $recovery" >&2
+    exit 1
+  }
+done
 port="$(uci -q get homenet_web.main.port 2>/dev/null || :)"
 case "$port" in ''|*[!0-9]*|??????*) port=8090 ;; esac
 if [ "$port" -lt 1024 ] || [ "$port" -gt 65535 ]; then port=8090; fi

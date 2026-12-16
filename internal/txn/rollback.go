@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 )
 
@@ -53,6 +54,10 @@ func (e *Engine) Rollback(ctx context.Context, explicit string) int {
 	if !e.restoreSnapshot(ctx, snap) {
 		e.Warn("RESTORE_FAILED: 快照恢复或服务重载健康核验失败，保留 pending 标记供重试！")
 		return ExitRestoreF
+	}
+	record := e.backup(filepath.Base(snap) + ".applied.json")
+	if isFile(record) && compiler.RestoreAppliedRecord(e.v4Staging(), e.liveCfg(), record) != nil {
+		e.Warn("已恢复配置，但无法核对对应的代际记录，请检查加载状态")
 	}
 	_ = os.Remove(e.backup("pending"))
 	_ = os.Remove(e.backup("tx-state.json"))

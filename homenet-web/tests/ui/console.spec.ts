@@ -884,7 +884,7 @@ test('Network review separates saved policy, draft and returning connections wit
   await page.getByRole('button',{name:'重建此组 DNS 连接'}).click();
   expect(calls.some(x=>x.m==='dns_reconnect')).toBe(false);
   await page.getByRole('button',{name:'确认重建'}).click();
-  await expect(page.locator('#routeResult')).toContainText('已关闭备用解析连接');
+  await expect(page.locator('#routeResult')).toContainText('已关闭旧解析连接');
   expect(calls.find(x=>x.m==='dns_reconnect')?.p).toEqual({group:'AI',confirm:true});
   await page.selectOption('#routeBasis','draft');
   await page.click('#routeGo');
@@ -2091,7 +2091,7 @@ test('v2.1.0 long rule list: collapsed over 12, search and target filter, disabl
   expect(intentOf(sent).custom_rules[3]).toEqual({ type: 'DOMAIN-SUFFIX', value: 'r3.example.invalid', target: 'REJECT', late: true, disabled: true });
 });
 
-test('v2.1.0 relay via: auto failover is the default; auto + region writes {region}; fixed keeps one subscription', async ({ page }) => {
+test('v2.1.0 relay via: auto failover is the default; explicit cross-subscription region writes {region}; fixed keeps one subscription', async ({ page }) => {
   await reset(page, { caps: true });
   const sent = homenetCalls(page);
   await login(page, { hash: '#/routes' });
@@ -2105,6 +2105,7 @@ test('v2.1.0 relay via: auto failover is the default; auto + region writes {regi
   await page.click('#modalCloseBtn');
   await page.click('.btn-edit-node[data-id="n2"]');
   await expect(page.locator('#nodeVia')).toHaveValue('role:standard');
+  await page.selectOption('#nodeVia', 'any');
   await page.selectOption('#nodeViaRegion', 'JP');
   await page.click('#nodeSave');
   await expect(page.locator('#viewHost')).toContainText('多订阅故障切换');
@@ -3821,4 +3822,394 @@ test('recovery shows a redacted outcome without changing the draft', async ({ pa
   await expect(page.locator('#toastHost')).toContainText('上次保存中断，已恢复原配置和凭据');
   await expect(page.locator('#dirtyBarHost')).toBeEmpty();
   expect(sent.some(c => ['intent_set','secret_set','secret_batch'].includes(c.m))).toBe(false);
+});
+
+test('media exits: selective subscription, order, privacy, reject, reset and draft',async({page})=>{
+  const captures=process.env.HN_MEDIA_SHOTS;
+  await login(page,{hash:'#/routes'});
+  const group=page.locator('#mediaGroup');
+  await group.locator('summary').click();
+  await expect(page.locator('#live_youtube')).toContainText('QA 节点 1');
+  await expect(page.locator('#live_netflix')).toContainText('智能选择');
+  const open=()=>page.click('[data-media=youtube]');
+  await open();
+  await page.selectOption('#exitAdd','pool:p2');
+  await page.click('#exitPlus');
+  await page.selectOption('#exitAdd','sub:s1');
+  await page.selectOption('#exitRegion','JP');
+  await page.click('#exitPlus');
+  await page.click('[data-up="1"]');
+  await expect(page.locator('#exitOrder strong').first()).toContainText('日本');
+  await expect(page.locator('[name=exitFail][value=reject]')).toBeChecked();
+  await page.check('[name=exitFail][value=proxy]');
+  if(captures)await page.locator('.modal-card').screenshot({path:captures+'/edit.png'});
+  await page.click('#exitSave');
+  await expect(page.locator('[data-media=youtube]')).toContainText('回落日常默认');
+  await expect(page.locator('#live_youtube')).toContainText('QA 节点 1');
+  if(captures){
+    await page.setViewportSize({width:1360,height:1260});
+    await page.mouse.move(0,0);
+    await page.locator('#strategy').screenshot({path:captures+'/desktop.png'});
+  }
+  await page.setViewportSize({width:390,height:844});
+  await open();
+  await expect(page.locator('[name=exitFail][value=proxy]')).toBeChecked();
+  await page.selectOption('#exitAdd','sub:s1');
+  await page.selectOption('#exitRegion','JP');
+  await expect(page.locator('#exitPlus')).toBeDisabled();
+  await expect(page.locator('#exitRegion option[value=DE]')).toBeDisabled();
+  await expect(page.locator('#exitRegion option[value=JP]')).toContainText('9/10');
+  await page.selectOption('#exitRegion','GB');
+  await expect(page.locator('#exitCount')).toContainText('暂无在线节点');
+  await expect(page.locator('#exitPlus')).toBeEnabled();
+  await page.selectOption('#exitRegion','HK');
+  await expect(page.locator('#exitPlus')).toBeEnabled();
+  expect(await page.locator('.modal-card').evaluate(n=>n.scrollWidth-n.clientWidth)).toBeLessThanOrEqual(1);
+  if(captures)await page.locator('.modal-card').screenshot({path:captures+'/mobile.png'});
+  await page.click('#exitReset');
+  await page.click('#modalCloseBtn');
+  await expect(page.locator('[data-media=youtube]')).toContainText('回落日常默认');
+  await open();
+  await page.click('#exitReset');
+  await page.click('#exitSave');
+  await expect(page.locator('[data-media=youtube]')).toContainText('日常默认 / 成本优化');
+});
+
+test('media exits: save ordered exits without overriding service assignments',async({page})=>{
+  await login(page,{hash:'#/routes'});
+  await page.click('#mediaGroup summary');
+  await page.click('[data-media=netflix]');
+  for(const ref of ['pool:p2','sub:s1']){
+    await page.selectOption('#exitAdd',ref);
+    await page.click('#exitPlus');
+  }
+  await page.click('#exitSave');
+  const d=await saveAndCapture(page);
+  expect(d.general.media_exits).toEqual({netflix:{members:['pool:p2','sub:s1'],fail_closed:true}});
+  expect(d.service_routes?.netflix).toBeUndefined();
+});
+
+test('media exits: stale DNS repair requires confirmation for the observed group',async({page})=>{
+  await login(page);
+  const calls=homenetCalls(page);
+  await page.click('#routeLookup');
+  await page.fill('#routeQuery','video.example.org');
+  await page.click('#routeGo');
+  await page.getByRole('button',{name:'实测 DNS'}).click();
+  await expect(page.locator('#routeResult')).toContainText('切换前的出口');
+  await page.getByRole('button',{name:'重建此组 DNS 连接'}).click();
+  expect(calls.some(x=>x.m==='dns_reconnect')).toBe(false);
+  await page.getByRole('button',{name:'确认重建'}).click();
+  await expect(page.locator('#routeResult')).toContainText('已关闭旧解析连接');
+  expect(calls.find(x=>x.m==='dns_reconnect')?.p).toEqual({group:'YOUTUBE',confirm:true});
+});
+
+test('media exits: pool and media share bounded busy retries, then allow a new read',async({page})=>{
+  await reset(page,{streamSwitch:true});
+  await login(page,{hash:'#/routes'});
+  let reads=0;
+  const errors:string[]=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.route('**/ubus',async route=>{
+    const req=route.request().postDataJSON();
+    if(req.params?.[2]!=='network_review')return route.continue();
+    expect(req.params[3].query).toBe('');
+    reads++;
+    await route.fulfill({json:{jsonrpc:'2.0',id:req.id,result:[0,{ok:false,code:'E_BUSY',envelope:{v:1,ok:false,code:'E_BUSY'}}]}});
+  });
+  await page.click('#mediaGroup summary');
+  await page.locator('#poolRefresh').evaluate((b:HTMLButtonElement)=>b.click());
+  await expect(page.locator('#live_stream')).toHaveText('路由器忙');
+  await expect(page.locator('#poolRefresh')).toBeEnabled();
+  expect(reads).toBe(5);
+  expect(errors).toEqual([]);
+  await page.unroute('**/ubus');
+  await page.click('#mediaGroup summary');
+  await page.click('#mediaGroup summary');
+  await expect(page.locator('#live_youtube')).toContainText('QA 中转池');
+});
+
+test('media exits: show active, backup and observed change only inside expanded rows',async({page})=>{
+  await reset(page,{streamSwitch:true});
+  await login(page,{hash:'#/routes'});
+  await expect(page.locator('#live_youtube')).not.toBeVisible();
+  await page.click('#mediaGroup summary');
+  await expect(page.locator('#live_youtube')).toContainText('QA 中转池');
+  await expect(page.locator('#live_youtube')).toContainText('备选 · QA 订阅 B · 香港');
+  await expect(page.locator('#recent_youtube')).toContainText('优先出口不可用');
+  await expect(page.locator('#live_youtube')).toContainText('通用检测通过，站点检测未通过');
+  await expect(page.locator('#recent_netflix')).toBeEmpty();
+  if(process.env.HN_MEDIA_SHOTS)await page.locator('#mediaGroup').screenshot({path:process.env.HN_MEDIA_SHOTS+'/switch.png'});
+  await page.setViewportSize({width:390,height:844});
+  expect(await page.locator('#mediaGroup').evaluate(n=>n.scrollWidth-n.clientWidth)).toBeLessThanOrEqual(1);
+});
+
+test('media exits: copy, on-demand checks and explicit pure-mode replacements',async({page})=>{
+  await login(page,{hash:'#/routes'});
+  await page.click('#poolRefresh');
+  await expect(page.locator('[data-pool-health=p1]')).toContainText('62 ms');
+  await page.click('#mediaGroup summary');
+  await page.click('[data-media=youtube]');
+  await page.click('#checkSite');
+  await expect(page.locator('#siteResult')).toContainText('204');
+  for(const ref of ['sub:s1','pool:p2']){
+    await page.selectOption('#exitAdd',ref);await page.click('#exitPlus');
+  }
+  await page.check('[name=exitFail][value=proxy]');
+  await page.click('#copyExits summary');
+  await page.check('#copyExits input[value=netflix]');
+  await page.click('#exitSave');
+  await expect(page.locator('[data-media=netflix]')).toContainText('回落日常默认');
+  await expect(page.locator('#routesMore')).toHaveJSProperty('open',false);
+  await page.click('#btnPureSelf');
+  await page.click('#psGo');
+  await expect(page.locator('#ps_youtube')).toBeFocused();
+  await page.click('#psCancel');
+  await expect(page.locator('.btn-del-ap').first()).toBeAttached();
+  await page.click('#btnPureSelf');
+  await page.selectOption('#ps_youtube','keep');
+  await page.selectOption('#ps_netflix','pool:p2');
+  await page.click('#psGo');
+  const doc=await saveAndCapture(page);
+  expect(doc.airports||[]).toHaveLength(0);
+  expect(doc.self_nodes.every(n=>n.mode==='direct'&&!n.via)).toBeTruthy();
+  for(const k of ['youtube','netflix'])expect(doc.general.media_exits[k]).toEqual({members:['pool:p2'],fail_closed:false});
+});
+test('media exits: change AI priority without changing failure mode',async({page})=>{
+  await login(page,{hash:'#/routes'});
+  await page.click('.btn-edit-use[data-k=ai]');
+  await page.check('#useP_p1');
+  await expect(page.locator('#useOrder .item-row').first()).toContainText('QA 中转池');
+  await page.click('[data-rank="1"]');
+  await page.click('#useSave');
+  await expect(page.locator('#use_ai')).toContainText('QA 直连池 → QA 中转池');
+  await expect(page.locator('#use_ai')).toContainText('失效改走代理');
+});
+test('media exits: locate invalid member without opening more settings',async({page})=>{
+  await reset(page,{caps:true,valFailPath:'general.media_exits.youtube.members[0]'});
+  await login(page,{hash:'#/routes'});
+  await openRules(page);await page.click('#btnAddRule');
+  await page.fill('#ruleValue','err.example.invalid');await page.click('#ruleSave');
+  await page.click('#btnValidateApply');
+  await page.getByText('定位修改',{exact:true}).click();
+  await expect(page.locator('#exitAdd')).toBeVisible();
+  await expect(page.locator('#routesMore')).toHaveJSProperty('open',false);
+});
+
+test('media exits: per-service checking is opt-in and independent of copy',async({page})=>{
+  await login(page,{hash:'#/routes'});
+  await page.click('#mediaGroup summary');
+  await page.click('[data-media=stream]');
+  await expect(page.locator('#siteAuto')).toBeHidden();
+  await page.selectOption('#exitAdd','pool:p1');
+  await page.click('#exitPlus');
+  await expect(page.locator('#siteAuto')).not.toBeChecked();
+  await page.check('#siteAuto');
+  await page.click('#copyExits summary');
+  await page.check('#copyExits input[value=netflix]');
+  await page.click('#exitSave');
+  await expect(page.locator('[data-media=stream]')).toContainText('服务探活');
+  await page.click('[data-media=netflix]');
+  await expect(page.locator('#siteAuto')).not.toBeChecked();
+  await page.check('[name=exitFail][value=proxy]');
+  await page.click('#copyExits summary');
+  await page.check('#copyExits input[value=stream]');
+  await page.click('#exitSave');
+  const d=await saveAndCapture(page);
+  expect(d.general.media_exits.stream).toEqual({members:['pool:p1'],fail_closed:false,service_probe:true});
+  expect(d.general.media_exits.netflix).toEqual({members:['pool:p1'],fail_closed:false});
+});
+test('media exits: explicit checks retry transient errors once and preserve first result',async({page})=>{
+  await reset(page,{caps:true,siteReplies:[{http:0,phase:'tls',dns:'resolved'}, {http:200,ms:350},'busy',{http:0,phase:'dns'}]});
+  const sent=homenetCalls(page);
+  await login(page,{hash:'#/routes'});
+  await page.click('#mediaGroup summary');
+  await page.click('[data-media=stream]');
+  const site=()=>sent.filter(x=>x.p?.query==='service:stream');
+  expect(site()).toHaveLength(0);
+  await page.click('#checkSite');
+  await expect(page.locator('#siteResult')).toContainText('站点握手失败 · DNS 有应答');
+  await expect(page.locator('#siteResult')).toContainText('复核 · HTTP 200');
+  await page.click('#checkSite');
+  await expect(page.locator('#siteResult')).toContainText('路由器忙');
+  await expect(page.locator('#siteResult')).toContainText('复核 · DNS 解析失败');
+  expect(site()).toHaveLength(4);
+});
+test('media exits: no retries for reject, initial waiting, certificate failure or closed dialog',async({page})=>{
+  await reset(page,{caps:true,siteReplies:[{http:0,group_state:'waiting'}, {http:0,group_state:'reject'},{http:0,phase:'certificate'},{http:0,phase:'timeout'}]});
+  const sent=homenetCalls(page);
+  await login(page,{hash:'#/routes'});
+  await page.click('#mediaGroup summary');await page.click('[data-media=stream]');
+  for(const word of ['等待首次探活','策略已拒绝','证书校验失败','检测超时']){
+    await page.click('#checkSite');
+    await expect(page.locator('#siteResult')).toContainText(word);
+  }
+  await page.click('#modalCloseBtn');
+  await page.waitForTimeout(2800);
+  expect(sent.filter(x=>x.p?.query==='service:stream')).toHaveLength(4);
+});
+
+test('Single-hop paths: pure self, custom front and auto pool, no recursive member',async({page})=>{
+  await reset(page,{caps:true,lowReview:true});
+  await login(page,{hash:'#/routes'});
+  await page.click('#btnPureSelf');
+  await page.click('#psGo');
+  await page.click('#pathPanel>summary');
+  await page.click('[data-path=front_groups]:not([data-id])');
+  await expect(page.locator('#pathFast')).not.toBeChecked();
+  await page.check('#pathFast');
+  await page.fill('#pathLabel','香港前置');
+  await page.selectOption('#pathPick','node:n1');
+  await page.click('#pathAdd');
+  await page.click('#pathSave');
+  await page.click('#poolRefresh');
+  await expect(page.locator('[data-path-live="front:front_1"]')).toContainText('内存不足，等待复核');
+  let to='node:n1',recheck='pending',reads=0;
+  await page.route('**/ubus',async route=>{
+    if(route.request().postDataJSON().params?.[2]!=='network_review') return route.continue();
+    const response=await route.fetch();
+    const json=await response.json();
+    if(++reads<=2){
+      json.result[1]={ok:false,code:'E_BUSY',envelope:{v:1,ok:false,code:'E_BUSY'}};
+      return route.fulfill({response,json});
+    }
+    json.result[1].health={paths:{'front:front_1':'node:n1'},front_checks:{'front:front_1':{to,recheck}}};
+    await route.fulfill({response,json});
+  });
+  const pathStatus=page.locator('[data-path-live="front:front_1"]');
+  for(const [code,label] of [['pending','正在复核'],['target','检测地址可能异常'],['landing','请检查落地'],['unconfirmed','前置待确认']]){
+    recheck=code;
+    await page.click('#poolRefresh');
+    await expect(pathStatus).toContainText(label);
+    if(code==='pending')expect(reads).toBe(3);
+  }
+  to='node:n2';
+  await page.click('#poolRefresh');
+  await expect(pathStatus).not.toContainText('前置待确认');
+  await page.unroute('**/ubus');
+  await openNodesMore(page);
+  await page.click('.btn-edit-node[data-id=n1]');
+  await page.selectOption('#nodeMode','relay');
+  await page.click('#nodeSave');
+  await expect(page.locator('#nodeSave')).toBeVisible();
+  await page.click('#modalCloseBtn');
+  await page.click('.btn-edit-node[data-id=n2]');
+  await page.selectOption('#nodeMode','relay');
+  await page.selectOption('#nodeVia','front:front_1');
+  await page.click('#nodeSave');
+  await page.click('#btnAddPool');
+  await page.fill('#poolId','auto_jp');
+  await page.check('#autoPool');
+  await page.selectOption('#autoRegion','JP');
+  await page.selectOption('#autoMode','relay');
+  await expect(page.locator('#poolPreview')).toContainText('QA 节点 1');
+  await page.click('#poolSave');
+  const doc=await saveAndCapture(page);
+  expect(doc.airports).toEqual([]);
+  expect(doc.front_groups[0]).toMatchObject({members:['node:n1'],fallback:'reject',fast_recovery:true});
+  expect(doc.self_nodes[1].via).toEqual({front_group:'front_1'});
+  expect(doc.self_pools.at(-1)).toMatchObject({members:[],auto:{mode:'relay',region:'JP'}});
+});
+test('Single-hop paths: English counts and editor titles preserve user names and policies',async({page})=>{
+  await reset(page,{caps:true});
+  await page.setViewportSize({width:390,height:844});
+  await login(page,{hash:'#/routes'});
+  await preference(page,'#selLang','en');
+  const panel=page.locator('#pathPanel');
+  await panel.locator('summary').click();
+  for(const [type,label,member] of [['front','front group','node:n1'],['exit','exit group','pool:p1']]){
+    const add=panel.locator('[data-path='+type+'_groups]:not([data-id])');
+    await expect(add).toHaveText('+ Add '+label);
+    await add.click();
+    await expect(page.locator('#modalHost')).toContainText('Add '+label);
+    const custom='自定义 '+type;
+    await page.fill('#pathLabel',custom);
+    await page.selectOption('#pathPick',member);
+    await page.click('#pathAdd');
+    await page.click('#pathSave');
+    await expect(panel).toContainText(custom);
+    await panel.locator('[data-path='+type+'_groups][data-id]').click();
+    await expect(page.locator('#modalHost')).toContainText('Edit '+label);
+    await expect(page.locator('#pathLabel')).toHaveValue(custom);
+    await expect(page.locator('#pathFail')).toHaveValue('reject');
+    await noHorizontalOverflow(page);
+    await page.click('#modalCloseBtn');
+  }
+  await expect(panel.locator('summary')).toContainText('Front groups 1 / Exit groups 1');
+  await preference(page,'#selLang','zh');
+  await expect(panel.locator('summary')).toContainText('前置组 1 / 出口组 1');
+  await noHorizontalOverflow(page);
+});
+test('Single-hop paths: mixed members, exit group and ordered region',async({page})=>{
+  await reset(page,{caps:true,costFront:true});
+  await login(page,{hash:'#/routes'});
+  await page.click('#btnAddPool');
+  await page.fill('#poolId','mixed');
+  await page.check('#poolM_n1');
+  await page.check('#poolM_n2');
+  await page.click('#poolSave');
+  await expect(page.locator('#strategy')).toContainText('混合 · 直连 1 / 中转 1');
+  await page.click('#pathPanel>summary');
+  await page.click('[data-path=exit_groups]:not([data-id])');
+  await expect(page.locator('#pathFast')).toHaveCount(0);
+  await page.fill('#pathLabel','音乐');
+  await page.selectOption('#pathPick','pool:mixed');
+  await page.click('#pathAdd');
+  await page.selectOption('#pathPick','sub:s2');
+  await page.selectOption('#pathRegion','HK');
+  await page.click('#pathAdd');
+  await page.selectOption('#pathFail','proxy');
+  await page.click('#pathSave');
+  await page.click('#serviceDetails>summary');
+  await page.selectOption('#cardServices [data-service=spotify]','exit:exit_1');
+  await openNodesMore(page);
+  await page.click('.btn-edit-node[data-id=n2]');
+  await page.selectOption('#nodeVia','role:low_cost');
+  await page.selectOption('#nodeViaRegion','JP');
+  await page.click('#nodeSave');
+  const doc=await saveAndCapture(page);
+  expect(doc.exit_groups[0]).toMatchObject({members:['pool:mixed','sub:s2:HK'],fail_closed:false});
+  expect(doc.service_routes.spotify).toBe('exit:exit_1');
+  expect(doc.self_nodes[1].via).toEqual({role:'low_cost',region:'JP'});
+  expect(doc.self_nodes[0].mode).toBe('direct');
+});
+
+test('Single-hop paths: guard against self-reference and route a service in the group',async({page})=>{
+  await reset(page,{caps:true});
+  await login(page,{hash:'#/routes'});
+  await page.setViewportSize({width:390,height:840});
+  await page.click('#pathPanel>summary');
+  await page.click('[data-path=front_groups]');
+  await page.fill('#pathLabel','First');
+  await page.check('#pathFast');
+  await page.selectOption('#pathFail','direct');
+  await expect(page.locator('#pathPick option[value="node:n2"]')).toHaveCount(0);
+  await page.selectOption('#pathPick','node:n1');
+  await page.click('#pathAdd');
+  await page.click('#pathSave');
+  await page.click('[data-path=front_groups][data-id=front_1]');
+  await expect(page.locator('#pathFast')).toBeChecked();
+  await expect(page.locator('#pathFail')).toHaveValue('direct');
+  await page.uncheck('#pathFast');
+  await page.click('#pathSave');
+  await page.click('#btnAddPool');
+  await page.fill('#poolId','loop');
+  await page.check('#poolM_n1');
+  await page.selectOption('#poolFront','front:front_1');
+  await page.click('#poolSave');
+  await expect(page.locator('#toastHost')).toContainText('前置节点不能');
+  await page.click('#modalCloseBtn');
+  await page.click('[data-path=exit_groups]');
+  await page.fill('#pathLabel','Music');
+  await page.selectOption('#pathPick','pool:p1');
+  await page.click('#pathAdd');
+  await page.locator('#modalBody [data-service="spotify"]').check();
+  await expect(page.locator('#pathSave')).toBeEnabled();
+  await page.click('#pathSave');
+  const doc=await saveAndCapture(page);
+  expect(doc.self_pools).toHaveLength(2);
+  expect(doc.front_groups[0].fallback).toBe('direct');
+  expect(doc.front_groups[0]).not.toHaveProperty('fast_recovery');
+  expect(doc.exit_groups[0].fail_closed).toBe(true);
+  expect(doc.service_routes.spotify).toBe('exit:exit_1');
 });

@@ -1,0 +1,222 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-3.0-or-later
+# OpenWrt rc.common reads both variables.
+# shellcheck disable=SC2034
+START=98
+# shellcheck disable=SC2034
+USE_PROCD=1
+
+# A router-wide TCP counter can only wake the worker. It never identifies
+# a failed front or authorizes a probe. Ignore missing or unfamiliar layouts.
+read_attempts() {
+	attempts=
+	while read -r proto _a _b _c _d opened _f value reset _rest; do
+		[ "$proto" = Tcp: ] || continue
+		if [ -z "$attempts" ]; then
+			[ "$opened" = ActiveOpens ] && [ "$value" = AttemptFails ] && [ "$reset" = EstabResets ] || return 1
+			attempts=header
+		else
+			case "$value" in ''|*[!0-9]*) return 1 ;; esac
+			case "$reset" in ''|*[!0-9]*) return 1 ;; esac
+			case "$opened" in ''|*[!0-9]*) return 1 ;; esac
+			attempts=$value
+			return 0
+		fi
+	done 2>/dev/null < /proc/net/snmp
+	return 1
+}
+
+wait_front() {
+	early=0
+	remaining=$1
+	hint_done=0
+	if read_attempts; then
+		baseline=$attempts
+		resets=$reset
+		starts=$opened
+		while [ "$remaining" -gt 2 ]; do
+			sleep 2
+			remaining=$((remaining - 2))
+			read_attempts || break
+			# A burst of resets can occur after a successful handshake.
+			# Allow the core time to update health before that extra read.
+			if [ "$attempts" -gt "$baseline" ] 2>/dev/null ||
+				{ [ "$remaining" -eq 7 ] && [ "$reset" -ge "$((resets + 2))" ] 2>/dev/null; }; then
+				early=1
+				return
+			fi
+			# Many short connections can be gone by the next health read.
+			# Only advance a check after the worker saw two unanswered
+			# requests on the same verified path. Rate limit router-wide noise.
+			if { [ "$2" = 23 ] || [ "$2" = 22 ]; } && [ "$hint" = 0 ] && [ "$hint_done" = 0 ] &&
+				[ "$opened" -ge "$((starts + 6))" ] 2>/dev/null &&
+				read -r uptime _idle 2>/dev/null < /proc/uptime &&
+				[ "${uptime%%.*}" -ge "$burst_after" ] 2>/dev/null; then
+				burst_after=$((${uptime%%.*} + 45))
+				/usr/bin/homenet __media-burst
+				signal_rc=$?
+				if [ "$2" = 23 ]; then hint=2; hint_done=1; fi
+				if [ "$signal_rc" = 10 ]; then sleep 3; return; fi
+			fi
+			# In the low-memory tier only inspect bounded local status,
+			# never run the full burst schedule. No more than one hint in
+			# each of three waits. A healthy result keeps the regular sleep.
+			# The last read covers the end of a 30s lazy check plus its timeout.
+			if [ "$2" = 23 ] && [ "$hint_done" = 0 ] && {
+				{ [ "$hint" = 1 ] && [ "$remaining" = 11 ]; } ||
+				{ [ "$remaining" -le 7 ] && [ "$remaining" -ge 5 ] &&
+					{ [ "$hint" -gt 0 ] || [ "$opened" -ge "$((starts + 6))" ] 2>/dev/null; }; }
+			}; then
+				if [ "$hint" = 0 ]; then hint=3; fi
+				hint=$((hint - 1))
+				/usr/bin/homenet __media-hint
+				hint_rc=$?
+				if [ "$hint_rc" = 30 ]; then hint=0; return; fi
+				hint_done=1
+			fi
+			# Short requests may close before a connection sample. Only a
+			# local read is due. No new probe follows from the counter.
+			if [ "$2" = 22 ] && [ "$remaining" -le 7 ] && [ "$opened" -ge "$((starts + 6))" ] 2>/dev/null; then
+				early=5
+				return
+			fi
+		done
+	fi
+	sleep "$remaining"
+}
+
+# The integer uptime sample must cover at least the requested number
+# of ticks. Round up one tick for the 1s recovery follow-up.
+worker_elapsed() {
+	[ -n "$started" ] && read -r ended _idle 2>/dev/null < /proc/uptime &&
+		[ "${ended%%.*}" -ge "$((${started%%.*} + $1))" ] 2>/dev/null
+}
+
+# Run the bounded worker only for explicit streaming or fast front policies. The shell
+# holds no configuration, authentication material or controller connection.
+if [ "$1" = monitor ]; then
+	# These short-lived workers wait for controller I/O. A single Go
+	# scheduler slot still allows asynchronous I/O and limits heap overhead.
+	export GOMAXPROCS=1
+	early=0
+	hint=0
+	burst_after=0
+	follow=0
+	resumed=0
+	overdue=0
+	rc=
+	while :; do
+		cfg=/etc/homenet/intent.json
+		if grep -Eq '"media_exits"|"fast_recovery"[[:space:]]*:[[:space:]]*true' "$cfg" 2>/dev/null; then
+			started=
+			if [ "$follow" = 2 ] || { [ "$follow" = 1 ] && [ "$resumed" = 1 ]; }; then
+				read -r started _idle 2>/dev/null < /proc/uptime || started=
+			fi
+			previous=$rc
+			/usr/bin/homenet __media-check
+			rc=$?
+			if [ "$rc" != 23 ]; then hint=0; fi
+			# One recovery became due while a different group was checked.
+			# Credit elapsed time only once per chain, even if groups flap.
+			if [ "$rc" = 32 ] && [ "$overdue" = 0 ]; then
+				overdue=1
+				early=0
+				continue
+			fi
+			# A serial check observed the core returning to a usable front.
+			# Give its landing one fresh worker before applying backoff.
+			if [ "$rc" = 31 ] && [ "$resumed" = 0 ]; then
+				resumed=1
+				# This verified recovery gets a short follow-up even
+				# after outage checks exhausted their own fast waits.
+				follow=1
+				early=0
+				continue
+			fi
+			if [ "$rc" = 30 ] || [ "$rc" = 31 ]; then
+				# One immediate handoff, then a short local follow-up for
+				# the confirmed transition. Back off on sustained churn.
+				early=0
+				case "$follow" in
+					0) follow=1 ;;
+					1)
+						# A second verified recovery can already have spent
+						# its full 1s follow-up on I/O. Consume the remaining
+						# credit now, never extend an immediate chain.
+						follow=2
+						if [ "$rc" = 31 ] && worker_elapsed 2; then
+							follow=3
+							continue
+						fi
+						sleep 1 ;;
+					2)
+						# Credit a slow, completed check only once per chain.
+						# Fast or unreadable samples keep the normal cooldown.
+						follow=3
+						if worker_elapsed 3; then
+							continue
+						fi
+						# An intervening landing check can spend the
+						# second recovery's short handoff. Allow it
+						# once. The next transition still backs off.
+						if [ "$previous" = 30 ] && [ "$rc" = 31 ]; then
+							sleep 1
+						else
+							sleep 3
+						fi ;;
+					*) sleep 3 ;;
+				esac
+				continue
+			fi
+			# A recovered pool can be serving traffic before the selected
+			# landing reports healthy. Use the existing 4s local-only slot
+			# once, only after a verified recovery and an eligible idle tick.
+			if [ "$rc" = 23 ] && [ "$resumed" = 1 ]; then hint=1; fi
+			follow=0
+			resumed=0
+			overdue=0
+			case "$rc" in
+				10|32) early=0; sleep 3 ;;
+				11|12) early=0; sleep "$((rc - 10))" ;;
+				20|21|22|23)
+					# Only status 22 permits a burst of full checks.
+					interval=15
+					if [ "$rc" = 21 ]; then interval=8; fi
+					# Cover one 30s lazy check plus its timeout, then pause.
+					case "$early" in
+						2|3|4|5)
+							if [ "$rc" = 22 ]; then
+								early=$((early - 1))
+								sleep 8
+							elif [ "$rc" = 23 ]; then
+								# On a memory drop, carry the activity signal,
+								# never the full-check schedule.
+								hint=2
+								wait_front "$interval" "$rc"
+							else
+								early=0
+								sleep "$interval"
+							fi
+							;;
+						1) early=0; sleep "$interval" ;;
+						*) wait_front "$interval" "$rc" ;;
+					esac
+					;;
+				*) early=0; sleep 15 ;;
+			esac
+		else
+			follow=0
+			resumed=0
+			overdue=0
+			hint=0
+			sleep 30
+		fi
+	done
+fi
+
+start_service() {
+	procd_open_instance
+	procd_set_param command /bin/sh /etc/init.d/homenet-media monitor
+	procd_set_param respawn
+	procd_close_instance
+}

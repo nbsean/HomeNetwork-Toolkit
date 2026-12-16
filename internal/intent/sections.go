@@ -43,6 +43,7 @@ func postDoc(v *validator, _ string, m, out map[string]any) {
 		}
 	}
 	roles["low_cost_only"] = roles["low_cost"]
+	validatePaths(v, out, roles)
 	for i, a := range intentList(out["self_pools"]) {
 		if x, ok := a.(map[string]any); ok {
 			if front, ok := x["front"].(string); ok && !roles[front] {
@@ -73,7 +74,7 @@ func postDoc(v *validator, _ string, m, out map[string]any) {
 
 // postSelfHosted is the B2 pure self-hosted mode (0 `airports`): Proxies is
 // the default landing pool only, so the intent needs a self node and
-// general.default_landing_pool (relay nodes are refused by postNode).
+// general.default_landing_pool (only explicit self-hosted fronts are allowed).
 func postSelfHosted(v *validator, out map[string]any) {
 	g, _ := out["general"].(map[string]any)
 	switch {
@@ -99,11 +100,33 @@ func postAirport(v *validator, p string, _, out map[string]any) {
 func asServiceMap(v any) map[string]any { m, _ := v.(map[string]any); return m }
 func intentList(x any) []any            { a, _ := x.([]any); return a }
 
+func postMediaExit(v *validator, p string, _, out map[string]any) {
+	for i, item := range intentList(out["members"]) {
+		path := idx(join(p, "members"), i)
+		kind, ref, _ := strings.Cut(item.(string), ":")
+		switch kind {
+		case "pool":
+			v.member(path, ref, v.sets[setPool])
+		case "sub":
+			v.subscriptionMember(path, ref)
+		default:
+			v.add(path, vault.CodeEnum)
+		}
+	}
+}
+
 func postGeneral(v *validator, p string, m, out map[string]any) {
 	fpm, _ := out["find_process_mode"].(string)
 	v.layered = out["layered_rules"] == true
 	v.findProcess = fpm != "off"
 	v.minimal = out["rule_profile"] == "minimal" // v1.6.0 PR C: no stream groups
+	if exits, ok := out["media_exits"].(map[string]any); ok {
+		if len(exits) == 0 {
+			delete(out, "media_exits")
+		} else if v.minimal {
+			v.add(join(p, "media_exits"), vault.CodeConflict)
+		}
+	}
 	if out["business_rules"] == true && out["layered_rules"] != true {
 		v.add(join(p, "business_rules"), vault.CodeConflict)
 	}
@@ -155,6 +178,11 @@ func postNode(v *validator, p string, m, out map[string]any) {
 			v.add(p, vault.CodeRequired)
 		}
 		return
+	case isFrontRef(x):
+		if ref, ok := v.str(join(p, "front_group"), x.(map[string]any)["front_group"], 16); ok {
+			out["via"] = map[string]any{"front_group": ref}
+		}
+		return
 	case len(v.sets[setAirport]) == 0:
 		// B2: airports are validated first; with none there is no
 		// frontend for a relay node to dial through. One finding only:
@@ -171,10 +199,13 @@ func postNode(v *validator, p string, m, out map[string]any) {
 	_, hasAirport := vm["airport"]
 	_, hasRegion := vm["region"]
 	switch {
-	case hasRole && (hasAirport || hasRegion):
+	case hasRole && hasAirport:
 		v.add(p, vault.CodeConflict)
 	case hasRole:
 		v.put(via, "role", join(p, "role"), vm["role"], viaRoles)
+		if hasRegion {
+			v.put(via, "region", join(p, "region"), vm["region"], Regions)
+		}
 	case hasAirport:
 		if s, ok := v.member(join(p, "airport"), vm["airport"], v.sets[setAirport]); ok {
 			via["airport"] = s
@@ -300,6 +331,13 @@ func (v *validator) ruleTarget(p, s string) bool {
 			}
 			return true
 		}
+	}
+	if id, ok := strings.CutPrefix(s, "exit:"); ok {
+		if v.sets[setExit][id] {
+			return true
+		}
+		v.add(p, vault.CodeRefMissing)
+		return false
 	}
 	if id, ok := strings.CutPrefix(s, "pool:"); ok {
 		if v.sets[setPool][id] {

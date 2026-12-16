@@ -472,6 +472,7 @@ class TestLuciAppHomenet(unittest.TestCase):
             self._proc(base, openclash, audit_cfg)
             status, _ = self._json_call(env, "status")
             self.assertEqual(status["config"]["loaded_state"], "loaded")
+            self.assertEqual(status["config"]["loaded_config"], audit_cfg)
             self.assertEqual(status["runtime"]["state"], "running")
             self.assertEqual(status["runtime"]["pid"], "123")
 
@@ -495,6 +496,70 @@ class TestLuciAppHomenet(unittest.TestCase):
             self._proc(base, openclash, with_f=False)
             status, _ = self._json_call(env_other, "status")
             self.assertEqual(status["config"]["loaded_state"], "unknown")
+
+    def test_openclash_running_copy(self) -> None:
+        self._require_sh()
+        with tempfile.TemporaryDirectory() as base:
+            oc, backups = self._tree(base)
+            for name in ("HomeNet-v4.yaml", "Office Network.yml"):
+                src = os.path.join(oc, "config", name)
+                live = os.path.join(oc, name)
+                _write(src, "mode: rule\n")
+                _write(live, "mode: rule\ntun: {enable: true}\n")
+                env = self._env(base, oc, backups, uci_values={"config_path": src})
+                self._proc(base, oc, live)
+                status, _ = self._json_call(env, "status")
+                self.assertEqual(status["config"]["config_path"], src)
+                self.assertEqual(status["config"]["loaded_config"], live)
+                self.assertEqual(status["config"]["loaded_state"], "loaded")
+
+                wrong = os.path.join(oc, "stale", name)
+                os.makedirs(os.path.dirname(wrong), exist_ok=True)
+                _write(wrong, "mode: rule\n")
+                for candidate in (wrong, os.path.join(oc, "config", "..", name), live + ".bak"):
+                    self._proc(base, oc, candidate)
+                    status, _ = self._json_call(env, "status")
+                    self.assertEqual(status["config"]["loaded_state"], "unknown")
+                    self.assertEqual(status["config"]["loaded_config"], "")
+
+                self._proc(base, oc, live)
+                os.unlink(live)
+                status, _ = self._json_call(env, "status")
+                self.assertEqual(status["config"]["loaded_state"], "unknown")
+                os.symlink(src, live)
+                status, _ = self._json_call(env, "status")
+                self.assertEqual(status["config"]["loaded_state"], "unknown")
+
+    def test_running_copy_requires_unambiguous_core(self) -> None:
+        self._require_sh()
+        with tempfile.TemporaryDirectory() as base:
+            oc, backups = self._tree(base)
+            env = self._env(base, oc, backups)
+            live = os.path.join(oc, CONFIG_FILENAME)
+            core = os.path.join(oc, "clash")
+            self._proc(base, oc, live)
+            first = os.path.join(base, "proc", "123", "cmdline")
+            for args, expected in (
+                (["-f=" + live], "loaded"),
+                (["-f", live, "-f", live], "unknown"),
+                (["-f", live, "x" * 4096], "unknown"),
+                (["-d", oc], "unknown"),
+                (["-f", live, "-t"], "not_loaded"),
+            ):
+                _write_bin(first, ("\0".join([core] + args) + "\0").encode())
+                status, _ = self._json_call(env, "status")
+                self.assertEqual(status["config"]["loaded_state"], expected)
+            self._proc(base, oc, live)
+            second = os.path.join(base, "proc", "124")
+            os.makedirs(second)
+            for args, expected in (
+                (["sh", "-c", core, "-f", live], "loaded"),
+                ([core, "-t", "-f", live], "loaded"),
+                ([core, "-f", live], "unknown"),
+            ):
+                _write_bin(os.path.join(second, "cmdline"), ("\0".join(args) + "\0").encode())
+                status, _ = self._json_call(env, "status")
+                self.assertEqual(status["config"]["loaded_state"], expected)
 
     def test_oom_exit_status(self) -> None:
         self._require_sh()
@@ -759,7 +824,7 @@ class TestLuciAppHomenet(unittest.TestCase):
                 timeout=120,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            ipk = os.path.join(out_dir, "luci-app-homenet_4.4.1-1_all.ipk")
+            ipk = os.path.join(out_dir, "luci-app-homenet_4.5.0-1_all.ipk")
             self.assertTrue(os.path.isfile(ipk), proc.stdout)
 
             with tarfile.open(ipk, "r:gz") as outer:
@@ -779,7 +844,7 @@ class TestLuciAppHomenet(unittest.TestCase):
                 self.assertIsNotNone(postinst)
                 postinst_text = postinst.read()
             self.assertIn("Package: luci-app-homenet", control_text)
-            self.assertIn("Version: 4.4.1-1", control_text)
+            self.assertIn("Version: 4.5.0-1", control_text)
             self.assertIn("Architecture: all", control_text)
             self.assertIn("Depends: luci-base, rpcd, homenet (>= 4.0.0)", control_text)
             self.assertIn(b"rpcd reload", postinst_text)

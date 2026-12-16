@@ -17,6 +17,7 @@
       const show=x=>x.general.disabled_rules?.[id]?'不启用':x.service_routes[id]?target(x,x.service_routes[id]):'跟随默认';
       add(id,show(old),show(d));
     }
+    for(const [k,n] of Object.entries({youtube:'YouTube',netflix:'Netflix',stream:'海外流媒体'}))if(changed(old.general.media_exits?.[k],d.general.media_exits?.[k]))add(n,H.exitSummary(old,k),H.exitSummary(d,k));
     for(const k of ['ai','hq_ip']){
       const describe=x=>{const s=x.sensitive[k];return s.pools.map(p=>title(x.self_pools,p)).join(' / ')+(s.fail_closed?' · 拒绝':' · 回落');};
       add(k==='ai'?'AI 专用':'高质量 IP',describe(old),describe(d));
@@ -25,13 +26,24 @@
     }
     for(const [k,label] of [['default_landing_pool','日常默认'],['low_cost_pool','成本优化']])
       add(label,title(old.self_pools,old.general[k]),title(d.self_pools,d.general[k]));
-    for(const [k,label] of [['custom_rules','自定义规则'],['self_nodes','自建节点'],['self_pools','落地池'],['subs','上游订阅'],['rule_sets','自定义规则集']]){
+    for(const [k,label] of [['front_groups','前置组'],['exit_groups','自定义出口组'],['custom_rules','自定义规则'],['self_nodes','自建节点'],['self_pools','落地池'],['subs','上游订阅'],['rule_sets','自定义规则集']]){
       const a=old[k]||[],b=d[k]||[];
       if(changed(a,b))out.push([label,a.length===b.length?'内容或顺序有变化':a.length+' → '+b.length]);
     }
     for(const [k,label] of [['general','常规设置'],['inbound','外部回连'],['nezha','面板设置']]){
-      if(changed(old[k],d[k]))out.push([label,'已修改']);
+      if(k==='general'){
+        const {media_exits:prev,...a}=old.general,{media_exits:next,...b}=d.general;
+        if(changed(a,b))out.push([label,'已修改']);
+      }else if(changed(old[k],d[k]))out.push([label,'已修改']);
     }
+    const impact=new Set();
+    for(const [k,kind] of [['self_nodes','node'],['self_pools','pool'],['subs','sub']]){
+      for(const id of new Set([...old[k],...d[k]].map(x=>x.id))){
+        if(changed(old[k].find(x=>x.id===id),d[k].find(x=>x.id===id)))
+          for(const v of [old,d])for(const name of H.affected(v,kind,id))impact.add(name);
+      }
+    }
+    if(impact.size)out.push(['可能影响',[...impact].join('、')],['DNS 策略','DNS 跟随对应出口，单独指定的 DNS 保持原设置。']);
     return out;
   }
   const renderRows=lines=>lines.map(x=>row(...x)).join('');
@@ -84,18 +96,18 @@
           x.mixed?'多条路径':x.result==='resolved'?'可能命中缓存或连接已结束':'未观察到新增回包';
         out.innerHTML=row('解析结果',x.result==='resolved'?'已解析':x.result==='no_answer'?'未返回地址':'未知')+
           row('同期 DNS 回包',via)+'<p>只统计本次查询期间的加密 DNS 流量。缓存和并发查询会影响判断。</p>';
-        if(['AI','HQ_IP'].includes(x.stale_group)){
+        if(['AI','HQ_IP','YOUTUBE','NETFLIX','STREAM'].includes(x.stale_group)){
           const reset=document.createElement('button');
           reset.className='btn sm';reset.textContent='重建此组 DNS 连接';
           const note=document.createElement('p');
-          note.textContent=target(d,x.stale_group)+' · 落地池已恢复，加密 DNS 仍有回落流量。仅关闭此组的备用解析连接，可能中断正在解析的请求。';
+          note.textContent=target(d,x.stale_group)+(['AI','HQ_IP'].includes(x.stale_group)?' · 落地池已恢复，加密 DNS 仍有回落流量。仅关闭此组的备用解析连接，可能中断正在解析的请求。':' · 加密 DNS 仍在使用切换前的出口。仅关闭本组旧解析连接，可能中断正在解析的请求。');
           let confirmed=false;
           reset.onclick=async()=>{
             if(!confirmed){confirmed=true;reset.textContent='确认重建';return;}
             reset.disabled=btn.disabled=true;
             try{
               const r=await H.api.mutate('dns_reconnect',{group:x.stale_group,confirm:true});
-              note.textContent=r.complete?'已关闭备用解析连接，请重新实测':'仅部分连接已关闭，请重新实测';
+              note.textContent=r.complete?'已关闭旧解析连接，请重新实测':'仅部分连接已关闭，请重新实测';
             }catch(_){note.textContent='状态已变化或连接不可用，请重新实测';}
             finally{reset.remove();btn.disabled=false;}
           };
@@ -156,7 +168,7 @@
       if(!st.running||audit===false)html+='<p class="notice amber">请先检查内核状态和安全审计明细</p>';
       html+='<h3>落地池健康</h3><p class="field-hint">按已保存节点核对内核最近探测。无数据时显示未知，不触发额外测速。</p>';
       for(const pool of d.self_pools){
-        const selected=h?.selected[pool.id], nodes=pool.front?h?.per_pool?.[pool.id]:h?.nodes;
+        const selected=h?.selected[pool.id], nodes=(pool.front||pool.front_group)?h?.per_pool?.[pool.id]:h?.nodes;
         const up=pool.nodes.filter(id=>nodes?.[id]?.alive===true&&nodes[id].front!==false).length;
         const missing=pool.nodes.filter(id=>nodes?.[id]?.alive==null).length;
         const summary=up?'可用 '+up+' / '+pool.nodes.length:missing?'状态不完整':'无可用节点，请检查前置与落地';

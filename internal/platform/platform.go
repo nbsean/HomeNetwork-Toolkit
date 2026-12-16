@@ -5,6 +5,7 @@
 package platform
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"os/exec"
@@ -168,27 +169,48 @@ func isWithin(root, p string) bool {
 	return true
 }
 
-// FindCorePID returns the pid of a running core (cmdline contains
-// OPENCLASH_DIR/clash) or false.
-func (c Config) FindCorePID() (string, bool) {
+// RunningCore takes the PID and configuration evidence from the same argv.
+// Never treat a shell mentioning the core or a transient config test as a daemon.
+func (c Config) RunningCore(audit string) (pid, loaded string) {
 	entries, err := os.ReadDir(c.ProcDir)
 	if err != nil {
-		return "", false
+		return "", ""
 	}
-	needle := c.OpenClashDir + "/clash"
+	root := c.OpenClashDir + "/"
+	var buf [procCmdlineMax]byte
 	for _, e := range entries {
 		if !e.IsDir() || !isDigits(e.Name()) {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(c.ProcDir, e.Name(), "cmdline"))
+		f, err := os.Open(filepath.Join(c.ProcDir, e.Name(), "cmdline"))
 		if err != nil {
 			continue
 		}
-		if strings.Contains(strings.ReplaceAll(string(b), "\x00", " "), needle) {
-			return e.Name(), true
+		// Reuse one buffer for the whole scan. Only split a core's arguments.
+		n, _ := f.Read(buf[:])
+		f.Close()
+		exe, rest, _ := bytes.Cut(buf[:n], []byte{0})
+		if !bytes.HasPrefix(exe, []byte(root)) {
+			continue
 		}
+		switch string(exe[len(root):]) {
+		case "clash", "core/clash", "core/clash_meta", "core/clash_tun":
+		default:
+			continue
+		}
+		if n == len(buf) || buf[n-1] != 0 {
+			return e.Name(), "" // do not infer a path from a truncated argv
+		}
+		args := strings.Split(string(rest), "\x00")
+		if argvContains(args, []string{"-t"}) {
+			continue
+		}
+		if pid != "" {
+			return pid, "" // multiple cores: cannot attribute a loaded config
+		}
+		pid, loaded = e.Name(), c.matchLoadedConfig(audit, args)
 	}
-	return "", false
+	return pid, loaded
 }
 
 func isDigits(s string) bool {
@@ -203,23 +225,46 @@ func isDigits(s string) bool {
 	return true
 }
 
-// CoreConfigMatch is true only when the core's exact `-f` argument equals the
-// audit config. No `-d` guessing: unverifiable load is unknown.
-func (c Config) CoreConfigMatch(pid, audit string) bool {
+// OpenClash renders config/<name> to <name> before startup. The two files
+// may differ. Only accept this exact mapping for the validated UCI source.
+func (c Config) matchLoadedConfig(audit string, args []string) string {
 	if audit == "" {
-		return false
+		return ""
 	}
-	b, err := os.ReadFile(filepath.Join(c.ProcDir, pid, "cmdline"))
-	if err != nil {
-		return false
-	}
-	fields := strings.Fields(strings.ReplaceAll(string(b), "\x00", " "))
-	for i := 0; i < len(fields); i++ {
-		if fields[i] == "-f" && i+1 < len(fields) {
-			return fields[i+1] == audit
+	var path string
+	for i, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if arg != "-f" && !strings.HasPrefix(arg, "-f=") {
+			continue
+		}
+		if path != "" {
+			return ""
+		}
+		if arg == "-f" && i+1 < len(args) {
+			path = args[i+1]
+		} else {
+			path = strings.TrimPrefix(arg, "-f=")
+		}
+		if !filepath.IsAbs(path) {
+			return ""
 		}
 	}
-	return false
+	if path == audit {
+		return audit
+	}
+	if c.UCIGet("config_path") != audit || filepath.Dir(audit) != filepath.Join(c.OpenClashDir, "config") ||
+		path != filepath.Join(c.OpenClashDir, filepath.Base(audit)) {
+		return ""
+	}
+	switch strings.ToLower(filepath.Ext(audit)) {
+	case ".yaml", ".yml":
+		if _, ok := confinedRegularReadable(c.OpenClashDir, path); ok {
+			return path
+		}
+	}
+	return ""
 }
 
 // ProcessAge returns the core uptime in seconds from /proc/<pid>/stat and

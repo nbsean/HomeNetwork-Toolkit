@@ -245,7 +245,7 @@
     const errs = Array.isArray(data.errors) ? data.errors.filter(e => e && typeof e.path === 'string') : [];
     throw new ApiError(code, typeof env.detail_code === 'string' ? env.detail_code : code, {
       detail_code: typeof env.detail_code === 'string' ? env.detail_code : undefined,
-      path: errs.length ? errs[0].path : undefined, errors: errs,
+      path: errs.length ? errs[0].path.replace(SUB_KEY, 'subs') : undefined, errors: errs,
       retry_after_s: typeof data.retry_after_s === 'number' ? Math.ceil(data.retry_after_s) : undefined,
       in_use_by: Array.isArray(data.in_use_by) ? data.in_use_by : undefined
     });
@@ -300,6 +300,9 @@
   function hostOfURL(u) { const m = /^https:\/\/([^\/?#:]+)/.exec(u || ''); return m ? m[1] : ''; }
 
   /* the intent view: pools carry mode / via derived from their member nodes */
+  function autoIDs(nodes,a){
+    return nodes.filter(n=>(!a.mode||n.mode===a.mode)&&(!a.region||n.region===a.region)&&!a.exclude?.includes(n.id)).map(n=>n.id);
+  }
   function viewIntent(doc, secrets) {
     const d = doc || {};
     const hostOf = (ref) => { const s = (secrets || []).find(x => x.ref === ref); return s ? (s.host_masked || '') : ''; };
@@ -308,13 +311,16 @@
     const byId = {};
     nodes.forEach(n => { byId[n.id] = n; });
     const pools = (d.self_pools || []).map(p => {
-      const ms = (p.members || []).map(id => byId[id]).filter(Boolean);
+      const ids=p.auto?autoIDs(nodes,p.auto):(p.members||[]);
+      const ms = ids.map(id => byId[id]).filter(Boolean);
       const relays = ms.filter(n => n.mode === 'relay');
       const vias = uniq(relays.map(n => (n.via && n.via[VIA_SUB_KEY]) || '').filter(Boolean));
       const roles = uniq(relays.map(n => (n.via && n.via.role) || ''));
-      const mode = ms.length && relays.length === ms.length ? 'relay' : 'direct';
-      const v = { id: p.id, label: p.label || p.id, mode: mode, nodes: (p.members || []).slice(), strategy: p.strategy };
+      const mode = relays.length ? (ms.length===relays.length?'relay':'mixed') : 'direct';
+      const v = { id: p.id, label: p.label || p.id, mode: mode, nodes: ids.slice(), strategy: p.strategy };
       if (p.front) v.front = p.front;
+      if(p.auto)v.auto=clone(p.auto);
+      if(p.front_group)v.front_group=p.front_group;
       if (mode === 'relay') v.via = vias[0] || '';
       /* v1.6.0: all members relay by one front role (adopted pools) -> show the role, not an empty upstream */
       if (mode === 'relay' && !vias.length && roles.length === 1 && roles[0]) { v.viaRole = roles[0]; v.via = 'role:' + roles[0]; }
@@ -324,7 +330,7 @@
     const out = {
       general: clone(d.general) || {},
       self_nodes: nodes.map(n => ({ id: n.id, region: n.region, mode: n.mode, label: n.label || n.id, via: viewVia(n.via) })),
-      self_pools: pools,
+      self_pools: pools, front_groups:clone(d.front_groups||[]), exit_groups:clone(d.exit_groups||[]),
       service_routes: clone(d.service_routes || {}),
       custom_rules: clone(d.custom_rules || []),
       tunnelIDs: (d.tunnels || []).map(t => t.id),
@@ -354,6 +360,7 @@
   function viewVia(v) {
     if (!v || typeof v !== 'object') return null;
     const o = {};
+    if(v.front_group)return {front_group:v.front_group};
     if (v[VIA_SUB_KEY]) o.upstream = v[VIA_SUB_KEY];
     if (v.region) o.region = v.region;
     if (v.role) o.role = v.role;
@@ -362,7 +369,8 @@
   function wireVia(o) {
     if (!o) return null;
     const v = {};
-    if (o.role) { v.role = o.role; return v; }
+    if(o.front_group)return {front_group:o.front_group};
+    if (o.role) { v.role = o.role; if(o.region)v.region=o.region; return v; }
     if (o.region && !o.upstream) { v.region = o.region; return v; } /* v2.1.0: cross-subscription region failover */
     if (o.upstream) v[VIA_SUB_KEY] = o.upstream;
     if (o.region) v.region = o.region;
@@ -373,6 +381,7 @@
   function wireIntent(view, rawDoc, origView) {
     const d = clone(rawDoc) || {};
     d.general = Object.assign({}, rawDoc.general || {}, view.general || {});
+    if (!Object.keys(view.general.media_exits||{}).length)delete d.general.media_exits;
     if (!view.general.disabled_rules)delete d.general.disabled_rules;
     if (!view.general.business_rules) delete d.general.business_rules;
     if (!Object.keys(view.general.business_parts||{}).length)delete d.general.business_parts;
@@ -435,13 +444,17 @@
       if (v.label && v.label !== v.id) n.label = v.label; else delete n.label;
     });
     /* v1.5.0 E: pools are rewritten only when a pool was added, removed or edited (id / label / members / strategy) */
-    const poolKey = (ps) => JSON.stringify((ps || []).map(p => [p.id, p.label, p.nodes, p.front, p.strategy || 'fallback']));
+    for(const key of ['front_groups','exit_groups'])if(origView&&JSON.stringify(view[key])!==JSON.stringify(origView[key])){
+      if(view[key]?.length)d[key]=clone(view[key]);else delete d[key];
+    }
+    const poolKey = (ps) => JSON.stringify((ps || []).map(p => [p.id, p.label, p.nodes, p.front, p.auto,p.front_group,p.strategy || 'fallback']));
     if (origView && poolKey(view.self_pools) !== poolKey(origView.self_pools)) {
       const rawPools = {};
       (rawDoc.self_pools || []).forEach(p => { rawPools[p.id] = p; });
       d.self_pools = view.self_pools.map(p => {
         const x = Object.assign({}, rawPools[p.id] || { id: p.id });
-        x.members = p.nodes.slice();
+        x.members = p.auto?[]:p.nodes.slice();
+        for(const k of ['auto','front_group'])if(p[k])x[k]=clone(p[k]);else delete x[k];
         if(p.front)x.front=p.front;else delete x.front;
         if (p.strategy && p.strategy !== 'fallback') x.strategy = p.strategy; else if (x.strategy !== undefined && x.strategy !== 'fallback') delete x.strategy;
         if (p.label && p.label !== p.id) x.label = p.label; else delete x.label;
@@ -482,7 +495,7 @@
     const orig = {};
     ((origView && origView.self_pools) || []).forEach(p => { orig[p.id] = p; });
     /* v1.5.0 E: a newly added pool (no saved counterpart) never re-moded its member nodes */
-    return (view.self_pools || []).filter(p => { const o = orig[p.id]; return o && !p.front && !(o.mode === p.mode && (o.via || '') === (p.via || '')); });
+    return (view.self_pools || []).filter(p => { const o = orig[p.id]; return o && !p.front && !p.front_group && !p.auto && p.mode!=="mixed" && !(o.mode === p.mode && (o.via || '') === (p.via || '')); });
   }
   /* A3: an upstream change copies the node's existing via and changes only
      the upstream id, so a pinned relay region survives. role selects an
@@ -491,7 +504,7 @@
   function nextVia(n, upstream) {
     if (upstream.indexOf('role:') === 0) return { role: upstream.slice(5) }; /* v2.1.0: auto failover front */
     const v = (n.mode === 'relay' && n.via && typeof n.via === 'object') ? clone(n.via) : {};
-    delete v.role;
+    delete v.role;delete v.front_group;
     v[VIA_SUB_KEY] = upstream;
     return v;
   }
@@ -810,6 +823,6 @@
     };
   }
 
-  g.HomeNetApi = { ApiError, createApiClient, createRpcTransport, createRestTransport, detectRoute, listenerView,
+  g.HomeNetApi = { autoIDs, ApiError, createApiClient, createRpcTransport, createRestTransport, detectRoute, listenerView,
     _adapter: { viewCaps, viewStatus, viewIntent, wireIntent, viaRisks, viewAudit, viewTask, viewNezha, envelopeOf, checkReply } };
 })(typeof window !== 'undefined' ? window : globalThis);

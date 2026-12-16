@@ -16,7 +16,7 @@
 
 <!-- release:version -->
 
-**v4.4.1** · [Feature availability](docs/homenet-web.md#feature-versions)
+**v4.5.0** · [Feature availability](docs/homenet-web.md#feature-versions)
 
 <!-- /release:version -->
 
@@ -30,6 +30,10 @@
 > Built for individuals running OpenClash on low-memory OpenWrt routers. It is **not** a proxy core, subscription service, or general firewall manager: it never replaces OpenClash or Mihomo, and **leaves the router firewall unchanged by default**. The optional [`homenet-access` package](docs/homenet-web.md#dedicated-access) manages firewall rules for explicitly authorized dedicated interfaces (VPS node management only adds/removes the port rules it created for its Docker and host nodes, leaving SSH and all other rules untouched).
 
 ## ✨ Highlights
+
+- **Custom routes**. Use a direct VPS or a subscription as a single first hop. Choose fallback or blocking separately for the first hop and the exit. Fast recovery schedules extra checks on failure.
+
+- **Streaming routes and recovery**. Choose and order exit pools, subscriptions or regions separately for YouTube, Netflix and other streaming services. Choose whether to fall back or block traffic when all candidates fail. Site-specific checks are opt-in for each group. [Configure streaming routes](docs/homenet-web.md#media-exits)
 
 - **Routing diagnostics and bulk editing**. Preview priority changes before enabling layered routing. Compare running rules, test DNS, review subscription changes and organize local nodes in batches. [Console guide](docs/homenet-web.md)
 
@@ -91,9 +95,9 @@ Download the prebuilt IPKs (with `sha256sums`) for your architecture from [GitHu
 ```sh
 # Check your router architecture first
 opkg print-architecture
-opkg install ./homenet_4.4.1-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.4.1-1_all.ipk \
-  ./luci-app-homenet_4.4.1-1_all.ipk
+opkg install ./homenet_4.5.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.5.0-1_all.ipk \
+  ./luci-app-homenet_4.5.0-1_all.ipk
 ```
 
 <!-- /release:install -->
@@ -104,7 +108,7 @@ opkg install ./homenet_4.4.1-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # preview resolved version, arch, and package URLs
-> sh install-openwrt.sh             # install (optional: --version v4.4.1 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
+> sh install-openwrt.sh             # install (optional: --version v4.5.0 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
 > ```
 
 For releases that include the optional dedicated WireGuard component, add `--with-access`. The installer upgrades an existing access package automatically. Installation alone does not take over any interface.
@@ -251,6 +255,7 @@ flowchart TD
 
 - **sysupgrade persistence**: `homenet` installs `/lib/upgrade/keep.d/homenet` to include `/etc/homenet/` when upgrading firmware with settings preserved.
 - Back up the intent and credentials. Upgrade any installed access package together with the core and console, then sync and review the preview. See [protected upgrades](docs/getting-started.md#受保护升级).
+- The installer stops on a downgrade or a matching package version with different files. It verifies installed files and LuCI links after installation. For manual installs, an “up to date” message from `opkg` alone cannot confirm that an earlier candidate was replaced.
 - **Rollback**: run `homenet rollback [snapshot-file]` to restore atomically. If a previous `apply` left a `pending` marker (`tx-state.json`), roll back before applying again.
 
 ---

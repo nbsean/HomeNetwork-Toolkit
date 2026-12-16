@@ -21,7 +21,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=homenet
-PKG_VERSION:=4.4.1
+PKG_VERSION:=4.5.0
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=HomeNetwork Toolkit
@@ -61,6 +61,7 @@ endef
 define Package/homenet/install
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/share/packaging/homenet/recover.init $(1)/etc/init.d/homenet-recover
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/share/packaging/homenet/media.init $(1)/etc/init.d/homenet-media
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bin/$(HOMENET_ARCH)/homenet $(1)/usr/bin/homenet
 	$(INSTALL_DIR) $(1)/usr/share/homenet/openclash
@@ -81,6 +82,8 @@ define Package/homenet/postinst
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 /etc/init.d/homenet-recover enable || exit 1
 /etc/init.d/homenet-recover start || exit 1
+/etc/init.d/homenet-media enable || exit 1
+/etc/init.d/homenet-media restart || exit 1
 [ -e /etc/homenet/data-refresh-off ] || /usr/bin/homenet cron install >/dev/null 2>&1
 exit 0
 endef
@@ -88,6 +91,8 @@ endef
 define Package/homenet/prerm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
+/etc/init.d/homenet-media stop
+/etc/init.d/homenet-media disable
 [ "$$1" = upgrade ] && exit 0
 /etc/init.d/homenet-recover disable
 sed -i '/# homenet-data-refresh$$/d' /etc/crontabs/root 2>/dev/null

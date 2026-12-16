@@ -548,3 +548,144 @@ func TestWeakFrontRecoveryScope(t *testing.T) {
 		}
 	}
 }
+
+func TestMediaExitGroups(t *testing.T) {
+	d := fixtureDoc()
+	g := asMap(d["general"])
+	before := dnsText(t, d)
+	g["media_exits"] = map[string]any{
+		"youtube": map[string]any{"members": []any{"sub:b:JP", "pool:ai"}, "fail_closed": true},
+		"netflix": map[string]any{"members": []any{"sub:a"}, "fail_closed": false},
+		"stream":  map[string]any{"members": []any{"pool:main"}, "fail_closed": true},
+	}
+	text := dnsText(t, d)
+	m := reparseText(t, text)
+	for name, want := range map[string][]string{
+		gYouTube: {"REJECT", regionGroup("JP", "b"), poolGroupPrefix + "ai"},
+		gNetflix: {subGroupPrefix + "a", gProxies},
+		gStream:  {"REJECT", poolGroupPrefix + "main"},
+	} {
+		x := m.groups[m.gidx[name]]
+		if x.typ != "fallback" || !slices.Equal(x.proxies, want) {
+			t.Fatal(name, x)
+		}
+		p := newPlan(d)
+		check := p.probeFor(m, x)
+		if check.lazy || check.interval != map[string]int{gYouTube: 60, gNetflix: 63, gStream: 66}[name] || check.failed != "2" {
+			t.Fatal("media recheck", check)
+		}
+	}
+	if m.groups[m.gidx[regionGroup("JP", "b")]].emptyFallback != "REJECT" || m.groups[m.gidx[subGroupPrefix+"a"]].emptyFallback != "REJECT" {
+		t.Fatal("empty provider must never dial DIRECT")
+	}
+	if !slices.Equal(m.rules, reparseText(t, before).rules) || !sameDNS(m.dns, reparseText(t, before).dns) {
+		t.Fatal("changing members must not rewrite rule priority or DNS")
+	}
+	testGroup := groupOf(m, regionGroup("JP", "b"))
+	beforeSig := groupSig(m, nil)
+	testGroup.filter = ""
+	if groupSig(m, nil) == beforeSig {
+		t.Fatal("missing region filter ignored")
+	}
+	if _, ok := m.gidx[regionGroup("JP", "a")]; ok {
+		t.Fatal("unused subscription region retained")
+	}
+	_, groups := RecoveryPools([]byte(text))
+	if !slices.Contains(groups, gYouTube) || !slices.Contains(groups, gNetflix) {
+		t.Fatal("missing recovery probes")
+	}
+	asMap(asMap(g["media_exits"])["stream"])["service_probe"] = true
+	g["network_preset"] = "weak"
+	withSite := reparseText(t, dnsText(t, d))
+	ng := groupOf(withSite, gStream)
+	if ng.interval != "96" || groupOf(withSite, gNetflix).interval != "93" || groupOf(withSite, gYouTube).interval != "90" || ng.probeURL != "https://open.spotify.com/" || ng.expectedStatus != "200-399" || groupOf(withSite, gNetflix).probeURL != probeURL || !slices.Equal(ng.proxies, groupOf(m, gStream).proxies) || !sameDNS(m.dns, withSite.dns) {
+		t.Fatal("service probe changed unrelated policy")
+	}
+	sig := groupSig(withSite, nil)
+	ng.probeURL = probeURL
+	if groupSig(withSite, nil) == sig {
+		t.Fatal("probe drift undetected")
+	}
+	delete(g, "network_preset")
+	g["media_exits"] = map[string]any{}
+	if dnsText(t, d) != before {
+		t.Fatal("restoring automatic settings changed YAML")
+	}
+}
+
+func TestYouTubeSiteRegionIsolated(t *testing.T) {
+	d := fixtureDoc()
+	g := asMap(d["general"])
+	shared := regionGroup("JP", "b")
+	separate := youtubeRegionGroup("JP", "b")
+	yt := map[string]any{"members": []any{"sub:b:JP", "pool:ai"}, "fail_closed": false}
+	g["media_exits"] = map[string]any{"youtube": yt, "stream": map[string]any{"members": []any{"sub:b:JP"}, "fail_closed": true, "service_probe": true}}
+	orig := dnsText(t, d)
+	if strings.Contains(orig, separate) || IndexForReview(d).Subscriptions[separate] != "" {
+		t.Fatal("changed without opt-in")
+	}
+	before := reparseText(t, orig)
+	yt["service_probe"] = true
+	for _, reject := range []bool{false, true} {
+		yt["fail_closed"] = reject
+		m := reparseText(t, dnsText(t, d))
+		want := []string{separate, poolGroupPrefix + "ai", gProxies}
+		if reject {
+			want = []string{"REJECT", separate, poolGroupPrefix + "ai"}
+		}
+		if !slices.Equal(groupOf(m, gYouTube).proxies, want) || !slices.Equal(groupOf(m, gStream).proxies, []string{"REJECT", shared}) {
+			t.Fatal("member order or outage policy changed")
+		}
+		a, b := groupOf(m, separate), groupOf(m, shared)
+		if a.name != separate || b.name != shared || a.typ != "fallback" || b.typ != "url-test" || a.emptyFallback != "REJECT" || a.filter == "" || a.filter != b.filter || !slices.Equal(a.use, b.use) || len(a.use) != 1 || a.probeURL != probeURL || groupOf(m, gYouTube).expectedStatus != "204" {
+			t.Fatal("unscoped group or site fan-out", a.name, a.typ, b.name, b.typ, a.probeURL, a.emptyFallback)
+		}
+		signature := groupSig(m, nil)
+		a.probeURL = "https://example.invalid/"
+		if groupSig(m, nil) == signature {
+			t.Fatal("changed regional probe accepted")
+		}
+		if !slices.Equal(m.rules, before.rules) || !sameDNS(m.dns, before.dns) {
+			t.Fatal("routing or DNS changed")
+		}
+		idx := IndexForReview(d)
+		if idx.Subscriptions[separate] != "sub:b:JP" || idx.Subscriptions[shared] != "sub:b:JP" {
+			t.Fatal("unrecognized region")
+		}
+		_, groups := RecoveryPools([]byte(dnsText(t, d)))
+		if !slices.Contains(groups, gYouTube) {
+			t.Fatal("missing recovery group")
+		}
+	}
+	yt["fail_closed"] = false
+	delete(yt, "service_probe")
+	if dnsText(t, d) != orig {
+		t.Fatal("failed to restore original config")
+	}
+}
+
+func TestInvalidMediaExits(t *testing.T) {
+	for _, members := range [][]any{nil, {"pool:no"}, {"sub:a:XX"}, {"sub:no"}, {"sub:a", "sub:a"}, {"pool:ai", "YOUTUBE"}, {"sub:b:HK:JP"}} {
+		d := fixtureDoc()
+		asMap(d["general"])["media_exits"] = map[string]any{"youtube": map[string]any{"members": members, "fail_closed": true}}
+		if len(intent.Validate(d, fixtureStore(t)).Errors) == 0 {
+			t.Fatalf("accepted %v", members)
+		}
+	}
+}
+
+func TestMediaDelayMatchesProbe(t *testing.T) {
+	for _, name := range []string{gYouTube, gNetflix, gStream} {
+		url, status := mediaEndpoint(mediaKey(name))
+		p := MediaDelayPath(name, "abc/def", true)
+		if !strings.HasPrefix(p, "/proxies/abc%2Fdef/delay?") || !strings.Contains(p, "expected="+strings.ReplaceAll(status, "/", "%2F")+"&") || !strings.Contains(p, strings.Split(url, "/")[2]) {
+			t.Fatal(p)
+		}
+		if !strings.Contains(MediaDelayPath(name, "abc", false), "www.gstatic.com") {
+			t.Fatal("default origin")
+		}
+	}
+	if MediaDelayPath("unknown", "abc", true) != "" {
+		t.Fatal("unknown group")
+	}
+}
