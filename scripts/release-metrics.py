@@ -125,6 +125,22 @@ def save(path, text):
         path.write_bytes(data)
 
 
+def base_tag(version, root=ROOT):
+    def tags(option, ref):
+        return subprocess.check_output(["git", "tag", option, ref, "-l", "v*"],
+                                       cwd=root, text=True).splitlines()
+
+    # The release tag is on main's merge commit and is typically absent
+    # from dev's ancestry. Only consider tags on these two histories.
+    candidates = set(tags("--merged", "HEAD"))
+    main = "refs/remotes/origin/main"
+    if subprocess.run(["git", "show-ref", "--verify", "--quiet", main], cwd=root).returncode == 0:
+        candidates.update(tags("--merged", main))
+    if "v" + version in tags("--points-at", "HEAD"):
+        candidates.discard("v" + version)
+    return stable(version, candidates)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--base-tag", action="store_true")
@@ -134,15 +150,7 @@ def main():
     args = p.parse_args()
     version = (ROOT / "VERSION").read_text().strip()
     if args.base_tag:
-        def tags(*opts):
-            return subprocess.check_output(["git", "tag", *opts, "HEAD", "-l", "v*"],
-                                           cwd=ROOT, text=True).splitlines()
-        # Exclude the tag being reproduced. A working tree already bumped
-        # to the next version can legitimately start at the previous tag.
-        candidates = tags("--merged")
-        if "v" + version in tags("--points-at"):
-            candidates = [tag for tag in candidates if tag != "v" + version]
-        print(stable(version, candidates))
+        print(base_tag(version))
         return
     if not args.current or not args.output:
         p.error("expected --current and --output")

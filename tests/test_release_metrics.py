@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +18,26 @@ spec.loader.exec_module(metrics)
 
 
 class ReleaseMetrics(unittest.TestCase):
+    def test_prior_release_on_main_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                                "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
+                               cwd=temp, check=True, capture_output=True)
+
+            git("init", "-b", "dev")
+            git("commit", "--allow-empty", "-m", "shared")
+            git("tag", "v4.3.0")
+            git("switch", "-c", "main")
+            git("commit", "--allow-empty", "-m", "main only")
+            git("tag", "v4.5.0")
+            git("switch", "dev")
+            self.assertEqual(metrics.base_tag("4.6.0", temp), "v4.3.0")
+            git("update-ref", "refs/remotes/origin/main", "main")
+            self.assertEqual(metrics.base_tag("4.6.0", temp), "v4.5.0")
+            git("tag", "v4.6.0")
+            self.assertEqual(metrics.base_tag("4.6.0", temp), "v4.5.0")
+
     def test_numeric_previous_version(self):
         tags = ["v4.8.0", "v4.10.2", "v4.10.3-rc1", "v4.10.10", "v4.010.0", "v5.0.0", "v4.9.9"]
         self.assertEqual(metrics.stable("4.10.3", tags), "v4.10.2")
@@ -68,5 +89,7 @@ class ReleaseMetrics(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf8")
         self.assertLess(workflow.index("A == B"), workflow.index("--base-tag"))
         self.assertIn("--network none", workflow.split("--base-tag", 1)[1])
+        self.assertIn('--user "$(id -u):$(id -g)"', workflow)
+        self.assertEqual(workflow.count('"${runner[@]}"'), 2)
         self.assertNotIn("metrics.", workflow.split("\n  draft:\n", 1)[1])
         self.assertNotIn("release-metrics", (ROOT / "scripts/release-build.sh").read_text())

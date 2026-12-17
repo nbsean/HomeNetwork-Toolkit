@@ -155,15 +155,19 @@ jobs:
           base=$(python3 scripts/release-metrics.py --base-tag)
           t="$RUNNER_TEMP"
           mkdir -p "$t/metrics" "$t/previous"
+          # Write only as the runner that owns the output directories. Keep
+          # source and module inputs read-only and both containers offline.
+          runner=(--user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/go-build)
           options=()
           if [ -n "$base" ]; then
             git archive --format=tar -o "$t/previous.tar" "refs/tags/$base"
             sde=$(git log -1 --format=%ct "refs/tags/$base")
             if docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+                "${runner[@]}" \
                 -v "$t/previous.tar:/previous.tar:ro" -v "$t/previous:/out" -v "$t/gomod:/gomod:ro" \
                 -e GOMODCACHE=/gomod -e "SDE=$sde" "$IMAGE" sh -ec '
-                  mkdir /src; cd /src; tar xf /previous.tar
-                  sh scripts/release-build.sh /src /out "$SDE"
+                  mkdir /tmp/src; cd /tmp/src; tar xf /previous.tar
+                  sh scripts/release-build.sh /tmp/src /out "$SDE"
                   python3 scripts/audit-release.py --local /out' > "$t/previous.log" 2>&1; then
               test -f "$t/previous/homenet-web_${base#v}-1_all.ipk"
               options=(--previous /previous)
@@ -172,6 +176,7 @@ jobs:
             fi
           fi
           docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            "${runner[@]}" \
             -v "$t/s:/src:ro" -v "$t/A/out:/current:ro" -v "$t/previous:/previous:ro" \
             -v "$t/gomod:/gomod:ro" -v "$t/metrics:/metrics" -e GOMODCACHE=/gomod -w /src "$IMAGE" \
             python3 scripts/release-metrics.py --current /current --output /metrics "${options[@]}"
