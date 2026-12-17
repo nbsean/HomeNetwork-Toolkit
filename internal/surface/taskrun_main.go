@@ -105,6 +105,9 @@ func resolveTaskAction(action string, params map[string]string) (task.Action, bo
 				res.ResultCode = "SUB_UPDATE_FAILED"
 			}
 			res.Data = map[string]any{"sub": st.Sub, "result": st.Result, "pid_same": st.PIDSame}
+			if st.Diagnostic != "" {
+				res.Data["diagnostic"], res.Data["retained"] = st.Diagnostic, st.Retained
+			}
 			if st.After != nil {
 				res.Data["nodes"], res.Data["alive"] = st.After.Nodes, st.After.Alive
 				if st.Compared {

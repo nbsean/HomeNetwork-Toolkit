@@ -1,10 +1,15 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 trap 'exit 0' TERM INT
+umask 077
+state=/var/run/homenet-access
+mkdir -p "$state" || exit 1
+trap 'rm -f "$state/watching"' EXIT
 trap 'wake=1' HUP
+: > "$state/watching" || exit 1
 delay=2
 failed=0
-while [ -s /etc/homenet/access.json ]; do
+while [ -s /etc/homenet/access.json ] || [ -s /etc/homenet/access.json.pending ]; do
     wake=0
     if reason=$(/usr/bin/homenet-access restore 2>&1); then
         delay=90

@@ -4,9 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
-	"io/fs"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -79,7 +76,10 @@ func Pull(ctx context.Context, s PullSpec) Outcome {
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	prev, _ := LoadState(s.Etc)
+	prev, cacheErr := LoadState(s.Etc)
+	if cacheErr != nil {
+		return Outcome{ResultCode: ResultUnknown, Reason: "cache_read"}
+	}
 	stamp := now().UTC().Format("2006-01-02T15:04:05Z")
 	url, ok := Endpoint(s.URL)
 	c := &client{call: s.Call, url: url, tok: s.Token, tools: allowedTools(s.Tools)}
@@ -120,7 +120,7 @@ func Pull(ctx context.Context, s PullSpec) Outcome {
 		}
 		st.VPS = append(st.VPS, c.pullOne(ctx, s, prev, id, online, listErr, stamp))
 	}
-	if ctx.Err() == context.DeadlineExceeded {
+	if ctx.Err() != nil {
 		st.VPS = nil // budget spent: every VPS unknown, LKG metadata kept
 		return finish(s, prev, st, "pull_budget")
 	}
@@ -147,7 +147,7 @@ func (c *client) serverList(ctx context.Context) (map[int]bool, string) {
 // pullOne builds the state of one whitelisted VPS.
 func (c *client) pullOne(ctx context.Context, s PullSpec, prev State, id int, online map[int]bool, listErr, stamp string) VPS {
 	old, _ := prev.Find(id)
-	v := VPS{VPSID: id, Status: StatusUnknown, LastPullAt: stamp, LastOKAt: old.LastOKAt, Export: old.Export}
+	v := VPS{VPSID: id, Status: StatusUnknown, LastPullAt: stamp, LastOKAt: old.LastOKAt, Export: old.Export, Nodes: old.Nodes}
 	on, listed := online[id]
 	switch {
 	case listErr != "":
@@ -193,16 +193,26 @@ func (c *client) pullOne(ctx context.Context, s PullSpec, prev State, id int, on
 		}
 		return c.readStatus(ctx, id)
 	}
+	// The remote publisher may be between two atomic writes. An explicit
+	// mismatch must never clear or replace a previously verified pair.
+	match := func(digest string) bool {
+		nodes = statusForExport()
+		if nodes != nil && nodes.ExportSHA != "" && nodes.ExportSHA != digest {
+			v.Nodes = old.Nodes
+			v.Reason = "cache_mismatch"
+			return false
+		}
+		return true
+	}
 	if reason == "fs_read_"+FailNotFound {
+		if !match("empty") {
+			return v
+		}
 		// v2.3.1: no export file = no node on this VPS (deploy-node.sh and
 		// node-manager.sh delete it with the last node): the cached export
 		// goes too, so nothing removed on the VPS stays importable here.
-		if err := removeExport(s.Etc, id); err != nil {
-			v.Status, v.Reason = StatusUnknown, "cache_write"
-			return v
-		}
 		v.Export, v.ExportFresh, v.LastOKAt = nil, true, stamp
-		v.Nodes = statusForExport()
+		v.Nodes = nodes
 		return markListed(v, listed && on)
 	}
 	if reason != "" {
@@ -215,12 +225,23 @@ func (c *client) pullOne(ctx context.Context, s PullSpec, prev State, id int, on
 		s.logf("vps " + strconv.Itoa(id) + ": export rejected (" + rej + "), cached copy kept")
 		return markListed(v, listed && on)
 	}
-	if err := writeExport(s.Etc, id, raw); err != nil {
-		v.Status, v.Reason = StatusUnknown, "cache_write"
+	if !match(e.SHA256) {
 		return v
 	}
-	v.Export, v.ExportFresh, v.LastOKAt = exportMeta(e, stamp), true, stamp
-	v.Nodes = statusForExport() // v2.3.0: optional, never fails the pull
+	meta := exportMeta(e, stamp)
+	meta.Digest = e.SHA256
+	if old.Export != nil {
+		meta.Slot = old.Export.Slot
+	}
+	if !platform.MatchesPrivateFile(exportPath(s.Etc, id, meta), raw) {
+		meta.Slot = 1 + meta.Slot%2
+		if err := writeExport(s.Etc, id, meta, raw); err != nil {
+			v.Status, v.Reason = StatusUnknown, "cache_write"
+			return v
+		}
+	}
+	v.Export, v.ExportFresh, v.LastOKAt = meta, true, stamp
+	v.Nodes = nodes // v2.3.0: optional, never fails the pull
 	return markListed(v, listed && on)
 }
 
@@ -279,7 +300,7 @@ func finish(s PullSpec, prev State, st State, reason string) Outcome {
 	if reason != "" {
 		for _, id := range sortedIDs(s.Whitelist) {
 			old, _ := prev.Find(id)
-			st.VPS = append(st.VPS, VPS{VPSID: id, Status: StatusUnknown, Reason: reason, LastPullAt: st.PulledAt, LastOKAt: old.LastOKAt, Export: old.Export})
+			st.VPS = append(st.VPS, VPS{VPSID: id, Status: StatusUnknown, Reason: reason, LastPullAt: st.PulledAt, LastOKAt: old.LastOKAt, Export: old.Export, Nodes: old.Nodes})
 		}
 	}
 	if st.VPS == nil {
@@ -306,7 +327,24 @@ func finish(s PullSpec, prev State, st State, reason string) Outcome {
 	}
 	st.Reason = reason
 	if err := saveCache(s.Etc, st); err != nil {
+		st.VPS = prev.VPS
+		for i := range st.VPS {
+			st.VPS[i].ExportFresh = false
+		}
 		st.ResultCode, st.Reason = ResultUnknown, "cache_write"
+	} else {
+		// Old files are no longer authoritative. An interrupted cleanup is
+		// safe: a subsequent refresh reuses the same bounded slots.
+		for _, v := range st.VPS {
+			if !v.ExportFresh {
+				continue
+			}
+			for slot := uint8(0); slot <= 2; slot++ {
+				if v.Export == nil || v.Export.Slot != slot {
+					_ = platform.RemoveRegularFile(exportPath(s.Etc, v.VPSID, &ExportMeta{Slot: slot}))
+				}
+			}
+		}
 	}
 	return Outcome{ResultCode: st.ResultCode, Reason: st.Reason, Warnings: st.Warnings, State: st}
 }
@@ -318,19 +356,11 @@ func saveCache(etc string, st State) error {
 	return saveState(etc, st)
 }
 
-// removeExport deletes the cached export of id (absent is fine).
-func removeExport(etc string, id int) error {
-	if err := os.Remove(ExportFile(etc, id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
-}
-
-func writeExport(etc string, id int, raw []byte) error {
+func writeExport(etc string, id int, meta *ExportMeta, raw []byte) error {
 	if err := ensureCache(etc); err != nil {
 		return err
 	}
-	return platform.WritePrivateIfChanged(ExportFile(etc, id), raw)
+	return platform.WritePrivateIfChanged(exportPath(etc, id, meta), raw)
 }
 
 func (s PullSpec) logf(line string) {

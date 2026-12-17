@@ -9,15 +9,24 @@
   const changed=(a,b)=>JSON.stringify(a)!==JSON.stringify(b);
   function changes(old,d){
     const out=[];
+    const flows=H.routeChanges(old,d);
+    if(flows.length)out.push(['分流变化',flows]);
     const add=(k,a,b)=>{if(a!==b)out.push([k,(a??'—')+' → '+(b??'—')]);};
     add('按用途分层',old.general.business_rules?'开启':'关闭',d.general.business_rules?'开启':'关闭');
     add('匹配顺序',old.general.layered_rules?'分层匹配':'原有顺序',d.general.layered_rules?'分层匹配':'原有顺序');
     for(const id of new Set([...Object.keys(old.service_routes),...Object.keys(d.service_routes),...Object.keys(old.general.disabled_rules||{}),...Object.keys(d.general.disabled_rules||{})])){
       if(id.startsWith('@')){const enabled=x=>x.general.disabled_rules?.[id]?'不启用':'开启';add(({'@ads':'基础广告拦截','@domestic':'国内常用应用直连','@downloads':'大文件下载','@downloads_extra':'补充下载','@ms_cdn':'Microsoft CDN','@apple_cdn':'Apple CDN','@steam_cn':'Steam 中国'})[id]||id,enabled(old),enabled(d));continue;}
+      if(flows.some(f=>f.ids.includes(id)))continue;
       const show=x=>x.general.disabled_rules?.[id]?'不启用':x.service_routes[id]?target(x,x.service_routes[id]):'跟随默认';
       add(id,show(old),show(d));
     }
-    for(const [k,n] of Object.entries({youtube:'YouTube',netflix:'Netflix',stream:'海外流媒体'}))if(changed(old.general.media_exits?.[k],d.general.media_exits?.[k]))add(n,H.exitSummary(old,k),H.exitSummary(d,k));
+    for(const [k,n] of Object.entries({youtube:'YouTube',netflix:'Netflix',stream:'海外流媒体'})){
+      const a=old.general.media_exits?.[k],b=d.general.media_exits?.[k];
+      if(!changed(a,b))continue;
+      const shown=flows.some(f=>f.before[0]===n&&f.after[0]===n);
+      if(!shown)add(n,H.exitSummary(old,k),H.exitSummary(d,k));
+      else if(!!a?.service_probe!==!!b?.service_probe)add(n+' · 服务探活',a?.service_probe?'开启':'关闭',b?.service_probe?'开启':'关闭');
+    }
     for(const k of ['ai','hq_ip']){
       const describe=x=>{const s=x.sensitive[k];return s.pools.map(p=>title(x.self_pools,p)).join(' / ')+(s.fail_closed?' · 拒绝':' · 回落');};
       add(k==='ai'?'AI 专用':'高质量 IP',describe(old),describe(d));
@@ -46,7 +55,18 @@
     if(impact.size)out.push(['可能影响',[...impact].join('、')],['DNS 策略','DNS 跟随对应出口，单独指定的 DNS 保持原设置。']);
     return out;
   }
-  const renderRows=lines=>lines.map(x=>row(...x)).join('');
+  function flowRow({names,before,after},i){
+    const fields=['出口','前置 → 落地 / 成员','断联','DNS'];
+    const line=(k,v)=>'<div class="field-hint">'+k+' · '+esc(v||'—')+'</div>';
+    return '<details class="field"'+(!i?' open':'')+'><summary>'+esc(names.join('、'))+'</summary>'+
+      fields.map((label,j)=>{
+        const a=before[j],b=after[j];
+        if(!a&&!b||!j&&a===b&&a===names.join('、'))return '';
+        if(a===b)return line(label,a);
+        return '<div class="item-row"><div class="item-main"><strong>'+label+'</strong>'+line('原来',a)+line('草稿',b)+'</div></div>';
+      }).join('')+'</details>';
+  }
+  const renderRows=lines=>lines.map(([k,v])=>Array.isArray(v)?'<h3>'+k+'</h3>'+v.map(flowRow).join(''):row(k,v)).join('');
   H.recordChanges=(a,d)=>{
     const rows=changes(a,d);
     if(rows.length)S.changeLog=[{at:new Date().toLocaleString(),rows},...(S.changeLog||[])].slice(0,5);
@@ -79,7 +99,7 @@
       !r.live?'未知':r.live.mixed?'多条路径':'暂无活跃回包';
     return (p.partial?'<div class="notice amber">仅部分规则可判定，结果仅供参考</div>':'')+renderRows(lines)+row('实际回包路径',live);
   }
-  function addDNSCheck(box,q){
+  function addDNSCheck(box,q,expected){
     if(!H.hasCap('dns_evidence')||!q.includes('.')||/^[.0-9]+$|:/.test(q))return;
     const btn=document.createElement('button'),out=document.createElement('div');
     btn.className='btn sm';btn.textContent='实测 DNS';
@@ -95,7 +115,10 @@
         const via=p?[p.group&&target(d,p.group),p.fallback&&'回落代理',p.pool&&title(d.self_pools,p.pool),p.node&&title(d.self_nodes,p.node),p.exit==='direct'?'直连':'策略节点'].filter(Boolean).join(' → '):
           x.mixed?'多条路径':x.result==='resolved'?'可能命中缓存或连接已结束':'未观察到新增回包';
         out.innerHTML=row('解析结果',x.result==='resolved'?'已解析':x.result==='no_answer'?'未返回地址':'未知')+
-          row('同期 DNS 回包',via)+'<p>只统计本次查询期间的加密 DNS 流量。缓存和并发查询会影响判断。</p>';
+          row('预计 DNS',target(d,expected))+
+          row('同期 DNS 回包',x.incomplete?'连接记录不完整':via)+
+          (p&&typeof x.reused==='boolean'?row('连接记录',x.reused?'已有连接继续收发':'新增连接有回包'):'')+
+          (x.stale_group?row('复查建议','旧解析路径仍有流量'):'')+'<p>只统计本次查询期间的加密 DNS 流量。缓存和并发查询会影响判断。</p>';
         if(['AI','HQ_IP','YOUTUBE','NETFLIX','STREAM'].includes(x.stale_group)){
           const reset=document.createElement('button');
           reset.className='btn sm';reset.textContent='重建此组 DNS 连接';
@@ -134,7 +157,7 @@
       try{
         const d=draft?S.draft:S.saved;
         const r=await H.api.review(q,draft?d:null);
-        if(box.isConnected){box.innerHTML=routeResult(d,r);if(!draft)addDNSCheck(box,q);}
+        if(box.isConnected){box.innerHTML=routeResult(d,r);if(!draft)addDNSCheck(box,q,r.preview?.dns);}
       }catch(e){box.textContent=e.code==='E_BUSY'?window.HomeNetMessages.ERR_ZH.E_BUSY:'查询失败，请检查配置和目标';}
       finally{go.disabled=input.disabled=basis.disabled=false;}
     };
@@ -162,8 +185,8 @@
       const h=info.health,d=S.saved,subs=sub?.available?sub.subs:null;
       const audit=!au||au.error?null:au.pass;
       const lines=[['运行状态',health(st.running)],['路由器内存',st.mem_free_mib==null?'未知':st.mem_free_mib+' MiB'],['安全审计',health(audit)],['服务器在线',S.nezha?.vps?.length?S.nezha.vps.filter(v=>v.status==='online').length+' / '+S.nezha.vps.length:'—'],['上游订阅',subs?subs.reduce((a,s)=>a+s.alive,0)+' / '+subs.reduce((a,s)=>a+s.nodes,0):'未知'],['接管接口',wg?String(Object.keys(wg.managed||{}).length):'未知']];
-      const report={running:st.running,freeMiB:st.mem_free_mib,audit,subscriptions:subs?.length,pools:d.self_pools.length,nodes:d.self_nodes.length,down:h?Object.values(h.nodes).filter(x=>x.alive===false).length:null};
-      let html=renderRows(lines);
+      const report={running:st.running,freeMiB:st.mem_free_mib,audit,subscriptions:subs?.length,pools:d.self_pools.length,nodes:d.self_nodes.length,down:h?.nodes?Object.values(h.nodes).filter(x=>x.alive===false).length:null};
+      let html=renderRows(lines)+H.switchHistory(h);
       if(st.mem_free_mib!=null&&st.mem_free_mib<48)html+='<p class="notice amber">可用内存较低</p>';
       if(!st.running||audit===false)html+='<p class="notice amber">请先检查内核状态和安全审计明细</p>';
       html+='<h3>落地池健康</h3><p class="field-hint">按已保存节点核对内核最近探测。无数据时显示未知，不触发额外测速。</p>';

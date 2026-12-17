@@ -10,7 +10,9 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 )
 
-// LKG cache: $HOMENET_ETC/cache/nezha/state.json and export-<vps_id>.json.
+// State is the sole publication point. A refresh writes an inactive export
+// first. Until state.json is replaced, readers still see the old generation.
+// Unversioned exports are the pre-upgrade layout.
 // Directories 0700, files 0600, atomic replace, a symlink or non-regular
 // entry anywhere on the path is refused (platform helpers use Lstat). The
 // cache holds no credential: the export file is the validated client-side
@@ -41,6 +43,8 @@ type NodeMeta struct {
 
 // ExportMeta describes the cached export of one VPS.
 type ExportMeta struct {
+	Slot              uint8      `json:"slot,omitempty"`
+	Digest            string     `json:"digest,omitempty"`
 	NodesSHA256Prefix string     `json:"nodes_sha256_prefix"`
 	GeneratedAt       string     `json:"generated_at"`
 	FetchedAt         string     `json:"fetched_at"`
@@ -78,7 +82,17 @@ func statePath(etc string) string { return filepath.Join(CacheDir(etc), "state.j
 
 // ExportFile is the cached export of one VPS.
 func ExportFile(etc string, id int) string {
-	return filepath.Join(CacheDir(etc), "export-"+strconv.Itoa(id)+".json")
+	st, _ := LoadState(etc)
+	v, _ := st.Find(id)
+	return exportPath(etc, id, v.Export)
+}
+
+func exportPath(etc string, id int, m *ExportMeta) string {
+	suffix := ""
+	if m != nil && m.Slot != 0 {
+		suffix = "." + strconv.Itoa(int(m.Slot))
+	}
+	return filepath.Join(CacheDir(etc), "export-"+strconv.Itoa(id)+suffix+".json")
 }
 
 // ensureCache creates etc/cache/nezha as 0700 directories (no symlinks).
@@ -113,16 +127,37 @@ func saveState(etc string, st State) error {
 	if err != nil {
 		return err
 	}
+	if len(b) >= maxStateBytes {
+		return errors.New("state too large")
+	}
 	return platform.WritePrivateIfChanged(statePath(etc), append(b, '\n'))
 }
 
 // ReadExport returns the cached, re-validated export of one VPS.
 func ReadExport(etc string, id int) (Export, string, error) {
-	b, err := platform.ReadRegularFile(ExportFile(etc, id), MaxExportBytes)
+	st, err := LoadState(etc)
+	if err != nil {
+		return Export{}, "", err
+	}
+	return st.ReadExport(etc, id)
+}
+
+// Use the same state snapshot for the list and its import availability.
+func (st State) ReadExport(etc string, id int) (Export, string, error) {
+	v, ok := st.Find(id)
+	if ok && v.Export == nil && v.LastOKAt != "" {
+		return Export{}, "", os.ErrNotExist
+	}
+	b, err := platform.ReadRegularFile(exportPath(etc, id, v.Export), MaxExportBytes)
 	if err != nil {
 		return Export{}, "", err
 	}
 	e, reason := ParseExport(b, id)
+	if m := v.Export; reason == "" && m != nil {
+		if m.Slot > 2 || m.Slot != 0 && m.Digest != e.SHA256 || m.NodesSHA256Prefix != "" && m.NodesSHA256Prefix != e.SHA256[:12] || m.GeneratedAt != "" && m.GeneratedAt != e.GeneratedAt {
+			return Export{}, RejectTransport, nil
+		}
+	}
 	return e, reason, nil
 }
 

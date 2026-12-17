@@ -140,12 +140,9 @@ type schema struct {
 
 func (f *field) has(fl uint8) bool { return f.flags&fl != 0 }
 
-func list(key string, flags uint8, lo, hi int, item field) field {
-	return field{key: key, k: kList, flags: flags, a: lo, b: hi, item: &item}
-}
-
 var labelField = field{key: "label", k: kStr, a: maxLabel}
 
+// Literal list descriptors keep the item constraints in static data.
 var airportSchema = schema{fields: []field{
 	{key: "id", k: kID, flags: fReq, a: setAirport},
 	{key: "role", k: kEnum, flags: fReq, enum: Roles},
@@ -173,7 +170,7 @@ var poolSchema = schema{fields: []field{
 	{key: "front_group", k: kMember, a: setFront}, {key: "auto", k: kObj, sub: &autoSchema},
 	{key: "front", k: kEnum, enum: []string{"standard", "low_cost", "low_cost_only", "direct"}},
 	{key: "id", k: kID, flags: fReq, a: setPool},
-	list("members", fReq|fUniq, 0, MaxPoolMember, field{k: kMember, a: setNode}),
+	{key: "members", k: kList, flags: fReq | fUniq, b: MaxPoolMember, item: &field{k: kMember, a: setNode}},
 	{key: "strategy", k: kEnum, enum: PoolStrategies, def: "fallback"},
 	labelField,
 }}
@@ -181,7 +178,7 @@ var poolSchema = schema{fields: []field{
 // A missing policy keeps the original Mihomo selector. Explicit policies
 // must choose their failure behaviour; never infer permission to fall back.
 var mediaExit = schema{fields: []field{
-	list("members", fReq|fUniq, 1, 16, field{k: kStr, a: 32}),
+	{key: "members", k: kList, flags: fReq | fUniq, a: 1, b: 16, item: &field{k: kStr, a: 32}},
 	{key: "fail_closed", k: kBool, flags: fReq},
 	{key: "service_probe", k: kBool},
 }, post: postMediaExit}
@@ -218,7 +215,7 @@ var generalSchema = schema{fields: []field{
 }, post: postGeneral}
 
 var sensitiveGroupSchema = schema{fields: []field{
-	list("pools", fUniq, 0, MaxSelfPools, field{k: kMember, a: setPool}),
+	{key: "pools", k: kList, flags: fUniq, b: MaxSelfPools, item: &field{k: kMember, a: setPool}},
 	{key: "fast_recovery", k: kBool},
 	{key: "fail_closed", k: kBool, def: true},
 	{key: "fallback", k: kEnum, enum: sensitiveFallbk},
@@ -293,8 +290,8 @@ var ruleSchema = schema{fields: []field{
 
 var tunnelSchema = schema{fields: []field{
 	{key: "id", k: kID, flags: fReq},
-	list("cidrs", fReq, 1, MaxTunnelCIDR, field{k: kCIDR, a: 1}),
-	list("fake_ip_filter", fUniq, 0, MaxFakeIP, field{k: kDomain}),
+	{key: "cidrs", k: kList, flags: fReq, a: 1, b: MaxTunnelCIDR, item: &field{k: kCIDR, a: 1}},
+	{key: "fake_ip_filter", k: kList, flags: fUniq, b: MaxFakeIP, item: &field{k: kDomain}},
 	labelField,
 }}
 
@@ -316,16 +313,16 @@ var listenerSchema = schema{fields: []field{
 
 var inboundSchema = schema{fields: []field{
 	{key: "enabled", k: kBool, flags: fReq, def: false},
-	list("lan_allow", fReq, 0, MaxLANAllow, field{k: kCIDR}),
-	list("listeners", fReq, 0, MaxListeners, field{k: kObj, sub: &listenerSchema}),
+	{key: "lan_allow", k: kList, flags: fReq, b: MaxLANAllow, item: &field{k: kCIDR}},
+	{key: "listeners", k: kList, flags: fReq, b: MaxListeners, item: &field{k: kObj, sub: &listenerSchema}},
 }}
 
 var nezhaSchema = schema{fields: []field{
 	{key: "enabled", k: kBool, def: false},
 	{key: "panel_ref", k: kRef, flags: fNull | fNilDef, ref: vault.TypeURL},
 	{key: "pat_ref", k: kRef, flags: fNull | fNilDef, ref: vault.TypeToken},
-	list("vps_whitelist", fUniq, 0, MaxWhitelist, field{k: kInt, a: 1, b: 1<<31 - 1}),
-	list("tools", fUniq|fNullAbs, 0, MaxTools, field{k: kTool}),
+	{key: "vps_whitelist", k: kList, flags: fUniq, b: MaxWhitelist, item: &field{k: kInt, a: 1, b: 1<<31 - 1}},
+	{key: "tools", k: kList, flags: fUniq | fNullAbs, b: MaxTools, item: &field{k: kTool}},
 }}
 
 // docSchema: field order is the processing order (sets are filled before
@@ -334,10 +331,10 @@ var docSchema = schema{fields: []field{
 	{key: "schema_version", k: kSkip},
 	{key: "revision", k: kSkip},
 	// B2: 0 upstream subscriptions (`airports`) is the pure self-hosted mode (rules in postDoc).
-	list("airports", 0, 0, MaxAirports, field{k: kObj, sub: &airportSchema}),
-	list("self_nodes", 0, 0, MaxSelfNodes, field{k: kObj, sub: &nodeSchema}),
+	{key: "airports", k: kList, b: MaxAirports, item: &field{k: kObj, sub: &airportSchema}},
+	{key: "self_nodes", k: kList, b: MaxSelfNodes, item: &field{k: kObj, sub: &nodeSchema}},
 	{key: "front_groups", k: kList, flags: fOmitAbs, b: 8, item: &field{k: kObj, sub: &frontSchema}},
-	list("self_pools", 0, 0, MaxSelfPools, field{k: kObj, sub: &poolSchema}),
+	{key: "self_pools", k: kList, b: MaxSelfPools, item: &field{k: kObj, sub: &poolSchema}},
 	{key: "exit_groups", k: kList, flags: fOmitAbs, b: 8, item: &field{k: kObj, sub: &exitSchema}},
 	{key: "general", k: kObj, flags: fNullAbs | fDefObj, sub: &generalSchema},
 	{key: "sensitive", k: kObj, flags: fNullAbs | fDefObj, sub: &sensitiveSchema},
@@ -345,8 +342,8 @@ var docSchema = schema{fields: []field{
 	// stays absent so existing documents keep their bytes.
 	{key: "rule_sets", k: kList, flags: fOmitAbs, a: 0, b: MaxRuleSets, item: &field{k: kObj, sub: &ruleSetSchema}},
 	{key: "service_routes", k: kObj, sub: &serviceSchema},
-	list("custom_rules", 0, 0, MaxRules, field{k: kObj, sub: &ruleSchema}),
-	list("tunnels", 0, 0, MaxTunnels, field{k: kObj, sub: &tunnelSchema}),
+	{key: "custom_rules", k: kList, b: MaxRules, item: &field{k: kObj, sub: &ruleSchema}},
+	{key: "tunnels", k: kList, b: MaxTunnels, item: &field{k: kObj, sub: &tunnelSchema}},
 	{key: "personal_ref", k: kRef, flags: fNull | fNilDef, ref: vault.TypeDomainList},
 	{key: "inbound", k: kObj, flags: fDefObj, sub: &inboundSchema},
 	{key: "nezha", k: kObj, flags: fNullAbs | fDefObj, sub: &nezhaSchema},

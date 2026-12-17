@@ -384,3 +384,23 @@ func TestBoundFallbackChecksFailureEarly(t *testing.T) {
 		}
 	}
 }
+
+func TestWeakRecoveryOrderUsesExistingGroups(t *testing.T) {
+	d := fixtureDoc()
+	asMap(d["general"])["network_preset"] = "weak"
+	before := dnsText(t, d)
+	for _, key := range []string{"ai", "hq_ip"} {
+		asMap(asMap(d["sensitive"])[key])["fast_recovery"] = true
+	}
+	idx := IndexForReview(d)
+	m := newPlan(d).build()
+	if len(idx.FastFronts) != 0 || len(idx.RecoveryFronts[gStd]) == 0 || dnsText(t, d) != before {
+		t.Fatal("changed core schedule or armed a front")
+	}
+	g := m.groups[m.gidx[gStd]]
+	for i, v := range g.proxies {
+		if idx.RecoveryFronts[gStd][i] != v {
+			t.Fatal("standard order changed")
+		}
+	}
+}

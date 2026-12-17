@@ -62,41 +62,6 @@ func addresses(dev string) []netip.Prefix {
 	return out
 }
 
-// Only show unique fixed IPv4 reservations on this LAN. Never export MAC
-// addresses, leases, router IPs, or arbitrary DHCP options to browsers.
-func reservations(rows map[string]section, lan []netip.Prefix) map[string]string {
-	out := map[string]string{}
-	seen := map[string]bool{}
-	for _, r := range rows {
-		ip := r.get("ip")
-		a, e := netip.ParseAddr(ip)
-		if e != nil || !a.Is4() || !a.IsPrivate() || r.get("ignore") == "1" || r.get("disabled") == "1" || r.get("enabled") == "0" {
-			continue
-		}
-		if seen[ip] {
-			delete(out, ip)
-			continue
-		}
-		seen[ip] = true
-		if len(r.list("mac")) != 1 || r.list("mac")[0] == "*" {
-			continue
-		}
-		local, ok := false, false
-		for _, p := range lan {
-			local = local || p.Addr() == a
-			ok = ok || p.Contains(a)
-		}
-		if !ok || local || len(out) >= 64 {
-			continue
-		}
-		name := r.get("name")
-		if !safeName.MatchString(name) {
-			name = ""
-		}
-		out[ip] = name
-	}
-	return out
-}
 func zoneFor(dev string, rows map[string]section) string {
 	zone := ""
 	deny := func(v string) bool { return v == "DROP" || v == "REJECT" }

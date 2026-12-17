@@ -78,46 +78,54 @@ var cfgMethods = map[string]cfgMethod{
 	"secret_delete": {write: true, run: runSecretDelete, params: map[string]paramSpec{"ref": {kindString, true}}},
 }
 
-// cfgSignatures is the `list` entry of the v4 methods (rpcd blobmsg types:
-// "string" -> string, 0 -> int32, {} -> table).
-func cfgSignatures() map[string]any {
-	return map[string]any{
-		"intent_get": map[string]any{}, "secret_list": map[string]any{},
-		"intent_set":    map[string]any{"base_revision": 0, "intent": map[string]any{}},
-		"secret_set":    map[string]any{"ref": "string", "type": "string", "value": "string", "fields": map[string]any{}},
-		"secret_batch":  map[string]any{"items": []any{}, "rotate": map[string]any{}, "initial": map[string]any{}},
-		"secret_delete": map[string]any{"ref": "string"},
-	}
-}
-
 func isCfgMethod(m string) bool {
 	_, ok := lookupCfg(m)
 	return ok
 }
 
-// lookupCfg finds a method in the configuration table or in the v4 report
-// table (T-C V2-2); both run through callCfg.
+// Use one registry for both dispatch and the advertised rpcd interface.
+// Parameter validation still uses the original typed, closed whitelists.
+var cfgTables = [...]map[string]cfgMethod{
+	cfgMethods, cfgReportMethods, cfgNezhaMethods, cfgWebMethods,
+	cfgAdoptMethods, cfgSubMethods, cfgInboundMethods,
+}
+
 func lookupCfg(m string) (cfgMethod, bool) {
-	if spec, ok := cfgMethods[m]; ok {
-		return spec, true
+	for _, table := range cfgTables {
+		if spec, ok := table[m]; ok {
+			return spec, true
+		}
 	}
-	if spec, ok := cfgReportMethods[m]; ok {
-		return spec, true
+	return cfgMethod{}, false
+}
+
+// rpcd uses example JSON values to advertise blobmsg types. Required and
+// optional fields have the same type and remain distinct in readCfgParams.
+func paramSignature(params map[string]paramSpec) map[string]any {
+	out := make(map[string]any, len(params))
+	for name, p := range params {
+		switch p.kind {
+		case kindString:
+			out[name] = "string"
+		case kindInt:
+			out[name] = 0
+		case kindObject:
+			out[name] = map[string]any{}
+		case kindArray:
+			out[name] = []any{}
+		case kindBool:
+			out[name] = true
+		default:
+			panic("unknown rpcd parameter type")
+		}
 	}
-	if spec, ok := cfgNezhaMethods[m]; ok { // T-C V2-4
-		return spec, true
+	return out
+}
+
+func addCfgSignatures(sig map[string]any, table map[string]cfgMethod) {
+	for method, spec := range table {
+		sig[method] = paramSignature(spec.params)
 	}
-	if spec, ok := cfgWebMethods[m]; ok { // v1.5.0 PR L
-		return spec, true
-	}
-	if spec, ok := cfgAdoptMethods[m]; ok { // v1.6.0 PR C
-		return spec, true
-	}
-	if spec, ok := cfgSubMethods[m]; ok { // v2.1.3
-		return spec, true
-	}
-	spec, ok := cfgInboundMethods[m] // T-C V2-3
-	return spec, ok
 }
 
 // callCfg is the single entry of every v4 method (exit 0 on every result).

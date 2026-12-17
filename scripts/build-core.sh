@@ -12,8 +12,9 @@ export CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOAMD64=v1
 # for other Go versions supported by go.mod.
 case "$(go env GOVERSION)" in
   go1.26.*)
-    # Reduce padding between small x86 handlers. Keep default ELF page alignment.
-    if [ "$arch" = amd64 ]; then ldflags="$ldflags -funcalign=4"; fi
+    # Pack x86 instructions without inter-function padding. Keep v1, the
+    # default ELF page alignment and normal runtime inlining on both targets.
+    if [ "$arch" = amd64 ]; then ldflags="$ldflags -funcalign=1"; fi
     # Avoid duplicating the stack/heap paths for variable-size make.
     # Keep the same variable-make setting on the runtime and these
     # libraries. This avoids another 64 KiB text page on arm64 without

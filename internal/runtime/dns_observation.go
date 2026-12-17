@@ -112,11 +112,19 @@ func ProbeDNS(idx compiler.ReviewIndex, q string, get func(string) []byte) map[s
 			break
 		}
 	}
+	if before == nil {
+		res["incomplete"] = true
+	}
 	if res["result"] != "resolved" || before == nil {
 		return res
 	}
 	after := dnsCounters(&idx, get("/connections"))
+	if after == nil {
+		res["incomplete"] = true
+		return res
+	}
 	var chosen dnsCounter
+	reused := false
 	for id, n := range after {
 		old := before[id]
 		if n.up <= old.up || n.down <= old.down {
@@ -126,9 +134,13 @@ func ProbeDNS(idx compiler.ReviewIndex, q string, get func(string) []byte) map[s
 			res["mixed"] = true
 			return res
 		}
+		if _, ok := before[id]; ok {
+			reused = true
+		}
 		chosen = n
 	}
 	if chosen.path.Exit != "" {
+		res["reused"] = reused
 		res["path"] = chosen.path
 	}
 	if (chosen.fallback || chosen.via != "") && chosen.stale(currentExit(&idx, chosen.path.Group, get)) {
@@ -177,16 +189,30 @@ var dnsID = regexp.MustCompile("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{
 // Recheck the group's choice before closing stale internal DoH transports.
 // Never accept connection IDs over RPC.
 func ReconnectDNS(idx compiler.ReviewIndex, group string, get func(string) []byte, closeOne func(string) bool) (int, bool) {
-	n, ok := reconnect(idx, group, "", get, closeOne)
+	n, ok := reconnect(idx, group, "", get, closeOne, nil)
 	return n, ok && n > 0
 }
 
-func reconnect(idx compiler.ReviewIndex, group, expected string, get func(string) []byte, closeOne func(string) bool) (int, bool) {
+// One bounded snapshot per observation pass. Revalidate each group's live
+// choice on both sides of the read; never cache controller authorization.
+type dnsSnapshot struct {
+	loaded bool
+	rows   map[string]dnsCounter
+}
+
+func reconnect(idx compiler.ReviewIndex, group, expected string, get func(string) []byte, closeOne func(string) bool, snapshot *dnsSnapshot) (int, bool) {
 	now := currentExit(&idx, group, get)
 	if now == "" || expected != "" && now != expected {
 		return 0, false
 	}
-	rows := dnsCounters(&idx, get("/connections"))
+	if snapshot == nil {
+		snapshot = &dnsSnapshot{}
+	}
+	if !snapshot.loaded {
+		snapshot.rows = dnsCounters(&idx, get("/connections"))
+		snapshot.loaded = true
+	}
+	rows := snapshot.rows
 	if rows == nil {
 		return 0, false
 	}

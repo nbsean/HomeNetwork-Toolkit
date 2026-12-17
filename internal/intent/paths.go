@@ -12,19 +12,19 @@ import (
 // after the complete document so that front membership can be checked too.
 var frontSchema = schema{fields: []field{
 	{key: "id", k: kID, flags: fReq, a: setFront}, labelField,
-	list("members", fReq|fUniq, 1, 16, field{k: kStr, a: 32}),
+	{key: "members", k: kList, flags: fReq | fUniq, a: 1, b: 16, item: &field{k: kStr, a: 32}},
 	{key: "fast_recovery", k: kBool},
 	{key: "fallback", k: kEnum, flags: fReq, enum: []string{"reject", "standard", "direct"}},
 }}
 var exitSchema = schema{fields: []field{
 	{key: "id", k: kID, flags: fReq, a: setExit}, labelField,
-	list("members", fReq|fUniq, 1, 16, field{k: kStr, a: 32}),
+	{key: "members", k: kList, flags: fReq | fUniq, a: 1, b: 16, item: &field{k: kStr, a: 32}},
 	{key: "fail_closed", k: kBool, flags: fReq},
 }, post: postMediaExit}
 var autoSchema = schema{fields: []field{
 	{key: "region", k: kEnum, enum: Regions},
 	{key: "mode", k: kEnum, enum: nodeModes},
-	list("exclude", fOmitAbs|fUniq, 0, MaxSelfNodes, field{k: kMember, a: setNode}),
+	{key: "exclude", k: kList, flags: fOmitAbs | fUniq, b: MaxSelfNodes, item: &field{k: kMember, a: setNode}},
 }}
 
 func isFrontRef(x any) bool {

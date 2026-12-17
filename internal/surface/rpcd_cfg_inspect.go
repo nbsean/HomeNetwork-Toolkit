@@ -336,6 +336,10 @@ func reviewMemory(paths platform.Config) bool {
 // Resolve the running controller once, independent of the saved or staged
 // config. Never use a draft, a user-provided endpoint or a CLI shell seam.
 func reviewController(ctx context.Context) (func(string) []byte, func(string) bool) {
+	return controllerAction(ctx, false)
+}
+
+func controllerAction(ctx context.Context, unpin bool) (func(string) []byte, func(string) bool) {
 	unavailable := func(string) []byte { return nil }
 	paths := platform.LoadPaths()
 	enough := func() bool {
@@ -367,10 +371,29 @@ func reviewController(ctx context.Context) (func(string) []byte, func(string) bo
 			if path == "pair" {
 				return controllerBytes(ctx, ep, "/connections", true)
 			}
-			return checkedBody(controllerBytes(ctx, ep, path, false), 2<<20)
+			raw := controllerBytes(ctx, ep, path, false)
+			if strings.HasPrefix(path, "/proxies/") && strings.Contains(path, "/delay?timeout=3500&") {
+				return recoveryBody(raw)
+			}
+			return checkedBody(raw, 2<<20)
 		}, func(id string) bool {
+			if unpin {
+				return enough() && string(controllerRequest(ctx, ep, "/proxies/"+policy.URLQuote(id), false, true)) == "\n204"
+			}
 			return enough() && string(controllerBytes(ctx, ep, "/connections/"+id, false)) == "\n204"
 		}
+}
+
+// Preserve only the core's error category. Neither an upstream body nor
+// a local transport error can be interpreted as a positive delay.
+func recoveryBody(raw []byte) []byte {
+	switch {
+	case bytes.HasSuffix(raw, []byte("\n504")):
+		return []byte("timeout")
+	case bytes.HasSuffix(raw, []byte("\n503")):
+		return []byte("failed")
+	}
+	return checkedBody(raw, 65536)
 }
 
 // RS cannot occur unescaped in JSON. Fail closed on bad framing, and
@@ -391,12 +414,22 @@ func reviewPair(b []byte) ([]byte, []byte) {
 	return checkedBody(conn, 2<<20), checkedBody(rules, 1<<20)
 }
 
-func runDNSReconnect(p map[string]any) map[string]any {
+func runUnpin(p map[string]any) map[string]any        { return mediaAction(p, true) }
+func runDNSReconnect(p map[string]any) map[string]any { return mediaAction(p, false) }
+func mediaAction(p map[string]any, unpin bool) map[string]any {
 	group, _ := p["group"].(string)
 	if p["confirm"] != true || group != "AI" && group != "HQ_IP" && !runtime.MediaTarget(group) {
 		return cfgErr(codeInvalidParam)
 	}
+	if unpin && !runtime.MediaTarget(group) {
+		return cfgErr(codeInvalidParam)
+	}
 	paths := compiler.DefaultPaths()
+	slot, err := platform.LockHeavy(paths.Etc)
+	if err != nil {
+		return cfgErr(codeBusy)
+	}
+	defer slot.Close()
 	md := compiler.DetectMode(paths.Etc)
 	if !md.V4() {
 		return cfgErr(codeValidation)
@@ -407,16 +440,21 @@ func runDNSReconnect(p map[string]any) map[string]any {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	slot, err := platform.LockHeavy(paths.Etc)
-	if err != nil {
-		return cfgErr(codeBusy)
-	}
-	defer slot.Close()
-	get, closeOne := reviewController(ctx)
+	get, closeOne := controllerAction(ctx, unpin)
 	if closeOne == nil {
 		return cfgErr(codeConflict)
 	}
-	count, ok := runtime.ReconnectDNS(compiler.IndexForReview(md.Intent.Doc), group, get, closeOne)
+	idx := compiler.IndexForReview(md.Intent.Doc)
+	if unpin {
+		g, _ := md.Intent.Doc["general"].(map[string]any)
+		m, _ := g["media_exits"].(map[string]any)
+		cfg, _ := m[strings.ToLower(group)].(map[string]any)
+		if !runtime.ReleaseMediaPin(idx, group, cfg, get, closeOne) {
+			return cfgErr(codeConflict)
+		}
+		return map[string]any{"complete": true}
+	}
+	count, ok := runtime.ReconnectDNS(idx, group, get, closeOne)
 	if !ok && count == 0 {
 		return cfgErr(codeConflict)
 	}

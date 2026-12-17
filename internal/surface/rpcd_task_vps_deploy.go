@@ -50,11 +50,10 @@ var vpsRenewParams = map[string]paramSpec{
 	"vps_id": {kindInt, true}, "host": {kindString, false}, "force": {kindBool, false}, "deploy_pat": {kindString, true},
 }
 
-func vpsDeploySignatures() map[string]any {
-	return map[string]any{
-		vpsRenewMethod:    map[string]any{"vps_id": 0, "host": "string", "force": true, "deploy_pat": "string"},                 // B3b
-		vpsDiscoverMethod: map[string]any{"vps_id": 0, "region": "string", "deploy_pat": "string"},                              // v2.2.0
-		vpsNodesMethod:    map[string]any{"vps_id": 0, "action": "string", "options": map[string]any{}, "deploy_pat": "string"}} // v2.3.0
+func addVPSSignatures(sig map[string]any) {
+	sig[vpsRenewMethod] = paramSignature(vpsRenewParams)
+	sig[vpsDiscoverMethod] = paramSignature(vpsDiscoverParams)
+	sig[vpsNodesMethod] = paramSignature(vpsNodesParams)
 }
 
 // callVPSTask is the shared rpcd entry of the VPS task methods.

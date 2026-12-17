@@ -739,13 +739,24 @@ func landingSelection(idx *compiler.ReviewIndex, group, pool string, p *proxySta
 	if readProxy(get, pool, p) != nil {
 		return false, false
 	}
-	if p.Fixed != "" || (!strings.EqualFold(p.Type, "fallback") && !strings.EqualFold(p.Type, "URLTest")) || len(p.All) != len(idx.Members[id]) || !slices.Contains(p.All, p.Now) || idx.Fronts[p.Now] != group {
+	if p.Fixed != "" || len(p.All) != len(idx.Members[id]) {
 		return false, true
 	}
-	for i, name := range p.All {
-		if idx.Nodes[name] == "" || idx.Nodes[name] != idx.Members[id][i] || idx.Variants[id] != nil && idx.Variants[id][idx.Nodes[name]] != name {
-			return false, false
+	// A single verified member is unambiguous even when Smart reports
+	// a virtual choice. Never guess which path a multi-member group took.
+	if strings.EqualFold(p.Type, "smart") {
+		if len(p.All) != 1 || p.Alive == nil || p.Now != p.All[0] && !smartMarker(p) {
+			return false, true
 		}
+		p.Now = p.All[0]
+	} else if !strings.EqualFold(p.Type, "fallback") && !strings.EqualFold(p.Type, "URLTest") {
+		return false, true
+	}
+	if !slices.Contains(p.All, p.Now) || idx.Fronts[p.Now] != group {
+		return false, true
+	}
+	if !poolMatches(idx, pool, p) {
+		return false, false
 	}
 	return true, true
 }
@@ -770,7 +781,12 @@ func stalledLanding(idx *compiler.ReviewIndex, group string, get func(string) []
 		if readProxy(get, p.Now, &l) != nil {
 			return "", "", progress{}, false
 		}
-		if l.Alive != nil && !*l.Alive && len(l.History) > 0 && l.History[len(l.History)-1].Delay == 0 {
+		// A Smart group can stay healthy while our independent check
+		// has just marked its only member down. Only carry that verified
+		// failure through to front confirmation. A stale member history
+		// alone must not start an outage or choose a different member.
+		confirm := watch != nil && watch.Tried == 1 && watch.Suspect == idx.Nodes[p.Now]
+		if (confirm || !strings.EqualFold(p.Type, "smart")) && l.Alive != nil && !*l.Alive && len(l.History) > 0 && l.History[len(l.History)-1].Delay == 0 {
 			return p.Now, "", progress{}, true
 		}
 		if streams != nil && p.Alive != nil && *p.Alive && l.Alive != nil && *l.Alive {

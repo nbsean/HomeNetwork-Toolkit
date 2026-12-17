@@ -56,6 +56,7 @@
 					"access_manage",
 					"network_review",
 					"dns_reconnect",
+					"media_unpin",
 					"nezha_import",
 					"task_start_acme_renew",
 					"web_config_set",

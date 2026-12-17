@@ -52,11 +52,15 @@ FAKE="${HOMENET_NODES_FAKE:-}"
 
 # ---- dependencies: install on Debian / Ubuntu, otherwise list and exit 10
 need_cmds="python3 ip ss openssl"
+# A fixture must never install packages on the host. Socket ownership is
+# simulated only in the explicitly isolated node-manager test mode.
+if [ "$FAKE" = 1 ] && [ -n "$R" ]; then need_cmds="python3 ip openssl"; fi
 missing=""
 for c in $need_cmds; do command -v "$c" >/dev/null 2>&1 || missing="$missing $c"; done
 py_ok() { python3 -c 'import sys, base64, fcntl, hashlib, json, os, re, secrets, shutil, signal, subprocess, time, uuid; sys.exit(sys.version_info < (3, 7))' 2>/dev/null; }
 if command -v python3 >/dev/null 2>&1 && ! py_ok; then missing="$missing python3>=3.7"; fi
 if [ -n "$missing" ]; then
+	[ "$FAKE" != 1 ] || { echo "homenet-nodes: missing_dependency$missing" >&2; exit 10; }
 	os_id=$(sed -n 's/^ID="\{0,1\}\([a-z]*\)"\{0,1\}$/\1/p' "${HOMENET_OS_RELEASE:-/etc/os-release}" 2>/dev/null)
 	case "$os_id" in
 	debian|ubuntu)
@@ -87,7 +91,7 @@ if [ "$FAKE" != 1 ] && ! command -v docker >/dev/null 2>&1 && [ "$(id -u)" = 0 ]
 	esac
 fi
 export INSTALL_DOCKER
-for c in python3 ip ss openssl; do command -v "$c" >/dev/null 2>&1 || { echo "homenet-nodes: missing_dependency $c" >&2; exit 10; }; done
+for c in $need_cmds; do command -v "$c" >/dev/null 2>&1 || { echo "homenet-nodes: missing_dependency $c" >&2; exit 10; }; done
 py_ok || { echo "homenet-nodes: missing_dependency python3>=3.7" >&2; exit 10; }
 
 exec python3 - "$R" "$@" <<'PY'
@@ -390,7 +394,7 @@ def tls_pair(n, d, own=True):
     own=False (hysteria2): never the own-domain pair; the client pins the self-signed leaf."""
     host = n.get("host") or n.get("sni") or ""
     if own and host and os.path.exists(TLS_DIR + "/" + host + ".crt") and os.path.exists(TLS_DIR + "/" + host + ".key"):
-        # own-domain pair: read in place (bind mount of TLS_DIR), so acme-renew.sh
+        # The host reads the original paths. Docker sees a per-domain view so acme-renew.sh
         # renewals reach the node; the container carries homenet.cert=<host>
         n["cert"], n["cert_host"] = "own", host
         n.pop("pin", None)
@@ -453,17 +457,65 @@ def container(n):
     return "hn-" + n["name"].replace("_", "-")
 
 
+def tls_scope(host):
+    """Only the requested domain is mounted. Keep the directory inode stable
+    across renewals. The active relative symlink switches both files together."""
+    if not host_ok(host) or os.path.islink(TLS_DIR):
+        raise ValueError("invalid certificate scope")
+    base = TLS_DIR + "-scoped"
+    scope = base + "/" + host
+    for directory in (base, scope):
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        if os.path.islink(directory) or os.stat(directory).st_mode & 0o077:
+            raise ValueError("unsafe certificate directory")
+    # Preserve the file names in already rendered configs on container recreation.
+    aliases = {host + ext: "current/tls" + ext for ext in (".crt", ".key")}
+    if set(os.listdir(scope)) - {"a", "b", "current", ".next"} - set(aliases):
+        raise ValueError("unexpected files in certificate scope")
+    current = scope + "/current"
+    slot = "b" if os.path.islink(current) and os.readlink(current) == "a" else "a"
+    for side in ("a", "b"):
+        folder = scope + "/" + side
+        if os.path.lexists(folder) and (os.path.islink(folder) or set(os.listdir(folder)) - {"tls.crt", "tls.key"}):
+            raise ValueError("invalid certificate slot")
+    for name, target in aliases.items():
+        alias = scope + "/" + name
+        if not os.path.lexists(alias):
+            os.symlink(target, alias)
+        elif not os.path.islink(alias) or os.readlink(alias) != target:
+            raise ValueError("invalid certificate alias")
+    dest = scope + "/" + slot
+    os.makedirs(dest, mode=0o700, exist_ok=True)
+    for ext in (".key", ".crt"):
+        src, dst = TLS_DIR + "/" + host + ext, dest + "/tls" + ext
+        if not os.path.isfile(src) or os.path.islink(src):
+            raise ValueError("unsafe certificate")
+        if os.path.lexists(dst):
+            os.unlink(dst)
+        os.link(src, dst)
+    switch = scope + "/.next"
+    if os.path.lexists(switch):
+        os.unlink(switch)
+    os.symlink(slot, switch)
+    os.replace(switch, current)
+    return scope
+
+
 def start_node(n, image=None):
     """start the node; False when the start itself failed (the caller rolls back)"""
     if is_host(n):
         return start_host(n)
     img = image or IMAGES[ENGINE[n["proto"]]]
     name = container(n)
-    run(["docker", "rm", "-f", name])
     argv = ["docker", "run", "-d", "--name", name, "--restart", "unless-stopped", "--network", "host",
             "--user", "0", "--label", "homenet.node=" + n["name"], "-v", node_dir(n) + ":/etc/hn:ro"]
     if n.get("cert") == "own" and n.get("cert_host"):
-        argv += ["--label", "homenet.cert=" + n["cert_host"], "-v", TLS_DIR + ":/etc/hn-tls:ro"]
+        try:
+            scope = tls_scope(n["cert_host"])
+        except (OSError, ValueError):
+            return False
+        argv += ["--label", "homenet.cert=" + n["cert_host"], "-v", scope + ":/etc/hn-tls:ro"]
+    run(["docker", "rm", "-f", name])
     argv.append(img)
     argv += ["run", "-c", "/etc/hn/config.json"]
     rc, _ = run(argv)
@@ -1382,8 +1434,9 @@ def write_export(st, vps_id):
     if not nodes:
         try:
             os.unlink(EXPORT)
-        except OSError:
+        except FileNotFoundError:
             pass
+        write_status(st, vps_id, "empty")
         return 0
     canon = json.dumps(nodes, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     doc = {"schema": "homenet.node-export", "version": 1, "vps_id": int(vps_id),
@@ -1394,6 +1447,7 @@ def write_export(st, vps_id):
     if any(m in low for m in ("-----begin", "private", "privkey", "certificate", "fullchain", '"key"')):
         die("export would carry private material; not written")
     atomic_write(EXPORT, text)
+    write_status(st, vps_id, doc["nodes_sha256"])
     return len(nodes)
 
 
@@ -1578,10 +1632,12 @@ def status_groups(st):
     return out
 
 
-def write_status(st, vps_id):
+def write_status(st, vps_id, digest=None):
     doc = {"schema": "homenet.node-status", "version": 2, "vps_id": int(vps_id),
            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "front_port": st["front_port"],
            "firewall": fw_kind(), "images": VERSIONS, "nodes": status_nodes(st), "groups": status_groups(st), "forms": forms()}
+    if digest:
+        doc["export_sha256"] = digest
     text = json.dumps(doc, indent=1, sort_keys=True) + "\n"
     low = text.lower()
     for n in st["nodes"]:
@@ -1657,7 +1713,6 @@ def undo_new(st, n):
         n["cleanup"] = "failed"
         save_state(st)
         try:     # v2.4.0: published now, so a plain pull shows the node and its "remove"
-            write_status(st, VPS_ID[0])
             say("exported", write_export(st, VPS_ID[0]))
         except SystemExit:
             pass
@@ -1692,7 +1747,6 @@ def apply_nodes(st, vps_id, changed, before_ports):
     fw_sync(st, before_ports)
     for port, proto in sorted(ports_in_use(st) - before_ports):
         say("cloud_firewall_hint", "%d/%s" % (port, proto))
-    write_status(st, vps_id)
     say("exported", write_export(st, vps_id))
 
 
@@ -2001,7 +2055,6 @@ def act_remove(st, o, vps_id):
     for m in g["members"]:
         say("removed", m)
     say("note", "disabled, nothing deleted; restore starts it again")
-    write_status(st, vps_id)
     say("exported", write_export(st, vps_id))
 
 
@@ -2197,7 +2250,6 @@ def act_list(st, vps_id):
     fw_retry(ports_in_use(st))
     for x in status_nodes(st):
         say("node", x["name"], x["protocol"], x["port"], x["source"], x["state"])
-    write_status(st, vps_id)
     say("exported", write_export(st, vps_id))
 
 

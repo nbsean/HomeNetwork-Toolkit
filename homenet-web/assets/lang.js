@@ -49,6 +49,8 @@
      run is an exact key and every other word a number ("已运行 1 天 2 小时").
      Otherwise null (unchanged): user labels such as "QA 节点 1" stay as typed. */
   function word(k) {
+    // A translation can also be requested directly, before a language switch.
+    if (typeof EN === 'function') EN = EN();
     if (has(k)) return EN[k];
     const sp = [];
     for (let i = 0; i < k.length; i++) if (k[i] === ' ') sp.push(i);
@@ -143,5 +145,5 @@
     return lang;
   }
 
-  g.HomeNetI18n = { segments, keysOf, tr, setLang, lang: () => lang, setDict: (d) => { EN = d; } };
+  g.HomeNetI18n = { segments, keysOf, tr, setLang, lang: () => lang, setDict: (d) => { EN = d; }, deferDict: (load) => { EN = load; } };
 })(typeof window !== 'undefined' ? window : globalThis);

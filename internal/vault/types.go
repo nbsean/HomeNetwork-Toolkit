@@ -311,8 +311,9 @@ func checkDomainList(raw string) (string, ValidationErrors) {
 	return strings.Join(out, "\n"), errs
 }
 
-// fieldRule: required flag, check, and the code reported when it fails.
+// fieldRule describes one allowed field and its validation failure.
 type fieldRule struct {
+	name string
 	req  bool
 	ok   func(string) bool
 	code string
@@ -324,28 +325,6 @@ func isCert(s string) bool {
 func isKey(s string) bool {
 	return pemBlocksOK(s, func(t string) bool { return t == "PRIVATE KEY" || t == "EC PRIVATE KEY" || t == "RSA PRIVATE KEY" }, true)
 }
-
-var (
-	ruleServer = fieldRule{true, ValidHost, CodePattern}
-	rulePort   = fieldRule{true, validPort, CodePattern}
-	ruleSNI    = fieldRule{false, ValidDomain, CodePattern}
-	ruleFP     = fieldRule{false, func(s string) bool { return nodeFingerprints[s] }, CodePattern}
-	ruleProto  = fieldRule{true, func(string) bool { return true }, CodePattern}
-	rulePW     = fieldRule{true, func(s string) bool { return len(s) <= 256 }, CodePattern}
-	// rulePin: hysteria2 certificate pin, sha256 of the leaf DER as 64
-	// lowercase hex digits without colons (the only accepted spelling).
-	rulePin = fieldRule{true, isPin, CodePattern}
-	// ruleCAPin (v1.3 B3): optional ca_sha256 of a vless-ws-tls / anytls
-	// node, the same spelling: sha256 of the DER of a certificate the server
-	// presents in its TLS chain, normally an intermediate CA (emitted as the
-	// Mihomo TLS `fingerprint`; semantics and core gate in compiler
-	// XHTTPMinCore). Not accepted on hysteria2 (its `fingerprint` already is
-	// the required pin) or vless-reality (no certificate chain): unknown_key.
-	ruleCAPin = fieldRule{false, isPin, CodePattern}
-	// ruleMbps: optional up/down bandwidth, a canonical integer Mbps in
-	// 1..65535 (the port range check is reused on purpose).
-	ruleMbps = fieldRule{false, validPort, CodeRange}
-)
 
 func isPin(s string) bool {
 	if len(s) != 64 {
@@ -359,48 +338,97 @@ func isPin(s string) bool {
 	return true
 }
 
-// fieldSpecs is the closed field table per structured type (node by
-// protocol). pem_pair only checks PEM block types (no certificate parsing):
-// cert is one or more CERTIFICATE blocks, key exactly one private key block.
-var fieldSpecs = map[string]map[string]fieldRule{
-	"vless-reality": {"protocol": ruleProto, "server": ruleServer, "port": rulePort, "sni": ruleSNI, "fingerprint": ruleFP,
-		"uuid":       {true, reNodeUUID.MatchString, CodePattern},
-		"public_key": {true, rePubKey.MatchString, CodePattern},
-		"short_id":   {false, reShortID.MatchString, CodePattern},
-		"flow":       {false, func(s string) bool { return s == "xtls-rprx-vision" }, CodePattern},
-		// v2.2.0: X25519MLKEM768 key share (mihomo support-x25519mlkem768).
-		// Absent = on: Xray >= 26.9.8 REALITY servers refuse a ClientHello
-		// without it; "off" only for very old servers (Xray 1.8.x).
-		"mlkem": {false, func(s string) bool { return s == "on" || s == "off" }, CodeEnum}},
-	"anytls": {"protocol": ruleProto, "server": ruleServer, "port": rulePort, "sni": ruleSNI, "fingerprint": ruleFP, "password": rulePW,
-		"ca_sha256": ruleCAPin},
-	// hysteria2 is closed: no skip-cert-verify / insecure / obfs / obfs-password / ports.
-	"hysteria2": {"protocol": ruleProto, "server": ruleServer, "port": rulePort, "sni": ruleSNI, "fingerprint": rulePin,
-		"password": rulePW, "up": ruleMbps, "down": ruleMbps},
-	// vless-ws-tls (v1.3 B2): server is the address dialled (CDN / own
-	// domain), host the HTTP Host and default TLS name, sni an optional
-	// other TLS name; closed: no skip-cert-verify / insecure / flow.
-	"vless-ws-tls": {"protocol": ruleProto, "server": ruleServer, "port": rulePort, "sni": ruleSNI, "fingerprint": ruleFP,
-		"uuid":      {true, reNodeUUID.MatchString, CodePattern},
-		"host":      {true, ValidDomain, CodePattern},
-		"path":      {true, ValidWSPath, CodePattern},
-		"transport": {true, func(s string) bool { return s == "ws" || s == "xhttp" }, CodeEnum},
-		"ca_sha256": ruleCAPin},
-	// vmess (v1.6.0 PR V, self-hosted nodes adopted from an existing
-	// router): AEAD only (alterId 0, not a field), transport tcp / http
-	// (HTTP/1.1 obfuscation) / ws; optional TLS with sni; never
-	// skip-cert-verify. path / host / sni cross-checks in checkVmess.
-	"vmess": {"protocol": ruleProto, "server": ruleServer, "port": rulePort, "sni": ruleSNI,
-		"uuid":    {true, reNodeUUID.MatchString, CodePattern},
-		"network": {true, func(s string) bool { return s == "tcp" || s == "http" || s == "ws" }, CodeEnum},
-		"path":    {false, ValidWSPath, CodePattern},
-		"host":    {false, ValidDomain, CodePattern},
-		"tls":     {false, func(s string) bool { return s == "true" || s == "false" }, CodePattern},
-		"cipher": {false, func(s string) bool {
+// Each closed list is declared in validation order (checked by tests).
+// At most ten entries: avoid building a map and sorting its keys for every
+// credential. Unknown input keys still produce errors in sorted order.
+type fieldRules []fieldRule
+
+func (rules fieldRules) has(name string) bool {
+	for i := range rules {
+		if rules[i].name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func validFingerprint(s string) bool { return nodeFingerprints[s] }
+func validPassword(s string) bool    { return len(s) <= 256 }
+func validUUID(s string) bool        { return reNodeUUID.MatchString(s) }
+func knownProtocol(string) bool      { return true } // already checked by fieldSpecs lookup
+
+// ca_sha256 pins a certificate in the server chain and is optional on
+// anytls and vless-ws-tls only. Hysteria2 requires a leaf fingerprint.
+// PEM pairs only check the PEM block types, not certificate contents.
+var fieldSpecs = map[string]fieldRules{
+	"vless-reality": {
+		{"fingerprint", false, validFingerprint, CodePattern},
+		{"flow", false, func(s string) bool { return s == "xtls-rprx-vision" }, CodePattern},
+		// Absent means on. "off" is for older Xray servers.
+		{"mlkem", false, func(s string) bool { return s == "on" || s == "off" }, CodeEnum},
+		{"port", true, validPort, CodePattern},
+		{"protocol", true, knownProtocol, CodePattern},
+		{"public_key", true, func(s string) bool { return rePubKey.MatchString(s) }, CodePattern},
+		{"server", true, ValidHost, CodePattern},
+		{"short_id", false, func(s string) bool { return reShortID.MatchString(s) }, CodePattern},
+		{"sni", false, ValidDomain, CodePattern},
+		{"uuid", true, validUUID, CodePattern},
+	},
+	"anytls": {
+		{"ca_sha256", false, isPin, CodePattern},
+		{"fingerprint", false, validFingerprint, CodePattern},
+		{"password", true, validPassword, CodePattern},
+		{"port", true, validPort, CodePattern},
+		{"protocol", true, knownProtocol, CodePattern},
+		{"server", true, ValidHost, CodePattern},
+		{"sni", false, ValidDomain, CodePattern},
+	},
+	"hysteria2": {
+		// Up and down use the canonical integer range 1..65535 Mbps.
+		{"down", false, validPort, CodeRange},
+		{"fingerprint", true, isPin, CodePattern},
+		{"password", true, validPassword, CodePattern},
+		{"port", true, validPort, CodePattern},
+		{"protocol", true, knownProtocol, CodePattern},
+		{"server", true, ValidHost, CodePattern},
+		{"sni", false, ValidDomain, CodePattern},
+		{"up", false, validPort, CodeRange},
+	},
+	"vless-ws-tls": {
+		{"ca_sha256", false, isPin, CodePattern},
+		{"fingerprint", false, validFingerprint, CodePattern},
+		{"host", true, ValidDomain, CodePattern},
+		{"path", true, ValidWSPath, CodePattern},
+		{"port", true, validPort, CodePattern},
+		{"protocol", true, knownProtocol, CodePattern},
+		{"server", true, ValidHost, CodePattern},
+		{"sni", false, ValidDomain, CodePattern},
+		{"transport", true, func(s string) bool { return s == "ws" || s == "xhttp" }, CodeEnum},
+		{"uuid", true, validUUID, CodePattern},
+	},
+	// AEAD only. checkVmess checks the path, host and TLS dependencies.
+	"vmess": {
+		{"cipher", false, func(s string) bool {
 			return s == "auto" || s == "aes-128-gcm" || s == "chacha20-poly1305" || s == "none"
-		}, CodeEnum}},
-	TypeEndpoint: {"host": {true, ValidHost, CodePattern}, "external_port": {false, validPort, CodeRange}},
-	TypePEMPair:  {"cert": {true, isCert, CodePattern}, "key": {true, isKey, CodePattern}},
+		}, CodeEnum},
+		{"host", false, ValidDomain, CodePattern},
+		{"network", true, func(s string) bool { return s == "tcp" || s == "http" || s == "ws" }, CodeEnum},
+		{"path", false, ValidWSPath, CodePattern},
+		{"port", true, validPort, CodePattern},
+		{"protocol", true, knownProtocol, CodePattern},
+		{"server", true, ValidHost, CodePattern},
+		{"sni", false, ValidDomain, CodePattern},
+		{"tls", false, func(s string) bool { return s == "true" || s == "false" }, CodePattern},
+		{"uuid", true, validUUID, CodePattern},
+	},
+	TypeEndpoint: {
+		{"external_port", false, validPort, CodeRange},
+		{"host", true, ValidHost, CodePattern},
+	},
+	TypePEMPair: {
+		{"cert", true, isCert, CodePattern},
+		{"key", true, isKey, CodePattern},
+	},
 }
 
 func checkFields(typ string, f map[string]string) ValidationErrors {
@@ -421,17 +449,13 @@ func checkFields(typ string, f map[string]string) ValidationErrors {
 	spec := fieldSpecs[key]
 	var errs ValidationErrors
 	for _, k := range sortedKeys(f) {
-		if _, ok := spec[k]; !ok {
+		if !spec.has(k) {
 			errs = append(errs, FieldError{Path: "fields." + safeKey(k), Code: CodeUnknownKey})
 		}
 	}
-	names := make([]string, 0, len(spec))
-	for k := range spec {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	for _, k := range names {
-		r, v := spec[k], f[k]
+	for i := range spec {
+		r := &spec[i]
+		k, v := r.name, f[r.name]
 		switch {
 		case v == "" && r.req:
 			errs = append(errs, FieldError{Path: "fields." + k, Code: CodeRequired})
@@ -469,7 +493,7 @@ func checkVmess(f map[string]string) ValidationErrors {
 func CAPinProtocols() []string {
 	var ps []string
 	for p, spec := range fieldSpecs {
-		if _, ok := spec["ca_sha256"]; ok {
+		if spec.has("ca_sha256") {
 			ps = append(ps, p)
 		}
 	}

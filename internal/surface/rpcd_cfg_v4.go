@@ -14,11 +14,6 @@ var cfgReportMethods = map[string]cfgMethod{
 	"render_report": {params: map[string]paramSpec{"task_id": {kindString, false}}, run: runRenderReport},
 }
 
-// reportSignatures is the `list` entry of the report methods.
-func reportSignatures() map[string]any {
-	return map[string]any{"audit_v4": map[string]any{}, "render_report": map[string]any{"task_id": "string"}}
-}
-
 func runAuditV4(_ map[string]any) map[string]any {
 	return compiler.Audit(compiler.DefaultPaths())
 }

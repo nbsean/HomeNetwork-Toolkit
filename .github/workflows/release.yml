@@ -17,6 +17,10 @@ on:
       - 'scripts/release-build.sh'
       - 'scripts/build-core.sh'
       - 'scripts/audit-release.py'
+      - 'scripts/release-metrics.py'
+      - 'internal/platform/release_sample.go'
+      - 'internal/compiler/release_sample_linux_test.go'
+      - 'VERSION'
       - 'packaging/homenet-access/**'
       - 'cmd/homenet-access/**'
   workflow_dispatch:
@@ -64,7 +68,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'pull_request' && github.sha || format('refs/tags/{0}', steps.ref.outputs.tag) }}
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
 
       # homenet-access reads VERSION directly. The other three packages
@@ -139,6 +143,55 @@ jobs:
             grep -q '^-' A/out/changes.txt || { echo "Missing release notes for $version"; exit 1; }
           fi
           grep -q 'all modules verified' A/out/mod-verify.txt
+
+      # Keep timings out of the reproducible asset directory. No previous
+      # release downloads. Rebuild the nearest earlier stable tag offline.
+      - name: Compare release sizes, memory and performance
+        id: measurement
+        if: hashFiles('scripts/release-metrics.py') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=$(python3 scripts/release-metrics.py --base-tag)
+          t="$RUNNER_TEMP"
+          mkdir -p "$t/metrics" "$t/previous"
+          # Write only as the runner that owns the output directories. Keep
+          # source and module inputs read-only and both containers offline.
+          runner=(--user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/go-build)
+          options=()
+          if [ -n "$base" ]; then
+            git archive --format=tar -o "$t/previous.tar" "refs/tags/$base"
+            sde=$(git log -1 --format=%ct "refs/tags/$base")
+            if docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+                "${runner[@]}" \
+                -v "$t/previous.tar:/previous.tar:ro" -v "$t/previous:/out" -v "$t/gomod:/gomod:ro" \
+                -e GOMODCACHE=/gomod -e "SDE=$sde" "$IMAGE" sh -ec '
+                  mkdir /tmp/src; cd /tmp/src; tar xf /previous.tar
+                  sh scripts/release-build.sh /tmp/src /out "$SDE"
+                  python3 scripts/audit-release.py --local /out' > "$t/previous.log" 2>&1; then
+              test -f "$t/previous/homenet-web_${base#v}-1_all.ipk"
+              options=(--previous /previous)
+            else
+              echo "::warning::Cannot rebuild $base offline. Only the current measurements are available."
+            fi
+          fi
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            "${runner[@]}" \
+            -v "$t/s:/src:ro" -v "$t/A/out:/current:ro" -v "$t/previous:/previous:ro" \
+            -v "$t/gomod:/gomod:ro" -v "$t/metrics:/metrics" -e GOMODCACHE=/gomod -w /src "$IMAGE" \
+            python3 scripts/release-metrics.py --current /current --output /metrics "${options[@]}"
+          cat "$t/metrics/metrics.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep release measurements separate from public assets
+        if: steps.measurement.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: measurements-${{ steps.ref.outputs.tag }}
+          path: |
+            ${{ runner.temp }}/metrics/metrics.json
+            ${{ runner.temp }}/metrics/metrics.md
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Compare with the published release
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.compare == 'true'

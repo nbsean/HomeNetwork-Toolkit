@@ -25,13 +25,6 @@ var cfgNezhaMethods = map[string]cfgMethod{
 		"vps_id": {kindInt, true}, "nodes": {kindArray, false}, "source": {kindString, false}}}, // v2.2.0: + source
 }
 
-func nezhaSignatures() map[string]any {
-	return map[string]any{
-		"nezha_status": map[string]any{},
-		"nezha_import": map[string]any{"vps_id": 0, "nodes": []any{}, "source": "string"},
-	}
-}
-
 // All imports (including automated imports) use the same durable pair.
 var saveNodePair = (*cfgTx).saveIntentPair
 
@@ -94,7 +87,7 @@ func vpsStatus(st nezha.State, id int, doc map[string]any) map[string]any {
 	if !ok {
 		e = nezha.VPS{VPSID: id, Status: nezha.StatusUnknown, Reason: "never_pulled"}
 	}
-	full, reject, err := nezha.ReadExport(cfgDir(), id)
+	full, reject, err := st.ReadExport(cfgDir(), id)
 	var export, disc *nezha.Export
 	if err == nil && reject == "" {
 		export = &full
@@ -105,7 +98,7 @@ func vpsStatus(st nezha.State, id int, doc map[string]any) map[string]any {
 	return map[string]any{
 		"vps_id": id, "status": e.Status, "reason": nullable(e.Reason),
 		"last_pull_at": nullable(e.LastPullAt), "last_ok_at": nullable(e.LastOKAt),
-		"export_available": err == nil && reject == "", "export_reject": nullable(e.Reject), "export": exportView(id, e.Export, doc, export),
+		"export_fresh": e.ExportFresh, "export_available": err == nil && reject == "", "export_reject": nullable(e.Reject), "export": exportView(id, e.Export, doc, export),
 		"discovered": discoveredMeta(id, doc, disc),             // v2.2.0
 		"nodes":      nodesView(id, e.Nodes, doc, export, disc), // v2.3.0: every node of the VPS (no credential)
 	}

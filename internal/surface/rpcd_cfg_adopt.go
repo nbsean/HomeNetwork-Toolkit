@@ -24,10 +24,6 @@ var cfgAdoptMethods = map[string]cfgMethod{
 	"adopt_preview": {params: map[string]paramSpec{}, run: runAdoptPreview},
 }
 
-func adoptSignatures() map[string]any {
-	return map[string]any{"adopt_preview": map[string]any{}}
-}
-
 // adoptUCIKeys are the openclash.config keys the preview reads (the managed
 // set plus the invariants and the custom DNS switch).
 func adoptUCIKeys() []string {
