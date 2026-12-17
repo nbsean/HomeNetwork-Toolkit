@@ -29,7 +29,7 @@ curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetw
 # 1. 预演：确认解析出的版本、架构与下载清单
 sh install-openwrt.sh --dry-run
 
-# 2. 正式安装（可选：--version v4.5.0 / --proxy openclash / --no-luci）
+# 2. 正式安装（可选：--version v4.6.0 / --proxy openclash / --no-luci）
 # 若路由器直连 GitHub 不通且本机已运行 OpenClash，脚本会自动回退走本机代理端口（支持 UCI 认证）
 sh install-openwrt.sh
 ```
@@ -41,6 +41,8 @@ sh install-openwrt.sh
 正式安装前会检查可用内存和可写空间，按包内声明的安装体积加上 2 MiB 余量预留，不抵扣可能位于只读固件中的旧程序。先做依赖预演，安装后再核对版本、RPC、已启用的 Web 和接管状态。未通过时检查输出，不要重复强装。
 
 升级已有设备时可加 `--protect /mnt/private`，指定管理员独占、空间充足、不会通过网络共享的持久目录。该选项会按当前设备已安装的版本取回并校验旧包，另存配置和恢复说明。恢复目录权限为 0700，可能包含私密凭据，不能上传。旧包无法核验时停止升级。若安装或后检失败，先检查恢复目录内的 RECOVER.txt，保留现场；脚本不会自动强制降级或覆盖当前配置。确认升级稳定后请妥善保存或清理恢复集。
+
+如果当前安装的是没有线上附件的本地验收包，可同时指定 `--protect /mnt/private --previous /mnt/verified-old <清单的SHA256>`。旧包目录中应有原始 `sha256sums` 和全部已装组件对应的原始 IPK。最后一个参数填写可信构建记录中事先留存的清单摘要（64 位小写十六进制）。不要仅根据待安装机器上收到的文件推断可信摘要。安装器会核对清单、软件包摘要、包名、版本、架构、已安装文件、链接和安装脚本。任何一项不符时停止，不会改用未核实的旧包。此选项只指定恢复材料，新包仍按目标版本下载校验。
 
 安装脚本会在写入前检查包版本。若设备上已有更高的修订号，或相同版本的程序文件与下载包不同，脚本会停止并保留原安装。使用过候选包时，请核对完整版本号（含末尾修订号）并使用更高修订号的配套包。不要强制覆盖。
 
@@ -56,7 +58,7 @@ sh install-openwrt.sh
 (
   set -eu
   ARCH=aarch64_cortex-a53
-  set -- "homenet_4.5.0-1_${ARCH}.ipk" homenet-web_4.5.0-1_all.ipk luci-app-homenet_4.5.0-1_all.ipk
+  set -- "homenet_4.6.0-1_${ARCH}.ipk" homenet-web_4.6.0-1_all.ipk luci-app-homenet_4.6.0-1_all.ipk
   for pkg do
     hash=$(awk -v name="$pkg" '$2 == name { n++; h=$1 } END { if (n != 1) exit 1; print h }' sha256sums)
     printf '%s  %s\n' "$hash" "$pkg" | sha256sum -c -
@@ -100,9 +102,10 @@ homenet tidy                # 只预览规则整理，确认后用 homenet tidy 
 ## 5. 升级注意事项
 
 ::: danger 切勿使用 `--force-*`
-升级软件包时直接执行 `opkg install` 同时升级三个包，**不要**加任何 `--force-*` 参数；若遇到依赖报错，请确认 `homenet-web`（需 `homenet >= 4.0.0`）与后端版本匹配。
+推荐使用上文的[受保护升级](#受保护升级)。手动使用 `opkg install` 前请先检查空间和备份。一次安装同一版本的所有已用组件，遇到依赖报错时先核对包版本。
 :::
 
+- **弱网预设**下，升级到 v4.6.0 后，高质量 IP 和 AI 专用组中已勾选的「快速恢复」会开始生效。未勾选或没有该字段的组仍关闭。两组分别保留原来的回落或拒绝策略。
 - 安装前备份意图和凭据，已安装接管包时一并升级。升级后刷新控制台，重新同步并检查预览和断联策略，再确认生效。
 - 迁移早期部署、降级或处理无清单备份时，请先阅读[旧版迁移与恢复](./legacy-migration.md)。
 - **sysupgrade**：`homenet` 安装了 `/lib/upgrade/keep.d/homenet`，选择保留配置升级时会保留 `/etc/homenet/` 中的意图与凭据库。

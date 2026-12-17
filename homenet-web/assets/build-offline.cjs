@@ -43,7 +43,7 @@ async function pool(name, code) {
     const bytes = Buffer.byteLength(value);
     const known = Object.hasOwn(dictionary,value);
     const savings = refs.reduce((sum,r)=>sum+bytes+(r.member?-1:2),0);
-    const cost = (known?4:bytes*0.52+3) + refs.length*2+3;
+    const cost = (name==='api.js'?bytes+3:known?4:bytes*0.36+2) + refs.length*1.8+2;
     if (savings <= cost) continue;
     const id = '$hn'+list.length;
     list.push(value);
@@ -51,11 +51,13 @@ async function pool(name, code) {
     for (const {start,end,member} of refs) edits.push({start,end,text:member?'['+id+']':'('+id+')'});
   }
   const key = crypto.createHash('sha256').update(JSON.stringify(list)).digest('hex').slice(0,16);
-  fragments[name] = {key,list};
+  if (name !== 'api.js') fragments[name] = {key,list};
   for (const {start,end,text} of edits.sort((a,b)=>b.start-a.start)) {
     code = code.slice(0,start)+text+code.slice(end);
   }
-  const wrapped = '(function(['+locals.join(',')+']){\n'+code+'\n})(window.HomeNetFragments["'+key+'"]);';
+  // The RPC adapter is also used on its own. Keep its string table local.
+  const data = name === 'api.js' ? JSON.stringify(list) : 'window.HomeNetFragments["'+key+'"]';
+  const wrapped = '(function(['+locals.join(',')+']){\n'+code+'\n})('+data+');';
   return (await terser.minify(wrapped, {compress:false, mangle:true, format:{max_line_len:480}})).code;
 }
 async function build(name, inputs) {
@@ -65,7 +67,7 @@ async function build(name, inputs) {
   if (name === 'api.js') sources[0] = sources[0].replace(/^  var (?:VIA_)?SUB_KEY = .*$/gm, line => { wire += line+'\n'; return ''; });
   const result = await terser.minify(sources.join('\n'), {sourceMap: false, compress: {passes: 2}, mangle: true,
     format: {comments: false, max_line_len: 480, wrap_func_args: true}});
-  if (name.startsWith('page-') || name === 'app.js') result.code=await pool(name,result.code);
+  if (name.startsWith('page-') || name === 'app.js' || name === 'api.js') result.code=await pool(name,result.code);
   const text = '/* SPDX-License-Identifier: GPL-3.0-or-later */\n' + (wire ? '(function(){\n'+wire+result.code+'\n})();' : result.code) + '\n';
   const file = path.join(__dirname, '..', 'www', name);
   if (process.argv.includes('--check')) {

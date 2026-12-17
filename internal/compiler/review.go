@@ -211,7 +211,10 @@ func RegionFilters() map[string]*regexp.Regexp {
 // ReviewIndex translates only validated names. It contains no credentials,
 // raw endpoints or controller data and is never serialized.
 type ReviewIndex struct {
-	FastFronts, FrontPools        map[string][]string
+	FastFronts, FrontPools map[string][]string
+	// Dependency evidence for confirmed service outages only. This map
+	// never arms front monitoring or changes the core's probe schedule.
+	RecoveryFronts                map[string][]string
 	Weak                          bool
 	Paths                         map[string]map[string]string
 	Nodes, Fronts, Pools, Targets map[string]string
@@ -268,6 +271,16 @@ func IndexForReview(doc map[string]any) ReviewIndex {
 			}
 		}
 	}
+	for _, key := range []string{"ai", "hq_ip"} {
+		if asMap(p.sensitive[key])["fast_recovery"] == true {
+			x.RecoveryFronts = map[string][]string{}
+			if len(p.subs) > 0 {
+				std, _ := p.baseFronts()
+				x.RecoveryFronts[std.name] = std.proxies
+			}
+			break
+		}
+	}
 	for _, g := range p.extra {
 		if firstHop(g.name) && !strings.HasPrefix(g.name, frontPrefix) {
 			continue
@@ -278,6 +291,9 @@ func IndexForReview(doc map[string]any) ReviewIndex {
 		key := "exit:" + strings.TrimPrefix(g.name, exitPrefix)
 		if firstHop(g.name) {
 			key = "front:" + strings.TrimPrefix(g.name, frontPrefix)
+		}
+		if firstHop(g.name) && x.RecoveryFronts != nil {
+			x.RecoveryFronts[g.name] = g.proxies
 		}
 		if firstHop(g.name) && p.fastPaths[g.name] {
 			if x.FastFronts == nil {

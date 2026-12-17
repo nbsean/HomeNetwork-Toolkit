@@ -121,3 +121,54 @@ func TestLargeSiteLowMemoryInspection(t *testing.T) {
 		t.Fatal("cancellation")
 	}
 }
+
+func TestLowMemoryInspectionInterrupted(t *testing.T) {
+	d := fixtureDoc()
+	delete(d, "personal_ref")
+	d["custom_rules"] = []any{map[string]any{"type": "DOMAIN", "value": "api.example.org", "target": "DIRECT"}}
+	for _, stop := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		reads := 0
+		stream := func(fn func(io.Reader) bool) bool {
+			reads++
+			if stop {
+				cancel()
+			}
+			// Discard even a valid first hit if the next category is truncated.
+			data := append(pbSite("OPENAI", pbDomain(2, "example.org")), 10, 17, 1)
+			return fn(bytes.NewReader(data))
+		}
+		rows, partial := InspectLocalRules(ctx, d, true, func(string) []byte {
+			t.Fatal("buffered fallback after incomplete stream")
+			return nil
+		}, stream)
+		cancel()
+		if !partial || reads != 1 || len(rows) != 1 || len(rows[0].Matches) != 0 {
+			t.Fatal(stop, partial, reads, rows)
+		}
+	}
+}
+
+func TestInspectionAttributeScope(t *testing.T) {
+	data := pbSite("TEST", pbDomain(3, "ONE.EXAMPLE", "other", "CN", "other"), pbDomain(2, "two.example", "other"), pbDomain(2, "three.example"))
+	want := []string{"test", "test@cn", "test@missing"}
+	for _, got := range []map[string][]domainMatcher{
+		readCategories(data, want, 0),
+		streamMatches(context.Background(), func(fn func(io.Reader) bool) bool { return fn(bytes.NewReader(data)) }, want, nil),
+	} {
+		if len(got["test"]) != 3 || len(got["test@cn"]) != 1 || got["test@cn"][0] != (domainMatcher{'f', "one.example"}) || len(got["test@missing"]) != 0 {
+			t.Fatal(got)
+		}
+	}
+}
+
+func BenchmarkInspectAttributes(b *testing.B) {
+	entry := pbDomain(2, "test.example", "us", "cn", "region")
+	site := pbLen(1, append(pbLen(1, []byte("TEST")), bytes.Repeat(pbLen(2, entry), 1500)...))
+	stream := func(fn func(io.Reader) bool) bool { return fn(bytes.NewReader(site)) }
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = streamMatches(context.Background(), stream, []string{"test", "test@cn"}, nil)
+	}
+}

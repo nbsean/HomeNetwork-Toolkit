@@ -287,12 +287,17 @@ func (e *Engine) ctlRaw(ctx context.Context, cfg, method, path, data string) str
 }
 
 func (e *Engine) ctlRawT(ctx context.Context, cfg, method, path, data string, sec int) string {
+	out, _ := e.ctlResponse(ctx, cfg, method, path, data, sec)
+	return out
+}
+
+func (e *Engine) ctlResponse(ctx context.Context, cfg, method, path, data string, sec int) (string, bool) {
 	if e.Ctl != nil { // test seam: "<body>\n<status>"
-		return e.Ctl(method, path, data)
+		return e.Ctl(method, path, data), ctx.Err() == context.DeadlineExceeded
 	}
 	ep, tok := e.ProbeEnv(true).ResolveEndpoints(ctx, cfg)
 	if tok != "" || ep.CtrlConnectHost == "" || ep.CtrlPort < 1 {
-		return ""
+		return "", ctx.Err() == context.DeadlineExceeded
 	}
 	head := "\n"
 	if ep.Secret != "" {
@@ -308,6 +313,6 @@ func (e *Engine) ctlRawT(ctx context.Context, cfg, method, path, data string, se
 		args = append(args, "-H", "Content-Type: application/json", "--data-raw", data)
 	}
 	args = append(args, "--", "http://"+host+":"+strconv.Itoa(ep.CtrlPort)+path)
-	out, _, _, _ := e.Run.Run(ctx, "curl", args, []byte(head))
-	return strings.TrimRight(string(out), "\n")
+	out, _, rc, _ := e.Run.Run(ctx, "curl", args, []byte(head))
+	return strings.TrimRight(string(out), "\n"), rc == 28 || ctx.Err() == context.DeadlineExceeded
 }

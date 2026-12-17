@@ -31,13 +31,6 @@ var cfgWebMethods = map[string]cfgMethod{
 		"enabled": {kindBool, true}, "port": {kindInt, true}}},
 }
 
-func webSignatures() map[string]any {
-	return map[string]any{
-		"web_config":     map[string]any{},
-		"web_config_set": map[string]any{"enabled": true, "port": 0},
-	}
-}
-
 const webDefaultPort = 8090
 
 // webAlwaysReserved: the LuCI web server ports and the default proxy core

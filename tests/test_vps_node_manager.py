@@ -19,6 +19,8 @@ import subprocess
 import tempfile
 import unittest
 
+from helpers.route_fixture import route_path
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "vps", "node-manager.sh")
 
@@ -27,13 +29,14 @@ SCRIPT = os.path.join(ROOT, "vps", "node-manager.sh")
 class TestNodeManager(unittest.TestCase):
     def setUp(self) -> None:
         self.r = tempfile.mkdtemp()
+        self.node_env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.r, HOMENET_NODES_FAKE="1",
+                             PATH=route_path(self.r))
 
     def tearDown(self) -> None:
         shutil.rmtree(self.r, ignore_errors=True)
 
     def nm(self, *args: str) -> subprocess.CompletedProcess:
-        env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.r, HOMENET_NODES_FAKE="1")
-        return subprocess.run(["sh", SCRIPT, *args], env=env, capture_output=True, text=True, timeout=60)
+        return subprocess.run(["sh", SCRIPT, *args], env=self.node_env, capture_output=True, text=True, timeout=60)
 
     def ok(self, *args: str) -> str:
         p = self.nm(*args)
@@ -57,6 +60,22 @@ class TestNodeManager(unittest.TestCase):
         if port:
             a += ["--port", port]
         return self.ok(*a)
+
+    def test_simulated_nodes_never_install_host_packages(self) -> None:
+        tools = os.path.join(self.r, "bin")
+        os.mkdir(tools)
+        for name in ("python3", "ip", "openssl", "sed", "id"):
+            os.symlink(shutil.which(name), os.path.join(tools, name))
+        with open(os.path.join(tools, "apt-get"), "w") as f:
+            f.write("#!/bin/sh\necho yes >\"$HOMENET_DEPLOY_ROOT/unexpected\"\n")
+        os.chmod(os.path.join(tools, "apt-get"), 0o700)
+        env = dict(os.environ, PATH=tools, HOMENET_DEPLOY_ROOT=self.r, HOMENET_NODES_FAKE="1")
+        os.unlink(os.path.join(tools, "ip"))
+        p = subprocess.run(["/bin/sh", SCRIPT, "list", "--vps-id", "29"], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(p.returncode, 10)
+        self.assertIn("missing_dependency ip", p.stderr)
+        self.assertNotIn("installing", p.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.r, "unexpected")))
 
     def test_rejects_bad_arguments(self) -> None:
         for args in (["bogus", "--vps-id", "29"], ["list"], ["list", "--vps-id", "0"], ["list", "--vps-id", "29", "--x", "1"],
@@ -293,7 +312,7 @@ class TestNodeManager(unittest.TestCase):
         os.makedirs(os.path.join(self.r, "usr/local/lib/homenet-nodes/sing-box-1.13.0"), exist_ok=True)
         open(os.path.join(self.r, "usr/local/lib/homenet-nodes/sing-box-1.13.0/sing-box"), "w").close()
         json.dump(st, open(os.path.join(self.r, "etc/homenet-nodes/nodes.json"), "w"))
-        env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.r, HOMENET_NODES_FAKE="1", HOMENET_NODES_FAKE_UNHEALTHY="u1")
+        env = dict(self.node_env, HOMENET_NODES_FAKE_UNHEALTHY="u1")
         p = subprocess.run(["sh", SCRIPT, "upgrade", "--vps-id", "29"], env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("node u1 upgrade_failed_rolled_back", p.stdout)
@@ -520,7 +539,7 @@ class TestNodeManager(unittest.TestCase):
         d = os.path.join(self.r, "etc/homenet-nodes/h1")
         old = {f: open(os.path.join(d, f), "rb").read() for f in ("tls.crt", "tls.key", "config.json")}
         pin = self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]["pin"]
-        env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.r, HOMENET_NODES_FAKE="1", HOMENET_NODES_FAKE_UNHEALTHY="h1")
+        env = dict(self.node_env, HOMENET_NODES_FAKE_UNHEALTHY="h1")
         p = subprocess.run(["sh", SCRIPT, "edit", "--vps-id", "29", "--name", "h1", "--rotate", "yes"],
                            env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 6, p.stdout + p.stderr)
@@ -536,7 +555,7 @@ class TestNodeManager(unittest.TestCase):
         d = os.path.join(self.r, "etc/homenet-nodes/e2")
         old = {f: open(os.path.join(d, f), "rb").read() for f in ("tls.crt", "tls.key", "config.json")}
         n0 = self._runs("e2")
-        env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.r, HOMENET_NODES_FAKE="1", HOMENET_NODES_FAKE_NOEXPORT="e2")
+        env = dict(self.node_env, HOMENET_NODES_FAKE_NOEXPORT="e2")
         p = subprocess.run(["sh", SCRIPT, "edit", "--vps-id", "29", "--name", "e2", "--rotate", "yes"],
                            env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
@@ -545,7 +564,7 @@ class TestNodeManager(unittest.TestCase):
             self.assertEqual(open(os.path.join(d, f), "rb").read(), b, f)
 
     def test_add_export_failure_leaves_no_directory(self) -> None:
-        env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.r, HOMENET_NODES_FAKE="1", HOMENET_NODES_FAKE_NOEXPORT="x1")
+        env = dict(self.node_env, HOMENET_NODES_FAKE_NOEXPORT="x1")
         p = subprocess.run(["sh", SCRIPT, "add", "--vps-id", "29", "--proto", "anytls", "--name", "x1", "--region", "US", "--port", "31005"],
                            env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
@@ -553,7 +572,8 @@ class TestNodeManager(unittest.TestCase):
         self.assertFalse(any(c.startswith("docker run") for c in self.calls()))
 
     def _nm_env(self, extra: dict, *args: str) -> subprocess.CompletedProcess:
-        env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.r, HOMENET_NODES_FAKE="1", **extra)
+        env = self.node_env.copy()
+        env.update(extra)
         return subprocess.run(["sh", SCRIPT, *args], env=env, capture_output=True, text=True, timeout=60)
 
     def _old_bin(self, name: str, eng: str, ver: str) -> None:
@@ -776,6 +796,25 @@ exit 1
         self.assertEqual(result.returncode, 4)
         self.assertIn("v3.0.3", result.stderr + result.stdout)
         self.assertTrue(os.path.isdir(lock))
+
+    def test_own_certificate_mount_is_private_and_preserves_rendered_paths(self) -> None:
+        tls = os.path.join(self.r, "etc/homenet-xray/tls")
+        os.makedirs(tls, exist_ok=True)
+        host = "one.example.com"
+        for name in (host, "two.example.com"):
+            for ext in (".key", ".crt"):
+                with open(os.path.join(tls, name + ext), "w") as f:
+                    f.write(name + ext)
+        self.ok("add", "--vps-id", "29", "--proto", "anytls", "--name", "a1",
+                "--region", "US", "--sni", host)
+        view = tls + "-scoped/" + host
+        calls = " ".join(self.calls())
+        self.assertIn(view + ":/etc/hn-tls:ro", calls)
+        self.assertNotIn(tls + ":/etc/hn-tls", calls)
+        for ext in (".key", ".crt"):
+            self.assertTrue(os.path.samefile(view + "/" + host + ext, tls + "/" + host + ext))
+            self.assertFalse(os.path.lexists(view + "/two.example.com" + ext))
+        self.assertFalse(os.stat(view).st_mode & 0o077)
 
     def test_hysteria2_never_uses_the_own_domain_pair(self) -> None:
         """v2.3.2: an own-domain pair named like the SNI must not replace the pinned self-signed one"""

@@ -189,8 +189,14 @@ func mediaDelay(idx compiler.ReviewIndex, st mediaState, responsive, light, rech
 		if b.Water == 0 || b.Due != 0 {
 			busy = true
 		}
+		result := st.Events[key].Recheck
+		// A successful probe is not a switch. Re-read the selection in
+		// a fresh worker, even after the last permitted attempt.
+		if (key == "AI" || key == "HQ_IP") && b.Seen == now && (result == "checked" || result == "front_ok") {
+			return 30
+		}
 		front := strings.HasPrefix(key, "front:")
-		if b.Pending > 0 || b.Due > 0 && b.Due <= now+12 && (b.Tried < 4 || front) {
+		if b.Pending > 0 || b.Due > 0 && b.Due <= now+12 && (b.Tried < 4 || front || result == "timeout_retry" || result == "front_timeout_retry") {
 			next = min(next, 3)
 			// Do not add a full tick when a different group's work
 			// already used most of this front's scheduled wait.
@@ -262,6 +268,14 @@ func frontCapacity(idx compiler.ReviewIndex, available func() int, release func(
 
 func saveMedia(p compiler.Paths, st mediaState) bool {
 	b, err := json.Marshal(st)
+	if len(b) > 4096 {
+		// Monitoring state takes precedence over optional display history.
+		for key, v := range st.Events {
+			v.Previous = 0
+			st.Events[key] = v
+		}
+		b, err = json.Marshal(st)
+	}
 	return err == nil && len(b) <= 4096 && platform.WriteFileAtomic(mediaFile(p), b, 0600) == nil
 }
 
@@ -271,13 +285,11 @@ func recoveryTargets(g, doc map[string]any) map[string]any {
 	for k, v := range media {
 		out[k] = v
 	}
-	if g["network_preset"] != "weak" {
-		s, _ := doc["sensitive"].(map[string]any)
-		for _, k := range []string{"ai", "hq_ip"} {
-			cfg, _ := s[k].(map[string]any)
-			if cfg["fast_recovery"] == true {
-				out[k] = cfg
-			}
+	s, _ := doc["sensitive"].(map[string]any)
+	for _, k := range []string{"ai", "hq_ip"} {
+		cfg, _ := s[k].(map[string]any)
+		if cfg["fast_recovery"] == true {
+			out[k] = cfg
 		}
 	}
 	return out

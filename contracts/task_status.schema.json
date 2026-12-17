@@ -27,6 +27,8 @@
     "list_stage_ms": { "type": "array", "maxItems": 4, "items": { "type": "integer", "minimum": 0 } },
     "log_tail": { "type": "array", "items": { "type": "string" } },
     "result": { "type": "object", "properties": {
+      "diagnostic": { "enum": ["403", "404", "controller_403", "controller_404", "controller", "timeout", "format", "empty", "unknown"], "description": "Subscription refresh failure category. No provider message or URL." },
+      "retained": { "type": "boolean", "description": "Same core process and matching nonempty node-name counts before and after the failed update. Does not assert reachability." },
       "network_state": { "enum": ["verified", "restricted", "unverified"] },
       "network_issue": { "enum": ["reload_request", "controller", "core_changed", "rule_provider", "policy_drift", "egress_dns"] },
       "source_issue": { "type": "string", "maxLength": 256 }

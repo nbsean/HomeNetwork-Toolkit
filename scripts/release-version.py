@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 import argparse
-import base64
+from collections import Counter
 import hashlib
 import json
 import re
+import struct
 import subprocess
 import tempfile
 import urllib.request
@@ -152,6 +153,54 @@ def style_rules():
     return rules
 
 
+def compact_labels(raw: str):
+    """Encode JSON in UTF-16 code units, including both halves of astral characters.
+
+    ASCII is literal. Give frequent non-ASCII units one byte and the rest
+    two. Append the little-endian lookup table after the encoded data.
+    """
+    units = [v for v, in struct.iter_unpack("<H", raw.encode("utf-16le"))]
+    freq = Counter(v for v in units if v >= 128)
+    # Reserve one lead byte per 256 table entries. Both forms index
+    # the same table so a full two-byte reference needs no adjustment.
+    split = 256 - (len(freq) + 255) // 256
+    if split < 128:
+        raise ValueError("Too many distinct characters in the Web label table")
+    common = [v for v, _ in freq.most_common(split - 128)]
+    alphabet = common + sorted(freq.keys() - set(common))
+    index = {v: i for i, v in enumerate(alphabet)}
+    buf = bytearray()
+    for v in units:
+        if v < 128:
+            buf.append(v)
+        elif index[v] < split - 128:
+            buf.append(128 + index[v])
+        else:
+            buf.extend((split + (index[v] >> 8), index[v] & 255))
+    length = len(buf)
+    buf.extend(struct.pack(f"<{len(alphabet)}H", *alphabet))
+    return buf, length, len(units) * 2, split
+
+
+def web_literals(binary):
+    """Use two printable characters for 13 bits without escaping the JS string."""
+    alphabet = ''.join(chr(i) for i in range(32, 127) if chr(i) not in '"`/\\')
+    bits = value = 0
+    out = []
+    for b in binary:
+        value |= b << bits
+        bits += 8
+        if bits >= 13:
+            pair = value & 0x1fff
+            out.extend((alphabet[pair % 91], alphabet[pair // 91]))
+            value >>= 13
+            bits -= 13
+    if bits:
+        out.extend((alphabet[value % 91], alphabet[value // 91]))
+    blob = ''.join(out)
+    return "+\n".join('"' + blob[i:i+500] + '"' for i in range(0, len(blob), 500))
+
+
 def pack_web(groups):
     """Only static JSON is compressed. No code generation from service names."""
     assets = ROOT / "homenet-web/assets"
@@ -165,24 +214,35 @@ def pack_web(groups):
     fragments = json.loads((assets / "markup.json").read_bytes())
     for name, entries in fragments.items():
         fragments[name] = [indices.get(value, value) for value in entries]
-    data = [messages, keys, [en[k] for k in keys], json.loads(groups),
-            json.loads((assets / "brands.json").read_bytes()), style_rules(),
-            fragments]
-    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
-    # Smaller DEFLATE blocks keep the different dictionaries for CSS,
-    # translations and markup local. The browser still inflates the same JSON.
-    encoder = zlib.compressobj(9, wbits=-15, memLevel=6)
-    compressed = encoder.compress(raw) + encoder.flush()
-    # Base85 never emits a quote or backslash. Keep the AWK tokenizer's
-    # no-template-literals invariant and limit the length of each JS line.
-    blob = base64.b85encode(compressed, pad=True).replace(b"`", b":").decode()
-    chunks = "+\n".join('"' + blob[i:i+500] + '"' for i in range(0, len(blob), 500))
+
+    # The two startup streams share one decode buffer. Keep translations
+    # separate for the first English lookup, without a second HTTP request.
+    def dump(data):
+        return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+    def compress(buf, mem):
+        encoder = zlib.compressobj(9, wbits=-15, memLevel=mem)
+        return encoder.compress(buf) + encoder.flush()
+
+    translations = dump([en[k] for k in keys]).encode()
+    assets_json = dump([json.loads(groups),
+                        json.loads((assets / "brands.json").read_bytes()), style_rules()]).encode()
+    labels, end, length, split = compact_labels(dump([messages, keys, fragments]))
+    first = compress(assets_json, 6)
+    binary = first + compress(labels, 6)
+    english = compress(translations, 6)
+    params = [len(binary), len(first), len(assets_json), len(labels), end, length, split,
+              len(english), len(translations)]
+    tokens = {"DATA_PARAMS": json.dumps(params), "DATA_B91": web_literals(binary),
+              "DATA_EN": web_literals(english)}
     license_text, decoder = (assets / "inflate.min.js").read_text(encoding="utf-8").split("*/", 1)
     notice = " ".join(license_text[2:].split())
     loader = (assets / "loader.js").read_text(encoding="utf-8")
+    # A generated string can itself contain a placeholder. Substitute once.
+    loader = re.sub(r"\bDATA_\w+\b", lambda m: tokens[m[0]], loader)
     return (f"// SPDX-License-Identifier: GPL-3.0-or-later AND MIT | {notice}\n"
             "(function (g) {\n'use strict';\n" + decoder.strip() + "\n"
-            + loader.replace("DATA_LENGTH", str(len(raw))).replace("DATA_B85", chunks)
+            + loader
             + "})(globalThis);\n").encode()
 
 
@@ -304,6 +364,25 @@ def screenshots(bundle=None, css=None):
                 for name in names}
 
 
+def rule_impact(names, families):
+    """Describe only reviewed service IDs and changed containment edges."""
+    def edges(data):
+        return {(p[0], child) for row in data.decode().splitlines()
+                if (p := row.split()) for child in p[1:]}
+    old = set((ROOT / NAMES).read_text(encoding="utf-8").splitlines())
+    new = set(names.decode().splitlines())
+    delta = edges((ROOT / FAMILIES).read_bytes()) ^ edges(families)
+    return {"version": 1, "added": sorted(new - old), "removed": sorted(old - new),
+            "related": sorted({name for edge in delta for name in edge})}
+
+
+def write_impact(path, assets):
+    preview = rule_impact(assets[NAMES], assets[FAMILIES])
+    payload = (json.dumps(preview, ensure_ascii=False) + "\n").encode()
+    if not path.exists() or path.read_bytes() != payload:
+        path.write_bytes(payload)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true", help="refresh all release inputs")
@@ -312,7 +391,13 @@ def main():
     parser.add_argument("--write-docs", action="store_true", help="update only release documentation offline")
     parser.add_argument("--write-web", action="store_true", help="rebuild only offline Web assets")
     parser.add_argument("--screenshot-diff-dir", type=Path, help="Save changed mock screenshots when verification fails")
+    parser.add_argument("--rule-impact", type=Path, help="write a service delta before changing files, or use with --write")
     args = parser.parse_args()
+    if args.rule_impact and (args.write_web or args.write_docs or args.check_services or args.check_screenshots):
+        parser.error("use --rule-impact alone or with --write")
+    if args.rule_impact and not args.write:
+        write_impact(args.rule_impact, service_files(True))
+        return
     if args.write_docs and (args.write_web or args.write or args.check_services or args.check_screenshots):
         parser.error("--write-docs must be used alone")
     if args.write_web:
@@ -371,6 +456,8 @@ def main():
                     args.screenshot_diff_dir.mkdir(parents=True, exist_ok=True)
                     (args.screenshot_diff_dir / Path(name).name).write_bytes(data)
         raise SystemExit("run python3 scripts/release-version.py --write for " + ", ".join(changes))
+    if args.rule_impact:
+        write_impact(args.rule_impact, assets)
     write_changes(changes)
 
 

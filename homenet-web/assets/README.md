@@ -4,7 +4,9 @@ Edit the JSON sources and app.css here. From the repository root, run
 `python3 scripts/release-version.py --write-web`. This updates the two generated
 files in www without contacting the network. The normal version preparation
 also regenerates them. Keep catalog entries unique and preserve the spelling
-of service IDs. The browser unpacks the JSON synchronously before rendering.
+of service IDs. The browser restores the initial UI synchronously. The first English lookup
+unpacks the translation values once, from the same local file. All languages
+remain available offline.
 
 The decoder is tiny-inflate 1.0.3 under MIT. Its source is index.js with the
 CommonJS export removed and the original license prepended. To reproduce
@@ -21,6 +23,13 @@ require('terser').minify('(function(){' + source + 'return tinf_uncompress;})()'
 }).then(result => fs.writeFileSync('inflate.min.js',
   header + '\nconst tinf_uncompress=' + result.code + '\n'));
 ```
+
+The Python builder and loader.js share the data format. Each pair of
+printable characters carries 13 bits. The first two DEFLATE streams
+hold the service data and CSS, then the UI strings. The latter uses
+a frequency table for non-ASCII UTF-16 units and expands in place.
+The English dictionary uses a third stream. Test both the regular
+loader and its eager fallback for an older lang.js when changing the format.
 
 The theme and base layout remain in the blocking app.css. The rest of the
 stylesheet is stored as complete CSS rules in the same compressed data bundle

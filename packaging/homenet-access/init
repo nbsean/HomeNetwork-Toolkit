@@ -5,7 +5,7 @@ STOP=10
 USE_PROCD=1
 
 start_service() {
-    [ -s /etc/homenet/access.json ] || return 0
+    [ -s /etc/homenet/access.json ] || [ -s /etc/homenet/access.json.pending ] || return 0
     procd_open_instance
     procd_set_param command /bin/sh /usr/libexec/homenet-access-watch
     procd_set_param respawn 3600 5 5

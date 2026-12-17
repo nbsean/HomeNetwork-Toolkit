@@ -35,7 +35,7 @@ EOF
 cat >"$c/postinst" <<'EOF'
 #!/bin/sh
 [ -z "$IPKG_INSTROOT" ] || exit 0
-if [ -s /etc/homenet/access.json ]; then
+if [ -s /etc/homenet/access.json ] || [ -s /etc/homenet/access.json.pending ]; then
     /etc/init.d/homenet-access enable || exit $?
     /etc/init.d/homenet-access restart || exit $?
 fi
@@ -48,7 +48,7 @@ cat >"$c/prerm" <<'EOF'
 if /etc/init.d/homenet-access running >/dev/null 2>&1; then
     /etc/init.d/homenet-access stop || exit $?
 fi
-if [ -f /etc/homenet/access.json ] && ! /usr/bin/homenet-access purge; then
+if { [ -f /etc/homenet/access.json ] || [ -s /etc/homenet/access.json.pending ]; } && ! /usr/bin/homenet-access purge; then
     /etc/init.d/homenet-access start
     exit 1
 fi

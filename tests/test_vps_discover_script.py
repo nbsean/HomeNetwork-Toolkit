@@ -18,6 +18,8 @@ import subprocess
 import tempfile
 import unittest
 
+from helpers.route_fixture import route_path
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "vps", "discover-nodes.sh")
 
@@ -54,6 +56,7 @@ def leaf_sha256(crt: str) -> str:
 class TestDiscoverScript(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp()
+        self.route_path = route_path(self.tmp)
         self.out = os.path.join(self.tmp, "out")
         self.host = os.path.join(self.tmp, "host")       # host filesystem root
         self.cont = os.path.join(self.tmp, "container")  # a container's /proc/<pid>/root
@@ -100,7 +103,7 @@ class TestDiscoverScript(unittest.TestCase):
 
     def run_script(self, sources: str, *args: str) -> subprocess.CompletedProcess:
         env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.out, HOMENET_DISCOVER_SOURCES=sources,
-                   PATH=self.tmp + "/bin:" + os.environ.get("PATH", ""))
+                   PATH=self.tmp + "/bin:" + self.route_path)
         return subprocess.run(["sh", SCRIPT] + list(args), env=env, capture_output=True, text=True, timeout=60)
 
     def sources(self) -> str:
@@ -137,6 +140,7 @@ class TestDiscoverScript(unittest.TestCase):
         by = {n["name"]: n for n in doc["nodes"]}
         self.assertEqual(sorted(by), ["dk_hy_38443", "ex_at_8443", "ex_vm_8880", "ex_vr_443", "ex_vw_2083"])
         vr = by["ex_vr_443"]
+        self.assertEqual(vr["server"], "192.0.2.29")
         self.assertNotIn("mlkem", vr)  # current Xray server: router default (on)
         self.assertEqual((vr["protocol"], vr["public_key"], vr["short_id"], vr["sni"], vr["flow"], vr["uuid"]),
                          ("vless-reality", PUB, "0123abcd", "www.example.com", "xtls-rprx-vision", UUID))
@@ -185,13 +189,22 @@ class TestDiscoverScript(unittest.TestCase):
 
     def test_old_xray_server_gets_mlkem_off(self) -> None:
         env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.out, HOMENET_DISCOVER_SOURCES=self.sources(), FAKE_XRAY_VERSION="1.8.24",
-                   PATH=self.tmp + "/bin:" + os.environ.get("PATH", ""))
+                   PATH=self.tmp + "/bin:" + self.route_path)
         r = subprocess.run(["sh", SCRIPT, "--vps-id", "29", "--region", "US"], env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         with open(os.path.join(self.out, "etc/homenet-export/discovered.v1.json")) as fh:
             doc = json.load(fh)
         vr = {n["name"]: n for n in doc["nodes"]}["ex_vr_443"]
         self.assertEqual(vr["mlkem"], "off")
+
+    def test_missing_route_keeps_domain_node_only(self) -> None:
+        with open(os.path.join(self.tmp, "route-tools", "ip"), "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        result = self.run_script(self.sources(), "--vps-id", "29", "--region", "US")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no_public_ipv4", result.stdout)
+        with open(os.path.join(self.out, "etc/homenet-export/discovered.v1.json")) as f:
+            self.assertEqual([n["name"] for n in json.load(f)["nodes"]], ["ex_vw_2083"])
 
     def test_reality_without_xray_is_skipped(self) -> None:
         src = "xray||%s|/usr/local/etc/xray/config.json|/nonexistent/xray" % self.host

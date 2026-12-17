@@ -16,7 +16,7 @@
 
 <!-- release:version -->
 
-**v4.5.0** · [Feature availability](docs/homenet-web.md#feature-versions)
+**v4.6.0** · [Feature availability](docs/homenet-web.md#feature-versions)
 
 <!-- /release:version -->
 
@@ -95,9 +95,9 @@ Download the prebuilt IPKs (with `sha256sums`) for your architecture from [GitHu
 ```sh
 # Check your router architecture first
 opkg print-architecture
-opkg install ./homenet_4.5.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.5.0-1_all.ipk \
-  ./luci-app-homenet_4.5.0-1_all.ipk
+opkg install ./homenet_4.6.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.6.0-1_all.ipk \
+  ./luci-app-homenet_4.6.0-1_all.ipk
 ```
 
 <!-- /release:install -->
@@ -108,7 +108,7 @@ opkg install ./homenet_4.5.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # preview resolved version, arch, and package URLs
-> sh install-openwrt.sh             # install (optional: --version v4.5.0 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
+> sh install-openwrt.sh             # install (optional: --version v4.6.0 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
 > ```
 
 For releases that include the optional dedicated WireGuard component, add `--with-access`. The installer upgrades an existing access package automatically. Installation alone does not take over any interface.
@@ -251,7 +251,9 @@ flowchart TD
 ## 🔄 Upgrading
 
 > [!WARNING]
-> Upgrade packages directly with `opkg install` and **never** pass `--force-*` flags. Upgrade all three packages together.
+> Use the [protected upgrade](docs/getting-started.md#受保护升级) to check space and keep a recovery copy. With `opkg install`, upgrade all installed components together and **never** use `--force-*` flags.
+
+- With the weak network preset, fast recovery now takes effect for high-quality IP and AI groups that already opted in. Other groups stay off. Existing fallback and reject settings are preserved.
 
 - **sysupgrade persistence**: `homenet` installs `/lib/upgrade/keep.d/homenet` to include `/etc/homenet/` when upgrading firmware with settings preserved.
 - Back up the intent and credentials. Upgrade any installed access package together with the core and console, then sync and review the preview. See [protected upgrades](docs/getting-started.md#受保护升级).

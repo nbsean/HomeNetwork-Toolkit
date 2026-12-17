@@ -27,6 +27,34 @@ test('offline bundle preserves every translation, service grouping and SVG byte'
     asset('services').map(([name, ids]) => [name, ids.split(' ')]));
 });
 
+test('the local English dictionary loads exactly once and only for translation', () => {
+  const fs = require('node:fs'), vm = require('node:vm');
+  const { WWW } = require('./paths.js');
+  const c = vm.createContext({ TextDecoder });
+  const run = file => vm.runInContext(fs.readFileSync(WWW + '/' + file, 'utf8'), c);
+  run('lang.js');
+  const i18n = c.HomeNetI18n;
+  const defer = i18n.deferDict;
+  let requests = 0, lookups = 0;
+  i18n.deferDict = load => {
+    requests++;
+    defer(() => {
+      lookups++;
+      const dict = load();
+      assert.deepStrictEqual(Object.entries(dict), Object.entries(EN));
+      return dict;
+    });
+  };
+  run('lang-en.js');
+  assert.equal(requests, 1);
+  assert.equal(i18n.tr('HomeNet'), 'HomeNet');
+  assert.ok(Object.keys(c.HomeNetFragments).length);
+  assert.equal(lookups, 0);
+  assert.equal(i18n.tr('概览'), 'Overview');
+  assert.equal(i18n.tr('概览'), 'Overview');
+  assert.equal(lookups, 1);
+});
+
 test('the offline bundle restores the complete stylesheet in source order', () => {
   const { PKG, WWW } = require('./paths.js');
   const read = file => require('node:fs').readFileSync(file, 'utf8');

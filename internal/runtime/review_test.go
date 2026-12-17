@@ -69,7 +69,7 @@ func TestDNSObservedAndReconnect(t *testing.T) {
 	}
 	probe := func() map[string]any { calls = 0; return ProbeDNS(idx, "example.org", get) }
 	res := probe()
-	if res["stale_group"] != "AI" || res["result"] != "resolved" || !res["path"].(dnsPath).Fallback {
+	if res["reused"] != false || res["stale_group"] != "AI" || res["result"] != "resolved" || !res["path"].(dnsPath).Fallback {
 		t.Fatal(res)
 	}
 	b, _ := json.Marshal(res)
@@ -80,6 +80,10 @@ func TestDNSObservedAndReconnect(t *testing.T) {
 	}
 	if count, ok := ReconnectDNS(idx, "AI", get, func(s string) bool { return s == id }); !ok || count != 1 {
 		t.Fatal("valid reconnect")
+	}
+	before = strings.ReplaceAll(strings.ReplaceAll(item, "110,", "100,"), "50}", "20}")
+	if r := probe(); r["reused"] != true {
+		t.Fatal("existing connection missing", r)
 	}
 	before = item
 	if probe()["path"] != nil {
@@ -191,8 +195,9 @@ func TestAutomaticMediaDNS(t *testing.T) {
 		}
 		return []byte(`{"type":"Fallback","now":"` + now + `","alive":true,"all":[` + order + `]}`)
 	}
+	observed := int64(42)
 	tick := func() bool {
-		return ObserveMedia(idx, false, exits, events, nil, 42, get, func(s string) bool {
+		return ObserveMedia(idx, false, exits, events, nil, observed, get, func(s string) bool {
 			if s != id {
 				t.Fatal("unrelated connection")
 			}
@@ -215,8 +220,9 @@ func TestAutomaticMediaDNS(t *testing.T) {
 	if tick() || closes != 2 {
 		t.Fatal("drifted group allowed")
 	}
+	observed = 65
 	order = `"REJECT","jp","pool"`
-	if !tick() || closes != 3 || events["YOUTUBE"].To != "REJECT" {
+	if !tick() || closes != 3 || events["YOUTUBE"].To != "REJECT" || events["YOUTUBE"].Previous != 42 {
 		t.Fatal("strict guard")
 	}
 	now = "jp"
@@ -250,11 +256,11 @@ func TestDNSBatches(t *testing.T) {
 		return true
 	}
 	for i, want := range []int{4, 4, 1} {
-		if n, ok := reconnect(idx, "YOUTUBE", "pool", get, closeOne); n != want || ok != (i == 2) {
+		if n, ok := reconnect(idx, "YOUTUBE", "pool", get, closeOne, nil); n != want || ok != (i == 2) {
 			t.Fatal(n, ok)
 		}
 		now = "jp"
-		if n, ok := reconnect(idx, "YOUTUBE", "pool", get, closeOne); n != 0 || ok {
+		if n, ok := reconnect(idx, "YOUTUBE", "pool", get, closeOne, nil); n != 0 || ok {
 			t.Fatal("stale choice")
 		}
 		now = "pool"
@@ -451,14 +457,254 @@ func TestFastSharedChecks(t *testing.T) {
 	clear(ev)
 	clear(budgets)
 	tick(20)
-	if len(budgets) != 1 || budgets["YOUTUBE"].Due == 0 {
+	if len(budgets) != 3 || budgets["YOUTUBE"].Due == 0 || hits != 1 {
 		t.Fatal("weak network", budgets)
 	}
+	tick(26)
+	if hits != 2 || budgets["HQ_IP"].Tried != 1 || budgets["AI"].Tried != 1 {
+		t.Fatal("shared weak check", hits, budgets)
+	}
+	clear(ev)
+	clear(budgets)
 	idx.Weak = false
 	delete(a, "fast_recovery")
 	h["pools"] = []any{"wrong"}
 	tick(21)
 	if len(budgets) != 1 {
 		t.Fatal("inactive or mismatched group", budgets)
+	}
+}
+
+func TestSmartPoolAndStalePin(t *testing.T) {
+	idx := compiler.ReviewIndex{Targets: map[string]string{"Netflix": "NETFLIX", "Proxies": "PROXY", "cost": "LOW_COST"}, Pools: map[string]string{"land": "cheap"}, Members: map[string][]string{"cheap": {"n"}}, Nodes: map[string]string{"hidden": "n"}, Fronts: map[string]string{"hidden": "f"}}
+	parent := `{"type":"Fallback","now":"land","all":["land","Proxies"],"alive":true,"fixed":"cost"}`
+	smart := `{"type":"Smart","alive":true,"now":"Smart dynamic","all":["hidden"]}`
+	raw := []byte(`{"proxies":{"Netflix":` + parent + `,"land":` + smart + `}}`)
+	h := ReviewHealth(idx, raw)
+	enc, _ := json.Marshal(h)
+	if strings.Contains(string(enc), "hidden") || strings.Contains(string(enc), "dynamic") || !strings.Contains(string(enc), `["pool:cheap","SMART"]`) || h["pins"].(map[string]string)["NETFLIX"] != "stale" {
+		t.Fatal(string(enc))
+	}
+	for _, v := range []struct {
+		doc string
+		ok  bool
+	}{
+		{smart, true}, {strings.Replace(smart, "hidden", "other", 1), false},
+		{strings.Replace(smart, "Smart dynamic", "REJECT", 1), false}, {strings.Replace(smart, "Smart dynamic", "unknown", 1), false},
+		{strings.Replace(smart, `{"type"`, `{"fixed":"hidden","type"`, 1), false},
+		{strings.Replace(smart, `["hidden"]`, `["hidden","other"]`, 1), false},
+	} {
+		var p proxyStats
+		ok, _ := landingSelection(&idx, "f", "land", &p, func(string) []byte { return []byte(v.doc) })
+		if ok != v.ok || ok && p.Now != "hidden" {
+			t.Fatal("unsafe Smart member decision", p)
+		}
+	}
+	cfg := map[string]any{"members": []any{"pool:cheap"}, "fail_closed": false}
+	for _, mode := range []string{"valid", "stale", "race", "order", "incomplete", "not_cleared"} {
+		reads, deleted := 0, 0
+		get := func(s string) []byte {
+			if s != "/proxies/Netflix" {
+				t.Fatal(s)
+			}
+			reads++
+			v := parent
+			switch {
+			case mode == "valid" || mode == "race" && reads == 2:
+				v = strings.Replace(v, "cost", "Proxies", 1)
+			case mode == "order":
+				v = strings.Replace(v, `["land","Proxies"]`, `["Proxies","land"]`, 1)
+			case mode == "incomplete":
+				return nil
+			case deleted == 1 && mode != "not_cleared":
+				v = strings.Replace(v, "cost", "", 1)
+			}
+			return []byte(v)
+		}
+		ok := ReleaseMediaPin(idx, "NETFLIX", cfg, get, func(n string) bool {
+			if n != "Netflix" {
+				t.Fatal(n)
+			}
+			deleted++
+			return true
+		})
+		if ok != (mode == "stale") || (deleted == 1) != (mode == "stale" || mode == "not_cleared") {
+			t.Fatal(mode, ok, deleted)
+		}
+	}
+}
+
+func TestMediaShareDNSRead(t *testing.T) {
+	idx := compiler.ReviewIndex{Targets: map[string]string{"Netflix": "NETFLIX", "YouTube": "YOUTUBE", "Proxies": "PROXY"}, Pools: map[string]string{"pool": "p"}}
+	cfg := map[string]any{"members": []any{"pool:p"}}
+	counts := map[string]int{}
+	get := func(s string) []byte {
+		counts[s]++
+		if s == "/connections" {
+			return []byte(`{"connections":[]}`)
+		}
+		return []byte(`{"type":"Fallback","now":"pool","all":["pool","Proxies"],"alive":true}`)
+	}
+	events := map[string]MediaEvent{}
+	ObserveMedia(idx, false, map[string]any{"youtube": cfg, "netflix": cfg}, events, nil, 10, get, func(string) bool { t.Fatal("no DNS flow"); return false })
+	if len(events) != 2 || counts["/connections"] != 1 || counts["/proxies/YouTube"] != 3 || counts["/proxies/Netflix"] != 3 {
+		t.Fatal(counts)
+	}
+}
+
+func TestSmartConfirmedFailureSurvivesPoolHealth(t *testing.T) {
+	idx := compiler.ReviewIndex{FastFronts: map[string][]string{"F": {"REJECT", "A"}}, FrontPools: map[string][]string{"F": {"P"}}, Pools: map[string]string{"P": "p"}, Members: map[string][]string{"p": {"n"}}, Nodes: map[string]string{"N": "n"}, Fronts: map[string]string{"N": "F"}}
+	get := func(s string) []byte {
+		switch s {
+		case "/proxies/P":
+			return []byte(`{"type":"Smart","now":"Smart routing","all":["N"],"alive":true}`)
+		case "/proxies/N":
+			return []byte(`{"alive":false,"history":[{"delay":0}]}`)
+		}
+		t.Fatal(s)
+		return nil
+	}
+	for _, tc := range []struct {
+		b    MediaBudget
+		want string
+	}{{MediaBudget{}, ""}, {MediaBudget{Tried: 1, Suspect: "other"}, ""}, {MediaBudget{Tried: 1, Suspect: "n"}, "N"}} {
+		name, _, _, ok := stalledLanding(&idx, "F", get, &streamSamples{}, &tc.b)
+		if !ok || name != tc.want {
+			t.Fatal(tc, name)
+		}
+	}
+}
+
+func TestReviewCheckTimes(t *testing.T) {
+	idx := compiler.ReviewIndex{Nodes: map[string]string{"N": "n"}, Pools: map[string]string{"P": "p"}, Members: map[string][]string{"p": {"n"}}}
+	h := ReviewHealth(idx, []byte(`{"proxies":{"N":{"alive":false,"history":[{"time":"2026-01-01T00:00:00Z","delay":0}]},"P":{"type":"Smart","now":"Smart","all":["N"],"alive":true,"history":[{"time":"2026-01-01T08:04:44.001+08:00","delay":1}]}}}`))
+	if n := h["nodes"].(map[string]health)["n"]; n.At == 0 || h["pool_at"].(map[string]int64)["p"]-n.At != 284 || *n.Alive || !h["pool_health"].(map[string]bool)["p"] {
+		t.Fatal(h)
+	}
+	h = ReviewHealth(idx, []byte(`{"proxies":{"N":{"history":[{"time":"private"}]}}}`))
+	if h["nodes"].(map[string]health)["n"].At != 0 {
+		t.Fatal(h)
+	}
+}
+
+func TestSmartMixedPoolsAndSubscription(t *testing.T) {
+	idx := compiler.ReviewIndex{
+		Targets:       map[string]string{"Y": "YOUTUBE", "N": "NETFLIX", "S": "STREAM", "cost": "LOW_COST"},
+		Pools:         map[string]string{"M": "main", "C": "cheap"},
+		Subscriptions: map[string]string{"U": "sub:other"},
+		Nodes:         map[string]string{"A": "a", "B": "b", "D": "d", "E": "e", "F": "f"},
+		Members:       map[string][]string{"main": {"a", "b", "d", "e", "f"}, "cheap": {"a"}},
+	}
+	const doc = `{"proxies":{
+		"Y":{"type":"Fallback","now":"M","all":["M","U"]},
+		"N":{"type":"Fallback","now":"C","all":["C","U"],"fixed":"cost"},
+		"S":{"type":"Fallback","now":"C","all":["C","U"],"fixed":"cost"},
+		"M":{"type":"Smart","now":"Smart dynamic","alive":true,"all":["A","B","D","E","F"]},
+		"C":{"type":"Smart","now":"Smart dynamic","alive":true,"all":["A"]},
+		"U":{"type":"Smart","now":"Smart dynamic","all":["private subscription node"]},
+		"A":{"alive":false},"B":{"alive":true},"D":{"alive":true},"E":{"alive":true},"F":{"alive":false}}}`
+	for _, tc := range []struct{ from, to, want string }{
+		{"", "", "pool:main/SMART"},
+		{`"M","all"`, `"U","all"`, "sub:other/SMART"},
+		{`"A","B"`, `"B","A"`, ""},
+		{`"E","F"`, `"E"`, ""},
+		{`"E","F"`, `"E","unknown"`, ""},
+	} {
+		h := ReviewHealth(idx, []byte(strings.Replace(doc, tc.from, tc.to, 1)))
+		media := h["media"].(map[string][]string)
+		pins := h["pins"].(map[string]string)
+		if strings.Join(media["YOUTUBE"], "/") != tc.want || len(pins) != 2 || h["selected"].(map[string]string)["main"] != "" {
+			t.Fatal(tc, h)
+		}
+		for _, key := range []string{"NETFLIX", "STREAM"} {
+			if strings.Join(media[key], "/") != "pool:cheap/SMART" || pins[key] != "stale" {
+				t.Fatal(tc, h)
+			}
+		}
+		if b, _ := json.Marshal(h); strings.Contains(string(b), "private subscription node") {
+			t.Fatal("provider node name exposed")
+		}
+	}
+}
+
+func TestWeakLateLanding(t *testing.T) {
+	idx := compiler.ReviewIndex{
+		Weak: true, Targets: map[string]string{"A": "AI", "H": "HQ_IP", "backup": "PROXY"},
+		Pools: map[string]string{"P": "p"}, Members: map[string][]string{"p": {"n"}}, Nodes: map[string]string{"N": "n"},
+	}
+	exits := map[string]any{
+		"ai":    map[string]any{"pools": []any{"p"}, "fast_recovery": true},
+		"hq_ip": map[string]any{"pools": []any{"p"}, "fast_recovery": true, "fail_closed": false, "fallback": "PROXY"},
+	}
+	events := map[string]MediaEvent{}
+	budgets := map[string]MediaBudget{}
+	probes := 0
+	node := ""
+	pool := `{"type":"Fallback","now":"N","all":["N"],"alive":false,"history":[{"delay":0,"time":"1970-01-01T00:01:00Z"}]}`
+	online, fixed := false, false
+	get := func(path string) []byte {
+		switch path {
+		case "/connections":
+			return []byte(`{"connections":[]}`)
+		case "/proxies/A", "/proxies/H":
+			all, sel := `["REJECT","P"]`, "REJECT"
+			if path == "/proxies/H" {
+				all, sel = `["P","backup"]`, "backup"
+			}
+			if online {
+				sel = "P"
+			}
+			pin := ""
+			if fixed {
+				pin = sel
+			}
+			return []byte(fmt.Sprintf(`{"type":"Fallback","now":%q,"all":%s,"fixed":%q,"alive":true}`, sel, all, pin))
+		case "/proxies/P":
+			return []byte(pool)
+		case "/proxies/N":
+			return []byte(node)
+		case compiler.RecoveryDelayPath("P"):
+			probes++
+			return []byte(`{"delay":43}`)
+		}
+		t.Fatal(path)
+		return nil
+	}
+	tick := func(n int64) {
+		ObserveMedia(idx, false, exits, events, budgets, n, get, func(string) bool { t.Fatal("unexpected close"); return false })
+	}
+	for _, n := range []int64{1, 7, 13, 25, 49, 100, 140} {
+		tick(n)
+	}
+	if probes != 4 || events["AI"].To != "REJECT" || events["HQ_IP"].To != "PROXY" {
+		t.Fatal(probes, events)
+	}
+	for _, bad := range []string{"00:00:58", "00:01:32", "00:03:00", "invalid"} {
+		node = fmt.Sprintf(`{"alive":true,"history":[{"delay":1,"time":"1970-01-01T%sZ"}]}`, bad)
+		tick(150)
+	}
+	node = `{"alive":true,"history":[{"delay":23,"time":"1970-01-01T00:02:34Z"}]}`
+	fixed = true
+	tick(155)
+	fixed = false
+	for _, bad := range []string{strings.Replace(pool, "N", "X", 1), strings.Replace(pool, "Fallback", "Selector", 1), strings.Replace(pool, "false", "true", 1)} {
+		orig := pool
+		pool = bad
+		tick(156)
+		pool = orig
+	}
+	if probes != 4 {
+		t.Fatal("stale, future or mismatched evidence", probes)
+	}
+	tick(157)
+	tick(160)
+	if probes != 5 || events["AI"].To != "REJECT" || events["HQ_IP"].To != "PROXY" {
+		t.Fatal("late recheck did not preserve actual choices", probes, events)
+	}
+	online = true
+	tick(162)
+	tick(800)
+	if probes != 5 || len(budgets) != 0 || events["AI"].To != "pool:p" || events["HQ_IP"].To != "pool:p" {
+		t.Fatal("did not settle", probes, budgets, events)
 	}
 }

@@ -29,10 +29,6 @@ var cfgSubMethods = map[string]cfgMethod{
 	"sub_status":    {params: map[string]paramSpec{}, run: runSubStatus},
 }
 
-func subSignatures() map[string]any {
-	return map[string]any{"service_rules": map[string]any{"plan": map[string]any{}}, "sub_status": map[string]any{}}
-}
-
 // subCtlGet is the controller seam (tests): "<body>\n<status>".
 var subCtlGet = func(ctx context.Context, path string) string {
 	paths := platform.LoadPaths()
@@ -60,6 +56,9 @@ func controllerGet(ctx context.Context, ep policy.Endpoints, path string) string
 // Only the fixed connections/rules pair shares a curl process and one local
 // connection. Keep credentials on stdin and request status per response.
 func controllerBytes(ctx context.Context, ep policy.Endpoints, path string, pair bool) []byte {
+	return controllerRequest(ctx, ep, path, pair, false)
+}
+func controllerRequest(ctx context.Context, ep policy.Endpoints, path string, pair, unpin bool) []byte {
 	head := "\n"
 	if ep.Secret != "" {
 		head = "Authorization: Bearer " + ep.Secret + "\n"
@@ -84,7 +83,7 @@ func controllerBytes(ctx context.Context, ep policy.Endpoints, path string, pair
 	} else if path == "/rules" {
 		args = append(args, "--max-filesize", "1048576")
 	}
-	if strings.HasPrefix(path, "/connections/") {
+	if unpin || strings.HasPrefix(path, "/connections/") {
 		args = append(args, "--request", "DELETE", "--max-filesize", "1024")
 	}
 	base := "http://" + host + ":" + strconv.Itoa(ep.CtrlPort)

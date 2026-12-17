@@ -75,10 +75,12 @@
   function subLine(id) {
     if (!hasCap('sub_update')) return '';
     const st = S.subStatus;
+    const note=S.subNotes?.[id];
+    const issue=note?.error?'<div class="sourceAlert item-meta" role="status">'+esc(note.text)+'</div>':'';
     /* v2.4.5: keep the row when the first read failed, so the poll can fill it in later */
-    if (!st || !st.available) return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '"><span class="pill">状态暂不可读</span> 代理内核未运行或控制器不可达</div>';
+    if (!st || !st.available) return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '"><span class="pill">状态暂不可读</span> 代理内核未运行或控制器不可达'+issue+'</div>';
     const s = (st.subs || []).find(x => x.id === id);
-    if (!s) return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '"><span class="pill amber">尚未生效</span> 保存并生效后才会拉取这个订阅</div>';
+    if (!s) return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '"><span class="pill amber">尚未生效</span> 保存并生效后才会拉取这个订阅'+issue+'</div>';
     const pills = [], parts = [];
     parts.push('节点 ' + s.nodes + '（在线 ' + s.alive + '）');
     parts.push(s.updated_at ? '更新于 ' + fmtAt(s.updated_at) : '尚未拉取成功');
@@ -94,7 +96,7 @@
       else if (days <= SUB_WARN_DAYS) pills.push(['amber', days + ' 天后到期']);
     }
     if(s.nodes && !s.alive)pills.push(['amber','暂无在线节点']);
-    if(S.subNotes?.[id])parts.push(S.subNotes[id]);
+    if(note&&!issue)parts.push(note.text);
     if (s.nodes === 0) pills.push(['red', '没有节点']);
     /* v2.4.x: a compact traffic bar when the provider reports a total (amber below 10 % left) */
     let bar = '';
@@ -113,7 +115,7 @@
       '<div class="sourceExpiry"><div class="dateText">' + (days === null ? '无到期限制' : '<span class="mobileLabel">到期 </span>' + esc(fmtDay(s.expire))) +
       '</div><div class="sourceMeta ' + (days < 0 ? 'expired' : days <= SUB_WARN_DAYS ? 'high' : '') + '">' +
       (days === null ? '' : days < 0 ? '已过期' : days === 0 ? '今天到期' : '剩余 ' + days + ' 天') + '</div></div>' +
-      '<div class="sourceMore item-meta">' + pills.map(p => '<span class="pill ' + p[0] + '">' + esc(p[1]) + '</span> ').join('') + esc(parts.join(' · ')) + '</div></div>';
+      '<div class="sourceMore item-meta">' + pills.map(p => '<span class="pill ' + p[0] + '">' + esc(p[1]) + '</span> ').join('') + esc(parts.join(' · ')) + '</div>'+issue+'</div>';
   }
   /* v2.4.5: while the routes page is open, re-read the subscription status on its own so the
      numbers (online nodes, traffic, expiry) do not stay frozen from the moment the page loaded.
@@ -172,6 +174,10 @@
   function subRecordRead(st) {
     S.subReadAt = Date.now();
     if (st && st.available) {
+      for(const s of st.subs||[]){
+        const old=S.subNotes?.[s.id];
+        if(old?.error&&s.updated_at&&s.updated_at!==old.at&&old.at!==undefined)delete S.subNotes[s.id];
+      }
       S.subStatus = st;
       subLastOk = S.subReadAt;
       subFails = 0;
@@ -179,19 +185,35 @@
     subStale();
     return !!(st && st.available);
   }
-  function subResetReads() { checkedProviders = ''; serviceStatus = null; serviceRead = 0; serviceBusy = false; ++serviceEpoch; S.subNotes=null; S.subStatus = null; S.subReadAt = 0; subFails = 0; subLastOk = 0; }
+  function subResetReads() { sourceBaseline=null; checkedProviders = ''; serviceStatus = null; serviceRead = 0; serviceBusy = false; ++serviceEpoch; S.subNotes=null; S.subStatus = null; S.subReadAt = 0; subFails = 0; subLastOk = 0; }
   function subPollStart() { ++subEpoch; subPollBusy = false; subActiveAt = Date.now(); subAuthDead = false; if (!subPoll) subPoll = setInterval(subRefresh, SUB_POLL_MS); }
   function subPollStop() { ++subEpoch; subPollBusy = false; subResetReads(); if (subPoll) { clearInterval(subPoll); subPoll = 0; } }
   subPollStart();
+  function subscriptionError(snap,r){
+    if(snap.reason==='core_changed'||r?.pid_same===false&&r?.diagnostic)return '内核状态已变化，请刷新核对';
+    const reason=({
+      '404':'上游返回 404，链接可能已过期，可在编辑中更换',
+      '403':'上游返回 403，请核对订阅权限和网络限制',
+      controller_404:'控制器未找到订阅，请核对生效配置',
+      controller_403:'控制器拒绝更新，请核对权限',
+      timeout:'更新超时，请稍后重试',format:'订阅格式错误，请核对链接和订阅格式',
+      empty:'订阅没有可用节点',controller:'控制器不可达',
+      unknown_sub:'请先检查并生效',controller_unreachable:'控制器不可达',core_not_running:'代理内核未运行',unmanaged:'请先检查并生效'
+    })[r?.diagnostic||snap.reason]||'请检查链接、有效期及网络';
+    if(!r?.pid_same)return reason;
+    if(r.retained&&r.nodes>0)return reason+' · 原节点仍在 '+r.nodes+' 个'+(r.alive?' · 在线 '+r.alive:' · 暂无在线记录');
+    return reason+(r.diagnostic==='empty'&&r.nodes===0?' · 当前列表为空':' · 原节点状态待核实');
+  }
   function subUpdate(id) {
     const ap = S.draft.subs.find(a => a.id === id) || { label: id };
     runTask('更新订阅 ' + ap.label, 'task_start_sub_update', { sub: id }, {
       onDone:snap=>{
         const r=snap.wire_result,ok=snap.state==='ok';
         const diff=ok&&Number.isInteger(r?.added)&&Number.isInteger(r?.removed)?'新增 '+r.added+' · 移出 '+r.removed:'';
-        const note=ok?diff:({unknown_sub:'请先检查并生效',core_changed:'内核状态已变化，请刷新核对',download_failed:'请检查链接、有效期及网络',controller_unreachable:'控制器不可达'})[snap.reason]||'更新失败，请检查运行状态';
-        (S.subNotes||={})[id]=note;
-        toast((ok?'订阅已更新':'订阅更新失败')+' · '+ap.label+(note?' · '+note:''));
+        const note=ok?diff:subscriptionError(snap,r);
+        (S.subNotes||={})[id]={text:note,error:!ok,at:S.subStatus?.subs?.find(x=>x.id===id)?.updated_at};
+        if(!ok&&S.activeTask)S.activeTask.phase=note;
+        toast((ok?'订阅已更新':'订阅更新失败')+' · '+ap.label+(ok&&note?' · '+note:''));
       }
     }).catch(showError);
   }
@@ -666,7 +688,7 @@
   }
   let checkedProviders = '';
   const providerStamp = () => serviceStatus?.available ? JSON.stringify(Object.entries(serviceStatus.providers || {}).sort()) : '';
-  let serviceStatus, serviceEpoch = 0, serviceRead = 0, serviceBusy = false;
+  let sourceBaseline,serviceStatus, serviceEpoch = 0, serviceRead = 0, serviceBusy = false;
   function serviceTime(key) {
     if (!serviceStatus) return '读取中';
     if (!serviceStatus.available) return '状态不可用';
@@ -690,6 +712,7 @@
       if (epoch === serviceEpoch) {
         serviceBusy = false;
         serviceRead = Date.now();
+        if(serviceStatus?.available&&!sourceBaseline)sourceBaseline={...serviceStatus.providers};
         const stamp = providerStamp();
         if (stamp && checkedProviders && stamp !== checkedProviders && $('btnInspect')) {
           checkedProviders = '';
@@ -703,12 +726,43 @@
       }
     }
   }
+  // Compare a local release preview without submitting router data.
+  function sourceImpact(d){
+    const show=(label,items)=>items.length?'<p><strong>'+label+' · '+items.length+'</strong><br>'+esc(items.join('、'))+'</p>':'';
+    const name=id=>{
+      const key=id==='telegram_ip'?'telegram':id.replace(/_domain$/,'');
+      const part=({sk_download:'downloads',sk_download_extra:'downloads_extra',sk_apple:'apple_cdn',sk_microsoft:'ms_cdn',steam_cn:'steam_cn'})[key];
+      const dest=part?d.general.business_parts?.[part]||parts.find(x=>x[0]===part)?.[2]:d.service_routes[key]||defaults(d)[key];
+      return (sourceNames[id]||serviceName(key))+(off(d,part?'@'+part:key)?' · 不启用':dest?' → '+ruleTargetText(d,dest):'');
+    };
+    const a=sourceBaseline,b=serviceStatus?.available&&serviceStatus.providers;
+    const diff=(l,r)=>Object.keys(l).filter(k=>!Object.prototype.hasOwnProperty.call(r,k)).map(name);
+    const live=a&&b?show('新增',diff(b,a))+show('不再列出',diff(a,b))+show('更新时间变化',Object.keys(b).filter(k=>Object.prototype.hasOwnProperty.call(a,k)&&b[k]!==a[k]).map(name)):'';
+    openModal('更新影响','<div class="field-hint">本次登录首次读取与最近一次刷新对比。更新时间变化不代表匹配内容变化。</div>'+
+      (live||'<p>'+(a&&b?'暂无变化':'状态不可用')+'</p>')+
+      '<label class="field"><span class="field-label">版本规则变更清单</span><input id="sourceFile" type="file" accept=".json"></label>'+
+      '<div class="field-hint">仅本地预览，不修改自定义规则或出口。</div><div id="sourceResult" role="status"></div>',
+      '<button class="btn" data-close>返回</button>');
+    const file=$('sourceFile'),box=$('sourceResult');
+    file.onchange=async()=>{
+      const f=file.files[0];if(!f)return;
+      try{
+        if(f.size>262144)throw Error();
+        const x=JSON.parse(await f.text());
+        const list=k=>{
+          if(x.version!==1||!Array.isArray(x[k])||x[k].length>4096||x[k].some(id=>typeof id!=='string'||!/^[a-z0-9][a-z0-9_.@+!-]{0,95}$/.test(id)||Object.prototype.hasOwnProperty.call(Object.prototype,id)))throw Error();
+          return x[k].map(name);
+        };
+        box.innerHTML=show('新增服务',list('added'))+show('移除服务',list('removed'))+show('包含关系变化',list('related'))||'暂无变化';
+      }catch(_){box.textContent='清单无效，请使用版本准备生成的文件';}
+    };
+  }
   function serviceCard(d) {
     const routes = d.service_routes || {};
     return '<section class="card" id="cardServices"><div class="card-head"><div><h2 class="card-title">服务分流</h2>' +
       '<div class="card-sub">MetaCubeX/meta-rules-dat · jsDelivr · 每天检查，去重涉及的规则随版本更新</div></div>' +
       (hasCap('business_rules')?'<button class="btn sm" id="bizOpen">业务分流</button>':'')+
-      '<button class="btn ghost sm" id="serviceRefresh" type="button">刷新状态</button></div>' +
+      '<button class="btn ghost sm" id="sourceImpact" type="button">更新影响</button><button class="btn ghost sm" id="serviceRefresh" type="button">刷新状态</button></div>' +
       '<div class="row-list">' + assignedServices(d).map(([id, name, def]) => {
         const inactive = d.general.rule_profile === 'minimal' && ['youtube', 'netflix', 'spotify'].includes(id);
         const options = ruleTargets(d).concat(hasCap("business_rules")&&regionsOK(d)?Object.keys(media):[]).filter(t => t === routes[id] || d.general.rule_profile !== 'minimal' || !['STREAM','YOUTUBE','NETFLIX'].includes(t));
@@ -784,7 +838,9 @@
     const [kind,id,r]=ref.split(':');
     if(!id)return ref[0]==='#'?'节点 '+ref:({PROXY:'日常默认',LOW_COST:'成本优化',REJECT:'拒绝',DIRECT:'直连',SMART:'智能选择'})[ref]||ref;
     const items=kind==='sub'?d.subs:kind==='pool'?d.self_pools:d.self_nodes;
-    return (items.find(x=>x.id===id)?.label||id)+(kind==='sub'?' · '+(r?mediaRegions[r]||r:'全部'):'');
+    const label=items.find(x=>x.id===id)?.label||id;
+    if(kind==='pool'&&['成本优化','日常默认'].includes(label))return label+'（落地池）';
+    return label+(kind==='sub'?' · '+(r?mediaRegions[r]||r:'全部'):'');
   }
   function exitSummary(d,k){
     const cfg=d.general.media_exits?.[k];
@@ -886,13 +942,14 @@
   function bindMedia(d){
     const root=$('mediaGroup');
     if(!root)return;
-    let reading=false;
+    let reading=false,health;
     const read=async()=>{
       if(!root.open||reading)return;
       reading=true;
       const h=await readHealth(root);
       reading=false;
       if(!root.isConnected)return;
+      health=h;
       poolStatus(h);
       for(const k in streams){
         const code=k.toUpperCase(), a=h?.media?.[code], e=h?.switches?.[code];
@@ -900,7 +957,9 @@
         const backup=pos<0?'':list[pos+1]||(cfg.fail_closed?'REJECT':'PROXY');
         const line=$('live_'+k);
         line.textContent=a?'内核当前 · '+a.map(t=>exitName(S.saved,t)).join(' → ')+(backup?'　备选 · '+exitName(S.saved,backup):''):'当前选择未知';
-        if(h?.busy)line.textContent=probeErrors.busy;
+        if(!a)line.textContent=h?.busy?probeErrors.busy:h?.low_memory?'内存不足，等待复核':h?.media?'等待核实出口':'内核状态读取失败';
+        const pin=h?.pins?.[code];
+        if(pin)line.textContent+=' · '+(pin==='stale'?'固定选择已不在候选中':'手动固定');
         if(h?.blocked?.[code])line.textContent=blockedState[h.blocked[code]];
         if(cfg&&e?.recheck&&e.to===a?.[0]&&pos!==0){
           const status={site:'通用检测通过，站点检测未通过',checked:'复测通过，等待确认出口',unconfirmed:'尚未确认出口可用'}[e.recheck];
@@ -916,9 +975,38 @@
       }
     };
     root.ontoggle=read;
-    root.querySelectorAll('button').forEach(b=>b.onclick=()=>editMedia(d,b.dataset.media));
+    root.querySelectorAll('button').forEach(b=>b.onclick=()=>editMedia(d,b.dataset.media,health,read));
   }
-  function editMedia(d,k){
+  function poolChecks(h,ref){
+    if(!ref?.startsWith('pool:'))return '';
+    const id=ref.slice(5),p=S.saved.self_pools.find(x=>x.id===id);
+    if(!p||h.pool_health?.[id]==null)return '';
+    const ns=(p.front||p.front_group)?h.per_pool?.[id]:h.nodes;
+    const row=(name,ok,at)=>esc(name)+' · '+(ok==null?'待复核':ok?'可用':'不可用')+' · '+(at?fmtAt(new Date(at*1000).toISOString()).slice(5):'检测时间未知');
+    const list=[row(exitName(S.saved,ref),h.pool_health[id],h.pool_at?.[id]),...p.nodes.map(n=>row(exitName(S.saved,'node:'+n),ns?.[n]?.alive,ns?.[n]?.at))];
+    return '<details class="field"><summary>池与节点记录</summary><p class="field-hint">'+list.join('<br>')+'<br>内核记录，不代表站点可用。</p></details>';
+  }
+  function recoveryHint(h,group){
+    const e=h?.switches?.[group],now=h?.media?.[group]?.[0];
+    if(!now||!e?.recheck||e.to!==now)return '';
+    return {front:'前置仍在拒绝',front_ok:'前置已测通，等待复核落地池',front_timeout:'前置复测超时',front_timeout_retry:'前置连续超时，将补测一次',timeout:'公网检测超时',timeout_retry:'公网检测连续超时，将补测一次',landing:'落地池复测未通过',checked:'复测通过，等待确认出口',unconfirmed:'尚未确认出口可用'}[e.recheck]||'';
+  }
+  function switchDetails(h,group,overview=false){
+    const e=h?.switches?.[group],now=h?.media?.[group]?.[0];
+    const hint=recoveryHint(h,group);
+    if(!e?.from||!e.at||!e.to)return overview&&hint?'<div class="field-hint">'+esc(ruleTargetText(S.saved,group))+' · '+esc(hint)+'</div>':'';
+    const label=x=>esc(exitName(S.saved,x));
+    const at=x=>fmtAt(new Date(x*1000).toISOString());
+    const why=e.to==='REJECT'?'按设置拒绝连接':e.to==='PROXY'?'回落日常默认':e.to===S.saved.general.media_exits?.[group.toLowerCase()]?.members[0]?'首选恢复':'出口已切换';
+    return '<details class="field"'+(overview?'':' id="switchDetails"')+'><summary>'+(overview?esc(ruleTargetText(S.saved,group))+' · ':'')+'最近切换 · '+why+'</summary><div class="field-hint">'+
+      (e.previous&&e.previous<e.at?at(e.previous)+' · '+label(e.from)+' · 保持 '+(e.at-e.previous)+' 秒<br>':'')+
+      at(e.at)+' · '+label(e.from)+' → '+label(e.to)+'<br>'+
+      (e.to!==now?'历史记录，当前选择已变化或待核实':e.retry?'DNS 待复查':e.recheck==='site'?'通用检测通过，站点检测未通过':esc(hint||'实际解析路径请在分流查询中核对'))+
+      '<br>时间为内核选择的观察记录，不代表实际断网时长。</div></details>';
+  }
+  H.switchHistory=h=>['YOUTUBE','NETFLIX','STREAM','AI','HQ_IP'].map(g=>switchDetails(h,g,true)).join('');
+  function editMedia(d,k,h,refresh){
+    const group=k.toUpperCase(),stale=h?.pins?.[group]==='stale';
     const cfg=d.general.media_exits?.[k], order=[...(cfg?.members||[])];
     const note=ownerNote(d,k), assigned=serviceSummary(d,k.toUpperCase());
     const option=(id,t)=>'<option value="'+esc(id)+'">'+esc(t)+'</option>';
@@ -927,6 +1015,8 @@
       '<div class="field-hint">服务分流 · '+esc(assigned)+'</div>'+
       (note?'<p class="notice amber">'+esc(note)+'。本次只改策略组，请在「服务分流」恢复默认后再使用。</p>':'')+
       '<div class="field-hint">默认由内核在日常默认与成本优化中选择。添加出口后按顺序切换，DNS 跟随本组。</div>'+
+      switchDetails(h,group)+poolChecks(h,h?.media?.[group]?.[0])+
+      (stale?'<div class="notice amber" id="pinNote">旧的固定选择已不在本组。解除后按生效顺序自动选择，立即生效。 <button class="btn sm" id="unpinMedia" type="button">解除旧固定</button></div>':'')+
       '<div id="exitOrder"></div><div class="exitPick"><select class="select" aria-label="可用出口" id="exitAdd">'+option('','添加出口…')+
       (d.self_pools.length?'<optgroup label="自建落地池">'+options(d.self_pools,'pool:')+'</optgroup>':'')+
       (d.subs.length?'<optgroup label="上游订阅">'+options(d.subs,'sub:')+'</optgroup>':'')+'</select>'+
@@ -938,6 +1028,19 @@
       '<div class="field-hint" id="siteHint" hidden>应用后定期访问该站点，结果参与本组切换。增加少量流量，不检测播放权限。</div></div>'+mediaExtras(d,k),
       '<button class="btn ghost" id="exitReset">恢复默认</button><button class="btn primary" id="exitSave">保存到草稿</button>',()=>{
         $('checkSite').onclick=()=>checkSite(k);
+        const btn=$('unpinMedia'),note=$('pinNote');
+        if(btn){
+          let confirm=false;
+          btn.onclick=async()=>{
+            if(!confirm){confirm=true;btn.textContent='确认解除';return;}
+            btn.disabled=true;
+            try{
+              await H.api.mutate('media_unpin',{group,confirm:true});
+              note.textContent='已解除旧固定';
+            }catch(_){note.textContent='请刷新并核对固定选择';}
+            refresh();
+          };
+        }
         const auto=$('siteAuto');
         auto.onchange=()=>{$('siteHint').hidden=!auto.checked;};
         auto.onchange();
@@ -1040,7 +1143,12 @@
       const t=d.service_routes[key]||def;
       if(!off(d,key)&&(targets.has(t)||sub&&media[t]))hit.add(name);
     }
+    if(d.general.business_rules)for(const [key,name,def] of parts){
+      const b=d.general.business_parts||{};
+      if(!off(d,'@'+key)&&targets.has(b[key]||key==='downloads_extra'&&b.downloads||def))hit.add(name);
+    }
     d.custom_rules.forEach((r,i)=>{
+      if(r.disabled)return;
       if(targets.has(r.target)||targets.has(r.dns_target))hit.add('#'+(i+1)+(r.dns_target?' · DNS '+ruleTargetText(d,r.dns_target):''));
     });
     return [...hit];
@@ -1050,7 +1158,95 @@
     return items.length?'<details class="field"><summary>可能影响 · '+items.length+'</summary><p class="field-hint">'+esc(items.join('、'))+'<br>DNS 跟随对应出口，单独指定的 DNS 保持原设置。</p></details>':'';
   }
   H.affected=affected;
+  // Compare the two configurations, never the transient controller selection.
+  // Multiple services can share a path. Expand each target at most once.
+  function routeMap(d){
+    const g=d.general, entries=new Map(), cache=new Map();
+    const names=refs=>refs.map(m=>exitName(d,m)).join(' → ');
+    function front(p,n){
+      const v=p.front?null:n.via;
+      const f=d.front_groups.find(x=>x.id===(p.front_group||v?.front_group));
+      if(f)return (f.label||f.id)+' ['+names(f.members)+' · '+pathTail(f)+']';
+      if(p.front==='low_cost')return fronts.low_cost+' · '+pathFallback.standard;
+      if(p.front==='low_cost_only')return fronts.low_cost+' · '+pathFallback.reject;
+      if(!v)return fronts[p.front]||'直连';
+      return [v.upstream?groupName(d.subs,v.upstream):fronts[v.role],v.region].filter(Boolean).join(' · ');
+    }
+    function pool(id){
+      const p=d.self_pools.find(x=>x.id===id);
+      if(!p)return id;
+      const paths=pathNodes(d,p).map(n=>front(p,n)+' → '+n.label);
+      return p.label+(p.strategy&&p.strategy!=='fallback'?' · '+STRAT_ZH[p.strategy]:'')+'（'+(paths.join(' / ')||'无匹配节点')+'）';
+    }
+    function route(t){
+      if(cache.has(t))return cache.get(t);
+      const key=t.toLowerCase(), k=({PROXY:'def',LOW_COST:'eco',AI:'ai',HQ_IP:'hq_ip'})[t];
+      const cfg=t.startsWith('exit:')?d.exit_groups.find(x=>x.id===t.slice(5)):g.media_exits?.[key];
+      let via='',fail='';
+      if(cfg){
+        via=cfg.members.map(m=>m.startsWith('pool:')?pool(m.slice(5)):exitName(d,m)).join(' / 备用 · ');
+        fail=pathTail(cfg);
+      }else if(k){
+        via=usePools(d,k).map(pool).join(' → ');
+        if(k==='def'&&d.subs.length){
+          const subs=d.subs.map(x=>x.label).join(' → ');
+          if(via)fail='回落 · '+subs;
+          else via=subs;
+        }else fail=useFail(d,k)[1];
+      }else if(t.startsWith('pool:'))via=pool(t.slice(5));
+      else if(streams[key])via='日常默认 / 成本优化';
+      else if(media[t])fail='回落海外流媒体';
+      const out=[ruleTargetText(d,t),via,fail];
+      cache.set(t,out);
+      return out;
+    }
+    function add(id,name,t,dns){
+      if(dns&&dns===ruleTargetText(d,t))dns='跟随 · '+dns;
+      const value=t?[...route(t),dns]:['不启用'];
+      entries.set(id,{name,value});
+    }
+    for(const [id,name,def] of assignedServices(d)){
+      const skip=off(d,id)||g.rule_profile==='minimal'&&['youtube','netflix','spotify'].includes(id);
+      const target=skip?'':d.service_routes[id]||def;
+      if(target||skip)add(id,name,target,dnsLabel(d,{target}));
+    }
+    if(g.business_rules)for(const [id,name,def] of parts){
+      const b=g.business_parts||{},target=off(d,'@'+id)?'':b[id]||id==='downloads_extra'&&b.downloads||def;
+      add('@'+id,name,target,dnsLabel(d,{target}));
+    }
+    d.custom_rules.forEach((r,i)=>{
+      if(r.disabled)return;
+      const dns=g.layered_rules&&['DOMAIN','DOMAIN-SUFFIX'].includes(r.type)?dnsLabel(d,r):'';
+      const fixed=dns&&r.dns_target;
+      const path=fixed&&dns!=='国内解析'?route(r.dns_target).filter(Boolean).join(' · '):dns;
+      add('#'+r.type+' '+r.value,'自定义规则 #'+(i+1),r.target,fixed?'指定 · '+path:dns);
+    });
+    return entries;
+  }
+  H.routeChanges=(old,d)=>{
+    const a=routeMap(old),b=routeMap(H.api.routeView(d,old)),groups=new Map();
+    for(const id of new Set([...a.keys(),...b.keys()])){
+      const x=a.get(id),y=b.get(id), before=x?.value||[id[0]==='#'?'未启用':'跟随默认'], after=y?.value||[id[0]==='#'?'未启用':'跟随默认'];
+      if(before.every((s,i)=>s===after[i])&&before.length===after.length)continue;
+      const key=JSON.stringify([before,after]);
+      if(!groups.has(key))groups.set(key,{names:[],ids:[],before,after});
+      if(id[0]!=='#')groups.get(key).ids.push(id);
+      groups.get(key).names.push((y||x).name);
+    }
+    return [...groups.values()];
+  };
+
   function poolStatus(h){
+    for(const key of ['ai','hq_ip']){
+      const el=$('use_'+key)?.querySelector('.item-main');
+      if(!el)continue;
+      el.querySelector('[data-recovery]')?.remove();
+      const hint=!h?.busy&&recoveryHint(h,key.toUpperCase());
+      if(hint){
+        const line=document.createElement('div');
+        line.className='item-meta';line.dataset.recovery='';line.textContent=hint;el.appendChild(line);
+      }
+    }
     if(h?.busy){
       for(const el of H.all('[data-path-live],[data-pool-health]'))el.textContent=probeErrors.busy;
       return;
@@ -1067,7 +1263,8 @@
       const stat=nodes?.[selected];
       const alive=p.nodes.filter(n=>nodes?.[n]?.alive&&nodes[n].front!==false).length;
       const missing=p.nodes.some(n=>nodes?.[n]?.alive==null);
-      el.textContent=!nodes?'当前选择未知':['生效中',missing?'状态不完整':'可用 '+alive+'/'+p.nodes.length,
+      el.textContent=!nodes?h?.low_memory?'内存不足，等待复核':'等待核实出口':['生效中',missing?'状态不完整':'可用 '+alive+'/'+p.nodes.length,
+        h?.pool_health?.[id]===true?(alive?'池状态可用':'池状态可用，节点记录待复核'):h?.pool_health?.[id]===false?'池状态不可用':'',
         selected?exitName(S.saved,'node:'+selected):'',stat?.alive&&stat.delay>0?stat.delay+' ms':'',
         stat?.front===false?'前置异常':stat?.front?'前置正常':''].filter(Boolean).join(' · ');
     }
@@ -1128,9 +1325,12 @@
     const pinned=ns.length&&ns.every(n=>n.via?.upstream&&n.via.upstream===ns[0].via.upstream);
     const special=!pinned&&(multi||ns.some(n=>n.via?.front_group||n.via?.region));
     const direct=ns.filter(n=>n.mode==='direct').length;
+    const old=S.saved?.self_pools.find(x=>x.id===p.id);
+    const drift=old&&p.mode===old.mode&&p.via===old.via&&
+      (p.mode==='direct'?direct!==ns.length:p.mode==='relay'&&direct>0);
     const name=p.front_group?groupFront(d,p.front_group):p.front==='low_cost_only'?'仅低成本':fronts[p.front]||
-      (p.auto||special||p.mode==='mixed'?(!ns.length?'无匹配节点':direct===ns.length?'直连':direct?'混合 · 直连 '+direct+' / 中转 '+(ns.length-direct):multi?'多条中转':'经中转'):p.mode==='direct'?'直连':'经中转');
-    return {name:(p.auto?'自动 · ':'')+name,locked:special||p.auto||p.front_group||p.mode==='mixed',labels:ns.map(n=>n.label).join('、')};
+      (drift||p.auto||special||p.mode==='mixed'?(!ns.length?'无匹配节点':direct===ns.length?'直连':direct?'混合 · 直连 '+direct+' / 中转 '+(ns.length-direct):multi?'多条中转':'经中转'):p.mode==='direct'?'直连':'经中转');
+    return {name:(p.auto?'自动 · ':'')+name,locked:drift||special||p.auto||p.front_group||p.mode==='mixed',labels:ns.map(n=>n.label).join('、')};
   }
   function frontClash(d,id,nodes){
     return d.front_groups?.find(x=>x.id===id)?.members.some(m=>m.startsWith('node:')&&nodes.includes(m.slice(5)));
@@ -1322,6 +1522,7 @@
 
     if ($('cardServices')) {
       H.onClick('bizOpen',()=>business(d));
+      H.onClick('sourceImpact',()=>sourceImpact(d));
       H.onClick('serviceRefresh', refreshServiceStatus);
       if (!serviceRead || Date.now() - serviceRead >= 60000) refreshServiceStatus();
       H.all('#cardServices select[data-service]').forEach(el => el.addEventListener('change', async () => {
@@ -2027,7 +2228,7 @@
           '<label class="check-pill block"><input type="radio" name="useMode" id="useReject"' + (d.sensitive[k].fail_closed ? ' checked' : '') + '><span>直接拒绝</span></label>' +
           '<label class="check-pill block"><input type="radio" name="useMode" id="useProxy"' + (d.sensitive[k].fail_closed ? '' : ' checked') + '><span>改走代理出口</span></label></div><div class="field-hint" id="policyNote"></div></div>' +
         (hasCap('fast_recovery')?'<label class="check-pill block"><input id="useFast" type="checkbox"'+(d.sensitive[k].fast_recovery?' checked':'')+'><span>快速恢复</span></label>'+
-        '<div class="field-hint">平时保留低频检查，断联后按需复测。弱网预设下暂停。旧连接需由应用重连。</div>':'')
+        '<div class="field-hint">平时保留低频检查，断联后按需复测。弱网下也可用。前置拒绝时先复核前置。旧连接需由应用重连。</div>':'')
       : '<div class="field"><span class="field-label">落地池失效时</span><div class="card-sub">' +
           (k === 'def' ? (d.subs.length?'自动改走上游订阅，保证日常上网不中断':'失效即拒绝') : '自动改走日常默认') + '</div></div>';
     openModal(USE_TITLE[k], '<div class="card-sub" style="margin-bottom:10px;">' + esc(multi ? serviceSummary(d, k === 'ai' ? 'AI' : 'HQ_IP') : u[2]) + '</div>' + pick + (multi?'<div id="useOrder"></div>':'')+ fail + H.errorSlot('useE'),
@@ -2177,9 +2378,63 @@
         });
       });
   }
+  // Explicit membership is editable. An automatic pool is always derived
+  // from its filter and exclusions; never pin it as part of a replacement.
+  function nodeLinks(d,id){
+    const links=[];
+    d.self_pools.forEach((p,i)=>{
+      const excluded=p.auto?.exclude?.includes(id);
+      if(excluded||pathNodes(d,p).some(n=>n.id===id))
+        links.push({i,group:p,auto:!!p.auto,name:(excluded?'自动池排除':p.auto?'自动落地池':'落地池')+' · '+p.label});
+    });
+    d.front_groups.forEach((g,i)=>{
+      if(g.members.includes('node:'+id))links.push({i,group:g,front:true,name:'前置组 · '+(g.label||g.id)});
+    });
+    return links;
+  }
+  function nodePanel(d,n,links){
+    const hits=affected(d,'node',n.id).filter(x=>!links.some(l=>l.group.label===x));
+    if(!links.length&&!hits.length)return '';
+    const choices=d.self_nodes.filter(x=>!H.api.sameNode(x.id,n.id));
+    const edit=choices.length&&links.some(x=>!x.auto);
+    return '<details class="field" id="nodeLinks"><summary>关联与替换 · '+links.length+'</summary>'+
+      (hits.length?'<p class="field-hint">可能影响 · '+esc(hits.join('、'))+'</p>':'')+
+      links.map((x,i)=>edit&&!x.auto?'<label class="check-pill block"><input type="checkbox" checked data-link="'+i+'">'+esc(x.name)+'</label>':'<p>'+esc(x.name)+'</p>').join('')+
+      (links.some(x=>x.auto)?'<p class="field-hint">自动池按筛选条件计算，不参与替换。</p>':'')+
+      (edit?'<select class="select" id="nodeReplace" aria-label="替换引用"><option value="">保留现有引用</option>'+
+        choices.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.label+' · '+x.region+' · '+(x.mode==='direct'?'直连':'经中转'))+'</option>').join('')+
+        '</select><div class="field-hint" role="status" id="linkHint"></div>':'')+'</details>';
+  }
+  function nodePlan(d,n,links){
+    const id=$('nodeReplace')?.value;
+    if(!id)return {};
+    const source=d.self_nodes.find(x=>x.id===id);
+    const items=Array.from(H.all('#nodeLinks input:checked'),el=>links[+el.dataset.link]);
+    if(!source||!items.length)return {error:'请选择要替换的关联'};
+    const next={...d,self_pools:d.self_pools.slice(),front_groups:d.front_groups.slice()};
+    for(const {i,group,front} of items){
+      const arr=front?next.front_groups:next.self_pools;
+      const key=front?'members':'nodes',prefix=front?'node:':'';
+      if(arr[i]!==group||!group[key].includes(prefix+n.id))return {error:'关联已变化，请重新打开'};
+      if(group[key].some(m=>m.startsWith(prefix)&&H.api.sameNode(m.slice(prefix.length),id)))return {error:'节点已在组内 · '+group.label};
+      // A pending mode toggle would rewrite the replacement node on save.
+      const old=!front&&S.saved.self_pools.find(p=>p.id===group.id);
+      if(old&&!group.front&&!group.front_group&&group.mode!=='mixed'&&(old.mode!==group.mode||old.via!==group.via))return {error:'请先保存落地池的连接方式'};
+      arr[i]={...group,[key]:group[key].map(m=>m===prefix+n.id?prefix+id:m)};
+    }
+    return {next,text:n.label+' → '+source.label+' · '+items.length+' 处，仅替换引用，保留原节点和凭据'};
+  }
+  function invalidLinks(d){
+    const contains=(f,id)=>d.front_groups.find(g=>g.id===f)?.members.some(m=>m.startsWith('node:')&&H.api.sameNode(m.slice(5),id));
+    for(const n of d.self_nodes){
+      if(n.mode!=='direct'&&d.front_groups.some(g=>g.members.includes('node:'+n.id)))return '该节点正在充当前置，不能再中转';
+      if(n.via?.front_group&&contains(n.via.front_group,n.id))return '前置节点不能同时作为本池落地';
+    }
+    if(d.self_pools.some(p=>p.front_group&&pathNodes(d,p).some(n=>contains(p.front_group,n.id))))return '前置节点不能同时作为本池落地';
+  }
   function batchNodes(d) {
-    const list=d.self_nodes, pools=id=>d.self_pools.filter(p=>pathNodes(d,p).some(n=>n.id===id)||p.auto?.exclude?.includes(id)).concat(d.front_groups.filter(g=>g.members.includes('node:'+id)));
-    const names=xs=>xs.map(p=>p.label||p.id).join(' / ');
+    const list=d.self_nodes, pools=id=>nodeLinks(d,id);
+    const names=xs=>xs.map(p=>p.name).join(' / ');
     const choices=list.map((n,i)=>'<label class="check-pill block"><input type="checkbox" value="'+i+'"><span>'+esc(n.label)+' · '+esc(names(pools(n.id))||'未加入池')+'</span></label>').join('');
     openModal('批量管理节点', '<div id="batchList">'+choices+'</div>'+
       H.fieldLabel('batchName','名称前缀')+'<input id="batchName" class="input" maxlength="24" placeholder="留空则不改名"></div>'+
@@ -2223,7 +2478,8 @@
       sel.disabled=!relay||!canRelay;
       $('nodeViaRegion').disabled=sel.disabled||sel.value.startsWith('front:');
     };
-    openModal('编辑自建节点',impact(d,'node',id)+
+    const links=nodeLinks(d,id);
+    openModal('编辑自建节点',nodePanel(d,n,links)+
       H.fieldLabel('nodeLabel', '显示名称') + '<input class="input" id="nodeLabel" value="' + esc(n.label !== n.id ? n.label : '') + '" maxlength="32"></div>' +
       H.fieldLabel('nodeRegion', '节点地区') + '<select class="select" id="nodeRegion">' + regions.map(r =>
         '<option value="' + esc(r) + '"' + (n.region === r ? ' selected' : '') + '>' + esc((REGION_ZH[r] || r) + ' · ' + r) + '</option>').join('') + '</select></div>' +
@@ -2238,23 +2494,34 @@
         '<option value="' + esc(r) + '"' + (via.region === r ? ' selected' : '') + '>' + esc((REGION_ZH[r] || r) + ' · ' + r) + '</option>').join('') + '</select></div>',
       H.saveButtons('nodeSave', '保存到草稿'),
       () => {
+        const plan=()=>{
+          const p=nodePlan(d,n,links);
+          if(p.next)p.error=invalidLinks(H.api.routeView(p.next,S.saved));
+          if($('linkHint'))$('linkHint').textContent=p.error||p.text||'可将勾选的引用一起替换到其他节点';
+          return p;
+        };
+        if($('nodeLinks')){$('nodeLinks').onchange=plan;plan();}
         draw();
         $('nodeMode').addEventListener('change', draw);$('nodeVia').onchange=draw;
         H.onClick('nodeSave', () => {
+          if(S.draft!==d||!d.self_nodes.includes(n))return toast('关联已变化，请重新打开');
+          const p=plan();
+          if(p.error)return toast(p.error);
           const relay = $('nodeMode').value === 'relay' && canRelay;
           const sel=$('nodeVia').value,reg=$('nodeViaRegion').value;
           if(relay){
-            if(d.front_groups.some(g=>g.members.includes('node:'+n.id)))return toast('该节点正在充当前置，不能再中转');
+            if((p.next||d).front_groups.some(g=>g.members.includes('node:'+n.id)))return toast('该节点正在充当前置，不能再中转');
             if(sel==='any'&&!reg)return toast('请选择中转地区');
             if(sel.startsWith('role:')&&reg&&pathsEnabled()&&!d.subs.some(a=>a.role===sel.slice(5)))return toast('该角色没有可用订阅');
           }
-          const orig = JSON.stringify([n.mode, n.region, n.label, n.via]);
-          n.label = $('nodeLabel').value.trim() || n.id;
-          n.region = $('nodeRegion').value;
-          n.mode = relay ? 'relay' : 'direct';
           const region=reg?{region:reg}:{};
-          n.via=!relay?null:sel.startsWith('front:')?{front_group:sel.slice(6)}:
-            sel==='any'?region:sel.startsWith('role:')?(reg&&!pathsEnabled()?region:{role:sel.slice(5),...region}):{upstream:sel,...region};
+          const updated={...n,label:$('nodeLabel').value.trim()||n.id,region:$('nodeRegion').value,mode:relay?'relay':'direct',
+            via:!relay?null:sel.startsWith('front:')?{front_group:sel.slice(6)}:
+            sel==='any'?region:sel.startsWith('role:')?(reg&&!pathsEnabled()?region:{role:sel.slice(5),...region}):{upstream:sel,...region}};
+          const proposal={...(p.next||d),self_nodes:d.self_nodes.map(x=>x===n?updated:x)};
+          const error=invalidLinks(H.api.routeView(proposal,S.saved));
+          if(error)return toast(error);
+          Object.assign(d,proposal);
           closeModal(); render();
         });
       });
@@ -2272,6 +2539,10 @@
         H.errorSlot('apUrlE') + '</div>',
       H.saveButtons('apEditSave', '保存到草稿'),
       () => {
+        $('apUrl').oninput=()=>{
+          const hint=$('modalBody').querySelector('details');
+          if(hint&&$('apUrl').value)hint.open=true;
+        };
         H.onClick('apEditSave', async () => {
           const url = $('apUrl').value.trim(), label = $('apLabel').value.trim() || ap.id, role = $('apRole').value;
           if (!fieldErr('apUrl', url && !H.validSecretURL(url) ? '请输入有效的订阅链接' : '')) return;
@@ -2281,6 +2552,7 @@
               await H.api.mutate('secret_set', { ref: ap.subscription_ref, type: 'url', value: url });
               if (!current()) return;
               $('apUrl').value = '';
+              if(S.subNotes)delete S.subNotes[ap.id];
               try { S.secrets = (await H.api.query('secret_list')).items || S.secrets; } catch (_) { /* keep */ }
             }
             if (!current()) return;
