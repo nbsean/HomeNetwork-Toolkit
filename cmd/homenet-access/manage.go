@@ -112,6 +112,23 @@ func diagnostics(ps profiles, d, h string, fw4 bool) map[string]any {
 	out["isolated"] = attempt(func() { isolated(d, fw4) }) == nil
 	return out
 }
+func staleSummary(p profile, l link, gone []string, token string) map[string]any {
+	peers := []map[string]string{}
+	for _, h := range gone {
+		if len(peers) == 16 {
+			break
+		}
+		a, err := netip.ParseAddr(h)
+		need(err == nil && a.Is4(), "invalid peer")
+		reason := "missing"
+		if l.Peers[h] != "" {
+			reason = "replaced"
+		}
+		peers = append(peers, map[string]string{"peer": h, "label": label(p.Clients[h].Label), "reason": reason})
+	}
+	return map[string]any{"count": len(gone), "revision": token, "peers": peers}
+}
+
 func manage(ps profiles, fw4 bool) string {
 	raw, e := io.ReadAll(io.LimitReader(os.Stdin, 1025))
 	need(e == nil && len(raw) <= 1024, "request size")
@@ -125,13 +142,13 @@ func manage(ps profiles, fw4 bool) string {
 	switch u.Action {
 	case "hosts":
 		driver(pr.Kind)
-		return encode(liveBindings(pr.LAN))
+		return encode(liveBindings(pr.LAN, nil))
 	case "stale", "prune":
 		l := driver(pr.Kind).discover(d)
 		gone := staleGrants(pr, l)
 		token := revision(d, pr, l)
 		if u.Action == "stale" {
-			return encode(map[string]any{"count": len(gone), "revision": token})
+			return encode(staleSummary(pr, l, gone, token))
 		}
 		need(u.Confirm && u.Revision == token && len(gone) > 0, "stale grant")
 		next := copyProfiles(ps)
@@ -171,11 +188,18 @@ func manage(ps profiles, fw4 bool) string {
 		}
 		const init = "/etc/init.d/homenet-access"
 		if err := attempt(func() {
+			// Arm the normal supervisor before the first live rule. It waits
+			// for this command's lock and repairs an interrupted activation.
+			if u.Action == "activate" && len(ps) == 0 {
+				beginChange(false)
+				run(init, "enable")
+				run(init, "start")
+			}
 			syncRules(next, action, d, fw4)
 			if len(next) == 0 {
 				run(init, "stop")
 				run(init, "disable")
-			} else if u.Action == "activate" {
+			} else if u.Action == "activate" && len(ps) > 0 {
 				run(init, "enable")
 				run(init, "start")
 			}

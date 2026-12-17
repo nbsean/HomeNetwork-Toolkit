@@ -4,7 +4,8 @@ package txn
 
 import (
 	"context"
-	"strconv"
+	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
@@ -17,10 +18,12 @@ import (
 // fetches the subscription itself (through the provider's own route) and
 // swaps the nodes in place: no OpenClash restart, the core PID must not
 // change. Nothing HomeNet owns is written, so the configuration lock is not
-// taken. One attempt only; on failure the current nodes stay.
+// taken. One attempt only. On failure, compare the node lists.
 
-// SubUpdateState is the task outcome (counts only, never a name or a URL).
+// Only counts and fixed diagnostic codes leave the controller boundary.
 type SubUpdateState struct {
+	Diagnostic     string             `json:"-"`
+	Retained       bool               `json:"-"`
 	Added, Removed int                `json:"-"`
 	Compared       bool               `json:"-"`
 	Sub            string             `json:"sub"`
@@ -64,34 +67,81 @@ func (e *Engine) SubUpdate(ctx context.Context, sub string) (int, SubUpdateState
 	}
 	e.Log("[sub-update] 正在经控制器更新订阅 " + sub + "（内核自行下载，不重启）")
 	c, cancel := context.WithTimeout(ctx, 100*time.Second)
-	code := e.ctlCallT(c, id.Cfg, "PUT", "/providers/proxies/sub_"+sub, 90)
+	raw, timeout := e.ctlResponse(c, id.Cfg, "PUT", "/providers/proxies/sub_"+sub, "", 90)
+	code := statusOf(raw)
 	cancel()
-	if code == "200" || code == "204" {
-		st.Result = RefreshOK
-	} else {
-		st.Reason = "download_failed"
-		e.Warn("[sub-update] 订阅 " + sub + " 更新失败（HTTP " + orDash(code) + "）：订阅地址可能不可达；现有节点保持不变，不会自动重试")
-	}
 	var next runtime.SubMembership
 	st.After, next = e.subFind(ctx, id.Cfg, sub)
-	if st.Result == RefreshOK && st.After != nil {
-		e.Log("[sub-update] 订阅 " + sub + " 已更新：节点 " + strconv.Itoa(st.After.Nodes) + " 个")
+	added, removed, compared := members.Changes(next)
+	if timeout || code != "200" && code != "204" {
+		st.Reason = "download_failed"
+		st.Diagnostic = subDiagnostic(raw, code, timeout)
+		e.Warn("[sub-update] 订阅更新失败，未自动重试")
+	} else if st.After != nil && st.After.Nodes == 0 && compared {
+		st.Reason, st.Diagnostic = "download_failed", "empty"
+		e.Warn("[sub-update] 更新后未发现节点")
+	} else {
+		st.Result = RefreshOK
+		e.Log("[sub-update] 订阅已更新")
 	}
 	after, tok2 := e.settleSample(ctx)
 	st.PIDSame = tok2 == "" && after.PID == id.PID && after.Ticks == id.Ticks
 	if !st.PIDSame {
 		e.Warn("[sub-update] 更新后代理内核进程变化或不可见（PID " + id.PID + " -> " + after.PID + "）")
 	}
+	st.Retained = st.PIDSame && st.Result != RefreshOK && compared && before.Nodes > 0 && added == 0 && removed == 0
 	if st.Result != RefreshOK || !st.PIDSame {
 		if st.Reason == "" {
 			st.Reason = "core_changed"
 		}
 		return ExitErr, st
 	}
-	st.Added, st.Removed, st.Compared = members.Changes(next)
+	st.Added, st.Removed, st.Compared = added, removed, compared
 	return ExitOK, st
 }
 
 func (e *Engine) subFind(ctx context.Context, cfg, sub string) (*runtime.SubStatus, runtime.SubMembership) {
 	return runtime.SubSnapshot(e.ctlBody(ctx, cfg, "/providers/proxies"), sub)
+}
+
+// The outer HTTP code belongs to the controller. Only explicit upstream
+// evidence in a bounded error message can identify a subscription response.
+// Neither the message nor the link is copied into the task or logs.
+func subDiagnostic(raw, code string, timeout bool) string {
+	if timeout || code == "408" || code == "504" {
+		return "timeout"
+	}
+	var body struct{ Message string }
+	if msg, ok := strings.CutSuffix(raw, "\n"+code); ok && len(msg) <= 4096 && json.Unmarshal([]byte(msg), &body) == nil {
+		// Ignore URL fields, including misleading path or query tokens.
+		fields := strings.Fields(strings.ToLower(body.Message))
+		for i, field := range fields {
+			if strings.Contains(field, "://") {
+				fields[i] = ""
+			}
+		}
+		s := strings.Join(fields, " ")
+		for _, k := range []string{"403", "404"} {
+			for _, prefix := range []string{"status code ", "status code: ", "status: ", "http ", "http/1.1 ", "http/2 ", "status code is "} {
+				if _, tail, found := strings.Cut(s, prefix+k); found && (tail == "" || tail[0] < '0' || tail[0] > '9') {
+					return k
+				}
+			}
+		}
+		switch {
+		case strings.Contains(s, "timeout"), strings.Contains(s, "timed out"), strings.Contains(s, "deadline exceeded"):
+			return "timeout"
+		case strings.Contains(s, "no proxies"), strings.Contains(s, "no valid proxy"), strings.Contains(s, "empty proxy"), strings.Contains(s, "empty proxies"), strings.Contains(s, "doesn't have any proxy"):
+			return "empty"
+		case strings.Contains(s, "unmarshal"), strings.Contains(s, "yaml:"), strings.Contains(s, "invalid format"), strings.Contains(s, "invalid base64"):
+			return "format"
+		}
+	}
+	switch code {
+	case "403", "404":
+		return "controller_" + code
+	case "", "000":
+		return "controller"
+	}
+	return "unknown"
 }

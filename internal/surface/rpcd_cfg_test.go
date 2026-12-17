@@ -96,7 +96,8 @@ func TestCfgGuardRejectsCredentialLikeOutput(t *testing.T) {
 }
 
 func TestCfgSignaturesCoverTheMethodTable(t *testing.T) {
-	sig := cfgSignatures()
+	sig := map[string]any{}
+	addCfgSignatures(sig, cfgMethods)
 	if len(sig) != 6 || len(cfgMethods) != 6 {
 		t.Fatalf("6 methods expected")
 	}
@@ -172,5 +173,22 @@ func TestCfgIntentGetReportsCorruptIntentWithoutContent(t *testing.T) {
 	b, _ := json.Marshal(g)
 	if g["present"] != true || g["valid"] != false || strings.Contains(string(b), "CANARY") {
 		t.Fatalf("corrupt intent: %s", b)
+	}
+}
+
+func TestRPCRegistryHasNoCollisions(t *testing.T) {
+	list := rpcdSignatures()
+	addVPSSignatures(list)
+	for _, table := range cfgTables {
+		for name, spec := range table {
+			if _, exists := list[name]; exists {
+				t.Fatalf("duplicate rpcd method %s", name)
+			}
+			found, ok := lookupCfg(name)
+			if !ok || found.run == nil || spec.write != found.write {
+				t.Fatalf("method not dispatchable: %s", name)
+			}
+		}
+		addCfgSignatures(list, table)
 	}
 }

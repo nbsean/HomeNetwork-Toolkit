@@ -387,16 +387,27 @@
       if (removing) {
         revision = managed[device];
         manage('stale',device).then(r=>{
-          if(!plan.isConnected||ticket!==version||!r.count)return;
-          $('staleBox').innerHTML='<button class="btn sm" id="prunePeers">清理失效对端（'+Number(r.count)+'）</button>';
+          if(!plan.isConnected||ticket!==version||!r.count||dev.disabled)return;
+          const rows=(r.peers||[]).map(x=>esc([x.label,x.peer,x.reason==='replaced'?'设备身份已更换':'对端已移除'].filter(Boolean).join(' · ')));
+          $('staleBox').innerHTML='<div class="field-hint">'+rows.join('<br>')+
+            (rows.length<r.count?'<br>确认后会清理全部失效授权。':'')+'</div><button class="btn sm" id="prunePeers">清理失效对端（'+Number(r.count)+'）</button>';
           $('prunePeers').onclick=async()=>{
             const b=$('prunePeers');
             if(!b.dataset.sure){b.dataset.sure='1';b.textContent='确认删除失效授权';return;}
-            dev.disabled=b.disabled=go.disabled=ack.disabled=true;
-            try{await H.api.mutate('access_manage',{request:{device,action:'prune',revision:r.revision,confirm:true}});if(b.isConnected)openWG();}
-            catch(e){showError(e);}
+            dev.disabled=b.disabled=go.disabled=ack.disabled=back.disabled=true;
+            try{
+              const result=await H.api.mutate('access_manage',{request:{device,action:'prune',revision:r.revision,confirm:true}});
+              if(result.removed!==r.count)throw Error();
+              if(b.isConnected)openWG();
+            }catch(_){
+              if(!b.isConnected)return;
+              back.disabled=dev.disabled=false;
+              $('wgConsent').hidden=true;
+              revision='';
+              $('staleBox').textContent='清理未确认，请返回后重新核对设备。';
+            }
           };
-        }).catch(()=>{});
+        }).catch(()=>{if(plan.isConnected&&ticket===version)$('staleBox').textContent='失效授权读取失败，请返回重试。';});
         plan.innerHTML = '<p class="notice amber">将移除此接口的授权、设备名称和接管规则。原有隧道及密钥保留，访问权限交回基础防火墙。</p>';
       } else {
         try {
@@ -420,6 +431,7 @@
       if (!ack.checked || !revision) return;
       const device = dev.value, action = Object.hasOwn(managed, device) ? 'withdraw' : 'activate';
       go.disabled = dev.disabled = ack.disabled = back.disabled = true;
+      $('staleBox').replaceChildren();
       try {
         const r = await H.api.mutate('access_manage',{request:{action,device,revision,confirm:true}});
         if (!r.applied) throw Error();
@@ -437,7 +449,9 @@
     try {
       const v = await manage('diagnose', p.device, {peer:p.peer});
       const kind = ({direct:'直连',proxy:'策略节点',mixed:'直连和策略节点',idle:'暂无活跃回包'})[v.exit] || '未知';
-      target.innerHTML = '<div class="item-meta">最近握手 · ' + (v.handshake >= 0 ? Math.round(v.handshake) + ' s' : '暂无记录') +
+      const hint=!v.isolated?'请检查专用防火墙区域。':!v.verified?'接管规则待复核，请检查接口及分流服务。':
+        !v.dns?'请检查 DNS 的 TCP 和 UDP 监听。':v.handshake<0?'客户端尚未握手，请检查隧道连接。':'';
+      target.innerHTML = (hint?'<p class="notice amber">'+hint+'</p>':'')+'<div class="item-meta">最近握手 · ' + (v.handshake >= 0 ? Math.round(v.handshake) + ' s' : '暂无记录') +
         '<br>DNS 双协议监听 · ' + (v.dns ? '已核验' : '待检查') + '<br>DNS 接管与管理口隔离 · ' + (v.verified ? '规则已核验' : '待检查') +
         '<br>基础隔离区域 · ' + (v.isolated ? '已核验' : '待检查') +
         '<br>当前回包出口 · ' + kind + '</div><div class="field-hint">仅显示当前活动连接。规则核验不代表端到端连通。</div>';
@@ -445,93 +459,159 @@
   }
 
   async function pickHosts(p, root, box) {
+    root.busy=true;
+    root.textContent='正在读取固定设备…';
     try {
-      const r = await manage('hosts',p.device);
+      const r=await manage('hosts',p.device);
       if (!root.isConnected) return;
-      root.pins = r.pins || {};
-      const list = Object.entries(r.hosts || {});
-      if (!list.length) { root.textContent = '暂无可选静态绑定，可手动填写网段。'; return; }
-      root.innerHTML = list.map(([ip,name]) => '<label class="check-pill"><input type="checkbox" value="' +
-        esc(ip) + '/32">' + (name ? esc(name)+' · ' : '') + esc(ip) + '</label>').join(' ') +
-        '<div class="field-hint">按固定地址授权。取消勾选不会移除包含它的手动网段。</div>';
-      for (const c of root.querySelectorAll('input')) {
-        c.onchange = () => {
-          const next = new Set(box.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean));
-          if (c.checked) next.add(c.value); else next.delete(c.value);
-          box.value = [...next].join('\n'); box.oninput();
+      root.pins=r.pins||{};
+      const list=Object.entries(r.hosts||{}).sort(([a],[b])=>a.localeCompare(b,'en',{numeric:true}));
+      if (!list.length) { root.textContent='暂无可选静态绑定，可手动填写网段。'; return; }
+      root.innerHTML=(list.length>6?'<input type="search" class="input" id="wgFind" placeholder="搜索名称或地址" aria-label="搜索名称或地址">':'')+
+        '<div style="display:flex;gap:5px;flex-wrap:wrap;max-height:9rem;overflow:auto;margin-top:6px">'+list.map(([ip,name])=>'<label class="check-pill"><input type="checkbox" value="'+
+          esc(ip)+'/32">'+(name?esc(name)+' · ':'')+esc(ip)+'</label>').join(' ')+'</div>'+
+        '<div class="field-hint">'+(r.omitted?'仅显示前 64 台固定设备。':'')+'按固定地址授权。取消勾选不会移除包含它的手动网段。</div>';
+      const find=root.querySelector('#wgFind');
+      if(find)find.oninput=()=>{
+        const q=find.value.trim().toLowerCase();
+        for(const l of root.querySelectorAll('label'))l.style.display=l.textContent.toLowerCase().includes(q)?'':'none';
+      };
+      for (const c of root.querySelectorAll('[type=checkbox]')) {
+        c.onchange=()=>{
+          const next=new Set(box.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean));
+          if(c.checked)next.add(c.value);else next.delete(c.value);
+          c.explicit=c.checked;
+          box.value=[...next].join('\n');box.oninput();
         };
       }
-      box.oninput();
-    } catch (_) { if (root.isConnected) root.textContent = '暂无可选静态绑定，可手动填写网段。'; }
+    } catch (_) {
+      if(!root.isConnected)return;
+      root.innerHTML='固定设备读取失败 <button class="btn sm" type="button">重试</button>';
+      root.querySelector('button').onclick=()=>{pickHosts(p,root,box);box.oninput();};
+    } finally {
+      root.busy=false;
+      if(root.isConnected)box.oninput();
+    }
+  }
+
+  // Mirror the component's IPv4 checks for feedback. The server still
+  // verifies every grant, the current peer and each selected binding.
+  function homeRange(s){
+    if(!CIDR_RE.test(s)||s.includes(':'))return;
+    const [ip,bits]=s.split('/'),oct=ip.split('.').map(Number),[a,b]=oct;
+    const min=a===10?8:a===172&&b>=16&&b<32?12:a===192&&b===168?16:a===100&&b>=64&&b<128?10:33;
+    const start=oct.reduce((v,n)=>v*256+n,0),size=2**(32-Number(bits));
+    if(oct.join('.')===ip&&+bits>=min&&!(start%size))return [start,start+size];
   }
 
   function openAccess(links) {
-    const peers = links.flatMap(l => Object.keys(l.clients).map(peer => ({...l, peer})));
+    const peers=links.flatMap(l=>Object.keys(l.clients).map(peer=>({...l,peer})));
+    const paused=p=>p.suspended?.[p.peer]||[];
+    const summary=p=>(p.clients[p.peer].length?'内网授权 '+p.clients[p.peer].length:'仅上网')+
+      (paused(p).length?' · 已暂停 '+paused(p).length:'');
     openModal('设备授权',
-      '<div class="field"><label class="field-label" for="wgPeer">已接管设备</label><select class="select" id="wgPeer">' +
-      peers.map((p, i) => '<option value="' + i + '">' + esc([p.labels?.[p.peer],p.device,p.peer].filter(Boolean).join(' · ')) + '</option>').join('') +
-      '</select></div>' +
-      '<div class="field"><label class="field-label" for="wgName">设备名称</label><input class="input" id="wgName" maxlength="24" placeholder="iPhone"></div>' +
-      '<div class="field"><button type="button" class="btn sm" id="wgProbe">连接诊断</button><div class="field-hint" id="wgHealth" role="status"></div></div>' +
-      '<div class="field"><div class="field-label">固定内网设备</div><div class="field-hint" id="wgAlert"></div><div id="wgHosts"></div></div>' +
-      '<label class="field-label" for="wgNets">允许访问的家庭网段</label>' +
-      '<textarea class="input mono" rows="3" id="wgNets" placeholder="192.168.50.10/32"></textarea>' +
-      '<div class="field-hint">每行一个 IPv4 私网 CIDR，最多 16 条。留空仅允许上网。</div>' +
-      '<p class="notice amber">仅对当前设备生效，管理口保持隔离。</p>' +
+      '<div class="field"><label class="field-label" for="wgPeer">已接管设备</label><select class="select" id="wgPeer">'+
+      peers.map((p,i)=>'<option value="'+i+'">'+esc([p.labels?.[p.peer],p.device,p.peer,summary(p)].filter(Boolean).join(' · '))+'</option>').join('')+
+      '</select></div>'+
+      '<div class="field"><label class="field-label" for="wgName">设备名称</label><input class="input" id="wgName" maxlength="24" placeholder="iPhone"></div>'+
+      '<div class="field"><button type="button" class="btn sm" id="wgProbe">连接诊断</button> <button type="button" class="btn sm" id="wgClear">清空授权</button><div class="field-hint" id="wgHealth" role="status"></div></div>'+
+      '<div class="field"><div class="field-label">固定内网设备</div><div id="wgAlert"></div><div id="wgHosts"></div></div>'+
+      '<label class="field-label" for="wgNets">允许访问的家庭网段</label>'+
+      '<textarea class="input mono" rows="2" id="wgNets" placeholder="192.168.50.10/32"></textarea>'+
+      '<div class="field-hint">每行一个 IPv4 私网 CIDR，最多 16 条。留空仅允许上网。</div>'+
+      '<div id="wgChange" class="field-hint" role="status"></div><p class="notice amber">仅对当前设备生效，管理口保持隔离。</p>'+
       '<div role="status" id="grantMsg"></div>',
       '<button class="btn" id="wgBack">返回</button><button class="btn primary" id="wgSave" disabled>应用授权</button>');
-    const sel = $('wgPeer'), box = $('wgNets'), save = $('wgSave'), back = $('wgBack'), msg = $('grantMsg');
-    const current = () => peers[Number(sel.value)];
-    const nets = () => box.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-    const name = $('wgName');
-    back.onclick = openWG;
-    $('wgProbe').onclick = () => {
+    const sel=$('wgPeer'), box=$('wgNets'), save=$('wgSave'), back=$('wgBack'), msg=$('grantMsg');
+    const current=()=>peers[Number(sel.value)],name=$('wgName'),alert=$('wgAlert'),wrap=$('wgHosts');
+    const nets=()=>box.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+    const picked=()=>[...wrap.querySelectorAll('[type=checkbox]')];
+    const forgotten=()=>[...alert.querySelectorAll('input:checked')].map(c=>c.value);
+    back.onclick=openWG;
+    $('wgProbe').onclick=()=>{
       $('wgHealth').replaceChildren(document.createElement('div'));
-      diagnose(current(), $('wgHealth').firstChild);
+      diagnose(current(),$('wgHealth').firstChild);
     };
-    name.oninput = () => box.oninput();
-    box.oninput = () => {
-      const p = current(), rows = nets();
-      for (const c of $('wgHosts').querySelectorAll('input')) c.checked = rows.includes(c.value);
-      save.disabled = rows.join('\n') === p.clients[p.peer].join('\n') && name.value.trim() === (p.labels?.[p.peer] || '');
-      save.textContent = !rows.length && p.clients[p.peer].length ? '撤销内网权限' : '应用授权';
-      msg.textContent = '';
+    const clear=$('wgClear');
+    clear.onclick=()=>{
+      box.value='';
+      for(const c of alert.querySelectorAll('input'))c.checked=true;
+      box.oninput();
     };
-    sel.onchange = () => {
-      const p = current();
-      name.value = p.labels?.[p.peer] || '';
-      $('wgAlert').textContent=p.suspended?.[p.peer]?.length?'固定地址绑定变化，相关授权已暂停，请核对后重新选择。':'';
+    name.oninput=()=>box.oninput();
+    box.oninput=()=>{
+      const p=current(),rows=nets(),saved=p.clients[p.peer];
+      for(const c of picked()){
+        c.checked=rows.includes(c.value);
+        if(!c.checked)c.explicit=false;
+      }
+      for(const c of alert.querySelectorAll('input')){
+        c.disabled=rows.includes(c.value);
+        if(c.disabled)c.checked=false;
+      }
+      const drops=forgotten(),added=rows.filter(n=>!saved.includes(n)), removed=saved.filter(n=>!rows.includes(n));
+      const reselect=picked().some(c=>c.explicit&&c.checked&&saved.includes(c.value)&&wrap.firstChild.pins?.[c.value]);
+      const changed=name.value.trim()!==(p.labels?.[p.peer]||'');
+      const diff=[reselect?'更新固定绑定':'',changed?'更新名称':'',added.length?'新增 '+added.join('、'):'',removed.length?'撤销 '+removed.join('、'):'',
+        drops.length?'删除暂停记录 '+drops.join('、'):'',paused(p).some(n=>rows.includes(n))?'将授权给当前绑定的设备':''].filter(Boolean);
+      $('wgChange').textContent=diff.join(' · ');
+      save.disabled=wrap.firstChild.busy||!diff.length;
+      const remaining=paused(p).filter(n=>!drops.includes(n)&&!rows.includes(n)).length;
+      clear.disabled=!rows.length&&!remaining;
+      save.textContent=!rows.length&&!remaining&&(saved.length||drops.length)?'撤销内网权限':'应用授权';
+      msg.textContent='';
+    };
+    alert.onchange=()=>box.oninput();
+    sel.onchange=()=>{
+      const p=current();
+      name.value=p.labels?.[p.peer]||'';
+      alert.innerHTML=paused(p).length?'<div class="notice amber">固定地址绑定变化，相关授权已暂停。原绑定恢复后授权会恢复。重新勾选可授权给当前设备。</div>'+
+        paused(p).map(n=>'<label class="check-pill"><input type="checkbox" value="'+esc(n)+'">删除暂停记录 · '+esc(n)+'</label>').join(' '):'';
       $('wgHealth').replaceChildren();
-      $('wgHosts').replaceChildren(document.createElement('div'));
-      pickHosts(p,$('wgHosts').firstChild,box);
-      box.value = p.clients[p.peer].join('\n');
+      wrap.replaceChildren(document.createElement('div'));
+      box.value=p.clients[p.peer].join('\n');
+      pickHosts(p,wrap.firstChild,box);
       box.oninput();
     };
     sel.onchange();
-    save.onclick = async () => {
-      const {device, peer, revision} = current(), lan = nets();
-      if (lan.length > 16 || lan.some(s => !/^([0-9]{1,3}\.){3}[0-9]{1,3}\/\d{1,2}$/.test(s))) {
-        msg.textContent = '请检查网段格式和数量'; return;
+    save.onclick=async()=>{
+      if(save.disabled)return;
+      const p=current(),{device,peer,revision}=p,lan=nets(),hosts=wrap.firstChild,pins=hosts.pins||{};
+      const keep=paused(p).filter(n=>!lan.includes(n)&&!forgotten().includes(n));
+      const fail=s=>{msg.textContent=s;};
+      if(lan.length+keep.length>16)return fail('含暂停记录最多 16 条，请先移除不需要的授权。');
+      if(!/^[\p{L}\p{N} _().-]{0,24}$/u.test(name.value.trim()))return fail('名称仅支持文字、数字、空格和 _().-');
+      const chosen={};
+      for(const n of lan){
+        if(!homeRange(n))return fail('请检查网段格式和数量。请使用私网地址，单台设备填 /32。');
+        if(lan.indexOf(n)!==lan.lastIndexOf(n))return fail('重复网段，请删除重复项。');
+        const explicit=picked().some(c=>c.value===n&&c.explicit);
+        if(paused(p).includes(n)&&(!explicit||!pins[n]))return fail('请在固定设备中重新勾选以确认当前绑定。');
+        if(pins[n]&&(explicit||!p.clients[peer].includes(n)))chosen[n]=pins[n];
       }
-      save.disabled = sel.disabled = box.disabled = name.disabled = back.disabled = true;
-      const hosts=$('wgHosts').firstChild, pins=hosts?.pins || {};
-      hosts.inert=true;
-      try {
-        const update = {device,peer,revision,lan};
-        const picked=Object.fromEntries(lan.filter(n=>pins[n]).map(n=>[n,pins[n]]));
-        if(Object.keys(picked).length) update.pins=picked;
-        if (name.value.trim() !== (current().labels?.[peer] || '')) update.label = name.value.trim();
-        await H.api.mutate('access_grant', update);
-        if (save.isConnected) { toast('授权已更新，请重新导出客户端配置'); openWG(); }
-      } catch (e) {
-        if (!save.isConnected) return;
-        back.disabled = false;
-        if (e.code === 'E_CONFLICT') {
-          msg.textContent = '设备或权限已变化，请返回后重新选择';
-        } else {
-          hosts.inert=false;
-          msg.textContent = '未能确认授权，请返回核对状态和网段';
-          name.disabled = sel.disabled = box.disabled = false;
+      for(const n of keep)chosen[n]='keep';
+      for(const n of [...lan.filter(n=>pins[n]),...keep]){
+        const ip=homeRange(n)?.[0];
+        if(lan.some(m=>{const [a,b]=homeRange(m);return n!==m&&a<=ip&&ip<b;}))
+          return fail('固定设备已被手动网段覆盖，请只保留一种授权。');
+      }
+      save.disabled=sel.disabled=box.disabled=name.disabled=back.disabled=clear.disabled=true;
+      hosts.inert=alert.inert=true;
+      try{
+        const update={device,peer,revision,lan:[...lan,...keep]};
+        if(Object.keys(chosen).length)update.pins=chosen;
+        if(name.value.trim()!==(p.labels?.[peer]||''))update.label=name.value.trim();
+        await H.api.mutate('access_grant',update);
+        if(save.isConnected){toast('授权已更新，请重新导出客户端配置');openWG();}
+      } catch(e){
+        if(!save.isConnected)return;
+        back.disabled=false;
+        if(e.code==='E_CONFLICT'){
+          msg.textContent='设备或权限已变化，请返回后重新选择';
+        }else{
+          hosts.inert=alert.inert=false;
+          name.disabled=sel.disabled=box.disabled=save.disabled=false;box.oninput();
+          msg.textContent='未能确认授权，请返回核对状态和网段';
         }
       }
     };

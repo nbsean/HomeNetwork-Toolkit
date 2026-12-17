@@ -3,6 +3,7 @@
 package nezha
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"regexp"
 	"slices"
@@ -92,6 +93,7 @@ type Forms struct {
 
 // NodesStatus is the validated status document.
 type NodesStatus struct {
+	ExportSHA   string        `json:"export_sha256,omitempty"`
 	Version     int           `json:"version"`
 	GeneratedAt string        `json:"generated_at"`
 	FrontPort   int           `json:"front_port"`
@@ -194,6 +196,11 @@ func ParseStatus(raw []byte, vpsID int) (NodesStatus, bool) {
 	}
 	if len(raw) > maxStatusBytes || json.Unmarshal(raw, &d) != nil || d.Schema != "homenet.node-status" || d.Version != 2 || d.VPSID != vpsID {
 		return NodesStatus{}, false
+	}
+	if h := d.ExportSHA; h != "" && h != "empty" {
+		if _, err := hex.DecodeString(h); len(h) != 64 || err != nil {
+			return NodesStatus{}, false
+		}
 	}
 	if !reStamp.MatchString(d.GeneratedAt) || !deployPortOK(d.FrontPort) || !slices.Contains([]string{"ufw", "firewalld", "nft", "iptables", "none"}, d.Firewall) ||
 		len(d.Nodes) > MaxExportNodes*4 || len(d.Groups) > 32 || !formsOK(d.Forms) {

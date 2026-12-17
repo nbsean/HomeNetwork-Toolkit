@@ -6,7 +6,7 @@
 # - Downloads release IPKs + sha256sums and verifies every checksum before install
 # - Never passes --force-* flags to opkg
 # Usage:
-#   sh install-openwrt.sh [--version latest|v4.5.0] [--proxy URL] [--no-luci] [--with-access] [--protect DIR] [--dry-run]
+#   sh install-openwrt.sh [--version latest|v4.6.0] [--proxy URL] [--no-luci] [--with-access] [--protect DIR] [--previous DIR SHA256] [--dry-run]
 set -eu
 
 REPO="nbsean/HomeNetwork-Toolkit"
@@ -16,11 +16,13 @@ WITH_LUCI=1
 WITH_ACCESS=0
 DRY_RUN=0
 PROTECT=""
+PREVIOUS=""
+PREVIOUS_SUM=""
 recovery="not requested"
 
 usage() {
   cat <<'EOF'
-Usage: sh install-openwrt.sh [--version latest|vX.Y.Z] [--proxy URL] [--no-luci] [--with-access] [--protect DIR] [--dry-run]
+Usage: sh install-openwrt.sh [--version latest|vX.Y.Z] [--proxy URL] [--no-luci] [--with-access] [--protect DIR] [--previous DIR SHA256] [--dry-run]
 
 Options:
   --version TAG   Release tag to install (default: latest)
@@ -29,6 +31,7 @@ Options:
   --no-luci       Skip luci-app-homenet
   --with-access   Also install optional homenet-access (auto-upgrade if already installed)
   --protect DIR   Keep verified old packages and private config under DIR before upgrade
+  --previous DIR SHA256  Use local old packages with independently pinned sha256sums digest (requires --protect)
   --dry-run       Print resolved tag, architecture, URLs, and opkg command only
   -h, --help      Show this help message
 EOF
@@ -37,7 +40,7 @@ EOF
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.5.0)" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.6.0)" >&2; exit 2; }
       TAG="$2"
       shift 2
       ;;
@@ -49,6 +52,9 @@ while [ "$#" -gt 0 ]; do
       esac
       shift 2
       ;;
+    --previous)
+      [ "$#" -ge 3 ] && [ -n "$2" ] && [ -z "$PREVIOUS" ] || exit 2
+      PREVIOUS="$2"; PREVIOUS_SUM="$3"; shift 3 ;;
     --protect)
       [ "$#" -ge 2 ] && [ -n "$2" ] || exit 2
       PROTECT="$2"; shift 2 ;;
@@ -76,6 +82,12 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if [ -n "$PREVIOUS" ]; then
+  [ -n "$PROTECT" ] && [ -d "$PREVIOUS" ] && [ ! -L "$PREVIOUS" ] || exit 2
+  case "$PREVIOUS" in /*) ;; *) exit 2;; esac
+  case "$PREVIOUS_SUM" in *[!0-9a-f]*) exit 2;; esac
+  [ "${#PREVIOUS_SUM}" -eq 64 ] || exit 2
+fi
 TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/homenet-install.XXXXXX")"
 chmod 700 "$TMPDIR"
 CURL_CFG=""
@@ -392,6 +404,28 @@ preflight_versions() {
     fi
   done
 }
+# A local recovery set is opt-in. Trust only an independently pinned
+# manifest, then match package metadata, installed payload and lifecycle hooks.
+check_previous() (
+  cd "$recovery" || exit 1
+  TMPDIR=$PWD
+  tar -xzOf "$prior" ./control.tar.gz > control.tmp || exit 1
+  tar -xzOf control.tmp ./control > fields.tmp || exit 1
+  for field in "Package: $name" "Version: $old" "Architecture: $1"; do
+    grep -Fxq "$field" fields.tmp || exit 1
+  done
+  tar -tzf control.tmp > hooks.tmp || exit 1
+  for hook in preinst postinst prerm postrm; do
+    installed="/usr/lib/opkg/info/$name.$hook"
+    if grep -Fxq "./$hook" hooks.tmp; then
+      [ -f "$installed" ] && [ ! -L "$installed" ] || exit 1
+      tar -xzOf control.tmp "./$hook" > hook.tmp || exit 1
+      cmp -s hook.tmp "$installed" || exit 1
+    elif [ -e "$installed" ] || [ -L "$installed" ]; then exit 1; fi
+  done
+  payload_digests "$prior" && check_payload "$prior" || exit 1
+  rm -f control.tmp fields.tmp hooks.tmp hook.tmp members read-ok "$prior.check" "$prior.links"
+)
 record_previous() {
   [ -n "$PROTECT" ] || return 0
   case "$PROTECT" in /*) ;; *) echo 'ERROR: recovery location must be absolute' >&2; return 1;; esac
@@ -404,6 +438,12 @@ record_previous() {
   recovery=$(mktemp -d "$PROTECT/homenet-recovery.XXXXXX")
   chmod 700 "$recovery"
   echo "Recovery directory: $recovery"
+  if [ -n "$PREVIOUS" ]; then
+    [ -f "$PREVIOUS/sha256sums" ] && [ ! -L "$PREVIOUS/sha256sums" ] || return 1
+    cp "$PREVIOUS/sha256sums" "$recovery/local.sha256" || return 1
+    digest=$(sha256sum "$recovery/local.sha256") || return 1
+    [ "${digest%% *}" = "$PREVIOUS_SUM" ] || { echo 'ERROR: local recovery manifest mismatch' >&2; return 1; }
+  fi
   for pkg do
     name=${pkg%%_*}
     arch=${pkg#*_*_}
@@ -413,9 +453,18 @@ record_previous() {
     prior="${name}_${old}_${arch}"
     url="https://github.com/${REPO}/releases/download/v${old%-*}"
     sums="$recovery/v${old%-*}.sha256"
-    if [ ! -s "$sums" ]; then curl_github "$sums" -fsSL "$url/sha256sums" || return 1; fi
+    if [ -n "$PREVIOUS" ]; then
+      sums="$recovery/local.sha256"
+    elif [ ! -s "$sums" ]; then curl_github "$sums" -fsSL "$url/sha256sums" || return 1; fi
     awk -v f="$prior" 'length($1)==64 && $1 ~ /^[0-9a-f]+$/ && $0==$1 "  " f {print;n++} END {exit n!=1}' "$sums" >> "$recovery/sha256sums" || return 1
-    curl_github "$recovery/$prior" -fsSL "$url/$prior" || return 1
+    if [ -n "$PREVIOUS" ]; then
+      [ -f "$PREVIOUS/$prior" ] && [ ! -L "$PREVIOUS/$prior" ] || return 1
+      cp "$PREVIOUS/$prior" "$recovery/$prior" || return 1
+      (cd "$recovery" && sha256sum -c sha256sums >/dev/null) || return 1
+      check_previous "${arch%.ipk}" || { echo "ERROR: local recovery package does not match installed $name" >&2; return 1; }
+    else
+      curl_github "$recovery/$prior" -fsSL "$url/$prior" || return 1
+    fi
   done
   [ -s "$recovery/sha256sums" ] || { echo 'ERROR: protected upgrade requires an existing installation' >&2; return 1; }
   (cd "$recovery" && sha256sum -c sha256sums) || return 1

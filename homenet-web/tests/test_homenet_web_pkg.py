@@ -141,7 +141,7 @@ class TestHomenetWebPackage(unittest.TestCase):
     def test_makefile_contract(self) -> None:
         mk = _read(MAKEFILE)
         self.assertIn("PKG_NAME:=homenet-web", mk)
-        self.assertIn("PKG_VERSION:=4.5.0", mk)
+        self.assertIn("PKG_VERSION:=4.6.0", mk)
         self.assertIn("PKG_RELEASE:=1", mk)
         self.assertIn("PKG_LICENSE:=GPL-3.0-or-later", mk)
         self.assertIn("DEPENDS:=+uhttpd +uhttpd-mod-ubus +rpcd +homenet", mk)
@@ -253,8 +253,8 @@ class TestHomenetWebPackage(unittest.TestCase):
             self.assertEqual(set(entry[mode]) - {"ubus"}, set(extras.get(group, {})) - {"ubus"}, group)
         self.assertEqual(acl["homenet-web"]["read"]["ubus"]["session"], ["access", "destroy"])
         methods = [m for rule in spec["groups"].values() for m in rule["methods"]]
-        self.assertEqual(len(methods), 37)
-        self.assertEqual(len(set(methods)), 37)
+        self.assertEqual(len(methods), 38)
+        self.assertEqual(len(set(methods)), 38)
 
     # ---------------------------------------------------------------- UCI / init vs contracts/uci-homenet_web.json
     def test_uci_and_init_match_config_contract(self) -> None:
@@ -300,17 +300,40 @@ class TestHomenetWebPackage(unittest.TestCase):
         for path in (INIT, HOTPLUG, UCI, BUILD, MAKEFILE, os.path.join(TEST_DIR, "init_test.sh")):
             self.assertIn(SPDX, _read(path)[:400], path)
 
+    @staticmethod
+    def _loader_wording(text: str) -> str:
+        # The two static Base91 strings can spell arbitrary ASCII by chance.
+        # Ignore only literal chunks at the loader's exact decode call sites.
+        # lang.test.js verifies the decoded assets against their sources.
+        chunks = r'"[^"\x60/\\\r\n]{1,500}"(?:\+\n"[^"\x60/\\\r\n]{1,500}")*'
+        for name in ("size", "enSize"):
+            text, count = re.subn(r"decode\(" + chunks + r", " + name + r"\)", "decode(DATA, " + name + ")", text)
+            if count != 1:
+                raise AssertionError("unexpected offline loader payload for " + name)
+        return text
+
+    def test_loader_wording_scope(self) -> None:
+        text = 'decode("qwrT"+\n"abcd", size); decode("wqrt", enSize); label="qwrt"'
+        self.assertEqual(self._loader_wording(text), 'decode(DATA, size); decode(DATA, enSize); label="qwrt"')
+        with self.assertRaises(AssertionError):
+            self._loader_wording(text.replace('"abcd"', 'read()'))
+
     def test_spa_forbidden_constructs(self) -> None:
         sources = self._spa()
         fragments = json.loads(_read(os.path.join(PKG, "assets", "markup.json")))
         for key, parts in fragments.items():
             sources["markup:" + key] = "\n".join(parts)
+        for filename in ("services.json", "brands.json", "en.json", "messages.json"):
+            sources["source:" + filename] = _read(os.path.join(PKG, "assets", filename))
         for name, text in sources.items():
             clean = text.replace(SVG_NS, "")
             for line in WIRE_KEY_LINES:
                 clean = clean.replace(line, "")
             for label, rx in FORBIDDEN:
-                self.assertIsNone(rx.search(clean), f"{name}: {label}: {rx.search(clean)}")
+                value = clean
+                if name == "lang-en.js" and label == "banned wording":
+                    value = self._loader_wording(clean) + "\n" + _read(os.path.join(PKG, "assets", "app.css"))
+                self.assertIsNone(rx.search(value), f"{name}: {label}: {rx.search(value)}")
             self.assertNotRegex(clean, re.compile(r"airport", re.I), name)
 
     def test_wire_key_exemption_is_closed(self) -> None:
@@ -399,7 +422,7 @@ class TestHomenetWebPackage(unittest.TestCase):
                 out = os.path.join(base, sub)
                 proc = subprocess.run([sh, BUILD, out], capture_output=True, text=True, timeout=120, env=env)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                ipk = os.path.join(out, "homenet-web_4.5.0-1_all.ipk")
+                ipk = os.path.join(out, "homenet-web_4.6.0-1_all.ipk")
                 digests.append(open(ipk, "rb").read())
             self.assertEqual(digests[0], digests[1], "IPK build is not reproducible")
             with tarfile.open(fileobj=io.BytesIO(digests[0]), mode="r:gz") as outer:
@@ -413,7 +436,7 @@ class TestHomenetWebPackage(unittest.TestCase):
                 self.assertEqual(control.getmember("./postinst").mode & 0o777, 0o755)
                 self.assertEqual(control.getmember("./prerm").mode & 0o777, 0o755)
             self.assertIn("Package: homenet-web\n", ctl)
-            self.assertIn("Version: 4.5.0-1\n", ctl)
+            self.assertIn("Version: 4.6.0-1\n", ctl)
             self.assertIn("Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 4.0.0)\n", ctl)
             self.assertIn("Architecture: all\n", ctl)
             self.assertIn("License: GPL-3.0-or-later\n", ctl)

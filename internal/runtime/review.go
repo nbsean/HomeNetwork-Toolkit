@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
@@ -20,9 +21,25 @@ type proxyStats struct {
 	Fixed   string
 	Now     string
 	All     []string
-	History []struct{ Delay int }
+	History []struct {
+		Delay int
+		Time  string
+	}
 }
+
+// The controller may omit timestamps. Only publish a parsed instant, never
+// arbitrary strings from the controller, and never substitute the read time.
+func (p *proxyStats) checkedAt() int64 {
+	if n := len(p.History); n != 0 {
+		if at, err := time.Parse(time.RFC3339Nano, p.History[n-1].Time); err == nil && at.Unix() > 0 {
+			return at.Unix()
+		}
+	}
+	return 0
+}
+
 type health struct {
+	At       int64 `json:"at,omitempty"`
 	Alive    *bool `json:"alive,omitempty"`
 	Delay    int   `json:"delay,omitempty"`
 	Front    *bool `json:"front,omitempty"`
@@ -38,13 +55,27 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 	variants := map[string]map[string]health{}
 	byName := map[string]health{}
 	groups := map[string]string{}
+	pins := map[string]string{}
+	pools := map[string]bool{}
+	poolAt := map[string]int64{}
+	for name, key := range idx.Targets {
+		a := body.Proxies[name]
+		if !MediaTarget(key) || a.Fixed == "" || !strings.EqualFold(a.Type, "fallback") || !slices.Contains(a.All, a.Now) {
+			continue
+		}
+		if slices.Contains(a.All, a.Fixed) {
+			pins[key] = "fixed"
+		} else {
+			pins[key] = "stale"
+		}
+	}
 	selected := map[string]string{}
 	for name, id := range idx.Nodes {
 		a, ok := body.Proxies[name]
 		if !ok {
 			continue
 		}
-		x := health{Alive: a.Alive}
+		x := health{Alive: a.Alive, At: a.checkedAt()}
 		if front := idx.Fronts[name]; front != "" {
 			f := body.Proxies[front]
 			x.Front = f.Alive
@@ -75,6 +106,12 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 			continue
 		}
 		groups[id] = group
+		if a.Alive != nil && poolMatches(&idx, group, &a) {
+			pools[id] = *a.Alive
+			if at := a.checkedAt(); at > 0 {
+				poolAt[id] = at
+			}
+		}
 		if names := idx.Variants[id]; len(names) > 0 {
 			variants[id] = map[string]health{}
 			for member, name := range names {
@@ -91,7 +128,7 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 			}
 		}
 	}
-	return map[string]any{"paths": pathSelections(idx, body.Proxies), "blocked": blockedMedia(idx, body.Proxies), "per_pool": variants, "nodes": nodes, "selected": selected, "groups": groups, "media": mediaPaths(idx, body.Proxies)}
+	return map[string]any{"pins": pins, "pool_health": pools, "pool_at": poolAt, "paths": pathSelections(idx, body.Proxies), "blocked": blockedMedia(idx, body.Proxies), "per_pool": variants, "nodes": nodes, "selected": selected, "groups": groups, "media": mediaPaths(idx, body.Proxies)}
 }
 
 // Only return the selected member if it is in both the declared path
@@ -114,10 +151,39 @@ func MediaTarget(t string) bool {
 	return t == "YOUTUBE" || t == "NETFLIX" || t == "STREAM"
 }
 
+func smartMarker(p *proxyStats) bool {
+	return strings.Contains(strings.ToLower(p.Now), "smart")
+}
+
+// A Smart pool may identify the algorithm instead of a unique node.
+// Require the actual in-order pool, including effective dialer overrides.
+func poolMatches(idx *compiler.ReviewIndex, name string, p *proxyStats) bool {
+	id := idx.Pools[name]
+	if id == "" || len(p.All) == 0 || len(p.All) != len(idx.Members[id]) {
+		return false
+	}
+	for i, member := range p.All {
+		n := idx.Nodes[member]
+		if n == "" || n != idx.Members[id][i] || idx.Variants[id] != nil && idx.Variants[id][n] != member {
+			return false
+		}
+	}
+	return true
+}
+
 // Follow controller selections. Return only known IDs and member positions.
 func mediaPaths(idx compiler.ReviewIndex, proxies map[string]proxyStats) map[string][]string {
 	out := map[string][]string{}
 	for name, target := range idx.Targets {
+		if target == "AI" || target == "HQ_IP" {
+			p := proxies[name]
+			if p.Fixed == "" && strings.EqualFold(p.Type, "fallback") && slices.Contains(p.All, p.Now) {
+				if ref := mediaRef(&idx, p.Now); ref != "" {
+					out[target] = []string{ref}
+				}
+			}
+			continue
+		}
 		if !MediaTarget(target) {
 			continue
 		}
@@ -128,7 +194,7 @@ func mediaPaths(idx compiler.ReviewIndex, proxies map[string]proxyStats) map[str
 				break
 			}
 			next := a.Now
-			if idx.Subscriptions[name] != "" && strings.EqualFold(a.Type, "smart") && len(a.All) > 0 && next != "REJECT" && next != "DIRECT" && !slices.Contains(a.All, next) {
+			if strings.EqualFold(a.Type, "smart") && len(a.All) > 0 && next != "REJECT" && next != "DIRECT" && !slices.Contains(a.All, next) && (idx.Subscriptions[name] != "" || poolMatches(&idx, name, &a) && smartMarker(&a)) {
 				out[target] = append(path, "SMART")
 				break
 			}

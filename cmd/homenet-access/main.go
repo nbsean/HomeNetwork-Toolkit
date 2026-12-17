@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -118,7 +119,7 @@ func (o *observation) compile(ps profiles, strict bool) (plan, map[string]view, 
 			if hasPins(pr) {
 				if _, ok := directories[pr.LAN]; !ok {
 					var pins map[string]string
-					attempt(func() { pins = liveBindings(pr.LAN).Pins })
+					attempt(func() { pins = liveBindings(pr.LAN, savedPins(ps, pr.LAN)).Pins })
 					directories[pr.LAN] = pins
 				}
 				filterBindings(&v, pr, l, directories[pr.LAN])
@@ -172,6 +173,34 @@ func barrier(ps profiles) {
 		save(file, text)
 	}
 }
+
+// The last fsynced access.json is authoritative, never a pending Web grant.
+// Keep a small durable marker only at the first/last interface boundary:
+// normal edits already have a boot policy and need only a RAM marker.
+func dirty() bool { return exists(active+".pending") || exists(ram+"/pending") }
+
+func unmark() {
+	for _, path := range []string{ram + "/pending", active + ".pending"} {
+		if exists(path) {
+			need(os.Remove(path) == nil, "recovery required")
+		}
+	}
+}
+
+func beginChange(empty bool) {
+	path := ram + "/pending"
+	if empty || !exists(active) {
+		path = active + ".pending"
+	}
+	save(path, "1\n")
+	// Wake the already enrolled supervisor *before* changing rules. Its
+	// restore command waits on our lock. A killed writer releases the lock,
+	// so rollback need not wait for the next 90-second periodic check.
+	if exists(ram + "/watching") {
+		run("/etc/init.d/homenet-access", "reload")
+	}
+}
+
 func syncEdit(ps profiles, action, dev string, fw4 bool, expected link) string {
 	o := observe(ps, fw4)
 	live := o.device(dev, ps[dev])
@@ -196,6 +225,10 @@ func (o *observation) sync(ps profiles, action, target string, fw4 bool) string 
 			n += len(rs)
 		}
 		return fmt.Sprintf("interfaces=%d rules=%d", len(ps), n)
+	}
+	if change {
+		need(len(encode(ps)) < 262144, "policy too large")
+		beginChange(len(ps) == 0)
 	}
 	s := readRules(fw4)
 	sig := s.signature(p)
@@ -242,10 +275,13 @@ func (o *observation) sync(ps profiles, action, target string, fw4 bool) string 
 		if len(ps) == 0 {
 			if exists(active) {
 				need(os.Remove(active) == nil, "remove policy")
+				dir, err := os.Open(filepath.Dir(active))
+				need(err == nil, "policy directory")
+				err = dir.Sync()
+				need(dir.Close() == nil && err == nil, "policy sync")
 			}
 			os.Remove(stamp)
 		} else {
-			need(len(encode(ps)) < 262144, "policy too large")
 			save(active, encode(ps))
 		}
 	}
@@ -255,6 +291,7 @@ func (o *observation) sync(ps profiles, action, target string, fw4 bool) string 
 	}
 	if action == "restore" || change {
 		if fault == nil {
+			unmark()
 			_ = os.Remove(ram + "/waiting")
 		}
 	}
@@ -282,8 +319,12 @@ func execute(a []string) string {
 		load(active, &ps)
 		need(ps != nil && len(ps) <= 16, "invalid policy")
 	}
-	old := copyProfiles(ps)
 	action := a[0]
+	if dirty() && action != "restore" && action != "purge" {
+		need(action == "enable" || action == "disable" || action == "grant", "recovery required")
+		syncRules(ps, "restore", "", platform.LookPath("fw4") != "")
+	}
+	old := copyProfiles(ps)
 	var expected link
 	dev := ""
 	if len(a) > 1 {
@@ -303,9 +344,14 @@ func execute(a []string) string {
 		pr := ps[dev]
 		live := driver(pr.Kind).discover(dev)
 		expected = live
+		need(len(u.LAN) <= 16, "invalid grant")
 		var pins map[string]string
 		if len(u.Pins) > 0 || len(pr.Clients[u.Peer].Pins) > 0 && len(u.LAN) > 0 {
-			pins = liveBindings(pr.LAN).Pins
+			wanted := map[string]bool{}
+			for _, n := range u.LAN {
+				wanted[n] = true
+			}
+			pins = liveBindings(pr.LAN, wanted).Pins
 		}
 		ps[dev] = pinUpdate(u, pr, live, pins)
 	case "enable", "plan":
@@ -321,7 +367,7 @@ func execute(a []string) string {
 		ps = profiles{}
 	case "restore", "check", "gateway":
 		need(len(a) == 1 || (action == "gateway" && len(a) == 2), "unexpected arguments")
-		if len(ps) == 0 {
+		if len(ps) == 0 && !dirty() {
 			need(action == "restore", "no active policy")
 			return "inactive"
 		}

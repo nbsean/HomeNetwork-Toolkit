@@ -58,7 +58,8 @@ func TestGuardExemptFieldRejectsPrivateKey(t *testing.T) {
 }
 
 func TestInboundSignaturesMatchWhitelist(t *testing.T) {
-	sig := inboundSignatures()
+	sig := map[string]any{}
+	addCfgSignatures(sig, cfgInboundMethods)
 	for name, m := range cfgInboundMethods {
 		s, ok := sig[name].(map[string]any)
 		if !ok || len(s) != len(m.params) {

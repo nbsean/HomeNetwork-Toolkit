@@ -572,7 +572,7 @@
       vps: (n.vps || []).map(v => ({
         /* v2.3.2: unknown (the pull could not read the VPS) is not offline */
         id: v.vps_id, name: '', status: v.status === 'online' || v.status === 'offline' ? v.status : 'unknown', reason: v.reason || '',
-        load: v.last_ok_at || '', ip_masked: '',
+        load: v.last_ok_at || '', fresh:v.export_fresh, ip_masked: '',
         managed: uniq(((v.export && v.export.nodes) || []).map(x => x.protocol).filter(Boolean)),
         hosts: uniq(((v.export && v.export.nodes) || []).filter(x => x.protocol === 'vless-ws-tls' && x.host).map(x => x.host)),
         /* v2.3.2: exported nodes (name, protocol, port, imported) for the list shown before the VPS reports its node list */
@@ -724,6 +724,17 @@
         if (query && !query.startsWith('snapshot:') && !r?.preview) throw new Error('Invalid review');
         return r;
       }),
+      // Use the save adapter for pending pool-mode edits. Never expose raw
+      // connection records or change the document while previewing.
+      routeView(view, base) {
+        if(!rawDoc || !changedPools(view,base).length)return view;
+        const doc=wireIntent(view,rawDoc,base);
+        return {...view,self_nodes:viewIntent(doc,[]).self_nodes};
+      },
+      sameNode(a,b) {
+        const ref=id=>rawDoc?.self_nodes?.find(n=>n.id===id)?.node_ref;
+        return a===b || !!ref(a)&&ref(a)===ref(b);
+      },
       viaRisks: (view) => (rawDoc ? viaRisks(view, rawDoc, origView) : []),
       /* v2.0.0 fresh setup: the first intent of an unmanaged router (base
          revision 0, including the subscription in the same commit). */

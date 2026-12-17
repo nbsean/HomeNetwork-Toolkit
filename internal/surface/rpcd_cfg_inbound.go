@@ -21,6 +21,7 @@ import (
 
 var cfgInboundMethods = map[string]cfgMethod{
 	"dns_reconnect":   {write: true, run: runDNSReconnect, params: map[string]paramSpec{"group": {kindString, true}, "confirm": {kindBool, true}}},
+	"media_unpin":     {write: true, run: runUnpin, params: map[string]paramSpec{"group": {kindString, true}, "confirm": {kindBool, true}}},
 	"network_review":  {run: runNetworkReview, params: map[string]paramSpec{"dns_probe": {kindBool, false}, "query": {kindString, true}, "draft": {kindObject, false}}},
 	"access_manage":   {write: true, run: runAccessManage, params: map[string]paramSpec{"request": {kindObject, true}}},
 	"access_grant":    {write: true, run: runAccessGrant, params: map[string]paramSpec{"pins": {kindObject, false}, "label": {kindString, false}, "device": {kindString, true}, "peer": {kindString, true}, "revision": {kindString, true}, "lan": {kindArray, true}}},
@@ -29,18 +30,6 @@ var cfgInboundMethods = map[string]cfgMethod{
 		"ref": {kindString, true}, "protocol": {kindString, true}, "ss_cipher": {kindString, false}}},
 	"inbound_export": {run: runInboundExport, params: map[string]paramSpec{
 		"listener_id": {kindString, true}, "endpoint_override": {kindObject, false}}},
-}
-
-func inboundSignatures() map[string]any {
-	return map[string]any{
-		"dns_reconnect":   map[string]any{"group": "string", "confirm": true},
-		"network_review":  map[string]any{"dns_probe": true, "query": "string", "draft": map[string]any{}},
-		"access_manage":   map[string]any{"request": map[string]any{}},
-		"access_grant":    map[string]any{"pins": map[string]any{}, "label": "string", "device": "string", "peer": "string", "revision": "string", "lan": []any{}},
-		"inbound_network": map[string]any{"listener_id": "string"},
-		"inbound_rotate":  map[string]any{"ref": "string", "protocol": "string", "ss_cipher": "string"},
-		"inbound_export":  map[string]any{"listener_id": "string", "endpoint_override": map[string]any{}},
-	}
 }
 
 const exportDirName = "export"

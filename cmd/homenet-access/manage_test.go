@@ -36,7 +36,7 @@ func TestBoundDevicePicker(t *testing.T) {
 	r["dup"] = r["192.168.1.3"]
 	r["192.168.1.4"]["ignore"] = "1"
 	delete(r["192.168.1.5"], "mac")
-	v := reservations(r, []netip.Prefix{netip.MustParsePrefix("192.168.1.1/24")})
+	v := bindingIndex(r, []netip.Prefix{netip.MustParsePrefix("192.168.1.1/24")}, "br-lan", nil).Hosts
 	if len(v) != 1 || v["192.168.1.2"] != "NAS" {
 		t.Fatal(v)
 	}
@@ -56,5 +56,20 @@ func TestNameStaysWithPeer(t *testing.T) {
 	}
 	if attempt(func() { label("<bad>") }) == nil {
 		t.Fatal("unsafe name")
+	}
+}
+
+func TestStalePreviewIsRedacted(t *testing.T) {
+	p := profile{Server: "server", Clients: map[string]grant{
+		"10.2.3.4": {Label: "Phone", Identity: "secret-key"},
+		"10.2.3.5": {Identity: "other-key"},
+		"10.2.3.6": {Identity: "valid-key"},
+	}}
+	l := link{Server: "server", Peers: map[string]string{"10.2.3.5": "new-key", "10.2.3.6": "valid-key"}}
+	out := staleSummary(p, l, staleGrants(p, l), "test")
+	peers := out["peers"].([]map[string]string)
+	if len(peers) != 2 || peers[0]["reason"] != "missing" || peers[1]["reason"] != "replaced" ||
+		len(peers[0]) != 3 || len(peers[1]) != 3 || peers[0]["label"] != "Phone" {
+		t.Fatal("expected address, label and reason only")
 	}
 }

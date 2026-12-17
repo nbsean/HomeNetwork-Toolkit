@@ -66,30 +66,10 @@ func rpcdMain(args []string) int {
 	switch args[0] {
 	case "list":
 		sig := rpcdSignatures()
-		for k, v := range cfgSignatures() {
-			sig[k] = v
+		for _, table := range cfgTables {
+			addCfgSignatures(sig, table)
 		}
-		for k, v := range reportSignatures() {
-			sig[k] = v
-		}
-		for k, v := range inboundSignatures() {
-			sig[k] = v
-		}
-		for k, v := range nezhaSignatures() {
-			sig[k] = v
-		}
-		for k, v := range vpsDeploySignatures() { // T-C V2-5
-			sig[k] = v
-		}
-		for k, v := range webSignatures() { // v1.5.0 PR L
-			sig[k] = v
-		}
-		for k, v := range adoptSignatures() { // v1.6.0 PR C
-			sig[k] = v
-		}
-		for k, v := range subSignatures() { // v2.1.3
-			sig[k] = v
-		}
+		addVPSSignatures(sig)
 		return writeJSON(sig)
 	case "call":
 		if len(args) < 2 {

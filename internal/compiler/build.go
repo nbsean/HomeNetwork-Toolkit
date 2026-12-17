@@ -341,6 +341,19 @@ func (p *plan) frontendGroups(m *model) {
 	if len(p.subs) == 0 {
 		return // B2 pure self-hosted: no frontend set F at all
 	}
+	std, low := p.baseFronts()
+	m.addGroup(std)
+	m.addGroup(low)
+	if names := p.strictFront(); names != nil {
+		// Empty low-cost subscriptions must not silently dial directly.
+		for _, name := range names[1:] {
+			m.groups[m.gidx[name]].emptyFallback = "REJECT"
+		}
+		m.addGroup(group{name: gLowOnly, typ: "fallback", proxies: names})
+	}
+}
+
+func (p *plan) baseFronts() (group, group) {
 	std := group{name: gStd, typ: "fallback"}
 	low := group{name: gLow, typ: "fallback"}
 	for _, s := range p.subs {
@@ -357,15 +370,7 @@ func (p *plan) frontendGroups(m *model) {
 		std.proxies = append(std.proxies, gGlobal)
 	}
 	low.proxies = append(low.proxies, gStd)
-	m.addGroup(std)
-	m.addGroup(low)
-	if names := p.strictFront(); names != nil {
-		// Empty low-cost subscriptions must not silently dial directly.
-		for _, name := range names[1:] {
-			m.groups[m.gidx[name]].emptyFallback = "REJECT"
-		}
-		m.addGroup(group{name: gLowOnly, typ: "fallback", proxies: names})
-	}
+	return std, low
 }
 
 func (p *plan) nodeName(id string) string {

@@ -162,3 +162,62 @@ func verifyListCache(t *testing.T, s PullSpec) {
 		t.Fatal("did not recover on a valid pair")
 	}
 }
+
+func TestExportPublicationBoundary(t *testing.T) {
+	dir := seedLKG(t)
+	st, err := LoadState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, ok := st.Find(7)
+	if !ok || v.Export == nil {
+		t.Fatal("missing seed")
+	}
+	b, err := os.ReadFile(ExportFile(dir, 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := *v.Export
+	next.Slot = 1 + next.Slot%2
+	if err := writeExport(dir, 7, &next, []byte("interrupted")); err != nil {
+		t.Fatal(err)
+	}
+	if _, r, e := ReadExport(dir, 7); r != "" || e != nil {
+		t.Fatal("lost committed cache")
+	}
+	if err := writeExport(dir, 7, &next, b); err != nil {
+		t.Fatal(err)
+	}
+	next.Digest = "wrong"
+	for i := range st.VPS {
+		if st.VPS[i].VPSID == 7 {
+			st.VPS[i].Export = &next
+		}
+	}
+	if err := saveState(dir, st); err != nil {
+		t.Fatal(err)
+	}
+	if _, r, e := ReadExport(dir, 7); r == "" && e == nil {
+		t.Fatal("mixed generations accepted")
+	}
+}
+func TestRemotePairMismatch(t *testing.T) {
+	dir := seedLKG(t)
+	panel := goodPanel(t)
+	old := ExportFile(dir, 7)
+	call := func(ctx context.Context, url, tok string, body []byte) (platform.RPCReply, error) {
+		var q pairTestRequest
+		if err := json.Unmarshal(body, &q); err != nil {
+			return platform.RPCReply{}, err
+		}
+		if q.Params.Args.Path == StatusPath {
+			return pairTestFile(q.ID, `{"export_sha256":"empty",`+goodStatus[1:], ""), nil
+		}
+		return panel.call(ctx, url, tok, body)
+	}
+	o := Pull(context.Background(), PullSpec{Etc: dir, URL: testURL, Token: testTok, Whitelist: []int{7}, Call: call, listTarget: 7})
+	v, _ := o.State.Find(7)
+	if v.Reason != "cache_mismatch" || v.ExportFresh || v.Export == nil || old != ExportFile(dir, 7) {
+		t.Fatalf("unexpected cache state %s", v.Reason)
+	}
+}

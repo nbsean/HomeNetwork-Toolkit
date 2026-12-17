@@ -6,6 +6,7 @@ package txn
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -117,5 +118,69 @@ func TestSubUpdatePIDChangeIsFailure(t *testing.T) {
 	code, st := e.SubUpdate(context.Background(), "s1")
 	if code == ExitOK || st.PIDSame {
 		t.Fatalf("pid change not reported: %+v", st)
+	}
+}
+
+func TestSubDiagnosticEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		message, code, want string
+	}{
+		{"download: unexpected status code: 404 Not Found", "500", "404"},
+		{"HTTP 403 forbidden", "500", "403"},
+		{"not found", "404", "controller_404"},
+		{"", "403", "controller_403"},
+		{"context deadline exceeded", "500", "timeout"},
+		{"yaml: unmarshal errors", "400", "format"},
+		{"no proxies found", "400", "empty"},
+		{"https://example.invalid/404?secret=403", "500", "unknown"},
+		{"Get https://timeout.example.invalid/no?yaml:404", "500", "unknown"},
+		{"Get https://example.invalid/: context deadline exceeded", "500", "timeout"},
+		{"file doesn't have any proxy", "500", "empty"},
+		{"status code: 4049", "500", "unknown"},
+		{strings.Repeat("a", 4097) + "http 403", "500", "unknown"},
+		{"", "000", "controller"},
+	} {
+		body, _ := json.Marshal(map[string]string{"message": tc.message})
+		if got := subDiagnostic(string(body)+"\n"+tc.code, tc.code, false); got != tc.want {
+			t.Fatalf("want %s, got %s", tc.want, got)
+		}
+	}
+	if subDiagnostic("", "", true) != "timeout" {
+		t.Fatal("transport timeout lost")
+	}
+}
+
+func TestSubUpdateRetained(t *testing.T) {
+	for _, mode := range []string{"same", "members", "restart", "missing", "empty"} {
+		c := &subCtl{put: "500", nodes: 3}
+		var pids []string
+		if mode == "restart" {
+			pids = []string{"4242", "5151"}
+		}
+		e, _ := subEngine(t, c, pids)
+		puts := 0
+		e.Ctl = func(method, path, data string) string {
+			if method == "PUT" {
+				puts++
+				if mode == "empty" {
+					c.nodes = 0
+					return "\n204"
+				}
+				return "{\"message\":\"https://example.invalid/PRIVATE status code: 404\"}\n500"
+			}
+			s := c.call(method, path, data)
+			if puts > 0 && mode == "members" {
+				return strings.ReplaceAll(s, `"name":"x"`, `"name":"other"`)
+			}
+			if puts > 0 && mode == "missing" {
+				return "\n500"
+			}
+			return s
+		}
+		code, st := e.SubUpdate(context.Background(), "s1")
+		if code == ExitOK || puts != 1 || st.Retained != (mode == "same") ||
+			mode == "empty" && st.Diagnostic != "empty" || mode != "empty" && st.Diagnostic != "404" {
+			t.Fatalf("%s: %d %d %+v", mode, code, puts, st)
+		}
 	}
 }

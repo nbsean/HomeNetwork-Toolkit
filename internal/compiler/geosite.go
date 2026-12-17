@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
-	"slices"
 	"strings"
 )
 
@@ -164,24 +163,26 @@ func categoryReader(want []string) (map[string][]domainMatcher, func([]byte)) {
 				if field != 2 || wire != 2 {
 					return true
 				}
-				typ, val, attrs := uint64(0), "", []string{}
+				// Unfiltered categories need no attributes. For a filtered
+				// one retain just the match, never a list per domain.
+				typ, val, matched := uint64(0), "", !hasAttr
 				pbFields(d, func(n uint64, w byte, x []byte, v uint64) bool {
 					switch {
 					case n == 1 && w == 0:
 						typ = v
 					case n == 2 && w == 2:
 						val = strings.ToLower(string(x))
-					case n == 3 && w == 2:
+					case n == 3 && w == 2 && !matched:
 						pbFields(x, func(an uint64, aw byte, ax []byte, _ uint64) bool {
 							if an == 1 && aw == 2 {
-								attrs = append(attrs, strings.ToLower(string(ax)))
+								matched = strings.ToLower(string(ax)) == attr
 							}
-							return true
+							return !matched
 						})
 					}
 					return true
 				})
-				if hasAttr && !slices.Contains(attrs, attr) {
+				if !matched {
 					return true
 				}
 				kind := byte('?')

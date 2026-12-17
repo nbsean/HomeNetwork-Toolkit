@@ -241,13 +241,51 @@ pair_ok() {
 # the new key beside the old certificate; the previous pair is still in
 # .prev, so put it back (the running unit still serves it). Returns 1 when
 # the installed pair stays mismatched: renew then treats it as due.
+# Only existing per-host Docker views are updated. Use hard links on the
+# same filesystem; never fall back to mounting the common key directory.
+sync_scope() (
+    d="$TLS_DIR-scoped/$HOST"
+    [ ! -L "$TLS_DIR-scoped" ] && [ ! -L "$d" ] || exit 1
+    [ -e "$d" ] || exit 0
+    [ -d "$d" ] && [ ! -L "$TLS_DIR" ] || exit 1
+    side=a
+    current=$(readlink "$d/current" 2>/dev/null || :)
+    case "$current" in
+        a|b)
+            [ ! -L "$d/$current" ] || exit 1
+            [ "$current" != a ] || side=b
+            if [ ! -L "$TLS_DIR/$HOST.crt" ] && [ ! -L "$TLS_DIR/$HOST.key" ] &&
+               [ ! -L "$d/$current/tls.crt" ] && [ ! -L "$d/$current/tls.key" ] &&
+               [ "$TLS_DIR/$HOST.crt" -ef "$d/$current/tls.crt" ] &&
+               [ "$TLS_DIR/$HOST.key" -ef "$d/$current/tls.key" ]; then
+                exit 0
+            fi ;;
+        "") [ ! -e "$d/current" ] || exit 1 ;;
+        *) exit 1 ;;
+    esac
+    [ ! -L "$d/$side" ] || exit 1
+    mkdir -p -m 700 "$d/$side" || exit 1
+    for ext in key crt; do
+        src="$TLS_DIR/$HOST.$ext"
+        [ -f "$src" ] && [ ! -L "$src" ] || exit 1
+        [ ! -L "$d/$side/tls.$ext" ] || exit 1
+        [ "$src" -ef "$d/$side/tls.$ext" ] || ln -fT "$src" "$d/$side/tls.$ext" || exit 1
+    done
+    pair_ok "$d/$side/tls.crt" "$d/$side/tls.key" || exit 1
+    ln -sfT "$side" "$d/.next" && mv -fT "$d/.next" "$d/current"
+)
+
 heal_pair() {
 	K="$TLS_DIR/$HOST.key" PC="$TLS_DIR/.$HOST.crt.prev" PK="$TLS_DIR/.$HOST.key.prev"
 	{ [ -f "$DST_CRT" ] && [ -f "$K" ]; } || return 0
-	pair_ok "$DST_CRT" "$K" && return 0
+	if pair_ok "$DST_CRT" "$K"; then
+		sync_scope || die "certificate scope update failed"
+		return 0
+	fi
 	{ [ -f "$PC" ] && [ -f "$PK" ] && pair_ok "$PC" "$PK"; } || return 1
 	mv -f "$PK" "$K"
 	mv -f "$PC" "$DST_CRT"
+	sync_scope || die "certificate scope recovery failed"
 	say "installed certificate and key did not match (interrupted install): previous pair restored"
 }
 # chain_sha: sha256 of the DER of each installed certificate, leaf first
@@ -429,6 +467,7 @@ verify_renewal() {
 	fi
 	mv -f "$PREV_KEY" "$DST_KEY"
 	mv -f "$PREV_CRT" "$DST_CRT"
+	sync_scope || die "certificate scope rollback failed"
 	for target in $failed; do
 		WS_UNIT=${target%:*} PORT=${target##*:}
 		# A failed restart may leave a unit failed. An operator may instead
@@ -480,6 +519,7 @@ apply() {
 		rm -f "$NEW_CRT" "$NEW_KEY"
 		[ "$result" = issued ] || result=unchanged
 		write_state "$result"
+		sync_scope || die "certificate scope update failed"
 		say "certificate for $HOST unchanged: no restart"
 		return 0
 	fi
@@ -495,6 +535,14 @@ apply() {
 	chmod 600 "$NEW_KEY"
 	mv -f "$NEW_KEY" "$DST_KEY"
 	mv -f "$NEW_CRT" "$DST_CRT"
+	if ! sync_scope; then
+		if [ -f "$PREV_CRT" ] && [ -f "$PREV_KEY" ] && pair_ok "$PREV_CRT" "$PREV_KEY"; then
+			mv -f "$PREV_KEY" "$DST_KEY"
+			mv -f "$PREV_CRT" "$DST_CRT"
+			sync_scope || die "certificate scope recovery required"
+		fi
+		die "certificate scope update failed"
+	fi
 	NEW_CRT="" NEW_KEY=""
 	say "certificate for $HOST installed at /etc/homenet-xray/tls/$HOST.crt"
 	if [ -n "$CONSUMERS" ]; then
@@ -509,7 +557,7 @@ apply() {
 }
 
 # v2.3.2: Docker nodes of node-manager.sh read this pair in place (bind mount of
-# /etc/homenet-xray/tls, label homenet.cert=<host>) and are NOT restarted: Xray
+# the per-host TLS directory, label homenet.cert=<host>) and are NOT restarted: Xray
 # reloads its certificate files every hour, sing-box as soon as they are replaced
 # (both verified live on 2026-12-07), and the old certificate is still valid for
 # about 30 days at renewal time. A restart would cut every connection of the node.

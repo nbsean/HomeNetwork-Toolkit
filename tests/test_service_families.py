@@ -136,6 +136,37 @@ class ServiceRelease(unittest.TestCase):
             self.invoke("--write-web")
             self.assertEqual(output.stat().st_mtime_ns, stamp)
 
+    def test_offline_labels_round_trip_in_the_shipped_decoder(self):
+        # Exercise both index widths, surrogate pairs and JS delimiters.
+        label = 'DATA_EN / " ' + chr(96) + ' 🎧 ' + ''.join(chr(0x4E00 + i) for i in range(960))
+        messages = {"titles": {"wide": label, "ascii": "DATA_B91"}}
+        source = self.root / "homenet-web/assets/messages.json"
+        source.write_bytes(json.dumps(messages).encode())
+        self.invoke("--write-web")
+        bundle = self.root / release.BUNDLE
+        out = subprocess.check_output([
+            "node", "-e",
+            "globalThis.HomeNetI18n = {setDict() {}}; require(process.argv[1]);"
+            "process.stdout.write(JSON.stringify(globalThis.HomeNetMessages));",
+            str(bundle),
+        ])
+        self.assertEqual(json.loads(out), messages)
+
+    def test_rule_impact_is_read_only(self):
+        self.invoke("--write")
+        self.commit = "2" * 40
+        self.names.append("example")
+        self.data = snapshot("outside.example") + site("example","example.org")
+        files = [self.table,self.lock,self.root / release.NAMES,self.root / release.BUNDLE]
+        before = [p.read_bytes() for p in files]
+        out = self.root / "rules.json"
+        with patch.object(sys, "argv", ["release-version.py", "--rule-impact", str(out)]):
+            release.main()
+        result = json.loads(out.read_bytes())
+        self.assertIn("example", result["added"])
+        self.assertIn("google-gemini", result["related"])
+        self.assertEqual(before, [p.read_bytes() for p in files])
+
     def test_refresh_and_replay(self):
         self.invoke("--write")
         self.assertIn("google google-gemini\n", self.table.read_text())

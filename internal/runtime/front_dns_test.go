@@ -765,6 +765,10 @@ func TestStreamSamples(t *testing.T) {
 	for _, bad := range []string{
 		strings.Replace(row, "HTTP", "Inner", 1),
 		strings.Replace(row, "tcp", "udp", 1),
+		strings.Replace(row, `"network":"tcp"`, `"network":"udp","sniffHost":"quic.example","destinationPort":"443","destinationIP":"2001:db8::2"`, 1),
+		strings.Replace(row, "tcp", "quic", 1),
+		strings.Replace(row, `"download":16384`, `"download":null`, 1),
+		strings.Replace(row, `"chains":["n","pool"]`, `"chains":[]`, 1),
 		strings.Replace(row, "16384", "16383", 1),
 		strings.Replace(row, "pool", "other", 1),
 		strings.Replace(waiting, "HTTP", "Inner", 1),
@@ -788,6 +792,15 @@ func TestStreamSamples(t *testing.T) {
 	other, found := sample.sample(&idx, "pool", "other", get)
 	if !present || pair != (progress{mark("", 20480), mark("", 16384)}) || found || other != (progress{}) || calls != 1 {
 		t.Fatal("flow scope or duplicate reads")
+	}
+	// TCP over IPv6 is still observable. An offloaded transfer may raise
+	// the global counter without an attributable connection.
+	v6 := strings.Replace(row, `"network":"tcp"`, `"network":"tcp","destinationIP":"2001:db8::1"`, 1)
+	var ip6, offloaded streamSamples
+	ip6.read(&idx, []byte(`{"downloadTotal":16384,"connections":[`+v6+`]}`), 32768)
+	offloaded.read(&idx, []byte(`{"downloadTotal":32768,"connections":[]}`), 32768)
+	if len(ip6.paths) != 1 || offloaded.received <= ip6.received || len(offloaded.paths) != 0 {
+		t.Fatal("counter-only traffic must not implicate a front")
 	}
 }
 

@@ -79,6 +79,27 @@
       }catch(e){go.disabled=false;showError(e);}
     };
   }
+  function reconcile(v,s){
+    const local=S.saved?.self_nodes||[], lines=[];
+    const row=(k,names)=>{if(names.length)lines.push('<div class="field-hint">'+k+' · '+esc(names.join('、'))+'</div>');};
+    const seen=new Map(),linked=[],duplicates=[],unused=[],missing=[];
+    for(const n of s.nodes){
+      const node=local.find(x=>x.id===n.node_id);
+      if(node)linked.push(n.name+' → '+node.label+' · '+(usingPools(n).join(' / ')||'未加入池'));
+      else if(n.import_from)unused.push(n.name);
+      if(['missing','failed','exited','stopped','inactive','cleanup_failed'].includes(n.state))missing.push(n.name);
+      if(node&&local.some(x=>x!==node&&H.api.sameNode(x.id,node.id)))duplicates.push(node.label);
+      const key=n.node_id||n.name;
+      if(seen.has(key))duplicates.push(n.name);
+      seen.set(key,true);
+    }
+    row('本地关联',linked);row('尚未导入',unused);row('状态异常',missing);
+    row('重复引用',[...new Set(duplicates)]);
+    row('本次不再列出',v.changes?.missing||[]);
+    const stale=v.status!=='online'||v.fresh===false;
+    return '<details class="field" id="match_'+esc(v.id)+'"><summary>节点对照 · '+linked.length+' / '+s.nodes.length+
+      (stale?' · 上次缓存':'')+'</summary><div class="field-hint">'+(v.reason==='cache_mismatch'?'两份列表不同步，请重新刷新':stale?'请先刷新再核对':'按节点标识核对，不比较凭据')+'</div>'+lines.join('')+'</details>';
+  }
   function nodesBlock(v) {
     if (!hasCap('vps_nodes')) return '';
     const s = nodeView(v);
@@ -93,7 +114,7 @@
         '<div class="item-meta mn-row" data-name="' + esc(n.name) + '"><div class="mn-meta"><span class="pill">' + esc(n.src) + '</span> <span class="mono">' + esc(n.name) + '</span> · ' +
         esc(NODE_PROTO_ZH[n.protocol] || n.protocol) + ' · ' + esc(n.port) + '</div><div class="mn-btns">' + (n.imported ? '<span class="pill green">已导入</span>'
           : '<button type="button" class="btn ghost sm btn-mn-imp" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '" data-from="' + esc(n.from) + '">导入</button>') + '</div></div>').join('');
-      return '<div class="item-meta mn-head">' + (rows ? '已知节点（服务器还没上报完整节点列表，编辑、删除等操作需先「立即拉取状态」或新建一个节点）' : '节点列表：请先「立即拉取状态」或在下方「新建节点」') + '</div>' + rows +
+      return (v.fresh===false?'<p class="field-hint">'+(v.reason==='cache_mismatch'?'两份列表不同步，请重新刷新':'上次缓存')+'</p>':'')+'<div class="item-meta mn-head">' + (rows ? '已知节点（服务器还没上报完整节点列表，编辑、删除等操作需先「立即拉取状态」或新建一个节点）' : '节点列表：请先「立即拉取状态」或在下方「新建节点」') + '</div>' + rows +
         '<div class="item-meta mn-actions"><button type="button" class="btn sm btn-mn-add" data-id="' + esc(v.id) + '">+ 新建节点</button></div>';
     }    const rows = s.nodes.map(n => {
       const remaining=n.cert_expires?Math.floor((n.cert_expires*1000-Date.now())/86400000):null;
@@ -125,7 +146,7 @@
     }).join('')+'</details>':'';
     const delta=v.changes;
     const changes=delta?'<details><summary>同步变化</summary>'+[['新增',delta.added],['变化',delta.updated],['不再列出',delta.missing]].filter(x=>x[1].length).map(x=>'<div class="item-meta">'+x[0]+' · '+esc(x[1].join(' / '))+'</div>').join('')+'</details>':'';
-    return riskBlock+changes+'<div class="item-meta mn-head">节点（共享端口 ' + esc(s.front_port) + '/tcp，防火墙 ' + esc(s.firewall) + '）</div>' + rows +
+    return reconcile(v,s)+riskBlock+changes+'<div class="item-meta mn-head">节点（共享端口 ' + esc(s.front_port) + '/tcp，防火墙 ' + esc(s.firewall) + '）</div>' + rows +
       '<div class="item-meta mn-actions"><button type="button" class="btn sm btn-mn-add" data-id="' + esc(v.id) + '">+ 新建节点</button>' +
       ['export','discovered'].map(from=>s.nodes.filter(n=>!n.imported&&n.import_from===from).length>1?
         '<button type="button" class="btn sm batchImport" data-v="'+v.id+'" data-src="'+from+'">'+(from==='export'?'批量导入':'批量导入第三方')+'</button>':'').join('') +

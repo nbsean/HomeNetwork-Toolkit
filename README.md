@@ -16,7 +16,7 @@
 
 <!-- release:version -->
 
-**v4.5.0** · [功能版本](docs/homenet-web.md#feature-versions)
+**v4.6.0** · [功能版本](docs/homenet-web.md#feature-versions)
 
 <!-- /release:version -->
 
@@ -95,9 +95,9 @@
 ```sh
 # 先在路由器确认架构
 opkg print-architecture
-opkg install ./homenet_4.5.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.5.0-1_all.ipk \
-  ./luci-app-homenet_4.5.0-1_all.ipk
+opkg install ./homenet_4.6.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.6.0-1_all.ipk \
+  ./luci-app-homenet_4.6.0-1_all.ipk
 ```
 
 <!-- /release:install -->
@@ -108,7 +108,7 @@ opkg install ./homenet_4.5.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # 预演：查看识别出的版本、架构与下载清单
-> sh install-openwrt.sh             # 正式安装（可选：--version v4.5.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
+> sh install-openwrt.sh             # 正式安装（可选：--version v4.6.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
 > ```
 
 如需接管专用 WireGuard 接口，可在支持该组件的版本中添加 `--with-access`。已安装的接管包随脚本升级。普通安装不自动接管接口。详见[接管与撤销](docs/homenet-web.md#dedicated-access)。
@@ -251,7 +251,9 @@ flowchart TD
 ## 🔄 升级指南
 
 > [!WARNING]
-> 升级软件包时直接执行 `opkg install`，**不要**使用任何 `--force-*` 参数；若遇到依赖或校验报错，请先排查版本匹配问题。三个软件包请保持同批次升级。
+> 升级前建议使用[受保护升级](docs/getting-started.md#受保护升级)检查空间并保留恢复包。手动使用 `opkg install` 时请同时升级所有已用组件，**不要**使用任何 `--force-*` 参数。
+
+- 弱网预设下，原先已为高质量 IP 或 AI 专用组勾选的快速恢复会在升级后生效。未开启的组仍关闭，回落或拒绝策略不变。
 
 - **sysupgrade 保留配置**：`homenet` 安装了 `/lib/upgrade/keep.d/homenet`，选择保留配置升级时会保留 `/etc/homenet/`（意图、凭据库与 Nezha 缓存）。
 - 先备份意图和凭据，一并升级已安装的接管包。升级后重新同步并核对预览。详见[升级指南](docs/getting-started.md#受保护升级)。

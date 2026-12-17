@@ -881,6 +881,8 @@ test('Network review separates saved policy, draft and returning connections wit
   expect(calls.some(x=>x.p?.dns_probe)).toBe(false);
   await page.getByRole('button',{name:'实测 DNS'}).click();
   await expect(page.locator('#routeResult')).toContainText('已解析');
+  await expect(page.locator('#routeResult')).toContainText('已有连接继续收发');
+  await expect(page.locator('#routeResult')).toContainText('旧解析路径仍有流量');
   await page.getByRole('button',{name:'重建此组 DNS 连接'}).click();
   expect(calls.some(x=>x.m==='dns_reconnect')).toBe(false);
   await page.getByRole('button',{name:'确认重建'}).click();
@@ -4049,6 +4051,30 @@ test('media exits: no retries for reject, initial waiting, certificate failure o
   expect(sent.filter(x=>x.p?.query==='service:stream')).toHaveLength(4);
 });
 
+test('Dedicated exits show confirmed recovery reasons and discard stale hints',async({page})=>{
+  await reset(page,{caps:true,lowReview:true});
+  await login(page,{hash:'#/routes'});
+  let recheck='front',selected='REJECT';
+  await page.route('**/ubus',async route=>{
+    if(route.request().postDataJSON().params?.[2]!=='network_review')return route.continue();
+    const response=await route.fetch();
+    const json=await response.json();
+    json.result[1].health={media:{HQ_IP:[selected],AI:['PROXY']},switches:{
+      HQ_IP:{to:'REJECT',recheck},AI:{to:'REJECT',recheck:'front'}
+    }};
+    return route.fulfill({response,json});
+  });
+  for(const [code,label] of [['front','前置仍在拒绝'],['front_ok','等待复核落地池'],['timeout','公网检测超时'],['timeout_retry','将补测一次'],['landing','落地池复测未通过']]){
+    recheck=code;
+    await page.click('#poolRefresh');
+    await expect(page.locator('#use_hq_ip [data-recovery]')).toHaveText(new RegExp(label));
+    await expect(page.locator('#use_ai [data-recovery]')).toHaveCount(0);
+  }
+  selected='pool:main';
+  await page.click('#poolRefresh');
+  await expect(page.locator('#use_hq_ip [data-recovery]')).toHaveCount(0);
+});
+
 test('Single-hop paths: pure self, custom front and auto pool, no recursive member',async({page})=>{
   await reset(page,{caps:true,lowReview:true});
   await login(page,{hash:'#/routes'});
@@ -4212,4 +4238,262 @@ test('Single-hop paths: guard against self-reference and route a service in the 
   expect(doc.front_groups[0]).not.toHaveProperty('fast_recovery');
   expect(doc.exit_groups[0].fail_closed).toBe(true);
   expect(doc.service_routes.spotify).toBe('exit:exit_1');
+});
+
+test('media exits: Smart pool selection and explicit stale pin release',async({page})=>{
+  await reset(page,{smartPool:true,stalePin:true});
+  await login(page,{hash:'#/routes'});
+  const calls=homenetCalls(page);
+  await page.click('#mediaGroup summary');
+  await expect(page.locator('#live_netflix')).toContainText('QA 中转池 → 智能选择');
+  await expect(page.locator('#live_netflix')).toContainText('固定选择已不在候选中');
+  await expect(page.locator('#live_youtube')).toContainText('手动固定');
+  await page.click('[data-media=netflix]');
+  const records=page.locator('#modalHost details').filter({hasText:'池与节点记录'});
+  await records.locator('summary').click();
+  await expect(records).toContainText('QA 中转池 · 可用');
+  await expect(records).toContainText('不可用');
+  await expect(records).not.toContainText('检测时间未知');
+  await page.click('#unpinMedia');
+  expect(calls.some(c=>c.m==='media_unpin')).toBe(false);
+  await page.click('#unpinMedia');
+  await expect(page.locator('#pinNote')).toHaveText('已解除旧固定');
+  expect(calls.filter(c=>c.m==='media_unpin').map(c=>c.p)).toEqual([{group:'NETFLIX',confirm:true}]);
+  await expect(page.locator('#live_netflix')).not.toContainText('固定选择已不在候选中');
+  await expect(page.locator('#live_youtube')).toContainText('手动固定');
+  expect(calls.some(c=>['intent_set','dns_reconnect','task_start_apply'].includes(c.m))).toBe(false);
+});
+
+test('Route review shows changed paths and fail policy without saving or probing',async({page})=>{
+  await login(page,{hash:'#/routes'});
+  const calls=homenetCalls(page);
+  await page.click('#mediaGroup summary');
+  await page.click('[data-media=youtube]');
+  await page.selectOption('#exitAdd','pool:p2');
+  await page.click('#exitPlus');
+  await page.click('#exitSave');
+  await page.click('#previewChanges');
+  const flow=page.locator('#modalBody details');
+  await expect(flow).toHaveCount(1);
+  for(const text of ['YouTube','日常默认 / 成本优化','QA 订阅 A → QA 节点 2','拒绝连接','DNS · 跟随 · YouTube'])await expect(flow).toContainText(text);
+  await expect(flow).not.toContainText('Netflix');
+  await page.click('#modalCloseBtn');
+  await page.click('[data-media=youtube]');
+  await page.check('[name=exitFail][value=proxy]');
+  await page.click('#exitSave');
+  await page.click('#previewChanges');
+  await expect(flow).toContainText('回落日常默认');
+  expect(calls.some(x=>/intent_set|secret_set|^task_start/.test(x.m)||x.m==='network_review'&&x.p.draft)).toBe(false);
+});
+
+test('Route review follows indirect references, keeps auto pools, DNS and manual fail policy',async({page})=>{
+  await reset(page,{routeExperience:true,unusedNode:true});
+  await login(page,{hash:'#/routes'});
+  const calls=homenetCalls(page);
+  await openNodesMore(page);
+  const edit=async()=>{
+    await page.click('.btn-edit-node[data-id=n1]');
+    await page.click('#nodeLinks summary');
+    await expect(page.locator('#nodeLinks')).toContainText('自动香港');
+    await expect(page.locator('#nodeLinks input')).toHaveCount(2);
+  };
+  await edit();
+  await page.selectOption('#nodeReplace','n2');
+  await expect(page.locator('#linkHint')).toContainText('不能再中转');
+  await page.click('#nodeSave');
+  await expect(page.locator('#nodeSave')).toBeVisible();
+  await page.selectOption('#nodeReplace','n3');
+  await page.click('#modalCloseBtn');
+  await expect(page.locator('#previewChanges')).toHaveCount(0);
+  await edit();
+  await page.selectOption('#nodeReplace','n3');
+  await page.click('#nodeSave');
+  await page.click('#previewChanges');
+  const flow=page.locator('#modalBody details').filter({hasText:'YouTube'});
+  for(const text of ['香港前置','QA 节点 1','QA unused','回落标准前置','拒绝连接','DNS'])await expect(flow).toContainText(text);
+  await expect(page.locator('#modalBody details').filter({hasText:'自定义规则 #1'})).toContainText('指定 · 国内解析');
+  await expect(page.locator('#modalBody')).not.toContainText('demo.example');
+  await page.click('#modalCloseBtn');
+  expect(calls.some(x=>/intent_set|secret_set|secret_delete/.test(x.m))).toBe(false);
+  const doc=await saveAndCapture(page);
+  expect(doc.self_pools[0].members).toEqual(['n3']);
+  expect(doc.self_pools[2].auto).toEqual({region:'HK'});
+  expect(doc.front_groups[0].members).toEqual(['node:n3']);
+  expect(doc.front_groups[0].fallback).toBe('standard');
+  expect(doc.general.media_exits.youtube.fail_closed).toBe(true);
+  expect(doc.custom_rules[0].dns_target).toBe('DIRECT');
+  expect(doc.self_nodes.map(n=>n.node_ref)).toEqual(['node_n1','node_n2','node_n3']);
+});
+
+for(const [scenario,message] of [['duplicateMember','节点已在组内'],['frontLoop','前置节点不能同时作为本池落地']]){
+  test('Route review rejects invalid membership and permits selective replacement '+scenario,async({page})=>{
+    await reset(page,{routeExperience:true,unusedNode:true,[scenario]:true});
+    await login(page,{hash:'#/routes'});
+    await openNodesMore(page);
+    await page.click('.btn-edit-node[data-id=n1]');
+    await page.click('#nodeLinks summary');
+    await page.selectOption('#nodeReplace','n3');
+    await expect(page.locator('#linkHint')).toContainText(message);
+    await page.click('#nodeSave');
+    const duplicate=scenario==='duplicateMember';
+    await page.locator('#nodeLinks input').nth(duplicate?0:1).uncheck();
+    await page.click('#nodeSave');
+    const doc=await saveAndCapture(page);
+    expect(doc.self_pools[0].members).toEqual(duplicate?['n1','n3']:['n3']);
+    expect(doc.front_groups[0].members).toEqual([duplicate?'node:n3':'node:n1']);
+  });
+}
+
+for(const [code,reason] of [['404','链接可能已过期'],['controller_404','控制器未找到订阅'],['403','核对订阅权限'],['empty','当前列表为空'],['format','订阅格式错误'],['timeout','更新超时']]){
+  test('Subscription diagnosis distinguishes controller, provider and retained membership '+code,async({page})=>{
+    await reset(page,{subDiagnostic:code,noCache:code==='empty',taskPolls:0});
+    await login(page,{hash:'#/routes'});
+    const calls=homenetCalls(page);
+    await page.click('.btn-sub-update[data-id=s1]');
+    const note=page.locator('#subSt_s1 .sourceAlert');
+    await expect(note).toBeVisible();
+    await expect(note).toContainText(reason);
+    if(code!=='404')await expect(note).not.toContainText('可能已过期');
+    if(code!=='empty')await expect(note).toContainText('原节点仍在 90 个');
+    await expect(page.locator('#subSt_s2 .sourceAlert')).toHaveCount(0);
+    expect(calls.filter(x=>x.m==='task_start_sub_update')).toHaveLength(1);
+    expect(calls.some(x=>x.m==='intent_set'||x.m==='secret_set')).toBe(false);
+  });
+}
+
+test('Route review groups shared paths, previews manual DNS and escapes labels without mutating the draft',async({page})=>{
+  await reset(page,{routeExperience:true,unusedNode:true});
+  await login(page,{hash:'#/routes'});
+  const checks=await page.evaluate(()=>{
+    const h=(window as any).HomeNetUI;
+    const a=structuredClone(h.S.saved);
+    a.custom_rules[0].target='DIRECT';
+    a.custom_rules[0].dns_target='pool:p2';
+    const b=structuredClone(a);
+    b.front_groups[0].members=['node:n3'];
+    b.self_nodes[2].label='<img src=x onerror=alert(1)>';
+    const prev=JSON.stringify([a,b]);
+    const flows=h.routeChanges(a,b);
+    return {untouched:prev===JSON.stringify([a,b]),flows:flows.map(x=>({names:x.names,dns:x.after[3]})),same:h.routeChanges(a,a).length};
+  });
+  expect(checks.untouched).toBe(true);
+  expect(checks.same).toBe(0);
+  expect(checks.flows.some(x=>x.names.includes('OpenAI')&&x.names.includes('Anthropic'))).toBe(true);
+  expect(checks.flows.find(x=>x.names[0].includes('#1')).dns).toContain('指定 · 落地池');
+  await openNodesMore(page);
+  await page.click('.btn-edit-node[data-id=n1]');
+  await page.fill('#nodeLabel','<img src=x onerror=alert(1)>');
+  await page.click('#nodeSave');
+  await page.click('#previewChanges');
+  await expect(page.locator('#modalBody img')).toHaveCount(0);
+  await expect(page.locator('#modalBody')).toContainText('<img src=x');
+});
+
+test('Local diagnostics: switch duration, route evidence, cached VPS and no automatic changes',async({page})=>{
+  await reset(page,{streamSwitch:true,cacheMismatch:true});
+  await login(page,{hash:'#/routes'});
+  const calls=homenetCalls(page);
+  await page.click('#mediaGroup summary');
+  await expect(page.locator('#recent_youtube')).toContainText('QA 中转池');
+  await page.click('[data-media=youtube]');
+  await page.click('#switchDetails summary');
+  await expect(page.locator('#switchDetails')).toContainText('保持 86 秒');
+  await expect(page.locator('#switchDetails')).toContainText('不代表实际断网时长');
+  await page.click('#modalCloseBtn');
+  await page.click('[data-tab=maintenance]');
+  await page.click('#match_7 summary');
+  await expect(page.locator('#match_7')).toContainText('上次缓存');
+  await expect(page.locator('#match_7')).toContainText('两份列表不同步');
+  await expect(page.locator('#match_7')).toContainText('QA 节点 1');
+  expect(calls.some(x=>/^task_start|intent_set|secret_set|dns_reconnect/.test(x.m)||x.p.dns_probe)).toBe(false);
+});
+test('Local diagnostics: preview services and coverage without transmitting the file or altering rules',async({page})=>{
+  await login(page,{hash:'#/routes'});
+  await page.setViewportSize({width:390,height:844});
+  const calls=homenetCalls(page);
+  await page.click('#serviceDetails > summary');
+  await page.click('#sourceImpact');
+  const read=async(report:any)=>page.setInputFiles('#sourceFile',{name:'delta.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(report))});
+  await read({version:1,added:['youtube'],removed:['old-test'],related:['openai']});
+  await expect(page.locator('#sourceResult')).toContainText('YouTube');
+  await expect(page.locator('#sourceResult')).toContainText('AI 专用');
+  await expect(page.locator('#sourceResult')).toContainText('old-test');
+  await read({version:1,added:['<img src=x>'],removed:[],related:[]});
+  await expect(page.locator('#sourceResult')).toContainText('清单无效');
+  expect(calls.some(x=>JSON.stringify(x).includes('old-test')||x.m==='intent_set')).toBe(false);
+  await page.click('#modalCloseBtn');
+  await expect(page.locator('#previewChanges')).toHaveCount(0);
+});
+
+test('WG suspended address stays suspended on rename and needs an explicit new selection',async({page})=>{
+  await reset(page,{wgDemo:true,guard:true,manyHosts:true,suspended:true,wgFault:true});
+  await page.setViewportSize({width:390,height:844});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnWG');
+  await page.click('#wgAccess');
+  await page.selectOption('#wgPeer','1');
+  await expect(page.locator('#wgAlert')).toContainText('已暂停');
+  await page.fill('#wgFind','NAS');
+  await expect(page.locator('#wgHosts label:visible')).toHaveCount(1);
+  await page.click('#wgProbe');
+  await expect(page.locator('#wgHealth')).toContainText('请检查专用防火墙区域');
+  await page.fill('#wgName','My phone');
+  await expect(page.locator('#wgChange')).toContainText('更新名称');
+  expect(await page.locator('#modalBody').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  await page.click('#wgSave');
+  await page.click('#wgAccess');
+  expect(calls.filter(c=>c.m==='access_grant')[0].p.pins).toEqual({'192.168.50.10/32':'keep'});
+  await page.selectOption('#wgPeer','1');
+  await page.fill('#wgNets','192.168.50.10/32');
+  await page.click('#wgSave');
+  await expect(page.locator('#grantMsg')).toContainText('重新勾选');
+  await page.fill('#wgNets','');
+  await page.getByRole('checkbox',{name:/NAS/}).check();
+  await expect(page.locator('#wgChange')).toContainText('当前绑定');
+  await page.click('#wgSave');
+  await expect(page.locator('#wgFile')).toBeVisible();
+  expect(calls.filter(c=>c.m==='access_grant')[1].p.pins).toEqual({'192.168.50.10/32':'demo-pin'});
+});
+
+test('WG conflicts are local and stale clean-up failures return to a usable dialog',async({page})=>{
+  await reset(page,{wgDemo:true,guard:true,pinDemo:true,failHosts:true,stalePeers:true,failPrune:true});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnWG');
+  await page.click('#wgAccess');
+  await page.click('#wgHosts button');
+  await page.selectOption('#wgPeer','1');
+  for(const [lan,part] of [['1.1.1.1/32','私网'],['192.168.50.10/24','私网'],['192.168.50.10/32\n192.168.50.10/32','重复'],['192.168.50.10/32\n192.168.50.0/24','覆盖']]){
+    await page.fill('#wgNets',lan);
+    await page.click('#wgSave');
+    await expect(page.locator('#grantMsg')).toContainText(part);
+    await expect(page.locator('#wgSave')).toBeEnabled();
+  }
+  expect(calls.filter(c=>c.m==='access_grant')).toHaveLength(0);
+  await page.click('#wgBack');
+  await page.click('#wgSetup');
+  await expect(page.locator('#staleBox')).toContainText('Old tablet');
+  await expect(page.locator('#staleBox')).toContainText('设备身份已更换');
+  await page.click('#prunePeers');
+  await page.click('#prunePeers');
+  await expect(page.locator('#staleBox')).toContainText('清理未确认');
+  await page.click('#wgReturn');
+  await expect(page.locator('#wgFile')).toBeVisible();
+});
+
+test('WG clearing suspended grants is a staged change and sending it is explicit', async ({page})=>{
+  await reset(page,{wgDemo:true,guard:true,manyHosts:true,suspended:true});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnWG');
+  await page.click('#wgAccess');
+  await page.selectOption('#wgPeer','1');
+  await page.click('#wgClear');
+  await expect(page.locator('#wgChange')).toContainText('删除暂停记录');
+  await expect(page.locator('#wgSave')).toHaveText('撤销内网权限');
+  expect(calls.some(c=>c.m==='access_grant')).toBe(false);
+  await page.click('#wgSave');
+  await expect(page.locator('#wgFile')).toBeVisible();
+  expect(calls.find(c=>c.m==='access_grant')?.p).toEqual({device:'wg_home',peer:'10.2.3.3',revision:'v1',lan:[]});
 });

@@ -65,6 +65,16 @@ function fixtureIntent() {
   }
   if (scn.nezhaOff) d.nezha = { enabled: false, panel_ref: null, pat_ref: null, vps_whitelist: [] };
   if (scn.unusedNode) d.self_nodes.push({id:'n3',region:'HK',mode:'direct',via:null,node_ref:'node_n3',label:'QA unused'});
+  if(scn.routeExperience){
+    d.front_groups=[{id:'front1',label:'香港前置',members:['node:n1'],fallback:'standard'}];
+    d.self_pools[1].front_group='front1';
+    d.self_pools.push({id:'auto',auto:{region:'HK'},strategy:'fallback',label:'自动香港'});
+    d.general.layered_rules=true;
+    d.general.media_exits={youtube:{members:['pool:p2'],fail_closed:true}};
+    d.custom_rules=[{type:'DOMAIN',value:'demo.example.invalid',target:'pool:p2',dns_target:'DIRECT'}];
+    if(scn.duplicateMember)d.self_pools[0].members.push('n3');
+    if(scn.frontLoop)d.self_pools[1].members.push('n3');
+  }
   if(scn.costFront)d[SUB][1].role='low_cost';
   if (scn.roleVia) d.self_nodes[1].via = { role: 'low_cost' }; // v1.6.0: adopted relay nodes use a front role
   if (scn.pins) {
@@ -139,7 +149,7 @@ function nezhaStatus() {
   return env('nezha_status', {
     enabled: true, configured: true, pulled_at: NOW, result_code: 'NEZHA_OK', reason: null, warnings: [],
     vps: [
-      { vps_id: 7, status: 'online', reason: null, last_pull_at: NOW, last_ok_at: NOW, export_available: true,
+      { vps_id: 7, status: 'online', reason: scn.cacheMismatch?'cache_mismatch':null, export_fresh:!scn.cacheMismatch, last_pull_at: NOW, last_ok_at: NOW, export_available: true,
         export: { nodes: [Object.assign({ name: 'jp3', region: 'JP', protocol: 'vless-ws-tls' }, scn.noAcmeHosts ? {} : { host: 'edge.example.invalid' }), { name: 'jp2', region: 'JP', protocol: 'hysteria2' }] },
         /* v2.2.0: nodes found by a discovery (synthetic) */
         discovered: discovered ? { generated_at: NOW, nodes: discovered.map(n => Object.assign({}, n, { imported: !!discImported[n.name] })) } : null,
@@ -203,7 +213,7 @@ function stubNode(name, protocol, port, source, extra) {
 }
 function stubNodes() {
   return [
-    stubNode('r1', 'vless-reality', 443, 'docker', { shared: true, version: 'outdated', imported: true }),
+    stubNode('r1', 'vless-reality', 443, 'docker', { node_id:scn.streamSwitch?'n1':'nz7_r1', shared: true, version: 'outdated', imported: true }),
     stubNode('ws1', 'vless-ws-tls', 2083, 'host', { version: '', actions: ['edit', 'remove', 'takeover'] }),
     stubNode('ex_vr_9443', 'vless-reality', 9443, 'third', { version: '', group: 'g0123456789', actions: ['edit', 'remove', 'takeover'], import_from: 'discovered' }),
     stubNode('ex_vm_38080', 'vmess-ws', 38080, 'third', { version: '', group: 'g0123456789', actions: ['edit', 'remove', 'takeover'], import_from: 'discovered' })
@@ -299,6 +309,8 @@ function taskStatus(p) {
       result: { exported: 4, skipped: 1, skip_reasons: ['unsupported'] } }));
   }
   if (t.action === 'sub_update') {
+    if(scn.subDiagnostic) return env('task_status', Object.assign(base, {state:'failed',exit_code:1,result_code:'SUB_UPDATE_FAILED',
+      reason:'download_failed',result:{diagnostic:scn.subDiagnostic,pid_same:true,retained:!scn.noCache,nodes:scn.noCache?0:90,alive:scn.noCache?0:80}}));
     if (scn.subUpdateFail) return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'SUB_UPDATE_FAILED', reason: 'download_failed' }));
     subUpdated[t.sub] = '2026-12-06T14:06:30Z';
     base.result={added:5,removed:3};
@@ -402,23 +414,35 @@ function homenet(method, p) {
       }
       return env('service_rules', {available: true, providers: Object.fromEntries(['telegram_domain', 'telegram_ip', 'openai_domain', 'anthropic_domain', 'youtube_domain', 'netflix_domain'].map(k => [k, '2026-12-10T20:15:00Z']))});
     case 'sub_status': return scn.subStatus === 'error' ? biz('sub_status', 'E_CTL_UNREACHABLE') : env('sub_status', subStatus()); /* v2.1.3 */
+    case 'media_unpin':
+      if(!scn.stalePin||p.group!=='NETFLIX'||p.confirm!==true)throw Error('Unexpected pin removal');
+      scn.stalePin=false;
+      return env(method,{complete:true});
     case 'dns_reconnect':return env(method,{closed:1,complete:true});
     case 'network_review':
+      if(scn.smartPool&&!p.query)return env(method,{health:{pins:{NETFLIX:scn.stalePin?'stale':undefined,YOUTUBE:'fixed'},media:{NETFLIX:['pool:p2','SMART'],YOUTUBE:['pool:p1','SMART']},pool_health:{p2:true},pool_at:{p2:1767225884},nodes:{n2:{alive:false,at:1767225600}}}});
       if(scn.lowReview&&!p.query)return env(method,{health:{low_memory:true}});
       if(p.query?.startsWith('service:')){
         const result=scn.siteReplies?.shift();
         if(result==='busy')return biz(method,'E_BUSY');
         return env(method,result||{http:204,ms:126});
       }
-      if(p.dns_probe){const group=p.query==='video.example.org'?'YOUTUBE':'AI';return env(method,{dns:{result:'resolved',stale_group:group,path:{group,exit:'policy'}}});}
-      return env(method,p.query?{state:'pending',stage:'ready',active:{kind:'DOMAIN',target:'DIRECT'},preview:{kind:'DOMAIN',index:1,target:'AI',dns:'AI',partial:true},live:{hits:0}}:{health:{switches:scn.streamSwitch?{YOUTUBE:{to:'pool:p2',from:'sub:s1:JP',at:1796622000,recheck:'site'}}:{},media:{YOUTUBE:scn.streamSwitch?['pool:p2','node:n2']:['PROXY','pool:p1','node:n1'],NETFLIX:['PROXY','sub:s1','SMART'],STREAM:['LOW_COST','pool:p2','node:n2']},groups:{p1:'fixture-pool'},nodes:{n1:{alive:true,delay:62},n2:{alive:false,failures:3,front:true}},selected:{p1:'n1'}}});
+      if(p.dns_probe){const group=p.query==='video.example.org'?'YOUTUBE':'AI';return env(method,{dns:{result:'resolved',stale_group:group,reused:true,path:{group,exit:'policy'}}});}
+      return env(method,p.query?{state:'pending',stage:'ready',active:{kind:'DOMAIN',target:'DIRECT'},preview:{kind:'DOMAIN',index:1,target:'AI',dns:'AI',partial:true},live:{hits:0}}:{health:{switches:scn.streamSwitch?{YOUTUBE:{to:'pool:p2',from:'sub:s1:JP',at:1796622000,previous:1796621914,recheck:'site'}}:{},media:{YOUTUBE:scn.streamSwitch?['pool:p2','node:n2']:['PROXY','pool:p1','node:n1'],NETFLIX:['PROXY','sub:s1','SMART'],STREAM:['LOW_COST','pool:p2','node:n2']},groups:{p1:'fixture-pool'},nodes:{n1:{alive:true,delay:62},n2:{alive:false,failures:3,front:true}},selected:{p1:'n1'}}});
     case 'access_manage': {
       const q=p.request;
       if (!scn.wgDemo) return biz(method,'E_VALIDATION');
       if (q.action==='list') return env(method,{available:scn.guard?[]:['wg_home'],managed:scn.guard?{wg_home:'v1'}:{}});
       if (q.action==='preview') return env(method,scn.zoneError?{ready:false,reason:'zone'}:{ready:true,peers:2,fw4:true,zone:'wg_safe',lan:'br-lan',rules:37,revision:'v1'});
-      if (q.action==='stale') return env(method,{count:scn.stalePeers?1:0,revision:'v1'});
-      if(q.action==='prune')return env(method,{removed:1});
+      if (q.action==='stale') return env(method,{count:scn.stalePeers?1:0,revision:'v1',peers:scn.stalePeers?[{peer:'10.2.3.8',label:'Old tablet',reason:'replaced'}]:[]});
+      if(q.action==='prune')return scn.failPrune?biz(method,'E_CONFLICT'):env(method,{removed:1});
+      if(q.action==='hosts'&&scn.failHosts){scn.failHosts=false;return biz(method,'E_VALIDATION');}
+      if(q.action==='hosts'&&scn.manyHosts){
+        const hosts={'192.168.50.10':'NAS','192.168.50.12':'PC'};
+        for(let i=20;i<26;i++)hosts['192.168.50.'+i]='Home '+i;
+        return env(method,{hosts,pins:Object.fromEntries(Object.keys(hosts).map(ip=>[ip+'/32','demo-pin'])),omitted:1});
+      }
+      if(q.action==='diagnose'&&scn.wgFault)return env(method,{exit:'idle',verified:false,dns:false,isolated:false,handshake:-1});
       if (q.action==='hosts') return env(method,{pins:scn.pinDemo?{'192.168.50.10/32':'pin-fixture'}:{},hosts:{'192.168.50.10':'NAS','192.168.50.12':'PC'}});
       if (q.action==='diagnose') return env(method,{exit:'direct',verified:true,dns:true,isolated:true,handshake:28});
       if (q.confirm && q.revision==='v1') {scn.guard=q.action==='activate';return env(method,{applied:true});}
@@ -427,7 +451,7 @@ function homenet(method, p) {
     case 'access_grant': if(scn.retryGrant){scn.retryGrant=false;return biz(method,'E_VALIDATION');} return scn.grantStale ? biz(method, 'E_CONFLICT') : env(method, {});
     case 'inbound_network':
       if (p.listener_id) return env(method, { available: true, observed: !!scn.entrySeen });
-      return env(method, scn.wgDemo ? {wg:[Buffer.alloc(32, 9).toString('base64')], managed: scn.guard ? {[Buffer.alloc(32, 9).toString('base64')]:JSON.stringify({device:'wg_home',revision:'v1',gateway:'10.2.3.1',clients:{'10.2.3.2':['192.0.2.0/24'],'10.2.3.3':[]}})} : {}, probeHost:'www.baidu.com'} : scn.entryNet || { available: true, addresses: ['2001:db8::5'], ddns: { 'home.example.invalid': true }, ports: [24443, 24444] });
+      return env(method, scn.wgDemo ? {wg:[Buffer.alloc(32, 9).toString('base64')], managed: scn.guard ? {[Buffer.alloc(32, 9).toString('base64')]:JSON.stringify({device:'wg_home',revision:'v1',gateway:'10.2.3.1',...(scn.suspended?{labels:{'10.2.3.2':'Laptop','10.2.3.3':'Phone'},suspended:{'10.2.3.3':['192.168.50.10/32']}}:{}),clients:{'10.2.3.2':['192.0.2.0/24'],'10.2.3.3':[]}})} : {}, probeHost:'www.baidu.com'} : scn.entryNet || { available: true, addresses: ['2001:db8::5'], ddns: { 'home.example.invalid': true }, ports: [24443, 24444] });
     case 'inbound_export':
       if (p.listener_id !== 'l1') return biz(method, 'E_NOT_FOUND');
       return env(method, { export_bundle: { probe_url: 'https://www.baidu.com/', client_json: {name:'HomeNet-l1'},

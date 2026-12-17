@@ -346,8 +346,12 @@ func TestFiveRecoveryTargets(t *testing.T) {
 		t.Fatal(calls)
 	}
 	g["network_preset"] = "weak"
+	if len(recoveryTargets(g, doc)) != 5 {
+		t.Fatal("weak preset dropped explicitly enabled groups")
+	}
+	delete(cfg, "fast_recovery")
 	if len(recoveryTargets(g, doc)) != 3 {
-		t.Fatal("unexpected acceleration")
+		t.Fatal("implicit acceleration")
 	}
 }
 
@@ -516,6 +520,36 @@ func TestMediaDelay(t *testing.T) {
 		st := mediaState{Budgets: map[string]runtime.MediaBudget{tc.key: {Due: tc.due, Suspect: tc.suspect}}}
 		if got := mediaDelay(compiler.ReviewIndex{Weak: tc.weak}, st, tc.parallel, !tc.parallel, false, 100, 103); got != tc.want {
 			t.Fatal(tc, got)
+		}
+	}
+}
+
+func TestRecoveryBodyAndWorkerDelay(t *testing.T) {
+	for raw, want := range map[string]string{
+		"{\"delay\":10}\n200":  "{\"delay\":10}",
+		"{\"delay\":10}\n504":  "timeout",
+		"secret response\n503": "failed",
+		"secret response\n404": "",
+		"secret response\n000": "",
+		"timeout\n504\n401":    "",
+		"":                     "",
+	} {
+		if got := string(recoveryBody([]byte(raw))); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+	for _, test := range []struct {
+		code string
+		wait int
+	}{
+		{"front_ok", 30}, {"checked", 30}, {"timeout_retry", 10}, {"timeout", 0}, {"front", 0},
+	} {
+		st := mediaState{Events: map[string]runtime.MediaEvent{"HQ_IP": {Recheck: test.code}}, Budgets: map[string]runtime.MediaBudget{"HQ_IP": {Tried: 4, Due: 112, Seen: 100}}}
+		if got := mediaDelay(compiler.ReviewIndex{Weak: true}, st, false, false, false, 100, 101); got != test.wait {
+			t.Fatal(test, got)
+		}
+		if got := mediaDelay(compiler.ReviewIndex{Weak: true}, st, false, false, false, 101, 102); got == 30 {
+			t.Fatal("stale wakeup")
 		}
 	}
 }

@@ -136,7 +136,7 @@ def verify_files(folder, tag, published=None):
                         require(member(payload, f"usr/share/doc/{pkg}/" + name) ==
                                 (folder / name).read_bytes(), f"{package}/{name}")
     if local:
-        # Reuse built packages. Report growth against the last stable release.
+        # The release comparison runs separately after reproducibility checks.
         limits = (Path(__file__).resolve().parents[1] / "scripts/size-limits.conf").read_text()
         caps = {k: int(v) for k, v in re.findall(r"^([A-Z0-9_]+)=(\d+)$", limits, re.M)}
         for pkg in core:
@@ -144,9 +144,7 @@ def verify_files(folder, tag, published=None):
         for name, value in sizes.items():
             limit = caps["WWW_SHIPPED_CAP" if name == "www" else "GO_BIN_HARD"]
             require(0 < value <= limit, "Size limit: " + name)
-        baseline = {"x86_64": 5742754, "aarch64_generic": 5243042, "www": 285714}
-        for name, size in baseline.items():
-            print(f"SIZE vs v4.4.1 {name}: {sizes[name]} bytes ({sizes[name]-size:+d})")
+            print(f"SIZE {name}: {value} bytes ({limit-value} bytes free)")
     return len(assets)
 
 
