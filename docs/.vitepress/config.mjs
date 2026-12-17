@@ -8,6 +8,11 @@ export default defineConfig({
   base: '/HomeNetwork-Toolkit/',
   cleanUrls: true,
 
+  // VitePress 1 uses the URL in its HMR callback. Vite 6 resolves the module ID.
+  vite: {
+    resolve: { alias: { '/@localSearchIndex': '@localSearchIndex' } }
+  },
+
   themeConfig: {
     search: {
       provider: 'local',
