@@ -7,10 +7,11 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/bin" "$work/assets" "$work/tmp"
 export TMPDIR="$work/tmp" FIXTURE="$work"
-# Redirect installed payload paths in this fixture only. The public installer
-# must always verify the real root, irrespective of environment variables.
+# Redirect installed payload paths in this fixture only. Invoke the disk stub
+# explicitly because some BusyBox shells prefer built-in applets over PATH.
 # shellcheck disable=SC2016
-sed 's|"${member#.}"|"$FIXTURE/root${member#.}"|' "$installer" > "$work/install"
+sed -e 's|"${member#.}"|"$FIXTURE/root${member#.}"|' \
+    -e 's|df -k "\$mount"|"$FIXTURE/bin/df" -k "$mount"|' "$installer" > "$work/install"
 installer="$work/install"
 mkdir -p "$work/root/etc/config" "$work/root/usr/libexec/rpcd" "$work/data/usr/libexec/rpcd" "$work/data/etc/config"
 echo customized > "$work/root/etc/config/homenet_web"
@@ -163,8 +164,11 @@ for MODE in direct direct_retry fallback unavailable corrupt partial partial_tim
   if grep -q fixture-password "$work/log"; then exit 1; fi
   case "$MODE" in
     tight|after_backup)
-      [ "$status" != 0 ]
-      grep -q 'need 2060 KiB writable, 2059 KiB available' "$work/log"
+      if [ "$status" = 0 ] || ! grep -q 'need 2060 KiB writable, 2059 KiB available' "$work/log"; then
+        echo "$MODE failed to enforce the 2060 KiB installation budget"
+        grep '^ERROR: need .* KiB writable' "$work/log" || true
+        exit 1
+      fi
       if grep -qx installed "$work/events"; then exit 1; fi
       if [ "$MODE" = after_backup ]; then
         (cd "$work/$MODE"/homenet-recovery.* && sha256sum -c sha256sums >/dev/null)
