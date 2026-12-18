@@ -22,7 +22,13 @@ async function pool(name, code) {
   const guards = new Set(['status','contract','HomeNetMessages','REASON_ZH','acme','acme_status']);
   function visit(n, parent) {
     if (!n || typeof n.type !== 'string') return;
-    if (n.type === 'Literal' && typeof n.value === 'string' && !guards.has(n.value) &&
+    // Computed property names can use the same local as a read. Preserve
+    // method syntax, destructuring, and the special object prototype setter.
+    if (parent?.type === 'ObjectExpression' && n.type === 'Property' && !n.computed &&
+        !n.shorthand && !n.method && n.kind==='init' && n.key.type==='Identifier' &&
+        n.key.name!=='__proto__' && !guards.has(n.key.name)) {
+      note(n.key.name,n.key.start,n.key.end,true);
+    } else if (n.type === 'Literal' && typeof n.value === 'string' && !guards.has(n.value) &&
         !(parent.type === 'Property' && parent.key === n) &&
         !(parent.type === 'ExpressionStatement' && parent.directive)) {
       note(n.value, n.start, n.end, false);
@@ -43,7 +49,7 @@ async function pool(name, code) {
     const bytes = Buffer.byteLength(value);
     const known = Object.hasOwn(dictionary,value);
     const savings = refs.reduce((sum,r)=>sum+bytes+(r.member?-1:2),0);
-    const cost = (name==='api.js'?bytes+3:known?4:bytes*0.36+2) + refs.length*1.8+2;
+    const cost = (name==='api.js'?bytes+3:known?4:bytes*0.52+2) + refs.length*2.1+3;
     if (savings <= cost) continue;
     const id = '$hn'+list.length;
     list.push(value);
@@ -58,15 +64,15 @@ async function pool(name, code) {
   // The RPC adapter is also used on its own. Keep its string table local.
   const data = name === 'api.js' ? JSON.stringify(list) : 'window.HomeNetFragments["'+key+'"]';
   const wrapped = '(function(['+locals.join(',')+']){\n'+code+'\n})('+data+');';
-  return (await terser.minify(wrapped, {compress:false, mangle:true, format:{max_line_len:480}})).code;
+  return (await terser.minify(wrapped, {ecma:2020, compress:false, mangle:true, format:{max_line_len:2000}})).code;
 }
 async function build(name, inputs) {
   const sources = inputs.map(f => fs.readFileSync(path.join(__dirname, f), 'utf8'));
   // Preserve the two audited wire-key declarations verbatim and privately scoped.
   let wire = '';
   if (name === 'api.js') sources[0] = sources[0].replace(/^  var (?:VIA_)?SUB_KEY = .*$/gm, line => { wire += line+'\n'; return ''; });
-  const result = await terser.minify(sources.join('\n'), {sourceMap: false, compress: {passes: 2}, mangle: true,
-    format: {comments: false, max_line_len: 480, wrap_func_args: true}});
+  const result = await terser.minify(sources.join('\n'), {sourceMap: false, ecma: 2020, compress: {passes: 5}, mangle: {toplevel: true},
+    format: {comments: false, max_line_len: 2000, wrap_func_args: true}});
   if (name.startsWith('page-') || name === 'app.js' || name === 'api.js') result.code=await pool(name,result.code);
   const text = '/* SPDX-License-Identifier: GPL-3.0-or-later */\n' + (wire ? '(function(){\n'+wire+result.code+'\n})();' : result.code) + '\n';
   const file = path.join(__dirname, '..', 'www', name);
@@ -77,7 +83,20 @@ async function build(name, inputs) {
 const pages = ['overview', 'routes', 'maintenance', 'inbound', 'vps'].map(id => 'page-' + id + '.js');
 Promise.all([build('api.js',['api.js']),build('app.js',['app.js']), build('qr.js', ['qr.js', 'wireguard.js', 'client-profile.js']), build('lang.js', ['lang.js']),
   ...pages.map(page => build(page,page==='page-overview.js'?['review.js',page]:[page]))])
-  .then(()=>{
+  .then(async()=>{
+    // Keep the loader source readable. Minify before embedding the binary
+    // literals so that no string splitter can touch their payload.
+    const source = fs.readFileSync(path.join(__dirname,'loader.js'),'utf8');
+    const loader = await terser.minify(source, {
+      ecma:2020, compress:{passes:2}, mangle:{toplevel:true,reserved:['decode','size','enSize']}
+    });
+    const embedded = '// SPDX-License-Identifier: GPL-3.0-or-later\n'+loader.code
+      .replace('decode(DATA_B91,size)', 'decode(DATA_B91, size)')
+      .replace('decode(DATA_EN,enSize)', 'decode(DATA_EN, enSize)')+'\n';
+    const dest = path.join(__dirname,'loader.min.js');
+    if(process.argv.includes('--check')){
+      if(fs.readFileSync(dest,'utf8')!==embedded) throw Error('Stale loader');
+    } else fs.writeFileSync(dest,embedded);
     const file=path.join(__dirname,'markup.json');
     const text=JSON.stringify(Object.fromEntries(['app.js', ...pages].map(name=>[fragments[name].key,fragments[name].list])))+'\n';
     if(process.argv.includes('--check')){

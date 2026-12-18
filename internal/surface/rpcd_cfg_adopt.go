@@ -4,7 +4,6 @@ package surface
 
 import (
 	"bufio"
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,8 +19,8 @@ import (
 // and returns only the redacted report (never the plan, never a credential).
 // This file must not import txn or task.
 
-var cfgAdoptMethods = map[string]cfgMethod{
-	"adopt_preview": {params: map[string]paramSpec{}, run: runAdoptPreview},
+var cfgAdoptMethods = []cfgMethod{
+	{name: "adopt_preview", run: runAdoptPreview},
 }
 
 // adoptUCIKeys are the openclash.config keys the preview reads (the managed
@@ -41,20 +40,12 @@ func adoptEnv(k, def string) string {
 	return def
 }
 
-func adoptUCI(key string) (string, bool) {
-	out, _, code, err := platform.ExecRunner{}.Run(context.Background(), "uci", []string{"-q", "get", key}, nil)
-	if err != nil || code != 0 {
-		return "", false
-	}
-	return strings.TrimSpace(string(out)), true
-}
-
 // readAdoptInput gathers the adoption input from the router (read-only).
 // cfgPath overrides the configured source file (CLI --config).
 func readAdoptInput(cfgPath string) (compiler.AdoptInput, string) {
 	uci := map[string]string{}
 	for _, k := range adoptUCIKeys() {
-		if v, ok := adoptUCI("openclash.config." + k); ok {
+		if v, ok := cfgUCI("openclash.config." + k); ok {
 			uci[k] = v
 		}
 	}
@@ -71,7 +62,7 @@ func readAdoptInput(cfgPath string) (compiler.AdoptInput, string) {
 	in := compiler.AdoptInput{Config: b, UCI: uci}
 	in.Hooks.OverwriteLines = countCodeLines(adoptEnv("HOMENET_OC_OVERWRITE", "/etc/openclash/custom/openclash_custom_overwrite.sh"))
 	in.Hooks.DNSServers = countEnabledDNSServers()
-	if v, ok := adoptUCI("dhcp.@dnsmasq[0].server"); ok && v != "" {
+	if v, ok := cfgUCI("dhcp.@dnsmasq[0].server"); ok && v != "" {
 		in.Hooks.DnsmasqServers = len(strings.Fields(v))
 	}
 	in.Running = runningCopy(cfgPath)
@@ -80,17 +71,26 @@ func readAdoptInput(cfgPath string) (compiler.AdoptInput, string) {
 	return in, ""
 }
 
+// Each caller reads a fresh snapshot at its original point in the preview.
+func openClashLines() []string {
+	out, ok := cfgCommand("uci", "-q", "show", "openclash")
+	if !ok {
+		return nil
+	}
+	return strings.Split(string(out), "\n")
+}
+
 // subscribeEntries reads the enabled OpenClash subscription entries
 // (openclash.@config_subscribe[*]: name -> address). Values stay in memory;
 // the adoption report only carries hashes.
 func subscribeEntries() map[string]string {
-	out, _, code, err := platform.ExecRunner{}.Run(context.Background(), "uci", []string{"-q", "show", "openclash"}, nil)
-	if err != nil || code != 0 {
+	lines := openClashLines()
+	if lines == nil {
 		return nil
 	}
 	type ent struct{ name, addr, enabled string }
 	secs := map[string]*ent{}
-	for _, l := range strings.Split(string(out), "\n") {
+	for _, l := range lines {
 		k, v, ok := strings.Cut(strings.TrimPrefix(l, "openclash."), "=")
 		if !ok {
 			continue
@@ -141,18 +141,18 @@ func countCodeLines(path string) int {
 
 // countEnabledDNSServers counts openclash dns_servers sections with enabled=1.
 func countEnabledDNSServers() int {
-	out, _, code, err := platform.ExecRunner{}.Run(context.Background(), "uci", []string{"-q", "show", "openclash"}, nil)
-	if err != nil || code != 0 {
+	lines := openClashLines()
+	if lines == nil {
 		return 0
 	}
 	secs := map[string]bool{}
-	for _, l := range strings.Split(string(out), "\n") {
+	for _, l := range lines {
 		if strings.HasSuffix(l, "=dns_servers") {
 			secs[strings.TrimSuffix(strings.TrimPrefix(l, "openclash."), "=dns_servers")] = true
 		}
 	}
 	n := 0
-	for _, l := range strings.Split(string(out), "\n") {
+	for _, l := range lines {
 		if k, v, ok := strings.Cut(l, "="); ok && strings.HasSuffix(k, ".enabled") && strings.Trim(v, "'") == "1" {
 			if secs[strings.TrimSuffix(strings.TrimPrefix(k, "openclash."), ".enabled")] {
 				n++

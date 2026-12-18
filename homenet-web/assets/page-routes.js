@@ -889,11 +889,13 @@
       '<details id="copyExits"><summary>同步到其他策略组</summary><div class="field-hint">同时覆盖顺序和断联策略，不改变服务归属或定时探活</div>'+
       Object.keys(streams).filter(x=>x!==k).map(x=>'<label class="check-pill block"><input type="checkbox" value="'+x+'">'+streams[x]+' · '+esc(ownerNote(d,x)||exitSummary(d,x))+'</label>').join('')+'</details>';
   }
-  const blockedState={waiting:'等待首次探活，当前拒绝',reject:'策略已拒绝，等待探活恢复'};
-  const probeErrors={dns:'DNS 解析失败',timeout:'检测超时',tls:'站点握手失败',certificate:'证书校验失败',connect:'连接失败',busy:'路由器忙',unavailable:'暂时无法检测'};
+  const blockedState={__proto__:null,waiting:'等待首次探活，当前拒绝',reject:'策略已拒绝，等待探活恢复'};
+  const probeErrors={__proto__:null,dns:'DNS 解析失败',timeout:'检测超时',tls:'站点握手失败',certificate:'证书校验失败',connect:'连接失败',busy:'路由器忙',unavailable:'暂时无法检测'};
   function siteResult(r){
-    if(r.http)return 'HTTP '+r.http+' · '+r.ms+' ms · '+(r.http>=200&&r.http<300?'站点可达':r.http>=300&&r.http<400?'站点重定向':'站点返回异常');
-    return [blockedState[r.group_state]||probeErrors[r.phase]||'未取得响应',r.dns==='resolved'?'DNS 有应答':r.dns==='no_answer'?'DNS 无有效应答':''].filter(Boolean).join(' · ');
+    if(Number.isInteger(r.http)&&r.http>=100&&r.http<600)return 'HTTP '+r.http+(Number.isSafeInteger(r.ms)?' · '+r.ms+' ms':'')+' · '+(r.http>=200&&r.http<300?'站点可达':r.http>=300&&r.http<400?'站点重定向':'站点返回异常');
+    if(blockedState[r.group_state])return blockedState[r.group_state];
+    if(r.phase==='dns'&&r.dns==='resolved')return '请求解析失败，复查时 DNS 有应答';
+    return [probeErrors[r.phase]||'未取得响应',r.dns==='resolved'?'DNS 有应答':r.dns==='no_answer'?'DNS 无有效应答':''].filter(Boolean).join(' · ');
   }
   async function checkSite(k){
     const btn=$('checkSite'),msg=$('siteResult');
@@ -989,11 +991,12 @@
   function recoveryHint(h,group){
     const e=h?.switches?.[group],now=h?.media?.[group]?.[0];
     if(!now||!e?.recheck||e.to!==now)return '';
-    return {front:'前置仍在拒绝',front_ok:'前置已测通，等待复核落地池',front_timeout:'前置复测超时',front_timeout_retry:'前置连续超时，将补测一次',timeout:'公网检测超时',timeout_retry:'公网检测连续超时，将补测一次',landing:'落地池复测未通过',checked:'复测通过，等待确认出口',unconfirmed:'尚未确认出口可用'}[e.recheck]||'';
+    return {__proto__:null,front:'前置仍在拒绝',front_ok:'前置已测通，等待复核落地池',front_timeout:'前置复测超时',front_timeout_retry:'前置连续超时，将补测一次',timeout:'公网检测超时',timeout_retry:'公网检测连续超时，将补测一次',landing:'落地池复测未通过',checked:'复测通过，等待确认出口',unconfirmed:'尚未确认出口可用'}[e.recheck]||'';
   }
   function switchDetails(h,group,overview=false){
     const e=h?.switches?.[group],now=h?.media?.[group]?.[0];
-    const hint=recoveryHint(h,group);
+    const summarized=overview&&(h?.recovery?.[group]||h?.pins?.[group]||h?.blocked?.[group]);
+    const hint=!summarized&&recoveryHint(h,group);
     if(!e?.from||!e.at||!e.to)return overview&&hint?'<div class="field-hint">'+esc(ruleTargetText(S.saved,group))+' · '+esc(hint)+'</div>':'';
     const label=x=>esc(exitName(S.saved,x));
     const at=x=>fmtAt(new Date(x*1000).toISOString());
@@ -1001,8 +1004,8 @@
     return '<details class="field"'+(overview?'':' id="switchDetails"')+'><summary>'+(overview?esc(ruleTargetText(S.saved,group))+' · ':'')+'最近切换 · '+why+'</summary><div class="field-hint">'+
       (e.previous&&e.previous<e.at?at(e.previous)+' · '+label(e.from)+' · 保持 '+(e.at-e.previous)+' 秒<br>':'')+
       at(e.at)+' · '+label(e.from)+' → '+label(e.to)+'<br>'+
-      (e.to!==now?'历史记录，当前选择已变化或待核实':e.retry?'DNS 待复查':e.recheck==='site'?'通用检测通过，站点检测未通过':esc(hint||'实际解析路径请在分流查询中核对'))+
-      '<br>时间为内核选择的观察记录，不代表实际断网时长。</div></details>';
+      (e.to!==now?'历史记录，当前选择已变化或待核实<br>':summarized?'':(e.retry?'DNS 待复查':e.recheck==='site'?'通用检测通过，站点检测未通过':esc(hint||'实际解析路径请在分流查询中核对'))+'<br>')+
+      '时间为内核选择的观察记录，不代表实际断网时长。</div></details>';
   }
   H.switchHistory=h=>['YOUTUBE','NETFLIX','STREAM','AI','HQ_IP'].map(g=>switchDetails(h,g,true)).join('');
   function editMedia(d,k,h,refresh){
@@ -1158,9 +1161,10 @@
     return items.length?'<details class="field"><summary>可能影响 · '+items.length+'</summary><p class="field-hint">'+esc(items.join('、'))+'<br>DNS 跟随对应出口，单独指定的 DNS 保持原设置。</p></details>':'';
   }
   H.affected=affected;
+  H.routePath=(d,t)=>routeMap(d,t);
   // Compare the two configurations, never the transient controller selection.
   // Multiple services can share a path. Expand each target at most once.
-  function routeMap(d){
+  function routeMap(d,only){
     const g=d.general, entries=new Map(), cache=new Map();
     const names=refs=>refs.map(m=>exitName(d,m)).join(' → ');
     function front(p,n){
@@ -1200,6 +1204,7 @@
       cache.set(t,out);
       return out;
     }
+    if(only)return route(only);
     function add(id,name,t,dns){
       if(dns&&dns===ruleTargetText(d,t))dns='跟随 · '+dns;
       const value=t?[...route(t),dns]:['不启用'];
@@ -2531,7 +2536,11 @@
     const ap = d.subs[i];
     if (!ap) return;
     const roles = (S.enums && S.enums.roles) || Object.keys(ROLE_ZH);
-    openModal('编辑上游订阅',impact(d,'sub',ap.id)+
+    const refs=[...(d.front_groups||[]),...(d.exit_groups||[]),...Object.values(d.general.media_exits||{})];
+    const areas=new Set(refs.flatMap(g=>g.members||[]).filter(m=>m.startsWith('sub:'+ap.id+':')).map(m=>m.split(':')[2]));
+    for(const n of d.self_nodes)if(n.via?.upstream===ap.id&&n.via.region)areas.add(n.via.region);
+    const areaNote=areas.size?'<p id="replacementAreas" class="field-hint" hidden>更换前请确认新订阅包含以下地区 · '+esc([...areas].join(' / '))+'</p>':'';
+    openModal('编辑上游订阅',impact(d,'sub',ap.id)+areaNote+
       H.fieldLabel('apLabel', '显示名称') + '<input class="input" id="apLabel" value="' + esc(ap.label !== ap.id ? ap.label : '') + '" maxlength="32"></div>' +
       H.fieldLabel('apRole', '角色') + '<select class="select" id="apRole">' + roles.map(r =>
         '<option value="' + esc(r) + '"' + (ap.role === r ? ' selected' : '') + '>' + esc(ROLE_ZH[r] || r) + '</option>').join('') + '</select></div>' +
@@ -2542,6 +2551,7 @@
         $('apUrl').oninput=()=>{
           const hint=$('modalBody').querySelector('details');
           if(hint&&$('apUrl').value)hint.open=true;
+          if(areas.size)$('replacementAreas').hidden=!$('apUrl').value.trim();
         };
         H.onClick('apEditSave', async () => {
           const url = $('apUrl').value.trim(), label = $('apLabel').value.trim() || ap.id, role = $('apRole').value;

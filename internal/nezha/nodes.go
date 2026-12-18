@@ -45,21 +45,23 @@ const (
 // NodeProtos are the protocols node-manager.sh creates.
 var NodeProtos = []string{"vless-reality", "vless-ws-tls", "anytls", "hysteria2", "vmess-ws", "ss2022"}
 
-// nodeActions: the closed option set of each action (all optional unless
-// listed in nodeRequired).
-var nodeActions = map[string][]string{
-	"list": {}, "upgrade": {},
-	"add":      {"method", "proto", "name", "region", "port", "sni", "dest", "host", "path", "transport"},
-	"edit":     {"name", "port", "sni", "dest", "region", "rotate"},
-	"remove":   {"name"},
-	"takeover": {"name"},
-	"restore":  {"name"},
-	"front":    {"port"},
+type nodeAction struct {
+	name     string
+	required []string // checked in order after rejecting unknown keys
+	optional []string
 }
 
-var nodeRequired = map[string][]string{
-	"add": {"proto", "name", "region"}, "edit": {"name"}, "remove": {"name"},
-	"takeover": {"name"}, "restore": {"name"}, "front": {"port"},
+// Each action accepts only its required and optional keys.
+var nodeActions = [...]nodeAction{
+	{name: "list"},
+	{name: "upgrade"},
+	{name: "add", required: []string{"proto", "name", "region"},
+		optional: []string{"method", "port", "sni", "dest", "host", "path", "transport"}},
+	{name: "edit", required: []string{"name"}, optional: []string{"port", "sni", "dest", "region", "rotate"}},
+	{name: "remove", required: []string{"name"}},
+	{name: "takeover", required: []string{"name"}},
+	{name: "restore", required: []string{"name"}},
+	{name: "front", required: []string{"port"}},
 }
 
 // NodeOptions is the closed option map of a nodes request.
@@ -87,19 +89,25 @@ func (r DeployRequest) Opts() NodeOptions {
 
 // validateNodes: action in the table, only its options, each one valid.
 func (r DeployRequest) validateNodes(opts NodeOptions) string {
-	allowed, ok := nodeActions[r.NodeAction]
-	if !ok {
+	var rule *nodeAction
+	for i := range nodeActions {
+		if nodeActions[i].name == r.NodeAction {
+			rule = &nodeActions[i]
+			break
+		}
+	}
+	if rule == nil {
 		return "action"
 	}
 	if r.Region != "" || r.Host != "" || r.Force {
 		return "mode"
 	}
 	for k := range opts {
-		if !slices.Contains(allowed, k) {
+		if !slices.Contains(rule.required, k) && !slices.Contains(rule.optional, k) {
 			return k
 		}
 	}
-	for _, k := range nodeRequired[r.NodeAction] {
+	for _, k := range rule.required {
 		if opts[k] == "" {
 			return k
 		}
@@ -265,6 +273,29 @@ func (r NodesResult) RemovedNames() []string {
 	return out
 }
 
+// Verify only the fresh paired status. A running process is not proof
+// of public reachability. A previous status must never confirm a new edit.
+func (v VPS) nodeCheck(name string, now int64) string {
+	if name == "" || !v.ExportFresh || v.Nodes == nil || v.Status != StatusOnline ||
+		v.Export == nil || v.Export.Digest == "" || v.Nodes.ExportSHA != v.Export.Digest {
+		return "unknown"
+	}
+	for _, n := range v.Nodes.Nodes {
+		if n.Name != name {
+			continue
+		}
+		if n.State != "running" && n.State != "active" {
+			return "inactive"
+		}
+		if n.RenewResult == "rolled_back" || n.RenewResult == "client_failed" ||
+			n.CertExpires > 0 && n.CertExpires <= now {
+			return "certificate"
+		}
+		return "running"
+	}
+	return "unknown"
+}
+
 // nodesFinish: the script's events, then the read-only pull of the export so
 // the router cache matches the VPS. An export that no longer exists (the
 // last node removed) is not a failure: the pull keeps the old cache, which
@@ -291,6 +322,9 @@ func (s DeploySpec) nodesFinish(ctx context.Context, d *deployer) DeployOutcome 
 		if v, ok := p.State.Find(s.Req.VPSID); ok && v.ExportFresh {
 			out.Stage = 5
 			out.Data["router_synced"] = true
+			if s.Req.NodeAction == "add" || s.Req.NodeAction == "edit" {
+				out.Data["node_check"] = v.nodeCheck(s.Req.Opts()["name"], time.Now().Unix())
+			}
 			s.logf("stage 5: export pulled and validated (read-only token)")
 		}
 	}

@@ -65,35 +65,45 @@ var (
 	ErrUnknownAction = errors.New("unknown task action")
 )
 
-// deadlines are the §2.2 per-action ceilings, keyed by the opaque action
-// label supplied by surface.
-var deadlines = map[string]time.Duration{
-	"probe":    60 * time.Second,
-	"sync":     180 * time.Second,
-	"apply":    300 * time.Second,
-	"rollback": 240 * time.Second,
-	// T-C V2-4: read-only Nezha MCP pull (writes only cache/nezha).
-	"nezha_pull": 90 * time.Second,
-	// T-C V2-5: one-click VPS deploy (MCP fs.write/server.exec + pull).
+// windDownCap bounds the extra time for a cancelled transaction to finish
+// recovery, for example restoring a snapshot. There is no environment override.
+const windDownCap = 90 * time.Second
 
-	// B3b: router-triggered ACME renew (same MCP stages, no pull).
-	"vps_renew": 300 * time.Second,
-	// v2.2.0: the deploy budget (one upload, one short exec, one read).
-	"vps_discover": 300 * time.Second,
-	// v2.3.0: image pulls on the VPS may take most of the 150 s exec window.
-	"vps_nodes": 300 * time.Second,
-	// v1.6.0 PR D: adoption = backup + sync + apply (+ undo); restore = one restart.
-	"adopt":         540 * time.Second,
-	"adopt_restore": 240 * time.Second,
-	// v2.0.0: two controller downloads of up to 140 s each.
-	"data_refresh": 330 * time.Second,
-	// v2.1.3: one controller download of up to 90 s.
-	"sub_update": 150 * time.Second,
+// The §2.2 deadline and post-cancellation allowance belong to the same
+// action. Only tasks that may need to recover live router state get extra time.
+var actionLimits = [...]struct {
+	action             string
+	deadline, windDown time.Duration
+}{
+	{"probe", 60 * time.Second, 0},
+	{"sync", 180 * time.Second, windDownCap},
+	{"apply", 300 * time.Second, windDownCap},
+	{"rollback", 240 * time.Second, windDownCap},
+	// Nezha operations run remotely or update the router's cache atomically.
+	{"nezha_pull", 90 * time.Second, 0},
+	{"vps_renew", 300 * time.Second, 0},
+	{"vps_discover", 300 * time.Second, 0},
+	{"vps_nodes", 300 * time.Second, 0},
+	// Adoption includes backup, sync, apply and possible undo. Restore restarts once.
+	{"adopt", 540 * time.Second, windDownCap},
+	{"adopt_restore", 240 * time.Second, windDownCap},
+	// The core replaces its own files after two 140 s downloads or one 90 s download.
+	{"data_refresh", 330 * time.Second, 0},
+	{"sub_update", 150 * time.Second, 0},
+}
+
+func lookupLimits(action string) (deadline, windDown time.Duration, ok bool) {
+	for _, limit := range actionLimits {
+		if limit.action == action {
+			return limit.deadline, limit.windDown, true
+		}
+	}
+	return 0, 0, false
 }
 
 // Deadline returns the ceiling for an action label.
 func Deadline(action string) (time.Duration, bool) {
-	d, ok := deadlines[action]
+	d, _, ok := lookupLimits(action)
 	return d, ok
 }
 

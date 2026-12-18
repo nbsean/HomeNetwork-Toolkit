@@ -33,7 +33,8 @@ type Config struct {
 	uciVals map[string]string
 }
 
-func envOr(key, def string) string {
+// EnvOr returns the configured nonempty value or the caller’s default.
+func EnvOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
 	}
@@ -53,8 +54,8 @@ func Load() Config {
 // `uci` (zero forks): used by the task rpcd methods, which only need the
 // tx-state / pending paths.
 func LoadPaths() Config {
-	oc := envOr("HOMENET_OPENCLASH_DIR", "/etc/openclash")
-	bk := envOr("HOMENET_BACKUP_DIR", "/root/openclash_backups")
+	oc := EnvOr("HOMENET_OPENCLASH_DIR", "/etc/openclash")
+	bk := EnvOr("HOMENET_BACKUP_DIR", "/root/openclash_backups")
 	max := 50
 	if v := os.Getenv("HOMENET_MAX_SNAPSHOTS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -64,14 +65,14 @@ func LoadPaths() Config {
 	return Config{
 		OpenClashDir:  oc,
 		BackupDir:     bk,
-		TXState:       envOr("HOMENET_TX_STATE", filepath.Join(bk, "tx-state.json")),
-		Pending:       envOr("HOMENET_PENDING", filepath.Join(bk, "pending")),
-		SnapshotDir:   envOr("HOMENET_SNAPSHOT_DIR", bk),
-		LoadedConfig:  envOr("HOMENET_LOADED_CONFIG", filepath.Join(oc, "OpenClash-v3.1.2-Final.yaml")),
-		MeminfoPath:   envOr("HOMENET_PROC_MEMINFO", "/proc/meminfo"),
-		ProcDir:       envOr("HOMENET_PROC_DIR", "/proc"),
+		TXState:       EnvOr("HOMENET_TX_STATE", filepath.Join(bk, "tx-state.json")),
+		Pending:       EnvOr("HOMENET_PENDING", filepath.Join(bk, "pending")),
+		SnapshotDir:   EnvOr("HOMENET_SNAPSHOT_DIR", bk),
+		LoadedConfig:  EnvOr("HOMENET_LOADED_CONFIG", filepath.Join(oc, "OpenClash-v3.1.2-Final.yaml")),
+		MeminfoPath:   EnvOr("HOMENET_PROC_MEMINFO", "/proc/meminfo"),
+		ProcDir:       EnvOr("HOMENET_PROC_DIR", "/proc"),
 		MaxSnapshots:  max,
-		EnvCheckCache: envOr("HOMENET_ENVCHECK_CACHE", DefaultEnvCheckCache),
+		EnvCheckCache: EnvOr("HOMENET_ENVCHECK_CACHE", DefaultEnvCheckCache),
 		uciVals:       map[string]string{},
 	}
 }

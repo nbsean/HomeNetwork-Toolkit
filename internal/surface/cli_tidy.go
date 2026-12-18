@@ -39,17 +39,17 @@ func cmdTidy(c *cli, args []string) int {
 	} else {
 		v := readCfgView()
 		if v.Code != "" {
-			return cliIntentEmit(c, map[string]any{"ok": false, "code": v.Code}, 1)
+			return cliIntentError(c, v.Code)
 		}
 		st, code := loadVault(cfgDir())
 		if code != "" {
-			return cliIntentEmit(c, map[string]any{"ok": false, "code": code}, 1)
+			return cliIntentError(c, code)
 		}
 		pl = compiler.Tidy(tidyInput(v.Loaded.Doc, st))
 		res = map[string]any{}
 	}
 	if code, _ := res["code"].(string); code != "" {
-		return cliIntentEmit(c, map[string]any{"ok": false, "code": code}, 1)
+		return cliIntentError(c, code)
 	}
 	body := map[string]any{"ok": true, "applied": apply && pl.Changed, "changed": pl.Changed, "inline": pl.Inline,
 		"drop_sets": pl.DropSets, "late": pl.Late, "drop_rules": pl.DropRules, "kept": pl.Kept, "delete_refs": len(pl.DeleteRefs)}
@@ -59,7 +59,7 @@ func cmdTidy(c *cli, args []string) int {
 	if !asJSON {
 		c.log("[tidy] " + map[bool]string{true: "已写入意图；运行 homenet sync 与 homenet apply 生效（热重载）", false: "预览（未修改）；确认后运行 homenet tidy --apply"}[apply && pl.Changed])
 	}
-	return cliIntentEmit(c, body, 0)
+	return cliIntentEmit(c, body)
 }
 
 // tidyInput reads the core's GeoSite.dat and the cached custom rule set

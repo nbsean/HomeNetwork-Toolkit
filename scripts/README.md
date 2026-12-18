@@ -3,7 +3,8 @@
 
 CI、发布与路由器端辅助脚本：
 
-- `install-openwrt.sh`：路由器上运行的安装/升级辅助脚本，自动识别 `opkg print-architecture`、解析最新正式版 tag、强制校验 `sha256sums`，并调用 `opkg install`（绝不传递 `--force-*` 参数；支持 `--dry-run` / `--version` / `--no-luci` / `--proxy` / `--with-access` / `--protect`）。
+- `install-openwrt.sh` 在路由器上识别架构，解析正式版本，核对 `sha256sums` 后调用 `opkg install`。支持 `--dry-run`、`--version`、`--no-luci`、`--proxy` 和 `--with-access`，不会向 opkg 传递 `--force-*`。
+- [受保护升级](../docs/getting-started.md#受保护升级)使用 `--protect`，可配合 `--previous` 指定已核验的旧包。请在设备外保存目标版本、组件选项、恢复目录和首次打印的摘要。中断后用明确的 `--version vX.Y.Z` 和 `--resume` 续装。同版文件损坏时，只有另行核验更高版本的完整清单摘要后，才能用 `--forward` 向前修复。
 - `bootstrap-openclash.sh`：干净 OpenWrt（21.02 / fw3 及以上 / fw4）上检查并安装 OpenClash 依赖，默认只检查（`--check`）。只用于干净环境，GL.iNet 固件上拒绝（`--force` 可越过），其中一款厂商衍生固件机型上永远拒绝。见 [docs/bootstrap-openclash.md](../docs/bootstrap-openclash.md)。
 - `release-build.sh`：离线可复现发布构建脚本（由 `.github/workflows/release.yml` 与本地发布共用）。
 - `g2-final-gates.sh` / `g3-final-gates.sh` / `size-gate.sh` / `size-limits.conf`：CI 门禁、二进制与前端体积上限统一配置。
@@ -26,9 +27,13 @@ python3 scripts/prepare-mihomo-core.py ./clash_meta ./mihomo.unpacked --sha256 "
 
 ## 版本准备
 
+先运行 `python3 scripts/release-version.py --check-browser`，核对 Playwright 依赖、锁文件和截图镜像声明。修改过控制台源码时，先运行 `node homenet-web/assets/build-offline.cjs`，再执行版本准备。该命令使用 `homenet-web/assets` 中的锁定依赖，生成离线脚本、`loader.min.js` 和 `markup.json`。
+
 修改仓库根目录的 `VERSION` 后，运行 `python3 scripts/release-version.py --write`。准备环境需要 Python 3、Node.js 22 和 Docker。脚本同步版本引用，刷新服务关系，并通过 Docker 中固定版本的 Chromium 打开本地模拟控制台，生成总览（浅色和深色）、线路、入站和维护五张截图。首次运行需要下载镜像和锁定的测试依赖，截图阶段仅使用容器内的回环网络。
 
 版本准备会核对 MetaCubeX/meta-rules-dat 的 `release` 和 `meta` 发布标记，再按两个固定提交读取 geosite.dat 和实际可下载的 MRS 目录。新增服务进入“新增服务”分类。移除已支持的服务、目录截断、发布标记不一致或输入校验失败时，停止更新并保留已有文件。仅当目录或服务关系有变化时更新锁定版本。完整包含关系只记录一次，部分重叠另行记录。
+
+服务目录及包含关系同时打包到 `internal/intent/service_catalog.gz`，供主程序编译时嵌入。请将生成文件和对应源码一起提交。运行 `python3 scripts/release-version.py --check-services` 可联网复核锁定的服务关系、编译器声明的五个 Sukka 规则源和 Steam 中国规则集。离线回归可用 `python3 -m unittest discover -s tests -p 'test_service_families.py'`。
 
 同一命令也会生成文档。只想在本地刷新文档时用 `python3 scripts/release-version.py --write-docs`，无需联网或 Docker。生成器仅写入有变化的文件，手写说明保留在 `<!-- release:... -->` 标记外。
 

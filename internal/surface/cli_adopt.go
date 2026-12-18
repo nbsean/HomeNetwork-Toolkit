@@ -34,11 +34,11 @@ func cmdAdopt(c *cli, args []string) int {
 	}
 	in, code := readAdoptInput(cfg)
 	if code != "" {
-		return cliIntentEmit(c, map[string]any{"ok": false, "code": code}, 1)
+		return cliIntentError(c, code)
 	}
 	ad := compiler.Adopt(in)
 	if len(ad.Errors) > 0 {
-		return cliIntentEmit(c, map[string]any{"ok": false, "code": codeValidation, "errors": capErrors(ad.Errors)}, 1)
+		return cliIntentEmit(c, cfgValidation(ad.Errors))
 	}
 	if sub == "inspect" { // counts only: the itemised sections are dropped
 		for _, k := range []string{"subscriptions", "rule_sets", "rules", "groups", "listeners", "uci_diff"} {
@@ -46,7 +46,7 @@ func cmdAdopt(c *cli, args []string) int {
 		}
 	}
 	ad.Report["ok"] = true
-	return cliIntentEmit(c, ad.Report, 0)
+	return cliIntentEmit(c, ad.Report)
 }
 
 func cliAdoptUsage(c *cli) int {

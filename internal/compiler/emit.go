@@ -152,15 +152,32 @@ func (e *emitter) node(n selfNode, f map[string]string) error {
 		return errCred
 	}
 	e.line(2, "- name: "+q(n.name))
-	switch f["protocol"] {
-	case "vless-reality":
-		e.kv(4, "type", "vless")
-		e.kv(4, "server", q(f["server"]))
-		e.kv(4, "port", strconv.Itoa(port))
+	proto := f["protocol"]
+	kind := proto
+	switch proto {
+	case "vless-reality", "vless-ws-tls":
+		kind = "vless"
+	case "vmess", "anytls", "hysteria2":
+	default:
+		return errCred
+	}
+	e.kv(4, "type", kind)
+	e.kv(4, "server", q(f["server"]))
+	e.kv(4, "port", strconv.Itoa(port))
+	if kind == "vless" || kind == "vmess" {
 		e.kv(4, "uuid", q(f["uuid"]))
-		e.kv(4, "network", "tcp")
+	}
+	if kind == "vless" {
+		network := "tcp"
+		if proto == "vless-ws-tls" {
+			network = f["transport"]
+		}
+		e.kv(4, "network", network)
 		e.kv(4, "tls", "true")
 		e.kv(4, "udp", "true")
+	}
+	switch proto {
+	case "vless-reality":
 		e.kv(4, "flow", q(orDefault(f["flow"], "xtls-rprx-vision")))
 		e.optional("servername", f["sni"])
 		e.kv(4, "client-fingerprint", q(orDefault(f["fingerprint"], "chrome")))
@@ -175,13 +192,6 @@ func (e *emitter) node(n selfNode, f map[string]string) error {
 		// (v1.19.22+, coreGate); TLS verified against servername (sni, else
 		// host), never skip-cert-verify; no flow (vision is tcp only).
 		tr := f["transport"]
-		e.kv(4, "type", "vless")
-		e.kv(4, "server", q(f["server"]))
-		e.kv(4, "port", strconv.Itoa(port))
-		e.kv(4, "uuid", q(f["uuid"]))
-		e.kv(4, "network", tr)
-		e.kv(4, "tls", "true")
-		e.kv(4, "udp", "true")
 		e.kv(4, "servername", q(orDefault(f["sni"], f["host"])))
 		e.kv(4, "client-fingerprint", q(orDefault(f["fingerprint"], "chrome")))
 		e.optional("fingerprint", f["ca_sha256"]) // B3: CA pin (CoreRequirement)
@@ -197,10 +207,6 @@ func (e *emitter) node(n selfNode, f map[string]string) error {
 		// v1.6.0 PR V: AEAD vmess (alterId 0); http = HTTP/1.1 obfuscation
 		// (GET + one path), ws with an optional Host; TLS verified, never
 		// skip-cert-verify.
-		e.kv(4, "type", "vmess")
-		e.kv(4, "server", q(f["server"]))
-		e.kv(4, "port", strconv.Itoa(port))
-		e.kv(4, "uuid", q(f["uuid"]))
 		e.kv(4, "alterId", "0")
 		e.kv(4, "cipher", orDefault(f["cipher"], "auto"))
 		e.kv(4, "udp", "true")
@@ -230,21 +236,15 @@ func (e *emitter) node(n selfNode, f map[string]string) error {
 	case "anytls", "hysteria2":
 		// Password nodes share one table-driven body; hysteria2 never gets
 		// skip-cert-verify or obfs (its certificate is pinned by fingerprint).
-		p := f["protocol"]
-		e.kv(4, "type", p)
-		e.kv(4, "server", q(f["server"]))
-		e.kv(4, "port", strconv.Itoa(port))
 		e.kv(4, "password", q(f["password"]))
 		opt := pwNodeKeys[0]
-		if p == "hysteria2" {
+		if proto == "hysteria2" {
 			opt = pwNodeKeys[1]
 			e.kv(4, "alpn", `["h3"]`)
 		}
 		for i := 0; i+1 < len(opt); i += 2 {
 			e.optional(opt[i+1], f[opt[i]])
 		}
-	default:
-		return errCred
 	}
 	if n.dialer != "" {
 		e.kv(4, "dialer-proxy", q(n.dialer))
@@ -258,14 +258,14 @@ func (e *emitter) optional(k, v string) {
 	}
 }
 
-func (e *emitter) providers(p *plan, st *vault.Store, subRefs map[string]string) error {
+func (e *emitter) providers(p *plan, st *vault.Store) error {
 	if len(p.subs) == 0 {
 		e.line(0, "proxy-providers: {}") // B2 pure self-hosted
 		return nil
 	}
 	e.line(0, "proxy-providers:")
 	for _, s := range p.subs {
-		c, ok := st.Cred(subRefs[s.id])
+		c, ok := st.Cred(s.ref)
 		if !ok || c.Type != vault.TypeURL {
 			return errCred
 		}
@@ -351,7 +351,7 @@ func (p *plan) sharedCheck(m *model, g group) bool {
 			break
 		}
 		i, ok := m.gidx[name]
-		if !ok || !streamGroups[name] && !p.quickCheck(name) {
+		if !ok || mediaKey(name) == "" && !p.quickCheck(name) {
 			continue
 		}
 		other := m.groups[i]
@@ -382,7 +382,7 @@ func (p *plan) probeFor(m *model, g group) probeSchedule {
 		}
 		return policy
 	}
-	if streamGroups[g.name] && g.typ == "fallback" {
+	if mediaKey(g.name) != "" && g.typ == "fallback" {
 		policy.interval, policy.lazy, policy.failed = 60, p.sharedCheck(m, g), "2"
 		if p.general["network_preset"] == "weak" {
 			policy.interval = 90
@@ -542,15 +542,6 @@ func groupFilter(name string) string {
 // customSet is one intent rule_sets[] entry as the emitter needs it.
 type customSet struct{ behavior, format, ref, url, interval string }
 
-func customSetBehaviors(doc map[string]any) map[string]string {
-	out := map[string]string{}
-	for _, r := range asList(doc["rule_sets"]) {
-		m := asMap(r)
-		out[customSetPrefix+asStr(m["id"])] = asStr(m["behavior"])
-	}
-	return out
-}
-
 func customSetSpecs(doc map[string]any) map[string]customSet {
 	out := map[string]customSet{}
 	for _, r := range asList(doc["rule_sets"]) {
@@ -564,24 +555,15 @@ func customSetSpecs(doc map[string]any) map[string]customSet {
 	return out
 }
 
-func (e *emitter) rules(rules []string, custom map[string]customSet, st *vault.Store, pinned map[string]bool, inline map[string][]string) error {
-	used := map[string]bool{}
-	for _, r := range rules {
-		if f := strings.Split(r, ","); f[0] == "RULE-SET" {
-			used[f[1]] = true
-		}
-	}
-	for key := range inline {
-		used[key] = true
-	}
-	names := make([]string, 0, len(used))
-	for n := range used {
+func (e *emitter) rules(m *model, st *vault.Store, pinned map[string]bool) error {
+	names := make([]string, 0, len(m.ruleSets))
+	for n := range m.ruleSets {
 		names = append(names, n)
 	}
 	sort.Strings(names)
 	e.line(0, "rule-providers:")
 	for _, n := range names {
-		if payload, ok := inline[n]; ok {
+		if payload, ok := m.inlineDNS[n]; ok {
 			e.line(2, n+":")
 			e.kv(4, "type", "inline")
 			e.kv(4, "behavior", "domain")
@@ -591,51 +573,46 @@ func (e *emitter) rules(rules []string, custom map[string]customSet, st *vault.S
 			}
 			continue
 		}
-		if cs, ok := custom[n]; ok { // v1.6.0 PR C: URL from the vault; v2.1.0: or inline
-			url := cs.url
-			if cs.ref != "" {
-				c, ok := st.Cred(cs.ref)
+		// Resolve the source first. All remote providers share exactly
+		// one output format and the same quoting of URLs and cache paths.
+		spec, custom := m.customSets[n]
+		cache := n
+		if custom {
+			if spec.ref != "" {
+				c, ok := st.Cred(spec.ref)
 				if !ok || c.Type != vault.TypeURL {
 					return errCred
 				}
-				url = c.Value
+				spec.url = c.Value
 			}
-			e.line(2, n+":")
-			e.kv(4, "type", "http")
-			e.kv(4, "behavior", cs.behavior)
-			e.kv(4, "format", cs.format)
-			e.kv(4, "url", q(url))
-			e.kv(4, "path", q("./rule_provider/"+n+"."+customSetExt[cs.format]))
-			e.kv(4, "interval", cs.interval)
-			continue
-		}
-		src, ok := providerSource(n)
-		if !ok {
-			return errCred
+			cache += "." + customSetExt[spec.format]
+		} else if sk, ok := sukka.lookup(n); ok {
+			spec.behavior, spec.format, spec.interval = sk[0], "text", "43200"
+			spec.url, cache = sukkaBase+sk[1]+".txt", cache+".txt"
+		} else {
+			src, ok := providerSource(n)
+			if !ok {
+				return errCred
+			}
+			base := ruleProviderBase
+			if pinned[n] {
+				rev := strings.TrimSpace(serviceRevision)
+				base = strings.Replace(base, "@meta/", "@"+rev+"/", 1)
+				cache = "hn-" + rev + "-" + n
+			}
+			spec.behavior, spec.format, spec.interval = src[0], "mrs", "86400"
+			spec.url, cache = base+src[1]+".mrs", cache+".mrs"
 		}
 		e.line(2, n+":")
 		e.kv(4, "type", "http")
-		e.kv(4, "behavior", src[0])
-		if sk, ok := sukka[n]; ok {
-			e.kv(4, "format", "text")
-			e.kv(4, "url", q(sukkaBase+sk[1]+".txt"))
-			e.kv(4, "path", q("./rule_provider/"+n+".txt"))
-			e.kv(4, "interval", "43200")
-			continue
-		}
-		e.kv(4, "format", "mrs")
-		base, cache := ruleProviderBase, n
-		if pinned[n] {
-			rev := strings.TrimSpace(serviceRevision)
-			base = strings.Replace(base, "@meta/", "@"+rev+"/", 1)
-			cache = "hn-" + rev + "-" + n
-		}
-		e.kv(4, "url", q(base+src[1]+".mrs"))
-		e.kv(4, "path", q("./rule_provider/"+cache+".mrs"))
-		e.kv(4, "interval", "86400")
+		e.kv(4, "behavior", spec.behavior)
+		e.kv(4, "format", spec.format)
+		e.kv(4, "url", q(spec.url))
+		e.kv(4, "path", q("./rule_provider/"+cache))
+		e.kv(4, "interval", spec.interval)
 	}
 	e.line(0, "rules:")
-	for _, r := range rules {
+	for _, r := range m.rules {
 		e.line(2, "- "+q(r))
 	}
 	return nil

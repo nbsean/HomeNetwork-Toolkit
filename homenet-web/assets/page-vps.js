@@ -194,6 +194,7 @@
         const cut = (x) => x.replace(/^[；：]/, '');
         H.setTaskNote([
           { text: cut(upFail(snap)), bad: true },
+          { text: ({running:'节点进程运行中，公网连通性待实测',inactive:'节点未正常运行',certificate:'请核对证书有效期及续期结果',unknown:'缺少同批记录，节点状态未确认'})[d.node_check]||'',warn:!!d.node_check&&d.node_check!=='running' },
           { text: cut(sync), warn: true }, { text: cut(hint) }, { text: cut(cdnHint), warn: true },
           { text: gone.length ? '路由器上的 ' + gone.join('、') + ' 已删除，请检查并生效' : '' },
           { text: kept.length ? kept.join('、') + ' 仍在落地池中，已保留' : '' },

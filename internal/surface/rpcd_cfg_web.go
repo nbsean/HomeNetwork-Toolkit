@@ -4,7 +4,6 @@ package surface
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -25,10 +24,10 @@ import (
 // network, firewall and the proxy plugin are never touched. This file must
 // not import txn or task.
 
-var cfgWebMethods = map[string]cfgMethod{
-	"web_config": {params: map[string]paramSpec{}, run: runWebConfig},
-	"web_config_set": {write: true, run: runWebConfigSet, params: map[string]paramSpec{
-		"enabled": {kindBool, true}, "port": {kindInt, true}}},
+var cfgWebMethods = []cfgMethod{
+	{name: "web_config", run: runWebConfig},
+	{name: "web_config_set", write: true, run: runWebConfigSet, params: []paramSpec{
+		{"enabled", kindBool, true}, {"port", kindInt, true}}},
 }
 
 const webDefaultPort = 8090
@@ -36,17 +35,6 @@ const webDefaultPort = 8090
 // webAlwaysReserved: the LuCI web server ports and the default proxy core
 // controller port (the console init script refuses the same three).
 var webAlwaysReserved = []int{80, 443, 9090}
-
-// webRun runs one read / write command without a shell (platform runner).
-func webRun(name string, args ...string) ([]byte, bool) {
-	out, _, code, err := platform.ExecRunner{}.Run(context.Background(), name, args, nil)
-	return out, err == nil && code == 0
-}
-
-func webUCI(key string) (string, bool) {
-	out, ok := webRun("uci", "-q", "get", "homenet_web.main."+key)
-	return strings.TrimSpace(string(out)), ok
-}
 
 func webInit() string {
 	if p := os.Getenv("HOMENET_WEB_INIT"); p != "" {
@@ -56,7 +44,7 @@ func webInit() string {
 }
 
 func webRunning() bool {
-	out, ok := webRun("ubus", "call", "service", "list", `{"name":"homenet-web"}`)
+	out, ok := cfgCommand("ubus", "call", "service", "list", `{"name":"homenet-web"}`)
 	if !ok {
 		return false
 	}
@@ -73,10 +61,10 @@ func webRunning() bool {
 }
 
 func runWebConfig(_ map[string]any) map[string]any {
-	_, present := webUCIPresent()
-	en, _ := webUCI("enabled")
+	_, present := cfgUCI("homenet_web.main")
+	en, _ := cfgUCI("homenet_web.main.enabled")
 	port := webDefaultPort
-	if s, ok := webUCI("port"); ok && s != "" {
+	if s, ok := cfgUCI("homenet_web.main.port"); ok && s != "" {
 		if n, err := strconv.Atoi(s); err == nil {
 			port = n
 		}
@@ -87,27 +75,18 @@ func runWebConfig(_ map[string]any) map[string]any {
 	}
 }
 
-// webUCIPresent: the homenet_web config exists (`uci -q get homenet_web.main`).
-func webUCIPresent() (string, bool) {
-	out, ok := webRun("uci", "-q", "get", "homenet_web.main")
-	return strings.TrimSpace(string(out)), ok
-}
-
 func runWebConfigSet(p map[string]any) map[string]any {
 	enabled, _ := p["enabled"].(bool)
 	port := asInt(p["port"])
-	bad := func(code string) map[string]any {
-		return cfgErr(codeValidation, vault.FieldError{Path: "port", Code: code})
-	}
 	if port < 1024 || port > 65535 {
-		return bad(vault.CodeRange)
+		return cfgFieldError("port", vault.CodeRange)
 	}
 	for _, r := range webReserved() {
 		if r == port {
-			return bad(vault.CodeConflict)
+			return cfgFieldError("port", vault.CodeConflict)
 		}
 	}
-	if _, ok := webUCIPresent(); !ok {
+	if _, ok := cfgUCI("homenet_web.main"); !ok {
 		return cfgErr(codeNotFound)
 	}
 	return withCfgLock(func(string) map[string]any {
@@ -120,8 +99,8 @@ func runWebConfigSet(p map[string]any) map[string]any {
 			{"set", "homenet_web.main.port=" + strconv.Itoa(port)},
 			{"commit", "homenet_web"},
 		} {
-			if _, ok := webRun("uci", a...); !ok {
-				_, _ = webRun("uci", "revert", "homenet_web")
+			if _, ok := cfgCommand("uci", a...); !ok {
+				_, _ = cfgCommand("uci", "revert", "homenet_web")
 				return cfgErr(codeInternal)
 			}
 		}
@@ -174,11 +153,11 @@ func webReserved() []int {
 // named by openclash.config.config_path (no YAML library: key: value lines
 // at indent 0, plus `listen:` under `dns:`).
 func coreConfigPorts() []int {
-	out, ok := webRun("uci", "-q", "get", "openclash.config.config_path")
+	path, ok := cfgUCI("openclash.config.config_path")
 	if !ok {
 		return nil
 	}
-	f, err := os.Open(strings.TrimSpace(string(out)))
+	f, err := os.Open(path)
 	if err != nil {
 		return nil
 	}

@@ -11,7 +11,7 @@ const DefaultTaskRunDir = "/var/run/homenet"
 
 // TaskRunDir returns $HOMENET_RUN_DIR or the §2.3 default. It reads no
 // other environment and touches no file.
-func TaskRunDir() string { return envOr("HOMENET_RUN_DIR", DefaultTaskRunDir) }
+func TaskRunDir() string { return EnvOr("HOMENET_RUN_DIR", DefaultTaskRunDir) }
 
 // SelfStartTicks returns this process's pid and its /proc starttime (field
 // 22), the identity a task runner records so Status can detect a dead runner.

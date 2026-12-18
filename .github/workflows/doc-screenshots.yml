@@ -14,6 +14,7 @@ on:
       - 'scripts/service-families.lock.json'
       - 'internal/intent/service_names.txt'
       - 'internal/intent/service_families.txt'
+      - 'internal/intent/service_catalog.gz'
       - 'internal/compiler/tables.go'
       - 'internal/compiler/business.go'
       - 'internal/compiler/service_revision.txt'

@@ -459,8 +459,8 @@ func (a *adoptCtx) ruleSets() ([]adRuleSet, map[string]string) {
 	refd := map[string]bool{}
 	rules, _ := strList(get(a.root, "rules"))
 	for _, r := range rules {
-		if f := strings.Split(r, ","); f[0] == "RULE-SET" && len(f) >= 3 {
-			refd[strings.TrimSpace(f[1])] = true
+		if name, _, ok := ruleSetRef(r); ok {
+			refd[strings.TrimSpace(name)] = true
 		}
 	}
 	ids := map[string]string{}
@@ -660,7 +660,7 @@ func (a *adoptCtx) groupMap() {
 		row := adGroup{Name: n, Type: scalar(get(g, "type")), Members: len(px), Providers: len(use), Status: "approx"}
 		switch t := businessTarget(n); {
 		case t != "" && t != "DIRECT" && t != "REJECT":
-			row.V4, row.Status = customTargets[t], "carry"
+			row.V4, row.Status = targetGroup(t), "carry"
 		case strings.HasPrefix(n, "流媒体-"):
 			row.V4 = gStream
 		case n == gNoMatch:

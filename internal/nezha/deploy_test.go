@@ -88,7 +88,7 @@ func (p *deployPanel) call(ctx context.Context, url string, tok, body []byte, lo
 	case "fs.read": // v2.2.0: the discovery read (deploy PAT, read-side argv)
 		path, _ := req.Params.Args["path"].(string)
 		p.reads = append(p.reads, path)
-		if long || path != DiscoveredPath || p.disc == "" {
+		if long || path != DiscoveredPath || p.disc == "" || req.Params.Args["length"] != float64(MaxExportBytes+1) || req.Params.Args["encoding"] != "utf8" {
 			return toolErr(req.ID), nil
 		}
 		sum := ScriptSHA256([]byte(p.disc))

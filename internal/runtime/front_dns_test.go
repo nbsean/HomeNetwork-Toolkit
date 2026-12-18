@@ -630,6 +630,31 @@ func TestEstablishedFrontFailure(t *testing.T) {
 	if len(probes) > 0 || len(budgets) > 0 || events[key].Recheck != "" {
 		t.Fatal("premature", events, budgets)
 	}
+	// Only a pending, independently failed long download may carry its
+	// confirmation across the client closing the socket.
+	for _, tc := range []struct {
+		raw  string
+		at   int64
+		want int
+	}{
+		{`{"downloadTotal":20000,"connections":[]}`, 32, 2},
+		{`{"downloadTotal":20000,"connections":[]}`, 40, 1},
+		{`{"connections":[]}`, 32, 1},
+		{`{"downloadTotal":20000}`, 32, 1},
+		{`{"downloadTotal":20000,"connections":[{"id":"other","metadata":{"type":"HTTP","network":"tcp"},"chains":["l","pool"],"download":21000}]}`, 32, 1},
+	} {
+		stream = `{"downloadTotal":20000,"connections":[{"id":"old","metadata":{"type":"HTTP","network":"tcp"},"chains":["l","pool"],"download":20000}]}`
+		run(21)
+		run(30)
+		stream = tc.raw
+		run(tc.at)
+		if len(probes) != tc.want || probes[0] != "alternate" || tc.want == 2 && probes[1] != "front" {
+			t.Fatal("closed stream confirmation", tc, probes, budgets)
+		}
+		probes = nil
+		events[key] = MediaEvent{To: "node:first"}
+		delete(budgets, key)
+	}
 	// Large downloads: progress, silence, and a quiet but healthy stream.
 	stream = `{"connections":[{"metadata":{"type":"HTTP","network":"tcp"},"chains":["l","pool"],"download":17000}]}`
 	alt = ok
@@ -645,6 +670,21 @@ func TestEstablishedFrontFailure(t *testing.T) {
 	run(160)
 	if len(probes) != 1 || events[key].Recheck != "" {
 		t.Fatal("persistent idle", probes, events)
+	}
+	// A server may send its initial bytes before the client uploads
+	// a large request. Only after both directions stop may a check run.
+	probes = nil
+	for i, up := range []string{"32768", "98304", "163840"} {
+		stream = `{"connections":[{"id":"upload","metadata":{"type":"HTTP","network":"tcp"},"chains":["l","pool"],"download":20000,"upload":` + up + `}]}`
+		run(100 + int64(i)*9)
+	}
+	if len(probes) != 0 {
+		t.Fatal("upload still progressing", probes)
+	}
+	run(126)
+	run(137)
+	if strings.Join(probes, ",") != "alternate" {
+		t.Fatal("lost stall after upload or exceeded budget", probes)
 	}
 	// A larger moving transfer must not hide the smaller stalled one.
 	probes = nil
@@ -1278,6 +1318,20 @@ func TestShortRequests(t *testing.T) {
 	if strings.Join(probes, ",") != "cross" || len(budgets) != 0 || events[key].Recheck != "" {
 		t.Fatal("good alternate blamed route", events, budgets, probes)
 	}
+	probes = nil
+	flows = frame(two)
+	if !arm() {
+		t.Fatal("late sample was not armed")
+	}
+	run(107)
+	if budgets[key].Due != 108 || len(probes) != 0 {
+		t.Fatal("must wait for fresh evidence and eight seconds", budgets, probes)
+	}
+	run(108)
+	if strings.Join(probes, ",") != "cross" || len(budgets) != 0 {
+		t.Fatal("late sample took an extra tick", budgets, probes)
+	}
+	flows = gone
 	probes = nil
 	alternate = ""
 	if !arm() {
@@ -1957,6 +2011,39 @@ func TestFrontDueRejectBeforeBypassRefresh(t *testing.T) {
 		},
 		FrontPools: map[string][]string{"A": {"pa"}, "B": {"pb"}},
 		Nodes:      map[string]string{"fa": "fa", "fb": "fb"},
+	}
+	for i := 0; i < 41; i++ {
+		ev := map[string]MediaEvent{"front:a": {To: "REJECT"}, "front:b": {To: "DIRECT"}}
+		b := map[string]MediaBudget{"front:a": {Tried: 1, Due: 123}, "front:b": {Tried: 1, Due: 124}}
+		var probes []string
+		get := func(p string) []byte {
+			switch p {
+			case "/proxies/A":
+				return []byte(`{"type":"Fallback","all":["REJECT","fa"],"now":"fa","alive":true}`)
+			case "/proxies/B":
+				return []byte(`{"type":"Fallback","all":["fb","DIRECT"],"now":"fb","alive":true}`)
+			case compiler.RecoveryDelayPath("pa"):
+				probes = append(probes, "pa")
+				if i == 40 {
+					time.Sleep(1050 * time.Millisecond)
+				}
+			case compiler.RecoveryDelayPath("pb"):
+				probes = append(probes, "pb")
+			default:
+				t.Fatal(p)
+			}
+			return []byte(`{"delay":20}`)
+		}
+		_, again, resumed := ObserveFronts(idx, FrontChecks{ShortRequests: true}, ev, b, 100, get, nil)
+		if i == 40 {
+			if strings.Join(probes, ",") != "pa" || !again || !resumed || b["front:b"].Pending != 1 {
+				t.Fatal("no bounded handoff for deferred peer", again, resumed, b)
+			}
+			continue
+		}
+		if strings.Join(probes, ",") != "pa,pb" || ev["front:a"].To != "node:fa" || ev["front:b"].To != "node:fb" {
+			t.Fatal("wrong order or unexpected selection", probes, ev)
+		}
 	}
 	for _, mode := range []string{"due", "due-now", "first-due", "early", "pinned", "member-differs", "bypass-fixed", "direct-still-selected", "unknown"} {
 		t.Run(mode, func(t *testing.T) {

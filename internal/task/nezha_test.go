@@ -11,7 +11,7 @@ func TestNezhaPullDeadlineAndNoWindDown(t *testing.T) {
 	if d, ok := Deadline("nezha_pull"); !ok || d != 90*time.Second {
 		t.Fatalf("nezha_pull deadline %v %v", d, ok)
 	}
-	if w, ok := windDown["nezha_pull"]; !ok || w != 0 {
+	if _, w, ok := lookupLimits("nezha_pull"); !ok || w != 0 {
 		t.Fatalf("nezha_pull wind-down %v %v", w, ok)
 	}
 }

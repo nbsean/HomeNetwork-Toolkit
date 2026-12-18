@@ -56,6 +56,19 @@ func Compile(md Mode, skeleton []byte) (Validated, error) {
 // *CompileError and nothing is returned. Without listeners the text is
 // byte-identical to the listener-free compiler output.
 func CompileEnv(md Mode, skeleton []byte, env Env) (Validated, error) {
+	return compileEnv(md, skeleton, env, nil)
+}
+
+// An audit can use the structural model parsed during I-5 for identical
+// on-disk bytes. It must never reuse the pre-render model or persist this
+// reference across calls. Normal compilation retains no extra model.
+type auditParse struct {
+	published string
+	text      []byte
+	view      *model
+}
+
+func compileEnv(md Mode, skeleton []byte, env Env, audit *auditParse) (Validated, error) {
 	if !md.V4() || md.Vault == nil || !regionsMatchIntent() {
 		return Validated{}, ErrInvalidIntent
 	}
@@ -66,7 +79,7 @@ func CompileEnv(md Mode, skeleton []byte, env Env) (Validated, error) {
 	p := newPlan(doc)
 	p.lgbm = p.general["smart_lightgbm"] == true && env.CoreSmart == "yes"
 	m := p.build()
-	m.customSets = customSetBehaviors(doc)
+	m.customSets = customSetSpecs(doc)
 	rules := p.rules(doc, personalList(doc, md.Vault))
 	m.setRules(rules, len(activeRoutes(doc)) > 0)
 	block, bf := inboundBlock(doc, md.Vault, env, m)
@@ -80,11 +93,23 @@ func CompileEnv(md Mode, skeleton []byte, env Env) (Validated, error) {
 	if hasFail(fs) {
 		return Validated{}, &CompileError{fs}
 	}
-	text, err := renderBlock(p, m, rules, md.Vault, doc, string(skeleton), block)
+	// A read-only audit does not probe the installed core. Try the
+	// requested Smart rendering only if the applied manifest identifies
+	// those exact bytes. A miss keeps the normal offline rendering.
+	// Neither choice substitutes for I-5 or the live-file comparison.
+	trySmart := audit != nil && audit.published != "" && !p.lgbm && p.general["smart_lightgbm"] == true
+	if trySmart {
+		p.lgbm = true
+	}
+	text, err := renderBlock(p, m, md.Vault, doc, string(skeleton), block)
+	if trySmart && (err != nil || sha256Hex(text) != audit.published) {
+		p.lgbm = false
+		text, err = renderBlock(p, m, md.Vault, doc, string(skeleton), block)
+	}
 	if err != nil {
 		return Validated{}, &CompileError{[]Finding{{"render", sevFail, "config"}}}
 	}
-	if rf := recheckDNS(text, exp, m.rules, m.subRules, &m.dns); hasFail(rf) {
+	if rf := recheckDNS(text, exp, m.rules, m.subRules, &m.dns, audit); hasFail(rf) {
 		return Validated{}, &CompileError{rf}
 	}
 	return Validated{text: text, intentSHA256: md.IntentSHA256, secretsSHA256: md.SecretsSHA256,
@@ -103,21 +128,8 @@ func personalList(doc map[string]any, st *vault.Store) string {
 	return c.Value
 }
 
-func subRefs(doc map[string]any) map[string]string {
-	out := map[string]string{}
-	for _, a := range asList(doc["airports"]) {
-		m := asMap(a)
-		out[asStr(m["id"])] = asStr(m["subscription_ref"])
-	}
-	return out
-}
-
-func render(p *plan, m *model, rules []taggedRule, st *vault.Store, doc map[string]any, skel string) ([]byte, error) {
-	return renderBlock(p, m, rules, st, doc, skel, "")
-}
-
 // renderBlock renders the config with the inbound block appended last.
-func renderBlock(p *plan, m *model, rules []taggedRule, st *vault.Store, doc map[string]any, skel, block string) ([]byte, error) {
+func renderBlock(p *plan, m *model, st *vault.Store, doc map[string]any, skel, block string) ([]byte, error) {
 	base, err := injectSkeleton(skel, p.general, fakeIPFilters(doc), m.dns)
 	if err != nil {
 		return nil, err
@@ -131,15 +143,12 @@ func renderBlock(p *plan, m *model, rules []taggedRule, st *vault.Store, doc map
 	if err := e.proxies(p, st); err != nil {
 		return nil, err
 	}
-	if err := e.providers(p, st, subRefs(doc)); err != nil {
+	if err := e.providers(p, st); err != nil {
 		return nil, err
 	}
 	e.groups(m, p)
-	texts := make([]string, len(rules))
-	for i, r := range rules {
-		texts[i] = r.text
-	}
-	if err := e.rules(texts, customSetSpecs(doc), st, p.pinned, m.inlineDNS); err != nil {
+	// Render the exact ordered rules and provider inventory checked above.
+	if err := e.rules(m, st, p.pinned); err != nil {
 		return nil, err
 	}
 	e.b.WriteString(block)
@@ -171,12 +180,12 @@ func recheck(text []byte, exp expect, want []string) []Finding {
 
 // recheckSubs is recheck that also pins the re-read sub-rules.
 func recheckSubs(text []byte, exp expect, want []string, subs map[string][]string) []Finding {
-	return recheckDNS(text, exp, want, subs, nil)
+	return recheckDNS(text, exp, want, subs, nil, nil)
 }
 
 // recheckDNS is recheckSubs that also pins the re-read dns section to the
 // in-memory one (nil skips the comparison, the invariants still run).
-func recheckDNS(text []byte, exp expect, want []string, subs map[string][]string, dns *dnsModel) []Finding {
+func recheckDNS(text []byte, exp expect, want []string, subs map[string][]string, dns *dnsModel, audit *auditParse) []Finding {
 	root, err := policy.ParseBoundedYAML(text, policy.MaxRuntimePolicyBytes, 0)
 	if err != nil || root.Kind != policy.YMap {
 		return []Finding{{"i5_reparse", sevFail, "config"}}
@@ -199,6 +208,9 @@ func recheckDNS(text []byte, exp expect, want []string, subs map[string][]string
 		if fs[i].Severity == sevFail {
 			fs[i].Code = "i5_" + strings.TrimPrefix(fs[i].Code, "i5_")
 		}
+	}
+	if audit != nil && !hasFail(fs) {
+		*audit = auditParse{text: text, view: m}
 	}
 	return fs
 }

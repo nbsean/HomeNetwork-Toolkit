@@ -18,6 +18,7 @@ import (
 )
 
 type mediaState struct {
+	Watch      runtime.FlowWatch `json:"w,omitzero"`
 	Generation string
 	Events     map[string]runtime.MediaEvent
 	Budgets    map[string]runtime.MediaBudget
@@ -35,7 +36,7 @@ func loadMedia(p compiler.Paths, gen string) mediaState {
 		}
 		return st
 	}
-	return mediaState{gen, map[string]runtime.MediaEvent{}, map[string]runtime.MediaBudget{}, nil}
+	return mediaState{Generation: gen, Events: map[string]runtime.MediaEvent{}, Budgets: map[string]runtime.MediaBudget{}}
 }
 
 // Local one-shot worker. Observe only applied policies, independently of the
@@ -141,7 +142,17 @@ func checkMedia(op string) (code int) {
 			Parallel: responsive, ShortRequests: responsive || light,
 		}, st.Fronts, st.Budgets, now, initial, closeOne)
 	}
-	changed := runtime.ObserveMedia(idx, recheck, exits, st.Events, st.Budgets, now, mediaSample(idx, exits, get), closeOne)
+	// Optional monitoring uses only the existing normal worker. Recheck
+	// headroom before each local read and the single targeted request.
+	st.Watch.Ready = func() bool {
+		if frontChanged || ctx.Err() != nil {
+			return false
+		}
+		_, free, ok := platform.LoadPaths().Meminfo()
+		kb, err := strconv.Atoi(free)
+		return ok && err == nil && kb >= 40*1024
+	}
+	changed := runtime.ObserveMedia(idx, &st.Watch, recheck, exits, st.Events, st.Budgets, now, mediaSample(idx, exits, get), closeOne)
 	if changed || frontChanged {
 		// Persist the backoff before the next worker uses a fresh deadline.
 		if !saveMedia(p, st) {
@@ -150,7 +161,7 @@ func checkMedia(op string) (code int) {
 	} else {
 		recheck = false
 	}
-	if recheck && resumed && light {
+	if recheck && resumed && (light || responsive) {
 		return 31
 	}
 	code = mediaDelay(idx, st, responsive, light, recheck, now, time.Now().Unix())
@@ -216,6 +227,9 @@ func mediaDelay(idx compiler.ReviewIndex, st mediaState, responsive, light, rech
 	// Preserve a real transition, but let the bounded overdue handoff
 	// above win when a different front came due during serial I/O.
 	if recheck {
+		if light && !responsive && !idx.Weak && serialPeerDue(idx, st, now, finished) {
+			return 33
+		}
 		return 30
 	}
 	if next < 3 {
@@ -238,6 +252,38 @@ func mediaDelay(idx compiler.ReviewIndex, st mediaState, responsive, light, rech
 		return 20
 	}
 	return 0
+}
+
+// A verified rejection may have spent the next serial check's whole
+// follow-up wait. Grant a timer hint only for the other, independent
+// first check. The next worker still validates both selections and RAM.
+func serialPeerDue(idx compiler.ReviewIndex, st mediaState, now, finished int64) bool {
+	if len(idx.FastFronts) != 2 {
+		return false
+	}
+	var down, due, pool string
+	for group, order := range idx.FastFronts {
+		pools := idx.FrontPools[group]
+		if len(order) != 2 || len(pools) != 1 || pools[0] == "" || pools[0] == pool {
+			return false
+		}
+		pool = pools[0]
+		refs := idx.Paths[group]
+		key := refs[group]
+		e, b := st.Fronts[key], st.Budgets[key]
+		if key == "" || e.To == "" || b.Pending != 0 || b.Tried != 0 {
+			return false
+		}
+		switch {
+		case order[0] == "REJECT" && refs["REJECT"] == "REJECT" && b.Switch == "REJECT" && refs[order[1]] == e.To &&
+			b.Due > finished && b.Due <= finished+7:
+			down = e.To
+		case order[1] == "DIRECT" && refs["DIRECT"] == "DIRECT" && refs[order[0]] == e.To && b.Switch == "" &&
+			e.Recheck == "pending" && b.Suspect != "" && b.Due > 0 && b.Due <= now && b.Due >= now-12:
+			due = e.To
+		}
+	}
+	return down != "" && due != "" && down != due
 }
 
 // Only the initial reading can authorize concurrent requests. Near the
@@ -266,8 +312,74 @@ func frontCapacity(idx compiler.ReviewIndex, available func() int, release func(
 	return
 }
 
+// Derived on demand, never written to flash or the bounded media snapshot.
+// Due is an eligibility time, not a promise of connectivity. Never publish
+// traffic counters, sampled IDs, previous paths or controller responses.
+func recoverySummary(st mediaState, now int64) map[string]any {
+	out := map[string]any{}
+	for k, b := range st.Budgets {
+		e, ok := st.Events[k]
+		if strings.HasPrefix(k, "front:") {
+			e, ok = st.Fronts[k]
+		}
+		if !ok || e.To == "" || e.At > now || b.Tried < 0 || b.Due > now+180 || b.Tried == 0 && b.Due == 0 {
+			continue
+		}
+		item := map[string]any{"attempts": b.Tried}
+		if b.Due > 0 && (strings.HasPrefix(k, "front:") || b.Tried < 4 || b.Pending != 0 || e.Recheck == "timeout_retry" || e.Recheck == "front_timeout_retry") {
+			item["wait"] = max(0, b.Due-now)
+		}
+		if e.At > 0 && e.To == "REJECT" {
+			item["rejected_for"] = now - e.At
+		}
+		switch e.Recheck {
+		case "front", "front_timeout", "timeout", "unconfirmed", "site", "checked":
+			item["signal"] = e.Recheck
+		case "landing":
+			if !strings.HasPrefix(k, "front:") {
+				item["signal"] = "failed"
+			}
+		case "timeout_retry", "front_timeout_retry":
+			item["signal"] = strings.TrimSuffix(e.Recheck, "_retry")
+		}
+		out[k] = item
+	}
+	for key, e := range st.Events {
+		if (key == "AI" || key == "HQ_IP" || runtime.MediaTarget(key)) && e.Retry && e.To != "" && e.At <= now && out[key] == nil {
+			out[key] = map[string]any{"signal": "dns"}
+		}
+	}
+	for key, s := range st.Watch.Paths {
+		e := st.Events[key]
+		if strings.HasPrefix(key, "pool:") {
+			e = runtime.MediaEvent{}
+			for owner, ev := range st.Events {
+				if (owner == "AI" || owner == "HQ_IP" || runtime.MediaTarget(owner)) && ev.To == key && !ev.Retry && ev.At <= s.At {
+					e = ev
+					break
+				}
+			}
+		} else if key != "AI" && key != "HQ_IP" && !runtime.MediaTarget(key) {
+			continue
+		}
+		if e.Retry || !strings.HasPrefix(e.To, "pool:") || e.At > s.At || now < s.At || now-s.At > 45 || out[key] != nil {
+			continue
+		}
+		switch s.Signal {
+		case "stalled", "checked", "failed", "timeout", "unconfirmed":
+			out[key] = map[string]any{"signal": s.Signal}
+		}
+	}
+	return out
+}
+
 func saveMedia(p compiler.Paths, st mediaState) bool {
+	st.Watch.Ready = nil
 	b, err := json.Marshal(st)
+	if len(b) > 4096 && len(st.Watch.Paths) > 0 {
+		st.Watch.Paths = nil
+		b, err = json.Marshal(st)
+	}
 	if len(b) > 4096 {
 		// Monitoring state takes precedence over optional display history.
 		for key, v := range st.Events {

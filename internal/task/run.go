@@ -23,41 +23,6 @@ const (
 	RunnerRejected = 1 // lock adoption or task file check failed: nothing written
 )
 
-// windDownCap is the longest the runner waits, after cancelling a writing
-// action at its deadline, for it to wind down (e.g. txn recovery restoring a
-// snapshot must not be cut in half). Not adjustable via the environment.
-const windDownCap = 90 * time.Second
-
-// windDown is the per-action wind-down allowance (design decision): probe
-// writes nothing live, so it is settled immediately; sync/apply/rollback get
-// windDownCap. A package variable only so in-package tests can shrink it.
-var windDown = map[string]time.Duration{
-	"probe":    0,
-	"sync":     windDownCap,
-	"apply":    windDownCap,
-	"rollback": windDownCap,
-	// T-C V2-4: like probe, the pull writes nothing live (only its own
-	// atomic cache files), so it is settled at the deadline.
-	"nezha_pull": 0,
-	// T-C V2-5: the deploy writes nothing live on the router (cache files,
-	// and under auto_import the .cfg.lock-held secrets/intent writes, each
-	// atomic); settled at the deadline like the pull.
-
-	// B3b: the renew writes nothing on the router either.
-	"vps_renew": 0,
-	// v2.2.0: the discovery writes nothing on the router but its cache file.
-	"vps_discover": 0,
-	// v2.3.0: node operations change the VPS only; the router copy of a removed node is a cfg write.
-	"vps_nodes": 0,
-	// v1.6.0 PR D: adoption writes live state like apply.
-	"adopt":         windDownCap,
-	"adopt_restore": windDownCap,
-	// v2.0.0: the core replaces its data files itself; nothing to wind down.
-	"data_refresh": 0,
-	// v2.1.3: the core replaces the provider's nodes itself; nothing to wind down.
-	"sub_update": 0,
-}
-
 // progressEvery is how often a running task file is refreshed with log_tail.
 const progressEvery = 2 * time.Second
 
@@ -216,7 +181,8 @@ func (r *runner) execute(act Action, dl time.Duration) {
 			r.finishOutcome(o)
 			return
 		case <-ctx.Done():
-			r.awaitAfterDeadline(done, lw, windDown[r.rec.Action])
+			_, grace, _ := lookupLimits(r.rec.Action)
+			r.awaitAfterDeadline(done, lw, grace)
 			return
 		case <-tick.C:
 			r.flushProgress()

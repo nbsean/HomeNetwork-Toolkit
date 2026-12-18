@@ -27,6 +27,12 @@ type proxyStats struct {
 	}
 }
 
+func (p *proxyStats) online() bool { return p.Alive != nil && *p.Alive }
+
+func (p *proxyStats) selectedFallback() bool {
+	return strings.EqualFold(p.Type, "fallback") && slices.Contains(p.All, p.Now)
+}
+
 // The controller may omit timestamps. Only publish a parsed instant, never
 // arbitrary strings from the controller, and never substitute the read time.
 func (p *proxyStats) checkedAt() int64 {
@@ -55,20 +61,8 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 	variants := map[string]map[string]health{}
 	byName := map[string]health{}
 	groups := map[string]string{}
-	pins := map[string]string{}
 	pools := map[string]bool{}
 	poolAt := map[string]int64{}
-	for name, key := range idx.Targets {
-		a := body.Proxies[name]
-		if !MediaTarget(key) || a.Fixed == "" || !strings.EqualFold(a.Type, "fallback") || !slices.Contains(a.All, a.Now) {
-			continue
-		}
-		if slices.Contains(a.All, a.Fixed) {
-			pins[key] = "fixed"
-		} else {
-			pins[key] = "stale"
-		}
-	}
 	selected := map[string]string{}
 	for name, id := range idx.Nodes {
 		a, ok := body.Proxies[name]
@@ -120,15 +114,12 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 				}
 			}
 		}
-		now := idx.Nodes[a.Now]
-		for _, member := range idx.Members[id] {
-			if now != "" && member == now {
-				selected[id] = now
-				break
-			}
+		if now := idx.Nodes[a.Now]; now != "" && slices.Contains(idx.Members[id], now) {
+			selected[id] = now
 		}
 	}
-	return map[string]any{"pins": pins, "pool_health": pools, "pool_at": poolAt, "paths": pathSelections(idx, body.Proxies), "blocked": blockedMedia(idx, body.Proxies), "per_pool": variants, "nodes": nodes, "selected": selected, "groups": groups, "media": mediaPaths(idx, body.Proxies)}
+	pins, blocked, media := reviewTargets(&idx, body.Proxies)
+	return map[string]any{"pins": pins, "pool_health": pools, "pool_at": poolAt, "paths": pathSelections(idx, body.Proxies), "blocked": blocked, "per_pool": variants, "nodes": nodes, "selected": selected, "groups": groups, "media": media}
 }
 
 // Only return the selected member if it is in both the declared path
@@ -151,6 +142,8 @@ func MediaTarget(t string) bool {
 	return t == "YOUTUBE" || t == "NETFLIX" || t == "STREAM"
 }
 
+func sensitiveTarget(t string) bool { return t == "AI" || t == "HQ_IP" }
+
 func smartMarker(p *proxyStats) bool {
 	return strings.Contains(strings.ToLower(p.Now), "smart")
 }
@@ -171,21 +164,41 @@ func poolMatches(idx *compiler.ReviewIndex, name string, p *proxyStats) bool {
 	return true
 }
 
-// Follow controller selections. Return only known IDs and member positions.
-func mediaPaths(idx compiler.ReviewIndex, proxies map[string]proxyStats) map[string][]string {
+// Read the pin, guard and selected path from the same controller row.
+// A manually selected media path is still useful for diagnostics.
+func reviewTargets(idx *compiler.ReviewIndex, proxies map[string]proxyStats) (map[string]string, map[string]string, map[string][]string) {
+	pins, blocked := map[string]string{}, map[string]string{}
 	out := map[string][]string{}
 	for name, target := range idx.Targets {
-		if target == "AI" || target == "HQ_IP" {
-			p := proxies[name]
-			if p.Fixed == "" && strings.EqualFold(p.Type, "fallback") && slices.Contains(p.All, p.Now) {
-				if ref := mediaRef(&idx, p.Now); ref != "" {
+		sensitive := sensitiveTarget(target)
+		if !sensitive && !MediaTarget(target) {
+			continue
+		}
+		p := proxies[name]
+		fallback := p.selectedFallback()
+		if fallback && p.Fixed != "" {
+			pins[target] = "stale"
+			if slices.Contains(p.All, p.Fixed) {
+				pins[target] = "fixed"
+			}
+		}
+		if sensitive {
+			if fallback && p.Fixed == "" {
+				if ref := mediaRef(idx, p.Now); ref != "" {
 					out[target] = []string{ref}
 				}
 			}
 			continue
 		}
-		if !MediaTarget(target) {
-			continue
+		// A guarded group may report REJECT before its first probe.
+		if fallback && p.Now == "REJECT" && len(p.All) >= 2 && p.All[0] == "REJECT" {
+			blocked[target] = "waiting"
+			for _, child := range p.All[1:] {
+				if member, ok := proxies[child]; !ok || len(member.History) > 0 {
+					blocked[target] = "reject"
+					break
+				}
+			}
 		}
 		var path []string
 		for range 10 {
@@ -194,7 +207,7 @@ func mediaPaths(idx compiler.ReviewIndex, proxies map[string]proxyStats) map[str
 				break
 			}
 			next := a.Now
-			if strings.EqualFold(a.Type, "smart") && len(a.All) > 0 && next != "REJECT" && next != "DIRECT" && !slices.Contains(a.All, next) && (idx.Subscriptions[name] != "" || poolMatches(&idx, name, &a) && smartMarker(&a)) {
+			if strings.EqualFold(a.Type, "smart") && len(a.All) > 0 && next != "REJECT" && next != "DIRECT" && !slices.Contains(a.All, next) && (idx.Subscriptions[name] != "" || poolMatches(idx, name, &a) && smartMarker(&a)) {
 				out[target] = append(path, "SMART")
 				break
 			}
@@ -230,8 +243,9 @@ func mediaPaths(idx compiler.ReviewIndex, proxies map[string]proxyStats) map[str
 			name = next
 		}
 	}
-	return out
+	return pins, blocked, out
 }
+
 func ReviewLive(idx compiler.ReviewIndex, q string, b []byte) map[string]any {
 	var body struct {
 		Connections []struct {
@@ -244,48 +258,50 @@ func ReviewLive(idx compiler.ReviewIndex, q string, b []byte) map[string]any {
 	if len(b) > 2<<20 || json.Unmarshal(b, &body) != nil || body.Connections == nil {
 		return nil
 	}
-	result := map[string]any{"hits": 0}
+	// Compare only the public fields. Avoid encoding a map for every
+	// matching connection, and keep counting after a mixed result.
+	type match struct {
+		path          dnsPath
+		rule, service string
+	}
 	count := 0
-	var chosen string
+	var chosen match
+	mixed := false
 	for _, c := range body.Connections {
 		if c.Download == 0 || len(c.Chains) == 0 || (!strings.EqualFold(strings.TrimSuffix(c.Metadata.Host, "."), q) && c.Metadata.DestinationIP != q) {
 			continue
 		}
 		count++
-		path := map[string]string{}
+		if mixed {
+			continue
+		}
+		m := match{path: redactedPath(&idx, c.Chains)}
 		switch c.Rule {
 		case "Domain", "DomainSuffix", "DomainKeyword", "IPCIDR", "IPCIDR6", "RuleSet", "GeoIP", "GeoSite", "Match":
-			path["rule"] = c.Rule
+			m.rule = c.Rule
 		}
 		if k := strings.TrimSuffix(c.RulePayload, "_domain"); c.Rule == "RuleSet" && intent.KnownService(k) {
-			path["service"] = k
+			m.service = k
 		}
-		for _, name := range c.Chains {
-			if id := idx.Nodes[name]; id != "" {
-				path["node"] = id
-			}
-			if id := idx.Pools[name]; id != "" {
-				path["pool"] = id
-			}
-			if id := idx.Targets[name]; id != "" {
-				path["target"] = id
-			}
-		}
-		if c.Chains[0] == "DIRECT" {
-			path["exit"] = "direct"
-		} else {
-			path["exit"] = "policy"
-		}
-		key, _ := json.Marshal(path)
 		if count == 1 {
-			chosen = string(key)
-			result["match"] = path
-		} else if chosen != string(key) {
-			delete(result, "match")
-			result["mixed"] = true
+			chosen = m
+		} else if chosen != m {
+			mixed = true
 		}
 	}
-	result["hits"] = count
+	result := map[string]any{"hits": count}
+	if mixed {
+		result["mixed"] = true
+	} else if count > 0 {
+		path := map[string]string{"exit": chosen.path.Exit, "target": chosen.path.Group, "pool": chosen.path.Pool,
+			"node": chosen.path.Node, "service": chosen.service, "rule": chosen.rule}
+		for key, v := range path {
+			if v == "" {
+				delete(path, key)
+			}
+		}
+		result["match"] = path
+	}
 	return result
 }
 
@@ -295,24 +311,4 @@ func ReviewRules(raw []byte) []compiler.ObservedRule {
 		return nil
 	}
 	return body.Rules
-}
-
-// A newly started fallback may report REJECT before its first probe. Only
-// present "waiting" while no member has reported a result.
-func blockedMedia(idx compiler.ReviewIndex, proxies map[string]proxyStats) map[string]string {
-	out := map[string]string{}
-	for name, key := range idx.Targets {
-		g := proxies[name]
-		if !MediaTarget(key) || !strings.EqualFold(g.Type, "fallback") || g.Now != "REJECT" || len(g.All) < 2 || g.All[0] != "REJECT" {
-			continue
-		}
-		out[key] = "waiting"
-		for _, child := range g.All[1:] {
-			if p, ok := proxies[child]; !ok || len(p.History) > 0 {
-				out[key] = "reject"
-				break
-			}
-		}
-	}
-	return out
 }

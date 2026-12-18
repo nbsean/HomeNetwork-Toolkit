@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,8 +13,8 @@ import (
 // open policy choice is a row in tables.go; this file only expands them.
 
 type sub struct {
-	id, role, filter string
-	priority, health int
+	id, role, filter, ref string
+	priority, health      int
 }
 
 type selfNode struct {
@@ -104,7 +105,7 @@ func newPlan(doc map[string]any) *plan {
 	}
 	for _, a := range asList(doc["airports"]) {
 		m := asMap(a)
-		s := sub{id: asStr(m["id"]), role: asStr(m["role"]), filter: asStr(m["filter"]), priority: asInt(m["priority"]), health: asInt(m["health_interval_s"])}
+		s := sub{id: asStr(m["id"]), ref: asStr(m["subscription_ref"]), role: asStr(m["role"]), filter: asStr(m["filter"]), priority: asInt(m["priority"]), health: asInt(m["health_interval_s"])}
 		if s.health == 0 {
 			s.health = p.health
 		}
@@ -189,7 +190,7 @@ func (p *plan) regionFailover(region string) string {
 const youtubeRegionSuffix = " · YouTube"
 
 func mediaProbeGroup(g group) bool {
-	return g.typ == "fallback" && (streamGroups[g.name] || strings.HasSuffix(g.name, youtubeRegionSuffix) && regionGroupID(g.name) != "")
+	return g.typ == "fallback" && (mediaKey(g.name) != "" || strings.HasSuffix(g.name, youtubeRegionSuffix) && regionGroupID(g.name) != "")
 }
 
 // Only an explicitly site-tested YouTube region gets its own provider
@@ -326,7 +327,11 @@ func (p *plan) subscriptionGroups(m *model) {
 		m.addGroup(g)
 	}
 	ordered := append([]sub{}, p.subs...)
-	sort.SliceStable(ordered, func(i, j int) bool { return roleWeight[ordered[i].role] < roleWeight[ordered[j].role] })
+	// The schema orders roles standard, low-cost, then fallback. Keep
+	// subscription priority stable within each role.
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return slices.Index(intent.Roles, ordered[i].role) < slices.Index(intent.Roles, ordered[j].role)
+	})
 	g := group{name: gGlobal, typ: "fallback"}
 	for _, s := range ordered {
 		g.proxies = append(g.proxies, subGroupPrefix+s.id)
@@ -439,11 +444,11 @@ func (p *plan) sensitiveGroups(m *model) {
 	}
 }
 
-// businessGroups: Proxies = [default landing pool] + the subscription
+// landingGroups: Proxies = [default landing pool] + the subscription
 // upstream (🌐 全局FALLBACK, or the single ✈️ S-<id>); with 0 upstream subscriptions (B2
 // pure self-hosted, intent requires default_landing_pool) it is the pool
 // only.
-func (p *plan) businessGroups(m *model) {
+func (p *plan) landingGroups() (group, group) {
 	proxies := group{name: gProxies, typ: "fallback"}
 	if id := asStr(p.general["default_landing_pool"]); id != "" {
 		proxies.proxies = append(proxies.proxies, poolGroupPrefix+id)
@@ -460,6 +465,11 @@ func (p *plan) businessGroups(m *model) {
 		cost.proxies = append(cost.proxies, poolGroupPrefix+id)
 	}
 	cost.proxies = append(cost.proxies, gProxies)
+	return proxies, cost
+}
+
+func (p *plan) businessGroups(m *model) {
+	proxies, cost := p.landingGroups()
 	m.addGroup(proxies)
 	m.addGroup(cost)
 	sel := func(name string, members ...string) { m.addGroup(group{name: name, typ: "select", proxies: members}) }
@@ -476,7 +486,7 @@ func (p *plan) businessGroups(m *model) {
 		for _, r := range p.regions {
 			key := "MEDIA_" + r
 			if p.media[key] && len(p.subs) > 0 {
-				m.addGroup(group{name: customTargets[key], typ: "fallback", proxies: []string{p.regionFailover(r), gStream}})
+				m.addGroup(group{name: targetGroup(key), typ: "fallback", proxies: []string{p.regionFailover(r), gStream}})
 			}
 		}
 	}
@@ -525,6 +535,24 @@ func (p *plan) expectOf() expect {
 	return e
 }
 
+// ruleFields reads the positional fields of a flat Mihomo rule without
+// allocating a split slice. Keep the payload for two-field MATCH rules.
+// Flags such as no-resolve are outside the target field.
+func ruleFields(line string) (kind, payload, target string, hasTarget bool) {
+	kind, tail, _ := strings.Cut(line, ",")
+	payload, tail, hasTarget = strings.Cut(tail, ",")
+	target, _, _ = strings.Cut(tail, ",")
+	return
+}
+
+func ruleSetRef(line string) (name, target string, ok bool) {
+	if !strings.HasPrefix(line, "RULE-SET,") {
+		return "", "", false
+	}
+	_, name, target, ok = ruleFields(line)
+	return
+}
+
 // rules emits C1..C10 with their segment tags. personal is the C4 domain
 // list (already resolved from the vault, "" when none). quicReject is
 // always first.
@@ -556,7 +584,7 @@ func (p *plan) rules(doc map[string]any, personal string) []taggedRule {
 	off := asMap(p.general["disabled_rules"])
 	var extra []string
 	for service := range routes {
-		if _, builtin := ruleProviders[service+"_domain"]; !builtin && intent.KnownService(service) {
+		if _, builtin := ruleProviders.lookup(service + "_domain"); !builtin && intent.KnownService(service) {
 			extra = append(extra, service)
 		}
 	}
@@ -629,13 +657,13 @@ func (p *plan) rules(doc map[string]any, personal string) []taggedRule {
 }
 
 func providerSource(name string) ([2]string, bool) {
-	if src, ok := sukka[name]; ok {
+	if src, ok := sukka.lookup(name); ok {
 		return src, true
 	}
 	if name == "steam_cn" {
 		return [2]string{"domain", "geosite/steam@cn"}, true
 	}
-	if src, ok := ruleProviders[name]; ok {
+	if src, ok := ruleProviders.lookup(name); ok {
 		return src, true
 	}
 	if service, ok := strings.CutSuffix(name, "_domain"); ok && intent.KnownService(service) {
@@ -655,8 +683,8 @@ func resolveRuleTarget(t string) string {
 	if id, ok := strings.CutPrefix(t, "exit:"); ok {
 		return exitPrefix + id
 	}
-	target, ok := customTargets[t]
-	if !ok {
+	target := targetGroup(t)
+	if target == "" {
 		target = poolGroupPrefix + strings.TrimPrefix(t, "pool:")
 	}
 	return target

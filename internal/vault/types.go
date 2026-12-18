@@ -4,6 +4,7 @@ import (
 	"encoding/pem"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,9 +50,8 @@ var (
 )
 
 // Fingerprints accepted for node.fingerprint (uTLS client hello presets).
-var nodeFingerprints = map[string]bool{
-	"chrome": true, "firefox": true, "safari": true, "ios": true, "android": true,
-	"edge": true, "360": true, "qq": true, "random": true, "randomized": true,
+var nodeFingerprints = []string{
+	"chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized",
 }
 
 // NodeProtocols is the closed node protocol set (v1.3 B2: + vless-ws-tls).
@@ -352,7 +352,7 @@ func (rules fieldRules) has(name string) bool {
 	return false
 }
 
-func validFingerprint(s string) bool { return nodeFingerprints[s] }
+func validFingerprint(s string) bool { return slices.Contains(nodeFingerprints, s) }
 func validPassword(s string) bool    { return len(s) <= 256 }
 func validUUID(s string) bool        { return reNodeUUID.MatchString(s) }
 func knownProtocol(string) bool      { return true } // already checked by fieldSpecs lookup
@@ -360,8 +360,11 @@ func knownProtocol(string) bool      { return true } // already checked by field
 // ca_sha256 pins a certificate in the server chain and is optional on
 // anytls and vless-ws-tls only. Hysteria2 requires a leaf fingerprint.
 // PEM pairs only check the PEM block types, not certificate contents.
-var fieldSpecs = map[string]fieldRules{
-	"vless-reality": {
+var fieldSpecs = [...]struct {
+	kind  string
+	rules fieldRules
+}{
+	{"vless-reality", fieldRules{
 		{"fingerprint", false, validFingerprint, CodePattern},
 		{"flow", false, func(s string) bool { return s == "xtls-rprx-vision" }, CodePattern},
 		// Absent means on. "off" is for older Xray servers.
@@ -373,8 +376,8 @@ var fieldSpecs = map[string]fieldRules{
 		{"short_id", false, func(s string) bool { return reShortID.MatchString(s) }, CodePattern},
 		{"sni", false, ValidDomain, CodePattern},
 		{"uuid", true, validUUID, CodePattern},
-	},
-	"anytls": {
+	}},
+	{"anytls", fieldRules{
 		{"ca_sha256", false, isPin, CodePattern},
 		{"fingerprint", false, validFingerprint, CodePattern},
 		{"password", true, validPassword, CodePattern},
@@ -382,8 +385,8 @@ var fieldSpecs = map[string]fieldRules{
 		{"protocol", true, knownProtocol, CodePattern},
 		{"server", true, ValidHost, CodePattern},
 		{"sni", false, ValidDomain, CodePattern},
-	},
-	"hysteria2": {
+	}},
+	{"hysteria2", fieldRules{
 		// Up and down use the canonical integer range 1..65535 Mbps.
 		{"down", false, validPort, CodeRange},
 		{"fingerprint", true, isPin, CodePattern},
@@ -393,8 +396,8 @@ var fieldSpecs = map[string]fieldRules{
 		{"server", true, ValidHost, CodePattern},
 		{"sni", false, ValidDomain, CodePattern},
 		{"up", false, validPort, CodeRange},
-	},
-	"vless-ws-tls": {
+	}},
+	{"vless-ws-tls", fieldRules{
 		{"ca_sha256", false, isPin, CodePattern},
 		{"fingerprint", false, validFingerprint, CodePattern},
 		{"host", true, ValidDomain, CodePattern},
@@ -405,9 +408,9 @@ var fieldSpecs = map[string]fieldRules{
 		{"sni", false, ValidDomain, CodePattern},
 		{"transport", true, func(s string) bool { return s == "ws" || s == "xhttp" }, CodeEnum},
 		{"uuid", true, validUUID, CodePattern},
-	},
+	}},
 	// AEAD only. checkVmess checks the path, host and TLS dependencies.
-	"vmess": {
+	{"vmess", fieldRules{
 		{"cipher", false, func(s string) bool {
 			return s == "auto" || s == "aes-128-gcm" || s == "chacha20-poly1305" || s == "none"
 		}, CodeEnum},
@@ -420,33 +423,42 @@ var fieldSpecs = map[string]fieldRules{
 		{"sni", false, ValidDomain, CodePattern},
 		{"tls", false, func(s string) bool { return s == "true" || s == "false" }, CodePattern},
 		{"uuid", true, validUUID, CodePattern},
-	},
-	TypeEndpoint: {
+	}},
+	{TypeEndpoint, fieldRules{
 		{"external_port", false, validPort, CodeRange},
 		{"host", true, ValidHost, CodePattern},
-	},
-	TypePEMPair: {
+	}},
+	{TypePEMPair, fieldRules{
 		{"cert", true, isCert, CodePattern},
 		{"key", true, isKey, CodePattern},
-	},
+	}},
+}
+
+func credentialRules(key string) fieldRules {
+	for i := range fieldSpecs {
+		if fieldSpecs[i].kind == key {
+			return fieldSpecs[i].rules
+		}
+	}
+	return nil
 }
 
 func checkFields(typ string, f map[string]string) ValidationErrors {
-	key := typ
-	switch typ {
-	case TypeInboundCred:
+	if typ == TypeInboundCred {
 		return checkInboundCred(f)
-	case TypeNode:
-		key = f["protocol"]
-		if _, ok := fieldSpecs[key]; !ok || key == TypeEndpoint || key == TypePEMPair {
-			code := CodeEnum
-			if key == "" {
-				code = CodeRequired
-			}
-			return ValidationErrors{{Path: "fields.protocol", Code: code}}
-		}
 	}
-	spec := fieldSpecs[key]
+	key := typ
+	if typ == TypeNode {
+		key = f["protocol"]
+	}
+	spec := credentialRules(key)
+	if typ == TypeNode && (spec == nil || key == TypeEndpoint || key == TypePEMPair) {
+		code := CodeEnum
+		if key == "" {
+			code = CodeRequired
+		}
+		return ValidationErrors{{Path: "fields.protocol", Code: code}}
+	}
 	var errs ValidationErrors
 	for _, k := range sortedKeys(f) {
 		if !spec.has(k) {
@@ -492,9 +504,9 @@ func checkVmess(f map[string]string) ValidationErrors {
 // ca_fingerprint_protocols derive from this table.
 func CAPinProtocols() []string {
 	var ps []string
-	for p, spec := range fieldSpecs {
-		if spec.has("ca_sha256") {
-			ps = append(ps, p)
+	for _, spec := range fieldSpecs {
+		if spec.rules.has("ca_sha256") {
+			ps = append(ps, spec.kind)
 		}
 	}
 	sort.Strings(ps)

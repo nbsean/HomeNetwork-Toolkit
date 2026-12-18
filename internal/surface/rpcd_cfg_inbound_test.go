@@ -60,13 +60,13 @@ func TestGuardExemptFieldRejectsPrivateKey(t *testing.T) {
 func TestInboundSignaturesMatchWhitelist(t *testing.T) {
 	sig := map[string]any{}
 	addCfgSignatures(sig, cfgInboundMethods)
-	for name, m := range cfgInboundMethods {
-		s, ok := sig[name].(map[string]any)
+	for _, m := range cfgInboundMethods {
+		s, ok := sig[m.name].(map[string]any)
 		if !ok || len(s) != len(m.params) {
-			t.Fatalf("%s signature", name)
+			t.Fatalf("%s signature", m.name)
 		}
 	}
-	if !cfgInboundMethods["inbound_rotate"].write || cfgInboundMethods["inbound_export"].write {
+	if !mustCfgMethod(t, "inbound_rotate").write || mustCfgMethod(t, "inbound_export").write {
 		t.Fatal("rotate writes, export is read-only")
 	}
 }

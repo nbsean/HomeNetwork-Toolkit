@@ -172,3 +172,93 @@ func BenchmarkInspectAttributes(b *testing.B) {
 		_ = streamMatches(context.Background(), stream, []string{"test", "test@cn"}, nil)
 	}
 }
+
+func TestFlowParentsFollowCompiledRoutes(t *testing.T) {
+	d := pathDoc()
+	asMap(d["general"])["low_cost_pool"] = "main"
+	asMap(asMap(d["sensitive"])["hq_ip"])["fast_recovery"] = true
+	asMap(d["service_routes"])["github-copilot"] = "LOW_COST"
+	d["custom_rules"] = append(asList(d["custom_rules"]), map[string]any{"type": "DOMAIN", "value": "future.invalid", "target": "exit:music"})
+	for _, layered := range []bool{false, true} {
+		asMap(d["general"])["layered_rules"] = layered
+		idx := IndexForReview(d)
+		m := reparseText(t, dnsText(t, d))
+		for _, name := range []string{gProxies, gCost, "Exit-music"} {
+			if !reflect.DeepEqual(idx.FlowParents[name], groupOf(m, name).proxies) {
+				t.Fatal("parent order", name)
+			}
+		}
+		if len(idx.FlowParents) != 3 {
+			t.Fatal("unverified selector")
+		}
+		want := map[string]string{
+			"telegram_domain": gProxies, "telegram_ip": gProxies, "github_domain": gProxies, "google_domain": gProxies,
+			"github-copilot_domain": gCost, "spotify_domain": "Exit-music", "future.invalid": "Exit-music",
+		}
+		for _, r := range newPlan(d).rules(d, "") {
+			f := strings.Split(r.text, ",")
+			if len(f) < 3 {
+				continue
+			}
+			if group, ok := want[f[1]]; ok {
+				if ruleTarget(r.text) != group || idx.FlowParents[group] == nil {
+					t.Fatal("wrong path", r.text)
+				}
+				delete(want, f[1])
+			}
+		}
+		if len(want) > 0 {
+			t.Fatal(want)
+		}
+	}
+	delete(asMap(asMap(d["sensitive"])["hq_ip"]), "fast_recovery")
+	if IndexForReview(d).FlowParents != nil {
+		t.Fatal("opt-in lost")
+	}
+}
+
+func TestRuleParsingAcrossConsumers(t *testing.T) {
+	for _, tc := range []struct{ line, target, name string }{
+		{"MATCH,DEFAULT", "DEFAULT", ""},
+		{"MATCH", "", ""},
+		{"AND,((NETWORK,UDP),(DST-PORT,443)),REJECT", "REJECT", ""},
+		{"RULE-SET,telegram_ip,PROXY,no-resolve", "PROXY", "telegram_ip"},
+		{"RULE-SET,custom,", "", "custom"},
+		{"RULE-SET,no-target", "", ""},
+		{"DOMAIN-SUFFIX,example.invalid,DIRECT", "DIRECT", ""},
+	} {
+		if ruleTarget(tc.line) != tc.target {
+			t.Fatal("target", tc.line)
+		}
+		name, target, found := ruleSetRef(tc.line)
+		if found != (tc.name != "") || found && (name != tc.name || target != tc.target) {
+			t.Fatal("set", tc.line)
+		}
+	}
+	got, opaque := setMatchers([]byte("DOMAIN,A.invalid,extra\r\nDOMAIN-REGEX,^a{2,4},b$\nIP-CIDR,10.0.0.0/8,no-resolve\n+.B.invalid"))
+	want := []domainMatcher{{'f', "a.invalid"}, {'?', "^a{2,4},b$"}, {'s', "b.invalid"}}
+	if opaque || !reflect.DeepEqual(got, want) {
+		t.Fatal(got, opaque)
+	}
+	if _, opaque = setMatchers([]byte("IP-CIDR,no-resolve")); !opaque {
+		t.Fatal("malformed IP rule")
+	}
+}
+
+func TestCatalogBindingsUnique(t *testing.T) {
+	seen := map[string]bool{}
+	for _, table := range []providerTable{ruleProviders, sukka} {
+		for _, p := range table {
+			src, ok := providerSource(p.name)
+			if seen[p.name] || !ok || src[0] != p.behavior || src[1] != p.path || p.path == "" {
+				t.Fatal(p)
+			}
+			seen[p.name] = true
+		}
+	}
+	for _, v := range customTargets {
+		if targetGroup(v.key) != v.group || inspectTarget(v.group) != v.key {
+			t.Fatal(v)
+		}
+	}
+}

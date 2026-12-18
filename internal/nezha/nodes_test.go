@@ -41,7 +41,20 @@ func TestNodesValidateClosedSet(t *testing.T) {
 		{nr("restore", "name", "tvr_443"), ""},
 		{nr("front", "port", "9443"), ""},
 		{nr("bogus"), "action"},
+		{nr("upgrade", "name", "a1"), "name"},
+		{nr("add", "rotate", "yes"), "rotate"},
+		{nr("add"), "proto"},
+		{nr("add", "proto", "anytls"), "name"},
 		{nr("add", "proto", "anytls", "name", "a1"), "region"},
+		{nr("add", "proto", "vmess", "name", "a1", "region", "US"), "proto"},
+		{nr("edit", "host", "edge.example.com"), "host"},
+		{nr("edit", "port", "8443", "sni", "www.example.com", "dest", "www.example.com:443", "region", "US"), "name"},
+		{nr("edit"), "name"},
+		{nr("remove"), "name"},
+		{nr("takeover"), "name"},
+		{nr("restore"), "name"},
+		{nr("front"), "port"},
+		{nr("front", "name", "a1"), "name"},
 		{nr("add", "proto", "socks", "name", "a1", "region", "US"), "proto"},
 		{nr("add", "proto", "anytls", "name", "A-1", "region", "US"), "name"},
 		{nr("add", "proto", "anytls", "name", "a1", "region", "US", "port", "80"), "port"},
@@ -81,7 +94,7 @@ func TestNodesTemplateParamsRoundTrip(t *testing.T) {
 	if _, ok := ParseDeployParams(p); ok {
 		t.Fatal("unknown key accepted")
 	}
-	if r.ScriptPath() != NodesScriptRel || r.remote() != RemoteNodes || r.done() != nodesDone {
+	if script := r.script(); r.ScriptPath() != NodesScriptRel || script == nil || script.remote != RemoteNodes || script.marker != nodesDone {
 		t.Fatal("script path / marker")
 	}
 	if got := (NodesResult{Events: []string{"removed a1", "removed b2", "node x anytls 443 running", "removed"}}).RemovedNames(); strings.Join(got, ",") != "a1,b2" {
@@ -162,5 +175,25 @@ func TestListPermissionTimings(t *testing.T) {
 		} else if out.ResultCode != NodesOK || len(timings) != 2 || !regexp.MustCompile(`^permission check: available tools [0-9]+ ms$`).MatchString(timings[1]) {
 			t.Fatal("missing or unexpected tool timing")
 		}
+	}
+}
+
+func TestPairedNodeCheck(t *testing.T) {
+	v := VPS{Status: StatusOnline, ExportFresh: true, Export: &ExportMeta{Digest: "x"}, Nodes: &NodesStatus{ExportSHA: "x", Nodes: []NodeStatus{{Name: "a", State: "active", CertExpires: 101}}}}
+	if v.nodeCheck("a", 100) != "running" || v.nodeCheck("b", 100) != "unknown" || v.nodeCheck("a", 101) != "certificate" {
+		t.Fatal("status or expiry")
+	}
+	v.Nodes.Nodes[0].State = "stopped"
+	if v.nodeCheck("a", 100) != "inactive" {
+		t.Fatal("status")
+	}
+	v.Nodes.ExportSHA = "y"
+	if v.nodeCheck("a", 100) != "unknown" {
+		t.Fatal("unmatched status")
+	}
+	v.Nodes.ExportSHA = "x"
+	v.ExportFresh = false
+	if v.nodeCheck("a", 100) != "unknown" {
+		t.Fatal("stale status")
 	}
 }

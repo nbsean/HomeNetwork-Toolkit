@@ -24,9 +24,9 @@ import (
 // update is the diag task task_start_sub_update. This file must not import
 // txn or task.
 
-var cfgSubMethods = map[string]cfgMethod{
-	"service_rules": {params: map[string]paramSpec{"plan": {kindObject, false}}, run: runServiceRules},
-	"sub_status":    {params: map[string]paramSpec{}, run: runSubStatus},
+var cfgSubMethods = []cfgMethod{
+	{name: "service_rules", run: runServiceRules, params: []paramSpec{{"plan", kindObject, false}}},
+	{name: "sub_status", run: runSubStatus},
 }
 
 // subCtlGet is the controller seam (tests): "<body>\n<status>".
@@ -42,23 +42,23 @@ var subCtlGet = func(ctx context.Context, path string) string {
 	if cfg == "" {
 		return ""
 	}
-	ep, tok := policy.ResolveEndpoints(cfg)
-	if tok != "" || ep.CtrlConnectHost == "" || ep.CtrlPort < 1 {
+	ep, ok := controllerEndpoints(cfg)
+	if !ok {
 		return ""
 	}
-	return controllerGet(ctx, ep, path)
+	return strings.TrimRight(string(controllerRequest(ctx, &ep, path, false, false)), "\n")
 }
 
-func controllerGet(ctx context.Context, ep policy.Endpoints, path string) string {
-	return strings.TrimRight(string(controllerBytes(ctx, ep, path, false)), "\n")
+// The caller chooses the configuration source. Both paths require the
+// same validated controller address and port before invoking curl.
+func controllerEndpoints(cfg string) (policy.Endpoints, bool) {
+	ep, tok := policy.ResolveEndpoints(cfg)
+	return ep, tok == "" && ep.CtrlConnectHost != "" && ep.CtrlPort >= 1
 }
 
 // Only the fixed connections/rules pair shares a curl process and one local
 // connection. Keep credentials on stdin and request status per response.
-func controllerBytes(ctx context.Context, ep policy.Endpoints, path string, pair bool) []byte {
-	return controllerRequest(ctx, ep, path, pair, false)
-}
-func controllerRequest(ctx context.Context, ep policy.Endpoints, path string, pair, unpin bool) []byte {
+func controllerRequest(ctx context.Context, ep *policy.Endpoints, path string, pair, unpin bool) []byte {
 	head := "\n"
 	if ep.Secret != "" {
 		head = "Authorization: Bearer " + ep.Secret + "\n"
@@ -69,19 +69,21 @@ func controllerRequest(ctx context.Context, ep policy.Endpoints, path string, pa
 	}
 	args := []string{"-q", "-s", "--connect-timeout", "2", "--max-time", "5",
 		"--noproxy", "*", "--header", "@-", "--write-out", "\n%{http_code}"}
-	if path == "front-burst" {
-		path = "/connections"
-		args = append(args, "--max-filesize", "32768")
-	} else if path == "front-burst-end" {
-		path = "/connections"
-		args = append(args, "--max-filesize", "16384")
-	} else if path == "front-streams" {
-		path = "/connections"
-		args = append(args, "--max-filesize", "262144")
-	} else if path == "/proxies" || path == "/connections" {
-		args = append(args, "--max-filesize", "2097152")
-	} else if path == "/rules" {
-		args = append(args, "--max-filesize", "1048576")
+	var limit string
+	switch path {
+	case "front-burst":
+		path, limit = "/connections", "32768"
+	case "front-burst-end":
+		path, limit = "/connections", "16384"
+	case "front-streams":
+		path, limit = "/connections", "262144"
+	case "/proxies", "/connections":
+		limit = "2097152"
+	case "/rules":
+		limit = "1048576"
+	}
+	if limit != "" {
+		args = append(args, "--max-filesize", limit)
 	}
 	if unpin || strings.HasPrefix(path, "/connections/") {
 		args = append(args, "--request", "DELETE", "--max-filesize", "1024")
@@ -139,15 +141,14 @@ func runServiceRules(p map[string]any) map[string]any {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	response := subCtlGet(ctx, "/providers/rules")
-	i := strings.LastIndexByte(response, '\n')
+	body, ok := strings.CutSuffix(subCtlGet(ctx, "/providers/rules"), "\n200")
 	var data struct {
 		Providers map[string]struct {
 			UpdatedAt string `json:"updatedAt"`
 		} `json:"providers"`
 	}
 	times := map[string]string{}
-	ok := i >= 0 && response[i+1:] == "200" && json.Unmarshal([]byte(response[:i]), &data) == nil && data.Providers != nil
+	ok = ok && json.Unmarshal([]byte(body), &data) == nil && data.Providers != nil
 	if ok {
 		for name, provider := range data.Providers {
 			service, domain := strings.CutSuffix(name, "_domain")
@@ -165,13 +166,9 @@ func runServiceRules(p map[string]any) map[string]any {
 func runSubStatus(_ map[string]any) map[string]any {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	out := subCtlGet(ctx, "/providers/proxies")
-	body, code := out, ""
-	if i := strings.LastIndexByte(out, '\n'); i >= 0 {
-		body, code = out[:i], out[i+1:]
-	}
+	body, ok := strings.CutSuffix(subCtlGet(ctx, "/providers/proxies"), "\n200")
 	res := map[string]any{"available": false, "subs": []any{}, "at": time.Now().UTC().Format(time.RFC3339)}
-	if code != "200" {
+	if !ok {
 		res["reason"] = "controller_unreachable"
 		return res
 	}

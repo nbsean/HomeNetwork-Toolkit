@@ -46,14 +46,7 @@ const (
 )
 
 // ShareDir is $HOMENET_SHARE_DIR, else /usr/share/homenet (blueprint §1.3).
-func ShareDir() string { return envDefault("HOMENET_SHARE_DIR", DefaultShareDir) }
-
-func envDefault(k, def string) string {
-	if v := os.Getenv(k); v != "" {
-		return v
-	}
-	return def
-}
+func ShareDir() string { return EnvOr("HOMENET_SHARE_DIR", DefaultShareDir) }
 
 func envInt(k string, def int) int {
 	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(k)))
@@ -66,26 +59,26 @@ func envInt(k string, def int) int {
 // LoadCLIEnv mirrors the bash `${VAR:-default}` block (homenet:14-36,
 // 412-417 and the call-site defaults).
 func LoadCLIEnv() CLIEnv {
-	oc := envDefault("OPENCLASH_DIR", "/etc/openclash")
-	sec := envDefault("SEC_DIR", filepath.Join(oc, "sec_providers"))
-	cfgDir := envDefault("CONFIG_DIR", filepath.Join(oc, "config"))
+	oc := EnvOr("OPENCLASH_DIR", "/etc/openclash")
+	sec := EnvOr("SEC_DIR", filepath.Join(oc, "sec_providers"))
+	cfgDir := EnvOr("CONFIG_DIR", filepath.Join(oc, "config"))
 	e := CLIEnv{
 		OpenClashDir: oc, SecDir: sec,
-		RuleDir:    envDefault("RULE_DIR", filepath.Join(oc, "rule_provider")),
+		RuleDir:    EnvOr("RULE_DIR", filepath.Join(oc, "rule_provider")),
 		ConfigDir:  cfgDir,
-		BackupDir:  envDefault("BACKUP_DIR", "/root/openclash_backups"),
-		StagingDir: envDefault("STAGING_DIR", filepath.Join(sec, ".staging")),
-		CoreBin:    envDefault("CORE_BIN", filepath.Join(oc, "core", "clash_meta")),
-		CacheDB:    envDefault("CACHE_DB", filepath.Join(oc, "cache.db")),
+		BackupDir:  EnvOr("BACKUP_DIR", "/root/openclash_backups"),
+		StagingDir: EnvOr("STAGING_DIR", filepath.Join(sec, ".staging")),
+		CoreBin:    EnvOr("CORE_BIN", filepath.Join(oc, "core", "clash_meta")),
+		CacheDB:    EnvOr("CACHE_DB", filepath.Join(oc, "cache.db")),
 
 		KeepSnapshots: envInt("KEEP_SNAPSHOTS", 2), MinFreeMiB: envInt("MIN_FREE_MIB", 8),
 		ProbeAttempts: envInt("PROBE_ATTEMPTS", 3),
-		ProbeURL:      envDefault("PROBE_URL", "https://www.gstatic.com/generate_204"),
+		ProbeURL:      EnvOr("PROBE_URL", "https://www.gstatic.com/generate_204"),
 
 		NodeProbeRetries: os.Getenv("NODE_PROBE_RETRIES"), ProbeCurlBin: os.Getenv("PROBE_CURL_BIN"),
-		OpenClashInit: envDefault("OPENCLASH_INIT", "/etc/init.d/openclash"),
-		NetworkInit:   envDefault("NETWORK_INIT", "/etc/init.d/network"),
-		RestoreRoot:   envDefault("RESTORE_ROOT", "/"), SnapshotRoot: envDefault("SNAPSHOT_ROOT", "/"),
+		OpenClashInit: EnvOr("OPENCLASH_INIT", "/etc/init.d/openclash"),
+		NetworkInit:   EnvOr("NETWORK_INIT", "/etc/init.d/network"),
+		RestoreRoot:   EnvOr("RESTORE_ROOT", "/"), SnapshotRoot: EnvOr("SNAPSHOT_ROOT", "/"),
 
 		ApplyAllowNonroot: os.Getenv("APPLY_ALLOW_NONROOT") == "1",
 		HotReloadOff:      os.Getenv("HOMENET_HOT_RELOAD") == "0",
@@ -93,13 +86,13 @@ func LoadCLIEnv() CLIEnv {
 		ApplyReadyTimeout: os.Getenv("APPLY_READY_TIMEOUT"), ApplySettleSecs: os.Getenv("APPLY_SETTLE_SECS"),
 		ProbeServiceCmd: os.Getenv("PROBE_SERVICE_CMD"), RuntimeActiveCfg: os.Getenv("RUNTIME_ACTIVE_CFG"),
 		RuntimeCoreSmart: os.Getenv("RUNTIME_CORE_SMART"), RuntimeProcCmd: os.Getenv("RUNTIME_PROC_CMD"),
-		RuntimeProcRoot: envDefault("RUNTIME_PROC_ROOT", "/proc"),
+		RuntimeProcRoot: EnvOr("RUNTIME_PROC_ROOT", "/proc"),
 
 		RecoveryHealthAttempts: os.Getenv("RECOVERY_HEALTH_ATTEMPTS"),
 		RecoveryHealthInterval: os.Getenv("RECOVERY_HEALTH_INTERVAL"),
 		ProbeDatapathVerify:    os.Getenv("PROBE_DATAPATH_VERIFY") == "1",
-		MemWarnMB:              envDefault("MEM_WARN_MB", "24"),
-		EnvCheckCache:          envDefault("HOMENET_ENVCHECK_CACHE", DefaultEnvCheckCache),
+		MemWarnMB:              EnvOr("MEM_WARN_MB", "24"),
+		EnvCheckCache:          EnvOr("HOMENET_ENVCHECK_CACHE", DefaultEnvCheckCache),
 	}
 	return e
 }

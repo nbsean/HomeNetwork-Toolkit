@@ -8,8 +8,6 @@
 package compiler
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -95,8 +93,7 @@ func DetectMode(dir string) (mode Mode) {
 }
 
 func sha256Hex(b []byte) string {
-	s := sha256.Sum256(b)
-	return hex.EncodeToString(s[:])
+	return platform.SHA256Hex(b)
 }
 
 // SkeletonPath is the packaged skeleton location.

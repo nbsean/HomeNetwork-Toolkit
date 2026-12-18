@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 )
@@ -12,6 +13,7 @@ import (
 // A delay check can update health. It cannot select, release a pin or
 // reconfigure a proxy. Only an actual positive core result counts.
 func recoveryCheck(name string, get func(string) []byte) string {
+	started := time.Now()
 	raw := get(compiler.RecoveryDelayPath(name))
 	switch string(raw) {
 	case "timeout":
@@ -19,33 +21,50 @@ func recoveryCheck(name string, get func(string) []byte) string {
 	case "failed":
 		return "landing"
 	}
-	var d struct{ Delay int }
-	if json.Unmarshal(raw, &d) == nil && d.Delay > 0 {
+	if verifiedDelay(name, compiler.RecoveryProbeURL, raw, started, get) {
 		return "checked"
 	}
 	return "unconfirmed"
 }
 
+func positiveDelay(raw []byte) int {
+	var d struct{ Delay int }
+	if json.Unmarshal(raw, &d) != nil || d.Delay <= 0 {
+		return 0
+	}
+	return d.Delay
+}
+
+func verifiedDelay(name, url string, raw []byte, started time.Time, get func(string) []byte) bool {
+	delay := positiveDelay(raw)
+	if delay == 0 {
+		return false
+	}
+	// A positive HTTP timing can still have failed expected=204.
+	// Require the fresh result for this exact URL, not overall alive.
+	var after recoverySample
+	if readProxy(get, name, &after) == nil && after.Fixed == "" {
+		at, ms := after.result(url, false)
+		if ms == delay && !at.Before(started) && !at.After(time.Now()) {
+			return true
+		}
+	}
+	return false
+}
+
 // Resolve one verified hop on demand. Never guess a Smart member. A virtual
 // selection is sufficient only when all landings use the exact same front.
 func poolFront(idx *compiler.ReviewIndex, name string, get func(string) []byte) (string, bool) {
-	var p proxyStats
-	if readProxy(get, name, &p) != nil || p.Fixed != "" || !poolMatches(idx, name, &p) {
+	var p recoveryGroup
+	if readProxy(get, name, &p) != nil {
 		return "", false
 	}
-	switch strings.ToLower(p.Type) {
-	case "fallback", "urltest", "smart":
-	default:
+	choices := p.landingChoices(idx, name)
+	if len(choices) == 0 {
 		return "", false
 	}
-	if slices.Contains(p.All, p.Now) {
-		return idx.Fronts[p.Now], true
-	}
-	if !strings.EqualFold(p.Type, "smart") || !smartMarker(&p) {
-		return "", false
-	}
-	group := idx.Fronts[p.All[0]]
-	for _, n := range p.All[1:] {
+	group := idx.Fronts[choices[0]]
+	for _, n := range choices[1:] {
 		if idx.Fronts[n] != group {
 			return "", true
 		}
@@ -58,9 +77,6 @@ func poolFront(idx *compiler.ReviewIndex, name string, get func(string) []byte) 
 // dial through a Smart subscription with stale health, so try the pool
 // first and only revisit that subscription after a failed pool attempt.
 func checkDependency(idx *compiler.ReviewIndex, c mediaCandidate, get func(string) []byte) (string, bool) {
-	if len(idx.RecoveryFronts) == 0 {
-		return "", false
-	}
 	group, ok := poolFront(idx, c.member, get)
 	if !ok {
 		return "unconfirmed", true
@@ -70,9 +86,8 @@ func checkDependency(idx *compiler.ReviewIndex, c mediaCandidate, get func(strin
 		return "", false
 	}
 	read := func() string {
-		var f proxyStats
-		if readProxy(get, group, &f) != nil || !strings.EqualFold(f.Type, "fallback") ||
-			!slices.Equal(order, f.All) || !slices.Contains(order, f.Now) {
+		f := readFront(get, group, order)
+		if f == nil {
 			return ""
 		}
 		if f.Fixed != "" {
@@ -113,8 +128,7 @@ func checkDependency(idx *compiler.ReviewIndex, c mediaCandidate, get func(strin
 		return "unconfirmed", true
 	}
 	var fresh proxyStats
-	if readProxy(get, c.group, &fresh) != nil || !strings.EqualFold(fresh.Type, "fallback") || fresh.Fixed != "" ||
-		fresh.Now != c.selected || !slices.Equal(fresh.All, c.all) || read() != current {
+	if readProxy(get, c.group, &fresh) != nil || !fresh.unchangedFallback(c.selected, c.all) || read() != current {
 		return "unconfirmed", true
 	}
 	switch recoveryCheck(target, get) {

@@ -19,22 +19,44 @@ func activeRoutes(doc map[string]any) map[string]any {
 	return routes
 }
 
-var businessDefaults = map[string]string{
-	"downloads": "LOW_COST", "downloads_extra": "LOW_COST", "ms_cdn": "DIRECT_FIRST", "apple_cdn": "DIRECT_FIRST", "steam_cn": "DIRECT_FIRST",
+// Keep business-rule order, switch keys and default exits together.
+// The preview and emitted rules must agree about the inherited download exit.
+type businessPart struct{ key, provider, target string }
+
+const cdnPartCount = 3
+
+var businessParts = [...]businessPart{
+	{"ms_cdn", "sk_microsoft", "DIRECT_FIRST"},
+	{"apple_cdn", "sk_apple", "DIRECT_FIRST"},
+	{"steam_cn", "steam_cn", "DIRECT_FIRST"},
+	{"downloads", "sk_download", "LOW_COST"},
+	{"downloads_extra", "sk_download_extra", "LOW_COST"},
+}
+
+func (p businessPart) destination(parts map[string]any) string {
+	if v := asStr(parts[p.key]); v != "" {
+		return v
+	}
+	if p.key == "downloads_extra" {
+		if v := asStr(parts["downloads"]); v != "" {
+			return v
+		}
+	}
+	return p.target
 }
 
 // Runtime references only. No external list is copied into the package.
-var sukka = map[string][2]string{
-	"sk_download":       {"domain", "domainset/download"},
-	"sk_download_extra": {"classical", "non_ip/download"},
-	"sk_apple":          {"domain", "domainset/apple_cdn"},
-	"sk_microsoft":      {"classical", "non_ip/microsoft_cdn"},
-	"sk_reject":         {"domain", "domainset/reject"},
+var sukka = providerTable{
+	{"sk_download", "domain", "domainset/download"},
+	{"sk_download_extra", "classical", "non_ip/download"},
+	{"sk_apple", "domain", "domainset/apple_cdn"},
+	{"sk_microsoft", "classical", "non_ip/microsoft_cdn"},
+	{"sk_reject", "domain", "domainset/reject"},
 }
 
 // PublicProvider reports only names from the fixed catalog.
 func PublicProvider(key string) bool {
-	_, ok := sukka[key]
+	_, ok := sukka.lookup(key)
 	return ok || key == "steam_cn"
 }
 
@@ -56,42 +78,31 @@ func businessRules(rows []taggedRule, g, routes map[string]any) []taggedRule {
 		return fallback
 	}
 	out := make([]taggedRule, 0, len(rows)+10)
-	add := func(t uint8, id, target string) {
-		key := strings.TrimSuffix(id, "_domain")
-		switch id {
-		case "sk_microsoft":
-			key = "@ms_cdn"
-		case "sk_apple":
-			key = "@apple_cdn"
-		case "steam_cn":
-			key = "@steam_cn"
-		case "sk_download":
-			key = "@downloads"
-		case "sk_download_extra":
-			key = "@downloads_extra"
-		}
+	add := func(t uint8, id, key, target string) {
 		if off[key] != true {
 			out = append(out, taggedRule{t, "RULE-SET," + id + "," + target})
 		}
 	}
-	part := func(k string) string { return dest(parts, k, resolveRuleTarget(businessDefaults[k])) }
 	if g["sukka_reject"] == true && g["rule_profile"] != "minimal" && g["rule_profile"] != "no_adblock" {
-		add(segAdblock, "sk_reject", "REJECT")
+		add(segAdblock, "sk_reject", "sk_reject", "REJECT")
 	}
 	for _, id := range []string{"apple-update", "win-update"} {
 		if routes[id] != nil {
-			add(segDetail, id+"_domain", dest(routes, id, gCost))
+			add(segDetail, id+"_domain", id, dest(routes, id, gCost))
 		}
 	}
-	add(segCDN, "sk_microsoft", part("ms_cdn"))
-	add(segCDN, "sk_apple", part("apple_cdn"))
-	add(segCDN, "steam_cn", part("steam_cn"))
-	add(segCDN, "apple-cn_domain", dest(routes, "apple-cn", gDirect1st))
-	add(segFiles, "sk_download", part("downloads"))
-	add(segFiles, "sk_download_extra", dest(parts, "downloads_extra", part("downloads")))
+	// apple-cn remains between the CDN and file tiers, even if an entire
+	// tier is disabled. It belongs to the service catalog, not business_parts.
+	for _, p := range businessParts[:cdnPartCount] {
+		add(segCDN, p.provider, "@"+p.key, resolveRuleTarget(p.destination(parts)))
+	}
+	add(segCDN, "apple-cn_domain", "apple-cn", dest(routes, "apple-cn", gDirect1st))
+	for _, p := range businessParts[cdnPartCount:] {
+		add(segFiles, p.provider, "@"+p.key, resolveRuleTarget(p.destination(parts)))
+	}
 	for _, id := range []string{"apple-update", "win-update"} {
 		if routes[id] == nil {
-			add(segFiles, id+"_domain", gCost)
+			add(segFiles, id+"_domain", id, gCost)
 		}
 	}
 	for _, r := range rows {
@@ -133,7 +144,8 @@ func SourceMatches(doc map[string]any) map[int]SourceMatch {
 	}
 	targets := map[string]string{}
 	for _, r := range businessRules(nil, g, activeRoutes(doc)) {
-		if k := serviceID(r.text); sukka[k][0] != "" {
+		k := serviceID(r.text)
+		if _, ok := sukka.lookup(k); ok {
 			targets[k] = inspectTarget(ruleTarget(r.text))
 		}
 	}
@@ -148,8 +160,9 @@ func SourceMatches(doc map[string]any) map[int]SourceMatch {
 		if set.ref != "" || set.url == "" {
 			continue
 		}
-		for key, src := range sukka {
-			if set.url != sukkaBase+src[1]+".txt" {
+		for _, src := range sukka {
+			key := src.name
+			if set.url != sukkaBase+src.path+".txt" {
 				continue
 			}
 			to := targets[key]
@@ -157,7 +170,7 @@ func SourceMatches(doc map[string]any) map[int]SourceMatch {
 			switch {
 			case to == "":
 				why = "inactive"
-			case set.behavior != src[0] || set.format != "text" || r["no_resolve"] == true:
+			case set.behavior != src.behavior || set.format != "text" || r["no_resolve"] == true:
 				why = "format"
 			case r["target"] != to:
 				why = "target"
@@ -186,7 +199,7 @@ func sharedLine(r map[string]any, match SourceMatch) string {
 // Never claim user-supplied lists, arbitrary MRS files or traversal paths.
 func ManagedRuleURL(name string) string {
 	if id, ok := strings.CutSuffix(name, ".txt"); ok {
-		if v, found := sukka[id]; found {
+		if v, found := sukka.lookup(id); found {
 			return sukkaBase + v[1] + ".txt"
 		}
 	}

@@ -25,23 +25,23 @@ func compactServices(rules []taggedRule, routes map[string]any, pinned map[strin
 		if r.seg != segChosen && (r.seg < segDomesticApps || r.seg > segGeneral) {
 			continue
 		}
-		f := strings.Split(r.text, ",")
-		if len(f) < 3 {
+		kind, payload, target, ok := ruleFields(r.text)
+		if !ok {
 			continue
 		}
 		id := ""
 		switch {
-		case r.seg == segDomesticApps && (f[0] == "DOMAIN" || f[0] == "DOMAIN-SUFFIX"):
+		case r.seg == segDomesticApps && (kind == "DOMAIN" || kind == "DOMAIN-SUFFIX"):
 			id = "@domestic"
-		case r.seg == segAdblock && f[0] == "RULE-SET" && f[1] == "ads_domain":
+		case r.seg == segAdblock && kind == "RULE-SET" && payload == "ads_domain":
 			id = "@ads"
-		case f[0] == "RULE-SET" && strings.HasSuffix(f[1], "_domain") && !strings.HasPrefix(f[1], customSetPrefix):
-			id = strings.TrimSuffix(f[1], "_domain")
-		case r.seg == segGeneral && f[0] == "RULE-SET" && f[1] == "telegram_ip" && strings.HasSuffix(r.text, ",no-resolve"):
+		case kind == "RULE-SET" && strings.HasSuffix(payload, "_domain") && !strings.HasPrefix(payload, customSetPrefix):
+			id = strings.TrimSuffix(payload, "_domain")
+		case r.seg == segGeneral && kind == "RULE-SET" && payload == "telegram_ip" && strings.HasSuffix(r.text, ",no-resolve"):
 			// An IP-only rule cannot match a domain-only request without resolving it.
 			id = "@ip"
 		}
-		list[i] = match{id, f[2]}
+		list[i] = match{id, target}
 	}
 	out := rules[:0]
 	for i, current := range list {

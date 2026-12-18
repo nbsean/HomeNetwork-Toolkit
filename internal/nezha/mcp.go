@@ -84,15 +84,6 @@ func FailClass(err error) string {
 	return ""
 }
 
-// toolRequest builds one single-line compact tools/call envelope.
-func toolRequest(id int, tool string, args map[string]any) ([]byte, error) {
-	if args == nil {
-		args = map[string]any{}
-	}
-	return json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call",
-		"params": map[string]any{"name": tool, "arguments": args}})
-}
-
 // isStream reports an SSE / event-stream reply (never waited on).
 func isStream(r platform.RPCReply) bool {
 	b := bytes.TrimSpace(r.Body)
@@ -100,15 +91,38 @@ func isStream(r platform.RPCReply) bool {
 		bytes.HasPrefix(b, []byte("event:")) || bytes.HasPrefix(b, []byte("data:")) || bytes.HasPrefix(b, []byte("id:"))
 }
 
-// parseToolReply checks one HTTP reply and returns structuredContent.
-// Only a single application/json JSON-RPC document is accepted
-// (T-C V2-5: shared with the deploy client through parseResult).
-func parseToolReply(r platform.RPCReply, id int) (json.RawMessage, error) {
-	raw, err := parseResult(r, id)
+// Each caller binds its own transport and credentials. Only the JSON-RPC
+// envelope, response validation and failure classes are shared.
+type rpcSender func(body []byte) (platform.RPCReply, error)
+
+func (send rpcSender) request(id int, method string, params map[string]any) (json.RawMessage, error) {
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 	if err != nil {
-		return nil, err
+		return nil, fail(FailParse)
 	}
-	return toolResult(raw)
+	reply, err := send(body)
+	if err != nil {
+		return nil, fail(FailTransport)
+	}
+	return parseResult(reply, id)
+}
+
+func (send rpcSender) tool(id int, name string, args map[string]any, out any) error {
+	if args == nil {
+		args = map[string]any{}
+	}
+	raw, err := send.request(id, "tools/call", map[string]any{"name": name, "arguments": args})
+	if err != nil {
+		return err
+	}
+	sc, err := toolResult(raw)
+	if err != nil {
+		return err
+	}
+	if json.Unmarshal(sc, out) != nil {
+		return fail(FailParse)
+	}
+	return nil
 }
 
 // client issues the calls of one pull.
@@ -125,22 +139,23 @@ func (c *client) tool(ctx context.Context, name string, args map[string]any, out
 		return fail(FailTool)
 	}
 	c.next++
-	body, err := toolRequest(c.next, name, args)
-	if err != nil {
-		return fail(FailParse)
+	send := rpcSender(func(body []byte) (platform.RPCReply, error) {
+		return c.call(ctx, c.url, c.tok, body)
+	})
+	return send.tool(c.next, name, args, out)
+}
+
+type toolCall func(context.Context, string, map[string]any, any) error
+
+// readRemote requests one byte beyond the file's limit to detect truncation.
+// Use the caller's tool entry point so read-only policy remains in force.
+func readRemote(ctx context.Context, tool toolCall, id int, path string, limit int) ([]byte, string) {
+	var r fsReadResult
+	args := map[string]any{"server_id": id, "path": path, "length": limit + 1, "encoding": "utf8"}
+	if err := tool(ctx, "fs.read", args, &r); err != nil {
+		return nil, "fs_read_" + FailClass(err)
 	}
-	rep, err := c.call(ctx, c.url, c.tok, body)
-	if err != nil {
-		return fail(FailTransport)
-	}
-	sc, err := parseToolReply(rep, c.next)
-	if err != nil {
-		return err
-	}
-	if json.Unmarshal(sc, out) != nil {
-		return fail(FailParse)
-	}
-	return nil
+	return checkRead(r)
 }
 
 // allowedTools is the configured tool list intersected with the read-only
