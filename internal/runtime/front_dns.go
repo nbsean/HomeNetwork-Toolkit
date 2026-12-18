@@ -847,7 +847,7 @@ func retryClock(start, due int64) int64 {
 // Only two independent single-landings with opposite outage policies.
 func recoveryPair(idx *compiler.ReviewIndex, a, b string) bool {
 	order := idx.FastFronts[a]
-	return len(order) == 2 && order[0] == "REJECT" && idx.Paths[a]["REJECT"] == "REJECT" &&
+	return len(order) == 2 && order[0] == "REJECT" && declaredGuard(idx, a, "REJECT") &&
 		len(idx.FrontPools[a]) == 1 && directTail(idx, b) &&
 		idx.FrontPools[a][0] != idx.FrontPools[b][0] && order[1] != idx.FastFronts[b][0]
 }
@@ -881,7 +881,7 @@ func serialRecoveryPair(idx *compiler.ReviewIndex, a, b, x, y string, events map
 // or issue this check for a reject or standard-front policy.
 func directTail(idx *compiler.ReviewIndex, group string) bool {
 	order := idx.FastFronts[group]
-	return len(order) == 2 && order[1] == "DIRECT" && idx.Paths[group]["DIRECT"] == "DIRECT" &&
+	return len(order) == 2 && order[1] == "DIRECT" && declaredGuard(idx, group, "DIRECT") &&
 		(idx.Nodes[order[0]] != "" || idx.Subscriptions[order[0]] != "") && len(idx.FrontPools[group]) == 1
 }
 
@@ -1018,7 +1018,7 @@ func firstStallBefore(idx *compiler.ReviewIndex, a, b stallQuery) bool {
 		reject, bypass = bypass, reject
 	}
 	order := idx.FastFronts[reject]
-	if len(order) != 2 || order[0] != "REJECT" || idx.Paths[reject]["REJECT"] != "REJECT" ||
+	if len(order) != 2 || order[0] != "REJECT" || !declaredGuard(idx, reject, "REJECT") ||
 		!directTail(idx, bypass) || order[1] == idx.FastFronts[bypass][0] {
 		return false
 	}

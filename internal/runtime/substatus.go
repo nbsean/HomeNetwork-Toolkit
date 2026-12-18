@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 )
 
 // v2.1.3 subscription status: what the running core reports for every
@@ -33,11 +34,15 @@ type SubStatus struct {
 // ParseSubStatus reads the /providers/proxies body. ok is false when the
 // body is not the expected JSON object.
 func ParseSubStatus(body string) ([]SubStatus, bool) {
-	return parseSubs(body, "", nil, false)
+	return parseSubs(body, "", nil, nil)
 }
 
-func RegionalStatus(body string) ([]SubStatus, bool) {
-	return parseSubs(body, "", nil, true)
+// RegionalStatus is the read-only view. Missing lists never become zero counts.
+// Cache writes and single-provider refreshes still require a complete snapshot.
+func RegionalStatus(body string) (rows []SubStatus, incomplete []string, ok bool) {
+	rows, ok = parseSubs(body, "", nil, &incomplete)
+	sort.Strings(incomplete)
+	return rows, incomplete, ok && (len(rows) != 0 || len(incomplete) == 0)
 }
 
 var membershipSeed = maphash.MakeSeed()
@@ -50,7 +55,7 @@ type SubMembership struct {
 
 func SubSnapshot(body, sub string) (*SubStatus, SubMembership) {
 	members := SubMembership{map[uint64]int{}, true}
-	list, ok := parseSubs(body, sub, &members, false)
+	list, ok := parseSubs(body, sub, &members, nil)
 	if !ok || len(list) != 1 {
 		return nil, SubMembership{}
 	}
@@ -68,15 +73,18 @@ func (m SubMembership) Changes(next SubMembership) (added, removed int, ok bool)
 	}
 	return added, removed, true
 }
-func parseSubs(body, sub string, members *SubMembership, regional bool) ([]SubStatus, bool) {
+func parseSubs(body, sub string, members *SubMembership, incomplete *[]string) ([]SubStatus, bool) {
 	root, ok := decodeJSONObject(body)
 	if !ok {
 		return nil, false
 	}
-	provs, _ := root["providers"].(map[string]any)
+	provs, ok := root["providers"].(map[string]any)
+	if !ok {
+		return nil, false
+	}
 	out := []SubStatus{}
 	var filters map[string]*regexp.Regexp
-	if regional {
+	if incomplete != nil {
 		filters = compiler.RegionFilters()
 	}
 	for k, v := range provs {
@@ -85,12 +93,19 @@ func parseSubs(body, sub string, members *SubMembership, regional bool) ([]SubSt
 		}
 		m, _ := v.(map[string]any)
 		s := SubStatus{ID: strings.TrimPrefix(k, "sub_"), Upload: -1, Download: -1, Total: -1, Expire: -1}
+		if incomplete != nil && !intent.ValidID(s.ID) {
+			continue // unrelated provider, never expose a raw controller name
+		}
 		ps, validList := m["proxies"].([]any)
-		if members != nil && !validList {
-			members.valid = false
+		if !validList {
+			if incomplete == nil {
+				return nil, false
+			}
+			*incomplete = append(*incomplete, s.ID)
+			continue
 		}
 		s.Nodes = len(ps)
-		if regional && validList && len(ps) <= 20000 {
+		if incomplete != nil && len(ps) <= 20000 {
 			s.Regions = map[string][2]int{}
 			for code := range filters {
 				s.Regions[code] = [2]int{}

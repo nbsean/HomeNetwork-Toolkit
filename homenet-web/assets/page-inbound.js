@@ -363,6 +363,13 @@
   const manage = (action, device, args = {}) =>
     H.api.query('access_manage', {request: {action, device, ...args}}, {silent:true});
 
+  const accessHints={__proto__:null,
+    dedicated:'请为此接口单独设置入站和转发均拒绝的防火墙区域。',
+    exceptions:'请核对专用区域的额外放行、转发和端口映射。',
+    inactive:'防火墙区域尚未生效，请检查接口绑定和已加载的规则。',
+    identity:'无法确认接口身份，请检查 WireGuard 配置。',
+    no_peers:'请先配置 WireGuard 对端。',
+    overlap:'隧道地址与内网网段重叠，请检查地址分配。'};
   function openSetup(info) {
     const managed = info.managed || {}, all = [...(info.available || []), ...Object.keys(managed)];
     if (!all.length) return;
@@ -414,7 +421,7 @@
           const p = await manage('preview', device);
           if (!plan.isConnected || version !== ticket) return;
           if (!p.ready) {
-            plan.textContent = ({zone:'请先配置独立且默认拒绝入站和转发的防火墙区域，并确认没有额外放行。',
+            plan.textContent = accessHints[p.detail] || ({zone:'请先配置独立且默认拒绝入站和转发的防火墙区域，并确认没有额外放行。',
               lan:'请检查 LAN 接口和地址。', peers:'仅支持独立的 IPv4 对端，每台设备使用唯一的 /32 地址。',
               route:'请检查 TUN、Fake-IP 和路由是否就绪。',tools:'请检查防火墙工具和接管服务。'})[p.reason] || '未通过预检';
             return;
@@ -449,7 +456,7 @@
     try {
       const v = await manage('diagnose', p.device, {peer:p.peer});
       const kind = ({direct:'直连',proxy:'策略节点',mixed:'直连和策略节点',idle:'暂无活跃回包'})[v.exit] || '未知';
-      const hint=!v.isolated?'请检查专用防火墙区域。':!v.verified?'接管规则待复核，请检查接口及分流服务。':
+      const hint=!v.isolated?accessHints[v.detail]||'请检查专用防火墙区域。':!v.verified?'接管规则待复核，请检查接口及分流服务。':
         !v.dns?'请检查 DNS 的 TCP 和 UDP 监听。':v.handshake<0?'客户端尚未握手，请检查隧道连接。':'';
       target.innerHTML = (hint?'<p class="notice amber">'+hint+'</p>':'')+'<div class="item-meta">最近握手 · ' + (v.handshake >= 0 ? Math.round(v.handshake) + ' s' : '暂无记录') +
         '<br>DNS 双协议监听 · ' + (v.dns ? '已核验' : '待检查') + '<br>DNS 接管与管理口隔离 · ' + (v.verified ? '规则已核验' : '待检查') +

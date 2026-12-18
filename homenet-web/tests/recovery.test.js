@@ -12,7 +12,7 @@ const scripts = ['review.js', 'page-routes.js'].map(f => new vm.Script(source(f)
 async function diagnose(health) {
   const calls = [], root = {isConnected:true}, copy = {};
   const saved = {
-    general:{}, front_groups:[{id:'f',label:'Local front'}], self_nodes:[{id:'n',label:'Local node'}],
+    general:{}, exit_groups:[{id:'music',label:'Music',fast_recovery:true}], front_groups:[{id:'f',label:'Local front'}], self_nodes:[{id:'n',label:'Local node'}],
     self_pools:[{id:'p',label:'Local pool',nodes:['n']}]
   };
   const ui = {
@@ -106,4 +106,16 @@ test('shared landing evidence uses the saved pool label and ignores unknown refe
   assert.match(html,/落地池 Local pool/);
   assert.match(html,/疑似断流/);
   assert.doesNotMatch(html,/private|复测未通过/);
+});
+
+test('recovery of opted-in exits separates resource limits, exhausted evidence and traffic',async()=>{
+  const route={media:{'exit:music':['pool:p']},switches:{'exit:music':{to:'pool:p',from:'REJECT',at:1}},traffic:{}};
+  const mem=await diagnose({...route,observation_limit:'memory'});
+  assert.match(mem,/内存保护中/);
+  assert.doesNotMatch(mem,/等待业务回包/);
+  assert.match(await diagnose({...route,observation_limit:'table'}),/采样上限/);
+  assert.match(await diagnose(route),/Music.*等待业务回包/);
+  assert.match(await diagnose({...route,recovery:{'exit:music':{attempts:4}}}),/等待内核新记录/);
+  assert.doesNotMatch(await diagnose({...route,pins:{'exit:music':'fixed'}}),/等待业务回包/);
+  assert.doesNotMatch(await diagnose({...route,observation_limit:'private-data'}),/private-data/);
 });

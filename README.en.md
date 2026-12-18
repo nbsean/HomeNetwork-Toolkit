@@ -16,7 +16,7 @@
 
 <!-- release:version -->
 
-**v4.7.0** · [Feature availability](docs/homenet-web.md#feature-versions)
+**v4.8.0** · [Feature availability](docs/homenet-web.md#feature-versions)
 
 <!-- /release:version -->
 
@@ -95,9 +95,9 @@ Download the prebuilt IPKs (with `sha256sums`) for your architecture from [GitHu
 ```sh
 # Check your router architecture first
 opkg print-architecture
-opkg install ./homenet_4.7.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.7.0-1_all.ipk \
-  ./luci-app-homenet_4.7.0-1_all.ipk
+opkg install ./homenet_4.8.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.8.0-1_all.ipk \
+  ./luci-app-homenet_4.8.0-1_all.ipk
 ```
 
 <!-- /release:install -->
@@ -108,7 +108,7 @@ opkg install ./homenet_4.7.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # preview resolved version, arch, and package URLs
-> sh install-openwrt.sh             # install (optional: --version v4.7.0 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
+> sh install-openwrt.sh             # install (optional: --version v4.8.0 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
 > ```
 
 For releases that include the optional dedicated WireGuard component, add `--with-access`. The installer upgrades an existing access package automatically. Installation alone does not take over any interface.
@@ -251,6 +251,8 @@ flowchart TD
 ## 🔄 Upgrading
 
 > [!WARNING]
+> For [standalone backups and offline upgrades](docs/getting-started.md#独立备份和离线续装), use `--backup-only` or `--offline`. Keep the original resume digest separately. Run `--check-only` for local checks and add `--check-network` for a one-time DNS and HTTPS check.
+>
 > Use the [protected upgrade](docs/getting-started.md#受保护升级) to check space and keep a recovery copy. With `opkg install`, upgrade all installed components together and **never** use `--force-*` flags.
 
 - With the weak network preset, fast recovery now takes effect for high-quality IP and AI groups that already opted in. Other groups stay off. Existing fallback and reject settings are preserved.

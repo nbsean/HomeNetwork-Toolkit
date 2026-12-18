@@ -129,7 +129,7 @@ function statusBody() {
     data_refresh: { scheduled: true, last: scn.refreshFail ? { at: '2026-12-06T03:12:00Z', geo: 'failed', lgbm: 'skipped', pid_same: true, reason: 'download_failed' } : null }
   });
   if (scn.contract_max) s.contract_max = scn.contract_max;
-  if (scn.caps) s.capabilities = JSON.parse(JSON.stringify(CAPS));
+  if (scn.caps) s.capabilities = {...CAPS, exit_recovery: !!scn.exitRecovery};
   if (scn.caps && scn.noAdopt) { delete s.capabilities.adopt; delete s.capabilities.rule_sets; }
   return s;
 }
@@ -239,12 +239,19 @@ const STUB_FORMS = {
 };
 function subStatus() {
   if (scn.subStatus === 'down') return { available: false, reason: 'controller_unreachable', subs: [], at: NOW };
+  if (scn.subStatus === 'invalid') return { available: false, reason: 'invalid_provider', subs: [], at: NOW };
+  if (scn.subStatus === 'both') return { available: false, reason: 'invalid_provider', incomplete: ['s1','s2'], subs: [], at: NOW };
   const day = 86400, now = Math.floor(Date.parse('2026-12-06T14:05:00Z') / 1000), G = 1073741824;
-  return { available: true, at: NOW, subs: [
+  const result = { available: true, at: NOW, subs: [
     { id: 's1', regions:{JP:[9,10],HK:[40,44],DE:[0,0],GB:[0,2]}, nodes: subUpdated.s1 ? 92 : 90, alive: subUpdated.s1 ? 85 : 80, updated_at: subUpdated.s1 || '2026-12-06T14:02:15Z',
       upload: 432785225, download: 12630609039, total: 1000 * G, expire: now + 120 * day },
     { id: 's2', nodes: 117, alive: 114, updated_at: '2026-12-05T12:09:03Z', upload: 0, download: 236 * G, total: 250 * G, expire: now + 5 * day }
   ] };
+  if (scn.subStatus === 'partial') {
+    result.incomplete = ['s2'];
+    result.subs.pop();
+  }
+  return result;
 }
 
 function taskStatus(p) {
@@ -433,7 +440,7 @@ function homenet(method, p) {
       const q=p.request;
       if (!scn.wgDemo) return biz(method,'E_VALIDATION');
       if (q.action==='list') return env(method,{available:scn.guard?[]:['wg_home'],managed:scn.guard?{wg_home:'v1'}:{}});
-      if (q.action==='preview') return env(method,scn.zoneError?{ready:false,reason:'zone'}:{ready:true,peers:2,fw4:true,zone:'wg_safe',lan:'br-lan',rules:37,revision:'v1'});
+      if (q.action==='preview') return env(method,scn.zoneError?{ready:false,reason:'zone',detail:scn.zoneDetail}:{ready:true,peers:2,fw4:true,zone:'wg_safe',lan:'br-lan',rules:37,revision:'v1'});
       if (q.action==='stale') return env(method,{count:scn.stalePeers?1:0,revision:'v1',peers:scn.stalePeers?[{peer:'10.2.3.8',label:'Old tablet',reason:'replaced'}]:[]});
       if(q.action==='prune')return scn.failPrune?biz(method,'E_CONFLICT'):env(method,{removed:1});
       if(q.action==='hosts'&&scn.failHosts){scn.failHosts=false;return biz(method,'E_VALIDATION');}
@@ -569,7 +576,7 @@ function json(res, obj) {
   res.end(JSON.stringify(obj));
 }
 
-http.createServer(async (req, res) => {
+const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://' + HOST);
   if (url.pathname === '/__ctl/health') return json(res, { ok: true });
   if (url.pathname === '/__ctl/state') return json(res, { counts: counts, sessions: sessions.size, adoptConfirm: lastAdoptConfirm, lastApply: lastApplyParams });
@@ -630,4 +637,8 @@ http.createServer(async (req, res) => {
   if (!/^[a-z][a-z-]*\.(html|js|css)$/.test(rel) || !fs.existsSync(path.join(WWW, rel))) { res.writeHead(404); return res.end('not found'); }
   res.writeHead(200, { 'Content-Type': TYPES[path.extname(rel)], 'Cache-Control': 'no-store' });
   res.end(fs.readFileSync(path.join(WWW, rel)));
-}).listen(PORT, HOST);
+});
+
+// The standalone entry point is also used for docs and contract tests.
+if (require.main === module) server.listen(PORT, HOST);
+module.exports = server;

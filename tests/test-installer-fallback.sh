@@ -18,13 +18,16 @@ sed -e 's|"${member#.}"|"$FIXTURE/root${member#.}"|' \
     -e 's|(cd / && sha256sum|(cd "$FIXTURE/root" \&\& sha256sum|g' \
     -e 's|-C / "\$@"|-C "$FIXTURE/root" "$@"|' \
     -e 's|-s /etc/homenet/access.json|-s "$FIXTURE/root/etc/homenet/access.json"|' \
+    -e 's|/proc/meminfo|"$FIXTURE/meminfo"|' \
+    -e 's|^  sleep 2$|  :|' \
     -e '/^record_phase checking-files$/a\
 if [ "$MODE" = stop_files ]; then exit 93; fi' \
     -e '/^record_phase checking-services$/a\
 if [ "$MODE" = stop_services ]; then exit 93; fi' \
     -e 's|df -k "\$mount"|"$FIXTURE/bin/df" -k "$mount"|' "$installer" > "$work/install"
 installer="$work/install"
-mkdir -p "$work/root/etc/config" "$work/root/usr/libexec/rpcd" "$work/data/usr/libexec/rpcd" "$work/data/etc/config"
+echo 'MemAvailable: 65536 kB' > "$work/meminfo"
+mkdir -p "$work/root/etc/config" "$work/root/etc/homenet" "$work/root/usr/libexec/rpcd" "$work/data/usr/libexec/rpcd" "$work/data/etc/config"
 echo customized > "$work/root/etc/config/homenet_web"
 ln -s /usr/bin/homenet "$work/data/usr/libexec/rpcd/homenet"
 echo default > "$work/data/etc/config/homenet_web"
@@ -36,6 +39,11 @@ fi
 for name in homenet_9.8.7-1_x86_64 homenet-web_9.8.7-1_all luci-app-homenet_9.8.7-1_all homenet-access_9.8.7-1_x86_64; do
   file=${name%%_*}
   printf 'Package: %s\nVersion: 9.8.7-1\nArchitecture: %s\nInstalled-Size: 4096\n' "$file" "${name#*_*_}" > "$work/control"
+  case "$file" in
+    homenet-web) echo 'Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 4.0.0)' >> "$work/control" ;;
+    luci-app-homenet) echo 'Depends: luci-base, rpcd, homenet (>= 4.0.0)' >> "$work/control" ;;
+    homenet-access) echo 'Depends: wireguard-tools, ip-full' >> "$work/control" ;;
+  esac
   tar -czf "$work/control.tar.gz" -C "$work" ./control
   echo "$name" > "$work/data/usr/$file"
   set -- "./usr/$file" ./etc/config/homenet_web
@@ -75,23 +83,47 @@ set -eu
 case "$1" in
   print-architecture) echo 'arch x86_64 10' ;;
   compare-versions) [ "$2" = 9.8.6-1 ] && [ "$3" = '<' ] && [ "$4" = 9.8.7-1 ] ;;
-  --noaction) [ "$2" = install ]; [ "$MODE" != blocked ] ;;
+  --noaction)
+    [ "$2" = install ]
+    if [ -e "$FIXTURE/offline" ]; then echo preflight >> "$FIXTURE/events"; fi
+    if [ -e "$FIXTURE/change-at-preflight" ]; then echo added > "$FIXTURE/root/etc/homenet/intent.json"; fi
+    [ "$MODE" != blocked ] ;;
   status)
-    if [ "$2" = homenet-access ] && [ "$MODE" = upgrade ];then echo 'Status: install user installed';fi
-    if grep -qx installed "$FIXTURE/events";then echo 'Version: 9.8.7-1';if [ "$2" != homenet-access ];then echo 'Status: install user installed';fi;exit 0;fi
+    case "$2" in
+      luci-base|uhttpd|uhttpd-mod-ubus|rpcd|wireguard-tools|ip-full)
+        if [ "$MODE:$2" != offline_dep:rpcd ]; then echo 'Status: install user installed'; fi
+        exit 0 ;;
+    esac
+    if grep -qx installed "$FIXTURE/events" || { [ "$2" = homenet-web ] && [ -e "$FIXTURE/web-installed" ]; }; then
+      if [ "$2" = homenet-access ] && ! grep -qx installed-access "$FIXTURE/events"; then exit 0; fi
+      echo 'Version: 9.8.7-1'
+      if [ -f "$FIXTURE/unpacked-$2" ]; then echo 'Status: install user unpacked'
+      else echo 'Status: install user installed'; fi
+      exit 0
+    fi
     case "$MODE" in
       newer) echo 'Version: 9.8.7-2' ;;
-      upgrade) echo 'Version: 9.8.6-1' ;;
+      upgrade) echo 'Version: 9.8.6-1'; echo 'Status: install user installed' ;;
+      offline_old|offline_full)
+        if [ "$2" != homenet-access ] || [ "$MODE" = offline_full ]; then
+          echo 'Version: 9.8.6-1'; echo 'Status: install user installed'
+        fi ;;
+      backup_fetch)
+        if [ "$2" != homenet-access ]; then echo 'Version: 9.8.7-1'; echo 'Status: install user installed'; fi ;;
       local_ok|local_hash|local_bytes|protected|stop_files|stop_services|after_backup|oldbad|installfail|same|stale|badlink) echo 'Version: 9.8.7-1' ;;
     esac ;;
   install)
     shift
     if [ "$MODE" = installfail ];then echo failed-install >> "$FIXTURE/events";exit 1;fi
     case "$MODE" in
-      upgrade|access) [ "$#" = 4 ] ;;
+      upgrade|access|offline_full) [ "$#" = 4 ] ;;
+      offline_minimal) [ "$#" = 2 ] ;;
       *) [ "$#" = 3 ] ;;
     esac
-    for pkg do cmp "$pkg" "$FIXTURE/assets/${pkg##*/}"; done
+    for pkg do
+      cmp "$pkg" "$FIXTURE/assets/${pkg##*/}"
+      case "$pkg" in homenet-access_*) echo installed-access >> "$FIXTURE/events" ;; esac
+    done
     if [ "$MODE" = skipped ];then echo stale > "$FIXTURE/root/usr/homenet";fi
     echo installed >> "$FIXTURE/events" ;;
   *) exit 1 ;;
@@ -104,6 +136,7 @@ done
 cat > "$work/bin/curl" <<'EOF'
 #!/bin/sh
 set -eu
+if [ -e "$FIXTURE/offline" ]; then echo network >> "$FIXTURE/events"; exit 97; fi
 route=direct
 if [ -n "${HTTPS_PROXY:-}" ]; then route=environment; fi
 while [ "$#" -gt 0 ]; do
@@ -282,3 +315,254 @@ grep -qx installed "$work/events"
 echo damaged >> "$dir/homenet_9.8.7-1_x86_64.ipk"
 expect_refusal
 echo 'resume passed'
+
+# Model two independently pinned releases without downloading anything.
+# Old payload bytes match the installed fixtures, the package versions differ.
+rewrite_ipk() (
+  cd "$work" || exit 1
+  tar -xzOf "assets/$1" ./control.tar.gz | tar -xzO ./control | sed "$2" > control
+  tar -czf control.tar.gz ./control
+  tar -xzOf "assets/$1" ./data.tar.gz > data.tar.gz
+  tar -czf "$3" ./control.tar.gz ./data.tar.gz
+)
+mkdir "$work/old" "$work/backup" "$work/prepare"
+for src in "$work"/assets/*.ipk; do
+  rewrite_ipk "${src##*/}" 's/9.8.7-1/9.8.6-1/' "$work/old/$(basename "$src" | sed 's/9.8.7-1/9.8.6-1/')"
+done
+(cd "$work/old" && sha256sum *.ipk > sha256sums)
+oldpin=$(sha256sum "$work/old/sha256sums"); oldpin=${oldpin%% *}
+targetpin=${forward%% *}
+MODE=backup_fetch
+: > "$work/events"
+sh "$installer" --backup-only "$work/backup" > "$work/log" 2>&1
+[ "$(grep -c '^direct ' "$work/events")" = 4 ]
+if grep -Eq 'latest|installed|homenet-access' "$work/events"; then exit 1; fi
+grep -q '^Backup SHA256: ' "$work/log"
+echo 'standalone backup of installed release only passed'
+
+# All remaining scenarios must stay offline, including failed preflight.
+touch "$work/offline"
+: > "$work/events"
+no_network() {
+  [ -z "$(ls -A "$TMPDIR")" ]
+  if grep -qx network "$work/events"; then echo 'unexpected asset download'; exit 1; fi
+}
+refuse_offline() {
+  if sh "$installer" "$@" > "$work/log" 2>&1; then echo 'unexpected offline success'; exit 1; fi
+  if grep -qx installed "$work/events"; then echo 'unexpected package write'; exit 1; fi
+  no_network
+}
+MODE=offline_full
+sh "$installer" --backup-only "$work/backup" --previous "$work/old" "$oldpin" > "$work/log" 2>&1
+backup=$(sed -n 's/^Recovery directory: //p' "$work/log")
+backup_pin=$(sed -n 's/^Backup SHA256: //p' "$work/log")
+[ "${#backup_pin}" = 64 ] && [ -n "$backup" ] && [ ! -f "$backup/target.sha256" ] || exit 1
+[ ! -s "$work/events" ]
+(cd "$backup" && test -s config.tgz && test -f homenet-access_9.8.6-1_x86_64.ipk && sha256sum -c sha256sums >/dev/null)
+refuse_offline --backup-only "$work/backup" --previous "$work/old" "$targetpin"
+mkdir -p "$work/root/usr/lib/opkg/info"
+touch "$work/root/usr/lib/opkg/info/homenet.postinst"
+refuse_offline --backup-only "$work/backup" --previous "$work/old" "$oldpin"
+grep -q 'does not match installed homenet' "$work/log"
+rm "$work/root/usr/lib/opkg/info/homenet.postinst"
+refuse_offline --backup-only "$work/backup" --version v9.8.7
+refuse_offline --backup-only "$work/backup" --protect "$work/prepare"
+set -- --version v9.8.7 --offline "$work/assets" "$targetpin"
+refuse_offline "$@" --resume "$backup" "$backup_pin"
+refuse_offline "$@" --proxy openclash
+refuse_offline "$@" --protect "$work/prepare"
+refuse_offline "$@" --prepare-only
+refuse_offline --offline "$work/assets" "$targetpin"
+refuse_offline --version v9.8.7 --offline "$work/assets" "$oldpin"
+echo 'pinned standalone backup and option guards passed'
+
+MODE=offline_old
+sh "$installer" "$@" --protect "$work/prepare" --previous "$backup" "$backup_pin" --prepare-only > "$work/log" 2>&1
+dir=$(sed -n 's/^Recovery directory: //p' "$work/log")
+pin=$(sed -n 's/^Resume SHA256: //p' "$work/log")
+[ "${#pin}" = 64 ] && [ -n "$dir" ] && [ "$(cat "$work/events")" = preflight ] || exit 1
+(cd "$dir" && grep -qx prepared phase && test -s target.sha256 && sha256sum -c sha256sums >/dev/null)
+refuse_offline "$@" --resume "$dir" "$pin" --no-luci
+refuse_offline "$@" --resume "$dir" "$pin" --forward "$targetpin"
+echo changed > "$work/root/etc/config/homenet_web"
+refuse_offline "$@" --resume "$dir" "$pin"
+rm "$work/root/etc/config/homenet_web"
+refuse_offline "$@" --resume "$dir" "$pin"
+ln -s "$work/absent" "$work/root/etc/config/homenet_web"
+refuse_offline "$@" --resume "$dir" "$pin"
+rm "$work/root/etc/config/homenet_web"
+echo customized > "$work/root/etc/config/homenet_web"
+for added in intent.json access.json secrets.yaml; do
+  echo added > "$work/root/etc/homenet/$added"
+  refuse_offline "$@" --resume "$dir" "$pin"
+  grep -q 'configuration mismatch' "$work/log"
+  rm "$work/root/etc/homenet/$added"
+done
+touch "$work/change-at-preflight"
+refuse_offline "$@" --resume "$dir" "$pin"
+grep -q 'live settings changed' "$work/log"
+rm "$work/change-at-preflight" "$work/root/etc/homenet/intent.json"
+echo 'resume checks for added, deleted, replaced and preflight-changed configuration passed'
+MODE=stop_services
+resume --offline "$work/assets" "$targetpin" && exit 1 || [ "$?" = 93 ]
+grep -qx checking-services "$dir/phase"
+MODE=resume
+resume --offline "$work/assets" "$targetpin"
+grep -qx verified "$dir/phase"
+sh "$installer" "$@" > "$work/log" 2>&1
+[ "$(grep -c '^installed$' "$work/events")" = 1 ]
+grep -q 'already installed' "$work/log"
+no_network
+echo 'offline preparation, interrupted resume and idempotent recheck passed'
+
+# Empty v4.7-style configuration snapshots pin four absences. When only
+# Web was installed, the exact default in the verified Web IPK is allowed.
+: > "$work/events"
+MODE=offline_old
+rm "$work/root/etc/config/homenet_web"
+sh "$installer" "$@" --protect "$work/prepare" --previous "$backup" "$backup_pin" --prepare-only > "$work/log" 2>&1
+dir=$(sed -n 's/^Recovery directory: //p' "$work/log")
+pin=$(sed -n 's/^Resume SHA256: //p' "$work/log")
+[ ! -e "$dir/config.sha256" ]
+echo default > "$work/root/etc/config/homenet_web"
+refuse_offline "$@" --resume "$dir" "$pin"
+touch "$work/web-installed"
+echo custom > "$work/root/etc/config/homenet_web"
+refuse_offline "$@" --resume "$dir" "$pin"
+grep -q 'live settings changed' "$work/log"
+echo default > "$work/root/etc/config/homenet_web"
+resume --offline "$work/assets" "$targetpin"
+grep -qx verified "$dir/phase"
+rm "$work/web-installed"
+echo customized > "$work/root/etc/config/homenet_web"
+no_network
+echo 'empty snapshot and interrupted Web package default checks passed'
+
+# A successful package manager exit and matching versions alone cannot
+# finish the upgrade. Each selected component must actually be installed.
+: > "$work/events"
+MODE=offline_full
+sh "$installer" "$@" --protect "$work/prepare" --previous "$backup" "$backup_pin" --prepare-only > "$work/log" 2>&1
+dir=$(sed -n 's/^Recovery directory: //p' "$work/log")
+pin=$(sed -n 's/^Resume SHA256: //p' "$work/log")
+installs=0
+for pkg in homenet homenet-web luci-app-homenet homenet-access; do
+  touch "$work/unpacked-$pkg"
+  if resume --with-access --offline "$work/assets" "$targetpin"; then echo 'unconfigured component accepted'; exit 1; fi
+  grep -q 'post-install verification failed at package-versions' "$work/log"
+  grep -qx checking-services "$dir/phase"
+  installs=$((installs+1))
+  [ "$(grep -cx installed "$work/events")" = "$installs" ]
+  rm "$work/unpacked-$pkg"
+done
+resume --with-access --offline "$work/assets" "$targetpin"
+[ "$(grep -cx installed "$work/events")" = "$installs" ]
+grep -qx verified "$dir/phase"
+no_network
+echo 'all four component install states and manual recovery without redundant writes passed'
+
+: > "$work/events"
+MODE=offline_minimal
+sh "$installer" "$@" --no-luci > "$work/log" 2>&1
+grep -qx installed "$work/events"
+no_network
+: > "$work/events"
+MODE=offline_old
+sh "$installer" "$@" --protect "$work/prepare" --previous "$backup" "$backup_pin" > "$work/log" 2>&1
+grep -qx installed "$work/events"
+no_network
+echo 'offline minimal installation and protected upgrade passed'
+
+: > "$work/events"
+sh "$installer" --version v9.8.6 --offline "$work/old" "$oldpin" \
+  --protect "$work/prepare" --previous "$backup" "$backup_pin" --prepare-only > "$work/log" 2>&1
+dir=$(sed -n 's/^Recovery directory: //p' "$work/log")
+pin=$(sed -n 's/^Resume SHA256: //p' "$work/log")
+refuse_offline "$@" --resume "$dir" "$pin" --forward "$oldpin"
+refuse_offline "$@" --resume "$dir" "$pin" --forward "$targetpin" --no-luci
+sh "$installer" "$@" --resume "$dir" "$pin" --forward "$targetpin" > "$work/log" 2>&1
+grep -qx installed "$work/events"
+grep -qx verified "$dir/phase"
+no_network
+echo 'offline repair to strictly newer pinned release passed'
+
+: > "$work/events"
+for MODE in offline_dep tight newer blocked; do refuse_offline "$@"; done
+echo 'MemAvailable: 24575 kB' > "$work/meminfo"
+MODE=direct
+refuse_offline "$@"
+grep -q 'less than 24 MiB' "$work/log"
+echo 'MemAvailable: 24576 kB' > "$work/meminfo"
+refuse_offline "$@"
+grep -q 'insufficient memory to stage' "$work/log"
+echo 'MemAvailable: 65536 kB' > "$work/meminfo"
+copy="$work/changed"
+cp -R "$work/assets" "$copy"
+file=homenet_9.8.7-1_x86_64.ipk
+rm "$copy/$file"
+refuse_offline --version v9.8.7 --offline "$copy" "$targetpin"
+ln -s "$work/assets/$file" "$copy/$file"
+refuse_offline --version v9.8.7 --offline "$copy" "$targetpin"
+rm "$copy/$file"
+echo broken > "$copy/$file"
+refuse_offline --version v9.8.7 --offline "$copy" "$targetpin"
+for edit in 's/x86_64/other/' 's/9.8.7-1/9.8.6-1/' 's/Package: homenet/Package: other/'; do
+  rewrite_ipk "$file" "$edit" "$copy/$file"
+  (cd "$copy" && sha256sum *.ipk > sha256sums)
+  changed=$(sha256sum "$copy/sha256sums")
+  refuse_offline --version v9.8.7 --offline "$copy" "${changed%% *}"
+  grep -q 'offline metadata' "$work/log"
+done
+echo 'offline dependency, resource, version, integrity and metadata guards passed'
+
+# A diagnostic must never enter the package/download path, even after failure.
+cat > "$work/bin/opkg" <<'EOF'
+#!/bin/sh
+[ "$*" = 'status homenet' ] || { touch "$FIXTURE/unexpected"; exit 1; }
+printf '%s\n' 'Version: 9.8.7-1' 'Status: install ok installed'
+EOF
+cat > "$work/bin/uci" <<'EOF'
+#!/bin/sh
+echo 0
+EOF
+cat > "$work/bin/ubus" <<'EOF'
+#!/bin/sh
+case "$3" in
+  status) echo status ;;
+  network_review) echo "$4" >> "$FIXTURE/requests"; echo review ;;
+  *) touch "$FIXTURE/unexpected"; exit 1 ;;
+esac
+EOF
+cat > "$work/bin/jsonfilter" <<'EOF'
+#!/bin/sh
+cat >/dev/null
+case "$2" in
+  '@.homenet_version') echo '9.8.7-1' ;;
+  '@.runtime.state') echo running ;;
+  '@.config.loaded_state') echo "$LOADED" ;;
+  '@.ok') echo true ;;
+  '@.dns.result') echo "$DNS_RESULT" ;;
+  '@.http') echo "$HTTP_RESULT" ;;
+  *) exit 1 ;;
+esac
+EOF
+cat > "$work/bin/curl" <<'EOF'
+#!/bin/sh
+touch "$FIXTURE/unexpected"
+exit 1
+EOF
+export LOADED=loaded DNS_RESULT=resolved HTTP_RESULT=204
+sh "$installer" --check-only > "$work/log"
+grep -q 'not requested' "$work/log"
+if sh "$installer" --check-only --version latest >/dev/null 2>&1; then exit 1; fi
+if LOADED=unknown sh "$installer" --check-only --check-network > "$work/log"; then exit 1; fi
+[ ! -e "$work/requests" ]
+sh "$installer" --check-only --check-network > "$work/log"
+grep -q 'HTTP 204' "$work/log"
+if HTTP_RESULT=403 sh "$installer" --check-only --check-network > "$work/log"; then exit 1; fi
+grep -q 'DNS: resolved' "$work/log"
+if DNS_RESULT=no_answer sh "$installer" --check-only --check-network > "$work/log"; then exit 1; fi
+grep -q 'DNS: not confirmed' "$work/log"
+grep -q 'HTTP 204' "$work/log"
+[ "$(wc -l < "$work/requests")" -eq 6 ] && [ ! -e "$work/unexpected" ] || exit 1
+echo 'standalone checks: explicit network opt-in and independent DNS and HTTPS results passed'

@@ -41,6 +41,21 @@ func TestParseSubStatus(t *testing.T) {
 	}
 }
 
+func TestSubscriptionMissingListsAndExpiry(t *testing.T) {
+	for _, body := range []string{`{}`, `{"providers":null}`, `{"providers":[]}`, `{"providers":{"sub_x":{}}}`, `{"providers":{"sub_x":{"proxies":null}}}`} {
+		if _, _, ok := RegionalStatus(body); ok || SubNodeCounts(body) != nil {
+			t.Fatal("missing list reported as a successful empty refresh", body)
+		}
+	}
+	if rows, _, ok := RegionalStatus(`{"providers":{}}`); !ok || len(rows) != 0 {
+		t.Fatal("valid empty provider map rejected")
+	}
+	rows, _, ok := RegionalStatus(`{"providers":{"sub_a":{"proxies":[]},"sub_b":{"subscriptionInfo":{"Expire":0},"proxies":[]}}}`)
+	if !ok || len(rows) != 2 || rows[0].Expire != -1 || rows[1].Expire != 0 {
+		t.Fatal("missing expiry and explicit no-expiry must remain distinct", rows)
+	}
+}
+
 func TestMembershipChangesAreCountsOnly(t *testing.T) {
 	snap := func(nodes string) SubMembership {
 		_, s := SubSnapshot(`{"providers":{"sub_x":{"proxies":[`+nodes+`]}}}`, "x")
@@ -59,9 +74,26 @@ func TestMembershipChangesAreCountsOnly(t *testing.T) {
 	}
 }
 
+func TestMixedProvidersAreIsolatedOnlyForDisplay(t *testing.T) {
+	body := `{"providers":{"sub_z":{},"sub_empty":{"proxies":[]},"sub_ok":{"proxies":[{"name":"JP","alive":true}]},"sub_b":{"proxies":null}}}`
+	rows, incomplete, ok := RegionalStatus(body)
+	if !ok || len(rows) != 2 || rows[0].Nodes != 0 || rows[1].Alive != 1 || strings.Join(incomplete, ",") != "b,z" {
+		t.Fatal("partial snapshot was not clearly marked")
+	}
+	if _, ok := ParseSubStatus(body); ok || SubNodeCounts(body) != nil {
+		t.Fatal("partial snapshot must not authorize cache writes")
+	}
+	if s, _ := SubSnapshot(body, "b"); s != nil {
+		t.Fatal("broken provider passed single-provider validation")
+	}
+	if s, _ := SubSnapshot(body, "ok"); s == nil || s.Nodes != 1 {
+		t.Fatal("valid provider suppressed by unrelated failure")
+	}
+}
+
 func TestRegionalStatus(t *testing.T) {
 	body := `{"providers":{"sub_a":{"proxies":[{"name":"private日本","alive":true},{"name":"Osaka jp","alive":false},{"name":"香港 node","alive":false}]},"sub_b":{"proxies":[{"name":"missing"}]}}}`
-	subs, ok := RegionalStatus(body)
+	subs, _, ok := RegionalStatus(body)
 	if !ok || len(subs) != 2 || len(subs[0].Regions) != 8 || subs[0].Regions["JP"] != [2]int{1, 2} || subs[0].Regions["HK"] != [2]int{0, 1} || subs[0].Regions["US"] != [2]int{} || subs[1].Regions != nil {
 		t.Fatal(subs)
 	}

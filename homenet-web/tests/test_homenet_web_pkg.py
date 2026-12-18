@@ -141,7 +141,7 @@ class TestHomenetWebPackage(unittest.TestCase):
     def test_makefile_contract(self) -> None:
         mk = _read(MAKEFILE)
         self.assertIn("PKG_NAME:=homenet-web", mk)
-        self.assertIn("PKG_VERSION:=4.7.0", mk)
+        self.assertIn("PKG_VERSION:=4.8.0", mk)
         self.assertIn("PKG_RELEASE:=1", mk)
         self.assertIn("PKG_LICENSE:=GPL-3.0-or-later", mk)
         self.assertIn("DEPENDS:=+uhttpd +uhttpd-mod-ubus +rpcd +homenet", mk)
@@ -293,7 +293,8 @@ class TestHomenetWebPackage(unittest.TestCase):
 
     def test_spa_spdx_utf8_lf(self) -> None:
         for name in SPA_FILES:
-            raw = open(os.path.join(WWW, name), "rb").read()
+            with open(os.path.join(WWW, name), "rb") as payload:
+                raw = payload.read()
             self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), name)
             self.assertNotIn(b"\r", raw, name)
             self.assertIn(SPDX.encode(), raw[:200], name)
@@ -428,8 +429,9 @@ class TestHomenetWebPackage(unittest.TestCase):
                 out = os.path.join(base, sub)
                 proc = subprocess.run([sh, BUILD, out], capture_output=True, text=True, timeout=120, env=env)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                ipk = os.path.join(out, "homenet-web_4.7.0-1_all.ipk")
-                digests.append(open(ipk, "rb").read())
+                ipk = os.path.join(out, "homenet-web_4.8.0-1_all.ipk")
+                with open(ipk, "rb") as payload:
+                    digests.append(payload.read())
             self.assertEqual(digests[0], digests[1], "IPK build is not reproducible")
             with tarfile.open(fileobj=io.BytesIO(digests[0]), mode="r:gz") as outer:
                 names = sorted(n[2:] if n.startswith("./") else n for n in outer.getnames())
@@ -442,7 +444,7 @@ class TestHomenetWebPackage(unittest.TestCase):
                 self.assertEqual(control.getmember("./postinst").mode & 0o777, 0o755)
                 self.assertEqual(control.getmember("./prerm").mode & 0o777, 0o755)
             self.assertIn("Package: homenet-web\n", ctl)
-            self.assertIn("Version: 4.7.0-1\n", ctl)
+            self.assertIn("Version: 4.8.0-1\n", ctl)
             self.assertIn("Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 4.0.0)\n", ctl)
             self.assertIn("Architecture: all\n", ctl)
             self.assertIn("License: GPL-3.0-or-later\n", ctl)
@@ -464,7 +466,8 @@ class TestHomenetWebPackage(unittest.TestCase):
                                 want = subprocess.run(["awk", "-v", "mode=" + rel.rsplit(".", 1)[1], "-v", "rel=www/" + os.path.basename(rel),
                                                        "-f", os.path.join(PKG, "strip-www.awk"), src], capture_output=True, check=True).stdout
                             else:
-                                want = open(src, "rb").read()
+                                with open(src, "rb") as source:
+                                    want = source.read()
                             self.assertEqual(body, want, rel)
                             self.assertNotRegex(body.decode(), r"createMockTransport|mock=1")
                     else:

@@ -20,6 +20,7 @@ var exitSchema = schema{fields: []field{
 	{key: "id", k: kID, flags: fReq, a: setExit}, labelField,
 	{key: "members", k: kList, flags: fReq | fUniq, a: 1, b: 16, item: &field{k: kStr, a: 32}},
 	{key: "fail_closed", k: kBool, flags: fReq},
+	{key: "fast_recovery", k: kBool},
 }, post: postMediaExit}
 var autoSchema = schema{fields: []field{
 	{key: "region", k: kEnum, enum: &Regions},

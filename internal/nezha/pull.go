@@ -13,7 +13,7 @@ import (
 // PullSpec is one read-only pull. Token and URL live only in memory; they
 // reach curl through its stdin config and nothing else.
 type PullSpec struct {
-	listTarget int // only the explicit list action reads its target's export and status together
+	listTarget int // nonzero for a node action, zero for full refresh
 	Etc        string
 	URL        string // panel base URL (https), "/mcp" is appended
 	Token      string
@@ -97,22 +97,12 @@ func Pull(ctx context.Context, s PullSpec) Outcome {
 	}
 	online, listErr := c.serverList(ctx)
 	for _, id := range sortedIDs(s.Whitelist) {
-		// A node-list action concerns one server. Do not spend its deadline
+		// A node action concerns one server. Do not spend its deadline
 		// fetching exports from other servers or mark those exports fresh.
 		if s.listTarget != 0 && id != s.listTarget {
 			old, _ := prev.Find(id)
 			old.VPSID, old.ExportFresh = id, false
-			on, visible := online[id]
-			switch {
-			case listErr != "":
-				old.Status, old.Reason, old.Nodes = StatusUnknown, listErr, nil
-			case !visible:
-				old.Status, old.Reason, old.Nodes = StatusUnknown, "not_listed", nil
-			case !on:
-				old.Status, old.Reason, old.Nodes = StatusOffline, "", nil
-			case old.Status == "":
-				old.Status, old.Reason = StatusUnknown, "never_pulled"
-			}
+			old.Status, old.Reason = inventoryStatus(online, id, listErr)
 			st.VPS = append(st.VPS, old)
 			continue
 		}
@@ -123,6 +113,21 @@ func Pull(ctx context.Context, s PullSpec) Outcome {
 		return finish(s, prev, st, "pull_budget")
 	}
 	return finish(s, prev, st, "")
+}
+
+// Inventory describes reachability only. It never refreshes an export or its
+// timestamps. Keep the last validated pair private when visibility is lost.
+func inventoryStatus(online map[int]bool, id int, listErr string) (string, string) {
+	on, listed := online[id]
+	switch {
+	case listErr != "":
+		return StatusUnknown, listErr
+	case !listed:
+		return StatusUnknown, "not_listed"
+	case !on:
+		return StatusOffline, ""
+	}
+	return StatusOnline, ""
 }
 
 func (c *client) serverList(ctx context.Context) (map[int]bool, string) {
@@ -146,26 +151,19 @@ func (c *client) serverList(ctx context.Context) (map[int]bool, string) {
 func (c *client) pullOne(ctx context.Context, s PullSpec, prev State, id int, online map[int]bool, listErr, stamp string) VPS {
 	old, _ := prev.Find(id)
 	v := VPS{VPSID: id, Status: StatusUnknown, LastPullAt: stamp, LastOKAt: old.LastOKAt, Export: old.Export, Nodes: old.Nodes}
-	on, listed := online[id]
-	switch {
-	case listErr != "":
-		v.Reason = listErr
-		if s.listTarget == id {
-			return v // list refresh needs confirmed server visibility before it can replace the cache
+	state, reason := inventoryStatus(online, id, listErr)
+	if state != StatusOnline {
+		v.Status, v.Reason = state, reason
+		if listErr == "" || s.listTarget == id {
+			return v // never read an unlisted or offline VPS, or update a target without visibility
 		}
-	case !listed:
-		v.Reason = "not_listed" // not visible to the token: unknown, never read
-		return v
-	case !on:
-		v.Status = StatusOffline
-		return v
 	}
 	if !c.tools["fs.read"] {
 		v.Reason = firstNonEmpty(v.Reason, "fs_read_disabled")
 		return v
 	}
 	var status chan *NodesStatus
-	if s.listTarget == id && listed && on && listErr == "" {
+	if s.listTarget == id && state == StatusOnline {
 		// The inventory and permission checks are complete. Reserve a separate
 		// JSON-RPC ID and wait for both validated reads before changing the cache.
 		statusClient := *c
@@ -203,7 +201,7 @@ func (c *client) pullOne(ctx context.Context, s PullSpec, prev State, id int, on
 		// goes too, so nothing removed on the VPS stays importable here.
 		v.Export, v.ExportFresh, v.LastOKAt = nil, true, stamp
 		v.Nodes = nodes
-		return markListed(v, listed && on)
+		return markListed(v, state == StatusOnline)
 	}
 	if reason != "" {
 		v.Status, v.Reason = StatusUnknown, firstNonEmpty(v.Reason, reason)
@@ -213,7 +211,7 @@ func (c *client) pullOne(ctx context.Context, s PullSpec, prev State, id int, on
 	if rej != "" {
 		v.Reject = rej
 		s.logf("vps " + strconv.Itoa(id) + ": export rejected (" + rej + "), cached copy kept")
-		return markListed(v, listed && on)
+		return markListed(v, state == StatusOnline)
 	}
 	if !match(e.SHA256) {
 		return v
@@ -232,7 +230,7 @@ func (c *client) pullOne(ctx context.Context, s PullSpec, prev State, id int, on
 	}
 	v.Export, v.ExportFresh, v.LastOKAt = meta, true, stamp
 	v.Nodes = nodes // v2.3.0: optional, never fails the pull
-	return markListed(v, listed && on)
+	return markListed(v, state == StatusOnline)
 }
 
 func markListed(v VPS, on bool) VPS {
@@ -274,7 +272,11 @@ func finish(s PullSpec, prev State, st State, reason string) Outcome {
 	if reason != "" {
 		for _, id := range sortedIDs(s.Whitelist) {
 			old, _ := prev.Find(id)
-			st.VPS = append(st.VPS, VPS{VPSID: id, Status: StatusUnknown, Reason: reason, LastPullAt: st.PulledAt, LastOKAt: old.LastOKAt, Export: old.Export, Nodes: old.Nodes})
+			if s.listTarget == 0 || id == s.listTarget {
+				old.LastPullAt = st.PulledAt
+			}
+			old.VPSID, old.Status, old.Reason, old.ExportFresh, old.Reject = id, StatusUnknown, reason, false, ""
+			st.VPS = append(st.VPS, old)
 		}
 	}
 	if st.VPS == nil {

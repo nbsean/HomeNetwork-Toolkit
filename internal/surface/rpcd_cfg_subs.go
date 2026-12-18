@@ -172,9 +172,12 @@ func runSubStatus(_ map[string]any) map[string]any {
 		res["reason"] = "controller_unreachable"
 		return res
 	}
-	subs, ok := runtime.RegionalStatus(body)
+	subs, incomplete, ok := runtime.RegionalStatus(body)
+	if len(incomplete) != 0 {
+		res["incomplete"] = incomplete
+	}
 	if !ok {
-		res["reason"] = "controller_unreachable"
+		res["reason"] = "invalid_provider"
 		return res
 	}
 	list := make([]any, 0, len(subs))
