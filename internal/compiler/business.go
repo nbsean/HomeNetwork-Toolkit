@@ -65,7 +65,11 @@ const sukkaBase = "https://ruleset.skk.moe/Clash/"
 // Only these two classical providers are domain predicates. Never infer
 // DNS coverage for arbitrary user-provided classical or IP lists.
 func (m *model) domainPolicy(key string) bool {
-	return m.ruleSets[key] == "domain" || m.ruleSets[key] == "classical" && (key == "sk_download_extra" || key == "sk_microsoft")
+	return domainPolicy(key, m.ruleSets[key])
+}
+
+func domainPolicy(key, behavior string) bool {
+	return behavior == "domain" || behavior == "classical" && (key == "sk_download_extra" || key == "sk_microsoft")
 }
 
 func businessRules(rows []taggedRule, g, routes map[string]any) []taggedRule {

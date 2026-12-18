@@ -9,31 +9,87 @@ const { PKG } = require('./paths.js');
 const source = f => fs.readFileSync(PKG + '/assets/' + f, 'utf8');
 const scripts = ['review.js', 'page-routes.js'].map(f => new vm.Script(source(f), {filename:f}));
 
-async function diagnose(health) {
-  const calls = [], root = {isConnected:true}, copy = {};
+async function diagnose(health, trace) {
+  const calls = [], root = {isConnected:true}, copy = {}, checkTLS={}, traceResult={};
   const saved = {
     general:{}, exit_groups:[{id:'music',label:'Music',fast_recovery:true}], front_groups:[{id:'f',label:'Local front'}], self_nodes:[{id:'n',label:'Local node'}],
     self_pools:[{id:'p',label:'Local pool',nodes:['n']}]
   };
   const ui = {
-    S:{saved}, $:id=>({networkReview:root,reviewCopy:copy})[id], esc:String, fmtAt:String,
-    openModal(){}, copyText:JSON.parse, hasCap:k=>k==='recovery_traffic',
+    S:{saved}, $:id=>({networkReview:root,reviewCopy:copy,checkTLS,traceResult})[id], esc:String, fmtAt:String,
+    openModal(){}, copyText:JSON.parse, hasCap:k=>k==='recovery_traffic'||trace&&k==='service_trace',
     api:{
       getStatus:async()=>({running:true,mem_free_mib:64}),
       review:async q=>{calls.push(q);return {health:{recovery_state:'applied',...health}};},
-      query:async k=>{calls.push(k);return {};}
+      query:async (k,p)=>{calls.push(k);return k==='network_review'?trace[p.query]:{};}
     }
   };
   const ctx = vm.createContext({HomeNetUI:ui, HomeNetMessages:JSON.parse(source('messages.json')),
     HomeNetServiceData:{serviceCatalog:[],brands:{}},addEventListener(){},setInterval(){}});
   ctx.document = ctx.window = ctx;
   for (const script of scripts) script.runInContext(ctx);
+  if(typeof trace==='function')return trace(ui);
   await ui.diagnose();
   assert.deepEqual(calls,['recovery:','audit_v4','sub_status','access_manage']);
   assert.equal(copy.disabled,false,root.textContent);
-  assert.deepEqual(copy.onclick(),{running:true,freeMiB:64,pools:1,nodes:1,down:null});
+  if(trace){
+    await checkTLS.onclick();
+    assert.deepEqual(calls.slice(4),['network_review','network_review']);
+    return {checks:copy.onclick().checks,html:traceResult.innerHTML};
+  }
+  if(!health.nodes)assert.deepEqual(copy.onclick(),{running:true,freeMiB:64,pools:1,nodes:1,down:null});
   return root.innerHTML;
 }
+
+test('incomplete subscription data never implies that all members failed',()=>diagnose({},ui=>{
+  assert.equal(ui.subOnline({unknown:2,alive:0}),'未知');
+  assert.equal(ui.subOnline({unknown:1,alive:1}),'1+');
+  assert.equal(ui.subOnline({alive:0}),0);
+  assert.equal(ui.subOnline({}),'未知');
+}));
+
+test('pool summaries distinguish missing, changed and failed members',async()=>{
+  const h={nodes:{n:{alive:true,delay:42}},selected:{p:'n'}};
+  assert.match(await diagnose(h),/最近探测通过 1 \/ 1.*✓ Local node/);
+  for(const [state,hint] of [['pending','有待应用'],['drift','发布文件有变化'],['unknown','未知']]){
+    const html=await diagnose({...h,groups:{p:'safe-group'},recovery_state:state});
+    assert.match(html,new RegExp('Local pool · '+hint));
+    assert.doesNotMatch(html,/✓ Local node|42 ms|选择探活|检测选中落地池/);
+  }
+  const pending=await diagnose({...h,pool_pending:{p:true}});
+  assert.match(pending,/尚未生效/);
+  assert.doesNotMatch(pending,/✓ Local node|42 ms/);
+  const missing=await diagnose({nodes:{n:{}},smart_pools:{p:true}});
+  assert.match(missing,/Smart 智能选择 · 状态不完整/);
+  assert.doesNotMatch(missing,/最近探测通过 0/);
+  assert.match(await diagnose({nodes:{n:{alive:false,failures:2}}}),/最近探测通过 0 \/ 1.*连续失败 2/);
+});
+
+test('first hop evidence distinguishes configured selector and actual traffic',async()=>{
+  const h={paths:{'front:f':'node:n'},front_checks:{'front:f':{from:'standard',to:'node:n'}},traffic:{'landing:front:f':'both'}};
+  assert.match(await diagnose(h),/当前选择 · Local node · 旧连接仍在接收，新连接已有收发 · 实际前置未确认/);
+  assert.doesNotMatch(await diagnose({...h,traffic:{'front:f':'both'}}),/实际前置未确认/);
+  assert.doesNotMatch(await diagnose({...h,pins:{'front:f':'fixed'}}),/旧连接/);
+  assert.doesNotMatch(await diagnose({...h,paths:{'front:f':'standard'}}),/旧连接/);
+  assert.doesNotMatch(await diagnose({...h,observation_limit:'memory',traffic:{}}),/实际前置未确认|旧连接/);
+});
+
+test('manual TLS trace compares only the current socket and exports timings without names',async()=>{
+  const before={media:{NETFLIX:['private.host'],HQ_IP:['pool:p']},paths:{'front:f':'node:n'},selected:{p:'n'}};
+  const after={...before,media:{...before.media,NETFLIX:['NEW']}};
+  const check={match:{target:'HQ_IP',pool:'p',node:'n',front:'front:f'},before,after,tcp_ms:20,tls_ms:77,dns:'resolved',dns_ms:9};
+  const run=(a,b)=>diagnose({}, {'service:connectivity':a,'service:telegram':b});
+  const {checks,html}=await run({...check,after:{...after,paths:{'front:f':'standard'}}},check);
+  assert.deepEqual(checks.map(c=>c.moved),[true,false]);
+  assert.equal(html.match(/检测期间选择有变化/g)?.length,1);
+  assert.deepEqual(checks.map(c=>[c.dns,c.dns_ms,c.tcp_ms,c.tls_ms]),Array(2).fill(['resolved',9,20,77]));
+  assert.doesNotMatch(JSON.stringify(checks),/private|node:|pool:|front:|NETFLIX|HQ_IP|Local/);
+  const no=await run({...check,match:null,dns:'private',tcp_ms:'private'}, {...check,after:null});
+  assert.deepEqual(no.checks.map(c=>c.moved),[null,null]);
+  assert.doesNotMatch(JSON.stringify(no.checks),/private/);
+  const switched=await run({...check,after:{...after,selected:{p:'NEW'}}},{...check,after:{media:{HQ_IP:['PROXY']}}});
+  assert.deepEqual(switched.checks.map(c=>c.moved),[true,true]);
+});
 
 test('signal-only observations do not assert outage, recovery or an invented wait',async()=>{
   for (const [signal,label] of Object.entries({

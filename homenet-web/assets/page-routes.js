@@ -83,7 +83,8 @@
     if (!s && !st?.available || s?.stale && s.nodes==null) return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '"><span class="pill">状态暂不可读</span> '+(s?.stale||st?.reason==='invalid_provider'?'状态不完整':'代理内核未运行或控制器不可达')+issue+'</div>';
     if (!s) return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '"><span class="pill amber">尚未生效</span> 保存并生效后才会拉取这个订阅'+issue+'</div>';
     const pills = [], parts = [];
-    parts.push('节点 ' + s.nodes + '（在线 ' + s.alive + '）');
+    const online=H.subOnline(s);
+    parts.push('节点 ' + s.nodes + '（在线 ' + online + '）');
     parts.push(s.updated_at ? '更新于 ' + fmtAt(s.updated_at) : '尚未拉取成功');
     if (s.total > 0) {
       const used = Math.max(0, (s.upload > 0 ? s.upload : 0) + (s.download > 0 ? s.download : 0)), left = Math.max(0, s.total - used);
@@ -96,7 +97,8 @@
       if (days < 0) pills.push(['red', '已过期']);
       else if (days <= SUB_WARN_DAYS) pills.push(['amber', days + ' 天后到期']);
     }
-    if(s.nodes && !s.alive)pills.push(['amber','暂无在线节点']);
+    if(s.unknown)pills.push(['amber','未知 '+s.unknown]);
+    else if(s.nodes&&online===0)pills.push(['amber','暂无在线节点']);
     if(note&&!issue)parts.push(note.text);
     if (s.nodes === 0) pills.push(['red', '没有节点']);
     /* v2.4.x: a compact traffic bar when the provider reports a total (amber below 10 % left) */
@@ -108,7 +110,7 @@
     const used = Math.max(0, s.upload || 0) + Math.max(0, s.download || 0);
     const pct = Math.round(used * 1000 / s.total) / 10;
     return '<div class="sub-data" id="subSt_' + esc(id) + '">' +
-      '<div class="sourceOnline"><div class="countLine"><span class="mobileLabel">在线</span><b>' + esc(s.alive) + '</b> / ' + esc(s.nodes) + '</div>' +
+      '<div class="sourceOnline"><div class="countLine"><span class="mobileLabel">在线</span><b>' + esc(online) + '</b> / ' + esc(s.nodes) + '</div>' +
       '<div class="sourceMeta">' + (s.updated_at ? esc(fmtAt(s.updated_at).slice(5)) + ' 更新' : '尚未更新') + '</div></div>' +
       '<div class="sourceTraffic">' + (s.total > 0 ? '<div class="quantity"><span><span class="mobileLabel">已用 </span>' +
         esc(fmtBytes(used)) + ' / ' + esc(fmtBytes(s.total)) + '</span><b class="' + (pct >= 90 ? 'high' : '') + '">' + pct + '%</b></div>' + bar : '—') + '</div>' +
@@ -886,6 +888,7 @@
   const streams={youtube:'YouTube',netflix:'Netflix',stream:'海外流媒体'};
   const memberUsed=(d,ref)=>Object.values(d.general.media_exits||{}).some(x=>x.members.some(m=>m===ref||m.startsWith(ref+':')));
   function exitName(d,ref){
+    if(ref==='standard')return fronts.standard;
     const [kind,id,r]=ref.split(':');
     if(!id)return ref[0]==='#'?'节点 '+ref:({PROXY:'日常默认',LOW_COST:'成本优化',REJECT:'拒绝',DIRECT:'直连',SMART:'智能选择'})[ref]||ref;
     const items=kind==='sub'?d.subs:kind==='pool'?d.self_pools:d.self_nodes;
@@ -893,6 +896,7 @@
     if(kind==='pool'&&['成本优化','日常默认'].includes(label))return label+'（落地池）';
     return label+(kind==='sub'?' · '+(r?mediaRegions[r]||r:'全部'):'');
   }
+  H.exitName=exitName;
   function exitSummary(d,k){
     const cfg=d.general.media_exits?.[k];
     return cfg?cfg.members.map(m=>exitName(d,m)).join(' → ')+(cfg.fail_closed?' · 断联拒绝':' · 回落日常默认')+(cfg.service_probe?' · 服务探活':''):'日常默认 / 成本优化';
@@ -1033,7 +1037,7 @@
   function poolChecks(h,ref){
     if(!ref?.startsWith('pool:'))return '';
     const id=ref.slice(5),p=S.saved.self_pools.find(x=>x.id===id);
-    if(!p||h.pool_health?.[id]==null)return '';
+    if(!p||H.healthHint(h)||h.pool_health?.[id]==null)return '';
     const ns=(p.front||p.front_group)?h.per_pool?.[id]:h.nodes;
     const row=(name,ok,at)=>esc(name)+' · '+(ok==null?'待复核':ok?'可用':'不可用')+' · '+(at?fmtAt(new Date(at*1000).toISOString()).slice(5):'检测时间未知');
     const list=[row(exitName(S.saved,ref),h.pool_health[id],h.pool_at?.[id]),...p.nodes.map(n=>row(exitName(S.saved,'node:'+n),ns?.[n]?.failures===1?null:ns?.[n]?.alive,ns?.[n]?.at))];
@@ -1120,10 +1124,10 @@
         const counts=()=>{
           const st=S.subStatus, sub=st?.available&&st.subs?.find(x=>!x.stale&&'sub:'+x.id===pick.value);
           for(const opt of region.options){
-            const pair=opt.value?sub?.regions?.[opt.value]:sub&&[sub.alive,sub.nodes];
+            const pair=opt.value?sub?.regions?.[opt.value]:sub&&[H.subOnline(sub),sub.nodes];
             opt.textContent=(opt.value?mediaRegions[opt.value]:'全部地区')+(pair?' · '+pair.join('/'):'');
             opt.disabled=pair?.[1]===0;
-            opt.dataset.hint=pair?(pair[0]?'在线 / 总数 · 按最近探活统计':'暂无在线节点，可保留等待恢复'):'';
+            opt.dataset.hint=pair?(typeof pair[0]==='string'?'状态不完整':pair[0]?'在线 / 总数 · 按最近探活统计':'暂无在线节点，可保留等待恢复'):'';
           }
           update();
         };
@@ -1329,20 +1333,25 @@
       for(const el of H.all('[data-path-live],[data-pool-health]'))el.textContent=probeErrors.busy;
       return;
     }
+    const hint=H.healthHint(h);
+    const find=(d,k,id)=>d?.[k]?.find(g=>g.id===id);
+    const changed=(k,id)=>id&&S.draft&&JSON.stringify(find(S.saved,k,id))!==JSON.stringify(find(S.draft,k,id));
     for(const el of H.all('[data-path-live]')){
       const key=el.dataset.pathLive,ref=h?.paths?.[key],s=h?.front_checks?.[key];
-      el.textContent=ref?'当前选择 · '+(ref==='standard'?fronts.standard:exitName(S.saved,ref)):h?.low_memory?'内存不足，等待复核':'等待复核';
+      const [kind,id]=key.split(':'),field=kind+'_groups';
+      if(hint||find(S.saved,field,id)&&changed(field,id)){el.textContent=hint||'尚未生效';continue;}
+      el.textContent=ref?'当前选择 · '+exitName(S.saved,ref):h?.low_memory?'内存不足，等待复核':'等待复核';
       if(ref&&s?.to===ref&&s.recheck) el.textContent+=' · '+({target:'检测地址可能异常',landing:'前置正常，请检查落地',unconfirmed:'前置待确认'}[s.recheck]||'正在复核');
     }
     for(const el of H.all('[data-pool-health]')){
       const id=el.dataset.poolHealth,p=S.saved.self_pools.find(x=>x.id===id);
-      if(!p){el.textContent='尚未生效';continue;}
-      const selected=h?.selected?.[id], nodes=(p.front||p.front_group)?h?.per_pool?.[id]:h?.nodes;
+      if(!p||changed('self_pools',id)||changed('front_groups',p.front_group)||p.nodes.some(n=>
+        changed('self_nodes',n)||!p.front&&!p.front_group&&changed('front_groups',find(S.saved,'self_nodes',n)?.via?.front_group))){
+        el.textContent='尚未生效';continue;
+      }
+      const {selected,nodes,summary}=H.poolView(h,p);
       const stat=nodes?.[selected];
-      const alive=p.nodes.filter(n=>nodes?.[n]?.alive&&nodes[n].delay>0&&nodes[n].front!==false).length;
-      const missing=p.nodes.some(n=>nodes?.[n]?.alive==null);
-      el.textContent=!nodes?h?.low_memory?'内存不足，等待复核':'等待核实出口':['生效中',missing?'状态不完整':'最近探测通过 '+alive+'/'+p.nodes.length,
-        h?.pool_health?.[id]===true?(alive?'池状态可用':'池状态可用，节点记录待复核'):h?.pool_health?.[id]===false?'池状态不可用':'',
+      el.textContent=!nodes?summary:['生效中',summary,
         selected?exitName(S.saved,'node:'+selected):'',stat?.alive&&stat.delay>0?stat.delay+' ms':'',
         stat?.front===false?'前置异常':stat?.front?'前置正常':''].filter(Boolean).join(' · ');
     }
@@ -1954,7 +1963,7 @@
       const conflicts=data.inspection.filter(x=>x.kind==='conflict');
       const impact=(x,m)=>{
         const a=ruleTargetText(d,d.custom_rules[x.index-1].target), b=m.target&&ruleTargetText(d,m.target);
-        if(!m.reordered||!b||a===b)return explain(proposal||{...d,general:{...d.general,layered_rules:next}},d.custom_rules[x.index-1],m);
+        if(!m.reordered||!b||a===b)return conflictText(proposal||{...d,general:{...d.general,layered_rules:next}},d.custom_rules[x.index-1],m);
         return (m.peer?'#'+m.peer:name(m.service==='ads'?'@ads':m.service))+' · 可能变化 · '+(m.earlier?a+' → '+b:b+' → '+a);
       };
       const name=k=>k==='@ads'?'广告拦截':k.startsWith('#')?k:serviceName(k);
@@ -1973,7 +1982,7 @@
         '<p class="notice amber">'+(plan.business?'业务分流使用内置规则，自定义规则沿用分层优先级。':next?'请核对内网例外和广告白名单。原前置规则转为普通，原后置规则转为补充。':'请核对内网例外和广告白名单。')+
         (data.partial?'仅部分规则可判定，结果仅供参考。':'')+'</p>'+
         '<p>DNS 策略 · '+(data.dns_changed?'有变化':'无变化')+'</p>'+
-        (conflicts.length?'<strong>出口冲突</strong>'+conflicts.map(x=>'<p>#'+x.index+' · '+(x.matches||[]).map(m=>esc(impact(x,m))).join('<br>')+'</p>').join(''):'')+
+        (conflicts.length?'<strong>分流与 DNS 冲突</strong>'+conflicts.map(x=>'<p>#'+x.index+' · '+(x.matches||[]).map(m=>esc(impact(x,m))).join('<br>')+'</p>').join(''):'')+
         '<details'+(changes.length?'':' open')+'><summary>规则位置变化 · '+moves.length+'</summary><div class="field-hint">序号不计私有名单，位置变化不一定改变出口。</div>'+
         moves.map(([id,[a,b]])=>'<div class="item-row"><span>'+esc(name(id))+'</span><strong>'+(a||'—')+' → '+(b||'—')+'</strong></div>').join('')+'</details>';
       apply.disabled=false;
@@ -2000,7 +2009,7 @@
       const result=await inspectQuery(plan), row=result.inspection?.[index];
       if(!current() || !row)throw Error();
       if(row.kind!=='conflict')return commit();
-      const hits=(row.matches||[]).filter(m=>m.target!==r.target||dnsLabel(d,peerRule(d,m))!==dnsLabel(d,r));
+      const hits=(row.matches||[]).filter(m=>m.target!==r.target||m.dns_conflict);
       if(!hits.length)return commit();
       const earlier=hits.filter(m=>m.earlier);
       const heading=$('modalTitle'),titleBefore=heading.textContent;
@@ -2016,7 +2025,7 @@
       const lines=element('div','');
       lines.append(element('strong','',r.value),element('p','','你的设置 → '+routeText(d,r)));
       const top=earlier.length?earlier:hits;
-      top.slice(0,2).forEach(m=>lines.append(element('p','',explain(d,r,m))));
+      top.slice(0,2).forEach(m=>lines.append(element('p','',conflictText(d,r,m))));
       if(top.length>2||result.partial||row.limited)lines.append(element('p','','仅显示部分结果，请用规则体检复核'));
       const canForce=r.priority!=='force'&&earlier.length>0;
       if(canForce)lines.append(element('div','field-hint','想让这个域名优先使用你的设置，请选「设为强制例外」。系统规则和更早的强制规则仍然优先。'));
@@ -2070,6 +2079,12 @@
   }
   const inspectQuery = plan => H.api.query('service_rules', { plan }, { silent: true });
   const inspectionLabels = window.HomeNetMessages.inspectionLabels;
+  function conflictText(d,r,m) {
+    const labels=[];
+    if(m.target&&m.target!==r.target)labels.push('出口不同');
+    if(m.dns_conflict)labels.push('DNS 不同');
+    return labels.length?labels.join(' · ')+' · '+explain(d,r,m):overlapText(d,m);
+  }
   function overlapText(d, m) {
     const name=peerName(m);
     return (m.earlier ? '先匹配 ' : '后匹配 ') + name + (m.target ? ' → ' + ruleTargetText(d, m.target) : '') +
@@ -2095,22 +2110,25 @@
       });
       const renderFinding = x => {
         const rule = d.custom_rules[x.index - 1];
-        const safe = !rule.dns_target && (x.kind === 'disabled' || x.kind === 'duplicate');
-        const details = (x.matches || []).map(m => esc(x.kind==='conflict'?explain(d,rule,m):overlapText(d,m))).join('<br>');
+        const safe = x.suggest === true;
+        const matches = x.matches || [];
+        const label = x.kind==='conflict' && matches.some(m=>m.dns_conflict) && !matches.some(m=>m.target && m.target!==rule.target)
+          ? 'DNS 不同' : inspectionLabels[x.kind];
+        const details = matches.map(m => esc(x.kind==='conflict'?conflictText(d,rule,m):overlapText(d,m))).join('<br>');
         return '<div class="item-row"><div class="item-main"><label class="check-pill block">' +
           '<input class="inspect-pick" type="checkbox" value="' + x.index + '"' + (safe ? ' checked' : '') +
-          (x.kind === 'unchecked' ? ' disabled' : '') + '><span>#' + x.index + ' · ' + inspectionLabels[x.kind] +
+          (x.kind === 'unchecked' ? ' disabled' : '') + '><span>#' + x.index + ' · ' + label +
           ' · ' + esc(rule.value) + '</span></label><div class="item-meta">当前 → ' + esc(ruleTargetText(d, rule.target)) + (rule.dns_target?' · DNS → '+esc(ruleTargetText(d,rule.dns_target)):'')+
           (x.total > 1 ? ' · 已比对 ' + x.total + ' 项' : '') + (x.limited ? ' · 结果不完整' : '') +
           (details ? '<br>' + details : '') + '</div></div></div>';
       };
-      const html = sourceSummary(data,d)+[['可直接清理', ['disabled', 'duplicate']], ['出口冲突', ['conflict']], ['覆盖与重叠', ['partial', 'covered', 'unchecked']]]
-        .map(([label, kinds], i) => {
-          const group = rows.filter(x => kinds.includes(x.kind));
+      const html = sourceSummary(data,d)+['可直接清理','分流与 DNS 冲突','覆盖与重叠']
+        .map((label, i) => {
+          const group = rows.filter(x => (x.suggest===true?0:x.kind==='conflict'?1:2)===i);
           return group.length ? '<details class="review-group grp' + i + '"' + (i === 1 ? ' open' : '') + '><summary>' +
             label + '<span>' + group.length + ' 项</span></summary>' + group.map(renderFinding).join('') + '</details>' : '';
         }).join('');
-      openModal('规则体检', '<div class="card-sub">勾选要移除的规则。仅预选已停用和完全重复项。重叠不代表可以删除，实际出口按顺序匹配。</div>' +
+      openModal('规则体检', '<div class="card-sub">勾选要移除的规则。仅预选经核实的等效规则。重叠不代表可以删除，实际出口按顺序匹配。</div>' +
         (data.low_memory ? '<p class="field-hint">可用内存较低，内置列表仅参考本地 GeoSite，可能与实际加载的规则不同。</p>' :
           data.partial ? '<p class="field-hint">部分缓存缺失、格式不支持或已达分析上限，结果不完整。</p>' : '') +
         '<div class="row-list">' + (html || '已比对范围内没有发现重复或冲突') + '</div>' +
@@ -2144,7 +2162,7 @@
               const res = await inspectQuery({ ...JSON.parse(snapshot), remove });
               if (!next.isConnected || token !== version) return;
               if (res.remaining !== d.custom_rules.length - remove.length || typeof res.dns_changed !== 'boolean') throw new Error();
-              const risky = rows.filter(x => remove.includes(x.index) && !['disabled','duplicate'].includes(x.kind));
+              const risky = rows.filter(x => remove.includes(x.index) && !x.suggest&&!['disabled','duplicate'].includes(x.kind));
               summary.textContent = d.custom_rules.length + ' → ' + res.remaining + ' 条 · DNS 策略' +
                 (res.dns_changed ? '会变化' : '不变') + (risky.length ? ' · ' + risky.length + ' 条可能改变分流，请核对剩余规则。' : '') +
                 ' 仅改草稿，规则集来源保留。';

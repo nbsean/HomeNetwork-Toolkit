@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 jobs:
-  homenet-web:
+  package:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,9 +64,9 @@ jobs:
           free=$((WWW_SHIPPED_CAP - shipped))
           [ "$free" -ge "$WARN_FREE_BYTES" ] || echo "::warning::Shipped Web size headroom $free bytes"
           sh homenet-web/build-ipk.sh "$RUNNER_TEMP/b"
-          cmp "$RUNNER_TEMP/a/homenet-web_4.9.0-1_all.ipk" "$RUNNER_TEMP/b/homenet-web_4.9.0-1_all.ipk"
+          cmp "$RUNNER_TEMP/a/homenet-web_4.10.0-1_all.ipk" "$RUNNER_TEMP/b/homenet-web_4.10.0-1_all.ipk"
           www=$(cat homenet-web/www/* | wc -c)
-          ipk=$(wc -c < "$RUNNER_TEMP/a/homenet-web_4.9.0-1_all.ipk")
+          ipk=$(wc -c < "$RUNNER_TEMP/a/homenet-web_4.10.0-1_all.ipk")
           echo "www/ uncompressed: $www B (shipped cap $WWW_SHIPPED_CAP); IPK: $ipk B"
           test "$www" -le 425984  # Source cap 416 KiB
 
@@ -82,27 +82,62 @@ jobs:
           REQUIRE_NODE: '1'
         run: python3 -m unittest discover -s homenet-web/tests -p 'test_*.py' -v
 
+  browser:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Prepare Playwright image
         run: |
           docker build -t homenet-ui-ci -f scripts/doc-screenshots.Dockerfile homenet-web/tests/ui
 
       - name: Playwright
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: |
           started=$SECONDS
           mkdir -p homenet-web/tests/ui/test-results
           docker run --rm --network none --shm-size=1g --user "$(id -u):$(id -g)" \
-            -e HOME=/tmp -e CI=1 -v "$PWD:/repo:ro" \
+            -e HOME=/tmp -e CI=1 -e SHARD -v "$PWD:/repo:ro" \
             -v "$PWD/homenet-web/tests/ui/test-results:/repo/homenet-web/tests/ui/test-results" \
             -w /repo/homenet-web/tests/ui homenet-ui-ci sh -ec '
               /opt/qa/node_modules/.bin/playwright test --list --reporter=json > test-results/expected.json
-              /opt/qa/node_modules/.bin/playwright test
-              node check-suite.cjs'
-          echo "Browser tests and coverage check took $((SECONDS - started)) seconds." >> "$GITHUB_STEP_SUMMARY"
+              /opt/qa/node_modules/.bin/playwright test --shard="$SHARD"'
+          echo "Browser tests $SHARD took $((SECONDS - started)) seconds." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save discovery and execution reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: suite-${{ matrix.shard }}
+          path: homenet-web/tests/ui/test-results/*.json
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Upload Playwright artifacts on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: homenet-web-playwright
+          name: homenet-web-playwright-${{ matrix.shard }}
           path: homenet-web/tests/ui/test-results
           retention-days: 7
+
+  # Retain the original required check, including when a dependency failed.
+  homenet-web:
+    needs: [package, browser]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require successful builds and all browser shards
+        run: test "${{ needs.package.result }}" = success && test "${{ needs.browser.result }}" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: suite-*
+          path: reports
+      - name: Require exact coverage across both jobs
+        run: |
+          node --test homenet-web/tests/ui/check-suite.test.cjs
+          node homenet-web/tests/ui/check-suite.cjs reports/suite-1 reports/suite-2

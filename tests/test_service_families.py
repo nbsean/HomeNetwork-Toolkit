@@ -105,6 +105,11 @@ class Preflight(unittest.TestCase):
         for source in ("contracts/README.md", "homenet-web/tests/paths.js", "homenet-web/www/**",
                        "homenet-web/tests/ui/stub/**", "scripts/release_notes.py"):
             self.assertIn(f"      - '{source}'", workflow)
+        services = workflow.split("\n  services:\n", 1)[1]
+        for field in ("github.event.pull_request.base.sha", "fetch-depth: 2", "--service-base",
+                      "--service-summary", "GITHUB_STEP_SUMMARY"):
+            self.assertIn(field, services)
+        self.assertNotIn("upload-artifact", services)
 
     def test_only_transient_fetches_retry(self):
         import io
@@ -148,6 +153,7 @@ class ServiceRelease(unittest.TestCase):
         self.lock = self.root / release.LOCK
         self.commit = "1" * 40
         self.data = snapshot()
+        self.snapshots = {}
         self.names = ["google", "google-gemini"]
         self.mismatch = False
         web = self.root / release.ROUTES
@@ -176,12 +182,72 @@ class ServiceRelease(unittest.TestCase):
             rows.extend({"path": k + ".mrs", "type": "blob"}
                         for k in self.names + ["cn", "category-ads-all", "google@cn"])
             return json.dumps({"tree": rows, "truncated": False}).encode()
-        self.assertTrue(url.endswith("/" + self.commit + "/geosite.dat"))
+        self.assertTrue(url.endswith("/geosite.dat"))
+        requested = url.split("/")[-2]
+        if requested != self.commit:
+            return self.snapshots[requested]
+        self.snapshots.setdefault(requested, self.data)
         return self.data
 
-    def invoke(self, flag):
-        with patch.object(sys, "argv", ["release-version.py", flag]):
+    def invoke(self, *flags):
+        with patch.object(sys, "argv", ["release-version.py", *map(str, flags)]):
             release.main()
+
+    def test_service_summary_at_write_and_pr_replay(self):
+        self.invoke("--write")
+        base, summary = self.root / "base", self.root / "summary.md"
+        for name in (release.LOCK, release.NAMES):
+            (base / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.root / name, base / name)
+        old_lock = self.lock.read_bytes()
+        self.commit = "2" * 40
+        self.data = snapshot("extra.google.example")
+        self.invoke("--write", "--service-summary", summary)
+        self.assertEqual(old_lock, self.lock.read_bytes())
+        self.assertIn("未更新锁定快照", summary.read_text(encoding="utf-8"))
+        self.commit = "3" * 40
+        self.data = snapshot("outside.example")
+        (self.root / "VERSION").write_text("4.0.6\n")
+        self.invoke("--write", "--service-summary", summary)
+        text = summary.read_text(encoding="utf-8")
+        self.assertIn("本次锁定", text)
+        self.assertIn("| google-gemini | 1 | 0 |", text)
+        self.assertNotIn(".example", text)
+        self.assertNotIn("| google |", text)
+        os.utime(summary, (1700000000, 1700000000))
+        self.invoke("--check-services", "--service-base", base, "--service-summary", summary)
+        self.assertEqual(summary.stat().st_mtime, 1700000000)
+        self.invoke("--write", "--service-summary", summary)
+        self.assertEqual(summary.stat().st_mtime, 1700000000)
+        unchanged = self.root / "unchanged.md"
+        self.invoke("--check-services", "--service-base", self.root, "--service-summary", unchanged)
+        self.assertFalse(unchanged.exists())
+        with self.assertRaisesRegex(SystemExit, "Removed service"):
+            release.service_summary(base, b"google\n", snapshot(), True)
+        self.snapshots["1" * 40] = b"corrupt"
+        with self.assertRaisesRegex(SystemExit, "Base service input SHA-256"):
+            self.invoke("--check-services", "--service-base", base, "--service-summary", summary)
+        self.assertEqual(summary.stat().st_mtime, 1700000000)
+
+    def test_service_summary_no_changes_or_failed_upgrade(self):
+        self.invoke("--write")
+        saved = self.table.read_bytes(), self.lock.read_bytes()
+        report = self.root / "summary.md"
+        self.commit = "2" * 40
+        self.data = snapshot() + site("unrelated", "other.invalid")
+        self.invoke("--write", "--service-summary", report)
+        self.assertFalse(report.exists())
+        self.commit = "3" * 40
+        self.data = snapshot("outside.example")
+        report.write_text("existing file")
+        with self.assertRaisesRegex(SystemExit, "Refusing"):
+            self.invoke("--write", "--service-summary", report)
+        self.assertEqual(report.read_text(), "existing file")
+        self.assertEqual(saved, (self.table.read_bytes(), self.lock.read_bytes()))
+        self.screens.side_effect = RuntimeError("capture failed")
+        with self.assertRaisesRegex(RuntimeError, "capture failed"):
+            self.invoke("--write", "--service-summary", report)
+        self.assertEqual(report.read_text(), "existing file")
 
     def test_business_catalog_only_accepts_the_complete_compiler_table(self):
         path = self.root / "internal/compiler/business.go"

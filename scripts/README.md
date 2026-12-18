@@ -35,6 +35,10 @@ python3 scripts/prepare-mihomo-core.py ./clash_meta ./mihomo.unpacked --sha256 "
 
 版本准备会核对 MetaCubeX/meta-rules-dat 的 `release` 和 `meta` 发布标记，再按两个固定提交读取 geosite.dat 和实际可下载的 MRS 目录。新增服务进入“新增服务”分类。移除已支持的服务、目录截断、发布标记不一致或输入校验失败时，停止更新并保留已有文件。仅当目录或服务关系有变化时更新锁定版本。完整包含关系只记录一次，部分重叠另行记录。
 
+版本准备会自动核对 Telegram、OpenAI、Anthropic、Gemini、YouTube、Netflix、Spotify、GitHub、Google、Apple、Microsoft 和 Steam。运行 `--write` 时，有变化的服务会列出新增和移除的完整域名及后缀数量。若上游只改域名、锁定快照未更新，表格会标明“上游预览”。加上 `--service-summary /tmp/homenet-services.md` 可在本地保存最近一次差异。没有差异或内容相同时不改写文件。
+
+面向 `dev` 的准备 PR 在 `Verify release screenshots` 的 `services` 任务摘要中对照基线与提议的锁定快照。只展示服务名和数量，不上传域名样本或报告附件。脚本不读取路由器或个人规则。需要本地重现时，可用 `--check-services --service-base <基线目录>`。目录中保留同一基线的 `scripts/service-families.lock.json` 和 `internal/intent/service_names.txt`，脚本按校验值核对公开数据。
+
 服务目录及包含关系同时打包到 `internal/intent/service_catalog.gz`，供主程序编译时嵌入。请将生成文件和对应源码一起提交。运行 `python3 scripts/release-version.py --check-services` 可联网复核锁定的服务关系、编译器声明的五个 Sukka 规则源和 Steam 中国规则集。离线回归可用 `python3 -m unittest discover -s tests -p 'test_service_families.py'`。
 
 同一命令也会生成文档。只想在本地刷新文档时用 `python3 scripts/release-version.py --write-docs`，无需联网或 Docker。生成器仅写入有变化的文件，手写说明保留在 `<!-- release:... -->` 标记外。
@@ -42,6 +46,12 @@ python3 scripts/prepare-mihomo-core.py ./clash_meta ./mihomo.unpacked --sha256 "
 - 安装示例使用根目录的 `VERSION`，包名、发布序号和通用架构来自各包的 `build-ipk.sh`。中英文 README、快速上手和网站使用同一版本。
 - Web 权限表、接口数和契约号取自 `contracts/acl-groups.json`。会话权限单列。接口重复或权限组异常会中止生成。
 - 功能首次支持的版本记在 `scripts/doc-features.json`。每项填写名称、关联接口，以及已确定的 `since` 或待发布的 `after`，两者只能选一个。新功能随下一版发布时，`after` 填当前基线。首次准备更高版本会将其改为对应的 `since`，以后不再跟随版本递增。仅为确实会随该版交付的功能添加记录，审核时将清单和文档一起核对。
+
+## 节点列表短测
+
+复用现有任务结果，运行 `python3 -X utf8 scripts/review-list-timing.py < pairs.jsonl`。每行为一对同目标、同环境的任务，顺序为旧版和候选版，使用 JSON 数组。每个元素只需保留任务状态中的 `action`、`state`、`result_code`、`list_stage_ms` 和 `result` 中的 `action` 与 `router_synced`。无需保留原始日志或身份信息。
+
+脚本只汇总四个阶段，不访问面板。至少 20 对，失败、未同步和缺项使整组无效。取回阶段中位数至少降低 500 ms 且 P95 不变差才通过耗时检查。性能通过后仍需单独检查权限、摘要和旧缓存。
 
 ## 版本验收
 

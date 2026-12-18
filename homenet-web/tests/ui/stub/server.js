@@ -411,7 +411,8 @@ function homenet(method, p) {
         if (remove) return env(method, { remaining: rules.length - remove.length, dns_changed: false });
         return env(method, { sources:scn.duplicateSukka&&p.plan.business?{1:{index:1,provider:'sk_download',reason:'shared'}}:{},...(p.plan.compare?{exits:p.plan.business?{"part:downloads":["",p.plan.parts.downloads||"LOW_COST"],google:["PROXY","HQ_IP"]}:{},moves:{"@ads":[42,12],openai:[19,20]},dns_changed:true}:{}),inspection: rules.map((x, i) => ({
           index: i + 1, kind: x.disabled ? 'disabled' : x.value === 'api.example.invalid' ? 'conflict' : 'none',
-          matches: x.disabled ? [] : [{ service: 'google-gemini', target: 'AI', earlier:x.priority!=='force', count: 2,full:!!p.plan.layered }]
+          matches: x.disabled ? [] : [{ service: 'google-gemini', target: 'AI', earlier:x.priority!=='force', count: 2,full:!!p.plan.layered,
+            dns_conflict: !!p.plan.layered && (x.dns_target || x.target) !== 'AI' }]
         })) });
       }
       if (p.plan) {
@@ -443,7 +444,7 @@ function homenet(method, p) {
         return env(method,result||{http:204,ms:126});
       }
       if(p.dns_probe){const group=p.query==='video.example.org'?'YOUTUBE':'AI';return env(method,{dns:{result:'resolved',stale_group:group,reused:true,path:{group,exit:'policy'}}});}
-      return env(method,p.query&&p.query!=='recovery:'?{state:'pending',stage:'ready',active:{kind:'DOMAIN',target:'DIRECT'},preview:{kind:'DOMAIN',index:1,target:'AI',dns:'AI',partial:true},live:{hits:0}}:{health:{recovery_state:scn.streamSwitch?'applied':'pending',traffic:scn.streamSwitch&&p.query==='recovery:'?{YOUTUBE:'both'}:{},datagrams:scn.streamSwitch&&p.query==='recovery:'?{YOUTUBE:{v6:true,reply:true}}:{},switches:scn.streamSwitch?{YOUTUBE:{to:'pool:p2',from:'sub:s1:JP',at:1796622000,previous:1796621914,recheck:'site'}}:{},media:{YOUTUBE:scn.streamSwitch?['pool:p2','node:n2']:['PROXY','pool:p1','node:n1'],NETFLIX:['PROXY','sub:s1','SMART'],STREAM:['LOW_COST','pool:p2','node:n2']},groups:{p1:'fixture-pool'},nodes:{n1:{alive:true,delay:62},n2:{alive:false,failures:3,front:true}},selected:{p1:'n1'}}});
+      return env(method,p.query&&p.query!=='recovery:'?{state:'pending',stage:'ready',active:{kind:'DOMAIN',target:'DIRECT'},preview:{kind:'DOMAIN',index:1,target:'AI',dns:'AI',partial:true},live:{hits:0}}:{health:{recovery_state:scn.pendingHealth?'pending':'applied',traffic:scn.streamSwitch&&p.query==='recovery:'?{YOUTUBE:'both'}:{},datagrams:scn.streamSwitch&&p.query==='recovery:'?{YOUTUBE:{v6:true,reply:true}}:{},switches:scn.streamSwitch?{YOUTUBE:{to:'pool:p2',from:'sub:s1:JP',at:1796622000,previous:1796621914,recheck:'site'}}:{},media:{YOUTUBE:scn.streamSwitch?['pool:p2','node:n2']:['PROXY','pool:p1','node:n1'],NETFLIX:['PROXY','sub:s1','SMART'],STREAM:['LOW_COST','pool:p2','node:n2']},groups:{p1:'fixture-pool'},nodes:{n1:{alive:true,delay:62},n2:{alive:false,failures:3,front:true}},selected:{p1:'n1'}}});
     case 'access_manage': {
       const q=p.request;
       if (!scn.wgDemo) return biz(method,'E_VALIDATION');

@@ -365,9 +365,8 @@ def verify_business_sources():
         raise SystemExit("Invalid Steam China MRS header")
 
 
-def service_files(refresh, *, preview=False):
-    """Refresh from a single revision, or reproduce the reviewed revision."""
-    lock = json.loads((ROOT / LOCK).read_bytes())
+def service_lock(path):
+    lock = json.loads(path.read_bytes())
     if not isinstance(lock, dict) or not all(
         isinstance(lock.get(k), str) and re.fullmatch(pattern, lock[k])
         for k, pattern in (("meta_commit", "[0-9a-f]{40}"), ("catalog_sha256", "[0-9a-f]{64}"),
@@ -375,6 +374,59 @@ def service_files(refresh, *, preview=False):
                            ("output_sha256", "[0-9a-f]{64}"))
     ):
         raise SystemExit(f"Invalid service snapshot in {LOCK}")
+    return lock
+
+
+# Fixed public IDs only. Never inspect a router, draft, or local rule cache.
+FOCUS = frozenset("telegram openai anthropic google-gemini youtube netflix spotify "
+                  "github google apple microsoft steam".split())
+SUMMARY_TITLE = "## 重点服务域名变化"
+
+
+def service_summary(base, names, data, pinned):
+    """Return counts only. Browser-importable examples stay in the separate local tool."""
+    old = service_lock(base / LOCK)
+    prior = (base / NAMES).read_bytes()
+    if digest(prior) != old["catalog_sha256"]:
+        raise SystemExit("Base service directory SHA-256 mismatch")
+    if set(prior.split()) - set(names.split()):
+        raise SystemExit("Removed service, review saved routes before migration")
+    if digest(data) == old["source_sha256"]:
+        return ""
+    ids = sorted(FOCUS & set(prior.decode().split()))
+    if not ids:
+        return ""
+    previous = fetch(f"https://raw.githubusercontent.com/{UPSTREAM}/{old['commit']}/geosite.dat")
+    if digest(previous) != old["source_sha256"]:
+        raise SystemExit("Base service input SHA-256 mismatch")
+    with tempfile.TemporaryDirectory() as tmp:
+        first, last, catalog = (Path(tmp) / k for k in ("old.dat", "new.dat", "ids.txt"))
+        first.write_bytes(previous)
+        last.write_bytes(data)
+        catalog.write_text("\n".join(ids), encoding="ascii")
+        out = json.loads(subprocess.check_output(
+            ["node", "scripts/service-families.cjs", str(first), "--domain-diff",
+             str(catalog), str(last), *ids], cwd=ROOT, timeout=90))
+    if (out["version"] != 2 or out["before"] != old["source_sha256"] or out["after"] != digest(data)
+            or [row["id"] for row in out["changes"]] != ids):
+        raise SystemExit("Unexpected domain comparison")
+    rows = []
+    for row in out["changes"]:
+        added, removed = row["added"]["count"], row["removed"]["count"]
+        if any(type(n) is not int or n < 0 for n in (added, removed)):
+            raise SystemExit("Invalid domain counts")
+        if added or removed:
+            rows.append(f"| {row['id']} | {added} | {removed} |")
+    if not rows:
+        return ""
+    status = "本次锁定的公开快照" if pinned else "上游预览，服务目录及包含关系未变，本次未更新锁定快照"
+    return "\n".join([SUMMARY_TITLE, "", status, "", "| 服务 | 新增 | 移除 |", "|---|---:|---:|", *rows,
+                      "", "仅统计完整域名和域名后缀。请单独核对个人例外、出口及 DNS。", ""])
+
+
+def service_files(refresh, *, preview=False, base=None):
+    """Refresh from a single revision, or reproduce the reviewed revision."""
+    lock = service_lock(ROOT / LOCK)
     commit = lock["commit"]
     meta = lock["meta_commit"]
     if refresh:
@@ -406,7 +458,7 @@ def service_files(refresh, *, preview=False):
     # A read-only comparison needs the complete, validated source even when
     # membership shrinks. Never offer a writable Web catalog or lock here.
     if preview:
-        return {FAMILIES: output, NAMES: names}
+        return {FAMILIES: output, NAMES: names}, ""
     result = {FAMILIES: output, NAMES: names, ROUTES: web}
     if digest(output) != lock["output_sha256"] or digest(names) != lock["catalog_sha256"]:
         if not refresh:
@@ -416,7 +468,8 @@ def service_files(refresh, *, preview=False):
         result[LOCK] = (json.dumps(pin, indent=2) + "\n").encode()
         lock = pin
     result[REVISION] = (lock["meta_commit"] + "\n").encode()
-    return result
+    summary = service_summary(base, names, data, lock["source_sha256"] == source) if base else ""
+    return result, summary
 
 
 def targets():
@@ -511,12 +564,20 @@ def main():
     parser.add_argument("--write", action="store_true", help="refresh all release inputs")
     parser.add_argument("--check-screenshots", action="store_true", help="also reproduce and verify screenshots")
     parser.add_argument("--check-services", action="store_true", help="reproduce pinned service relationships")
+    parser.add_argument("--service-base", type=Path, help="compare with a base snapshot tree during --check-services")
+    parser.add_argument("--service-summary", type=Path, help="save changed public service counts as Markdown")
     parser.add_argument("--write-docs", action="store_true", help="update only release documentation offline")
     parser.add_argument("--write-web", action="store_true", help="rebuild only offline Web assets")
     parser.add_argument("--screenshot-diff-dir", type=Path, help="Save changed mock screenshots when verification fails")
     parser.add_argument("--rule-impact", type=Path, help="write a service delta before changing files, or use with --write")
     parser.add_argument("--check-browser", action="store_true", help="check release Python compatibility, Playwright lock and image")
     args = parser.parse_args()
+    if args.service_base and not args.check_services:
+        parser.error("--service-base requires --check-services")
+    if args.service_summary and not (args.write or args.service_base):
+        parser.error("--service-summary requires --write or --service-base")
+    if args.service_summary and args.rule_impact and args.service_summary.resolve() == args.rule_impact.resolve():
+        parser.error("use different files for --service-summary and --rule-impact")
     if args.check_browser:
         if len(sys.argv) != 2:
             parser.error("--check-browser must be used alone")
@@ -526,7 +587,7 @@ def main():
     if args.rule_impact and (args.write_web or args.write_docs or args.check_services or args.check_screenshots):
         parser.error("use --rule-impact alone or with --write")
     if args.rule_impact and not args.write:
-        write_impact(args.rule_impact, service_files(True, preview=True))
+        write_impact(args.rule_impact, service_files(True, preview=True)[0])
         return
     if args.write_docs and (args.write_web or args.write or args.check_services or args.check_screenshots):
         parser.error("--write-docs must be used alone")
@@ -561,9 +622,10 @@ def main():
             raise SystemExit(f"missing version reference in {name}")
         if updated != source:
             changes[name] = updated.encode()
-    assets = {}
+    assets, summary = {}, ""
     if args.write or args.check_services:
-        assets.update(service_files(args.write))
+        base = ROOT if args.write and (ROOT / FAMILIES).is_file() else args.service_base
+        assets, summary = service_files(args.write, base=base)
         verify_business_sources()
     else:
         # Tag builds stay offline. Full regeneration belongs to the preparation PR.
@@ -594,6 +656,16 @@ def main():
         raise SystemExit("run python3 scripts/release-version.py --write for " + ", ".join(changes))
     if args.rule_impact:
         write_impact(args.rule_impact, assets)
+    if summary:
+        path = args.service_summary
+        if path:
+            if (path.suffix.lower() != ".md" or path.is_symlink() or path.exists() and
+                    (not path.is_file() or path.stat().st_nlink != 1 or path.stat().st_size > 16384
+                     or not path.read_bytes().startswith((SUMMARY_TITLE + "\n").encode()))):
+                raise SystemExit("Refusing to overwrite an unrelated service summary")
+            if not path.exists() or path.read_bytes() != summary.encode():
+                path.write_bytes(summary.encode())
+        print(summary)
     write_changes(changes)
 
 

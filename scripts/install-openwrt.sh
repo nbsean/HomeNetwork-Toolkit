@@ -6,7 +6,7 @@
 # - Downloads release IPKs + sha256sums and verifies every checksum before install
 # - Never passes --force-* flags to opkg
 # Usage:
-#   sh install-openwrt.sh [--version latest|v4.9.0] [--proxy URL | --offline DIR SHA256] [--no-luci] [--with-access] [--protect DIR [--previous DIR SHA256] [--prepare-only]] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
+#   sh install-openwrt.sh [--version latest|v4.10.0] [--proxy URL | --offline DIR SHA256] [--no-luci] [--with-access] [--protect DIR [--previous DIR SHA256] [--prepare-only]] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
 #   sh install-openwrt.sh --backup-only DIR [--previous DIR SHA256]
 #   sh install-openwrt.sh --check-rollback DIR SHA256
 set -eu
@@ -67,6 +67,9 @@ EOF
 # opkg can already report the new version while post-installation is pending.
 installed_version() {
   package_status=$(opkg status "$1" 2>/dev/null) || return 1
+  parse_installed
+}
+parse_installed() {
   printf '%s\n' "$package_status" | awk '
     /^Version:/ {versions++; if ($0=="Version: " $2) version=$2}
     /^Status:/ {states++; ready=($0 ~ /^Status: .* installed$/)}
@@ -146,7 +149,7 @@ fi
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.9.0)" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.10.0)" >&2; exit 2; }
       TAG="$2"
       VERSION_SET=1
       shift 2
@@ -500,10 +503,13 @@ stage_asset() {
 
 # The normal path never removes packages, bypasses dependency checks or
 # downgrades. Protected upgrades additionally keep a private recovery set.
-resources() {
+check_memory() {
   available=$(awk '$1=="MemAvailable:"{print $2; exit}' /proc/meminfo)
   case "$available" in ''|*[!0-9]*) echo 'ERROR: memory status unavailable' >&2; return 1;; esac
   [ "$available" -ge 24576 ] || { echo 'ERROR: less than 24 MiB available memory' >&2; return 1; }
+}
+resources() {
+  check_memory || return 1
   if [ "$#" -gt 1 ]; then
     case "$2" in ''|*[!0-9]*|??????????*) return 1;; esac
     [ "$available" -ge $((24576 + ($2 + 1023) / 1024)) ] || { echo 'ERROR: insufficient memory to stage local file' >&2; return 1; }
@@ -542,6 +548,7 @@ space_for_packages() {
   # ratio or credit files that may live on a read-only lower filesystem.
   required=2048
   for file do
+    check_memory || return 1
     tar -xzOf "$TMPDIR/$file" ./control.tar.gz | tar -xzO ./control > "$TMPDIR/control" || return 1
     if [ -n "$OFFLINE" ]; then
       offline_control "$file" || { echo "ERROR: offline metadata or dependency mismatch for $file" >&2; return 1; }
@@ -552,24 +559,27 @@ space_for_packages() {
   done
   resources "$required"
 }
-# Derive the installed-file checks from the already verified IPK. Stream
-# large executables rather than unpacking a second copy into router RAM.
-payload_digests() {
-  ipk="$TMPDIR/$1"
-  source_ipk="${2:-$TMPDIR}/$1"
-  tar -xzOf "$source_ipk" ./data.tar.gz | tar -tz > "$TMPDIR/members" || return 1
-  : > "$ipk.check"
-  : > "$ipk.links"
-  while IFS= read -r member; do
+# Read exactly one member from tar -O, never buffering the executable.
+# fullblock handles short pipe reads. Unlike head -c on BusyBox, dd never
+# consumes bytes belonging to the next member.
+read_member() {
+  blocks=$(($1 / 8192))
+  tail_bytes=$(($1 % 8192))
+  if [ "$blocks" -gt 0 ]; then
+    dd iflag=fullblock bs=8192 count="$blocks" 2>/dev/null || return 1
+  fi
+  if [ "$tail_bytes" -gt 0 ]; then
+    dd iflag=fullblock bs="$tail_bytes" count=1 2>/dev/null || return 1
+  fi
+}
+
+# Read the ordered inventory separately from stdin. No package path is
+# extracted to disk. Both modes share the path policy and per-file SHA256.
+hash_members() {
+  while read -r size member <&3; do
     case "$member" in
       */) continue ;;
-      ./etc/config/homenet_web)
-        # User configuration is normally mutable. Keep the default digest
-        # separately to recognize a fresh Web install after an interruption.
-        [ "$1" = "$PKG_WEB" ] && [ -n "$PROTECT$RESUME" ] || continue ;;
       ./usr/libexec/rpcd/homenet|./www/luci-static/resources/homenet-web)
-        # LuCI links point outside its package. Check their destinations
-        # separately, never hash the dereferenced backend or directory.
         case "$member" in
           ./usr/*) target=/usr/bin/homenet ;;
           *) target=/usr/share/homenet/www ;;
@@ -580,19 +590,67 @@ payload_digests() {
       ./usr/*|./etc/*|./www/*|./lib/*) ;;
       *) return 1 ;;
     esac
-    # POSIX sh only reports the last pipeline exit code. Check the inner
-    # tar separately so a missing member cannot look like an empty file.
     : > "$TMPDIR/read-ok"
-    digest=$(tar -xzOf "$source_ipk" ./data.tar.gz |
-      (tar -xzO "$member" && echo ok > "$TMPDIR/read-ok") | sha256sum) || return 1
+    if [ "$size" = - ]; then
+      digest=$(tar -xzOf "$source_ipk" ./data.tar.gz |
+        (tar -xzO "$member" && echo ok > "$TMPDIR/read-ok") | sha256sum) || return 1
+    else
+      digest=$( (read_member "$size" && echo ok > "$TMPDIR/read-ok") | sha256sum) || return 1
+    fi
     [ -s "$TMPDIR/read-ok" ] || return 1
     if [ "$member" = ./etc/config/homenet_web ]; then
+      # Mutable setting. Pin only the default of a fresh target Web install.
+      [ "$1" = "$PKG_WEB" ] && [ -n "$PROTECT$RESUME" ] || continue
       printf '%s\n' "${digest%% *}" > "$TMPDIR/web-default.sha256" || return 1
       continue
     fi
     printf '%s  %s\n' "${digest%% *}" "${member#.}" >> "$ipk.check" || return 1
-  done < "$TMPDIR/members"
-  [ -s "$ipk.check" ]
+  done
+  [ -s "$ipk.check" ] || return 1
+  if [ "$#" = 2 ]; then
+    # One trailing byte, emitted only after successful extraction. A short
+    # final dd would consume this byte. Any extra data also fails the check.
+    [ "$(wc -c)" -eq 1 ] || return 1
+  fi
+}
+
+# Probe only a known local file. Some compact tar builds cannot print
+# the ordered size and name fields even when dd supports full blocks.
+stream_tar_supported() (
+  cd "$TMPDIR" || exit 1
+  printf x > stream-probe || exit 1
+  tar -cf - ./stream-probe 2>/dev/null | LC_ALL=C tar -tvf - 2>/dev/null |
+    awk 'NR==1 && /^-/ && NF==6 && $3=="1" && $6=="./stream-probe" {ok=1}
+         END {exit !(NR==1 && ok)}'
+)
+payload_digests() {
+  check_memory || return 1
+  ipk="$TMPDIR/$1"
+  source_ipk="${2:-$TMPDIR}/$1"
+  : > "$ipk.check"
+  : > "$ipk.links"
+  # Recheck each package. Leave another 1 MiB beyond the 24 MiB floor for
+  # extra short-lived pipeline processes, otherwise use the original reader.
+  if [ "$#" = 2 ] && [ "$available" -ge 25600 ] && dd iflag=fullblock bs=1 count=0 </dev/null 2>/dev/null && stream_tar_supported; then
+    # Pinned recovery IPK. Two passes irrespective of the file count.
+    tar -xzOf "$source_ipk" ./data.tar.gz | LC_ALL=C tar -tzv > "$TMPDIR/member-list" || return 1
+    awk '
+      /^d/ && NF==6 && $6 ~ /\/$/ {next}
+      /^l/ && NF==8 && $7=="->" && (($6=="./usr/libexec/rpcd/homenet" && $8=="/usr/bin/homenet") || ($6=="./www/luci-static/resources/homenet-web" && $8=="/usr/share/homenet/www")) {print 0,$6;next}
+      /^-/ && NF==6 && $3 ~ /^(0|[1-9][0-9]*)$/ && length($3)<=9 && $6 !~ /\/$/ && !seen[$6]++ {print $3,$6;next}
+      {exit 1}' "$TMPDIR/member-list" > "$TMPDIR/members" || return 1
+    : > "$ipk.outer"
+    : > "$ipk.inner"
+    (tar -xzOf "$source_ipk" ./data.tar.gz && echo ok > "$ipk.outer") |
+      (tar -xzO && echo ok > "$ipk.inner" && printf x) | hash_members "$1" stream 3< "$TMPDIR/members" || return 1
+    [ -s "$ipk.outer" ] && [ -s "$ipk.inner" ]
+  else
+    # Minimal BusyBox builds and normal target installation retain the
+    # individual-member path. A failed streaming check never falls back.
+    tar -xzOf "$source_ipk" ./data.tar.gz | tar -tz > "$TMPDIR/member-list" || return 1
+    sed 's/^/- /' "$TMPDIR/member-list" > "$TMPDIR/members" || return 1
+    hash_members "$1" 3< "$TMPDIR/members"
+  fi
 }
 check_payload() {
   while read -r link target; do
@@ -624,17 +682,21 @@ check_previous() (
   # target payload checks, even if both sets use identical filenames.
   mkdir -p "$TMPDIR/old" && cd "$TMPDIR/old" || exit 1
   TMPDIR=$PWD
-  tar -xzOf "$recovery/$prior" ./control.tar.gz > control.tmp || exit 1
-  tar -xzOf control.tmp ./control > fields.tmp || exit 1
-  for field in "Package: $name" "Version: $old" "Architecture: $1"; do
-    grep -Fxq "$field" fields.tmp || exit 1
-  done
-  tar -tzf control.tmp > hooks.tmp || exit 1
+  control=${2:-control.tmp}
+  if [ "$#" = 1 ]; then
+    check_memory || exit 1
+    tar -xzOf "$recovery/$prior" ./control.tar.gz > "$control" || exit 1
+    tar -xzOf "$control" ./control > fields.tmp || exit 1
+    for field in "Package: $name" "Version: $old" "Architecture: $1"; do
+      [ "$(grep "^${field%%:*}:" fields.tmp)" = "$field" ] || exit 1
+    done
+  fi
+  tar -tzf "$control" > hooks.tmp || exit 1
   for hook in preinst postinst prerm postrm; do
     installed="/usr/lib/opkg/info/$name.$hook"
     if grep -Fxq "./$hook" hooks.tmp; then
       [ -f "$installed" ] && [ ! -L "$installed" ] || exit 1
-      tar -xzOf control.tmp "./$hook" > hook.tmp || exit 1
+      tar -xzOf "$control" "./$hook" > hook.tmp || exit 1
       cmp -s hook.tmp "$installed" || exit 1
     elif [ -e "$installed" ] || [ -L "$installed" ]; then exit 1; fi
   done
@@ -898,22 +960,30 @@ resume_previous() (
   with_config check_config early
 )
 rollback_config() {
-  # v4.7 rejects even an explicit false flag on a named exit. Never
-  # print a JSON value or conflate it with a front or sensitive group.
-  case "$old_core" in
-    4.[0-7].*|[0-3].*)
-      intent=$cfg_dir/intent.json
-      if [ -f "$intent" ] && [ ! -L "$intent" ]; then
-        if ! jsonfilter -i "$intent" -e '@.schema_version' >/dev/null 2>&1; then
-          echo 'ERROR: unable to review current configuration schema.' >&2
-          return 1
-        fi
+  # Only inspect field presence. Never print a value, execute an archived
+  # binary, or claim to know every older parser's compatibility.
+  intent=$cfg_dir/intent.json
+  if [ -f "$intent" ] && [ ! -L "$intent" ]; then
+    schema=$(jsonfilter -i "$intent" -e '@.schema_version' 2>/dev/null) || schema=
+    if [ "$schema" != 1 ]; then
+      echo 'ERROR: unable to confirm current configuration schema.' >&2
+      return 1
+    fi
+    case "$old_core" in
+      4.[0-7].*|[0-3].*)
         if jsonfilter -i "$intent" -e '@.exit_groups[*].fast_recovery' 2>/dev/null | grep -Eq '^(true|false)$'; then
           echo 'ERROR: older core cannot read exit_groups.fast_recovery. Keep the original configuration and credentials together.' >&2
           return 1
-        fi
-      fi ;;
-  esac
+        fi ;;
+    esac
+    case "$old_core" in
+      4.[0-4].*|[0-3].*)
+        if jsonfilter -i "$intent" -e '@.exit_groups' >/dev/null 2>&1; then
+          echo 'ERROR: older core cannot read exit_groups.' >&2
+          return 1
+        fi ;;
+    esac
+  fi
   check_config snapshot || {
     echo 'ERROR: live configuration or credentials differ. Save later edits separately and review the matched originals.' >&2
     return 1
@@ -923,6 +993,8 @@ check_rollback() (
   verify_previous
   grep -q '  RECOVER[.]txt$' sha256sums || exit 1
   old_core=
+  mismatch=0
+  release=
   seen=' '
   while read -r _ file; do
     case "$file" in
@@ -938,19 +1010,42 @@ check_rollback() (
     old=${old%%_*}
     printf '%s\n' "$old" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$' || exit 1
     [ "$file" = "${name}_${old}_${arch}.ipk" ] || exit 1
-    tar -xzOf "$file" ./control.tar.gz | tar -xzO ./control > "$TMPDIR/control" || exit 1
+    check_memory || exit 1
+    tar -xzOf "$file" ./control.tar.gz > "$TMPDIR/pinned-control.tgz" || exit 1
+    tar -xzOf "$TMPDIR/pinned-control.tgz" ./control > "$TMPDIR/control" || exit 1
     for field in "Package: $name" "Version: $old" "Architecture: $arch"; do
       [ "$(grep "^${field%%:*}:" "$TMPDIR/control")" = "$field" ] || exit 1
     done
     if [ "$name" = homenet ]; then old_core=$old; fi
+    if [ -z "$release" ]; then release=$old
+    elif [ "$release" != "$old" ]; then
+      echo "ERROR: $name belongs to a different recovery release." >&2
+      mismatch=1
+    fi
     current=$(installed_version "$name") || current=
-    if [ "$current" = "$old" ]; then state='same version'
-    elif [ -z "$current" ]; then state='installed state unconfirmed'
-    else state='different version, manual review required'; fi
+    if [ "$current" = "$old" ]; then
+      prior=$file
+      if check_previous "$arch" "$TMPDIR/pinned-control.tgz" >/dev/null 2>&1; then state='same version and payload'
+      else state='same version, installed files or hooks do not match'; mismatch=1; fi
+    elif [ -z "$current" ]; then state='not installed or state unconfirmed'; mismatch=1
+    else state='different version, manual field and dependency review required'; fi
     echo "$name $old ($arch): $state"
   done < sha256sums
   [ -n "$old_core" ] || { echo 'ERROR: recovery set lacks the core package.' >&2; exit 1; }
+  for name in homenet homenet-web luci-app-homenet homenet-access; do
+    case "$seen" in *" $name "*) continue ;; esac
+    if ! package_status=$(opkg status "$name" 2>/dev/null); then
+      echo "ERROR: $name installed state unconfirmed." >&2
+    elif [ -z "$package_status" ]; then continue
+    elif parse_installed >/dev/null; then
+      echo "ERROR: $name installed but absent from recovery set." >&2
+    else
+      echo "ERROR: $name missing from recovery set and local status inconsistent." >&2
+    fi
+    mismatch=1
+  done
   with_config rollback_config || exit 1
+  [ "$mismatch" = 0 ] || exit 1
   echo 'Verified recovery files. Current settings match. Review dependencies and downgrade compatibility manually.'
 )
 # Advisory only. Never authorize a restore based on a progress marker.

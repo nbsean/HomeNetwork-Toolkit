@@ -182,10 +182,23 @@
     timeout_retry:signals.timeout,front_timeout_retry:signals.front_timeout,landing:signals.failed};
   const traffic={__proto__:null,both:'旧连接仍在接收，新连接已有收发',old:'旧连接仍在接收',new:'切换后新连接已有收发'};
   const count=n=>Number.isSafeInteger(n)&&n>=0;
+  H.subOnline=s=>!count(s.alive)?'未知':s.unknown?s.alive?s.alive+'+':'未知':s.alive;
+  H.healthHint=h=>!h?.recovery_state||h.recovery_state==='applied'?'':h.recovery_state==='pending'?'有待应用':h.recovery_state==='drift'?'发布文件有变化':'未知';
+  H.poolView=(h,p)=>{
+    const state=H.healthHint(h);
+    if(state)return {summary:state};
+    const id=p.id,pending=h?.pool_pending?.[id];
+    const nodes=(p.front||p.front_group)?h?.per_pool?.[id]:h?.nodes;
+    if(pending!=null||!nodes)return {summary:pending?'尚未生效':h?.low_memory?'内存不足，等待复核':'等待核实出口'};
+    const selected=h.selected?.[id],up=p.nodes.filter(n=>nodes[n]?.alive&&nodes[n].delay>0&&nodes[n].front!==false).length;
+    const missing=p.nodes.some(n=>nodes[n]?.alive==null||nodes[n].alive&&!nodes[n].delay||nodes[n].failures===1);
+    const summary=[h.smart_pools?.[id]?(selected?'Smart':'Smart 智能选择'):'',missing?'状态不完整':'最近探测通过 '+up+' / '+p.nodes.length,
+      h.pool_health?.[id]===true?(up?'池状态可用':'池状态可用，节点记录待复核'):h.pool_health?.[id]===false?'池状态不可用':''].filter(Boolean).join(' · ');
+    return {selected,nodes,summary};
+  };
   function recovery(h,d){
     if(!h?.recovery_state)return '';
-    if(h.recovery_state!=='applied')return row('快速恢复','暂停复核 · '+
-      (h.recovery_state==='pending'?'有待应用':h.recovery_state==='drift'?'发布文件有变化':'未知'));
+    if(H.healthHint(h))return row('快速恢复','暂停复核 · '+H.healthHint(h));
     const items=[];
     const limit=({__proto__:null,memory:'内存保护中，暂不采样连接',table:'连接表超出后台断流采样上限',unavailable:'未取得完整连接记录'})[h.observation_limit];
     if(limit)items.push(row('连接观察',limit));
@@ -212,7 +225,10 @@
         if(count(b.wait))parts.push('下次复核最早 '+b.wait+' s');
       }
       const flow=current&&traffic[h.traffic?.[id]];
-      if(flow)parts.push(flow);
+      if(front&&current&&live&&ev?.from&&!fixed&&!rejected&&h.traffic){
+        parts.push('当前选择 · '+H.exitName(d,live),flow||traffic[h.traffic['landing:'+id]]);
+        if(!flow&&!limit)parts.push('实际前置未确认');
+      }else if(!front&&flow)parts.push(flow);
       const udp=current&&!fixed&&!waiting&&!rejected&&h.datagrams?.[id];
       if(udp){
         const family=[udp.v4?'IPv4':'',udp.v6?'IPv6':''].filter(Boolean).join('/');
@@ -240,26 +256,38 @@
       // device identifiers or controller strings into the exported report.
       const refs=new Map();
       const ref=id=>id?(refs.get(id)||refs.set(id,refs.size+1).size):0;
-      const snapshot=h=>h&&Object.entries(h.media||{}).map(([g,path])=>[ref('group:'+g),...(Array.isArray(path)?path.map(ref):[])]);
       dest.textContent='正在检测…';
       const rows=[];
       for(const key of ['connectivity','telegram']){
         const r=await H.api.query('network_review',{query:'service:'+key},{silent:true}).catch(e=>({phase:e?.code==='E_BUSY'?'busy':'unavailable'}));
         if(!root.isConnected)return;
         const label=key==='telegram'?'Telegram':'HTTPS 204';
-        const status=r.http?'HTTP '+r.http:(errors[r.phase]||'暂时无法检测');
+        const phase=typeof r.phase==='string'&&errors[r.phase]?r.phase:undefined;
+        const status=count(r.http)&&r.http?'HTTP '+r.http:(errors[phase]||'暂时无法检测');
         const x=r.match;
-        const brief=h=>h&&[h.media,h.paths,h.pins,h.blocked];
-        const moved=r.before&&r.after?changed(brief(r.before),brief(r.after)):null;
+        // Compare only selectors tied to the matched socket. Missing evidence
+        // on either side cannot demonstrate a change.
+        const before=[],after=[];
+        const compare=(field,id)=>{
+          const a=r.before?.[field]?.[id],b=r.after?.[field]?.[id];
+          if(!id||!a||!b)return;
+          before.push(ref(JSON.stringify(a)));after.push(ref(JSON.stringify(b)));
+        };
+        compare('media',x?.target);
+        compare('paths',x?.target);
+        compare('paths',x?.front);
+        compare('selected',x?.pool);
+        const moved=before.length?changed(before,after):null;
         const path=x?[x.exit==='direct'?'直连':target(d,x.target),x.pool&&title(d.self_pools,x.pool),x.node&&title(d.self_nodes,x.node)].filter(Boolean).join(' → '):'实际路径未确认';
         const times=(k,v)=>count(v)?k+' '+v+' ms':'';
-        const note=[r.dns==='resolved'?'DNS 有应答':r.dns==='no_answer'?'DNS 无有效应答':'',times('DNS',r.dns_ms),times('TCP',r.tcp_ms),r.connect?'CONNECT '+r.connect:'',times('TLS',r.tls_ms),times('合计',r.ms)].filter(Boolean);
+        const note=[r.dns==='resolved'?'DNS 有应答':r.dns==='no_answer'?'DNS 无有效应答':'',times('DNS',r.dns_ms),times('TCP',r.tcp_ms),count(r.connect)&&r.connect?'CONNECT '+r.connect:'',times('TLS',r.tls_ms),times('合计',r.ms)].filter(Boolean);
         rows.push(row(label,status)+'<p class="field-hint">'+esc([path,moved?'检测期间选择有变化':'',...note].filter(Boolean).join(' · '))+'</p>');
         dest.innerHTML=rows.join('');
         // No names, identifiers, raw controller responses, URLs or headers.
-        report.checks.push({key,phase:errors[r.phase]?r.phase:undefined,http:count(r.http)?r.http:0,connect:count(r.connect)?r.connect:0,ms:count(r.ms)?r.ms:null,matched:!!x,moved,
+        report.checks.push({key,phase,http:count(r.http)?r.http:0,connect:count(r.connect)?r.connect:0,ms:count(r.ms)?r.ms:null,matched:!!x,moved,
           path:x?[ref(x.target&&'group:'+x.target),ref(x.pool&&'pool:'+x.pool),ref(x.node&&'node:'+x.node)]:[],
-          before:snapshot(r.before),after:snapshot(r.after)});
+          before,after,dns:r.dns==='resolved'||r.dns==='no_answer'?r.dns:'unknown',
+          dns_ms:count(r.dns_ms)?r.dns_ms:null,tcp_ms:count(r.tcp_ms)?r.tcp_ms:null,tls_ms:count(r.tls_ms)?r.tls_ms:null});
       }
       btn.disabled=false;
     };
@@ -289,8 +317,9 @@
       const h=info.health,d=S.saved,subs=sub?.available&&!sub.incomplete?.length?sub.subs:null;
       const audit=!au||au.error?null:au.pass;
       const access=info.access_missing?'未安装接管组件':wg?.busy?'路由器忙':!wg?.managed?'读取失败':wg.waiting?'等待接管':String(Object.keys(wg.managed).length||'未接管');
-      const lines=[['运行状态',health(st.running)],['路由器内存',st.mem_free_mib==null?'未知':st.mem_free_mib+' MiB'],['安全审计',health(audit)],['服务器在线',S.nezha?.vps?.length?S.nezha.vps.filter(v=>v.status==='online').length+' / '+S.nezha.vps.length:'—'],['上游订阅',subs?subs.reduce((a,s)=>a+s.alive,0)+' / '+subs.reduce((a,s)=>a+s.nodes,0):'未知'],['回连接管接口',access]];
-      const report={running:st.running,freeMiB:st.mem_free_mib,audit,subscriptions:subs?.length,pools:d.self_pools.length,nodes:d.self_nodes.length,down:h?.nodes?Object.values(h.nodes).filter(x=>x.alive===false&&x.failures>1).length:null};
+      const online=subs&&H.subOnline({alive:subs.reduce((a,s)=>a+s.alive,0),unknown:subs.some(s=>s.unknown)});
+      const lines=[['运行状态',health(st.running)],['路由器内存',st.mem_free_mib==null?'未知':st.mem_free_mib+' MiB'],['安全审计',health(audit)],['服务器在线',S.nezha?.vps?.length?S.nezha.vps.filter(v=>v.status==='online').length+' / '+S.nezha.vps.length:'—'],['上游订阅',subs?online+' / '+subs.reduce((a,s)=>a+s.nodes,0):'未知'],['回连接管接口',access]];
+      const report={running:st.running,freeMiB:st.mem_free_mib,audit,subscriptions:subs?.length,pools:d.self_pools.length,nodes:d.self_nodes.length,down:h?.nodes&&!H.healthHint(h)?Object.values(h.nodes).filter(x=>x.alive===false&&x.failures>1).length:null};
       let html=renderRows(lines)+(info.busy?row('快速恢复','任务忙，请稍后复查'):recovery(h,d));
       if(!h?.recovery_state||h.recovery_state==='applied')html+=H.switchHistory(h);
       if(st.mem_free_mib!=null&&st.mem_free_mib<48)html+='<p class="notice amber">可用内存较低</p>';
@@ -299,18 +328,16 @@
       if(H.hasCap('service_trace'))html+='<div class="field"><button class="btn sm" id="checkTLS">检测 HTTPS 与 Telegram</button><div class="field-hint">按需检查，DNS 单独查询。耗时为累计值。默认拒绝客户端 UDP/443，支持回退的应用可改用 TCP。</div><div id="traceResult" role="status"></div></div>';
       html+='<h3>落地池健康</h3><p class="field-hint">仅显示内核最近探测。单次失败不能确认节点断联。</p>';
       for(const pool of d.self_pools){
-        const selected=h?.selected?.[pool.id], nodes=(pool.front||pool.front_group)?h?.per_pool?.[pool.id]:h?.nodes;
-        const up=pool.nodes.filter(id=>nodes?.[id]?.alive===true&&nodes[id].delay>0&&nodes[id].front!==false).length;
-        const summary=(h?.smart_pools?.[pool.id]?'Smart · ':'')+'最近探测通过 '+up+' / '+pool.nodes.length;
+        const {selected,nodes,summary}=H.poolView(h,pool);
         const shared=pool.nodes.filter(id=>d.self_pools.some(other=>other!==pool&&other.nodes.includes(id))).length;
         const members=pool.nodes.map(id=>{
           const x=nodes?.[id];
-          const status=x?.alive===true&&x.failures?'待复核':x?.failures===1?'单次失败，待复核':x?.failures>1?'连续失败 '+x.failures:x?.alive===false?'待复核':x?.delay>0?x.delay+' ms':'暂无测速记录';
+          const status=x?.alive==null?'暂无测速记录':x.alive&&x.failures?'待复核':x.failures===1?'单次失败，待复核':x.failures>1?'连续失败 '+x.failures:!x.alive?'不可用':x.delay>0?x.delay+' ms':'暂无测速记录';
           return row((id===selected?'✓ ':'')+title(d.self_nodes,id),[status,x?.front!==undefined?'前置 '+health(x.front):'',x?.at?H.fmtAt(new Date(x.at*1000).toISOString()).slice(5):''].filter(Boolean).join(' · '));
         });
-        html+='<details open><summary>'+esc(pool.label)+' · '+esc(summary)+(shared?' · 共享节点 '+shared:'')+(pool.nodes.length===1?' · 单节点':'')+'</summary>'+members.join('')+(h?.groups?.[pool.id]?'<label class="check-pill"><input type="checkbox" value="'+esc(pool.id)+'">选择探活</label>':'')+'</details>';
+        html+='<details open><summary>'+esc(pool.label)+' · '+esc(summary)+(shared?' · 共享节点 '+shared:'')+(pool.nodes.length===1?' · 单节点':'')+'</summary>'+members.join('')+(nodes&&h?.groups?.[pool.id]?'<label class="check-pill"><input type="checkbox" value="'+esc(pool.id)+'">选择探活</label>':'')+'</details>';
       }
-      if(Object.keys(h?.groups||{}).length)html+='<button class="btn sm" disabled id="probePools">检测选中落地池</button>';
+      if(!H.healthHint(h)&&Object.keys(h?.groups||{}).length)html+='<button class="btn sm" disabled id="probePools">检测选中落地池</button>';
       root.innerHTML=html+'<p class="field-hint">✓ 表示内核当前选择。连接诊断请进入外部回连。</p>';
       wireTrace(root,report,d);
       const test=$('probePools');

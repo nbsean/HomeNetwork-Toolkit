@@ -101,7 +101,7 @@ func dnsMember(idx *compiler.ReviewIndex, chain []string) string {
 	if pool := idx.Pools[via]; pool != "" {
 		id := idx.Nodes[chain[0]]
 		if len(chain) != 3 || id == "" || !slices.Contains(idx.Members[pool], id) ||
-			idx.Variants[pool] != nil && idx.Variants[pool][id] != chain[0] {
+			!poolVariant(idx, pool, id, chain[0]) {
 			return ""
 		}
 	}
@@ -314,12 +314,36 @@ type DatagramActivity struct {
 // RecoveryTraffic runs only on an explicit diagnosis. Connection IDs,
 // endpoints, timestamps and counters never leave this call. Counters from
 // before a switch cannot demonstrate that an older connection recovered.
-func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, now int64, read func() []byte, packets map[string]DatagramActivity) map[string]string {
+func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, health map[string]any, now int64, read func() []byte, packets map[string]DatagramActivity) map[string]string {
+	checks, _ := health["front_checks"].(map[string]MediaEvent)
+	paths, _ := health["paths"].(map[string]string)
+	pins, _ := health["pins"].(map[string]string)
+	groups, _ := health["groups"].(map[string]string)
+	fronts := map[string]MediaEvent{}
+	for group, order := range idx.FastFronts {
+		refs := idx.Paths[group]
+		id := refs[group]
+		e := checks[id]
+		if e.At <= 0 || e.At > now || e.From == "" || e.From == e.To || e.To == "" || e.To == "REJECT" || paths[id] != e.To || pins[id] != "" {
+			continue
+		}
+		for _, name := range order {
+			if refs[name] == e.From {
+				fronts[group] = e
+				break
+			}
+		}
+	}
+	if len(fronts) == 0 && len(events) == 0 {
+		return nil
+	}
 	type sample struct {
 		group, start string
 		bytes        uint64
 	}
-	old := map[string]sample{}
+	// One connection can prove both an exit and a landing. Keep the
+	// group in the sample and reuse the same ID index type for each.
+	old, landed := map[string]sample{}, map[string]sample{}
 	// A second, already bounded observation can confirm a retry. Neither
 	// silence nor a single request is an outage or a reason to send probes.
 	var sent map[string]sample
@@ -336,9 +360,11 @@ func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, no
 			if last < 1 || c.ID == "" || c.Upload == 0 || !udp && !clientTCP(c.Metadata.Network, c.Metadata.Type) {
 				continue
 			}
-			key := idx.Targets[c.Chains[last]]
+			outer := c.Chains[last]
+			key := idx.Targets[outer]
 			e := events[key]
-			if !RecoveryTarget(key) || e.At <= 0 || e.At > now || e.To == "" || e.From == "" || e.To == "REJECT" {
+			media := RecoveryTarget(key) && e.At > 0 && e.At <= now && e.To != "" && e.From != "" && e.To != "REJECT" && pins[key] == ""
+			if !media && (udp || len(fronts) == 0) {
 				continue
 			}
 			t, err := time.Parse(time.RFC3339Nano, c.Start)
@@ -368,9 +394,12 @@ func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, no
 				} else if !h.Reply {
 					h = DatagramActivity{Reply: true}
 				}
-				if ip, err := netip.ParseAddr(c.Metadata.DestinationIP); err == nil && !ip.IsUnspecified() {
-					h.V4 = h.V4 || ip.Unmap().Is4()
-					h.V6 = h.V6 || ip.Unmap().Is6()
+				if ip, err := netip.ParseAddr(c.Metadata.DestinationIP); err == nil {
+					ip = ip.Unmap()
+					if !ip.IsUnspecified() {
+						h.V4 = h.V4 || ip.Is4()
+						h.V6 = h.V6 || ip.Is6()
+					}
 				}
 
 				packets[key] = h
@@ -378,28 +407,53 @@ func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, no
 			}
 			// Transitions are recorded in whole seconds. Ignore the
 			// boundary second instead of assigning a connection by guess.
-			if t.Unix() > e.At {
-				if c.Download > 0 && mediaRef(idx, c.Chains[last-1]) == e.To {
+			record := func(key string, e MediaEvent, via string, landing bool) {
+				if t.Unix() > e.At && c.Download > 0 && (landing || via == e.To) {
 					switch result[key] {
 					case "old", "both":
 						result[key] = "both"
 					default:
 						result[key] = "new"
 					}
-				}
-			} else if t.Unix() < e.At && mediaRef(idx, c.Chains[last-1]) == e.From {
-				if pass == 0 {
-					old[c.ID] = sample{key, c.Start, c.Download}
-				} else if before := old[c.ID]; before.group == key && before.start == c.Start && c.Download > before.bytes {
-					if result[key] == "new" || result[key] == "both" {
-						result[key] = "both"
-					} else {
-						result[key] = "old"
+				} else if t.Unix() < e.At && e.From != "REJECT" && (landing || via == e.From) {
+					samples := old
+					if landing {
+						samples = landed
+					}
+					if pass == 0 {
+						samples[c.ID] = sample{key, c.Start, c.Download}
+					} else if before := samples[c.ID]; before.group == key && before.start == c.Start && c.Download > before.bytes {
+						if result[key] == "new" || result[key] == "both" {
+							result[key] = "both"
+						} else {
+							result[key] = "old"
+						}
 					}
 				}
 			}
+			if media {
+				record(key, e, mediaRef(idx, c.Chains[last-1]), false)
+			}
+			if len(fronts) == 0 {
+				continue
+			}
+			// The controller often reports the landing and its dialer as
+			// separate connections. Never infer the dialer from a selector.
+			if front, ok := fronts[outer]; ok {
+				refs := idx.Paths[outer]
+				record(refs[outer], front, refs[c.Chains[last-1]], false)
+				continue
+			}
+			node, pool := c.Chains[0], c.Chains[1]
+			group, id := idx.Fronts[node], idx.Pools[pool]
+			if front, ok := fronts[group]; ok && id != "" && groups[id] == pool && slices.Contains(idx.FrontPools[group], pool) {
+				n := idx.Nodes[node]
+				if slices.Contains(idx.Members[id], n) && poolVariant(idx, id, n, node) {
+					record("landing:"+idx.Paths[group][group], front, "", true)
+				}
+			}
 		}
-		if len(old) == 0 && len(sent) == 0 {
+		if len(old) == 0 && len(landed) == 0 && len(sent) == 0 {
 			break
 		}
 	}

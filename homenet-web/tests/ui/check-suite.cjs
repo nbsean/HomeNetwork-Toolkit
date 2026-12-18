@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 function names(file, executed) {
   const report = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual(report.errors, [], 'Playwright global errors');
   const keys = [];
   function visit(suite, path) {
     const prefix = [...path, suite.title];
@@ -23,6 +24,19 @@ function names(file, executed) {
   assert.ok(keys.length && new Set(keys).size === keys.length, 'empty or duplicate tests');
   return keys.sort();
 }
-const expected = names('test-results/expected.json', false);
-assert.deepEqual(names('test-results/results.json', true), expected);
-console.log('Playwright verified ' + expected.length + ' unique tests, each passed once.');
+function verify(dirs) {
+  const expected = names(dirs[0] + '/expected.json', false);
+  const actual = [];
+  for (const dir of dirs) {
+    if (dir !== dirs[0]) assert.deepEqual(names(dir + '/expected.json', false), expected, 'discovery changed');
+    actual.push(...names(dir + '/results.json', true));
+  }
+  assert.equal(new Set(actual).size, actual.length, 'duplicate execution');
+  assert.deepEqual(actual.sort(), expected);
+  return expected.length;
+}
+module.exports = verify;
+if (require.main === module) {
+  const count = verify(process.argv.length > 2 ? process.argv.slice(2) : ['test-results']);
+  console.log('Playwright verified ' + count + ' unique tests, each passed once.');
+}

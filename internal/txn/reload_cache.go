@@ -22,10 +22,13 @@ type ruleBackup struct {
 	state cacheSummary
 }
 
+const ruleBackupLimit = 4 << 20
+
 // One bounded summary per reverted reload. Never retain the filename,
 // controller data or the underlying filesystem errors in the task.
 type cacheSummary struct {
 	missing, empty                             int
+	limited                                    int
 	noSpace, noLink, changed, failed, pressure bool
 }
 
@@ -48,7 +51,10 @@ func (s *cacheSummary) record(r platform.CacheResult) {
 	}
 }
 
-func (s cacheSummary) report(e *Engine) {
+func (s cacheSummary) report(e *Engine, protected int) {
+	if s.limited > 0 {
+		e.sourceWarning("规则缓存已保护 " + strconv.Itoa(protected) + " 份，另有 " + strconv.Itoa(s.limited) + " 份超出 4 MiB 额度")
+	}
 	if s.missing+s.empty > 0 {
 		e.Warn("[provider] 规则缓存已补回（缺失 " + strconv.Itoa(s.missing) + "，空文件 " + strconv.Itoa(s.empty) + "），等待内核复验")
 	}
@@ -101,12 +107,17 @@ func (e *Engine) protectRules(ctx context.Context, h *hotState) (b ruleBackup) {
 		b.state.record(platform.CacheWriteError(err))
 		return
 	}
-	left := 4 << 20
+	left := ruleBackupLimit
+	seen := make(map[string]bool)
 	for _, p := range providerPath.FindAllSubmatch(raw, -1) {
 		file, ok := strings.CutPrefix(string(p[1]), "rule_provider/")
 		if !ok || filepath.Base(file) != file || (compiler.ManagedRuleURL(file) == "" && !pinnedCache.MatchString(file) && !strings.HasPrefix(file, "u-")) {
 			continue
 		}
+		if seen[file] {
+			continue
+		}
+		seen[file] = true
 		if readPressure() != nil {
 			b.state.pressure = true
 			break
@@ -114,16 +125,22 @@ func (e *Engine) protectRules(ctx context.Context, h *hotState) (b ruleBackup) {
 		if ctx.Err() != nil {
 			break
 		}
-		n, err := platform.BackupRuleCache(filepath.Join(e.Env.RuleDir, file), filepath.Join(b.dir, file), left)
-		if err != nil && err != os.ErrInvalid && !os.IsExist(err) {
-			b.state.record(platform.CacheWriteError(err))
-		}
-		if n > 0 {
-			left -= n
-			b.files = append(b.files, file)
-		}
+		left -= b.protectFile(e.Env.RuleDir, file, left)
 	}
 	return
+}
+
+func (b *ruleBackup) protectFile(dir, file string, left int) int {
+	n, err := platform.BackupRuleCache(filepath.Join(dir, file), filepath.Join(b.dir, file), left)
+	if err == platform.ErrCacheBudget {
+		b.state.limited++
+	} else if err != nil && err != os.ErrInvalid && !os.IsExist(err) {
+		b.state.record(platform.CacheWriteError(err))
+	}
+	if n > 0 {
+		b.files = append(b.files, file)
+	}
+	return n
 }
 
 func (e *Engine) recoverRules(b ruleBackup) {
@@ -133,9 +150,9 @@ func (e *Engine) recoverRules(b ruleBackup) {
 			break
 		}
 		target := filepath.Join(e.Env.RuleDir, file)
-		b.state.record(platform.RestoreRuleCache(filepath.Join(b.dir, file), target, 4<<20))
+		b.state.record(platform.RestoreRuleCache(filepath.Join(b.dir, file), target, ruleBackupLimit))
 	}
-	b.state.report(e)
+	b.state.report(e, len(b.files))
 }
 
 // Only inspect new core messages from this operation. Never copy log

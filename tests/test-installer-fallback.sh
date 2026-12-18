@@ -103,6 +103,7 @@ case "$1" in
       exit 0
     fi
     case "$MODE" in
+      core_only) if [ "$2" = homenet ]; then echo 'Version: 9.8.6-1'; echo 'Status: install user installed'; fi ;;
       newer) echo 'Version: 9.8.7-2' ;;
       upgrade) echo 'Version: 9.8.6-1'; echo 'Status: install user installed' ;;
       offline_old|offline_full)
@@ -364,6 +365,87 @@ cfg="$work/root/etc/homenet"
 sh "$installer" --check-rollback "$backup" "$backup_pin" > "$work/log" 2>&1
 grep -q 'Current settings match' "$work/log"
 [ ! -e "$cfg/.cfg.lock" ] && [ ! -e "$backup/phase" ] && [ ! -s "$work/events" ] || exit 1
+# Single data pass after the listing, including irregular block boundaries.
+# Count outer payload reads independently of the control-file reads.
+(
+  input=$work/stream-set
+  cp -R "$backup" "$input"
+  pkg=homenet_9.8.6-1_x86_64.ipk
+  mkdir "$work/stream"
+  tar -xzOf "$input/$pkg" ./control.tar.gz > "$work/stream/control.tar.gz"
+  dd if=/dev/zero of="$work/root/usr/aligned" bs=8192 count=1 2>/dev/null
+  dd if=/dev/zero of="$work/root/usr/uneven" bs=8833 count=1 2>/dev/null
+  : > "$work/root/usr/empty"
+  echo trailing > "$work/root/usr/last"
+  tar -czf "$work/stream/data.tar.gz" -C "$work/root" ./usr/aligned ./usr/empty ./usr/uneven ./usr/homenet ./usr/last
+  tar -czf "$input/$pkg" -C "$work/stream" ./control.tar.gz ./data.tar.gz
+  (cd "$input" && sha256sum *.ipk RECOVER.txt config.sha256 config.tgz > sha256sums)
+  sum=$(sha256sum "$input/sha256sums")
+  set -- --check-rollback "$input" "${sum%% *}"
+  # shellcheck disable=SC2016
+  sed -e '/^payload_digests() {/i\
+count_tar() { echo read >> "$FIXTURE/passes"; if [ -f "$FIXTURE/drop" ]; then cp "$FIXTURE/drop" "$FIXTURE/meminfo"; fi; tar "$@"; }' \
+    -e 's/tar -xzOf "$source_ipk"/count_tar -xzOf "$source_ipk"/g' "$installer" > "$work/counted"
+  installer=$work/counted
+  sh "$installer" "$@" > "$work/log" 2>&1
+  if dd iflag=fullblock bs=1 count=0 </dev/null 2>/dev/null; then
+    [ "$(wc -l < "$work/passes")" -eq 8 ]
+    # Initial resources are sufficient, then the first payload lowers
+    # MemAvailable. Remaining packages must switch modes or stop.
+    : > "$work/passes"
+    echo 'MemAvailable: 25599 kB' > "$work/drop"
+    sh "$installer" "$@" > "$work/log" 2>&1
+    [ "$(wc -l < "$work/passes")" -gt 8 ]
+    : > "$work/passes"
+    echo 'MemAvailable: 25600 kB' > "$work/meminfo"
+    echo 'MemAvailable: 24575 kB' > "$work/drop"
+    refuse_offline "$@"
+    grep -q 'less than 24 MiB' "$work/log"
+    [ "$(wc -l < "$work/passes")" -eq 2 ]
+    rm "$work/drop"
+    : > "$work/passes"
+    echo 'MemAvailable: 24576 kB' > "$work/meminfo"
+    sh "$installer" "$@" > "$work/log" 2>&1
+    [ "$(wc -l < "$work/passes")" -gt 8 ]
+    echo 'MemAvailable: 24575 kB' > "$work/meminfo"
+    refuse_offline "$@"
+    grep -q 'less than 24 MiB' "$work/log"
+    echo 'MemAvailable: 65536 kB' > "$work/meminfo"
+    : > "$work/passes"
+    sed 's/LC_ALL=C tar -tvf -/cat/' "$work/counted" > "$work/no-verbose"
+    sh "$work/no-verbose" "$@" > "$work/log" 2>&1
+    [ "$(wc -l < "$work/passes")" -gt 8 ]
+    # A truncated or oversized final stream must fail even after all
+    # complete members have matched. No second, less strict attempt.
+    for trailer in : 'printf xx'; do
+      sed "s/printf x) | hash_members/$trailer) | hash_members/" "$work/counted" > "$work/cut"
+      installer=$work/cut
+      refuse_offline "$@"
+      grep -q 'installed files or hooks do not match' "$work/log"
+    done
+  fi
+  # shellcheck disable=SC2016
+  sed 's/\&\& dd iflag=fullblock bs=1 count=0/\&\& false/' "$work/counted" > "$work/minimal"
+  installer=$work/minimal
+  sh "$installer" "$@" > "$work/log" 2>&1
+  echo tampered > "$work/root/usr/last"
+  refuse_offline "$@"
+  installer=$work/counted
+  refuse_offline "$@"
+  grep -q 'installed files or hooks do not match' "$work/log"
+)
+echo 'streamed and minimal-tool recovery checks passed'
+
+(
+  MODE=offline_old
+  refuse_offline --check-rollback "$backup" "$backup_pin"
+  grep -q 'homenet-access .*not installed' "$work/log"
+)
+cp "$work/root/usr/homenet" "$work/saved"
+echo modified > "$work/root/usr/homenet"
+refuse_offline --check-rollback "$backup" "$backup_pin"
+grep -q 'same version, installed files or hooks do not match' "$work/log"
+mv "$work/saved" "$work/root/usr/homenet"
 refuse_offline --check-rollback "$backup" "$backup_pin" --version v9.8.7
 refuse_offline --check-rollback "$backup" "$targetpin"
 mv "$backup/homenet_9.8.6-1_x86_64.ipk" "$work/held.ipk"
@@ -402,7 +484,11 @@ for marker in .cfg-txn .cfg-stage .cfg-done; do
   grep -q 'unfinished configuration transaction' "$work/log"
   rmdir "$cfg/$marker"
 done
-echo canary-new > "$cfg/intent.json"
+echo '{"schema_version":1}' > "$cfg/intent.json"
+cat > "$work/bin/jsonfilter" <<'EOF'
+#!/bin/sh
+if [ "$1" = -i ]; then grep -q schema_version "$2" && echo 1; else echo 9.8.7-1; fi
+EOF
 (
   # Older routers lack the flock applet. Exercise the identity fence by
   # replacing a file with byte-identical data between its two observations.
@@ -464,6 +550,11 @@ pin=$(sed -n 's/^Resume SHA256: //p' "$work/log")
 sh "$installer" --check-rollback "$dir" "$pin" > "$work/log" 2>&1
 grep -q 'Current settings match' "$work/log"
 grep -qx prepared "$dir/phase"
+(
+  MODE=offline_full
+  refuse_offline --check-rollback "$dir" "$pin"
+  grep -q 'homenet-access installed but absent' "$work/log"
+)
 mkdir "$cfg/.cfg-txn"
 refuse_offline "$@" --resume "$dir" "$pin"
 grep -q 'unfinished configuration transaction' "$work/log"
@@ -606,7 +697,7 @@ echo 'offline dependency, resource, version, integrity and metadata guards passe
 # feature check is scoped to exit_groups, not sensitive or front groups.
 (
   older=$work/older
-  MODE=offline_old
+  MODE=core_only
   mkdir -m 700 "$older"
   rewrite_ipk "$file" 's/9.8.7-1/4.7.0-1/' "$older/homenet_4.7.0-1_x86_64.ipk"
   cp "$backup/RECOVER.txt" "$backup/config.sha256" "$backup/config.tgz" "$older/"
@@ -627,6 +718,15 @@ EOF
   echo '{"exit_groups":[{"fast_recovery":false}]}' > "$cfg/intent.json"
   refuse_offline --check-rollback "$older" "$older_pin"
   grep -q 'older core cannot read exit_groups.fast_recovery' "$work/log"
+  # Two-digit minors are not members of the 4.0 through 4.7 range.
+  newer=$work/newer-core
+  mkdir -m 700 "$newer"
+  rewrite_ipk "$file" 's/9.8.7-1/4.10.0-1/' "$newer/homenet_4.10.0-1_x86_64.ipk"
+  cp "$older/RECOVER.txt" "$older/config.sha256" "$older/config.tgz" "$newer/"
+  (cd "$newer" && sha256sum homenet_*.ipk RECOVER.txt config.sha256 config.tgz > sha256sums)
+  newer_pin=$(sha256sum "$newer/sha256sums")
+  refuse_offline --check-rollback "$newer" "${newer_pin%% *}"
+  grep -q 'configuration or credentials differ' "$work/log"
   echo '{"front_groups":[{"fast_recovery":true}]}' > "$cfg/intent.json"
   refuse_offline --check-rollback "$older" "$older_pin"
   grep -q 'configuration or credentials differ' "$work/log"
