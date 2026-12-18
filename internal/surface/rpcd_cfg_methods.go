@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
@@ -163,7 +164,16 @@ func parseSecret(p map[string]any) (vault.Cred, map[string]any) {
 	return cred, nil
 }
 
-func (tx *cfgTx) putSecret(ref string, cred vault.Cred) map[string]any {
+func (tx *cfgTx) putSecret(ref string, cred vault.Cred, guarded bool) map[string]any {
+	// An older tab must not replace a saved subscription via the legacy
+	// URL writer (including a batch). Other kinds of URL stay editable.
+	if prev, ok := tx.st.Cred(ref); !guarded && cred.Type == vault.TypeURL && (!ok || prev.Value != cred.Value) {
+		for _, path := range tx.inUse[ref] {
+			if strings.HasSuffix(path, ".subscription_ref") {
+				return cfgErr(codeConflict)
+			}
+		}
+	}
 	old, exists := tx.st.TypeOf(ref)
 	switch {
 	case exists && old == vault.TypeInboundCred:
@@ -177,14 +187,71 @@ func (tx *cfgTx) putSecret(ref string, cred vault.Cred) map[string]any {
 	return nil
 }
 
+// The subscription dialogs use fields as a compare-and-set guard on URL
+// writes. A pre-guard backend rejects value + fields instead of ignoring
+// the condition. Neither the guard nor the URL is echoed or stored as metadata.
+func (tx *cfgTx) subscriptionGuard(ref string, g map[string]any) map[string]any {
+	add, creating := g["add"].(string)
+	id, editing := g["replace"].(string)
+	match, hasMatch := g["match"].(string)
+	base, ok := g["base"].(string)
+	if creating {
+		id = add
+	}
+	if !ok || !intent.ValidID(id) || creating == editing || (creating && len(g) != 2) || (editing && (!hasMatch || len(g) != 3)) {
+		return cfgFieldError("fields", vault.CodeType)
+	}
+	cur, err := intent.Load(tx.dir, nil)
+	if err != nil || !cur.Valid || base != strconv.Itoa(cur.Revision) {
+		return cfgErr(codeConflict)
+	}
+	meta, exists := tx.st.MetaOf(ref, nil)
+	if creating && (exists || len(tx.inUse[ref]) != 0) || editing && (match != meta.Fingerprint || exists && meta.Type != vault.TypeURL) {
+		return cfgErr(codeConflict)
+	}
+	// A draft-only addition can also be edited. Never replace a credential
+	// bound to another stored subscription, even if its fingerprint matches.
+	rows, _ := cur.Doc["airports"].([]any)
+	for _, row := range rows {
+		a := row.(map[string]any)
+		sameID, sameRef := a["id"] == id, a["subscription_ref"] == ref
+		if sameID != sameRef || creating && sameID {
+			return cfgErr(codeConflict)
+		}
+	}
+	return nil
+}
+
+// Keep parsing outside the write lock on the single-item path. A
+// rejected input must not create the configuration directory.
+func guardedSecret(p map[string]any) (vault.Cred, map[string]any, map[string]any) {
+	var guard map[string]any
+	if p["type"] == vault.TypeURL {
+		if guard, _ = p["fields"].(map[string]any); guard != nil {
+			p = map[string]any{"ref": p["ref"], "type": p["type"], "value": p["value"]}
+		}
+	}
+	cred, err := parseSecret(p)
+	return cred, guard, err
+}
+
+func (tx *cfgTx) setSecret(ref string, cred vault.Cred, guard map[string]any) map[string]any {
+	if guard != nil {
+		if e := tx.subscriptionGuard(ref, guard); e != nil {
+			return e
+		}
+	}
+	return tx.putSecret(ref, cred, guard != nil)
+}
+
 func runSecretSet(p map[string]any) map[string]any {
-	cred, e := parseSecret(p)
-	if e != nil {
-		return e
+	cred, guard, err := guardedSecret(p)
+	if err != nil {
+		return err
 	}
 	ref := p["ref"].(string)
 	return withVault(func(tx *cfgTx) map[string]any {
-		if e := tx.putSecret(ref, cred); e != nil {
+		if e := tx.setSecret(ref, cred, guard); e != nil {
 			return e
 		}
 		if e := tx.save(); e != nil {

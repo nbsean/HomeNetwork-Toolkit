@@ -208,3 +208,141 @@ func TestNamedExitDNSAutomaticOnly(t *testing.T) {
 		t.Fatal("automatic scope or repeated cleanup", reads, closed)
 	}
 }
+
+func TestNamedDNSReadOnlyEvidence(t *testing.T) {
+	const key = "exit:music"
+	const status = `{"type":"Fallback","all":["REJECT","First","Second"],"now":"Second","alive":true}`
+	rows := switchDNSRow(1, "X", "First", "music")
+	for _, tc := range []struct {
+		mode, selection, observed, current string
+	}{
+		{"manual", status, rows, "pool:b"},
+		{"fast", status, rows, "pool:b"},
+		{"reject", strings.Replace(status, `"now":"Second"`, `"now":"REJECT"`, 1), rows, "REJECT"},
+		{"daily", `{"type":"Fallback","all":["First","Second","daily"],"now":"daily","alive":true}`, rows, "PROXY"},
+		{"fixed", strings.Replace(status, `"type"`, `"fixed":"Second","type"`, 1), rows, ""},
+		{"guard", strings.Replace(status, `"REJECT",`, "", 1), rows, ""},
+		{"reordered", strings.Replace(status, `"First","Second"`, `"Second","First"`, 1), rows, ""},
+		{"same", strings.Replace(status, `"now":"Second"`, `"now":"First"`, 1), rows, ""},
+		{"mixed", status, rows + "," + switchDNSRow(2, "Y-alt", "Second", "music"), ""},
+		{"foreign", status, switchDNSRow(1, "X", "daily", "music"), ""},
+		{"stale-pool", status, switchDNSRow(1, "Y", "First", "music"), ""},
+		{"no-live-selection", strings.Replace(status, "true", "false", 1), rows, ""},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			idx := switchingDNSIndex()
+			idx.Targets["music"] = key
+			idx.FlowParents = map[string][]string{"music": {"REJECT", "First", "Second"}}
+			if tc.mode == "daily" {
+				idx.FlowParents["music"] = []string{"First", "Second", "daily"}
+			}
+			if tc.mode == "fast" {
+				idx.FastExits = []string{key}
+			}
+			snapshots, queries, statusReads := 0, 0, 0
+			got := ProbeDNSFamily(idx, "test.invalid", true, func(path string) []byte {
+				switch path {
+				case "/connections":
+					snapshots++
+					body := tc.observed
+					if snapshots == 1 {
+						body = strings.ReplaceAll(body, ":10", ":1")
+					}
+					return []byte(`{"connections":[` + body + `]}`)
+				case "/dns/query?name=test.invalid&type=AAAA":
+					queries++
+					return []byte(`{"Status":0,"Answer":[{"Type":28,"Data":"2001:db8::1"}]}`)
+				case "/proxies/music":
+					statusReads++
+					return []byte(tc.selection)
+				default:
+					t.Fatal("unexpected request", path)
+					return nil
+				}
+			})
+			if got["result"] != "resolved" || snapshots != 2 || queries != 1 || statusReads > 1 {
+				t.Fatal("query budget", got, snapshots, queries, statusReads)
+			}
+			if tc.current != "" {
+				if got["stale_group"] != key || got["current_member"] != tc.current || got["observed_member"] != "pool:a" {
+					t.Fatal(got)
+				}
+			} else if got["stale_group"] != nil || got["current_member"] != nil || got["observed_member"] != nil {
+				t.Fatal("unexpected attribution", got)
+			}
+			raw, _ := json.Marshal(got)
+			for _, private := range []string{"First", "Second", "1.1.1.1", "test.invalid", testConnectionID(1)} {
+				if strings.Contains(string(raw), private) {
+					t.Fatal("private data exposed")
+				}
+			}
+		})
+	}
+}
+
+func TestTwoFrontRecoveryObservation(t *testing.T) {
+	idx := switchingDNSIndex()
+	idx.FastFronts = map[string][]string{"F": {"REJECT", "F1"}, "G": {"G1", "daily"}}
+	idx.Paths = map[string]map[string]string{
+		"F": {"F": "front:a", "REJECT": "REJECT", "F1": "node:f"},
+		"G": {"G": "front:b", "daily": "standard", "G1": "node:g"},
+	}
+	idx.FrontPools = map[string][]string{"F": {"First"}, "G": {"Second"}}
+	idx.Fronts = map[string]string{"X": "F", "Y-alt": "G"}
+	fronts := map[string]MediaEvent{
+		"front:a": {At: 100, From: "REJECT", To: "node:f"},
+		"front:b": {At: 103, From: "standard", To: "node:g"},
+	}
+	events := map[string]MediaEvent{"HQ_IP": {At: 101, From: "REJECT", To: "pool:a"}}
+	row := func(id, chain, kind string, at int) string {
+		return fmt.Sprintf(`{"id":%q,"start":"1970-01-01T00:01:%02dZ","chains":[%s],"metadata":{"type":%q,"network":"tcp","destinationIP":"1.1.1.1","destinationPort":"443"},"upload":9,"download":8}`, id, at-60, chain, kind)
+	}
+	const landed = `"X","First","HQGroup"`
+	body := []byte(`{"connections":[` + strings.Join([]string{
+		row("a", landed, "Inner", 102),
+		row("b", landed, "HTTP", 108),
+		row("c", landed, "HTTP", 105),
+		row("d", `"F1","F"`, "HTTP", 104),
+		row("e", `"Y-alt","Second"`, "Inner", 106),
+		row("f", `"Y-alt","Second"`, "HTTP", 110),
+		row("boundary", `"G1","G"`, "HTTP", 103),
+		row("wrong variant", `"Y","Second"`, "HTTP", 104),
+		strings.Replace(row("not DoH", landed, "Inner", 101), "1.1.1.1", "192.0.2.2", 1),
+		strings.Replace(row("no response", landed, "HTTP", 103), ":8}", ":0}", 1),
+	}, ",") + `]}`)
+	for _, tc := range []string{"verified", "pin", "limited"} {
+		h := map[string]any{
+			"groups":       map[string]string{"a": "First", "b": "Second"},
+			"paths":        map[string]string{"front:a": "node:f", "front:b": "node:g"},
+			"media":        map[string][]string{"HQ_IP": {"pool:a"}},
+			"front_checks": fronts,
+		}
+		if tc == "pin" {
+			h["pins"] = map[string]string{"front:b": "fixed"}
+		}
+		reads := 0
+		traffic := RecoveryTraffic(&idx, events, h, 111, func() []byte {
+			reads++
+			if tc == "limited" {
+				return nil
+			}
+			return body
+		}, nil)
+		after, _ := h["observed_after"].(map[string]observedAfter)
+		if reads != 1 || after["front:b"] != (observedAfter{}) || traffic["front:b"] != "" {
+			t.Fatal("no extra reads or inferred dialer", tc, reads, traffic, after)
+		}
+		if tc == "limited" {
+			if len(after) > 0 || len(traffic) > 0 {
+				t.Fatal("no evidence under memory protection")
+			}
+			continue
+		}
+		if after["front:a"] != (observedAfter{TCP: 4}) || after["landing:front:a"] != (observedAfter{DNS: 2, TCP: 5}) || after["HQ_IP"] != (observedAfter{DNS: 1, TCP: 4}) {
+			t.Fatal(tc, after)
+		}
+		if (after["landing:front:b"] == (observedAfter{DNS: 3, TCP: 7})) != (tc == "verified") {
+			t.Fatal(tc, after)
+		}
+	}
+}

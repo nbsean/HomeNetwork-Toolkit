@@ -53,10 +53,12 @@ function sourceKeys() {
       for (const k of ctx.HomeNetI18n.keysOf(value)) keys.add(k);
     }
   }
+  // Dynamic diagnostics come from the transaction engine rather than a UI template.
+  for (const label of ['订阅缓存备份未确认','订阅缓存恢复未确认','存储空间不足','读写或校验失败','目标已变化','无法创建硬链接','更换链接的订阅未确认有可用节点']) keys.add(label);
   const files = [['review.js', 'js'], ['app.js', 'js'], ['page-overview.js', 'js'], ['page-routes.js', 'js'], ['page-inbound.js', 'js'], ['page-vps.js', 'js'], ['page-maintenance.js', 'js'], ['api.js', 'js'], ['index.html', 'html']];
   for (const [f, kind] of files) {
-    const source = (f === 'app.js' || f === 'api.js' || f === 'review.js' || f.startsWith('page-')) ? path.join(P.PKG, 'assets') : P.WWW;
-    for (const p of pieces(fs.readFileSync(path.join(source, f), 'utf8'), kind)) {
+    const content = kind === 'js' ? require('../assets/read-source.cjs')(f) : fs.readFileSync(path.join(P.WWW, f), 'utf8');
+    for (const p of pieces(content, kind)) {
       for (const k of ctx.HomeNetI18n.keysOf(p)) keys.add(k);
     }
   }

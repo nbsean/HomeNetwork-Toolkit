@@ -185,7 +185,7 @@ def run(argv, data=None, check=False, timeout=120):
         if argv[:2] == ["systemctl", "show"] and "MainPID" in line:
             return 0, "MainPID=4242\n"
         if argv[:2] == ["docker", "inspect"] and argv[-1] == FRONT and os.path.isfile(STATE_DIR + "/front/nginx.conf"):
-            return 0, "true " + IMAGES["nginx"] + "\n"
+            return 0, ("running " if "State.Status" in line else "true ") + IMAGES["nginx"] + "\n"
         return 0, ""
     try:
         r = subprocess.run(argv, input=data, capture_output=True, text=True, timeout=timeout)
@@ -504,13 +504,13 @@ def tls_scope(host):
     return scope
 
 
-def start_node(n, image=None, stopped=False):
+def start_node(n, image=None, stopped=False, policy="unless-stopped"):
     """start the node; False when the start itself failed (the caller rolls back)"""
     if is_host(n):
         return start_host(n)
     img = image or IMAGES[ENGINE[n["proto"]]]
     name = container(n)
-    argv = ["docker", *(["create"] if stopped else ["run", "-d"]), "--name", name, "--restart", "unless-stopped", "--network", "host",
+    argv = ["docker", *(["create"] if stopped else ["run", "-d"]), "--name", name, "--restart", policy, "--network", "host",
             "--user", "0", "--label", "homenet.node=" + n["name"], "-v", node_dir(n) + ":/etc/hn:ro"]
     if n.get("cert") == "own" and n.get("cert_host"):
         try:
@@ -673,7 +673,7 @@ def install_bin(eng, ver):
     return path
 
 
-def start_host(n, version=None):
+def start_host(n, version=None, enable=True):
     """(re)write the node's unit for its binary version and restart it"""
     eng = ENGINE[n["proto"]]
     ver = version or n.get("bin_version") or VERSIONS[eng]
@@ -702,7 +702,10 @@ def start_host(n, version=None):
     sync_dir(UNIT_DIR)
     n["unit_version"] = ver      # the binary this unit references, kept until the unit is gone
     # every step must work; the caller's health check then also confirms the running binary
-    for cmd in (["daemon-reload"], ["enable", unit_name(n)], ["restart", unit_name(n)]):
+    steps = [["daemon-reload"]]
+    if enable:
+        steps.append(["enable", unit_name(n)])
+    for cmd in steps + [["restart", unit_name(n)]]:
         rc, _ = run(["systemctl"] + cmd)
         if rc != 0:
             return False
@@ -781,11 +784,13 @@ def require_current_front():
                 die("check the front with v3.0.3 compat-vps.py before managing nodes", 4)
 
 
-def write_front(st):
+def write_front(st, upgrade=False):
     routes = front_routes(st)
     d = STATE_DIR + "/front"
     os.makedirs(d, mode=0o700, exist_ok=True)
     if not routes:
+        if upgrade:
+            return False
         run(["docker", "rm", "-f", FRONT])
         for filename in ("nginx.conf", "pending.conf"):
             try:
@@ -806,9 +811,18 @@ def write_front(st):
     config = "\n".join(lines) + "\n"
     path = d + "/nginx.conf"
     pending = d + "/pending.conf"
-    fmt = '{{.State.Running}} {{.Config.Image}}'
-    _, info = run(["docker", "inspect", "-f", fmt, FRONT])
-    if info.split() == ["true", IMAGES["nginx"]]:
+    fmt = '{{.State.Status}} {{.Config.Image}}' if upgrade else '{{.State.Running}} {{.Config.Image}}'
+    rc, info = run(["docker", "inspect", "-f", fmt, FRONT])
+    policy = "unless-stopped"
+    if upgrade:
+        if rc or len(info.split()) != 2 or info.split()[0] != "running":
+            say("front", "skipped_inactive_or_unknown")
+            return False
+        policy = restart_policy(FRONT)
+        if not policy:
+            say("front", "skipped_unknown")
+            return False
+    if info.split() == ["running" if upgrade else "true", IMAGES["nginx"]]:
         if os.path.isfile(path):
             with open(path) as f:
                 if f.read() == config and not os.path.exists(pending):
@@ -821,7 +835,7 @@ def write_front(st):
         return True
     atomic_write(path, config, 0o644)
     run(["docker", "rm", "-f", FRONT])
-    run(["docker", "run", "-d", "--name", FRONT, "--restart", "unless-stopped", "--network", "host",
+    run(["docker", "run", "-d", "--name", FRONT, "--restart", policy, "--network", "host",
          "--label", "homenet.front=1", "--label", "homenet.front.mount=dir", "-v", d + ":/etc/nginx:ro", IMAGES["nginx"]], check=True)
     if os.path.exists(pending):
         os.unlink(pending)
@@ -1222,7 +1236,7 @@ def unit_state(unit):
     if FAKE:
         return "active"
     rc, out = run(["systemctl", "is-active", unit])
-    return out.strip() or "unknown"
+    return out.strip() if rc == 0 or (rc == 3 and out.strip() in ("inactive", "failed")) else "unknown"
 
 
 def owner_running(g):
@@ -1266,6 +1280,15 @@ def owner_boot(g, restore):
             run(["docker", "update", "--restart", policy if restore else "no", i], check=True)
 
 
+def restart_policy(name):
+    fmt = "{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}"
+    rc, out = run(["docker", "inspect", "-f", fmt, name])
+    policy, _, retries = out.strip().partition(" ")
+    if rc or policy not in ("no", "always", "unless-stopped", "on-failure") or not retries.isdigit():
+        return ""
+    return policy + (":" + retries if policy == "on-failure" and retries != "0" else "")
+
+
 def capture_boot(g):
     """Read the original setting before persisting a handover or stopping anything."""
     t, i = g["type"], g["id"]
@@ -1277,13 +1300,9 @@ def capture_boot(g):
             die("cannot confirm service boot setting; nothing changed", 4)
         g["unit_boot"] = status
     elif t == "docker":
-        fmt = "{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}"
-        _, out = run(["docker", "inspect", "-f", fmt, i], check=True)
-        policy, _, retries = out.strip().partition(" ")
-        if policy not in ("no", "always", "unless-stopped", "on-failure") or not retries.isdigit():
+        policy = restart_policy(i)
+        if not policy:
             die("cannot confirm container restart policy; nothing changed", 4)
-        if policy == "on-failure" and retries != "0":
-            policy += ":" + retries
         g["restart_policy"] = policy
     elif not g.get("argv"):
         die("cannot restart a process without its command", 4)
@@ -1472,6 +1491,9 @@ def check_imported(st, n):
 
 
 # --- export (client side)
+EXPORT_LIMIT = 16
+
+
 def client_node(st, n, server):
     c, p = n["creds"], n["proto"]
     f = {"name": n["name"], "region": n["region"], "port": str(n["port"]), "server": server}
@@ -1498,14 +1520,16 @@ def client_node(st, n, server):
 
 def write_export(st, vps_id, durable=False, announce=False):
     server = public_ipv4()
-    nodes = []
+    nodes, limited = [], set()
     for n in st["nodes"]:
         if n.get("cleanup") == "failed":
             continue
         cn = client_node(st, n, server)
         if cn and cn.get("server"):
-            nodes.append(cn)
-    nodes = nodes[:16]
+            if len(nodes) < EXPORT_LIMIT:
+                nodes.append(cn)
+            else:
+                limited.add(n["name"])
     if not nodes:
         try:
             os.unlink(EXPORT)
@@ -1521,7 +1545,7 @@ def write_export(st, vps_id, durable=False, announce=False):
     if any(m in low for m in ("-----begin", "private", "privkey", "certificate", "fullchain", '"key"')):
         die("export would carry private material; not written")
     atomic_write(EXPORT, text, durable=durable)
-    write_status(st, vps_id, doc["nodes_sha256"], durable, announce)
+    write_status(st, vps_id, doc["nodes_sha256"], durable, announce, limited, EXPORT_LIMIT - len(nodes))
     return len(nodes)
 
 
@@ -1598,7 +1622,7 @@ def docker_state(n):
     if FAKE:
         return "running"
     rc, out = run(["docker", "inspect", "-f", "{{.State.Status}}", container(n)])
-    return out.strip() or "missing"
+    return out.strip() if rc == 0 and out.strip() else "missing"
 
 
 def cert_summary(n, cache):
@@ -1626,6 +1650,8 @@ def cert_summary(n, cache):
             if isinstance(state, dict) and state.get("host") == host and state.get("last_result") in (
                     "issued", "renewed", "unchanged", "client_failed", "rolled_back"):
                 info["renew_result"] = state["last_result"]
+                if os.path.isfile(DEPLOY_DIR + "/verify-" + host):
+                    info["verify_pending"] = True
     except (ImportError, ValueError, OverflowError, OSError):
         pass
     return info
@@ -1658,6 +1684,7 @@ def status_nodes(st, ownership=None):
         if host:
             row["state"] = unit_state(unit_name(n))
         else:
+            row.pop("verify_pending", None)  # Docker reloads without a managed handshake.
             row.update(state=docker_state(n), shared=n["port"] == st["front_port"] and p in TLS_SHARED,
                        group=n.get("group", ""))
             if row["group"]:
@@ -1718,9 +1745,19 @@ def status_groups(st, groups):
     return out
 
 
-def write_status(st, vps_id, digest=None, durable=False, announce=False):
+def write_status(st, vps_id, digest=None, durable=False, announce=False, limited=(), slots=None):
     ownership = owners()
     rows = status_nodes(st, ownership)
+    # The public group list is sorted, but takeover appends members in
+    # owner order. Preview each group independently in that actual order.
+    for row in rows:
+        if row["source"] != "third":
+            if row["name"] in limited:
+                row["export_limited"] = True
+        elif slots is not None and "takeover" in row["actions"]:
+            group = ownership[1].get(row["group"], {})
+            if row["name"] in group.get("members", [])[slots:]:
+                row["export_limited"] = True
     doc = {"schema": "homenet.node-status", "version": 2, "vps_id": int(vps_id),
            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "front_port": st["front_port"],
            "firewall": fw_kind(), "images": VERSIONS, "nodes": rows, "groups": status_groups(st, ownership[1]), "forms": forms()}
@@ -1873,7 +1910,7 @@ def restore_managed(st, tx):
     elif tx["active"]:
         if not n.get("bin_version" if is_host(n) else "image"):
             die("previous engine version unknown", 4)
-        if not start_node(n, n.get("image")) or not healthy(st, n):
+        if not upgrade_node(n, n.get("bin_version" if is_host(n) else "image"), tx) or not healthy(st, n):
             die("cannot verify previous service; retry recovery", 6)
     elif tx.get("unit"):
         # Restore a stopped unit without turning it into a running service.
@@ -1895,8 +1932,8 @@ def was_running(n):
     return unit_state(unit_name(n)) == "active" if is_host(n) else docker_state(n) == "running"
 
 
-def update_front(st):
-    if write_front(st):
+def update_front(st, upgrade=False):
+    if write_front(st, upgrade):
         if not wait_listening(st["front_port"]):
             die("the SNI front did not start on tcp/%d" % st["front_port"], 6)
         say("front", "tcp/%d" % st["front_port"], "routes=%d" % len(front_routes(st)))
@@ -2517,9 +2554,25 @@ def act_restore(st, o, vps_id):
         say("restored", m)
 
 
+def upgrade_ready(n):
+    host = is_host(n)
+    state = unit_state(unit_name(n)) if host else docker_state(n)
+    if state == ("active" if host else "running"):
+        return True
+    stopped = state in ("inactive", "failed") if host else state in ("created", "exited", "dead", "paused")
+    say("node", n["name"], "skipped_stopped" if stopped else "skipped_unknown")
+    return False
+
+
+def upgrade_node(n, version, tx):
+    # Replacing a unit does not change its enablement. A recreated container
+    # needs an explicit policy, including when recovering after interruption.
+    if is_host(n):
+        return start_host(n, version, enable=False)
+    return start_node(n, version, policy=tx.get("restart_policy", "unless-stopped"))
+
+
 def act_upgrade(st, o, vps_id):
-    if any(not is_host(n) for n in st["nodes"]):
-        ensure_docker()
     before = ports_in_use(st)
     with changing(st, vps_id, "upgrade", operation="upgrade"):
         tx = st["owner_change"]
@@ -2533,35 +2586,38 @@ def act_upgrade(st, o, vps_id):
             if old == want:
                 say("node", n["name"], "current")
                 continue
+            if not upgrade_ready(n):
+                continue
             check_managed(n)
             if host:
                 install_bin(eng, want)
             else:
                 run(["docker", "pull", want], check=True)
-            tx.update(name=n["name"], active=was_running(n))
-            if not tx["active"]:
-                if host and os.path.isfile(UNIT_DIR + "/" + unit_name(n)):
-                    with open(UNIT_DIR + "/" + unit_name(n)) as f:
-                        tx["unit"] = f.read()
-                    tx["boot"] = {"type": "systemd", "id": unit_name(n)}
-                    capture_boot(tx["boot"])
-                elif not host:
-                    tx["container"] = managed_present(n)
+            # Pull/install can be slow. Recheck ownership, the current Docker
+            # policy and finally the live state before recording a restart.
+            check_managed(n)
+            policy = None if host else restart_policy(container(n))
+            if policy == "":
+                say("node", n["name"], "skipped_unknown")
+                continue
+            if not upgrade_ready(n):
+                continue
+            tx.update(name=n["name"], active=True, restart_policy=policy)
             save_state(st)
-            started = start_host(n, want) if host else start_node(n, want)
+            started = upgrade_node(n, want, tx)
             if started and healthy(st, n):
                 say_upgrade(n["name"], "upgraded", VERSIONS[eng])
             else:
                 n["bin_version" if host else "image"] = old
                 if old and (not host or os.path.exists(host_bin(eng, old))):
-                    ok = start_host(n, old) if host else start_node(n, old)
+                    ok = upgrade_node(n, old, tx)
                     say_upgrade(n["name"], "upgrade_failed_rolled_back" if ok and healthy(st, n) else "upgrade_failed_rollback_failed")
                 else:
                     say_upgrade(n["name"], "upgrade_failed_no_previous_image")
-            for key in ("name", "active", "unit", "boot", "container"):
+            for key in ("name", "active", "restart_policy"):
                 tx.pop(key, None)
             save_state(st)
-        update_front(st)
+        update_front(st, upgrade=True)
         commit_change(st, vps_id, before)
     # Report a failed rollback even when other nodes succeeded.
     up = [e for e in UPGRADE_EVENTS if e[1] == "upgraded"]

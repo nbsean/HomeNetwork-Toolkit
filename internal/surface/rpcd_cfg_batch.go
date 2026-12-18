@@ -33,11 +33,11 @@ func runSecretBatch(p map[string]any) map[string]any {
 				return cfgErr(codeInvalidParam)
 			}
 			seen[ref] = true
-			cred, e := parseSecret(row)
-			if e != nil {
-				return e
+			cred, guard, err := guardedSecret(row)
+			if err != nil {
+				return err
 			}
-			if e := tx.putSecret(ref, cred); e != nil {
+			if e := tx.setSecret(ref, cred, guard); e != nil {
 				return e
 			}
 		}

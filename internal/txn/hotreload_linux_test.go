@@ -232,11 +232,11 @@ func TestHotReloadRefreshesLKGFromTheCore(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("hot apply: %d\n%s", code, s.text())
 	}
-	lkg := filepath.Join(b.sec, ".lkg")
-	if got, _ := os.ReadFile(filepath.Join(lkg, "sub_a.yaml")); !strings.HasPrefix(string(got), "dHJvamFu") {
+	key := subscriptionSources(nextGen)["sub_a"]
+	if got, _ := os.ReadFile(e.lkgFile("sub_a", key)); key == "" || !strings.HasPrefix(string(got), "dHJvamFu") {
 		t.Fatalf("the cache the core runs on must be backed up\n%s", s.text())
 	}
-	if _, err := os.Stat(filepath.Join(lkg, "sub_b.yaml")); err == nil {
+	if _, err := os.Stat(e.lkgFile("sub_b", key)); err == nil {
 		t.Fatal("a provider with 0 nodes must not be backed up")
 	}
 }

@@ -60,6 +60,17 @@ type connectionTable struct {
 	}
 }
 
+func encryptedDNS(kind, network, address, port string) bool {
+	if network != "tcp" || !strings.EqualFold(kind, "Inner") || port != "443" {
+		return false
+	}
+	switch address {
+	case "1.1.1.1", "8.8.8.8", "223.5.5.5", "1.12.12.12":
+		return true
+	}
+	return false
+}
+
 func dnsCounters(idx *compiler.ReviewIndex, raw []byte) map[string]dnsCounter {
 	var b connectionTable
 	if len(raw) > 2<<20 || json.Unmarshal(raw, &b) != nil || b.Connections == nil && b.DownloadTotal == nil {
@@ -68,12 +79,7 @@ func dnsCounters(idx *compiler.ReviewIndex, raw []byte) map[string]dnsCounter {
 	rows := map[string]dnsCounter{}
 	for _, x := range b.Connections {
 		m := x.Metadata
-		if x.ID == "" || len(x.Chains) == 0 || !strings.EqualFold(m.Type, "Inner") || m.Network != "tcp" || m.DestinationPort != "443" {
-			continue
-		}
-		switch m.DestinationIP {
-		case "1.1.1.1", "8.8.8.8", "223.5.5.5", "1.12.12.12":
-		default:
+		if x.ID == "" || len(x.Chains) == 0 || !encryptedDNS(m.Type, m.Network, m.DestinationIP, m.DestinationPort) {
 			continue
 		}
 		p := redactedPath(idx, x.Chains)
@@ -172,6 +178,10 @@ func ProbeDNSFamily(idx compiler.ReviewIndex, q string, v6 bool, get func(string
 			return res
 		}
 		if _, ok := before[id]; ok {
+			if old.path != n.path || old.via != n.via {
+				res["mixed"] = true
+				return res
+			}
 			reused = true
 		}
 		chosen = n
@@ -180,9 +190,26 @@ func ProbeDNSFamily(idx compiler.ReviewIndex, q string, v6 bool, get func(string
 		res["reused"] = reused
 		res["path"] = chosen.path
 	}
-	// Custom exits have no manual reconnect RPC.
 	key := chosen.path.Group
-	if chosen.via != "" && (MediaTarget(key) || sensitiveTarget(key)) && chosen.stale(currentExit(&idx, key, nil, nil, get)) {
+	if chosen.via == "" {
+		return res
+	}
+	if strings.HasPrefix(key, "exit:") {
+		// Read only. A positive observation must be from a declared
+		// member of the very same ordered fallback, including its guard.
+		for name, group := range idx.Targets {
+			order := idx.FlowParents[name]
+			if group == key && slices.Contains(order, chosen.via) {
+				now := readSelection(&idx, key, order, nil, get)
+				if chosen.stale(now) {
+					res["stale_group"] = key
+					res["observed_member"] = mediaRef(&idx, chosen.via)
+					res["current_member"] = mediaRef(&idx, now.member)
+				}
+				break
+			}
+		}
+	} else if (MediaTarget(key) || sensitiveTarget(key)) && chosen.stale(currentExit(&idx, key, nil, nil, get)) {
 		res["stale_group"] = key
 	}
 	return res
@@ -206,6 +233,10 @@ func currentExit(idx *compiler.ReviewIndex, group string, order []string, cfg ma
 	if !sensitiveTarget(group) && !MediaTarget(group) && !slices.Contains(idx.FastExits, group) {
 		return dnsSelection{}
 	}
+	return readSelection(idx, group, order, cfg, get)
+}
+
+func readSelection(idx *compiler.ReviewIndex, group string, order []string, cfg map[string]any, get func(string) []byte) dnsSelection {
 	for name, key := range idx.Targets {
 		if key != group {
 			continue
@@ -351,6 +382,13 @@ type DatagramActivity struct {
 	V6    bool `json:"v6,omitempty"`
 }
 
+// Ages of the earliest still-visible, bidirectional connections opened
+// after an observed switch. Neither value is an application success time.
+type observedAfter struct {
+	DNS int64 `json:"dns,omitempty"`
+	TCP int64 `json:"tcp,omitempty"`
+}
+
 // RecoveryTraffic runs only on an explicit diagnosis. Connection IDs,
 // endpoints, timestamps and counters never leave this call. Counters from
 // before a switch cannot demonstrate that an older connection recovered.
@@ -359,6 +397,7 @@ func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, he
 	paths, _ := health["paths"].(map[string]string)
 	pins, _ := health["pins"].(map[string]string)
 	groups, _ := health["groups"].(map[string]string)
+	selected, _ := health["media"].(map[string][]string)
 	fronts := map[string]MediaEvent{}
 	for group, order := range idx.FastFronts {
 		refs := idx.Paths[group]
@@ -388,6 +427,7 @@ func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, he
 	// silence nor a single request is an outage or a reason to send probes.
 	var sent map[string]sample
 	result := map[string]string{}
+	var after map[string]observedAfter
 	for pass := 0; pass < 2; pass++ {
 		var table connectionTable
 		raw := read()
@@ -396,8 +436,9 @@ func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, he
 		}
 		for _, c := range table.Connections {
 			last := len(c.Chains) - 1
+			dns := health != nil && c.Download > 0 && encryptedDNS(c.Metadata.Type, c.Metadata.Network, c.Metadata.DestinationIP, c.Metadata.DestinationPort)
 			udp := packets != nil && c.Metadata.Network == "udp" && c.Metadata.Type != "" && !strings.EqualFold(c.Metadata.Type, "Inner")
-			if last < 1 || c.ID == "" || c.Upload == 0 || !udp && !clientTCP(c.Metadata.Network, c.Metadata.Type) {
+			if last < 1 || c.ID == "" || c.Upload == 0 || !dns && !udp && !clientTCP(c.Metadata.Network, c.Metadata.Type) {
 				continue
 			}
 			outer := c.Chains[last]
@@ -449,13 +490,30 @@ func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, he
 			// boundary second instead of assigning a connection by guess.
 			record := func(key string, e MediaEvent, via string, landing bool) {
 				if t.Unix() > e.At && c.Download > 0 && (landing || via == e.To) {
+					if health != nil && e.From != e.To && (!RecoveryTarget(key) || len(selected[key]) > 0 && selected[key][0] == e.To) {
+						if after == nil {
+							after = make(map[string]observedAfter)
+						}
+						x, elapsed := after[key], t.Unix()-e.At
+						if dns {
+							if x.DNS == 0 || elapsed < x.DNS {
+								x.DNS = elapsed
+							}
+						} else if x.TCP == 0 || elapsed < x.TCP {
+							x.TCP = elapsed
+						}
+						after[key] = x
+					}
+					if dns {
+						return
+					}
 					switch result[key] {
 					case "old", "both":
 						result[key] = "both"
 					default:
 						result[key] = "new"
 					}
-				} else if t.Unix() < e.At && e.From != "REJECT" && (landing || via == e.From) {
+				} else if !dns && t.Unix() < e.At && e.From != "REJECT" && (landing || via == e.From) {
 					samples := old
 					if landing {
 						samples = landed
@@ -471,7 +529,7 @@ func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, he
 					}
 				}
 			}
-			if media {
+			if media && (!dns || dnsMember(idx, c.Chains) != "") {
 				record(key, e, mediaRef(idx, c.Chains[last-1]), false)
 			}
 			if len(fronts) == 0 {
@@ -496,6 +554,9 @@ func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, he
 		if len(old) == 0 && len(landed) == 0 && len(sent) == 0 {
 			break
 		}
+	}
+	if len(after) > 0 {
+		health["observed_after"] = after
 	}
 	return result
 }

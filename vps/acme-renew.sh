@@ -55,7 +55,8 @@ SVC="homenet-acme-renew.service"
 TMR="homenet-acme-renew.timer"
 VSVC="homenet-acme-verify.service"   # v2.3.2: one-shot check after a renewal
 VTMR="homenet-acme-verify.timer"
-VERIFY_AFTER=70min                   # Xray re-reads certificate files every hour
+VERIFY_MINUTES=70                   # Xray re-reads certificate files every hour
+VERIFY_AFTER="${VERIFY_MINUTES}min"
 LOCK="$STATE_DIR/cleanup.lock"
 LOCK_HELD=""
 SSF="-Hltn"
@@ -283,9 +284,9 @@ heal_pair() {
 		return 0
 	fi
 	{ [ -f "$PC" ] && [ -f "$PK" ] && pair_ok "$PC" "$PK"; } || return 1
-	mv -f "$PK" "$K"
-	mv -f "$PC" "$DST_CRT"
-	sync_scope || die "certificate scope recovery failed"
+	restore_pair
+	write_state rolled_back
+	rm -f "$PENDING" "$PREV_CRT" "$PREV_KEY"
 	say "installed certificate and key did not match (interrupted install): previous pair restored"
 }
 # chain_sha: sha256 of the DER of each installed certificate, leaf first
@@ -305,7 +306,10 @@ chain_sha() {
 # renew_result: the one machine-read line of renew (router-triggered renew,
 # v1.3 B3b, parsed by internal/nezha/renew.go); no secret material.
 renew_result() {
-	say "renew_result: $1 host=$HOST not_after=$(not_after) chain_sha256=$(chain_sha)"
+	verification=${HANDSHAKE:-unknown}
+	if [ -f "$PENDING" ]; then verification=pending; fi
+	if [ "${result:-}" = rolled_back ]; then verification=rolled_back; fi
+	say "renew_result: $1 host=$HOST not_after=$(not_after) chain_sha256=$(chain_sha) verification=$verification"
 	say "done"
 }
 not_after() {
@@ -341,7 +345,7 @@ read_state() {
 # Select only registered native nodes using this certificate. Hold the same
 # lock as node-manager throughout installation or verification.
 load_consumers() {
-	CONSUMERS=""
+	CONSUMERS="" PENDING="$STATE_DIR/verify-$HOST"
 	[ ! -e "$UNIT_DIR/homenet-xray-wstls.service" ] || die "migrate the old one-click node with v3.0.3 before renewing"
 	[ -e "$R/etc/homenet-nodes/nodes.json" ] || return 0
 	exec 9<"$STATE_DIR/nodes.lock"
@@ -419,6 +423,36 @@ restart_verify() {
 	return 0
 }
 
+# Persist only a deadline, a public certificate digest and the result.
+# Keep it outside the key mount. Record it before the first pair rename.
+mark_verify() {
+	digest=$(sha256sum < "$1") || die "cannot identify certificate"
+	due=$(($(date +%s) + VERIFY_MINUTES * 60))
+	printf '%s %s %s\n' "$due" "${digest%% *}" "$2" > "$PENDING.tmp" || die "cannot record verification"
+	mv -f "$PENDING.tmp" "$PENDING"
+}
+
+# A rollback can itself be interrupted. Journal the OLD leaf digest and
+# install private copies. Never consume one half of the only backup.
+restore_pair() {
+	DST_CRT="$TLS_DIR/$HOST.crt" DST_KEY="$TLS_DIR/$HOST.key"
+	PREV_CRT="$TLS_DIR/.$HOST.crt.prev" PREV_KEY="$TLS_DIR/.$HOST.key.prev"
+	pair_ok "$PREV_CRT" "$PREV_KEY" || die "previous certificate pair not verified"
+	if [ "$#" -eq 0 ]; then
+		mark_verify "$PREV_CRT" restoring || die "cannot record certificate rollback"
+	else
+		digest=$(sha256sum < "$PREV_CRT") || die "cannot identify rollback certificate"
+		[ "${digest%% *}" = "$1" ] || die "rollback certificate changed"
+	fi
+	NEW_CRT="$PREV_CRT.tmp" NEW_KEY="$PREV_KEY.tmp"
+	cp -p "$PREV_KEY" "$NEW_KEY" && cp -p "$PREV_CRT" "$NEW_CRT" &&
+		pair_ok "$NEW_CRT" "$NEW_KEY" || die "cannot stage rollback pair"
+	mv -f "$NEW_KEY" "$DST_KEY" || die "cannot restore private key"
+	mv -f "$NEW_CRT" "$DST_CRT" || die "cannot restore certificate"
+	NEW_CRT="" NEW_KEY=""
+	pair_ok "$DST_CRT" "$DST_KEY" && sync_scope || die "certificate scope rollback failed"
+}
+
 # schedule_verify: (re)arm the one-shot check $VERIFY_AFTER from now. The
 # units are rewritten each time (idempotent); a pending check is replaced.
 schedule_verify() {
@@ -470,15 +504,18 @@ verify_renewal() {
 		fi
 	done
 	if [ "$broken" = 0 ] && [ -z "$failed" ]; then
-		rm -f "$PREV_CRT" "$PREV_KEY"
+		if [ "$checked" = 1 ]; then HANDSHAKE=verified; fi
+		rm -f "$PREV_CRT" "$PREV_KEY" "$PENDING"
 		return 0
 	fi
 	if [ ! -f "$PREV_CRT" ] || [ ! -f "$PREV_KEY" ] || ! pair_ok "$PREV_CRT" "$PREV_KEY"; then
 		die "verification failed; no verified previous certificate pair is available"
 	fi
-	mv -f "$PREV_KEY" "$DST_KEY"
-	mv -f "$PREV_CRT" "$DST_CRT"
-	sync_scope || die "certificate scope rollback failed"
+	if [ "${result:-}" = rolled_back ]; then
+		die "restored certificate still awaiting a successful handshake"
+	fi
+	restore_pair
+	unconfirmed=0
 	for target in $failed; do
 		WS_UNIT=${target%:*} PORT=${target##*:}
 		# A failed restart may leave a unit failed. An operator may instead
@@ -493,15 +530,76 @@ verify_renewal() {
 		elif restart_verify; then
 			say "previous certificate restored, $WS_UNIT running"
 		else
+			unconfirmed=1
 			say "previous certificate restored, but $WS_UNIT still does not own port $PORT or fails the TLS handshake check"
 		fi
 	done
 	write_state rolled_back
 	# Other consumers may still serve the newer leaf from memory. Give
 	# them their normal hot-reload window before checking the restored pair.
-	if [ "$checked" = 1 ]; then schedule_verify; fi
+	if [ "$checked" = 1 ] || [ "$unconfirmed" = 1 ]; then
+		mark_verify "$DST_CRT" rolled_back
+		schedule_verify
+	else
+		rm -f "$PENDING" "$PREV_CRT" "$PREV_KEY"
+	fi
 	[ "$broken" = 0 ] || die "installed pair did not match; previous pair restored"
 	die "managed service failed its TLS check; previous pair restored"
+}
+
+# Both paths already hold the renewal and node inventory locks. A reboot
+# may discard the timer, and a busy manager may have blocked the one shot.
+# Re-arm only for the remaining delay. The daily run must never slide it.
+resume_verify() {
+	[ -f "$PENDING" ] || return 0
+	read -r due expected result < "$PENDING" || die "cannot read pending verification"
+	if ! is_num "$due" || [ "${#expected}" != 64 ]; then die "invalid pending verification"; fi
+	case "$expected" in *[!0-9a-f]*) die "invalid verification digest" ;; esac
+	case "$result" in
+		restoring)
+			restore_pair "$expected"
+			write_state rolled_back
+			result=rolled_back
+			verify_renewal
+			if [ "$MODE" = renew ]; then
+				renew_result unchanged
+				exit 0
+			fi
+			return 0 ;;
+		issued|renewed|rolled_back) ;;
+		*) die "invalid pending result" ;;
+	esac
+	DST_CRT="$TLS_DIR/$HOST.crt"
+	if pair_ok "$DST_CRT" "$TLS_DIR/$HOST.key"; then
+		digest=$(sha256sum < "$DST_CRT") || die "cannot identify installed certificate"
+		if [ "${digest%% *}" != "$expected" ]; then
+			# Killed before replacing either file, or replaced externally.
+			# Do not restart a service for a superseded installation.
+			rm -f "$PENDING"
+			say "previous verification superseded"
+			return 0
+		fi
+		sync_scope || die "certificate scope recovery required"
+		if [ "$(st last_result)" != "$result" ] || [ "$(st not_after)" != "$(not_after)" ]; then
+			write_state "$result"
+		fi
+		if [ "$MODE" = renew ]; then
+			left=$((due - $(date +%s)))
+			if [ "$left" -gt 0 ]; then
+				[ "$left" -le $((VERIFY_MINUTES * 60)) ] || die "check system time before verifying"
+				VERIFY_AFTER="${left}s"
+				schedule_verify
+				say "TLS verification pending; not renewed"
+				renew_result unchanged
+				exit 0
+			fi
+		fi
+	fi
+	verify_renewal
+	if [ "$MODE" = renew ]; then
+		renew_result unchanged
+		exit 0
+	fi
 }
 
 # ---- install the pair; restart and verify; restore on failure ----
@@ -542,6 +640,7 @@ apply() {
 	if [ -n "$CONSUMERS" ]; then
 		install_verifier
 		schedule_verify
+		mark_verify "$NEW_CRT" "$result"
 	fi
 	chmod 644 "$NEW_CRT"
 	chmod 600 "$NEW_KEY"
@@ -549,9 +648,9 @@ apply() {
 	mv -f "$NEW_CRT" "$DST_CRT"
 	if ! sync_scope; then
 		if [ -f "$PREV_CRT" ] && [ -f "$PREV_KEY" ] && pair_ok "$PREV_CRT" "$PREV_KEY"; then
-			mv -f "$PREV_KEY" "$DST_KEY"
-			mv -f "$PREV_CRT" "$DST_CRT"
-			sync_scope || die "certificate scope recovery required"
+			restore_pair
+			write_state rolled_back
+			rm -f "$PENDING" "$PREV_CRT" "$PREV_KEY"
 		fi
 		die "certificate scope update failed"
 	fi
@@ -752,13 +851,16 @@ case "$MODE" in
 	renew)
 		read_state || die "no certificate issued by this script yet (run: acme-renew.sh issue --host <domain>); nothing changed"
 		[ "$HAVE_HOST" = 0 ] || [ "$ARG_HOST" = "$S_HOST" ] || die "--host is not the issued host; nothing changed"
-		HOST=$S_HOST METHOD=$S_METHOD DNSP=$S_DNSP
+		need_tools
+		acquire_lock
+		read_state || die "certificate state changed; retry"
+		[ "$HAVE_HOST" = 0 ] || [ "$ARG_HOST" = "$S_HOST" ] || die "--host is not the issued host; nothing changed"
+		HOST=$S_HOST METHOD=$S_METHOD DNSP=$S_DNSP CLIENT=$S_CLIENT
 		detect_client
 		need_client
 		[ "$CLIENT" = "$S_CLIENT" ] || die "the certificate was issued with $S_CLIENT, but the client found now is $CLIENT; nothing changed"
-		need_tools
-		acquire_lock
 		load_consumers
+		resume_verify
 		DST_CRT="$TLS_DIR/$HOST.crt"
 		client_files
 		# the client is called only when renewal is due: neither the
@@ -786,12 +888,17 @@ case "$MODE" in
 		;;
 	verify)
 		# v2.3.2: run by homenet-acme-verify.timer after a renewal
-		read_state || die "no certificate issued by this script yet; nothing to check"
-		HOST=$S_HOST METHOD=$S_METHOD DNSP=$S_DNSP CLIENT=$S_CLIENT
 		need_tools
 		acquire_lock
+		read_state || die "no certificate issued by this script yet; nothing to check"
+		HOST=$S_HOST METHOD=$S_METHOD DNSP=$S_DNSP CLIENT=$S_CLIENT
 		load_consumers
-		verify_renewal
+		if [ -f "$PENDING" ]; then
+			resume_verify
+		elif [ -f "$TLS_DIR/.$HOST.crt.prev" ]; then
+			# Pre-marker renewal installed by an earlier version.
+			verify_renewal
+		fi
 		say "done"
 		;;
 	status)
@@ -804,6 +911,7 @@ case "$MODE" in
 			say "not_after: $(st not_after)"
 			say "last_renew: $(st last_renew)"
 			say "last_result: $(st last_result)"
+			if [ -f "$STATE_DIR/verify-$S_HOST" ]; then say "verification: pending"; fi
 			if [ -f "$TLS_DIR/$S_HOST.crt" ]; then say "certificate: present"; else say "certificate: missing"; fi
 		else
 			say "no certificate issued by this script"

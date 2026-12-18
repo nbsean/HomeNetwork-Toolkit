@@ -74,6 +74,8 @@ func TestReadSeedRefusesSymlinkAndOversize(t *testing.T) {
 	}
 }
 
+var testSources = subSources{"sub_a": "a", "sub_b": "b", "sub_c": "c", "sub_private": "private"}
+
 func TestLKGUsesProxyProvider(t *testing.T) {
 	b, e, s := lkgBox(t)
 	// v2.4.0: a base64 link list (not YAML) is a valid cache when the core reports nodes for it
@@ -82,16 +84,15 @@ func TestLKGUsesProxyProvider(t *testing.T) {
 	os.WriteFile(pp(b, "sub_b.yaml"), []byte(b64), 0o600)
 	os.WriteFile(pp(b, "sub_c.yaml"), []byte(seedValid), 0o600)                // the core reports 0 nodes: not copied
 	os.WriteFile(filepath.Join(b.sec, "sub_z.yaml"), []byte(seedValid), 0o600) // not a cache dir
-	e.saveLKG(map[string]int{"sub_a": 2, "sub_b": 1, "sub_c": 0, "sub_z": 3, "../x": 1})
-	lkg := filepath.Join(b.sec, ".lkg")
-	if got, _ := os.ReadFile(filepath.Join(lkg, "sub_a.yaml")); string(got) != seedValid {
+	e.saveLKG(map[string]int{"sub_a": 2, "sub_b": 1, "sub_c": 0, "sub_z": 3, "../x": 1}, testSources)
+	if got, _ := os.ReadFile(e.lkgFile("sub_a", testSources["sub_a"])); string(got) != seedValid {
 		t.Fatalf("LKG not saved from proxy_provider:\n%s", s.text())
 	}
-	if got, _ := os.ReadFile(filepath.Join(lkg, "sub_b.yaml")); string(got) != b64 {
+	if got, _ := os.ReadFile(e.lkgFile("sub_b", testSources["sub_b"])); string(got) != b64 {
 		t.Fatal("a base64 subscription the core runs on must be backed up")
 	}
-	for _, n := range []string{"sub_c.yaml", "sub_z.yaml", "x.yaml"} {
-		if _, err := os.Stat(filepath.Join(lkg, n)); err == nil {
+	for _, n := range []string{"sub_c", "sub_z", "x"} {
+		if _, err := os.Stat(e.lkgFile(n, testSources[n])); err == nil {
 			t.Fatalf("%s must not be backed up", n)
 		}
 	}
@@ -101,9 +102,9 @@ func TestLKGUsesProxyProvider(t *testing.T) {
 	// restore: a missing and an empty cache come back; a non-empty one (any format) is the core's own
 	os.Remove(pp(b, "sub_a.yaml"))
 	os.WriteFile(pp(b, "sub_b.yaml"), nil, 0o600)
-	os.WriteFile(filepath.Join(lkg, "sub_c.yaml"), []byte(seedValid), 0o600)
+	os.WriteFile(e.lkgFile("sub_c", testSources["sub_c"]), []byte(seedValid), 0o600)
 	os.WriteFile(pp(b, "sub_c.yaml"), []byte("proxies: []\n"), 0o600)
-	e.restoreLKGIfBroken()
+	e.restoreLKGIfBroken(testSources)
 	if got, _ := os.ReadFile(pp(b, "sub_a.yaml")); string(got) != seedValid {
 		t.Fatalf("LKG not restored into proxy_provider:\n%s", s.text())
 	}

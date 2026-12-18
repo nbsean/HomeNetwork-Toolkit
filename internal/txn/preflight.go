@@ -62,7 +62,9 @@ func (e *Engine) corePrecheck(ctx context.Context, cfg string) bool {
 		if err != nil {
 			return false
 		}
-		key = e.inputKey(ctx, raw)
+		if e.adoptSeeds == nil {
+			key = e.inputKey(ctx, raw)
+		}
 		if e.reusePrecheck(raw, key) {
 			e.Log("已核对生效配置、内核、订阅和规则摘要，复用近期成功的静态预检")
 			return ctx.Err() == nil
@@ -85,6 +87,19 @@ func (e *Engine) corePrecheck(ctx context.Context, cfg string) bool {
 			return false
 		}
 		defer e.releaseTemp(tmp)
+		// A candidate using the same provider ID with a different URL
+		// must not validate against, or write through to, the old cache.
+		current := e.activeSources()
+		for name, key := range subscriptionSources(raw) {
+			if e.adoptSeeds != nil || current[name] != key {
+				if err := os.Remove(filepath.Join(tmp, "proxy_provider", name+".yaml")); err != nil && !os.IsNotExist(err) {
+					return false
+				}
+			}
+		}
+		if e.adoptSeeds != nil {
+			e.seedAdoptedCaches(e.adoptSeeds, filepath.Join(tmp, "proxy_provider"))
+		}
 		if !copyRuleCaches(e.Env.RuleDir, tmp, raw) {
 			e.Warn("无法安全复制候选配置的规则缓存，请检查文件类型和大小（合计不超过 16 MiB）")
 			return false

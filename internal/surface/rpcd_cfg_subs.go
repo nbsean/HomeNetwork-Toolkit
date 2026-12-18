@@ -69,11 +69,12 @@ func controllerRequest(ctx context.Context, ep *policy.Endpoints, path string, p
 	}
 	args := []string{"-q", "-s", "--connect-timeout", "2", "--max-time", "5",
 		"--noproxy", "*", "--header", "@-", "--write-out", "\n%{http_code}"}
+	serviceSample := path == "service-sample"
 	var limit string
 	switch path {
 	case "front-burst":
 		path, limit = "/connections", "32768"
-	case "front-burst-end":
+	case "front-burst-end", "service-sample":
 		path, limit = "/connections", "16384"
 	case "front-streams":
 		path, limit = "/connections", "262144"
@@ -121,6 +122,9 @@ func controllerRequest(ctx context.Context, ep *policy.Endpoints, path string, p
 		args = append(args, "--", base+path)
 	}
 	out, _, rc, e := platform.ExecRunner{}.Run(ctx, "curl", args, []byte(head))
+	if serviceSample && rc == 63 { // curl file size exceeded, never retain a partial body
+		return []byte{}
+	}
 	if e != nil || rc != 0 {
 		return nil
 	}

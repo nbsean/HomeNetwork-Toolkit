@@ -28,5 +28,11 @@
   {"name": "订阅更新后节点核对", "method": "task_status", "since": "4.11.0"},
   {"name": "规则更新与个人草稿对照", "method": "service_rules", "since": "4.11.0"},
   {"name": "WireGuard 授权与连接收发诊断", "method": "access_manage", "since": "4.11.0"},
-  {"name": "VPS 节点新增、删除及升级中断恢复", "method": "task_start_vps_nodes", "since": "4.11.0"}
+  {"name": "VPS 节点新增、删除及升级中断恢复", "method": "task_start_vps_nodes", "since": "4.11.0"},
+  {"name": "订阅换链核对与同源缓存保护", "method": "secret_set", "since": "4.12.0"},
+  {"name": "接管前缓存隔离与维护窗口确认", "method": "task_start_adopt", "since": "4.12.0"},
+  {"name": "任务断线找回与回滚目标核对", "method": "task_status", "since": "4.12.0"},
+  {"name": "订阅历史占用与双前置分段观察", "method": "network_review", "since": "4.12.0"},
+  {"name": "VPS 导入容量与停机保护", "method": "task_start_vps_nodes", "since": "4.12.0"},
+  {"name": "证书续期补验与回滚续做", "method": "task_start_acme_renew", "since": "4.12.0"}
 ]

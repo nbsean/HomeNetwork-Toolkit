@@ -107,3 +107,29 @@ test('rest transport source never touches storage, cookies or the URL with the t
   assert.ok(m, 'createRestTransport not found');
   assert.doesNotMatch(m[0], /localStorage|sessionStorage|document\.cookie|EventSource|\?token=|location\./);
 });
+
+test('early SSE EOF reads only the accepted task and stops on stale, completion or expiry', async () => {
+  for (const end of ['done','stale','expired']) {
+    const Api=load(),id='t-20260101T000000Z-00000012';
+    const reply={ok:true,envelope:{v:1,ok:true,code:'ok'}};
+    const record={...reply,task_id:id,action:'apply',state:'queued',log_tail:[]};
+    const f=fakeFetch((url,init)=>{
+      if(url.endsWith('/events')) return {chunks:['data: '+JSON.stringify(record)+'\n\n']};
+      if(url.endsWith('/task_status')) {
+        assert.deepEqual(JSON.parse(init.body),{task_id:id});
+        return {json:end==='expired'?{ok:false,code:'E_NOT_FOUND',envelope:{v:1,ok:false,code:'E_NOT_FOUND'}}:{...record,state:end==='done'?'succeeded':'running',stale:end==='stale'}};
+      }
+      assert.ok(url.endsWith('/status'));
+      return {json:reply};
+    });
+    const api=Api.createApiClient(Api.createRestTransport({fetch:f}));
+    await api.login('',TOKEN);
+    const seen=[];
+    await new Promise(resolve=>api.subscribeTask(id,(s,e)=>{
+      seen.push(e?.code||s.state);
+      if(e?e.code!=='E_TRANSPORT':s.state!=='running')resolve();
+    },{interval_ms:1}));
+    assert.deepEqual(seen,['running','E_TRANSPORT',end==='expired'?'E_NOT_FOUND':end==='stale'?'failed':'ok']);
+    assert.equal(f.calls.length,3);
+  }
+});

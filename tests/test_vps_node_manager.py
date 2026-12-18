@@ -162,6 +162,31 @@ class TestNodeManager(unittest.TestCase):
         self.ok("list","--vps-id","29")
         self.assertNotIn("cert_expires",self.jload("etc/homenet-export/status.v1.json")["nodes"][0])
 
+    def test_pending_verification_only_marks_the_managed_host(self):
+        args = ("--vps-id", "29")
+        self.ok("add", *args, "--proto", "anytls", "--name", "d1", "--region", "JP", "--port", "30443")
+        self.ok("add", *args, "--proto", "anytls", "--method", "host", "--name", "h1", "--region", "US", "--port", "30444")
+        path = Path(self.r, "etc/homenet-nodes/nodes.json")
+        st = json.loads(path.read_bytes())
+        host = "edge.example.invalid"
+        for n in st["nodes"]:
+            n.update(cert="own", cert_host=host)
+        path.write_text(json.dumps(st))
+        state = Path(self.r, "etc/homenet-xray/acme-state.json")
+        state.parent.mkdir(exist_ok=True)
+        state.write_text(json.dumps(dict(host=host, last_result="renewed")))
+        marker = Path(self.r, "var/lib/homenet-deploy", "verify-" + host)
+        marker.write_text("2000000000 " + "a"*64 + " renewed\n")
+        for pending in (True, False):
+            self.ok("list", *args)
+            info = self.jload("etc/homenet-export/status.v1.json")
+            self.assertEqual([n["name"] for n in info["nodes"] if n.get("verify_pending")],
+                             ["h1"] if pending else [])
+            self.assertNotIn("a"*64, json.dumps(info))
+            self.assertNotIn(host, json.dumps(info))
+            if pending:
+                marker.unlink()
+
     def test_export_status_and_permissions(self) -> None:
         self.reality()
         self.ok("add", "--vps-id", "29", "--proto", "hysteria2", "--name", "h1", "--region", "JP", "--port", "30443")
@@ -359,6 +384,37 @@ class TestNodeManager(unittest.TestCase):
                                                   "members": list(members), "others": list(others)}}}, f)
         return uid
 
+    def test_export_limit_uses_eligible_rows_and_actual_takeover_order(self):
+        args = ("--vps-id", "29")
+        self.reality(port="30501")
+        self.ok("add", *args, "--proto", "ss2022", "--name", "s1", "--region", "US", "--port", "30388")
+        path = Path(self.r, "etc/homenet-nodes/nodes.json")
+        cfg = json.loads(path.read_bytes())
+        template = cfg["nodes"][0]
+        cfg["nodes"].append(dict(template, name="bad", port=30500, cleanup="failed"))
+        cfg["nodes"].extend(dict(template, name=f"r{i}", port=30500+i) for i in range(2, 16))
+        path.write_text(json.dumps(cfg))
+        self._third_party()
+        expected = [f"r{i}" for i in range(1, 16)]
+        for n in (15, 17, 16):
+            if n == 17:
+                self.ok("takeover", *args, "--name", "ex_vr_9443")
+                expected.append("ex_vr_9443")
+            elif n == 16:
+                self.ok("remove", *args, "--name", "r1")
+                expected = expected[1:]+["ex_vm_38080"]
+            else:
+                self.ok("list", *args)
+            doc = self.jload("etc/homenet-export/nodes.v1.json")
+            self.assertEqual([x["name"] for x in doc["nodes"]], expected)
+            raw = json.dumps(doc["nodes"], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            digest = hashlib.sha256(raw.encode()).hexdigest()
+            self.assertEqual(doc["nodes_sha256"], digest)
+            status = self.jload("etc/homenet-export/status.v1.json")
+            self.assertEqual(status["export_sha256"], digest)
+            limited = [(row["name"], row["source"]) for row in status["nodes"] if row.get("export_limited")]
+            self.assertEqual(limited, [] if n == 16 else [("ex_vm_38080", "third" if n == 15 else "docker")])
+
     def test_third_party_group_takeover_keeps_names_and_credentials(self) -> None:
         uid = self._third_party()
         self.ok("list", "--vps-id", "29")
@@ -512,7 +568,7 @@ os.fsync = fail_sync
         state["nodes"][0]["image"] = "ghcr.io/xtls/xray-core@sha256:" + "0" * 64
         path.write_text(json.dumps(state))
         self._old_bin("u1", "sing-box", "1.13.0")
-        self._interrupt("            started = start_host(n, want) if host else start_node(n, want)",
+        self._interrupt("            started = upgrade_node(n, want, tx)",
                         "upgrade", *args, scope="act_upgrade", member="u1")
         st = json.loads(path.read_bytes())
         self.assertEqual(st["nodes"][0]["image"], image)
@@ -531,6 +587,84 @@ os.fsync = fail_sync
         self.assertFalse(any(c.startswith(("docker run ", "docker pull ")) for c in calls))
         self.assertEqual(len(self.jload("etc/homenet-export/nodes.v1.json")["nodes"]), 2)
 
+    def test_upgrade_skips_stopped_and_unconfirmed_including_during_download(self):
+        args = ("--vps-id", "29")
+        self.reality(port="30501")
+        self.ok("add", *args, "--proto", "anytls", "--method", "host", "--name", "u1",
+                "--region", "JP", "--port", "32504")
+        self._old_bin("u1", "sing-box", "1.13.0")
+        path = Path(self.r, "etc/homenet-nodes/nodes.json")
+        state = json.loads(path.read_bytes())
+        state["nodes"][0]["image"] = "ghcr.io/xtls/xray-core@sha256:" + "0" * 64
+        path.write_text(json.dumps(state))
+        unit = Path(self.r, "etc/systemd/system/homenet-node-u1.service")
+        before = unit.read_bytes()
+        script = Path(self.r, "states.sh")
+        self.script = str(script)
+        cases = [
+            (["inactive"], ["exited"], "skipped_stopped"),
+            (["unknown"], ["missing"], "skipped_unknown"),
+            (["activating"], ["restarting"], "skipped_unknown"),
+            (["active", "inactive"], ["running", "paused"], "skipped_stopped"),
+        ]
+        for host, docker, why in cases:
+            with self.subTest(host=host, docker=docker):
+                src = Path(SCRIPT).read_text()
+                for marker, seq in [("def unit_state(unit):", host), ("def docker_state(n):", docker)]:
+                    src = src.replace(marker, marker[:-2] + ", seq=%r):\n    return seq.pop(0) if len(seq)>1 else seq[0]" % seq)
+                script.write_text(src)
+                start = len(self.calls())
+                out = self.ok("upgrade", *args)
+                for name in ("r1", "u1"):
+                    self.assertIn(f"node {name} {why}", out)
+                self.assertIn("upgrade_summary upgraded=0 rolled_back=0 failed=0", out)
+                calls = self.calls()[start:]
+                self.assertFalse(any(x.startswith(("systemctl enable", "systemctl disable", "systemctl start",
+                                                    "systemctl restart", "systemctl daemon-reload", "docker run",
+                                                    "docker create", "docker start", "docker rm", "docker update"))
+                                     for x in calls), calls)
+                if host[0] != "active":
+                    self.assertFalse(any(x.startswith("docker pull") for x in calls))
+                self.assertEqual(unit.read_bytes(), before)
+                self.assertEqual(json.loads(path.read_bytes()), state)
+
+        # Stopping only the host must not block the active container.
+        script.write_text(Path(SCRIPT).read_text().replace("def unit_state(unit):", 'def unit_state(unit):\n    return "inactive"'))
+        start = len(self.calls())
+        self.node_env["HOMENET_NODES_FAKE_BOOT"] = "on-failure 4"
+        out = self.ok("upgrade", *args)
+        self.assertIn("node r1 upgraded", out)
+        self.assertIn("node u1 skipped_stopped", out)
+        self.assertIn("--restart on-failure:4 ", "\n".join(self.calls()[start:]))
+        self.assertEqual(unit.read_bytes(), before)
+        self.script = SCRIPT
+        self.node_env["HOMENET_NODES_FAKE_BOOT"] = "disabled"
+        out = self.ok("upgrade", *args)
+        self.assertIn("node u1 upgraded", out)
+        self.assertFalse(any(x.startswith(("systemctl enable", "systemctl disable")) for x in self.calls()[start:]))
+
+    def test_upgrade_preserves_docker_policy_on_failure_and_interruption(self):
+        args = ("--vps-id", "29")
+        self.reality(port="30501")
+        path = Path(self.r, "etc/homenet-nodes/nodes.json")
+        state = json.loads(path.read_bytes())
+        state["nodes"][0]["image"] = "ghcr.io/xtls/xray-core@sha256:" + "0" * 64
+        path.write_text(json.dumps(state))
+        start = len(self.calls())
+        out = self._nm_env({"HOMENET_NODES_FAKE_BOOT": "unavailable"}, "upgrade", *args)
+        self.assertIn("node r1 skipped_unknown", out.stdout)
+        self.assertFalse(any(x.startswith(("docker run", "docker rm")) for x in self.calls()[start:]))
+        self.node_env["HOMENET_NODES_FAKE_BOOT"] = "no 0"
+        out = self._nm_env({"HOMENET_NODES_FAKE_FAIL_ONCE": "docker run"}, "upgrade", *args)
+        self.assertIn("upgrade_failed_rolled_back", out.stdout)
+        self._interrupt("            started = upgrade_node(n, want, tx)", "upgrade", *args, scope="act_upgrade")
+        self.node_env["HOMENET_NODES_FAKE_BOOT"] = "always 0"
+        self.ok("list", *args)
+        calls = [x for x in self.calls()[start:] if x.startswith("docker run")]
+        self.assertEqual(len(calls), 4)
+        self.assertTrue(all("--restart no " in x for x in calls))
+        self.assertEqual(json.loads(path.read_bytes()), state)
+
     def test_upgrade_restores_stopped_nodes_without_starting_them(self):
         args = ("--vps-id", "29")
         self.ok("add", *args, "--proto", "vmess-ws", "--method", "host", "--name", "u1",
@@ -540,8 +674,19 @@ os.fsync = fail_sync
         before = unit.read_text().replace("xray-26.11.9", "xray-26.1.0")
         unit.write_text(before)
         fixture = Path(self.r, "offline.sh")
-        fixture.write_text(Path(SCRIPT).read_text().replace("def was_running(n):", "def was_running(n):\n    return False"))
-        hook = "            started = start_host(n, want) if host else start_node(n, want)"
+        # v4.11 could leave this journal behind after trying a stopped node.
+        fixture.write_text(Path(SCRIPT).read_text().replace(
+            "tx.update(name=n[\"name\"], active=True, restart_policy=policy)", """
+            tx.update(name=n["name"], active=False)
+            if host:
+                with open(UNIT_DIR + "/" + unit_name(n)) as f:
+                    tx["unit"] = f.read()
+                tx["boot"] = {"type": "systemd", "id": unit_name(n)}
+                capture_boot(tx["boot"])
+            else:
+                tx["container"] = True
+            """))
+        hook = "            started = upgrade_node(n, want, tx)"
         for host in (True, False):
             if not host:
                 self.ok("remove", *args, "--name", "u1")
@@ -617,6 +762,84 @@ os.fsync = fail_sync
             self.assertEqual([r["state"] for r in ns["status_nodes"](st)], [expected] * 2)
         self.assertEqual(lookup.call_count, 2)
         self.assertEqual(owner["id"], "123")  # display never grants authority to stop a new PID
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("ss"), "needs Linux procfs and ss")
+    def test_process_takeover_and_restore_real_loopback_listener(self):
+        """Exercise actual process ownership and TCP recovery. Docker and firewall stay simulated."""
+        import socket
+        import time
+
+        uid = self._third_party(members=("ex_vm_38080",))
+        # The first child chooses an ephemeral port. Its replacement must bind
+        # the exact same port and serve a response identifying the new PID.
+        root = Path(self.r)
+        server = root / "listener.py"
+        server.write_text("""import os, socket
+from pathlib import Path
+port = Path('port')
+with socket.socket() as listener:
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(('127.0.0.1', int(port.read_text()) if port.exists() else 0))
+    listener.listen()
+    if not port.exists():
+        Path('ready').write_text(str(listener.getsockname()[1]))
+        os.replace('ready', port)
+    while True:
+        with listener.accept()[0] as client:
+            client.sendall(str(os.getpid()).encode())
+""")
+        argv = [sys.executable, "-I", str(server)]
+        children = []
+
+        def launch(cmd, **kwargs):
+            self.assertEqual((cmd, kwargs["cwd"]), (argv, self.r))
+            child = subprocess.Popen(cmd, **kwargs)
+            children.append(child)
+            self.addCleanup(child.wait, timeout=5)
+            self.addCleanup(child.terminate)
+            return child
+
+        first = launch(argv, cwd=self.r)
+        deadline = time.monotonic() + 5
+        while not (root / "port").exists() and time.monotonic() < deadline and first.poll() is None:
+            time.sleep(0.01)
+        port = int((root / "port").read_text())
+
+        def reply():
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
+                with client.makefile("rb") as response:
+                    return int(response.read())
+
+        self.assertEqual(reply(), first.pid)
+        name = f"ex_vm_{port}"
+        for rel in ("etc/homenet-export/discovered.v1.json", "panel/config.json",
+                    "var/lib/homenet-deploy/discovered-owners.json"):
+            path = root / rel
+            path.write_text(path.read_text().replace("38080", str(port)))
+        owners = json.loads(path.read_bytes())
+        group = owners["groups"]["g0123456789"]
+        group.update(type="process", id=str(first.pid), pid=str(first.pid), argv=argv, cwd=self.r)
+        path.write_text(json.dumps(owners))
+        before = (root / "panel/config.json").read_bytes()
+
+        # Only the process lifecycle and listener checks use the real OS.
+        ns, live = self._definitions(), self._definitions()
+        live.update(FAKE=False, say=Mock(), subprocess=Mock(wraps=subprocess, DEVNULL=subprocess.DEVNULL, Popen=launch))
+        for key in ("stop_owner", "start_owner", "verify_owner", "listening"):
+            ns[key] = live[key]
+        ns["say"] = Mock()
+        with patch.dict(os.environ, self.node_env):
+            self.assertEqual(ns["takeover"](ns["load_state"](), 29, name), [name])
+            self.assertEqual(first.wait(timeout=2), -15)
+            self.assertFalse(live["listening"](port))
+            state = ns["load_state"]()
+            self.assertEqual(state["nodes"][0]["creds"]["uuid"], uid)
+            ns["act_restore"](state, {"name": name}, 29)
+        self.assertEqual(len(children), 2)
+        self.assertEqual(reply(), children[-1].pid)
+        self.assertNotEqual(first.pid, children[-1].pid)
+        self.assertEqual(ns["load_state"]()["nodes"], [])
+        self.assertEqual((root / "panel/config.json").read_bytes(), before)
 
     def test_disable_empty_export_retries_directory_sync(self) -> None:
         self._third_party()
@@ -1159,7 +1382,7 @@ os.fsync = fail_sync
         self.ok("add", "--vps-id", "29", "--method", "host", "--proto", "hysteria2", "--name", "u2", "--region", "JP", "--port", "31501")
         self._old_bin("u2", "xray", "26.1.0")
         old_bin = "/usr/local/lib/homenet-nodes/xray-26.1.0/xray"
-        for fail in ("systemctl daemon-reload", "systemctl enable", "systemctl restart"):
+        for fail in ("systemctl daemon-reload", "systemctl restart"):
             with self.subTest(fail=fail):
                 p = self._nm_env({"HOMENET_NODES_FAKE_FAIL": fail, "HOMENET_NODES_FAKE_RUNNING_BIN": self.r + old_bin},
                                  "upgrade", "--vps-id", "29")

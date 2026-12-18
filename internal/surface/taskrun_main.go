@@ -82,7 +82,7 @@ func resolveTaskAction(action string, params map[string]string) (task.Action, bo
 			return e.Apply(ctx)
 		}), true
 	case "adopt", "adopt_restore": // v1.6.0 PR D (confirm "" = restore)
-		return adoptAction(params["confirm"]), true
+		return adoptAction(params["confirm"], params["confirm_window"] == "1"), true
 	case "data_refresh": // v2.0.0
 		return func(ctx context.Context, log io.Writer) task.Result {
 			e := newTaskEngine(log)
@@ -206,10 +206,11 @@ func addCommitWarnings(res *task.Result, e *txn.Engine) {
 }
 
 // adoptAction (v1.6.0 PR D): adoption apply (confirm set) or restore.
-func adoptAction(confirm string) task.Action {
+func adoptAction(confirm string, window bool) task.Action {
 	return func(ctx context.Context, log io.Writer) task.Result {
 		e := newTaskEngine(log)
 		defer e.Close()
+		e.WindowConfirmed = window
 		rc := runAdopt(ctx, e, confirm)
 		res := task.Result{ExitCode: rc, ResultCode: resultCode(rc), Reason: e.AdoptReason(), GenerationID: e.GenerationOut}
 		if e.Stale {

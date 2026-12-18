@@ -31,6 +31,26 @@ type hint struct {
 	service      string
 }
 
+// ReviewCache binds user-defined file names to the applied source, not just
+// the reusable rule ID. An unavailable cache is reported as partial.
+func ReviewCache(doc, applied map[string]any, read CacheReader) CacheReader {
+	if len(asList(doc["rule_sets"])) == 0 {
+		return read
+	}
+	saved, draft := customSetSpecs(applied), customSetSpecs(doc)
+	return func(file string) []byte {
+		if strings.HasPrefix(file, customSetPrefix) {
+			name, _, _ := strings.Cut(file, ".")
+			a, ok := saved[name]
+			d, exists := draft[name]
+			if !ok || !exists || a.behavior != d.behavior || a.format != d.format || a.url != d.url || a.ref != d.ref {
+				return nil
+			}
+		}
+		return read(file)
+	}
+}
+
 func CompareRoutes(ctx context.Context, doc map[string]any, q string, low bool, read CacheReader, sites GeoStream, observed []ObservedRule, idx ReviewIndex) (RouteReview, *RouteReview) {
 	r := RouteReview{query: q, hints: map[string]hint{}}
 	var active *RouteReview
@@ -230,6 +250,16 @@ type ReviewIndex struct {
 }
 
 func IndexForReview(doc map[string]any) ReviewIndex {
+	return indexForReview(doc, false)
+}
+
+// IndexForDNSReview retains the declared order even for a named exit
+// without fast recovery. This index is only used by a manual DNS lookup.
+func IndexForDNSReview(doc map[string]any) ReviewIndex {
+	return indexForReview(doc, true)
+}
+
+func indexForReview(doc map[string]any, dns bool) ReviewIndex {
 	p := newPlan(doc)
 	x := ReviewIndex{Weak: p.general["network_preset"] == "weak", Nodes: map[string]string{}, Fronts: map[string]string{}, Pools: map[string]string{}, Targets: map[string]string{}, Subscriptions: map[string]string{}, Members: map[string][]string{}, Variants: map[string]map[string]string{}}
 	yt := asMap(asMap(p.general["media_exits"])["youtube"])
@@ -335,6 +365,9 @@ func IndexForReview(doc map[string]any) ReviewIndex {
 		x.Paths[g.name] = refs
 		if id, ok := strings.CutPrefix(g.name, exitPrefix); ok {
 			x.Targets[g.name] = "exit:" + id
+			if dns && x.FlowParents == nil {
+				x.FlowParents = map[string][]string{}
+			}
 			if x.FlowParents != nil && g.typ == "fallback" {
 				x.FlowParents[g.name] = g.proxies
 			}

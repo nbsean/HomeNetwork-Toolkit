@@ -215,6 +215,11 @@ func TestFlowParentsFollowCompiledRoutes(t *testing.T) {
 	if IndexForReview(d).FlowParents != nil {
 		t.Fatal("opt-in lost")
 	}
+	manual := IndexForDNSReview(d)
+	if len(manual.FastExits) != 0 || len(manual.FlowParents) != 1 ||
+		!reflect.DeepEqual(manual.FlowParents["Exit-music"], groupOf(reparseText(t, dnsText(t, d)), "Exit-music").proxies) {
+		t.Fatal("manual diagnostics lost the order or enabled monitoring")
+	}
 }
 
 func TestRuleParsingAcrossConsumers(t *testing.T) {
@@ -259,6 +264,35 @@ func TestCatalogBindingsUnique(t *testing.T) {
 	for _, v := range customTargets {
 		if targetGroup(v.key) != v.group || inspectTarget(v.group) != v.key {
 			t.Fatal(v)
+		}
+	}
+}
+
+func TestReviewCacheUsesAppliedSource(t *testing.T) {
+	doc := func(url, ref, behavior, format string) map[string]any {
+		d := fixtureDoc()
+		delete(d, "personal_ref")
+		d["rule_sets"] = []any{map[string]any{"id": "list", "behavior": behavior, "format": format, "url": url, "url_ref": ref}}
+		d["custom_rules"] = []any{map[string]any{"type": "RULE-SET", "value": "list", "target": "REJECT"}}
+		return d
+	}
+	draft := doc("new", "", "domain", "text")
+	for i, applied := range []map[string]any{draft, nil, doc("old", "", "domain", "text"), doc("", "ref", "domain", "text"), doc("new", "", "classical", "text"), doc("new", "", "domain", "mrs")} {
+		reads := 0
+		read := ReviewCache(draft, applied, func(file string) []byte {
+			if file == "u-list.txt" {
+				reads++
+				return []byte("+.demo.invalid\n")
+			}
+			return nil
+		})
+		p, a := CompareRoutes(context.Background(), draft, "demo.invalid", false, read, nil, []ObservedRule{{Type: "RuleSet", Payload: "u-list", Proxy: "REJECT"}}, ReviewIndex{})
+		if i == 0 {
+			if reads != 1 || p.Index != 1 || a == nil || a.Target != "REJECT" {
+				t.Fatal("same source", reads, p, a)
+			}
+		} else if reads != 0 || p.Index == 1 || !p.Partial || a != nil {
+			t.Fatal("cross-source cache", i, reads, p, a)
 		}
 	}
 }

@@ -43,6 +43,10 @@ func fakeBackend() {
 	case "task_status":
 		var p map[string]string
 		json.Unmarshal(in, &p)
+		if os.Getenv("HN_FAKE_STALE") == "1" {
+			os.Stdout.WriteString(`{"ok":true,"state":"running","stale":true}`)
+			return
+		}
 		cnt := filepath.Join(os.Getenv("HN_FAKE_DIR"), p["task_id"])
 		b, _ := os.ReadFile(cnt)
 		n := len(b)
@@ -344,4 +348,20 @@ func TestEmbeddedACLEqualsContract(t *testing.T) {
 	if Redact("x "+tok+" y", tok) != "x <token> y" {
 		t.Fatal("redact")
 	}
+}
+
+func TestSSEStopsOnStaleRunner(t *testing.T) {
+	t.Setenv("HN_FAKE_STALE", "1")
+	s, ts := newTest(t, nil)
+	r, _ := http.NewRequest("GET", ts.URL+"/api/v1/tasks/t-20260101T000000Z-0000000a/events", nil)
+	r.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if ev := readEvents(t, resp.Body, 2); len(ev) != 1 || !strings.Contains(ev[0], `"stale":true`) {
+		t.Fatal(ev)
+	}
+	waitStreams(t, s, 0)
 }

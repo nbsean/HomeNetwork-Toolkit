@@ -79,6 +79,40 @@ class TestPublishedAudit(unittest.TestCase):
              patch("subprocess.check_output", self.output), patch("subprocess.run", self.fetch):
             runpy.run_path(str(SCRIPT), run_name="__main__")
 
+    def test_package_evidence_is_diagnostic_only(self):
+        audit = runpy.run_path(str(SCRIPT))
+        def evidence(data=b"same", stamp=1, mode=0o644):
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode="w") as tar:
+                entry = tarfile.TarInfo("./usr/share/fixture")
+                entry.mtime, entry.mode, entry.size = stamp, mode, len(data)
+                tar.addfile(entry, io.BytesIO(data))
+            summary = {}
+            with tarfile.open(fileobj=io.BytesIO(stream.getvalue())) as tar:
+                audit["safe_archive"](tar, "fixture", summary)
+            self.assertNotIn("fixture", json.dumps(summary))
+            return summary
+        original = {"data": evidence(), "control": evidence(), "sha256": "before"}
+        copy = dict(original, sha256="after")
+        diff = audit["package_difference"]
+        self.assertIn("compression", diff(original, copy))
+        self.assertIn("timestamps", diff(original, dict(copy, data=evidence(stamp=2))))
+        self.assertIn("permissions changed", diff(original, dict(copy, data=evidence(mode=0o755))))
+        self.assertIn("installed files,", diff(original, dict(copy, data=evidence(data=b"changed"))))
+        self.assertIn("hooks changed", diff(original, dict(copy, control=evidence(data=b"changed"))))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            manifest = b"manifest"
+            (path / "sha256sums").write_bytes(manifest)
+            proof = f"{TAG}\n{'c'*40}\n{'e'*64}  sha256sums\n".encode()
+            detail = path / "package-details.json"
+            detail.write_text(json.dumps({"manifest":"e"*64,"packages":{"test.ipk":original}}))
+            with patch("builtins.print") as log:
+                audit["explain_build"](proof, detail, {"test.ipk":dict(copy, data=evidence(stamp=2))})
+                self.assertIn("timestamps", log.call_args.args[0])
+            with self.assertRaises(ValueError):
+                audit["verify_proof"](path, TAG, "c"*40, proof)
+
     def test_only_current_tag_is_accessed(self):
         self.audit()
 

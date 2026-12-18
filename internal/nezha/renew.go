@@ -84,6 +84,8 @@ func renewDone(out string) DeployOutcome {
 			res.Host = v
 		case k == "not_after" && reStamp.MatchString(v):
 			res.NotAfter = v
+		case k == "verification" && (v == "pending" || v == "verified" || v == "rolled_back"):
+			res.Verification = v
 		case k == "chain_sha256":
 			for _, h := range strings.Split(v, ",") {
 				if reSHA.MatchString(h) {

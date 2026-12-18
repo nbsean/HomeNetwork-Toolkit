@@ -115,6 +115,21 @@
     return '<details class="field" id="match_'+esc(v.id)+'"><summary>节点对照 · '+linked.length+' / '+s.nodes.length+
       (stale?' · 上次缓存':'')+'</summary><div class="field-hint">'+(v.reason==='cache_mismatch'?'两份列表不同步，请重新刷新':stale?'请先刷新再核对':'按节点标识核对，不比较凭据')+'</div>'+lines.join('')+'</details>';
   }
+  function exportHint(v,s,next) {
+    const limit=s.export_limit||16, used=s.nodes.filter(n=>n.import_from==='export').length;
+    const left=Math.max(0,limit-used);
+    let line='节点导出 · '+used+' / '+limit+' · 剩余 '+left;
+    if(v.fresh===false||v.status!=='online')line+=' · 上次缓存';
+    if(next==='ss2022')line+=' · 仅展示，无法导入';
+    else if(Array.isArray(next)){
+      const group=next.filter(n=>n.protocol!=='ss2022');
+      if(group.length>left){
+        const missed=group.filter(n=>n.export_limited);
+        line+=' · 可能无法导入 · '+(missed.length===group.length-left?missed:group).map(n=>n.name).join('、');
+      }
+    }else if(next&&!left)line+=' · 新节点可能无法导入';
+    return '<div class="field-hint">'+esc(line)+'</div>';
+  }
   function nodesBlock(v) {
     if (!hasCap('vps_nodes')) return '';
     const s = nodeView(v);
@@ -146,7 +161,9 @@
         ' · ' + esc(n.port) + '/' + esc(n.transport) + (n.shared ? ' · 共享' : '') +
         (n.version ? ' · ' + esc(n.engine) + ' ' + esc(n.version === 'outdated' ? '待升级' : n.version) : '') +
           (remaining!==null?'<span class="pill '+(remaining<0?'red':remaining<=14?'amber':'green')+'">证书 · '+(remaining<0?'已过期':remaining+' 天')+'</span>':'') +
-          (n.renew_result?' · '+esc(({issued:'已签发',renewed:'续期成功',unchanged:'无需更换',rolled_back:'已回滚',client_failed:'续期失败'})[n.renew_result]||'未知'):'') +
+          (n.verify_pending?' · 证书待核验':'') +
+          (n.source!=='third'&&n.export_limited?' · 超出导出上限':n.protocol==='ss2022'?' · 仅展示，无法导入':'') +
+          (n.renew_result&&!n.verify_pending?' · '+esc(({issued:'已签发',renewed:'续期成功',unchanged:'无需更换',rolled_back:'已回滚',client_failed:'续期失败'})[n.renew_result]||'未知'):'') +
           (usingPools(n).length?' · '+esc(usingPools(n).join(' / ')):'') +
           (n.group ? ' · 同组节点 ' + esc(groupOf(s, n.group).members.length) : '') +
           /* v2.5.0: a disabled third-party node explains itself instead of only a hover title */
@@ -161,7 +178,7 @@
     }).join('')+'</details>':'';
     const delta=v.changes;
     const changes=delta?'<details><summary>同步变化</summary>'+[['新增',delta.added],['变化',delta.updated],['不再列出',delta.missing]].filter(x=>x[1].length).map(x=>'<div class="item-meta">'+x[0]+' · '+esc(x[1].join(' / '))+'</div>').join('')+'</details>':'';
-    return reconcile(v,s)+riskBlock+changes+'<div class="item-meta mn-head">节点（共享端口 ' + esc(s.front_port) + '/tcp，防火墙 ' + esc(s.firewall) + '）</div>' + rows +
+    return reconcile(v,s)+riskBlock+changes+'<div class="item-meta mn-head">节点（共享端口 ' + esc(s.front_port) + '/tcp，防火墙 ' + esc(s.firewall) + '）</div>' + exportHint(v,s) + rows +
       '<div class="item-meta mn-actions"><button type="button" class="btn sm btn-mn-add" data-id="' + esc(v.id) + '">+ 新建节点</button>' +
       ['export','discovered'].map(from=>s.nodes.filter(n=>!n.imported&&n.import_from===from).length>1?
         '<button type="button" class="btn sm batchImport" data-v="'+v.id+'" data-src="'+from+'">'+(from==='export'?'批量导入':'批量导入第三方')+'</button>':'').join('') +
@@ -182,12 +199,16 @@
     const checks=d.upgrade_checks||[], notes=checks.map(n=>{
       const back=n.action==='upgrade_failed_rolled_back';
       const state=({running:'节点进程运行中',inactive:'节点未正常运行'})[n.process]||'节点状态未确认';
-      const cert=({unexpired:'证书未过期',certificate:'请核对证书有效期及续期结果',unknown:'证书 · 未提供'})[n.cert];
+      const cert=({unexpired:'证书未过期',pending:'证书待核验',certificate:'请核对证书有效期及续期结果',unknown:'证书 · 未提供'})[n.cert];
       return {text:[n.name,back?'已回滚':'已升级',state,cert].filter(Boolean).join(' · '),
         warn:back||n.process!=='running'||!!n.cert&&n.cert!=='unexpired'};
     });
     if(!upSum(d)||checks.length!==upCount(d,'upgraded')+upCount(d,'rolled_back'))
       notes.push({text:'缺少同批记录，节点状态未确认',warn:true});
+    for(const e of d.events||[]){
+      const m=/^node ([a-z0-9_]{1,24}) skipped_(stopped|unknown|cleanup_failed)$/.exec(e);
+      if(m)notes.push({text:m[1]+' · '+({stopped:'已跳过 · 已停机',unknown:'已跳过 · 状态未确认',cleanup_failed:'已跳过 · 待清理'})[m[2]],warn:true});
+    }
     notes.push({text:(d.router_synced?'路由器已同步':'未同步')+' · 公网连通性待实测',warn:!d.router_synced});
     return notes;
   }
@@ -206,31 +227,33 @@
   }
   function runNodes(vpsId, title, action, options, pat) {
     return runTask(title, 'task_start_vps_nodes', { vps_id: vpsId, action: action, options: options, pat: pat }, {
-      onDone: (snap) => {
-        const d = snap.result || {};
-        const hint = (d.cloud_firewall_hint || []).length ? '；如有云厂商安全组，请放行 ' + d.cloud_firewall_hint.join('、') : '';
-        const rm = d.router_nodes_removed || {};
-        const kept = Object.keys(rm).filter(k => rm[k] === 'in_pool');
-        const gone = Object.keys(rm).filter(k => rm[k] === 'removed');
-        const cdn = (d.notices || []).filter(x => /^reality_target_cdn /.test(x)).map(x => x.split(' ')[2]);
-        const cdnHint = cdn.length ? '；伪装目标由 CDN 提供（' + cdn.join('、') + '），服务器可能被人借去中转该 CDN 的其他网站，建议换一个不走 CDN 的网站' : '';
-        const sync = d.router_synced === false ? '；服务器已完成，路由器还没拉取到最新结果，请稍后点「立即拉取状态」' : '';
-        toast(snap.state === 'ok' ? title + '完成' + sync + hint + cdnHint + (gone.length ? '；路由器上的 ' + gone.join('、') + ' 已删除，请检查并生效' : '') +
-          (kept.length ? '；' + kept.join('、') + ' 仍在落地池中，已保留' : '') + upSum(d)
-          : title + '未成功' + upFail(snap));
-        /* v2.4.x: the same conclusions stay in the task banner until it is closed */
-        const cut = (x) => x.replace(/^[；：]/, '');
-        H.setTaskNote([
-          { text: cut(upFail(snap)), bad: true },
-          { text: ({running:'节点进程运行中，公网连通性待实测',inactive:'节点未正常运行',certificate:'请核对证书有效期及续期结果',unknown:'缺少同批记录，节点状态未确认'})[d.node_check]||'',warn:!!d.node_check&&d.node_check!=='running' },
-          { text: cut(sync), warn: true }, { text: cut(hint) }, { text: cut(cdnHint), warn: true },
-          { text: gone.length ? '路由器上的 ' + gone.join('、') + ' 已删除，请检查并生效' : '' },
-          { text: kept.length ? kept.join('、') + ' 仍在落地池中，已保留' : '' },
-          { text: cut(upSum(d)) },
-          ...(action==='upgrade'&&snap.state==='ok'?upgradeNotes(d):[])
-        ], snap.task_id);
-      }
+      onDone: snap => nodeResult(snap, title, action)
     }).catch(showError);
+  }
+  function nodeResult(snap, title, action) {
+    const d = snap.result || {};
+    const hint = (d.cloud_firewall_hint || []).length ? '；如有云厂商安全组，请放行 ' + d.cloud_firewall_hint.join('、') : '';
+    const rm = d.router_nodes_removed || {};
+    const kept = Object.keys(rm).filter(k => rm[k] === 'in_pool');
+    const gone = Object.keys(rm).filter(k => rm[k] === 'removed');
+    const cdn = (d.notices || []).filter(x => /^reality_target_cdn /.test(x)).map(x => x.split(' ')[2]);
+    const cdnHint = cdn.length ? '；伪装目标由 CDN 提供（' + cdn.join('、') + '），服务器可能被人借去中转该 CDN 的其他网站，建议换一个不走 CDN 的网站' : '';
+    const sync = d.router_synced === false ? '；服务器已完成，路由器还没拉取到最新结果，请稍后点「立即拉取状态」' : '';
+    toast(snap.state === 'ok' ? title + '完成' + sync + hint + cdnHint + (gone.length ? '；路由器上的 ' + gone.join('、') + ' 已删除，请检查并生效' : '') +
+      (kept.length ? '；' + kept.join('、') + ' 仍在落地池中，已保留' : '') + upSum(d)
+      : title + '未成功' + upFail(snap));
+    /* v2.4.x: the same conclusions stay in the task banner until it is closed */
+    const cut = (x) => x.replace(/^[；：]/, '');
+    H.setTaskNote([
+      { text: cut(upFail(snap)), bad: true },
+      { text: ({running:'节点进程运行中，公网连通性待实测',inactive:'节点未正常运行',certificate:'请核对证书有效期及续期结果',unknown:'缺少同批记录，节点状态未确认'})[d.node_check]||'',warn:!!d.node_check&&d.node_check!=='running' },
+      { text: ({ready:'已列入导出，可导入',limited:'超出导出上限',display:'仅展示，无法导入',unknown:'未确认可导入'})[d.node_import]||'',warn:d.node_import!=='ready' },
+      { text: cut(sync), warn: true }, { text: cut(hint) }, { text: cut(cdnHint), warn: true },
+      { text: gone.length ? '路由器上的 ' + gone.join('、') + ' 已删除，请检查并生效' : '' },
+      { text: kept.length ? kept.join('、') + ' 仍在落地池中，已保留' : '' },
+      { text: cut(upSum(d)) },
+      ...(action==='upgrade'&&snap.state==='ok'?upgradeNotes(d):[])
+    ], snap.task_id);
   }
   /* One-time PAT dialog (v2.3.0): intro, optional fields, the PAT input (memory only, cleared on
      submit and on close) and a confirm button enabled only by a well-formed PAT. ids: <px>Pat,
@@ -323,7 +346,7 @@
           '<div class="field-hint">' + esc(T(m.note)) + '</div></div>' +
         H.fieldLabel('mnProto', '协议') + '<select class="select" id="mnProto">' +
           m.protocols.map((x, i) => '<option value="' + i + '"' + (i === pi ? ' selected' : '') + '>' + esc(T(x.label)) + '</option>').join('') + '</select></div>' +
-        '<div id="mnFields">' + fieldsHtml(p.fields, 'mnF_') + '</div>';
+        exportHint(v,s,p.id) + '<div id="mnFields">' + fieldsHtml(p.fields, 'mnF_') + '</div>';
     }
     function rebind() {
       const key=$('mnF_name'),region=$('mnF_region');
@@ -362,7 +385,8 @@
     const n = s && s.nodes.find(x => x.name === name);
     if (!n) return;
     const title = actLabel(n, act) + ' ' + name;
-    const links=impact(s.nodes.filter(x=>x===n||n.group&&x.group===n.group&&!(n.state==='disabled'&&act==='remove')));
+    const affected=s.nodes.filter(x=>x===n||n.group&&x.group===n.group&&!(n.state==='disabled'&&act==='remove'));
+    const links=impact(affected)+(n.source==='third'&&['takeover','edit'].includes(act)?exportHint(v,s,affected):'');
     if (act === 'edit') {
       const fields = (s.forms && s.forms.edit && s.forms.edit[n.protocol]) || [];
       const intro = n.source === 'third' ? groupWarning(s, n, '编辑前会先把它接管进 Docker（沿用原端口、原凭据）再修改。')
@@ -390,7 +414,7 @@
   function openNodeUpgrade(vpsId) {
     const s=nodeView((S.nezha.vps||[]).find(v=>v.id===vpsId)||{});
     const links=impact((s?.nodes||[]).filter(n=>['host','docker'].includes(n.source)));
-    patModal('升级内核 · 服务器 ' + '#' + vpsId, '逐个以本版本固定的镜像重建容器、换上固定版本的宿主机内核，并检查端口；失败的节点回到原版本。', links, null,
+    patModal('升级内核 · 服务器 ' + '#' + vpsId, '仅升级运行中的节点，停机或状态未确认的节点会跳过。逐个检查端口，失败时尝试恢复原版本。', links, null,
       (o, pat) => runNodes(vpsId, '升级内核', 'upgrade', {}, pat));
   }
   async function importNode(vpsId, name, from) {
@@ -408,5 +432,5 @@
     H.all('.btn-mn-imp').forEach(b => b.addEventListener('click', () => importNode(Number(b.dataset.id), b.dataset.name, b.dataset.from)));
   }
 
-  Object.assign(H, { patModal, NODE_PROTO_ZH, nodesBlock, bindNodes, openDiscover });
+  Object.assign(H, { patModal, NODE_PROTO_ZH, nodesBlock, bindNodes, openDiscover, nodeResult });
 })();

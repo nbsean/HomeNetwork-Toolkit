@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -39,6 +40,7 @@ type hotState struct {
 	next    []byte // the overlay
 	pid     string
 	loaded  string
+	source  string // digest of the durable pre-reload configuration
 }
 
 // hotPlan returns a hot plan when the staged generation may be hot-applied.
@@ -69,7 +71,8 @@ func (e *Engine) hotPlan(ctx context.Context) *hotState {
 	if !ok {
 		return nil
 	}
-	return &hotState{changed: !bytes.Equal(prevGen, nextGen), running: id.Cfg, prev: run, next: ov, pid: id.PID}
+	e.oldSubs, e.newSubs = subscriptionSources(prevGen), subscriptionSources(nextGen)
+	return &hotState{source: platform.SHA256Hex(prevGen), changed: !bytes.Equal(prevGen, nextGen), running: id.Cfg, prev: run, next: ov, pid: id.PID}
 }
 
 // windowRequired: this router gates restart-class applies behind an
@@ -123,26 +126,72 @@ func (e *Engine) hotApply(ctx context.Context, h *hotState) int {
 	if snap != "" && writeMarker(e.backup("pending"), filepath.Base(snap)) != nil {
 		return e.fail("热重载前无法登记回滚点，未修改现网")
 	}
-	sent := e.ctlReload(ctx, h.running, h.loaded)
+	ready := len(e.newSubs) == len(e.v4Airports()) && e.alignSubscriptions(e.oldSubs, e.newSubs)
+	if ready {
+		e.restoreLKGIfBroken(e.newSubs)
+	}
+	sent := ready && e.ctlReload(ctx, h.running, h.loaded)
 	valid := sent && e.hotSettled(ctx, h, true)
 	if valid && !e.recoverNetwork(ctx, h, h.next) {
 		e.NetworkIssue = "egress_dns"
 		valid = false
 	}
-	if !valid {
-		if !sent {
+	var nodes map[string]int
+	if valid {
+		nodes = runtime.SubNodeCounts(e.ctlBody(ctx, h.running, "/providers/proxies"))
+		valid = e.replacementsReady(nodes)
+	}
+	// A source transition changes the meaning of the fixed provider
+	// filenames. Do not finish the transaction with B's cache and A's
+	// on-disk URL. A non-provider write failure keeps the old warning
+	// behaviour and never reloads a healthy unchanged subscription.
+	written := valid && platform.WritePrivateIfChanged(h.running, h.next) == nil && e.promoteV4()
+	revertWrite := valid && !written && !maps.Equal(e.oldSubs, e.newSubs)
+	if !valid || revertWrite {
+		if revertWrite {
+			e.Warn("订阅来源变更未写回，正在恢复原配置及缓存")
+		} else if !ready {
+			e.Warn("订阅缓存来源切换失败，保留原配置")
+		} else if !sent {
 			e.NetworkIssue = "reload_request"
 			e.Warn("热重载请求失败，正在经控制器恢复上一份配置")
 		} else {
 			e.Warn("热重载后检查失败，正在经控制器恢复上一份配置")
 		}
 		e.recoverRules(backup)
-		if !e.ctlReload(ctx, h.running, h.running) || !e.hotSettled(ctx, h, false) {
+		// Include newly added slots in the undo. An existing owner
+		// marker identifies any partially prepared replacement.
+		old := e.oldSubs
+		if !maps.Equal(old, e.newSubs) {
+			old = maps.Clone(old)
+			for name := range e.newSubs {
+				if _, ok := old[name]; !ok {
+					old[name] = ""
+				}
+			}
+		}
+		if !e.alignSubscriptions(old, e.oldSubs) {
+			e.RecoveryReason = ReasonHotRevertFailed
+			e.Err("无法安全恢复原订阅缓存，请检查存储状态")
+			return ExitRestoreF
+		}
+		e.restoreLKGIfBroken(e.oldSubs)
+		if revertWrite {
+			sum, err := policy.SHA256File(e.v4.target)
+			if err != nil || sum != h.source || platform.WritePrivateIfChanged(h.running, h.prev) != nil {
+				e.RecoveryReason = ReasonHotRevertFailed
+				e.Err("原订阅配置写回未确认，已保留本次回滚点，请先恢复")
+				return ExitRestoreF
+			}
+		}
+		if ready && (!e.ctlReload(ctx, h.running, h.running) || !e.hotSettled(ctx, h, false)) {
 			e.RecoveryReason = ReasonHotRevertFailed
 			e.Err("热重载恢复失败：控制器不可用或恢复后检查未通过（不会自动重启 OpenClash，请手动检查）")
 			return ExitRestoreF
 		}
-		e.recoverNetwork(ctx, h, h.prev)
+		if ready {
+			e.recoverNetwork(ctx, h, h.prev)
+		}
 		if snap != "" {
 			e.finishMarkers("")
 		}
@@ -151,7 +200,7 @@ func (e *Engine) hotApply(ctx context.Context, h *hotState) int {
 	}
 	// keep the reloaded text as the running copy and publish the source, so a
 	// later OpenClash restart regenerates the same configuration
-	if platform.WritePrivateIfChanged(h.running, h.next) != nil || !e.promoteV4() {
+	if !written {
 		e.PersistenceIssue = "write"
 		e.Warn("热重载已生效，但写回配置文件失败；下次重启 OpenClash 前请重新执行生效")
 		if snap != "" {
@@ -169,11 +218,13 @@ func (e *Engine) hotApply(ctx context.Context, h *hotState) int {
 
 	e.Log("热重载完成：代理内核进程未变化（PID " + h.pid + "）")
 	// v2.4.0: the caches the reloaded core runs on (nil on any error: no copy)
-	nodes := runtime.SubNodeCounts(e.ctlBody(ctx, h.running, "/providers/proxies"))
 	e.providerWarnings(nodes)
 	// Preserve the last committed provider backup on a partial publish.
 	if e.PersistenceIssue == "" || e.PersistenceIssue == "cleanup" {
-		e.saveLKG(nodes)
+		e.saveLKG(nodes, e.newSubs)
+	}
+	if e.PersistenceIssue == "" && e.RollbackIssue == "" {
+		e.trimSubscriptions()
 	}
 	return ExitOK
 }

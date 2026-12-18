@@ -6,7 +6,7 @@
 # - Downloads release IPKs + sha256sums and verifies every checksum before install
 # - Never passes --force-* flags to opkg
 # Usage:
-#   sh install-openwrt.sh [--version latest|v4.11.0] [--proxy URL | --offline DIR SHA256] [--no-luci] [--with-access] [--protect DIR [--previous DIR SHA256] [--prepare-only]] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
+#   sh install-openwrt.sh [--version latest|v4.12.0] [--proxy URL | --offline DIR SHA256] [--no-luci] [--with-access] [--protect DIR [--previous DIR SHA256] [--prepare-only]] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
 #   sh install-openwrt.sh --backup-only DIR [--previous DIR SHA256]
 #   sh install-openwrt.sh --check-rollback DIR SHA256
 set -eu
@@ -96,11 +96,31 @@ check_web() {
     web_result=verified
   fi
 }
-report_local() {
+read_runtime() {
   runtime=$(jsonfilter -e '@.runtime.state' <"$TMPDIR/status" 2>/dev/null || :)
   loaded=$(jsonfilter -e '@.config.loaded_state' <"$TMPDIR/status" 2>/dev/null || :)
   case "$runtime" in running|failed|stopped) ;; *) runtime=unknown ;; esac
   case "$loaded" in loaded|not_loaded) ;; *) loaded=unknown ;; esac
+}
+media_running() {
+  [ -x /etc/init.d/homenet-media ] && /etc/init.d/homenet-media running >/dev/null 2>&1
+}
+# A protected resume must retain the obligations captured before opkg ran,
+# even if its first attempt interrupted the services. No Internet requests.
+capture_runtime() {
+  if installed_version homenet >/dev/null; then
+    if read_status; then
+      read_runtime
+      [ "$runtime" != running ] || need_core=1
+      [ "$loaded" != loaded ] || [ "$runtime" = stopped ] || need_config=1
+    else
+      echo 'WARNING: prior runtime unavailable. Only confirmed services can be compared.' >&2
+    fi
+    if media_running; then need_media=1; fi
+  fi
+}
+report_local() {
+  read_runtime
   echo "Core: $runtime. Loaded configuration: $loaded. LAN Web: $web_result."
 }
 review() {
@@ -149,7 +169,7 @@ fi
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.11.0)" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.12.0)" >&2; exit 2; }
       TAG="$2"
       VERSION_SET=1
       shift 2
@@ -915,6 +935,7 @@ EOF
     if [ -f config.tgz ]; then set -- "$@" config.tgz config.sha256; fi
     if [ "$BACKUP_ONLY" = 0 ]; then
       cp "$TMPDIR/selected.sha256" target.sha256 || exit 1
+      printf 'Runtime before: %s%s%s\n' "$need_core" "$need_config" "$need_media" >> RECOVER.txt || exit 1
       set -- "$@" target.sha256
     fi
     sha256sum "$@" >>sha256sums &&
@@ -956,6 +977,11 @@ verify_previous() {
 resume_previous() (
   verify_previous
   grep -q '  target[.]sha256$' sha256sums || exit 1
+  grep -q '  RECOVER[.]txt$' sha256sums || exit 1
+  if grep -q '^Runtime before:' RECOVER.txt; then
+    awk '/^Runtime before:/ {if (++n>1 || $0 !~ /^Runtime before: [01][01][01]$/) exit 1; print $3}' RECOVER.txt >"$TMPDIR/required.runtime" || exit 1
+    [ -s "$TMPDIR/required.runtime" ] || exit 1
+  fi
   if [ -z "$FORWARD" ]; then
     cmp -s target.sha256 "$TMPDIR/selected.sha256" || exit 1
   else
@@ -1077,6 +1103,13 @@ check_live() {
   checking=rpc
   read_status || return 1
   [ "$ok" = "${VER}-1" ] || return 1
+  read_runtime
+  checking=running-core
+  [ "$need_core" = 0 ] || [ "$runtime" = running ] || return 1
+  checking='loaded-configuration'
+  [ "$need_config" = 0 ] || [ "$loaded" = loaded ] || return 1
+  checking=homenet-media
+  [ "$need_media" = 0 ] || media_running || return 1
   checking=access
   if [ -s /etc/homenet/access.json ]; then /usr/bin/homenet-access check >/dev/null 2>&1 || return 1; fi
   checking=web
@@ -1131,6 +1164,14 @@ space_for_packages "$@"
 preflight_versions "$@"
 (cd "$TMPDIR" && opkg --noaction install "$@")
 install=1
+need_core=0 need_config=0 need_media=0
+if [ -s "$TMPDIR/required.runtime" ]; then
+  required_runtime=$(cat "$TMPDIR/required.runtime")
+  case "$required_runtime" in 1??) need_core=1 ;; esac
+  case "$required_runtime" in ?1?) need_config=1 ;; esac
+  case "$required_runtime" in ??1) need_media=1 ;; esac
+fi
+capture_runtime
 if [ -z "$RESUME" ]; then
   record_previous "$@"
 fi
@@ -1177,6 +1218,9 @@ record_phase checking-services
 until check_live "$@"; do
   retries=$((retries+1))
   if [ "$retries" -ge 5 ]; then
+    case "$checking" in running-core|loaded-configuration|homenet-media)
+      echo 'Packages verified. Previously active service not confirmed. Keep the recovery set.' >&2 ;;
+    esac
     echo "ERROR: post-install verification failed at $checking. Recovery: $recovery" >&2
     exit 1
   fi

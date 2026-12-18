@@ -37,7 +37,7 @@ var taskStartActions = [...]struct {
 	{"task_start_apply", "apply", []string{"generation_id", "confirm_window"}},
 	{"task_start_rollback", "rollback", []string{"snapshot"}},
 	{"task_start_nezha_pull", "nezha_pull", nil},
-	{"task_start_adopt", "adopt", []string{"confirm"}},
+	{"task_start_adopt", "adopt", []string{"confirm", "confirm_window"}},
 	{"task_start_adopt_restore", "adopt_restore", nil},
 	{"task_start_data_refresh", "data_refresh", nil},
 	{"task_start_sub_update", "sub_update", []string{"sub"}},
@@ -125,7 +125,14 @@ func callTaskStart(method, action string) int {
 		}
 	}
 	cfg := platform.LoadPaths()
-	if action != "rollback" && (exists(cfg.TXState) || exists(cfg.Pending)) {
+	// An interrupted adoption has its own recovery command. Only admit
+	// that retry here; the runner rechecks the exact target under lock.
+	pending := exists(cfg.Pending)
+	if pending && action == "adopt_restore" {
+		b, err := platform.ReadRegularFile(cfg.Pending, 256)
+		pending = err != nil || !bytes.HasPrefix(b, []byte("adopt-"))
+	}
+	if action != "rollback" && (pending || exists(cfg.TXState)) {
 		return emitBusiness(method, "E_PENDING_TX", "pending_tx")
 	}
 	if code, msg := checkGenerationEntry(action, params); code != "" {
@@ -184,7 +191,7 @@ func checkStartParams(action string, p map[string]string) string {
 			}
 			continue
 		}
-		if action == "apply" && k == "confirm_window" { // v1.6.0 PR H
+		if (action == "apply" || action == "adopt") && k == "confirm_window" { // v1.6.0 PR H
 			if v != "1" {
 				return "invalid_confirm_window"
 			}

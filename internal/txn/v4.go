@@ -147,7 +147,11 @@ func (e *Engine) syncV4(ctx context.Context, md compiler.Mode) int {
 // secrets digests it was compiled from.
 func (e *Engine) applyV4Preflight(md compiler.Mode) bool {
 	e.Log("[preflight] v4 代际双检（持锁后、副作用前）...")
-	if e.hasMarker("pending") || e.hasMarker("tx-state.json") {
+	pending := e.hasMarker("pending")
+	if e.adopting {
+		pending = e.adoptRef == "" || markerRef(e.backup("pending")) != e.adoptRef
+	}
+	if pending || e.hasMarker("tx-state.json") {
 		e.Err("preflight 失败：检测到未完成事务标记 (" + e.backup("pending") + ")，请先执行 ./homenet rollback 完成恢复！")
 		return false
 	}

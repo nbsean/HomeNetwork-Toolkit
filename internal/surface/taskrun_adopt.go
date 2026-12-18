@@ -38,9 +38,10 @@ func runAdopt(ctx context.Context, e *txn.Engine, confirm string) int {
 }
 
 // cliAdoptRun is `homenet adopt apply --confirm <hex>` / `adopt restore`.
-func cliAdoptRun(c *cli, confirm string) int {
+func cliAdoptRun(c *cli, confirm string, window bool) int {
 	e := c.newEngine()
 	defer e.Close()
+	e.WindowConfirmed = window
 	rc := runAdopt(context.Background(), e, confirm)
 	if r := e.AdoptReason(); r != "" {
 		c.log("adopt_reason: " + r)
