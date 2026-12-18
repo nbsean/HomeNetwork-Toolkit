@@ -111,6 +111,9 @@ func TestRouterAddrsFailClosed(t *testing.T) {
 func TestCoreVersionParsing(t *testing.T) {
 	for out, want := range map[string]string{
 		"Mihomo Meta v1.19.34 linux arm64 with go1.24.4 Mon Oct  6 2025\nUse tags: with_gvisor": "v1.19.34",
+		"Mihomo Meta alpha-smart-gdaf3ad0 linux arm64":                                          "",
+		"Mihomo Meta v1.019.7 linux amd64":                                                      "",
+		"Mihomo Meta v1.99999999999999999999999.0 linux arm64":                                  "",
 		"Mihomo Meta alpha-abc123 linux amd64":                                                  "", // no semver: CoreVersion stays "" (coreGate); flavor via ParseCoreVersion
 		"":                                                                                      "",
 	} {

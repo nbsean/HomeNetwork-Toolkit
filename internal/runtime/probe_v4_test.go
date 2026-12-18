@@ -26,3 +26,57 @@ func TestProbeV4SelfHostedSkipsSubscriptionProviders(t *testing.T) {
 		}
 	}
 }
+
+func TestStandaloneSelfHostedNeedsControllerAndRuntimeEvidence(t *testing.T) {
+	const none = `{"providers":{"default":{"proxies":[]}}}`
+	const empty = "proxy-providers: {}\n"
+	for _, tc := range []struct {
+		name, cfg, body string
+		inApply, pass   bool
+	}{
+		{"live self-hosted", loopbackCfg + empty, none, false, true},
+		{"missing provider section", loopbackCfg, none, false, false},
+		{"subscription still configured", loopbackCfg + "proxy-providers:\n  sub_a: {}\n", none, false, false},
+		{"no self node", strings.ReplaceAll(loopbackCfg, "Self-", "Other-") + empty, none, false, false},
+		{"invalid response", loopbackCfg + empty, none + " {}", false, false},
+		{"missing providers", loopbackCfg + empty, "{}", false, false},
+		{"invalid type", loopbackCfg + empty, `{"providers":[]}`, false, false},
+		{"failed provider", loopbackCfg + empty, `{"providers":{"sub_a":{"proxies":[]}}}`, false, false},
+		{"apply requires bound intent", loopbackCfg + empty, none, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newProbeFixture(t, tc.cfg)
+			f.env.InApply = tc.inApply
+			f.run.h["curl"] = func(args []string, stdin string) (string, int) {
+				if strings.HasSuffix(lastURL(args), "/providers/proxies") {
+					return tc.body + "\n200", 0
+				}
+				return healthyCurl(args, stdin)
+			}
+			if _, ok := f.env.ProbeConnectivity(context.Background(), ""); ok != tc.pass {
+				t.Fatal("unexpected self-hosted result")
+			}
+		})
+	}
+}
+
+func TestApplyNeverRunsOnlySelectedGroups(t *testing.T) {
+	f := newProbeFixture(t, loopbackCfg)
+	f.env.InApply = true
+	f.env.Groups = []string{"Proxies"}
+	f.env.Attempts = 2
+	f.env.DatapathVerify = true
+	checks := 0
+	f.run.h["curl"] = func(args []string, stdin string) (string, int) {
+		if strings.HasSuffix(lastURL(args), "/connections") {
+			checks++
+			return "{}\n500", 0
+		}
+		return healthyCurl(args, stdin)
+	}
+	if _, ok := f.env.ProbeConnectivity(context.Background(), ""); ok || checks != 2 ||
+		!f.sink.has("[homenet] PASS DNS") || !f.sink.has("[homenet] PASS mixed-port/egress") ||
+		!f.sink.has("[homenet] PASS relay (US-Self-Relay-LAX)") {
+		t.Fatal("apply skipped full validation or retries")
+	}
+}

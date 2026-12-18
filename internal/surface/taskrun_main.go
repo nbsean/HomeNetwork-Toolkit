@@ -64,7 +64,8 @@ func resolveTaskAction(action string, params map[string]string) (task.Action, bo
 	switch action {
 	case "probe":
 		groups := probeGroups(params)
-		return func(ctx context.Context, log io.Writer) task.Result { return probeAction(ctx, log, groups) }, true
+		_, explicit := params["groups"]
+		return func(ctx context.Context, log io.Writer) task.Result { return probeAction(ctx, log, groups, explicit) }, true
 	case "nezha_pull": // T-C V2-4: taskrun_nezha_pull.go (no txn)
 		return nezhaPullAction, true
 	case "sync":
@@ -161,7 +162,7 @@ func engineAction(run func(context.Context, *txn.Engine) int) task.Action {
 		}
 		// B4 (Contract v2): warn codes of the sync/apply generation, and the
 		// structured attribution of a recovered apply.
-		if e.WarnCodes != nil || e.NetworkState != "" || e.NetworkIssue != "" {
+		if e.WarnCodes != nil || e.NetworkState != "" || e.NetworkIssue != "" || e.SourceIssue != "" {
 			res.Data = map[string]any{"warn_codes": e.WarnCodes}
 			if e.NetworkState != "" {
 				res.Data["network_state"] = e.NetworkState
@@ -194,11 +195,11 @@ func adoptAction(confirm string) task.Action {
 	}
 }
 
-// probeAction is `homenet probe` (no lock, read-only towards live files).
-func probeAction(ctx context.Context, log io.Writer, groups []string) task.Result {
+// Only the all/legacy task performs the same full checks as `homenet probe`.
+func probeAction(ctx context.Context, log io.Writer, groups []string, explicit bool) task.Result {
 	e := newTaskEngine(log)
 	p := e.ProbeEnv(false)
-	p.Groups = groups // B4: nil = v1 direct/relay checks
+	p.Groups, p.RequireGroups = groups, explicit
 	if _, ok := p.ProbeConnectivity(ctx, compiler.ConfigPath(e.Env.ConfigDir)); !ok {
 		return task.Result{ExitCode: 1, ResultCode: "PROBE_FAILED"}
 	}

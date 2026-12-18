@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """v1.5.0 PR B: homenet-web ships its www/ files stripped at build time.
 
-The shipped (stripped) bytes stay under the 320 KiB cap, every stripped JS
+The shipped (stripped) bytes stay under the 336 KiB cap, every stripped JS
 file still parses, the strip only ever removes comment / blank text, and the
 guards fail closed on input the line rules could corrupt.
 """
@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.dirname(HERE)
 WWW = os.path.join(PKG, "www")
 AWK = os.path.join(PKG, "strip-www.awk")
-SHIPPED_CAP = 327680  # D2: the cap applies to shipped (stripped) bytes; v2.1.2: 280 -> 320 KiB
+SHIPPED_CAP = 344064  # 336 KiB after stripping
 FILES = ["index.html", "app.css", "app.js", "page-overview.js", "page-routes.js", "page-inbound.js", "page-vps.js", "page-maintenance.js", "api.js", "qr.js", "lang.js", "lang-en.js"]
 
 

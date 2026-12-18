@@ -13,6 +13,8 @@ const dictionary = require('./en.json');
 // frequently used property names, in the existing content-addressed table.
 async function pool(name, code) {
   const entries = new Map();
+  const uses = new Map();
+  const local = !name.startsWith('page-') && name !== 'app.js';
   const tree = acorn.parse(code, {ecmaVersion: 'latest'});
   function note(value, start, end, member) {
     if (!entries.has(value)) entries.set(value, []);
@@ -22,6 +24,9 @@ async function pool(name, code) {
   const guards = new Set(['status','contract','HomeNetMessages','REASON_ZH','acme','acme_status']);
   function visit(n, parent) {
     if (!n || typeof n.type !== 'string') return;
+    if (n.type === 'Identifier' && !(parent?.type === 'MemberExpression' && parent.property === n && !parent.computed) &&
+        !(parent?.type === 'Property' && parent.key === n && !parent.computed))
+      uses.set(n.name, (uses.get(n.name) || 0) + 1);
     // Computed property names can use the same local as a read. Preserve
     // method syntax, destructuring, and the special object prototype setter.
     if (parent?.type === 'ObjectExpression' && n.type === 'Property' && !n.computed &&
@@ -44,14 +49,22 @@ async function pool(name, code) {
   visit(tree);
   const list = [], edits = [], locals = [];
   if (code.includes('$hn')) throw Error('Reserved identifier in '+name);
-  // Keep frequent references short and group equal-frequency phrases by
-  // prefix for the shared compressed table. Avoid locale-dependent ordering.
+  // Avoid locale-dependent ordering.
   const ranked = [...entries].sort(([a,x],[b,y])=>y.length-x.length || (a<b?-1:a>b?1:0));
+  // Keep the hottest entries first. Group the rest by suffix so similar
+  // HTML and phrases fall inside the same DEFLATE history window.
+  if (!local) {
+    const tail = ranked.splice(54).map(pair => [Array.from(pair[0]).reverse().join(''), pair]);
+    tail.sort(([a],[b]) => a<b?-1:a>b?1:0);
+    ranked.push(...tail.map(([,pair])=>pair));
+  }
   for (const [value, refs] of ranked) {
     const bytes = Buffer.byteLength(value);
     const known = Object.hasOwn(dictionary,value);
     const savings = refs.reduce((sum,r)=>sum+bytes+(r.member?-1:2),0);
-    const cost = (name==='api.js'?bytes+3:known?4:bytes/3+2) + refs.length*2.1+3;
+    // Repeated phrases share the translation dictionary. The most
+    // frequent aliases need only one byte, others usually need two.
+    const cost = (local ? bytes+3 : known ? 1 : bytes/2.5+2) + refs.length*1.75+3;
     if (savings <= cost) continue;
     const id = '$hn'+list.length;
     list.push(value);
@@ -59,14 +72,24 @@ async function pool(name, code) {
     for (const {start,end,member} of refs) edits.push({start,end,text:member?'['+id+']':'('+id+')'});
   }
   const key = crypto.createHash('sha256').update(JSON.stringify(list)).digest('hex').slice(0,16);
-  if (name !== 'api.js') fragments[name] = {key,list};
+  if (!local) fragments[name] = {key,list};
   for (const {start,end,text} of edits.sort((a,b)=>b.start-a.start)) {
     code = code.slice(0,start)+text+code.slice(end);
   }
-  // The RPC adapter is also used on its own. Keep its string table local.
-  const data = name === 'api.js' ? JSON.stringify(list) : 'window.HomeNetFragments["'+key+'"]';
+  // Scripts used independently of the page bundle keep a local table.
+  // Preserve short names for high-use local variables in the second
+  // pass instead of assigning all one-letter names to fragments.
+  const reserved = [...uses.keys()].filter(k=>k.length===1).sort((a,b)=>uses.get(b)-uses.get(a)).slice(0,10);
+  // The SPA runs in one document. Keep request, clock, timer and other
+  // mutable hooks resolved on each call.
+  const builtins = ['Object','Array','Number','String','Boolean','Math','JSON','Set','Map'];
+  if (!local) builtins.push('document');
+  if (name.startsWith('page-')) builtins.push('window'); // app.js keeps the audited reason lookup explicit.
+  const globals = builtins.filter(k => (uses.get(k)-1)*(k.length-2)>4);
+  if (globals.length) code = 'const {'+globals.join(',')+'}=globalThis;'+code;
+  const data = local ? JSON.stringify(list) : 'window.HomeNetFragments["'+key+'"]';
   const wrapped = '(function(['+locals.join(',')+']){\n'+code+'\n})('+data+');';
-  return (await terser.minify(wrapped, {ecma:2020, compress:false, mangle:true, format:{max_line_len:2000}})).code;
+  return (await terser.minify(wrapped, {ecma:2020, compress:false, mangle:{reserved}, format:{max_line_len:2000}})).code;
 }
 async function build(name, inputs) {
   const sources = inputs.map(f => fs.readFileSync(path.join(__dirname, f), 'utf8'));
@@ -75,7 +98,7 @@ async function build(name, inputs) {
   if (name === 'api.js') sources[0] = sources[0].replace(/^  var (?:VIA_)?SUB_KEY = .*$/gm, line => { wire += line+'\n'; return ''; });
   const result = await terser.minify(sources.join('\n'), {sourceMap: false, ecma: 2020, compress: {passes: 5}, mangle: {toplevel: true},
     format: {comments: false, max_line_len: 2000, wrap_func_args: true}});
-  if (name.startsWith('page-') || name === 'app.js' || name === 'api.js') result.code=await pool(name,result.code);
+  result.code=await pool(name,result.code);
   const text = '/* SPDX-License-Identifier: GPL-3.0-or-later */\n' + (wire ? '(function(){\n'+wire+result.code+'\n})();' : result.code) + '\n';
   const file = path.join(__dirname, '..', 'www', name);
   if (process.argv.includes('--check')) {

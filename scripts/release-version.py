@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 from collections import Counter
 import hashlib
 import json
@@ -225,7 +226,10 @@ def compact_labels(raw: str):
     alphabet = sorted(common) + sorted(freq.keys() - set(common))
     index = {v: i for i, v in enumerate(alphabet)}
     buf = bytearray()
+    keys_at = None
     for v in units:
+        if v == 0 and keys_at is None:
+            keys_at = len(buf)
         if v < 128:
             buf.append(v)
         elif index[v] < split - 128:
@@ -237,7 +241,7 @@ def compact_labels(raw: str):
     for unit in alphabet:
         buf.extend(struct.pack("<H", (unit - previous) & 0xffff))
         previous = unit
-    return buf, length, len(units) * 2, split
+    return buf, length, len(units) * 2, split, keys_at
 
 
 def web_literals(binary):
@@ -282,21 +286,31 @@ def pack_web(groups):
     def dump(data):
         return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
-    def compress(buf, mem):
+    def compress(buf, *boundaries, mem=6):
+        # Start a fresh Huffman block when the alphabet changes, without
+        # discarding the 32 KiB history or adding another browser stream.
         encoder = zlib.compressobj(9, wbits=-15, memLevel=mem)
-        return encoder.compress(buf) + encoder.flush()
+        encoded = bytearray()
+        start = 0
+        for end in boundaries:
+            if start < end < len(buf):
+                encoded.extend(encoder.compress(buf[start:end]))
+                encoded.extend(encoder.flush(zlib.Z_BLOCK))
+                start = end
+        return bytes(encoded) + encoder.compress(buf[start:]) + encoder.flush()
 
     if not en or any(not isinstance(v, str) or not v or "\0" in v
                      for pair in en.items() for v in pair):
         raise ValueError("Invalid Web translation")
     text, keys, repeats = web_labels(messages, fragments, en)
     translations = "\0".join(en[k] for k in keys).encode()
-    assets_json = dump([json.loads(groups),
-                        json.loads((assets / "brands.json").read_bytes()), style_rules()]).encode()
-    labels, end, length, split = compact_labels(text)
-    first = compress(assets_json, 6)
-    binary = first + compress(labels, 6)
-    english = compress(translations, 6)
+    catalog = dump(json.loads(groups)).encode()
+    brands = dump(json.loads((assets / "brands.json").read_bytes())).encode()
+    assets_json = b"[" + catalog + b"," + brands + b"," + dump(style_rules()).encode() + b"]"
+    labels, end, length, split, keys_at = compact_labels(text)
+    first = compress(assets_json, len(catalog) + 2, len(catalog) + len(brands) + 3)
+    binary = first + compress(labels, keys_at, end)
+    english = compress(translations, sum(len(en[key].encode()) + 1 for key in keys[:repeats]), mem=8)
     params = [len(binary), len(first), len(assets_json), len(labels), end, length, split,
               len(english), len(translations), repeats]
     tokens = {"DATA_PARAMS": json.dumps(params), "DATA_B91": web_literals(binary),
@@ -432,9 +446,23 @@ def verify_browser(root):
         raise SystemExit("Playwright version mismatch. Update package.json, package-lock.json and the pinned screenshot image together.")
 
 
+def verify_release_python(root):
+    """Catch unsupported syntax and eagerly evaluated annotations before release preparation."""
+    if sys.version_info < (3, 9):
+        raise SystemExit("Release preparation requires Python 3.9 or newer")
+    for script in ("release-version.py", "release_docs.py", "release_notes.py", "audit-release.py", "release-metrics.py"):
+        src = root / "scripts" / script
+        try:
+            tree = ast.parse(src.read_text(encoding="utf-8"), filename=script, feature_version=(3, 9))
+        except SyntaxError as exc:
+            raise SystemExit(f"Python 3.9 syntax check failed in {script} on line {exc.lineno}") from exc
+        if not any(isinstance(n, ast.ImportFrom) and n.module == "__future__"
+                   and any(a.name == "annotations" for a in n.names) for n in tree.body):
+            raise SystemExit(f"Missing Python 3.9 annotations import in {script}")
+
+
 def screenshots(bundle=None, css=None):
     """Return a complete set before modifying the checkout. Pin fonts, browser and architecture."""
-    verify_browser(ROOT)
     image = subprocess.check_output([
         "docker", "build", "--platform", "linux/amd64", "--quiet", "-f",
         str(ROOT / "scripts/doc-screenshots.Dockerfile"), str(ROOT / "homenet-web/tests/ui"),
@@ -442,7 +470,8 @@ def screenshots(bundle=None, css=None):
     with tempfile.TemporaryDirectory() as out:
         command = ["docker", "run", "--rm", "--network", "none", "--platform", "linux/amd64"]
         for item in ("VERSION", "contracts/README.md", "homenet-web/www", "homenet-web/tests/paths.js",
-                     "homenet-web/tests/ui/stub", "scripts/capture-doc-screenshots.js"):
+                     "homenet-web/tests/ui/stub", "homenet-web/tests/ui/package-lock.json",
+                     "scripts/capture-doc-screenshots.js"):
             command.extend(["--mount", f"type=bind,source={ROOT / item},target=/repo/{item},readonly"])
         for name, content in ((BUNDLE, bundle), (CSS, css)):
             if content is not None and content != (ROOT / name).read_bytes():
@@ -486,11 +515,12 @@ def main():
     parser.add_argument("--write-web", action="store_true", help="rebuild only offline Web assets")
     parser.add_argument("--screenshot-diff-dir", type=Path, help="Save changed mock screenshots when verification fails")
     parser.add_argument("--rule-impact", type=Path, help="write a service delta before changing files, or use with --write")
-    parser.add_argument("--check-browser", action="store_true", help="verify Playwright lock and image before building")
+    parser.add_argument("--check-browser", action="store_true", help="check release Python compatibility, Playwright lock and image")
     args = parser.parse_args()
     if args.check_browser:
         if len(sys.argv) != 2:
             parser.error("--check-browser must be used alone")
+        verify_release_python(ROOT)
         verify_browser(ROOT)
         return
     if args.rule_impact and (args.write_web or args.write_docs or args.check_services or args.check_screenshots):
@@ -512,6 +542,9 @@ def main():
         return
     if args.write and (args.check_screenshots or args.check_services):
         parser.error("--write cannot be combined with read-only checks")
+    if args.write or args.check_screenshots:
+        verify_release_python(ROOT)
+        verify_browser(ROOT)
     version = (ROOT / "VERSION").read_text().strip()
     if not re.fullmatch(NUMBER, version):
         parser.error("expected X.Y.Z in VERSION")

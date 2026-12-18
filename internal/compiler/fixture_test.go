@@ -25,7 +25,7 @@ func canaryUUID() string {
 	return strings.Join([]string{"0a1b2c3d", "4e5f", "4a6b", "8c7d", "9e0f1a2b3c4d"}, "-")
 }
 
-func repoRoot(t *testing.T) string {
+func repoRoot(t testing.TB) string {
 	_, f, _, _ := runtime.Caller(0)
 	return filepath.Join(filepath.Dir(f), "..", "..")
 }
@@ -39,7 +39,7 @@ func skeleton(t *testing.T) []byte {
 }
 
 // fixtureStore holds two subscriptions, two nodes and a domain list.
-func fixtureStore(t *testing.T) *vault.Store {
+func fixtureStore(t testing.TB) *vault.Store {
 	st := vault.New()
 	put := func(ref string, c vault.Cred) {
 		if err := st.Put(ref, c, "2026-01-01T00:00:00Z"); err != nil {
@@ -105,7 +105,7 @@ func fixtureDoc() map[string]any {
 }
 
 // writeFixture writes intent.json + secrets.yaml into a fresh dir.
-func writeFixture(t *testing.T, doc map[string]any) string {
+func writeFixture(t testing.TB, doc map[string]any) string {
 	dir := t.TempDir()
 	st := fixtureStore(t)
 	if err := vault.Save(dir, st); err != nil {

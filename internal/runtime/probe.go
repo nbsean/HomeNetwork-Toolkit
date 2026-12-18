@@ -22,11 +22,15 @@ type probeRun struct {
 	auth     []byte // "Authorization: Bearer <secret>\n" or "\n"; stdin only
 	ctrlBind string
 	allOK    bool
+	curlRC   int
 }
 
 // ProbeOnce ports probe_once. On success it returns the locked core
 // identity (pid/ticks/cfg) that verify_runtime_policy must re-check.
 func (p ProbeEnv) ProbeOnce(ctx context.Context, explicitCfg string) (CoreIdentity, bool) {
+	if p.InApply {
+		p.Groups = nil
+	}
 	r := &probeRun{p: p, ctx: ctx, allOK: true}
 	if !r.locateAndService(explicitCfg) || !r.endpoints() {
 		return CoreIdentity{}, false
@@ -43,25 +47,30 @@ func (p ProbeEnv) ProbeOnce(ctx context.Context, explicitCfg string) (CoreIdenti
 		r.auth = []byte("\n")
 	}
 	ctrlOK := r.controller()
-	r.egress()
-	r.dns()
-	if !ctrlOK {
-		p.Warn("NOT_RUN airport-providers: controller unavailable")
-		p.Warn("NOT_RUN direct: controller unavailable")
-		p.Warn("NOT_RUN relay: controller unavailable")
-		return CoreIdentity{}, false
-	}
-	apCode, apBody := r.subProviders()
-	if p.DatapathVerify {
-		r.datapath()
-	}
+	var apBody string
 	if p.Groups != nil {
+		if !ctrlOK {
+			return CoreIdentity{}, false
+		}
 		r.activeGroups()
 	} else {
-		r.nodes(apCode)
-	}
-	if !r.allOK && !p.quietAttrib {
-		r.attribute(apBody) // B2
+		r.egress()
+		r.dns()
+		if !ctrlOK {
+			p.Warn("NOT_RUN airport-providers: controller unavailable")
+			p.Warn("NOT_RUN direct: controller unavailable")
+			p.Warn("NOT_RUN relay: controller unavailable")
+			return CoreIdentity{}, false
+		}
+		direct, relay, selfHosted := r.pickNodes()
+		apBody = r.subProviders(!p.InApply && selfHosted)
+		if p.DatapathVerify {
+			r.datapath()
+		}
+		r.nodes(direct, relay)
+		if !r.allOK && !p.quietAttrib {
+			r.attribute(apBody) // B2
+		}
 	}
 	cur := func() (CoreIdentity, string) { return Locate(ctx, p.Locate, p.InApply, "") }
 	if e := IdentityUnchanged(cur, r.id); e != "" {
@@ -71,7 +80,7 @@ func (p ProbeEnv) ProbeOnce(ctx context.Context, explicitCfg string) (CoreIdenti
 	if !r.allOK {
 		return CoreIdentity{}, false
 	}
-	if p.SubNodes != nil {
+	if p.SubNodes != nil && p.Groups == nil {
 		p.SubNodes(SubNodeCounts(apBody))
 	}
 	return r.id, true
@@ -80,6 +89,11 @@ func (p ProbeEnv) ProbeOnce(ctx context.Context, explicitCfg string) (CoreIdenti
 // ProbeConnectivity ports probe_connectivity: PROBE_ATTEMPTS passes with a
 // 2 s pause between them.
 func (p ProbeEnv) ProbeConnectivity(ctx context.Context, cfg string) (CoreIdentity, bool) {
+	if p.Groups != nil && !p.InApply {
+		// A manual request consumes the whole per-group budget in one pass.
+		// Retrying it would also repeat every successful group.
+		return p.ProbeOnce(ctx, cfg)
+	}
 	tries := p.Attempts
 	for i := 1; i <= tries; i++ {
 		p.Log("[probe " + strconv.Itoa(i) + "/" + strconv.Itoa(tries) + "] 执行真实数据面双路探活...")
@@ -167,7 +181,11 @@ func isExecutable(p string) bool {
 // '\n%{http_code}'` tail exactly like bash `${resp##*$'\n'}` /
 // `${resp%$'\n'*}` after command-substitution newline stripping.
 func (r *probeRun) curlCall(stdin []byte, args ...string) (code, body string) {
-	out, _, _, _ := r.p.Run.Run(r.ctx, r.curl, args, stdin)
+	out, _, rc, err := r.p.Run.Run(r.ctx, r.curl, args, stdin)
+	r.curlRC = rc
+	if err != nil {
+		r.curlRC = -1
+	}
 	resp := strings.TrimRight(string(out), "\n")
 	i := strings.LastIndexByte(resp, '\n')
 	if i < 0 {
@@ -183,7 +201,7 @@ func (r *probeRun) ctrlGet(url string) (string, string) {
 }
 
 func orZeros(code string) string {
-	if code == "" {
+	if len(code) != 3 || !isDigitStr(code) {
 		return "000"
 	}
 	return code
@@ -191,7 +209,7 @@ func orZeros(code string) string {
 
 func (r *probeRun) controller() bool {
 	code, _ := r.ctrlGet("http://" + r.ctrlBind + "/version")
-	if code == "200" {
+	if code == "200" && r.curlRC == 0 {
 		r.p.Log("PASS controller")
 		return true
 	}
@@ -210,11 +228,15 @@ func (r *probeRun) egress() {
 	}
 	args = append(args, "--write-out", "\n%{http_code}", "--", r.p.ProbeURL)
 	code, _ := r.curlCall(stdin, args...)
-	if code == "204" {
+	if r.curlRC == 0 && code == "204" {
 		r.p.Log("PASS mixed-port/egress")
 		return
 	}
-	r.p.Warn("FAIL mixed-port/egress: HTTP=" + orZeros(code))
+	reason := ""
+	if r.curlRC != 0 {
+		reason = " stage=" + ServiceError(r.curlRC)
+	}
+	r.p.Warn("FAIL mixed-port/egress: HTTP=" + orZeros(code) + reason)
 	r.allOK = false
 }
 
@@ -228,4 +250,21 @@ func (p ProbeEnv) CheckNetwork(ctx context.Context, cfg, pid string) bool {
 	r.dns()
 	r.egress()
 	return ctx.Err() == nil && r.allOK
+}
+
+// ServiceError reports a bounded transport category, never curl output.
+func ServiceError(rc int) string {
+	switch rc {
+	case 5, 6:
+		return "dns"
+	case 28:
+		return "timeout"
+	case -1:
+		return "unavailable"
+	case 35:
+		return "tls"
+	case 51, 60, 77, 90:
+		return "certificate"
+	}
+	return "connect"
 }

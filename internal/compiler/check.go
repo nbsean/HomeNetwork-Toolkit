@@ -129,12 +129,16 @@ func (m *model) isSelf(name string) bool {
 
 // Transport is checked separately: a dialer must be in F or be an
 // explicitly declared first hop whose self-hosted members have no dialer.
+// The edge list is borrowed. Traversals that mutate it must copy first.
 func (m *model) selectEdges(name string) []string {
 	i, ok := m.gidx[name]
 	if !ok {
 		return nil
 	}
 	g := m.groups[i]
+	if len(g.use) == 0 {
+		return g.proxies
+	}
 	out := append([]string{}, g.proxies...)
 	for _, u := range g.use {
 		out = append(out, "provider:"+u)
@@ -153,7 +157,7 @@ func (m *model) allEdges(name string) []string {
 // reach is the set reachable from start over routing edges (iterative).
 func (m *model) reach(start string) map[string]bool {
 	seen := map[string]bool{}
-	stack := m.selectEdges(start)
+	stack := slices.Clone(m.selectEdges(start))
 	for len(stack) > 0 {
 		n := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
@@ -265,13 +269,15 @@ func (c *checker) references() {
 // included). It also bounds the longest path by maxDepth.
 func (c *checker) acyclic() {
 	const white, grey, black = 0, 1, 2
-	color := map[string]int{}
-	depth := map[string]int{}
+	count := len(c.m.groups) + len(c.m.proxies)
+	color := make(map[string]int, count)
+	depth := make(map[string]int, count)
 	type frame struct {
-		n    string
-		next []string
+		n     string
+		edges []string
+		next  int
 	}
-	roots := make([]string, 0, len(c.m.groups)+len(c.m.proxies))
+	roots := make([]string, 0, count)
 	for _, g := range c.m.groups {
 		roots = append(roots, g.name)
 	}
@@ -282,14 +288,14 @@ func (c *checker) acyclic() {
 		if color[r] != white {
 			continue
 		}
-		stack := []frame{{r, c.m.allEdges(r)}}
+		stack := []frame{{r, c.m.allEdges(r), 0}}
 		color[r] = grey
 		for len(stack) > 0 {
 			top := &stack[len(stack)-1]
-			if len(top.next) == 0 {
+			if top.next == len(top.edges) {
 				color[top.n] = black
 				d := 0
-				for _, x := range c.m.allEdges(top.n) {
+				for _, x := range top.edges {
 					if depth[x]+1 > d {
 						d = depth[x] + 1
 					}
@@ -301,14 +307,14 @@ func (c *checker) acyclic() {
 				stack = stack[:len(stack)-1]
 				continue
 			}
-			x := top.next[0]
-			top.next = top.next[1:]
+			x := top.edges[top.next]
+			top.next++
 			switch color[x] {
 			case grey:
 				c.add("i1_cycle", sevFail, "groups."+top.n)
 			case white:
 				color[x] = grey
-				stack = append(stack, frame{x, c.m.allEdges(x)})
+				stack = append(stack, frame{x, c.m.allEdges(x), 0})
 			}
 		}
 	}

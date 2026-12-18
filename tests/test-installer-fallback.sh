@@ -12,6 +12,7 @@ export TMPDIR="$work/tmp" FIXTURE="$work"
 # explicitly because some BusyBox shells prefer built-in applets over PATH.
 # shellcheck disable=SC2016
 sed -e 's|"${member#.}"|"$FIXTURE/root${member#.}"|' \
+    -e 's|^cfg_dir=/etc/homenet$|cfg_dir="$FIXTURE/root/etc/homenet"|' \
     -e 's|installed="/usr/lib/opkg/|installed="$FIXTURE/root/usr/lib/opkg/|' \
     -e 's|"/\$f"|"$FIXTURE/root/$f"|g' \
     -e 's|"/\$file"|"$FIXTURE/root/$file"|g' \
@@ -359,6 +360,84 @@ backup_pin=$(sed -n 's/^Backup SHA256: //p' "$work/log")
 [ "${#backup_pin}" = 64 ] && [ -n "$backup" ] && [ ! -f "$backup/target.sha256" ] || exit 1
 [ ! -s "$work/events" ]
 (cd "$backup" && test -s config.tgz && test -f homenet-access_9.8.6-1_x86_64.ipk && sha256sum -c sha256sums >/dev/null)
+cfg="$work/root/etc/homenet"
+sh "$installer" --check-rollback "$backup" "$backup_pin" > "$work/log" 2>&1
+grep -q 'Current settings match' "$work/log"
+[ ! -e "$cfg/.cfg.lock" ] && [ ! -e "$backup/phase" ] && [ ! -s "$work/events" ] || exit 1
+refuse_offline --check-rollback "$backup" "$backup_pin" --version v9.8.7
+refuse_offline --check-rollback "$backup" "$targetpin"
+mv "$backup/homenet_9.8.6-1_x86_64.ipk" "$work/held.ipk"
+refuse_offline --check-rollback "$backup" "$backup_pin"
+grep -q 'missing or unsafe' "$work/log"
+mv "$work/held.ipk" "$backup/homenet_9.8.6-1_x86_64.ipk"
+echo canary-edit > "$cfg/secrets.yaml"
+refuse_offline --check-rollback "$backup" "$backup_pin"
+grep -q 'configuration or credentials differ' "$work/log"
+if grep -q canary "$work/log"; then exit 1; fi
+rm "$cfg/secrets.yaml"
+echo 'read-only pinned rollback, missing package and live drift checks passed'
+
+# A writer pauses between vault and intent publication, then dies. The
+# lock goes away, but all transaction states must continue blocking backup.
+busy_backup() {
+  refuse_offline --backup-only "$work/backup" --previous "$work/old" "$oldpin"
+  if grep -q 'Backup SHA256:' "$work/log"; then exit 1; fi
+}
+touch "$cfg/.cfg.lock"
+(
+  exec 8<"$cfg/.cfg.lock"
+  flock -n 8
+  busy_backup
+  grep -q 'configuration busy' "$work/log"
+  mkdir "$cfg/.cfg-txn"
+  echo canary-new > "$cfg/secrets.yaml"
+  echo canary-old > "$cfg/intent.json"
+  busy_backup
+)
+for marker in .cfg-txn .cfg-stage .cfg-done; do
+  mkdir -p "$cfg/$marker"
+  busy_backup
+  grep -q 'unfinished configuration transaction' "$work/log"
+  refuse_offline --check-rollback "$backup" "$backup_pin"
+  grep -q 'unfinished configuration transaction' "$work/log"
+  rmdir "$cfg/$marker"
+done
+echo canary-new > "$cfg/intent.json"
+(
+  # Older routers lack the flock applet. Exercise the identity fence by
+  # replacing a file with byte-identical data between its two observations.
+  saved=$installer
+  installer=$work/noflock
+  sed 's/if command -v flock .*; then/if false; then/' "$saved" > "$installer"
+  sh "$installer" --backup-only "$work/backup" --previous "$work/old" "$oldpin" > "$work/log" 2>&1
+  paired=$(sed -n 's/^Recovery directory: //p' "$work/log")
+  paired_pin=$(sed -n 's/^Backup SHA256: //p' "$work/log")
+  sh "$installer" --check-rollback "$paired" "$paired_pin" > "$work/log" 2>&1
+  grep -q 'Current settings match' "$work/log"
+  # shellcheck disable=SC2016
+  sed '/^  after=$(cfg_mark)/i\
+  cp "$cfg_dir/secrets.yaml" "$cfg_dir/copy" \&\& mv "$cfg_dir/copy" "$cfg_dir/secrets.yaml"' "$installer" > "$work/replace"
+  installer=$work/replace
+  busy_backup
+  grep -q 'configuration snapshot not verified' "$work/log"
+)
+rm "$cfg/secrets.yaml" "$cfg/intent.json"
+echo 'exclusive save lock, interrupted transaction and lockless snapshot fence passed'
+
+# A mismatched tar can be individually checksummed. Its contents must
+# also match the independently recorded member digests.
+(
+  broken=$work/mixed
+  cp -R "$backup" "$broken"
+  echo mismatched > "$work/root/etc/config/homenet_web"
+  tar -czf "$broken/config.tgz" -C "$work/root" etc/config/homenet_web
+  echo customized > "$work/root/etc/config/homenet_web"
+  (cd "$broken" && sha256sum homenet*.ipk luci*.ipk RECOVER.txt config.tgz config.sha256 > sha256sums)
+  bad_pin=$(sha256sum "$broken/sha256sums")
+  refuse_offline --check-rollback "$broken" "${bad_pin%% *}"
+  grep -q 'inconsistent configuration archive' "$work/log"
+)
+echo 'rollback archive bytes independently verified against the settings manifest'
 refuse_offline --backup-only "$work/backup" --previous "$work/old" "$targetpin"
 mkdir -p "$work/root/usr/lib/opkg/info"
 touch "$work/root/usr/lib/opkg/info/homenet.postinst"
@@ -382,6 +461,14 @@ dir=$(sed -n 's/^Recovery directory: //p' "$work/log")
 pin=$(sed -n 's/^Resume SHA256: //p' "$work/log")
 [ "${#pin}" = 64 ] && [ -n "$dir" ] && [ "$(cat "$work/events")" = preflight ] || exit 1
 (cd "$dir" && grep -qx prepared phase && test -s target.sha256 && sha256sum -c sha256sums >/dev/null)
+sh "$installer" --check-rollback "$dir" "$pin" > "$work/log" 2>&1
+grep -q 'Current settings match' "$work/log"
+grep -qx prepared "$dir/phase"
+mkdir "$cfg/.cfg-txn"
+refuse_offline "$@" --resume "$dir" "$pin"
+grep -q 'unfinished configuration transaction' "$work/log"
+rmdir "$cfg/.cfg-txn"
+echo 'protected-set review left the phase unchanged and unsettled resume was refused'
 refuse_offline "$@" --resume "$dir" "$pin" --no-luci
 refuse_offline "$@" --resume "$dir" "$pin" --forward "$targetpin"
 echo changed > "$work/root/etc/config/homenet_web"
@@ -514,6 +601,38 @@ for edit in 's/x86_64/other/' 's/9.8.7-1/9.8.6-1/' 's/Package: homenet/Package: 
   grep -q 'offline metadata' "$work/log"
 done
 echo 'offline dependency, resource, version, integrity and metadata guards passed'
+
+# A pinned 4.7 core must not be used with a post-upgrade exit flag. The
+# feature check is scoped to exit_groups, not sensitive or front groups.
+(
+  older=$work/older
+  MODE=offline_old
+  mkdir -m 700 "$older"
+  rewrite_ipk "$file" 's/9.8.7-1/4.7.0-1/' "$older/homenet_4.7.0-1_x86_64.ipk"
+  cp "$backup/RECOVER.txt" "$backup/config.sha256" "$backup/config.tgz" "$older/"
+  (cd "$older" && sha256sum homenet_*.ipk RECOVER.txt config.sha256 config.tgz > sha256sums)
+  older_pin=$(sha256sum "$older/sha256sums")
+  older_pin=${older_pin%% *}
+  sh "$installer" --check-rollback "$older" "$older_pin" > "$work/log" 2>&1
+  grep -q 'different version' "$work/log"
+  cat > "$work/bin/jsonfilter" <<'EOF'
+#!/bin/sh
+[ "$1" = -i ] && [ "$2" = "$FIXTURE/root/etc/homenet/intent.json" ] || exit 1
+case "$4" in
+  '@.schema_version') echo 1 ;;
+  '@.exit_groups[*].fast_recovery') grep -q exit_groups "$2" && echo false ;;
+  *) exit 1 ;;
+esac
+EOF
+  echo '{"exit_groups":[{"fast_recovery":false}]}' > "$cfg/intent.json"
+  refuse_offline --check-rollback "$older" "$older_pin"
+  grep -q 'older core cannot read exit_groups.fast_recovery' "$work/log"
+  echo '{"front_groups":[{"fast_recovery":true}]}' > "$cfg/intent.json"
+  refuse_offline --check-rollback "$older" "$older_pin"
+  grep -q 'configuration or credentials differ' "$work/log"
+  rm "$cfg/intent.json"
+)
+echo 'older core rollback schema warning is specific to named exits'
 
 # A diagnostic must never enter the package/download path, even after failure.
 cat > "$work/bin/opkg" <<'EOF'

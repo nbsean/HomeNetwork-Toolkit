@@ -1,25 +1,47 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Runs inside the network-isolated release screenshot container.
 'use strict';
-const { chromium, expect } = require('@playwright/test');
 const { spawn } = require('node:child_process');
+const { createRequire } = require('node:module');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const base = 'http://127.0.0.1:18791';
-const version = fs.readFileSync('/repo/VERSION', 'utf8').trim() + '-1';
+
+// Follow the actual dependency chain. A machine may have a stale nested
+// installation even though the image declaration and lockfile agree.
+function runtime() {
+  const lock = path.resolve(__dirname, '../homenet-web/tests/ui/package-lock.json');
+  const ui = createRequire(lock);
+  const pinned = ui(lock).packages[''].devDependencies['@playwright/test'];
+  let load = ui;
+  for (const name of ['@playwright/test', 'playwright', 'playwright-core']) {
+    const pkg = load.resolve(name + '/package.json');
+    const actual = load(pkg).version;
+    if (!pinned || actual !== pinned) throw Error(name+' runtime '+actual+', expected '+pinned+' from the UI lockfile');
+    load = createRequire(pkg);
+  }
+  const shell = load('./browsers.json').browsers.find(b => b.name === 'chromium-headless-shell');
+  if (!shell?.browserVersion) throw Error('Missing Chromium revision');
+  const { chromium, expect } = ui('@playwright/test');
+  return { chromium, expect, expected: shell.browserVersion };
+}
 
 async function capture() {
-  const stub = spawn(process.execPath, ['/repo/homenet-web/tests/ui/stub/server.js'], {
-    env: { ...process.env, QA_PACKAGE_VERSION: version }, stdio: 'inherit'
-  });
-  let browser;
+  const { chromium, expect, expected } = runtime();
+  let browser, stub;
   try {
+    browser = await chromium.launch({ args: ['--disable-gpu', '--disable-skia-runtime-opts', '--force-color-profile=srgb'] });
+    if (browser.version() !== expected) throw Error('Chromium runtime '+browser.version()+', expected '+expected);
+    if (process.argv[2] === '--check-runtime') return;
+    const version = fs.readFileSync('/repo/VERSION', 'utf8').trim() + '-1';
+    stub = spawn(process.execPath, ['/repo/homenet-web/tests/ui/stub/server.js'], {
+      env: { ...process.env, QA_PACKAGE_VERSION: version }, stdio: 'inherit'
+    });
     await expect.poll(async () => {
       if (stub.exitCode !== null) throw Error('Fixture server stopped');
       return fetch(base + '/__ctl/health').then(r => r.ok, () => false);
     }).toBe(true);
-    browser = await chromium.launch({ args: ['--disable-gpu', '--disable-skia-runtime-opts', '--force-color-profile=srgb'] });
     const context = await browser.newContext({ viewport: { width: 1280, height: 820 },
       deviceScaleFactor: 2, locale: 'zh-CN', timezoneId: 'UTC', colorScheme: 'light',
       reducedMotion: 'reduce', serviceWorkers: 'block' });
@@ -56,7 +78,7 @@ async function capture() {
         animations: 'disabled', caret: 'hide' });
     }
   } finally {
-    try { if (browser) await browser.close(); } finally { stub.kill(); }
+    try { if (browser) await browser.close(); } finally { stub?.kill(); }
   }
 }
 capture().catch(error => { console.error(error); process.exitCode = 1; });

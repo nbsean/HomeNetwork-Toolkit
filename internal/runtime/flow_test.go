@@ -20,6 +20,7 @@ func TestFlowEvidence(t *testing.T) {
 		mode, signal string
 		probes       int
 	}{
+		{"rotating", "stalled", 1}, {"rotating-good", "stalled", 0}, {"rotating-old", "", 0},
 		{"stall", "checked", 1}, {"weak", "checked", 1}, {"two", "checked", 1}, {"shared", "", 1},
 		{"no-failure", "stalled", 0}, {"old-failure", "stalled", 0}, {"wrong-url", "stalled", 0}, {"pool-newer", "stalled", 0},
 		{"bad-reply", "unconfirmed", 1}, {"timeout", "timeout", 1}, {"failed", "failed", 1},
@@ -75,7 +76,7 @@ func TestFlowEvidence(t *testing.T) {
 						up *= 1024
 					case "receiving":
 						down += tick
-					case "single", "two":
+					case "single", "two", "rotating", "rotating-good", "rotating-old":
 						down = 0
 					case "reset":
 						if tick == 2 {
@@ -90,6 +91,11 @@ func TestFlowEvidence(t *testing.T) {
 					}
 					x := flowJSON("private-id", "A", up, down)
 					switch tc.mode {
+					case "rotating", "rotating-good", "rotating-old":
+						x = flowJSON(fmt.Sprint("s", tick), "A", 120, 0) + "," + flowJSON(fmt.Sprint("t", tick), "A", 64, 0)
+						if tc.mode != "rotating-old" {
+							x = strings.ReplaceAll(x, "1970-01-01T00:00:32Z", time.Unix(now-1, 0).UTC().Format(time.RFC3339))
+						}
 					case "two":
 						x += "," + flowJSON("second", "A", 32, 0)
 					case "shared":
@@ -138,7 +144,7 @@ func TestFlowEvidence(t *testing.T) {
 					if tc.mode == "old-failure" {
 						at = 99
 					}
-					if tc.mode == "no-failure" {
+					if tc.mode == "no-failure" || tc.mode == "rotating-good" {
 						ms = 23
 					}
 					return []byte("{" + probeSnapshot(time.Unix(at, 0), ms, url) + "}")
@@ -152,7 +158,7 @@ func TestFlowEvidence(t *testing.T) {
 					}
 					return []byte(fmt.Sprintf(`{"type":"Fallback","fixed":%q,"now":%q,"all":["REJECT","F"],"alive":true}`, pin, sel))
 				case compiler.RecoveryDelayPath("P"):
-					if !permit || now < 115 || tc.mode != "two" && now < 130 {
+					if !permit || now < 115 || tc.mode != "two" && tc.mode != "rotating" && now < 130 {
 						t.Fatal("unauthorized probe", now)
 					}
 					probes++
@@ -175,6 +181,9 @@ func TestFlowEvidence(t *testing.T) {
 					now = 80
 				}
 				ObserveMedia(idx, &watch, tc.mode == "defer", cfg, events, budget, now, read, nil)
+			}
+			if tc.mode == "rotating" && (watch.IncidentAt != 115 || watch.Incident != "checked") {
+				t.Fatal("lost evidence after retry", watch)
 			}
 			if probes != tc.probes || snapshots > 3 || len(budget) != 0 || events["AI"].To != "pool:pool" {
 				t.Fatal(probes, snapshots, events, budget)
@@ -389,5 +398,25 @@ func TestFlowRoutes(t *testing.T) {
 				t.Fatal("changed policy", events, b, reads)
 			}
 		})
+	}
+}
+
+func TestServicePathSocket(t *testing.T) {
+	idx, _ := dependencyFixture()
+	now := time.Now()
+	b := fmt.Sprintf(`{"connections":[{"metadata":{"network":"tcp","host":"example.org","sourceIP":"127.0.0.1","sourcePort":"2222"},"start":%q,"chains":["X","P","A"]}]}`, now.UTC().Format(time.RFC3339Nano))
+	lookup := func(raw string, at time.Time) map[string]string {
+		return ServicePath(&idx, []byte(raw), at, "example.org", "127.0.0.1", "2222")
+	}
+	if m := lookup(b, now); m["target"] != "AI" || m["pool"] != "pool" {
+		t.Fatal(m)
+	}
+	for _, s := range []string{strings.Replace(b, "2222", "2223", 1), strings.Replace(b, "tcp", "udp", 1), strings.Replace(b, "example.org", "example.net", 1), strings.Replace(b, "127.0.0.1", "127.0.0.2", 1), b + strings.Repeat(" ", 32<<10)} {
+		if lookup(s, now) != nil {
+			t.Fatal("unrelated request")
+		}
+	}
+	if lookup(b, now.Add(time.Second)) != nil {
+		t.Fatal("old connection")
 	}
 }

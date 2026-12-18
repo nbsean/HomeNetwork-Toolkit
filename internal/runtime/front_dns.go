@@ -968,7 +968,7 @@ func stalledLanding(idx *compiler.ReviewIndex, group string, get func(string) []
 		// failure through to front confirmation. A stale member history
 		// alone must not start an outage or choose a different member.
 		confirm := watch != nil && watch.Tried == 1 && watch.Suspect == idx.Nodes[p.Now]
-		if (confirm || !strings.EqualFold(p.Type, "smart")) && l.Alive != nil && !*l.Alive && len(l.History) > 0 && l.History[len(l.History)-1].Delay == 0 {
+		if (confirm || !strings.EqualFold(p.Type, "smart")) && l.Alive != nil && !*l.Alive && len(l.History) > 0 && l.History[len(l.History)-1].Delay != nil && *l.History[len(l.History)-1].Delay == 0 {
 			return p.Now, "", progress{}, true
 		}
 		if streams != nil && p.online() && l.online() {

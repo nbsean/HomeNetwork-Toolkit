@@ -108,7 +108,7 @@ func (q *RouteReview) lookup(ctx context.Context, doc map[string]any, rows []ins
 				continue
 			}
 			d := strings.ToLower(payload)
-			found = q.query == d || kind == "DOMAIN-SUFFIX" && strings.HasSuffix(q.query, "."+d) || kind == "DOMAIN-KEYWORD" && strings.Contains(q.query, d)
+			found = q.query == d || kind == "DOMAIN-SUFFIX" && childDomain(q.query, d) || kind == "DOMAIN-KEYWORD" && strings.Contains(q.query, d)
 		case "IP-CIDR", "IP-CIDR6":
 			if !ip {
 				if !strings.HasSuffix(r.text, ",no-resolve") {
@@ -139,17 +139,17 @@ func (q *RouteReview) lookup(ctx context.Context, doc map[string]any, rows []ins
 				}
 			}
 			load(r)
-			if r.opaque || len(r.domains) == 0 {
-				q.Partial = true
-			}
+			found = r.hit
+			incomplete := r.opaque || !r.queried && len(r.domains) == 0
+			q.Partial = q.Partial || incomplete
 			for _, m := range r.domains {
-				if m.kind == 'f' && m.v == q.query || m.kind == 's' && (m.v == q.query || strings.HasSuffix(q.query, "."+m.v)) || m.kind == 'k' && strings.Contains(q.query, m.v) {
+				if m.kind == 'f' && m.v == q.query || m.kind == 's' && (m.v == q.query || childDomain(q.query, m.v)) || m.kind == 'k' && strings.Contains(q.query, m.v) {
 					found = true
 					break
 				}
 			}
 			if q.hints != nil {
-				q.hints[kind+","+payload] = hint{found, r.opaque || len(r.domains) == 0, r.service}
+				q.hints[kind+","+payload] = hint{found, incomplete, r.service}
 			}
 			r.domains = nil
 		case "MATCH":

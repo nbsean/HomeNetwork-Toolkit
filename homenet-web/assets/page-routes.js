@@ -116,7 +116,7 @@
       '</div><div class="sourceMeta ' + (days < 0 ? 'expired' : days !== null && days <= SUB_WARN_DAYS ? 'high' : '') + '">' +
       (days === null ? '' : days < 0 ? '已过期' : days === 0 ? '今天到期' : '剩余 ' + days + ' 天') + '</div></div>' +
       '<div class="sourceMore item-meta">' + pills.map(p => '<span class="pill ' + p[0] + '">' + esc(p[1]) + '</span> ').join('') + esc(parts.join(' · ')) + '</div>'+
-      (s.stale?'<div class="sourceAlert item-meta" role="status">状态不完整 · 上次缓存</div>':'')+issue+'</div>';
+      (s.stale?'<div class="sourceAlert item-meta" role="status">'+(subFails&&st.reason!=='invalid_provider'?'内核状态读取失败':'状态不完整')+' · 上次缓存 '+hhmm(s.stale)+'</div>':'')+issue+'</div>';
   }
   /* v2.4.5: while the routes page is open, re-read the subscription status on its own so the
      numbers (online nodes, traffic, expiry) do not stay frozen from the moment the page loaded.
@@ -140,18 +140,12 @@
     if (S.activeTask && S.activeTask.state === 'running') return;
     if (S.route !== 'routes') return;                        // the routes page is not on screen
     if (!H.api.isAuthed() || !S.draft) return;
-    const ep = subEpoch, previous=S.subStatus;
+    const ep = subEpoch;
     subPollBusy = true;
     try {
       const st = await H.api.query('sub_status', null, { silent: true });
       if (ep !== subEpoch) return;                           // finished after logout / re-login
-      if (!subRecordRead(st)) return;
-      if($('mediaGroup')?.open)$('mediaGroup').ontoggle?.();
-      if($('exitRegion'))$('exitRegion').dispatchEvent(new Event('refresh'));
-      (S.draft.subs || []).forEach(ap => {
-        const el = $('subSt_' + ap.id), html = subLine(ap.id);
-        if(el && html && (!previous?.available || JSON.stringify(previous.subs?.find(s=>s.id===ap.id))!==JSON.stringify(st.subs?.find(s=>s.id===ap.id))))el.outerHTML=html;
-      });
+      subRecordRead(st);
     } catch (e) {
       if (ep !== subEpoch) return;                           // stale failure from an earlier session
       subRecordRead(null);
@@ -173,6 +167,11 @@
     if (subActiveAt - (S.subReadAt || 0) >= SUB_POLL_MS) subRefresh();
   });
   function subRecordRead(st) {
+    const previous=S.subStatus;
+    const cached=id=>{
+      const old=previous?.subs?.find(s=>s.id===id);
+      return {...old,id,stale:old?.stale||subLastOk||true};
+    };
     S.subReadAt = Date.now();
     const ok = Array.isArray(st?.subs) && (st.available === true || !!st.incomplete?.length);
     if (ok) {
@@ -183,20 +182,22 @@
       // Keep earlier numbers visible only as a labelled snapshot. Do not use
       // them as current evidence in the region picker or health summary.
       for(const id of st.incomplete||[]){
-        st.subs.push({...S.subStatus?.subs?.find(s=>s.id===id),id,stale:true});
+        st.subs.push(cached(id));
       }
       S.subStatus = st;
       if(st.available)subLastOk = S.subReadAt;
       subFails = 0;
     } else {
       ++subFails;
-      if (!S.subStatus?.subs?.length) {
-        S.subStatus = st?.reason==='invalid_provider'?st:null;
-        for (const ap of S.draft?.subs || []) {
-          const el = $('subSt_'+ap.id);
-          if (el) el.outerHTML = subLine(ap.id);
-        }
-      }
+      // A failed whole-controller read must invalidate the region picker
+      // immediately. Keep only labelled, timestamped last-known counts.
+      S.subStatus = {available:false,reason:st?.reason,subs:previous?.subs?.map(s=>cached(s.id))};
+    }
+    if($('mediaGroup')?.open)$('mediaGroup').ontoggle?.();
+    if($('exitRegion'))$('exitRegion').dispatchEvent(new Event('refresh'));
+    for(const {id} of S.draft?.subs||[]){
+      const el=$('subSt_'+id);
+      if(el&&(!ok||!previous?.available||JSON.stringify(previous.subs?.find(s=>s.id===id))!==JSON.stringify(st.subs.find(s=>s.id===id))))el.outerHTML=subLine(id);
     }
     subStale();
     return ok;
@@ -746,6 +747,37 @@
   // Compare a local release preview without submitting router data.
   function sourceImpact(d){
     const show=(label,items)=>items.length?'<p><strong>'+label+' · '+items.length+'</strong><br>'+esc(items.join('、'))+'</p>':'';
+    const valid=id=>typeof id==='string'&&/^[a-z0-9][a-z0-9_.@+!-]{0,95}$/.test(id)&&!Object.prototype.hasOwnProperty.call(Object.prototype,id);
+    function domains(x){
+      const rows=x.changes,seen=new Set();
+      if(!Array.isArray(rows)||!rows.length||rows.length>32||[x.before,x.after].some(h=>typeof h!=='string'||!/^[a-f0-9]{64}$/.test(h)))throw Error();
+      const hint='仅对照当前草稿和域名示例，不代表最终匹配结果。';
+      return '<p>'+hint+'</p>'+rows.map(({id,added,removed})=>{
+        if(!valid(id)||seen.has(id))throw Error();
+        seen.add(id);
+        const sample=({examples,count})=>{
+          if(!Number.isSafeInteger(count)||count<0||!Array.isArray(examples)||examples.length>Math.min(10,count)||
+              examples.some(s=>typeof s!=='string'||!/^[.=][a-z0-9_.-]{1,253}$/i.test(s)))throw Error();
+          return examples;
+        };
+        const a=sample(added),b=sample(removed),all=a.concat(b);
+        if(new Set(all).size!==all.length)throw Error();
+        const disabled=off(d,id)||d.general.rule_profile==='minimal'&&['youtube','netflix','spotify'].includes(id);
+        const target=d.service_routes[id]||defaults(d)[id];
+        const dest=disabled?'不启用':target?ruleTargetText(d,target)+' · DNS '+dnsLabel(d,{target}):'跟随默认';
+        const overlaps=[];
+        d.custom_rules.forEach((r,i)=>{
+          if(r.disabled||!['DOMAIN','DOMAIN-SUFFIX'].includes(r.type))return;
+          const v=r.value.toLowerCase();
+          if(all.some(s=>{
+            const w=s.slice(1).toLowerCase();
+            return w===v||s[0]==='.'&&v.endsWith('.'+w)||r.type==='DOMAIN-SUFFIX'&&w.endsWith('.'+v);
+          }))overlaps.push('#'+(i+1)+' → '+routeText(d,r));
+        });
+        return '<details'+(overlaps.length?' open':'')+'><summary>'+esc(serviceName(id)+' → '+dest)+' · +'+added.count+' −'+removed.count+'</summary>'+
+          show('疑似重叠',overlaps)+show('新增',a)+show('移除',b)+'</details>';
+      }).join('');
+    }
     const name=id=>{
       const key=id==='telegram_ip'?'telegram':id.replace(/_domain$/,'');
       const part=({sk_download:'downloads',sk_download_extra:'downloads_extra',sk_apple:'apple_cdn',sk_microsoft:'ms_cdn',steam_cn:'steam_cn'})[key];
@@ -766,12 +798,14 @@
       try{
         if(f.size>262144)throw Error();
         const x=JSON.parse(await f.text());
+        if(file.files[0]!==f)return;
+        if(x.version===2){box.innerHTML=domains(x);return;}
         const list=k=>{
-          if(x.version!==1||!Array.isArray(x[k])||x[k].length>4096||x[k].some(id=>typeof id!=='string'||!/^[a-z0-9][a-z0-9_.@+!-]{0,95}$/.test(id)||Object.prototype.hasOwnProperty.call(Object.prototype,id)))throw Error();
+          if(x.version!==1||!Array.isArray(x[k])||x[k].length>4096||x[k].some(id=>!valid(id)))throw Error();
           return x[k].map(name);
         };
         box.innerHTML=show('新增服务',list('added'))+show('移除服务',list('removed'))+show('包含关系变化',list('related'))||'暂无变化';
-      }catch(_){box.textContent='清单无效，请使用版本准备生成的文件';}
+      }catch(_){if(file.files[0]===f)box.textContent='清单无效，请使用版本准备生成的文件';}
     };
   }
   function serviceCard(d) {
@@ -907,7 +941,7 @@
       Object.keys(streams).filter(x=>x!==k).map(x=>'<label class="check-pill block"><input type="checkbox" value="'+x+'">'+streams[x]+' · '+esc(ownerNote(d,x)||exitSummary(d,x))+'</label>').join('')+'</details>';
   }
   const blockedState={__proto__:null,waiting:'等待首次探活，当前拒绝',reject:'策略已拒绝，等待探活恢复'};
-  const probeErrors={__proto__:null,dns:'DNS 解析失败',timeout:'检测超时',tls:'站点握手失败',certificate:'证书校验失败',connect:'连接失败',busy:'路由器忙',unavailable:'暂时无法检测'};
+  const probeErrors={__proto__:null,proxy:'代理拒绝连接',dns:'DNS 解析失败',timeout:'检测超时',tls:'站点握手失败',certificate:'证书校验失败',connect:'连接失败',busy:'路由器忙',unavailable:'暂时无法检测'};
   function siteResult(r){
     if(Number.isInteger(r.http)&&r.http>=100&&r.http<600)return 'HTTP '+r.http+(Number.isSafeInteger(r.ms)?' · '+r.ms+' ms':'')+' · '+(r.http>=200&&r.http<300?'站点可达':r.http>=300&&r.http<400?'站点重定向':'站点返回异常');
     if(blockedState[r.group_state])return blockedState[r.group_state];
@@ -1002,7 +1036,7 @@
     if(!p||h.pool_health?.[id]==null)return '';
     const ns=(p.front||p.front_group)?h.per_pool?.[id]:h.nodes;
     const row=(name,ok,at)=>esc(name)+' · '+(ok==null?'待复核':ok?'可用':'不可用')+' · '+(at?fmtAt(new Date(at*1000).toISOString()).slice(5):'检测时间未知');
-    const list=[row(exitName(S.saved,ref),h.pool_health[id],h.pool_at?.[id]),...p.nodes.map(n=>row(exitName(S.saved,'node:'+n),ns?.[n]?.alive,ns?.[n]?.at))];
+    const list=[row(exitName(S.saved,ref),h.pool_health[id],h.pool_at?.[id]),...p.nodes.map(n=>row(exitName(S.saved,'node:'+n),ns?.[n]?.failures===1?null:ns?.[n]?.alive,ns?.[n]?.at))];
     return '<details class="field"><summary>池与节点记录</summary><p class="field-hint">'+list.join('<br>')+'<br>内核记录，不代表站点可用。</p></details>';
   }
   function recoveryHint(h,group){
@@ -1305,9 +1339,9 @@
       if(!p){el.textContent='尚未生效';continue;}
       const selected=h?.selected?.[id], nodes=(p.front||p.front_group)?h?.per_pool?.[id]:h?.nodes;
       const stat=nodes?.[selected];
-      const alive=p.nodes.filter(n=>nodes?.[n]?.alive&&nodes[n].front!==false).length;
+      const alive=p.nodes.filter(n=>nodes?.[n]?.alive&&nodes[n].delay>0&&nodes[n].front!==false).length;
       const missing=p.nodes.some(n=>nodes?.[n]?.alive==null);
-      el.textContent=!nodes?h?.low_memory?'内存不足，等待复核':'等待核实出口':['生效中',missing?'状态不完整':'可用 '+alive+'/'+p.nodes.length,
+      el.textContent=!nodes?h?.low_memory?'内存不足，等待复核':'等待核实出口':['生效中',missing?'状态不完整':'最近探测通过 '+alive+'/'+p.nodes.length,
         h?.pool_health?.[id]===true?(alive?'池状态可用':'池状态可用，节点记录待复核'):h?.pool_health?.[id]===false?'池状态不可用':'',
         selected?exitName(S.saved,'node:'+selected):'',stat?.alive&&stat.delay>0?stat.delay+' ms':'',
         stat?.front===false?'前置异常':stat?.front?'前置正常':''].filter(Boolean).join(' · ');

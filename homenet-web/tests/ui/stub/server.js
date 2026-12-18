@@ -24,7 +24,7 @@ const NOW = '2026-01-01T00:00:00Z';
 const GEN = 'g4-20260101T000000Z-0000000a';
 const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
-  probe_scope: true, smart_toggle: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, service_routes: true, fast_recovery:true, dns_evidence:true, dns_aaaa:true,recovery_traffic:true, rule_switches:true,media_exits:true,path_groups:true,business_rules:true, layered_rules:true, network_review:true, rule_inspection: true, inbound_quick: true, wg_native: true, sub_update: true, vps_discover: true, vps_nodes: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
+  probe_scope: true, smart_toggle: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, service_routes: true, fast_recovery:true, dns_evidence:true, dns_aaaa:true,recovery_traffic:true,service_trace:true, rule_switches:true,media_exits:true,path_groups:true,business_rules:true, layered_rules:true, network_review:true, rule_inspection: true, inbound_quick: true, wg_native: true, sub_update: true, vps_discover: true, vps_nodes: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 // intent_get enums: the backend's closed value tables (subset used by the console forms)
 const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: ['memconservative', 'standard'],
   rule_profile: ['standard', 'no_adblock', 'minimal'], listener_modes: ['local', 'public'],
@@ -304,7 +304,15 @@ function taskStatus(p) {
     return env('task_status', Object.assign(base, { state: 'succeeded', exit_code: 0, result_code: 'VPS_NODES_OK', reason: null,
       result: { action: t.node_action, events: (t.removed || []).map(x => 'removed ' + x), exported: mnodes.length,
         notices: scn.nodesCdn && t.node_action === 'add' ? ['reality_target_cdn ' + (t.options || {}).name + ' cloudflare'] : [],
-        cloud_firewall_hint: t.node_action === 'add' ? ['443/tcp'] : [], router_nodes_removed: rm } }));
+        cloud_firewall_hint: t.node_action === 'add' ? ['443/tcp'] : [], router_nodes_removed: rm,
+        ...(t.node_action==='upgrade'&&scn.checkUpgrade?{
+          events:['upgrade_summary upgraded=2 rolled_back=1 failed=0'],router_synced:true,
+          upgrade_checks:[
+            {name:'r1',action:'upgraded',process:'running',cert:'unexpired'},
+            {name:'h1',action:'upgrade_failed_rolled_back',process:'inactive',cert:'certificate'},
+            {name:'s1',action:'upgraded',process:'unknown'}
+          ]
+        }:{}) } }));
   }
   if (t.action === 'vps_discover') {
     discovered = [
@@ -435,14 +443,20 @@ function homenet(method, p) {
         return env(method,result||{http:204,ms:126});
       }
       if(p.dns_probe){const group=p.query==='video.example.org'?'YOUTUBE':'AI';return env(method,{dns:{result:'resolved',stale_group:group,reused:true,path:{group,exit:'policy'}}});}
-      return env(method,p.query&&p.query!=='recovery:'?{state:'pending',stage:'ready',active:{kind:'DOMAIN',target:'DIRECT'},preview:{kind:'DOMAIN',index:1,target:'AI',dns:'AI',partial:true},live:{hits:0}}:{health:{recovery_state:scn.streamSwitch?'applied':'pending',traffic:scn.streamSwitch&&p.query==='recovery:'?{YOUTUBE:'both'}:{},switches:scn.streamSwitch?{YOUTUBE:{to:'pool:p2',from:'sub:s1:JP',at:1796622000,previous:1796621914,recheck:'site'}}:{},media:{YOUTUBE:scn.streamSwitch?['pool:p2','node:n2']:['PROXY','pool:p1','node:n1'],NETFLIX:['PROXY','sub:s1','SMART'],STREAM:['LOW_COST','pool:p2','node:n2']},groups:{p1:'fixture-pool'},nodes:{n1:{alive:true,delay:62},n2:{alive:false,failures:3,front:true}},selected:{p1:'n1'}}});
+      return env(method,p.query&&p.query!=='recovery:'?{state:'pending',stage:'ready',active:{kind:'DOMAIN',target:'DIRECT'},preview:{kind:'DOMAIN',index:1,target:'AI',dns:'AI',partial:true},live:{hits:0}}:{health:{recovery_state:scn.streamSwitch?'applied':'pending',traffic:scn.streamSwitch&&p.query==='recovery:'?{YOUTUBE:'both'}:{},datagrams:scn.streamSwitch&&p.query==='recovery:'?{YOUTUBE:{v6:true,reply:true}}:{},switches:scn.streamSwitch?{YOUTUBE:{to:'pool:p2',from:'sub:s1:JP',at:1796622000,previous:1796621914,recheck:'site'}}:{},media:{YOUTUBE:scn.streamSwitch?['pool:p2','node:n2']:['PROXY','pool:p1','node:n1'],NETFLIX:['PROXY','sub:s1','SMART'],STREAM:['LOW_COST','pool:p2','node:n2']},groups:{p1:'fixture-pool'},nodes:{n1:{alive:true,delay:62},n2:{alive:false,failures:3,front:true}},selected:{p1:'n1'}}});
     case 'access_manage': {
       const q=p.request;
       if (!scn.wgDemo) return biz(method,'E_VALIDATION');
       if (q.action==='list') return env(method,{available:scn.guard?[]:['wg_home'],managed:scn.guard?{wg_home:'v1'}:{}});
       if (q.action==='preview') return env(method,scn.zoneError?{ready:false,reason:'zone',detail:scn.zoneDetail}:{ready:true,peers:2,fw4:true,zone:'wg_safe',lan:'br-lan',rules:37,revision:'v1'});
+      if (q.action==='stale'&&scn.manyStale){
+        if(q.offset&&(q.revision!=='v1'||scn.changedPeer))return biz(method,'E_CONFLICT');
+        const offset=scn.legacyPage?0:q.offset;
+        const peers=Array.from({length:17},(_,i)=>({peer:'10.2.4.'+(i+1),label:'Old #'+(i+1),reason:'missing'}));
+        return env(method,{count:17,revision:'v1',offset,peers:peers.slice(offset,offset+16)});
+      }
       if (q.action==='stale') return env(method,{count:scn.stalePeers?1:0,revision:'v1',peers:scn.stalePeers?[{peer:'10.2.3.8',label:'Old tablet',reason:'replaced'}]:[]});
-      if(q.action==='prune')return scn.failPrune?biz(method,'E_CONFLICT'):env(method,{removed:1});
+      if(q.action==='prune')return scn.failPrune?biz(method,'E_CONFLICT'):env(method,{removed:scn.manyStale?17:1});
       if(q.action==='hosts'&&scn.failHosts){scn.failHosts=false;return biz(method,'E_VALIDATION');}
       if(q.action==='hosts'&&scn.manyHosts){
         const hosts={'192.168.50.10':'NAS','192.168.50.12':'PC'};

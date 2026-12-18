@@ -119,3 +119,16 @@ test('recovery of opted-in exits separates resource limits, exhausted evidence a
   assert.doesNotMatch(await diagnose({...route,pins:{'exit:music':'fixed'}}),/等待业务回包/);
   assert.doesNotMatch(await diagnose({...route,observation_limit:'private-data'}),/private-data/);
 });
+
+test('UDP evidence stays separate from TCP recovery and rejection',async()=>{
+  const route={media:{'exit:music':['pool:p']},switches:{'exit:music':{to:'pool:p',from:'REJECT',at:1}},traffic:{}};
+  const datagrams={'exit:music':{reply:true,v6:true}};
+  const both=await diagnose({...route,datagrams});
+  assert.match(both,/UDP · IPv6 · 已有双向流量/);
+  assert.doesNotMatch(both,/等待业务回包/);
+  const sent=await diagnose({...route,datagrams:{'exit:music':{reply:false,v4:true}}});
+  assert.match(sent,/UDP · IPv4 · 仍在发送，尚未观察到回包/);
+  assert.doesNotMatch(sent,/已断联|复测未通过/);
+  for(const shift of [{media:{'exit:music':['REJECT']}},{pins:{'exit:music':'fixed'}},{media:{'exit:music':['pool:q']}}])
+    assert.doesNotMatch(await diagnose({...route,datagrams,...shift}),/已有双向流量/);
+});

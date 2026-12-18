@@ -195,7 +195,9 @@ func recheckDNS(text []byte, exp expect, want []string, subs map[string][]string
 		return []Finding{{"i5_reparse", sevFail, "config"}}
 	}
 	fs := checkModel(m, exp, "")
-	if strings.Join(m.rules, "\n") != strings.Join(want, "\n") {
+	// Compare each rule in place. Joining would allocate two full copies
+	// and collapse the distinction between a newline and a rule boundary.
+	if !sameList(m.rules, want) {
 		fs = append(fs, Finding{"i5_rules_drift", sevFail, "rules"})
 	}
 	if !subRulesEqual(m.subRules, subs) {

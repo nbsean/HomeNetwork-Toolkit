@@ -394,12 +394,12 @@ owned() {
 # certificate. CA trust is not checked (the CA may be self-signed or the
 # operator's own).
 tls_ok() {
-	tl_want=$(openssl x509 -in "$3" 2>/dev/null) || return 1
+	# Have OpenSSL compute each DER fingerprint directly. Hashing a failed
+	# conversion via a pipeline could compare two hashes of empty input.
+	tl_want=$(openssl x509 -in "$3" -noout -fingerprint -sha256 2>/dev/null) || return 1
 	tl_out=$(timeout 5 openssl s_client -connect "127.0.0.1:$1" -servername "$2" </dev/null 2>/dev/null) || return 1
-	tl_got=$(printf '%s\n' "$tl_out" | openssl x509 2>/dev/null) || return 1
-	{ [ -n "$tl_want" ] && [ -n "$tl_got" ]; } || return 1
-	[ "$(printf '%s\n' "$tl_want" | openssl x509 -outform DER 2>/dev/null | sha256sum | awk '{print $1}')" \
-		= "$(printf '%s\n' "$tl_got" | openssl x509 -outform DER 2>/dev/null | sha256sum | awk '{print $1}')" ]
+	tl_got=$(printf '%s\n' "$tl_out" | openssl x509 -noout -fingerprint -sha256 2>/dev/null) || return 1
+	[ -n "$tl_want" ] && [ "$tl_want" = "$tl_got" ]
 }
 # restart_verify: restart, the listener-ownership check, then (v1.3 A3h)
 # the TLS handshake check: a unit that keeps its socket but cannot serve
@@ -437,9 +437,20 @@ schedule_verify() {
 verify_renewal() {
 	DST_CRT="$TLS_DIR/$HOST.crt" DST_KEY="$TLS_DIR/$HOST.key"
 	PREV_CRT="$TLS_DIR/.$HOST.crt.prev" PREV_KEY="$TLS_DIR/.$HOST.key.prev"
-	failed="" checked=0
+	# A live process may still be serving a valid pair from memory even
+	# though its on-disk key changed. Never restart on an unusable pair
+	# or discard the rollback copy until the disk pair has been checked.
+	failed="" checked=0 broken=0
+	if ! pair_ok "$DST_CRT" "$DST_KEY"; then
+		broken=1
+		say "verify: installed key and certificate do not match; checking rollback"
+	fi
 	for target in $CONSUMERS; do
 		WS_UNIT=${target%:*} PORT=${target##*:}
+		if [ "$broken" = 1 ]; then
+			failed="$failed $target"
+			continue
+		fi
 		if owned && tls_ok "$PORT" "$HOST" "$DST_CRT"; then
 			checked=1
 			say "verify: $WS_UNIT serves the new certificate (no restart was needed)"
@@ -458,7 +469,7 @@ verify_renewal() {
 			failed="$failed $target"
 		fi
 	done
-	if [ -z "$failed" ]; then
+	if [ "$broken" = 0 ] && [ -z "$failed" ]; then
 		rm -f "$PREV_CRT" "$PREV_KEY"
 		return 0
 	fi
@@ -489,6 +500,7 @@ verify_renewal() {
 	# Other consumers may still serve the newer leaf from memory. Give
 	# them their normal hot-reload window before checking the restored pair.
 	if [ "$checked" = 1 ]; then schedule_verify; fi
+	[ "$broken" = 0 ] || die "installed pair did not match; previous pair restored"
 	die "managed service failed its TLS check; previous pair restored"
 }
 

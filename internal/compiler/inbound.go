@@ -293,7 +293,7 @@ func tailOK(rules, main []string) bool {
 	if len(rules) > 0 && rules[len(rules)-1] == "MATCH,DIRECT" {
 		return true
 	}
-	return len(main) > 0 && len(rules) >= len(main) && strings.Join(rules[len(rules)-len(main):], "\n") == strings.Join(main, "\n")
+	return len(main) > 0 && len(rules) >= len(main) && sameList(rules[len(rules)-len(main):], main)
 }
 
 // readListeners / readSubRules re-read the inbound block (I-5, audit).
@@ -329,7 +329,7 @@ func subRulesEqual(a, b map[string][]string) bool {
 		return false
 	}
 	for k, v := range a {
-		if strings.Join(v, "\n") != strings.Join(b[k], "\n") {
+		if other, ok := b[k]; !ok || !sameList(v, other) {
 			return false
 		}
 	}

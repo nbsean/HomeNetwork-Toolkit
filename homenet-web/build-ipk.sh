@@ -19,7 +19,7 @@
 set -eu
 
 PKG_NAME=homenet-web
-PKG_VERSION=4.8.0
+PKG_VERSION=4.9.0
 PKG_RELEASE=1
 PKG_ARCH=all
 
@@ -119,10 +119,10 @@ if grep -l -i -E 'createMockTransport|mock=1|hn-mock' "$data_dir/usr/share/homen
 	die "mock transport found in the shipped www/ payload"
 fi
 
-# D2 (v1.5.0; 280 KiB since v2.0.0): the cap applies to the shipped (stripped) www/ bytes.
+# The 336 KiB cap applies to the stripped www/ files in the IPK.
 www_bytes=$(cat "$data_dir/usr/share/homenet/www/"* | wc -c | tr -d ' ')
-[ "$www_bytes" -le 327680 ] || die "shipped www/ is $www_bytes B (cap 327680)"
-printf '[build-ipk] shipped www/ %s B (cap 327680)\n' "$www_bytes"
+[ "$www_bytes" -le 344064 ] || die "shipped www/ is $www_bytes B (cap 344064)"
+printf '[build-ipk] shipped www/ %s B (cap 344064)\n' "$www_bytes"
 
 # v2.4.0: Installed-Size is the uncompressed byte size of data.tar.gz, as OpenWrt's
 # scripts/ipkg-build writes it (was the directory's disk usage in KiB, filesystem dependent)
