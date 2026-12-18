@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Render the draft from the audited manifest and the tagged source tree."""
+from __future__ import annotations
+
 from pathlib import Path
 import re
 import sys
