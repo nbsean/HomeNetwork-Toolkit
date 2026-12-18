@@ -92,7 +92,10 @@ func zoneFor(dev string, rows map[string]section) string {
 	return zone
 }
 func isolated(dev string, fw4 bool) string {
-	z := zoneFor(dev, sections("firewall", ""))
+	return isolatedZone(dev, fw4, sections("firewall", ""))
+}
+func isolatedZone(dev string, fw4 bool, rows map[string]section) string {
+	z := zoneFor(dev, rows)
 	for _, path := range []string{"input", "forward"} {
 		if fw4 {
 			s := run("nft", "list", "chain", "inet", "fw4", path)

@@ -1006,6 +1006,33 @@ test('WG wizard blocks shared firewall zones',async ({page})=>{
   await expect(page.locator('#wgDo')).toBeDisabled();
   await expect(page.locator('#wgSure')).toBeHidden();
 });
+for (const [key,fields,expectations] of [
+  ['hardware',{offload:'hardware',traffic:'bidirectional',authorization:'active',grants:1,paused:2},
+    ['硬件卸载','撤权后请复核已有连接','同一连接有收发','已核验 1 · 已暂停 2']],
+  ['software',{offload:'software',traffic:'sent',authorization:'none',grants:0,paused:0},
+    ['软件卸载','仅观察到发送','仅上网']],
+  ['replaced',{offload:'off',traffic:'unknown',exit:'unknown',authorization:'replaced'},
+    ['转发配置 · 已关闭','设备身份已变更','连接收发 · 未知']],
+  ['legacy',{},['转发配置 · 未知','内网授权 · 未知','连接收发 · 未知']],
+] as const) test('WG on-demand diagnostics '+key,async ({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await reset(page,{wgDemo:true,guard:true,wgDiagnostics:fields});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnWG');
+  await page.click('#wgAccess');
+  const checks=()=>calls.filter(x=>x.m==='access_manage'&&x.p.request.action==='diagnose');
+  expect(checks()).toHaveLength(0);
+  await page.click('#wgProbe');
+  for (const label of expectations) await expect(page.locator('#wgHealth')).toContainText(label);
+  await expect(page.locator('#wgHealth')).toContainText('规则核验不代表端到端连通');
+  expect(await page.locator('#modalBody').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await page.selectOption('#wgPeer','1');
+  await expect(page.locator('#wgHealth')).toBeEmpty();
+  expect(checks()).toHaveLength(1);
+  expect(calls.some(x=>x.m==='access_grant'||x.p?.request?.confirm)).toBe(false);
+});
+
 test('WG names, reservations and exit diagnostics remain scoped to a single device',async ({page})=>{
   await page.setViewportSize({width:390,height:844});
   await reset(page,{wgDemo:true,guard:true});
@@ -4595,7 +4622,9 @@ test('Local diagnostics: preview services and coverage without transmitting the 
   await page.click('#serviceDetails > summary');
   await page.click('#sourceImpact');
   const read=async(report:any)=>page.setInputFiles('#sourceFile',{name:'delta.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(report))});
-  await read({version:1,added:['youtube'],removed:['old-test'],related:['openai']});
+  await read({version:1,added:['youtube'],removed:['old-test'],related:['!openai','@ads','@domestic']});
+  await expect(page.locator('#sourceResult')).toContainText('基础广告拦截');
+  await expect(page.locator('#sourceResult')).toContainText('国内常用应用直连');
   await expect(page.locator('#sourceResult')).toContainText('YouTube');
   await expect(page.locator('#sourceResult')).toContainText('AI 专用');
   await expect(page.locator('#sourceResult')).toContainText('old-test');
@@ -4632,6 +4661,90 @@ test('Domain delta shows local service and independent DNS on overlapping sample
   expect(calls.some(x=>JSON.stringify(x).includes('old.example.invalid')||x.m==='intent_set')).toBe(false);
   await page.click('#modalCloseBtn');
   await expect(page.locator('#previewChanges')).toHaveCount(0);
+});
+
+test('Rule impact links counts to configured exits without assuming domain hits',async({page})=>{
+  await reset(page,{routeExperience:true});
+  await login(page,{hash:'#/routes'});
+  await page.setViewportSize({width:390,height:844});
+  const before=await page.evaluate(()=>{
+    const h=(window as any).HomeNetUI,d=h.S.draft;
+    d.service_routes={openai:'pool:p2'};
+    d.general.disabled_rules={netflix:true};
+    d.custom_rules.push({type:'GEOSITE',value:'openai',target:'REJECT',priority:'extra'});
+    h.render();
+    return JSON.stringify(d);
+  });
+  await page.click('#serviceDetails > summary');
+  await page.click('#sourceImpact');
+  const calls=homenetCalls(page),box=page.locator('#sourceResult');
+  const preview='上游预览，服务目录及包含关系未变，本次未更新锁定快照';
+  const table=['## 重点服务域名变化','',preview,'','| 服务 | 新增 | 移除 |','|---|---:|---:|',
+    '| openai | 1 | 2 |','| netflix | 0 | 1 |','| steam | 1 | 1 |','| apple | 1 | 0 |','',
+    '仅统计完整域名和域名后缀。请单独核对个人例外、出口及 DNS。',''].join('\r\n');
+  const read=(text:string)=>page.setInputFiles('#sourceFile',{name:'changes.md',mimeType:'text/markdown',buffer:Buffer.from(text)});
+  await read(table);
+  await expect(box).toContainText('上游预览 · 仅有数量');
+  await expect(box.locator('summary').first()).toContainText('已指定 · 落地池 QA 中转池 · DNS 落地池 QA 中转池 · +1 −2');
+  await expect(box.locator('details[open]')).toContainText('直接引用');
+  await expect(box.locator('details[open]')).toContainText('#2 → 拒绝 · 补充');
+  await expect(box).not.toContainText('#1 →');
+  await expect(box).not.toContainText('疑似重叠');
+  await expect(box).toContainText('Netflix → 不启用');
+  await expect(box).toContainText('未单独分流');
+  await expect(box).toContainText('默认规则 · 直连优先 · DNS 国内解析');
+  expect(await page.locator('#modalBody').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  await read(table.replace(preview,'本次锁定的公开快照'));
+  await expect(box).toContainText('锁定快照');
+  for(const invalid of [table.replace('steam','<img>'),table.replace('steam','openai'),table.replace('1 | 2','-1 | 2'),
+    table.replace(preview,'<a href="/">'),table.repeat(6),table+'x'.repeat(262144)]){
+    await read('');
+    await expect(box).toHaveText('暂无变化');
+    await read(invalid);
+    await expect(box).toContainText('清单无效');
+    await expect(box.locator('img,a')).toHaveCount(0);
+  }
+  expect(calls.some(x=>/^(network_review|intent_set|secret_|task_start)/.test(x.m)||JSON.stringify(x).includes('重点服务'))).toBe(false);
+  expect(await page.evaluate(()=>JSON.stringify((window as any).HomeNetUI.S.draft))).toBe(before);
+});
+
+test('Rule impact separates removed service references and both directions of domain overlap',async({page})=>{
+  await reset(page,{routeExperience:true});
+  await login(page,{hash:'#/routes'});
+  const before=await page.evaluate(()=>{
+    const h=(window as any).HomeNetUI,d=h.S.draft;
+    d.service_routes={openai:'AI'};
+    d.custom_rules[0].priority='force';
+    d.custom_rules.push(
+      {type:'DOMAIN-SUFFIX',value:'test.invalid',target:'DIRECT',priority:'extra'},
+      {type:'DOMAIN',value:'demo.example.invalid',target:'REJECT',disabled:true});
+    h.render();
+    return JSON.stringify(d);
+  });
+  await page.click('#serviceDetails > summary');
+  await page.click('#sourceImpact');
+  const calls=homenetCalls(page),box=page.locator('#sourceResult');
+  const read=(report:any)=>page.setInputFiles('#sourceFile',{name:'delta.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(report))});
+  await read({version:1,removed:['openai'],added:[],related:[]});
+  await expect(box).toContainText('移除服务');
+  await expect(box).toContainText('OpenAI · 已指定 · AI 专用 · DNS AI 专用');
+  const unchanged={version:2,before:'a'.repeat(64),after:'a'.repeat(64),changes:[]};
+  await read(unchanged);
+  await expect(box).toHaveText('暂无变化');
+  const changes=[{id:'openai',added:{count:10,examples:['.example.invalid','=othertest.invalid']},
+    removed:{count:1,examples:['=api.test.invalid']}}];
+  await read({...unchanged,changes});
+  await expect(box).toContainText('清单无效');
+  await read({...unchanged,after:'b'.repeat(64),changes});
+  const detail=box.locator('details[open]');
+  await expect(detail).toContainText('新增 · #1 → 落地池 QA 中转池 · DNS 国内解析 · 强制 · 独立 DNS');
+  await expect(detail).toContainText('移除 · #2 → 直连 · DNS 国内解析 · 补充 · DNS 跟随出口');
+  await expect(detail).not.toContainText('#3');
+  await expect(detail).toContainText('未列出的域名无法核对个人例外');
+  await read({...unchanged,after:'b'.repeat(64),changes:[{id:'netflix',added:{count:0,examples:[]},removed:{count:0,examples:[]}}]});
+  await expect(box).toHaveText('暂无变化');
+  expect(calls.some(x=>/^(network_review|intent_set|secret_|task_start)/.test(x.m)||JSON.stringify(x).includes('api.test.invalid'))).toBe(false);
+  expect(await page.evaluate(()=>JSON.stringify((window as any).HomeNetUI.S.draft))).toBe(before);
 });
 
 test('WG suspended address stays suspended on rename and needs an explicit new selection',async({page})=>{
@@ -4909,4 +5022,178 @@ test('Manual TLS review separates single failures, optional access and a Smart s
   await expect(box).toContainText('HTTP 302');
   await expect(box).toContainText('实际路径未确认');
   expect(calls.some(x=>x.m==='task_start_probe')).toBe(false);
+});
+
+test('v4.11 URL-only edits persist separately from the draft and can be applied after reload',async({page})=>{
+  await reset(page,{caps:true,trackURL:true});
+  await login(page,{hash:'#/routes'});
+  const sent=homenetCalls(page);
+  const url='https://sub.example.invalid/replaced';
+  await page.click('.btn-edit-ap[data-idx="0"]');
+  await page.fill('#apUrl',url);
+  await page.click('#apEditSave');
+  await expect(page.locator('#dirtyBarHost')).toContainText('订阅链接已保存，待生效');
+  await expect(page.locator('#btnDiscardDraft')).toHaveCount(0);
+  await expect(page.locator('.sources')).toContainText('仅刷新运行中的来源');
+  await page.click('.btn-edit-ap[data-idx="1"]');
+  await page.fill('#apLabel','temporary');
+  await page.click('#apEditSave');
+  await page.click('#btnDiscardDraft');
+  await expect(page.locator('#toastHost')).toContainText('已保存的订阅链接仍需生效');
+  await expect(page.locator('.sources')).not.toContainText('temporary');
+  await expect(page.locator('#btnValidateApply')).toBeVisible();
+  expect(sent.filter(x=>x.m==='secret_set')).toHaveLength(1);
+  expect(sent.filter(x=>x.m.startsWith('task_start_')||x.m==='intent_set')).toHaveLength(0);
+  expect(await page.content()).not.toContain(url);
+  await page.reload();
+  await page.fill('#inpPass',PASS);
+  await page.click('#btnLogin');
+  await expect(page.locator('#applySaved')).toBeVisible();
+  await page.click('#applySaved');
+  await page.check('#chkSpofAck');
+  await page.click('#vaApplyNow');
+  await expect(page.locator('.task-banner.ok')).toBeVisible();
+  await expect(page.locator('#applySaved')).toHaveCount(0);
+  await expect(page.locator('#dirtyBarHost')).toBeEmpty();
+  expect(sent.filter(x=>x.m==='task_start_apply')).toHaveLength(1);
+  expect(await page.content()).not.toContain(url);
+});
+
+test('v4.11 no success claim for an accepted subscription update without a verified list',async({page})=>{
+  await reset(page,{caps:true,subDiagnostic:'unverified',noCache:true});
+  await login(page,{hash:'#/routes'});
+  const sent=homenetCalls(page);
+  await page.click('.btn-sub-update[data-id="s1"]');
+  await expect(page.locator('.task-banner.warn')).toContainText('节点列表待核实');
+  await expect(page.locator('#subSt_s1 .sourceAlert')).toContainText('节点列表待核实');
+  await expect(page.locator('#toastHost')).not.toContainText('订阅已更新');
+  expect(sent.filter(x=>x.m==='task_start_sub_update')).toHaveLength(1);
+});
+
+for (const [persistenceIssue,warning] of [['write','写入失败，重启前请重新检查并生效'],['marker','生效记录写入失败'],['cleanup','临时文件清理未完成']]) {
+  test('v4.11 successful load with persistence warning '+persistenceIssue,async({page})=>{
+    await reset(page,{caps:true,trackURL:true,persistenceIssue});
+    await login(page,{hash:'#/routes'});
+    await page.click('.btn-edit-ap[data-idx="0"]');
+    await page.fill('#apUrl','https://sub.example.invalid/only');
+    await page.click('#apEditSave');
+    await page.click('#btnValidateApply');
+    await page.check('#chkSpofAck');
+    await page.click('#vaApplyNow');
+    await expect(page.locator('.task-banner.warn')).toContainText(warning);
+    await expect(page.locator('.task-banner.ok')).toHaveCount(0);
+    if(persistenceIssue==='cleanup')await expect(page.locator('#dirtyBarHost')).toBeEmpty();
+    else await expect(page.locator('#btnValidateApply')).toBeVisible();
+  });
+}
+
+for (const applyRestored of [false,true]) test('v4.11 rollback warning after '+(applyRestored?'recovery':'load'),async({page})=>{
+  await reset(page,{caps:true,trackURL:true,applyRestored,rollbackIssue:applyRestored?'cleanup':'snapshot',persistenceIssue:'marker'});
+  await login(page,{hash:'#/routes'});
+  await page.click('.btn-edit-ap[data-idx="0"]');
+  await page.fill('#apUrl','https://sub.example.invalid/only');
+  await page.click('#apEditSave');
+  await page.click('#btnValidateApply');
+  await page.check('#chkSpofAck');
+  await page.click('#vaApplyNow');
+  if(applyRestored) {
+    await expect(page.locator('#modalBody')).toContainText('事务记录未清理');
+    await expect(page.locator('#modalBody')).toContainText('你的草稿已保留');
+  } else {
+    await expect(page.locator('.task-banner.warn')).toContainText('生效记录写入失败');
+    await expect(page.locator('.task-banner.warn')).toContainText('回滚点登记失败');
+  }
+  await expect(page.locator('.task-banner.ok')).toHaveCount(0);
+});
+
+test('v4.11 rollback warning survives first adoption',async({page})=>{
+  await reset(page,{caps:true,unmanaged:true,rollbackIssue:'snapshot'});
+  await login(page);
+  await page.click('#btnOnbAdopt');
+  for(const input of await page.locator('.adopt-sign input').all())await input.check();
+  await page.check('#adoptWin');
+  await page.click('#adoptGo');
+  await expect(page.locator('.task-banner.warn')).toContainText('回滚点登记失败');
+});
+
+test('v4.11 rollback cleanup warning survives refresh',async({page})=>{
+  await reset(page,{caps:true,rollbackIssue:'cleanup'});
+  await login(page,{hash:'#/maintenance'});
+  await page.click('.btn-rb');
+  await page.click('#rbGo');
+  await expect(page.locator('.task-banner.warn')).toContainText('已回滚 · 事务记录未清理');
+});
+
+test('v4.11 duplicate and reordered rules retain both positions, priorities and manual DNS',async({page})=>{
+  await reset(page,{routeExperience:true});
+  await login(page,{hash:'#/routes'});
+  const calls=homenetCalls(page);
+  await page.evaluate(()=>{
+    const h=(window as any).HomeNetUI;
+    const a=h.S.saved,b=h.S.draft;
+    a.general.layered_rules=b.general.layered_rules=true;
+    const r={type:'DOMAIN',value:'a.example.invalid',target:'DIRECT',priority:'normal'};
+    a.custom_rules=[r,{...r,target:'PROXY',dns_target:'DIRECT'},{...r,type:'DOMAIN-SUFFIX',value:'example.invalid'}];
+    b.custom_rules=[a.custom_rules[2],{...r,target:'AI',priority:'force'},{...a.custom_rules[1],dns_target:'AI'}];
+    h.render();
+  });
+  await page.click('#previewChanges');
+  const details=page.locator('#modalBody details');
+  await expect(details).toHaveCount(3);
+  await expect(details.nth(0)).toContainText('普通 · #1');
+  await expect(details.nth(0)).toContainText('强制 · #2');
+  await expect(details.nth(1)).toContainText('指定 · 国内解析');
+  await expect(details.nth(2)).toContainText('普通 · #3');
+  expect(calls.filter(x=>x.m==='network_review'&&x.p.draft)).toHaveLength(0);
+  await details.nth(0).locator('[data-hit]').click();
+  await expect(details.nth(0)).toContainText('结果仅供参考');
+  expect(calls.filter(x=>x.m==='network_review'&&x.p.draft)).toHaveLength(2);
+  await expect(page.locator('#modalBody')).not.toContainText('example.invalid');
+  expect(calls.some(x=>/intent_set|secret_set|task_start_/.test(x.m))).toBe(false);
+});
+
+test('v4.11 inbound scripts deferred on standalone, recover a failed load and remain usable offline',async({page})=>{
+  await reset(page,{caps:true});
+  const scripts:string[]=[];
+  page.on('request',r=>{if(r.url().endsWith('.js'))scripts.push(new URL(r.url()).pathname);});
+  await login(page);
+  expect(scripts).not.toContain('/qr.js');
+  expect(scripts).not.toContain('/page-inbound.js');
+  await page.route('**/qr.js',r=>r.abort(),{times:1});
+  await page.click('[data-tab="inbound"]');
+  await page.click('#retryInbound');
+  await expect(page.locator('#btnAddLn')).toBeVisible();
+  await page.click('[data-tab="overview"]');
+  await preference(page,'#selLang','en');
+  await page.context().setOffline(true);
+  await page.click('[data-tab="inbound"]');
+  await expect(page.locator('#btnAddLn')).toBeVisible();
+  expect(scripts.filter(p=>p==='/qr.js')).toHaveLength(2);
+  expect(scripts.filter(p=>p==='/page-inbound.js')).toHaveLength(1);
+});
+
+test('v4.11 lazy inbound resolves both scripts against LuCI srcdoc asset paths',async({page})=>{
+  await reset(page,{hostSession:HOST_SID,caps:true});
+  const loaded:string[]=[];
+  // Exercise a host-selected nested prefix without depending on its layout.
+  await page.route('**/host-assets/resources/homenet-web/*',async route=>{
+    const url=new URL(route.request().url()),asset=url.pathname.split('/').pop()!;
+    loaded.push(asset);
+    url.pathname='/'+asset;
+    await route.continue({url:url.href});
+  });
+  await page.goto('/__luci2-host.html');
+  await page.evaluate(async()=>{
+    const html=await (await fetch('/index.html')).text();
+    const frame=document.querySelector('#hn') as HTMLIFrameElement;
+    frame.srcdoc=html.replace(/(\s(?:href|src)=")([a-z][a-z0-9-]*\.(?:css|js))"/g,'$1/host-assets/resources/homenet-web/$2"');
+  });
+  const f=page.frameLocator('#hn');
+  await expect(f.locator('[src$="/homenet-web/app.js"]')).toHaveCount(1);
+  await expect(f.locator('#viewHost .stack')).toBeVisible();
+  await f.locator('[data-tab="inbound"]').click();
+  await expect(f.locator('#btnAddLn')).toBeVisible();
+  expect(loaded).toContain('qr.js');
+  expect(loaded).toContain('page-inbound.js');
+  expect((await state(page)).counts.login||0).toBe(0);
 });

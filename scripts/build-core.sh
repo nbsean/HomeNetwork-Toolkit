@@ -20,7 +20,7 @@ case "$(go env GOVERSION)" in
         ldflags="$ldflags -funcalign=1"
         budget=-32
     else
-        budget=-64
+        budget=-68
     fi
     export GOEXPERIMENT=newinliner
     shape=-d=maxshapelen=42,variablemakethreshold=0
@@ -36,7 +36,7 @@ case "$(go env GOVERSION)" in
         set -- "$@" "-gcflags=$pkg=$shape,inlbudgetslack=-48"
     done
     if [ "$arch" = arm64 ]; then
-        set -- "$@" "-gcflags=strconv=$shape" "-gcflags=crypto/...=$shape" "-gcflags=internal/runtime/gc/...=$shape"
+        set -- "$@" "-gcflags=strconv=$shape" "-gcflags=crypto/...=$shape,inlbudgetslack=-48" "-gcflags=internal/runtime/gc/...=$shape"
     else
         set -- "$@" "-gcflags=crypto/internal/fips140/...=$shape"
     fi

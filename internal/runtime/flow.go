@@ -214,7 +214,7 @@ func flowFailure(idx *compiler.ReviewIndex, c mediaCandidate, path flowPath, sin
 
 // Share one bounded local read across all opt-in groups. Active
 // monitoring never changes the timer, front queue or ordinary retry budget.
-func (w *FlowWatch) observe(idx *compiler.ReviewIndex, active []mediaCandidate, events map[string]MediaEvent, now int64, get func(string) []byte) bool {
+func (w *FlowWatch) observe(idx *compiler.ReviewIndex, active []mediaCandidate, events map[string]MediaEvent, now int64, get func(string) []byte, dns *dnsSnapshot) bool {
 	if w == nil {
 		return false
 	}
@@ -236,7 +236,12 @@ func (w *FlowWatch) observe(idx *compiler.ReviewIndex, active []mediaCandidate, 
 		}
 		return get(path)
 	}
-	raw := get("front-burst")
+	// No second read on a handoff, even when the first response was
+	// oversized or unavailable. Missing samples break the evidence chain.
+	raw := dns.burst
+	if !dns.loaded {
+		raw = get("front-burst")
+	}
 	if len(raw) > 32<<10 || json.Unmarshal(raw, &table) != nil || len(table.Connections) == 0 {
 		return expired || len(old) != 0
 	}

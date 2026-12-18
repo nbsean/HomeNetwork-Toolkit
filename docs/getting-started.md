@@ -29,7 +29,7 @@ curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetw
 # 1. 预演：确认解析出的版本、架构与下载清单
 sh install-openwrt.sh --dry-run
 
-# 2. 正式安装（可选：--version v4.10.0 / --proxy openclash / --no-luci）
+# 2. 正式安装（可选：--version v4.11.0 / --proxy openclash / --no-luci）
 # 若路由器直连 GitHub 不通且本机已运行 OpenClash，脚本会自动回退走本机代理端口（支持 UCI 认证）
 sh install-openwrt.sh
 ```
@@ -95,7 +95,7 @@ sh install-openwrt.sh --check-rollback "$RECOVERY" "$RESUME_SUM"
 
 检查全程离线，仅在临时目录写入核验数据。它会核对目录权限、清单、旧包及其架构、配置归档与当前设置，双向比对已装组件和备份清单。同版本还会核对文件、链接和维护脚本。检查结果会标出备份后增减的组件、混用版本的恢复包和无法确认的安装状态。缺包、摘要不符、配置或凭据变化、事务未完成均会返回非零状态。成功只表示恢复材料通过这些检查，仍需人工核对依赖及版本兼容性。检查不会安装、降级、恢复文件或改变续装进度。
 
-每个包开始校验时都会重新检查可用内存。低于 24 MiB 时停止，达到 24 MiB 但不足 25 MiB 时逐文件读取。达到 25 MiB 且工具支持完整分块读取和所需的归档清单格式时，先列出恢复包内容，再顺序读取一次文件数据，逐个核对 SHA-256。大程序按 8 KiB 分块处理，不在内存中展开整个安装包。工具不支持时沿用逐文件读取。校验失败直接停止，不会改用另一种方式跳过错误。
+安装、续装和回退预检都会在每个包开始校验时重新检查可用内存。低于 24 MiB 时停止，达到 24 MiB 但不足 25 MiB 时逐文件读取。达到 25 MiB 且工具支持完整分块读取和所需的归档清单格式时，先列出包内容，再顺序读取一次文件数据，逐个核对 SHA-256。大程序按 8 KiB 分块处理，不在内存中展开整个安装包。工具不支持时沿用逐文件读取。同版复核与安装后检查还会核对链接和安装维护脚本。校验失败直接停止，不会改用另一种方式跳过错误。
 
 回退路由器程序前，如有中断的 VPS 节点操作，请先用当前版本在对应 VPS 上[完成恢复](./vps-nodes.md#操作中断后怎么办)。本机的离线检查不会连接 VPS。
 
@@ -117,7 +117,7 @@ sh install-openwrt.sh --check-rollback "$RECOVERY" "$RESUME_SUM"
 (
   set -eu
   ARCH=aarch64_cortex-a53
-  set -- "homenet_4.10.0-1_${ARCH}.ipk" homenet-web_4.10.0-1_all.ipk luci-app-homenet_4.10.0-1_all.ipk
+  set -- "homenet_4.11.0-1_${ARCH}.ipk" homenet-web_4.11.0-1_all.ipk luci-app-homenet_4.11.0-1_all.ipk
   for pkg do
     hash=$(awk -v name="$pkg" '$2 == name { n++; h=$1 } END { if (n != 1) exit 1; print h }' sha256sums)
     printf '%s  %s\n' "$hash" "$pkg" | sha256sum -c -

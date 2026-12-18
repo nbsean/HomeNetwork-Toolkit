@@ -35,6 +35,14 @@ class TestReleaseWorkflow(unittest.TestCase):
         self.assertIn('cmp "A/out/$f" "B/out/$f"', self.wf)
         self.assertIn('cmp "pub/$f" "A/out/$f"', self.wf)
 
+    def test_public_release_requires_matching_build(self):
+        self.assertEqual(self.wf.count('sha256sum sha256sums; cat sha256sums'), 2)
+        draft = self.wf.split("\n  draft:\n")[1]
+        self.assertLess(draft.index('cmp - ../proof/build-proof.txt'), draft.index('gh release create'))
+        audit = Path(WF).with_name("audit-published.yml").read_text()
+        self.assertIn('args=(--match-build "$GITHUB_SHA")', audit)
+        self.assertIn('"${args[@]}"', audit)
+
     def test_offline_builds_fail_independently(self):
         section = self.wf.split("name: Build A and B offline")[1].split("name: A == B")[0]
         for marker in ('--network none', 'src.tar:/src.tar:ro', 'gomod:/gomod:ro',

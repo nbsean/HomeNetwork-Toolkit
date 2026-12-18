@@ -165,6 +165,50 @@ func cacheLinkError(err error) CacheResult {
 // RestoreRuleCache publishes a bounded private backup only into a missing
 // or still-empty slot. Never truncate the live file during a slow copy.
 func RestoreRuleCache(path, dst string, limit int) CacheResult {
+	return copyCheckedCache(path, dst, limit, false)
+}
+
+// SaveProviderCache is the only replace-existing mode. Its destination is
+// the private backup, never a running provider. A restore must not overwrite
+// a nonempty file even if the core replaces it during the copy.
+func SaveProviderCache(path, dst string) CacheResult {
+	return copyCheckedCache(path, dst, int(^uint(0)>>1), true)
+}
+
+// Compare without accumulating either file in the heap. A read error is
+// not evidence of a difference. Leave the previous backup alone on error.
+func cacheDiffers(src *os.File, dst string, before os.FileInfo) (bool, error) {
+	if before.Mode() != 0600 || !privateOwner(before) {
+		return true, nil
+	}
+	f, err := openNoFollow(dst)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !SameRevision(before, st) {
+		return false, ErrNotRegular
+	}
+	var a, b [8192]byte
+	for left := before.Size(); left > 0; {
+		n := min(int64(len(a)), left)
+		if _, err := io.ReadFull(src, a[:n]); err != nil {
+			return false, err
+		}
+		if _, err := io.ReadFull(f, b[:n]); err != nil {
+			return false, err
+		}
+		if !bytes.Equal(a[:n], b[:n]) {
+			_, err := src.Seek(0, io.SeekStart)
+			return true, err
+		}
+		left -= n
+	}
+	return false, nil
+}
+
+func copyCheckedCache(path, dst string, limit int, replace bool) CacheResult {
 	dir := filepath.Dir(dst)
 	parent, err := os.Lstat(dir)
 	if err != nil || !parent.IsDir() {
@@ -175,7 +219,7 @@ func RestoreRuleCache(path, dst string, limit int) CacheResult {
 		if err != nil || !before.Mode().IsRegular() {
 			return CacheFailed
 		}
-		if before.Size() != 0 {
+		if !replace && before.Size() != 0 {
 			return CacheKept
 		}
 	}
@@ -184,8 +228,17 @@ func RestoreRuleCache(path, dst string, limit int) CacheResult {
 		return CacheFailed
 	}
 	defer src.Close()
-	if info.Mode() != 0600 || !privateOwner(info) {
+	if !replace && (info.Mode() != 0600 || !privateOwner(info)) {
 		return CacheFailed
+	}
+	if replace && before != nil && before.Size() == info.Size() {
+		changed, err := cacheDiffers(src, dst, before)
+		if err != nil {
+			return CacheFailed
+		}
+		if !changed {
+			return CacheKept
+		}
 	}
 	f, err := os.CreateTemp(dir, ".homenet-cache-")
 	if err != nil {

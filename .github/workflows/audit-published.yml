@@ -9,6 +9,7 @@ on:
         required: true
 permissions:
   contents: read
+  actions: read
 jobs:
   audit:
     if: github.event_name != 'release' || !github.event.release.prerelease
@@ -25,4 +26,7 @@ jobs:
         run: |
           set -eu -o pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          python3 scripts/audit-release.py "$GITHUB_REPOSITORY" "$TAG" | tee -a "$GITHUB_STEP_SUMMARY"
+          # Manual audits also support old releases predating the retained proof.
+          args=()
+          if [ "$GITHUB_EVENT_NAME" = release ]; then args=(--match-build "$GITHUB_SHA"); fi
+          python3 scripts/audit-release.py "$GITHUB_REPOSITORY" "$TAG" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"

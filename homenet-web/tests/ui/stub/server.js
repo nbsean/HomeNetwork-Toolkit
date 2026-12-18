@@ -272,7 +272,18 @@ function taskStatus(p) {
     return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'ERROR', reason: null, log_tail: scn.syncFailLog }));
   if (t.action === 'apply' && scn.applyRecoveryFailed) /* v1.5.0 PR A: settled-health reason of a failed recovery */
     return env('task_status', Object.assign(base, { state: 'recovery_failed', exit_code: 3, result_code: 'RESTORE_FAILED', reason: scn.applyRecoveryFailed }));
-  if (t.action === 'apply') appliedRev = t.rev;
+  if (['apply','adopt','rollback'].includes(t.action) && scn.rollbackIssue) {
+    base.result={rollback_issue:scn.rollbackIssue};
+    if(t.action==='apply' && scn.applyRestored)
+      return env('task_status', Object.assign(base,{state:'recovered',exit_code:2,result_code:'APPLY_FAILED_RESTORED'}));
+  }
+  if (t.action === 'apply') {
+    if (scn.persistenceIssue) base.result={...base.result,persistence_issue:scn.persistenceIssue};
+    if (!scn.persistenceIssue || scn.persistenceIssue==='cleanup') {
+      appliedRev = t.rev;
+      scn.linkPending=false;
+    }
+  }
   if (t.action === 'vps_nodes' && t.node_action === 'upgrade' && scn.upgradeRollbackFailed) /* v2.4.0 */
     return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'VPS_NODES_FAILED', reason: 'remote_exit_7',
       /* review: the per-node failure line is cut off by the 8-line tail of stdout; the stderr line names the node */
@@ -354,7 +365,7 @@ function audit() {
     case 'failwarn': return body([f('config_drift', 'fail', 'config'), f('relay_spof', 'warn', 'self_pools'), f('core_version', 'info', 'core')]);
     default:
       if (!appliedRev) return body([f('not_applied', 'info', 'generation')], { generation_id: null });
-      return body([], { intent_drift: appliedRev !== rev });
+      return body([], { intent_drift: !!scn.linkPending || appliedRev !== rev });
   }
 }
 
@@ -387,6 +398,7 @@ function homenet(method, p) {
     case 'task_start_probe': return newTask('probe');
     case 'task_start_sync': return newTask('sync');
     case 'task_start_apply': lastApplyParams = p; return newTask('apply', { rev: rev });
+    case 'task_start_rollback': return newTask('rollback');
     case 'secret_batch': {
       if (scn.rejectBatchOnce) { scn.rejectBatchOnce = false; return biz(method, 'E_INTERNAL'); }
       if (p.initial && rev !== 0) return biz(method, 'E_CONFLICT');
@@ -398,6 +410,7 @@ function homenet(method, p) {
     case 'secret_set':
       if (scn.rejectSecretOnce) { scn.rejectSecretOnce = false; return biz(method, 'E_INVALID_PARAM'); }
       if (!p.ref || !p.type) return biz(method, 'E_INVALID_PARAM');
+      if (scn.trackURL && p.type==='url') scn.linkPending=true;
       extraSecrets[p.ref] = p.type;
       return env(method, { secret: { ref: p.ref, type: p.type, configured: true, host_masked: null, fingerprint: '9f8e7d6c5b4a3921', updated_at: NOW, in_use_by: [] } });
     case 'task_start_nezha_pull': return newTask('nezha_pull');
@@ -466,7 +479,7 @@ function homenet(method, p) {
       }
       if(q.action==='diagnose'&&scn.wgFault)return env(method,{exit:'idle',verified:false,dns:false,isolated:false,handshake:-1});
       if (q.action==='hosts') return env(method,{pins:scn.pinDemo?{'192.168.50.10/32':'pin-fixture'}:{},hosts:{'192.168.50.10':'NAS','192.168.50.12':'PC'}});
-      if (q.action==='diagnose') return env(method,{exit:'direct',verified:true,dns:true,isolated:true,handshake:28});
+      if (q.action==='diagnose') return env(method,{exit:'direct',verified:true,dns:true,isolated:true,handshake:28,...scn.wgDiagnostics});
       if (q.confirm && q.revision==='v1') {scn.guard=q.action==='activate';return env(method,{applied:true});}
       return biz(method,'E_VALIDATION');
     }

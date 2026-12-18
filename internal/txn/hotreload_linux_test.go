@@ -241,6 +241,107 @@ func TestHotReloadRefreshesLKGFromTheCore(t *testing.T) {
 	}
 }
 
+func TestHotReloadPersistenceWarnings(t *testing.T) {
+	for _, which := range []string{"running", "published", "marker", "cleanup"} {
+		t.Run(which, func(t *testing.T) {
+			b, gen, run := hotBox(t)
+			c := &ctlRec{putOK: true, revOK: true, ver: "200"}
+			e, _ := hotEngine(b, run, c)
+			defer e.Close()
+			e.GenerationID = gen
+			dir := e.v4Staging()
+			pending := compiler.PendingDir(dir)
+			next, err := os.ReadFile(filepath.Join(pending, "generations", gen, compiler.ConfigName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.rules = mockRules(next)
+			prev := markerRef(e.backup("last"))
+			injected := false
+			e.networkProbe = func(context.Context, string, string) bool {
+				if injected {
+					return true
+				}
+				injected = true
+				// Simulate an unwritable target after the controller accepted the change.
+				file := map[string]string{"running": run, "published": b.v4Target(), "marker": filepath.Join(dir, "applied.json"), "cleanup": filepath.Join(pending, "active.json")}[which]
+				if err := os.Rename(file, file+".held"); err != nil {
+					t.Fatal(err)
+				}
+				if which == "cleanup" {
+					if err := os.WriteFile(file, []byte("busy"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.Mkdir(file, 0700); err != nil {
+					t.Fatal(err)
+				}
+				return true
+			}
+			want := which
+			if want == "running" || want == "published" {
+				want = "write"
+			}
+			if rc := e.Apply(context.Background()); rc != ExitOK || e.PersistenceIssue != want || c.puts != 1 {
+				t.Fatalf("rc=%d issue=%q puts=%d", rc, e.PersistenceIssue, c.puts)
+			}
+			if e.hasMarker("pending") || want == "write" && markerRef(e.backup("last")) != prev {
+				t.Fatal("writeback failure lost the previous rollback point or blocked retry")
+			}
+			if which == "cleanup" {
+				if m, err := compiler.Applied(dir); err != nil || m.GenerationID != gen {
+					t.Fatal("lost applied record")
+				}
+			} else if m, err := compiler.Active(dir); err != nil || m.GenerationID != gen {
+				t.Fatal("lost retry generation")
+			}
+		})
+	}
+}
+
+func TestHotRollbackPointWarning(t *testing.T) {
+	b, gen, run := hotBox(t)
+	c := &ctlRec{putOK: true, revOK: true, ver: "200"}
+	e, s := hotEngine(b, run, c)
+	e.GenerationID = gen
+	before := initCalls(b)
+	last := e.backup("last")
+	prev := markerRef(last)
+	moved := false
+	e.networkProbe = func(context.Context, string, string) bool {
+		if !moved {
+			if err := os.Rename(last, last+".old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(last, 0700); err != nil {
+				t.Fatal(err)
+			}
+			moved = true
+		}
+		return true
+	}
+	rc := e.Apply(context.Background())
+	e.Close()
+	next := markerRef(e.backup("pending"))
+	if rc != ExitOK || e.RollbackIssue != "snapshot" || next == "" || next == prev || initCalls(b) != before || c.puts != 1 {
+		t.Fatalf("result=%d warning=%q reloads=%d %s", rc, e.RollbackIssue, c.puts, s.text())
+	}
+	if err := os.Remove(last); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(last+".old", last); err != nil {
+		t.Fatal(err)
+	}
+	r, log := b.engine(true)
+	defer r.Close()
+	snap, _, done := r.selectImplicit(true)
+	if done || filepath.Base(snap) != next {
+		t.Fatalf("stale default rollback point: %s", log.text())
+	}
+	if r.Rollback(context.Background(), "") != ExitOK || r.hasMarker("pending") || markerRef(last) != prev {
+		t.Fatal(log.text())
+	}
+}
+
 func TestHotReloadRevertAndRestoreFailedNeverRestarts(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -260,6 +361,9 @@ func TestHotReloadRevertAndRestoreFailedNeverRestarts(t *testing.T) {
 		e.Close()
 		if old != markerRef(last) {
 			t.Fatal("failed reload changed rollback target")
+		}
+		if e.hasMarker("pending") == tc.revOK {
+			t.Fatal("keep the rollback point only if recovery failed")
 		}
 		if code != tc.code || e.RecoveryReason != tc.reason {
 			t.Fatalf("%s: code=%d reason=%q\n%s", tc.name, code, e.RecoveryReason, s.text())

@@ -229,10 +229,12 @@
     runTask('更新订阅 ' + ap.label, 'task_start_sub_update', { sub: id }, {
       onDone:snap=>{
         const r=snap.wire_result,ok=snap.state==='ok';
+        const pending = !ok && r?.diagnostic === 'unverified';
         const diff=ok&&Number.isInteger(r?.added)&&Number.isInteger(r?.removed)?'新增 '+r.added+' · 移出 '+r.removed:'';
-        const note=ok?diff:subscriptionError(snap,r);
+        const note=pending?'更新请求已发送，节点列表待核实':ok?diff:subscriptionError(snap,r);
         (S.subNotes||={})[id]={text:note,error:!ok,at:S.subStatus?.subs?.find(x=>x.id===id)?.updated_at};
-        if(!ok&&S.activeTask)S.activeTask.phase=note;
+        if(!ok&&S.activeTask){S.activeTask.phase=note;S.activeTask.caution=pending;}
+        if(pending)return toast(note+' · '+ap.label);
         toast((ok?'订阅已更新':'订阅更新失败')+' · '+ap.label+(ok&&note?' · '+note:''));
       }
     }).catch(showError);
@@ -746,15 +748,47 @@
       }
     }
   }
+  const rulePosition=(d,r)=>d.general.layered_rules?priorities[tier(r)]:r.late?'后置':'前置';
+  // Parse only the generated table. Never render Markdown or trust report labels.
+  function countReport(text){
+    if(text.length>8192)throw Error();
+    if(!text.trim())return {changes:[]};
+    const lines=text.trim().split(/\r?\n/);
+    const status=lines[2], pinned=status==="本次锁定的公开快照";
+    if(lines[0]!=="## 重点服务域名变化"||lines[1]||lines[3]||lines[4]!=="| 服务 | 新增 | 移除 |"||lines[5]!=="|---|---:|---:|"||
+        !pinned&&status!=="上游预览，服务目录及包含关系未变，本次未更新锁定快照"||
+        lines.length<9||lines.at(-2)||lines.at(-1)!=="仅统计完整域名和域名后缀。请单独核对个人例外、出口及 DNS。")throw Error();
+    const changes=lines.slice(6,-2).map(line=>{
+      const [,id,a,b]=line.match(/^\| (\S+) \| (\d+) \| (\d+) \|$/);
+      return {id,added:{count:+a,examples:[]},removed:{count:+b,examples:[]}};
+    });
+    return {changes,pinned};
+  }
   // Compare a local release preview without submitting router data.
   function sourceImpact(d){
     const show=(label,items)=>items.length?'<p><strong>'+label+' · '+items.length+'</strong><br>'+esc(items.join('、'))+'</p>':'';
     const valid=id=>typeof id==='string'&&/^[a-z0-9][a-z0-9_.@+!-]{0,95}$/.test(id)&&!Object.prototype.hasOwnProperty.call(Object.prototype,id);
-    function domains(x){
+    const current=id=>{
+      if(off(d,id)||d.general.rule_profile==='minimal'&&['youtube','netflix','spotify'].includes(id))return '不启用';
+      const picked=d.service_routes[id],target=picked||defaults(d)[id];
+      if(!target)return '未单独分流';
+      const dns=dnsLabel(d,{target});
+      return (picked?'已指定':'默认规则')+' · '+ruleTargetText(d,target)+(dns?' · DNS '+dns:'');
+    };
+    // A GEOSITE reference is known from the draft. Only explicit domain samples
+    // can suggest a domain overlap. Neither proves which rule will win.
+    const refs=new Map();
+    d.custom_rules.forEach((r,i)=>{
+      if(!r.disabled&&r.type==='GEOSITE'){
+        const key=r.value.toLowerCase();
+        if(!refs.has(key))refs.set(key,[]);
+        refs.get(key).push('#'+(i+1)+' → '+routeText(d,r)+' · '+rulePosition(d,r));
+      }
+    });
+    function domains(x,counts){
       const rows=x.changes,seen=new Set();
-      if(!Array.isArray(rows)||!rows.length||rows.length>32||[x.before,x.after].some(h=>typeof h!=='string'||!/^[a-f0-9]{64}$/.test(h)))throw Error();
-      const hint='仅对照当前草稿和域名示例，不代表最终匹配结果。';
-      return '<p>'+hint+'</p>'+rows.map(({id,added,removed})=>{
+      if(!Array.isArray(rows)||rows.length>32||!counts&&[x.before,x.after].some(h=>typeof h!=='string'||!/^[a-f0-9]{64}$/.test(h)))throw Error();
+      const html=rows.map(({id,added,removed})=>{
         if(!valid(id)||seen.has(id))throw Error();
         seen.add(id);
         const sample=({examples,count})=>{
@@ -763,22 +797,28 @@
           return examples;
         };
         const a=sample(added),b=sample(removed),all=a.concat(b);
-        if(new Set(all).size!==all.length)throw Error();
-        const disabled=off(d,id)||d.general.rule_profile==='minimal'&&['youtube','netflix','spotify'].includes(id);
-        const target=d.service_routes[id]||defaults(d)[id];
-        const dest=disabled?'不启用':target?ruleTargetText(d,target)+' · DNS '+dnsLabel(d,{target}):'跟随默认';
+        if(new Set(all.map(s=>s.toLowerCase())).size!==all.length)throw Error();
+        if(!added.count&&!removed.count)return '';
+        if(!counts&&x.before===x.after)throw Error();
         const overlaps=[];
         d.custom_rules.forEach((r,i)=>{
-          if(r.disabled||!['DOMAIN','DOMAIN-SUFFIX'].includes(r.type))return;
+          if(!all.length||r.disabled||!['DOMAIN','DOMAIN-SUFFIX'].includes(r.type))return;
           const v=r.value.toLowerCase();
-          if(all.some(s=>{
+          const hit=s=>{
             const w=s.slice(1).toLowerCase();
             return w===v||s[0]==='.'&&v.endsWith('.'+w)||r.type==='DOMAIN-SUFFIX'&&w.endsWith('.'+v);
-          }))overlaps.push('#'+(i+1)+' → '+routeText(d,r));
+          };
+          const plus=a.some(hit),minus=b.some(hit);
+          if(plus||minus)overlaps.push([plus&&'新增',minus&&'移除','#'+(i+1)+' → '+routeText(d,r),rulePosition(d,r),
+            d.general.layered_rules&&dnsLabel(d,r)&&(r.dns_target?'独立 DNS':'DNS 跟随出口')].filter(Boolean).join(' · '));
         });
-        return '<details'+(overlaps.length?' open':'')+'><summary>'+esc(serviceName(id)+' → '+dest)+' · +'+added.count+' −'+removed.count+'</summary>'+
-          show('疑似重叠',overlaps)+show('新增',a)+show('移除',b)+'</details>';
+        const direct=refs.get(id)||[];
+        return '<details'+(direct.length||overlaps.length?' open':'')+'><summary>'+esc(serviceName(id)+' → '+current(id))+' · +'+added.count+' −'+removed.count+'</summary>'+
+          show('直接引用',direct)+show('疑似重叠',overlaps)+show('新增',a)+show('移除',b)+
+          (all.length<added.count+removed.count?'<p>未列出的域名无法核对个人例外</p>':'')+'</details>';
       }).join('');
+      return html?'<p>'+(counts?(x.pinned?'锁定快照':'上游预览')+' · 仅有数量，无法判断域名重叠':'仅对照当前草稿和域名示例')+
+        '，不代表最终匹配结果。</p>'+html:'暂无变化';
     }
     const name=id=>{
       const key=id==='telegram_ip'?'telegram':id.replace(/_domain$/,'');
@@ -791,7 +831,7 @@
     const live=a&&b?show('新增',diff(b,a))+show('不再列出',diff(a,b))+show('更新时间变化',Object.keys(b).filter(k=>Object.prototype.hasOwnProperty.call(a,k)&&b[k]!==a[k]).map(name)):'';
     openModal('更新影响','<div class="field-hint">本次登录首次读取与最近一次刷新对比。更新时间变化不代表匹配内容变化。</div>'+
       (live||'<p>'+(a&&b?'暂无变化':'状态不可用')+'</p>')+
-      '<label class="field"><span class="field-label">版本规则变更清单</span><input id="sourceFile" type="file" accept=".json"></label>'+
+      '<label class="field"><span class="field-label">版本规则变更清单 · JSON / MD</span><input id="sourceFile" type="file" accept=".json,.md"></label>'+
       '<div class="field-hint">仅本地预览，不修改自定义规则或出口。</div><div id="sourceResult" role="status"></div>',
       '<button class="btn" data-close>返回</button>');
     const file=$('sourceFile'),box=$('sourceResult');
@@ -799,12 +839,23 @@
       const f=file.files[0];if(!f)return;
       try{
         if(f.size>262144)throw Error();
-        const x=JSON.parse(await f.text());
+        const text=await f.text();
         if(file.files[0]!==f)return;
+        if(/\.md$/i.test(f.name)){box.innerHTML=domains(countReport(text),true);return;}
+        const x=JSON.parse(text);
         if(x.version===2){box.innerHTML=domains(x);return;}
         const list=k=>{
-          if(x.version!==1||!Array.isArray(x[k])||x[k].length>4096||x[k].some(id=>!valid(id)))throw Error();
-          return x[k].map(name);
+          if(x.version!==1||!Array.isArray(x[k])||x[k].length>4096||new Set(x[k]).size!==x[k].length)throw Error();
+          // Older family reports included the partial-coverage marker.
+          const names=x[k].map(id=>k==='related'&&typeof id==='string'?id.replace(/^!(?=[a-z0-9])/,''):id);
+          return [...new Set(names)].map(id=>{
+            if(k==='related'&&(id==='@ads'||id==='@domestic')){
+              const on=(!d.general.rule_profile||d.general.rule_profile==='standard')&&!off(d,id);
+              return (id==='@ads'?'基础广告拦截':'国内常用应用直连')+' · '+(on?'开启':'不启用');
+            }
+            if(!valid(id))throw Error();
+            return [serviceName(id),current(id),...(refs.get(id)||[])].join(' · ');
+          });
         };
         box.innerHTML=show('新增服务',list('added'))+show('移除服务',list('removed'))+show('包含关系变化',list('related'))||'暂无变化';
       }catch(_){if(file.files[0]===f)box.textContent='清单无效，请使用版本准备生成的文件';}
@@ -1282,10 +1333,11 @@
       return out;
     }
     if(only)return route(only);
-    function add(id,name,t,dns){
+    function add(id,name,t,dns,position,domain){
       if(dns&&dns===ruleTargetText(d,t))dns='跟随 · '+dns;
       const value=t?[...route(t),dns]:['不启用'];
-      entries.set(id,{name,value});
+      if(position)value.push(position);
+      entries.set(id,{name,value,domain});
     }
     for(const [id,name,def] of assignedServices(d)){
       const skip=off(d,id)||g.rule_profile==='minimal'&&['youtube','netflix','spotify'].includes(id);
@@ -1296,12 +1348,20 @@
       const b=g.business_parts||{},target=off(d,'@'+id)?'':b[id]||id==='downloads_extra'&&b.downloads||def;
       add('@'+id,name,target,dnsLabel(d,{target}));
     }
+    // The occurrence number prevents one rule silently replacing another.
+    // Compare positions locally. The Go compiler alone decides the first hit.
+    const counts=new Map();
     d.custom_rules.forEach((r,i)=>{
       if(r.disabled)return;
-      const dns=g.layered_rules&&['DOMAIN','DOMAIN-SUFFIX'].includes(r.type)?dnsLabel(d,r):'';
+      const key='#'+r.type+' '+r.value;
+      const nth=(counts.get(key)||0)+1;
+      counts.set(key,nth);
+      const domain=['DOMAIN','DOMAIN-SUFFIX'].includes(r.type);
+      const dns=g.layered_rules&&domain?dnsLabel(d,r):'';
       const fixed=dns&&r.dns_target;
       const path=fixed&&dns!=='国内解析'?route(r.dns_target).filter(Boolean).join(' · '):dns;
-      add('#'+r.type+' '+r.value,'自定义规则 #'+(i+1),r.target,fixed?'指定 · '+path:dns);
+      const level=rulePosition(d,r);
+      add(key+'\0'+nth,'自定义规则 #'+(i+1),r.target,fixed?'指定 · '+path:dns,level+' · #'+(i+1),domain&&i+1);
     });
     return entries;
   }
@@ -1313,6 +1373,7 @@
       const key=JSON.stringify([before,after]);
       if(!groups.has(key))groups.set(key,{names:[],ids:[],before,after});
       if(id[0]!=='#')groups.get(key).ids.push(id);
+      else if((y||x).domain)groups.get(key).domain=(y?1:-1)*(y||x).domain;
       groups.get(key).names.push((y||x).name);
     }
     return [...groups.values()];
@@ -1523,7 +1584,10 @@
             '<h2 class="card-title">上游订阅（' + d.subs.length + '/8）</h2>' +
             '<span class="pill ' + (pureSelf ? 'accent' : (d.subs.length === 1 ? 'accent' : 'green')) + '">' +
               (pureSelf ? '纯自建模式（无上游订阅）' : (d.subs.length === 1 ? '单订阅精简模式' : '多订阅主备模式')) + '</span></div>' +
-            '<div class="card-sub">外部代理订阅用作中转前置与断网兜底 · 订阅链接只写不回显</div></div>' +
+            '<div class="card-sub">外部代理订阅用作中转前置与断网兜底 · 订阅链接只写不回显</div>' +
+            (d.subs.length && (S.changedLinks.size || S.audit?.intent_drift) ?
+              '<div class="field-hint">配置待生效，立即更新仅刷新运行中的来源。' +
+              (S.changedLinks.size ? '' : '<button class="btn sm" id="applySaved">检查并生效</button>') + '</div>' : '') + '</div>' +
             '<div class="item-actions">' +
               (pureSelf ? '' : '<button type="button" class="btn ghost sm" id="btnPureSelf">切换为纯自建</button>') +
               '<button type="button" class="btn sm" id="btnAddSub"' + (d.subs.length >= 8 ? ' disabled' : '') + '>+ 添加订阅源</button>' +
@@ -1536,7 +1600,7 @@
                 const duplicate=sec.fp&&d.subs.find(x=>x.id!==ap.id&&secretOf(x.subscription_ref).fp===sec.fp);
                 return '<div class="item-row"><div class="sourceId"><div class="nameLine"><span translate="no">' + esc(ap.label) + '</span>' +
                   (d.sub_primary === ap.id ? '<span class="sourceBadge mainSource">主用</span>' : ap.role === 'fallback' ? '<span class="sourceBadge">备用</span>' : '') + '</div>' +
-                  '<div class="sourceMeta">' + esc(ROLE_ZH[ap.role] || ap.role) + ' · 优先级 ' + esc(ap.priority)+(duplicate?' · 疑似重复 · '+esc(duplicate.label):'') + '</div></div>' +
+                  '<div class="sourceMeta">' + esc(ROLE_ZH[ap.role] || ap.role) + ' · 优先级 ' + esc(ap.priority)+(S.changedLinks.has(ap.subscription_ref)?' · 链接待生效':'')+(duplicate?' · 疑似重复 · '+esc(duplicate.label):'') + '</div></div>' +
                   '<div class="' + (sec.configured ? 'sourceMore' : 'sourceAlert') + '">' +
                   '<div class="item-meta">' + (sec.configured ? '已配置' + (sec.host_masked ? ' · ' + esc(sec.host_masked) : '') + (sec.fp ? ' · #' + esc(sec.fp) : '') : '<span style="color:var(--red);">未配置订阅链接</span>') +
                   (ap.regions.length ? ' · 地区：' + esc(ap.regions.map(r => REGION_ZH[r] || r).join('/')) : '') + '</div>' +
@@ -1686,6 +1750,7 @@
     H.all('.btn-edit-node').forEach(b => b.addEventListener('click', () => openNode(b.dataset.id)));
     H.all('.btn-edit-use').forEach(b => b.addEventListener('click', () => openUse(b.dataset.k)));
     H.all('.btn-edit-ap').forEach(b => b.addEventListener('click', () => openEditSub(Number(b.dataset.idx))));
+    if ($('applySaved')) H.onClick('applySaved', () => {if(!subBusy()&&!S.submitting) H.openApplyModal();});
     H.all('.btn-sub-update').forEach(b => b.addEventListener('click', () => subUpdate(b.dataset.id)));
     if ($('btnOrder')) $('btnOrder').onclick=()=>switchOrder(d);
     if ($('btnInspect')) $('btnInspect').onclick = () => inspectRules(d);
@@ -2656,6 +2721,7 @@
             if (url) {
               await H.api.mutate('secret_set', { ref: ap.subscription_ref, type: 'url', value: url });
               if (!current()) return;
+              S.changedLinks = new Set(S.changedLinks).add(ap.subscription_ref);
               $('apUrl').value = '';
               if(S.subNotes)delete S.subNotes[ap.id];
               try { S.secrets = (await H.api.query('secret_list')).items || S.secrets; } catch (_) { /* keep */ }

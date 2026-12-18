@@ -30,11 +30,21 @@ func TestFlowEvidence(t *testing.T) {
 		{"defer", "", 0}, {"pressure", "", 0}, {"drop", "", 0}, {"inner", "", 0}, {"udp", "", 0}, {"foreign", "", 0},
 		{"large", "", 0}, {"incomplete", "", 0}, {"fast-front", "", 0}, {"smart", "", 0}, {"reorder", "", 0}, {"rollback", "", 0},
 		{"missed", "", 0}, {"replay", "stalled", 0}, {"duplicate-id", "", 0}, {"foreign-front", "", 0},
+		{"peer-switch", "checked", 1}, {"shared-switch", "checked", 1}, {"peer-gap", "", 0},
+		{"peer-idle", "", 0}, {"peer-pressure", "", 0}, {"peer-large", "", 0},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			idx, cfg := dependencyFixture()
 			idx.Weak = tc.mode == "weak"
-			if tc.mode != "shared" {
+			switching := strings.HasPrefix(tc.mode, "peer-") && tc.mode != "peer-pin" || tc.mode == "shared-switch"
+			peer, ref := "P", "pool"
+			if switching && tc.mode != "shared-switch" {
+				peer, ref = "other", "other"
+				idx.Pools[peer] = ref
+				idx.Members[ref] = []string{"y"}
+				cfg["hq_ip"].(map[string]any)["pools"] = []any{ref}
+			}
+			if tc.mode != "shared" && !switching {
 				delete(cfg, "hq_ip")
 			}
 			if tc.mode == "disabled" {
@@ -49,7 +59,7 @@ func TestFlowEvidence(t *testing.T) {
 					t.Fatal("reused DNS confirmation from a different first hop")
 				}
 			}
-			events := map[string]MediaEvent{"AI": {To: "pool:pool", At: 20}, "HQ_IP": {To: "pool:pool", At: 20}}
+			events := map[string]MediaEvent{"AI": {To: "pool:pool", At: 20}, "HQ_IP": {To: "pool:" + ref, At: 20}}
 			if tc.mode == "old-flow" {
 				events["AI"] = MediaEvent{To: "pool:pool", At: 33}
 			}
@@ -58,12 +68,19 @@ func TestFlowEvidence(t *testing.T) {
 			watch := FlowWatch{Ready: func() bool { return permit }}
 			var now int64
 			var tick, probes, snapshots, checks int
+			var closeOne func(string) bool
+			if switching {
+				closeOne = func(string) bool { t.Fatal("business connection closed"); return false }
+			}
 			read := func(path string) []byte {
 				switch path {
 				case "/proxies/A", "/proxies/H":
-					all := `["REJECT","P"]`
+					all, selected := `["REJECT","P"]`, "P"
 					if path == "/proxies/H" {
-						all = `["P","daily"]`
+						selected, all = peer, `["`+peer+`","daily"]`
+						if switching && tick == 1 {
+							selected = "daily"
+						}
 					}
 					pin := ""
 					if tc.mode == "pin" || tc.mode == "peer-pin" && tick == 2 && snapshots == 3 {
@@ -72,12 +89,15 @@ func TestFlowEvidence(t *testing.T) {
 					if tc.mode == "drop" && tick == 2 && snapshots == 3 {
 						permit = false
 					}
-					return []byte(fmt.Sprintf(`{"type":"Fallback","now":"P","alive":true,"fixed":%q,"all":%s}`, pin, all))
-				case "front-burst":
+					return []byte(fmt.Sprintf(`{"type":"Fallback","now":%q,"alive":true,"fixed":%q,"all":%s}`, selected, pin, all))
+				case "front-burst", "/connections":
+					if (path == "/connections") != (switching && tick > 0) {
+						t.Fatal("unexpected second or unscoped read", path)
+					}
 					snapshots++
 					up, down := 64*(tick+1), 32768
 					switch tc.mode {
-					case "idle":
+					case "idle", "peer-idle":
 						up = 64
 					case "bulk":
 						up *= 1024
@@ -97,12 +117,15 @@ func TestFlowEvidence(t *testing.T) {
 						return make([]byte, (32<<10)+1)
 					}
 					x := flowJSON("private-id", "A", up, down)
+					if tc.mode == "peer-large" && tick == 1 {
+						x += strings.Repeat(" ", 32<<10)
+					}
 					switch tc.mode {
 					case "duplicate-id":
 						x += "," + x
 					case "foreign-front":
 						x = strings.Replace(x, `"X"`, `"X~other"`, 1)
-					case "missed":
+					case "missed", "peer-gap":
 						if tick == 1 {
 							return nil
 						}
@@ -192,16 +215,19 @@ func TestFlowEvidence(t *testing.T) {
 				return nil
 			}
 			for tick = 0; tick < 3; tick++ {
+				if tc.mode == "peer-pressure" {
+					permit = tick != 1
+				}
 				now = 100 + 15*int64(tick)
 				if tc.mode == "rollback" && tick == 2 {
 					now = 80
 				}
-				ObserveMedia(idx, &watch, tc.mode == "defer", cfg, events, budget, now, read, nil)
+				ObserveMedia(idx, &watch, tc.mode == "defer", cfg, events, budget, now, read, closeOne)
 			}
 			if tc.mode == "rotating" && (watch.IncidentAt != 115 || watch.Incident != "checked") {
 				t.Fatal("lost evidence after retry", watch)
 			}
-			if probes != tc.probes || snapshots > 3 || len(budget) != 0 || events["AI"].To != "pool:pool" {
+			if probes != tc.probes || snapshots > 3 || switching && snapshots != 3 || len(budget) != 0 || events["AI"].To != "pool:pool" {
 				t.Fatal(probes, snapshots, events, budget)
 			}
 			if tc.mode == "replay" {

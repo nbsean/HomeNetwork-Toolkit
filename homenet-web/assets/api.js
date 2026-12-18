@@ -552,6 +552,7 @@
         const why = ({reload_request:'内核未接受重载请求',controller:'控制器未就绪',rule_provider:'规则集加载不完整',core_changed:'内核进程发生变化',policy_drift:'加载后的策略与预期不符',egress_dns:'日常出口或 DNS 检查失败'})[info.network_issue];
         s.result = {
           code: 'APPLY_FAILED_RESTORED', candidate: t.generation_id || '', restored_generation: at.restored_snapshot || '', network_state: info.network_state || 'unverified',
+          rollback_issue: info.rollback_issue,
           attribution: {
             stage: '应用配置', check: why || '生效检查',
             detail: info.source_issue || (at.egress_chain || []).join(' → ') || why || '未记录具体检查项',

@@ -55,8 +55,8 @@
     if(impact.size)out.push(['可能影响',[...impact].join('、')],['DNS 策略','DNS 跟随对应出口，单独指定的 DNS 保持原设置。']);
     return out;
   }
-  function flowRow({names,before,after},i){
-    const fields=['出口','前置 → 落地 / 成员','断联','DNS'];
+  function flowRow({names,before,after,domain},i,preview){
+    const fields=['出口','前置 → 落地 / 成员','断联','DNS','匹配位置'];
     const line=(k,v)=>'<div class="field-hint">'+k+' · '+esc(v||'—')+'</div>';
     return '<details class="field"'+(!i?' open':'')+'><summary>'+esc(names.join('、'))+'</summary>'+
       fields.map((label,j)=>{
@@ -64,16 +64,43 @@
         if(!a&&!b||!j&&a===b&&a===names.join('、'))return '';
         if(a===b)return line(label,a);
         return '<div class="item-row"><div class="item-main"><strong>'+label+'</strong>'+line('原来',a)+line('草稿',b)+'</div></div>';
-      }).join('')+'</details>';
+      }).join('')+(preview&&domain&&H.hasCap('network_review')?
+        '<button class="btn sm" data-hit="'+domain+'">核对域名首条命中</button><div role="status"></div>':'')+'</details>';
   }
-  const renderRows=lines=>lines.map(([k,v])=>Array.isArray(v)?'<h3>'+k+'</h3>'+v.map(flowRow).join(''):row(k,v)).join('');
+  const renderRows=(lines,preview=false)=>lines.map(([k,v])=>Array.isArray(v)?'<h3>'+k+'</h3>'+v.map((x,i)=>flowRow(x,i,preview)).join(''):row(k,v)).join('');
   H.recordChanges=(a,d)=>{
     const rows=changes(a,d);
     if(rows.length)S.changeLog=[{at:new Date().toLocaleString(),rows},...(S.changeLog||[])].slice(0,5);
   };
-  H.previewChanges=()=>openModal('变更预览',renderRows(changes(S.saved,S.draft))+
+  H.previewChanges=()=>{
+    const {saved,draft}=S;
+    openModal('变更预览',renderRows(changes(saved,draft),true)+
     '<p class="field-hint">对比本页草稿与已保存配置，最终影响以预检为准。</p>',
-    '<button class="btn" data-close>返回</button>');
+    '<button class="btn" data-close>返回</button>',()=>{
+      // On demand only. Domain suffixes use their base name, never a wildcard.
+      // Compare these exact two documents, not a later saved generation.
+      for(const btn of H.all('#modalBody [data-hit]'))btn.onclick=async()=>{
+        const pos=Number(btn.dataset.hit),out=btn.nextElementSibling;
+        const rule=(pos>0?draft:saved).custom_rules[Math.abs(pos)-1];
+        const label=rule.type==='DOMAIN-SUFFIX'?'仅核对此后缀本身':'仅核对此域名';
+        const inspect=async d=>{
+          if(saved!==S.saved||draft!==S.draft)throw Error();
+          const {preview:p}=await H.api.review(rule.value,d);
+          return [p.index?'#'+p.index:p.service||p.kind||'未知',target(d,p.target),'DNS '+target(d,p.dns),p.partial?'结果仅供参考':''].filter(Boolean).join(' · ');
+        };
+        btn.disabled=true;
+        out.textContent='正在核对规则顺序和本地缓存…';
+        try{
+          const a=await inspect(saved);
+          if(!out.isConnected)return;
+          const b=await inspect(draft);
+          if(saved!==S.saved||draft!==S.draft)throw Error();
+          out.innerHTML='<div class="field-hint">'+label+'</div>'+row('原来',a)+row('草稿',b);
+        }catch(e){out.textContent=e.code==='E_BUSY'?window.HomeNetMessages.ERR_ZH.E_BUSY:'无法核对，请重新打开预览';}
+        finally{btn.disabled=false;}
+      }
+    });
+  };
   H.recentChanges=()=>openModal('保存记录',
     '<p class="field-hint">仅本次登录，最近五次保存。生效状态请查看概览。</p>'+
     (S.changeLog||[]).map(x=>'<details><summary>'+esc(x.at)+'</summary>'+renderRows(x.rows)+'</details>').join('')+

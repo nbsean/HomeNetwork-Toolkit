@@ -467,14 +467,24 @@
     target.textContent = '正在检查环境…';
     try {
       const v = await manage('diagnose', p.device, {peer:p.peer});
-      const kind = ({direct:'直连',proxy:'策略节点',mixed:'直连和策略节点',idle:'暂无活跃回包'})[v.exit] || '未知';
+      const kind = ({__proto__:null,direct:'直连',proxy:'策略节点',mixed:'直连和策略节点',idle:'暂无活跃回包'})[v.exit] || '未知';
+      const offload=({__proto__:null,hardware:'硬件卸载',software:'软件卸载',off:'已关闭'})[v.offload];
+      const traffic=({__proto__:null,bidirectional:'同一连接有收发',sent:'仅观察到发送',return:'观察到回包',idle:'暂无活动记录'})[v.traffic];
+      const counts=Number.isInteger(v.grants)&&Number.isInteger(v.paused);
+      const auth=v.authorization==='replaced'?'设备身份已变更':!counts?'未知':
+        !v.grants&&!v.paused?'仅上网':'已核验 '+v.grants+' · 已暂停 '+v.paused;
+      const risk=v.offload==='hardware'||v.offload==='software';
       const hint=!v.isolated?accessHints[v.detail]||'请检查专用防火墙区域。':!v.verified?'接管规则待复核，请检查接口及分流服务。':
         !v.dns?'请检查 DNS 的 TCP 和 UDP 监听。':v.handshake<0?'客户端尚未握手，请检查隧道连接。':'';
       target.innerHTML = (hint?'<p class="notice amber">'+hint+'</p>':'')+'<div class="item-meta">最近握手 · ' + (v.handshake >= 0 ? Math.round(v.handshake) + ' s' : '暂无记录') +
         '<br>DNS 双协议监听 · ' + (v.dns ? '已核验' : '待检查') + '<br>DNS 接管与管理口隔离 · ' + (v.verified ? '规则已核验' : '待检查') +
         '<br>基础隔离区域 · ' + (v.isolated ? '已核验' : '待检查') +
         '<br>当前回包出口 · ' + kind+
-        (v.grants!=null?'<br>内网授权 · '+Number(v.grants)+' · 已暂停 '+Number(v.paused):'') + '</div><div class="field-hint">仅显示当前活动连接。规则核验不代表端到端连通。</div>';
+        '<br>连接收发 · '+(traffic||'未知')+
+        '<br>内网授权 · '+auth+
+        '<br>转发配置 · '+(offload||'未知')+'</div><div class="field-hint">'+
+        (risk?'已配置转发卸载，撤权后请复核已有连接。':'')+
+        '仅显示当前活动连接。规则核验不代表端到端连通。</div>';
     } catch (_) { target.textContent = '读取失败，请刷新重试'; }
   }
 

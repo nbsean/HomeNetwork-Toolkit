@@ -60,7 +60,7 @@ func (e *Engine) SubUpdate(ctx context.Context, sub string) (int, SubUpdateState
 		return ExitErr, st
 	}
 	before, members := e.subFind(ctx, id.Cfg, sub)
-	if before == nil {
+	if !members.Present() {
 		e.Warn("[sub-update] 运行中的配置里没有订阅 " + sub + "：未更新（先检查并生效）")
 		st.Reason = "unknown_sub"
 		return ExitErr, st
@@ -77,25 +77,26 @@ func (e *Engine) SubUpdate(ctx context.Context, sub string) (int, SubUpdateState
 		st.Reason = "download_failed"
 		st.Diagnostic = subDiagnostic(raw, code, timeout)
 		e.Warn("[sub-update] 订阅更新失败，未自动重试")
-	} else if st.After != nil && st.After.Nodes == 0 && compared {
+	} else if st.After == nil {
+		st.Reason, st.Diagnostic = "readback_failed", "unverified"
+		e.Warn("[sub-update] 已请求更新，未能核对当前节点")
+	} else if st.After.Nodes == 0 {
 		st.Reason, st.Diagnostic = "download_failed", "empty"
 		e.Warn("[sub-update] 更新后未发现节点")
-	} else {
-		st.Result = RefreshOK
-		e.Log("[sub-update] 订阅已更新")
 	}
 	after, tok2 := e.settleSample(ctx)
 	st.PIDSame = tok2 == "" && after.PID == id.PID && after.Ticks == id.Ticks
 	if !st.PIDSame {
 		e.Warn("[sub-update] 更新后代理内核进程变化或不可见（PID " + id.PID + " -> " + after.PID + "）")
+		st.Reason = "core_changed"
+		st.After = nil
 	}
-	st.Retained = st.PIDSame && st.Result != RefreshOK && compared && before.Nodes > 0 && added == 0 && removed == 0
-	if st.Result != RefreshOK || !st.PIDSame {
-		if st.Reason == "" {
-			st.Reason = "core_changed"
-		}
+	if st.Reason != "" {
+		st.Retained = st.PIDSame && before != nil && compared && before.Nodes > 0 && added == 0 && removed == 0
 		return ExitErr, st
 	}
+	st.Result = RefreshOK
+	e.Log("[sub-update] 订阅已更新")
 	st.Added, st.Removed, st.Compared = added, removed, compared
 	return ExitOK, st
 }

@@ -182,7 +182,7 @@ func ProbeDNSFamily(idx compiler.ReviewIndex, q string, v6 bool, get func(string
 	}
 	// Custom exits have no manual reconnect RPC.
 	key := chosen.path.Group
-	if chosen.via != "" && (MediaTarget(key) || sensitiveTarget(key)) && chosen.stale(currentExit(&idx, key, nil, get)) {
+	if chosen.via != "" && (MediaTarget(key) || sensitiveTarget(key)) && chosen.stale(currentExit(&idx, key, nil, nil, get)) {
 		res["stale_group"] = key
 	}
 	return res
@@ -195,13 +195,14 @@ func knownDNSExit(idx *compiler.ReviewIndex, key, name string) bool {
 type dnsSelection struct {
 	member string
 	legacy bool
+	order  []string
 }
 
 func (c *dnsCounter) stale(now dnsSelection) bool {
 	return now.member != "" && c.via != "" && c.via != now.member && (!now.legacy || c.path.Fallback)
 }
 
-func currentExit(idx *compiler.ReviewIndex, group string, order []string, get func(string) []byte) dnsSelection {
+func currentExit(idx *compiler.ReviewIndex, group string, order []string, cfg map[string]any, get func(string) []byte) dnsSelection {
 	if !sensitiveTarget(group) && !MediaTarget(group) && !slices.Contains(idx.FastExits, group) {
 		return dnsSelection{}
 	}
@@ -209,29 +210,52 @@ func currentExit(idx *compiler.ReviewIndex, group string, order []string, get fu
 		if key != group {
 			continue
 		}
+		// Keep the potentially large probe history out of this narrow read.
 		var x struct {
 			Now, Type, Fixed string
 			Alive            bool
 			All              []string
 		}
 		if readProxy(get, name, &x) != nil || x.Fixed != "" || len(order) > 0 && !slices.Equal(x.All, order) ||
-			len(x.All) > 0 && !slices.Contains(x.All, x.Now) {
+			x.All != nil && !slices.Contains(x.All, x.Now) {
 			break
 		}
 		if strings.HasPrefix(group, "exit:") && (len(order) == 0 || !slices.Equal(order, idx.FlowParents[name])) {
 			break
+		}
+		// Manual requests must match the applied policy before reading any
+		// connections. The worker already validated this exact order.
+		if cfg != nil {
+			sensitive := sensitiveTarget(group)
+			if len(x.All) > 0 {
+				p := proxyStats{Type: x.Type, Now: x.Now, All: x.All}
+				if mediaOrder(idx, &p, cfg, sensitive) == nil {
+					break
+				}
+			} else {
+				// Legacy controllers lack an order. Still require membership
+				// in this exact policy or its configured terminal action.
+				ref := mediaRef(idx, x.Now)
+				if sensitive {
+					ref = idx.Pools[x.Now]
+				}
+				if !slices.Contains(mediaMembers(cfg, sensitive), any(ref)) &&
+					!(x.Now == "REJECT" && cfg["fail_closed"] == true || dailyTarget(idx, x.Now) && cfg["fail_closed"] == false) {
+					break
+				}
+			}
 		}
 		// A legacy status without the selector order can only confirm the original
 		// daily-to-pool handoff. Never extend that exception to new paths.
 		fallback := strings.EqualFold(x.Type, "Fallback")
 		if sensitiveTarget(group) && len(x.All) == 0 {
 			if (fallback || x.Type == "") && x.Alive && idx.Pools[x.Now] != "" {
-				return dnsSelection{x.Now, true}
+				return dnsSelection{member: x.Now, legacy: true}
 			}
 			break
 		}
 		if fallback && (x.Now == "REJECT" || x.Alive && knownDNSExit(idx, group, x.Now)) {
-			return dnsSelection{member: x.Now}
+			return dnsSelection{member: x.Now, order: x.All}
 		}
 		break
 	}
@@ -242,8 +266,11 @@ var dnsID = regexp.MustCompile("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{
 
 // Recheck the group's choice before closing stale internal DoH transports.
 // Never accept connection IDs over RPC.
-func ReconnectDNS(idx compiler.ReviewIndex, group string, get func(string) []byte, closeOne func(string) bool) (int, bool) {
-	n, ok := reconnect(idx, group, "", get, closeOne, nil)
+func ReconnectDNS(idx compiler.ReviewIndex, group string, cfg map[string]any, get func(string) []byte, closeOne func(string) bool) (int, bool) {
+	if len(mediaMembers(cfg, sensitiveTarget(group))) == 0 {
+		return 0, false
+	}
+	n, ok := reconnect(idx, group, "", get, closeOne, nil, cfg)
 	return n, ok && n > 0
 }
 
@@ -252,13 +279,22 @@ func ReconnectDNS(idx compiler.ReviewIndex, group string, get func(string) []byt
 type dnsSnapshot struct {
 	loaded bool
 	rows   map[string]dnsCounter
+	// Only the media worker can reuse a bounded response for passive
+	// observation. Neither the raw table nor its connection IDs survive it.
+	ready func() bool
+	burst []byte
 }
 
 // Both cleanup paths require a complete local read, a validated controller
 // ID and data in both directions. Each caller must still recheck selection.
 func (s *dnsSnapshot) ids(idx *compiler.ReviewIndex, get func(string) []byte, match func(dnsCounter) bool) ([]string, bool) {
 	if !s.loaded {
-		s.rows = dnsCounters(idx, get("/connections"))
+		capture := s.ready != nil && s.ready()
+		raw := get("/connections")
+		s.rows = dnsCounters(idx, raw)
+		if capture && s.rows != nil && len(raw) <= 32<<10 {
+			s.burst = raw
+		}
 		s.loaded = true
 	}
 	var ids []string
@@ -270,8 +306,8 @@ func (s *dnsSnapshot) ids(idx *compiler.ReviewIndex, get func(string) []byte, ma
 	return ids, s.rows != nil
 }
 
-func reconnect(idx compiler.ReviewIndex, group, expected string, get func(string) []byte, closeOne func(string) bool, snapshot *dnsSnapshot, order ...string) (int, bool) {
-	now := currentExit(&idx, group, order, get)
+func reconnect(idx compiler.ReviewIndex, group, expected string, get func(string) []byte, closeOne func(string) bool, snapshot *dnsSnapshot, cfg map[string]any, order ...string) (int, bool) {
+	now := currentExit(&idx, group, order, cfg, get)
 	if now.member == "" || expected != "" && now.member != expected {
 		return 0, false
 	}
@@ -281,7 +317,11 @@ func reconnect(idx compiler.ReviewIndex, group, expected string, get func(string
 	ids, ok := snapshot.ids(&idx, get, func(c dnsCounter) bool {
 		return c.path.Group == group && c.stale(now)
 	})
-	if !ok || currentExit(&idx, group, order, get) != now {
+	if !ok {
+		return 0, false
+	}
+	after := currentExit(&idx, group, now.order, nil, get)
+	if after.member != now.member || after.legacy != now.legacy || len(after.order) != len(now.order) {
 		return 0, false
 	}
 	return closeDNS(ids, closeOne)

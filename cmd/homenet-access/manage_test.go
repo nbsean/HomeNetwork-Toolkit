@@ -29,6 +29,58 @@ func TestWizardZone(t *testing.T) {
 		t.Fatal("shared zone")
 	}
 }
+
+func TestConfiguredFlowOffload(t *testing.T) {
+	d := section{".type": "defaults"}
+	rows := map[string]section{"defaults": d, "wg": {".type": "zone", "flow_offloading": "1"}}
+	if offload(nil) != "unknown" || offload(rows) != "unknown" {
+		t.Fatal("missing setting interpreted as disabled")
+	}
+	for _, tc := range []struct{ sw, hw, want string }{
+		{"1", "1", "hardware"}, {"1", "0", "software"}, {"0", "0", "off"},
+		{"0", "1", "unknown"}, {"?", "0", "unknown"}, {"1", "?", "unknown"},
+	} {
+		d["flow_offloading"], d["flow_offloading_hw"] = tc.sw, tc.hw
+		if offload(rows) != tc.want {
+			t.Error("unexpected offload mode", tc)
+		}
+	}
+	delete(d, "flow_offloading_hw")
+	if offload(rows) != "software" {
+		t.Fatal("software without hardware option")
+	}
+	rows["other"] = section{".type": "defaults", "flow_offloading": "1"}
+	if offload(rows) != "unknown" {
+		t.Fatal("ambiguous defaults")
+	}
+}
+
+func TestOnlyVerifiedGrantsAreReported(t *testing.T) {
+	const h = "10.1.0.2"
+	p := profile{Clients: map[string]grant{h: {Identity: "client"}}}
+	l := link{Peers: map[string]string{h: "client"}}
+	out := map[string]any{}
+	if authorization(out, p, l, h, view{}) != "unknown" || len(out) != 0 {
+		t.Fatal("unverified rules")
+	}
+	v := view{Clients: map[string][]string{h: {}}, Suspended: map[string][]string{}}
+	if authorization(out, p, l, h, v) != "none" || out["grants"] != 0 || out["paused"] != 0 {
+		t.Fatal("no LAN networks")
+	}
+	v.Suspended[h] = []string{"192.168.2.1/32"}
+	if authorization(out, p, l, h, v) != "paused" || out["paused"] != 1 {
+		t.Fatal("paused binding")
+	}
+	v.Clients[h] = []string{"192.168.2.2/32"}
+	if authorization(out, p, l, h, v) != "active" || out["paused"] != 1 || out["grants"] != 1 || len(out) != 2 {
+		t.Fatal("mixed grant counts")
+	}
+	l.Peers[h] = "new-client"
+	out = map[string]any{}
+	if authorization(out, p, l, h, v) != "replaced" || len(out) != 0 {
+		t.Fatal("replacement inherited grants")
+	}
+}
 func TestAccessFailureIsBounded(t *testing.T) {
 	z := section{".type": "zone", "name": "solo", "device": "wg0", "input": "DROP", "forward": "REJECT"}
 	for _, c := range []struct {

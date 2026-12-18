@@ -118,6 +118,11 @@ func (e *Engine) hotApply(ctx context.Context, h *hotState) int {
 	}
 	logStart, _ := os.Lstat("/tmp/openclash.log")
 	defer e.sourceWarnings(logStart)
+	// Prepare the rollback point before touching the controller. Reuse the
+	// same marker as a restart so disk pressure cannot strand an older last.
+	if snap != "" && writeMarker(e.backup("pending"), filepath.Base(snap)) != nil {
+		return e.fail("热重载前无法登记回滚点，未修改现网")
+	}
 	sent := e.ctlReload(ctx, h.running, h.loaded)
 	valid := sent && e.hotSettled(ctx, h, true)
 	if valid && !e.recoverNetwork(ctx, h, h.next) {
@@ -138,19 +143,25 @@ func (e *Engine) hotApply(ctx context.Context, h *hotState) int {
 			return ExitRestoreF
 		}
 		e.recoverNetwork(ctx, h, h.prev)
+		if snap != "" {
+			e.finishMarkers("")
+		}
 		e.RecoveryReason = ReasonHotReverted
 		return ExitRestored
 	}
 	// keep the reloaded text as the running copy and publish the source, so a
 	// later OpenClash restart regenerates the same configuration
 	if platform.WritePrivateIfChanged(h.running, h.next) != nil || !e.promoteV4() {
+		e.PersistenceIssue = "write"
 		e.Warn("热重载已生效，但写回配置文件失败；下次重启 OpenClash 前请重新执行生效")
+		if snap != "" {
+			e.finishMarkers("")
+		}
 	} else {
 		e.v4Commit()
 		if snap != "" {
-			if writeMarker(e.backup("last"), filepath.Base(snap)) != nil {
-				e.Warn("热重载成功，但上次快照标记写入失败，请手动选择快照 " + filepath.Base(snap))
-			} else {
+			e.finishMarkers(filepath.Base(snap))
+			if e.RollbackIssue == "" {
 				e.prune(e.Env.KeepSnapshots)
 			}
 		}
@@ -160,7 +171,10 @@ func (e *Engine) hotApply(ctx context.Context, h *hotState) int {
 	// v2.4.0: the caches the reloaded core runs on (nil on any error: no copy)
 	nodes := runtime.SubNodeCounts(e.ctlBody(ctx, h.running, "/providers/proxies"))
 	e.providerWarnings(nodes)
-	e.saveLKG(nodes)
+	// Preserve the last committed provider backup on a partial publish.
+	if e.PersistenceIssue == "" || e.PersistenceIssue == "cleanup" {
+		e.saveLKG(nodes)
+	}
 	return ExitOK
 }
 

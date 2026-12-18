@@ -59,7 +59,7 @@ func (e *Engine) protectedRefs() map[string]bool {
 
 // txStateSnapshot ports _read_tx_state_snapshot + `tr -d` ("" on error).
 func (e *Engine) txStateSnapshot() string {
-	b, err := os.ReadFile(e.backup("tx-state.json"))
+	b, err := platform.ReadRegularFile(e.backup("tx-state.json"), 4096)
 	if err != nil {
 		return ""
 	}
