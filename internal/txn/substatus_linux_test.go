@@ -116,8 +116,73 @@ func TestSubUpdatePIDChangeIsFailure(t *testing.T) {
 	c := &subCtl{put: "204", nodes: 3}
 	e, _ := subEngine(t, c, []string{"4242", "5555"})
 	code, st := e.SubUpdate(context.Background(), "s1")
-	if code == ExitOK || st.PIDSame {
+	if code == ExitOK || st.PIDSame || st.Result == RefreshOK {
 		t.Fatalf("pid change not reported: %+v", st)
+	}
+}
+
+func TestAcceptedSubscriptionNeedsReadback(t *testing.T) {
+	for _, tc := range []struct{ mode, want string }{
+		{"missing", "unverified"}, {"timeout", "unverified"}, {"empty", "empty"},
+		{"null", "unverified"}, {"mixed", "unverified"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			c := &subCtl{put: "204", nodes: 1}
+			e, _ := subEngine(t, c, nil)
+			puts := 0
+			e.Ctl = func(method, path, data string) string {
+				if method == "PUT" {
+					puts++
+					return "\n204"
+				}
+				if path == "/providers/proxies" {
+					if puts == 0 {
+						return strings.Replace(c.call(method, path, data), `"name":"x"`, `"name":""`, 1)
+					}
+					switch tc.mode {
+					case "missing":
+						return "{\"providers\":{}}\n200"
+					case "timeout":
+						return "\n000"
+					case "null":
+						return `{"providers":{"sub_s1":{"proxies":[null]}}}` + "\n200"
+					case "mixed":
+						return `{"providers":{"sub_s1":{"proxies":[{"name":"x"},{"alive":true}]}}}` + "\n200"
+					}
+					c.nodes = 0
+				}
+				return c.call(method, path, data)
+			}
+			code, st := e.SubUpdate(context.Background(), "s1")
+			if code == ExitOK || st.Result == RefreshOK || st.Diagnostic != tc.want || st.Retained || st.Compared || puts != 1 ||
+				tc.want == "unverified" && (st.Reason != "readback_failed" || st.After != nil) {
+				t.Fatalf("code=%d result=%+v PUTs=%d", code, st, puts)
+			}
+		})
+	}
+}
+
+func TestRefreshRepairsUnknownMembersOnLegacyCore(t *testing.T) {
+	c := &subCtl{put: "204", nodes: 1}
+	e, _ := subEngine(t, c, nil)
+	puts := 0
+	e.Ctl = func(method, path, data string) string {
+		if method == "PUT" {
+			puts++
+			return "\n204"
+		}
+		if path == "/providers/proxies" {
+			if puts == 0 {
+				return `{"providers":{"sub_s1":{"proxies":[{}]}}}` + "\n200"
+			}
+			return `{"providers":{"sub_s1":{"proxies":[{"name":"legacy"}]}}}` + "\n200"
+		}
+		return c.call(method, path, data)
+	}
+	code, st := e.SubUpdate(context.Background(), "s1")
+	if code != ExitOK || st.Result != RefreshOK || st.After == nil || st.After.Nodes != 1 || st.After.Unknown != 1 ||
+		st.Compared || st.Retained || puts != 1 {
+		t.Fatalf("code=%d result=%+v PUTs=%d", code, st, puts)
 	}
 }
 

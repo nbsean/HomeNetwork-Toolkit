@@ -590,6 +590,13 @@ grep -qx verified "$dir/phase"
 sh "$installer" "$@" > "$work/log" 2>&1
 [ "$(grep -c '^installed$' "$work/events")" = 1 ]
 grep -q 'already installed' "$work/log"
+# Same-version target and resume must check absent hooks as well as files.
+hook="$work/root/usr/lib/opkg/info/homenet.postinst"
+echo unexpected > "$hook"
+if sh "$installer" "$@" > "$work/log" 2>&1; then echo "accepted unexpected hook";exit 1;fi
+grep -q 'different installed files' "$work/log"
+expect_refusal --offline "$work/assets" "$targetpin"
+rm "$hook"
 no_network
 echo 'offline preparation, interrupted resume and idempotent recheck passed'
 

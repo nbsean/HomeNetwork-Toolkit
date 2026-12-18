@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "..", "vps", "node-manager.sh")
@@ -15,6 +17,7 @@ FX = os.path.join(HERE, "fixtures", "docker-key")
 class DockerKeyTest(unittest.TestCase):
     def check(self, path: str) -> subprocess.CompletedProcess:
         root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
         env = dict(os.environ, HOMENET_DEPLOY_ROOT=root, HOMENET_NODES_FAKE="1", HOMENET_NODES_CHECK_KEY=path)
         return subprocess.run(["sh", SCRIPT, "list", "--vps-id", "1"], env=env, capture_output=True, text=True, timeout=60)
 
@@ -42,10 +45,11 @@ class DockerKeyTest(unittest.TestCase):
     def _tmp(self, data: bytes) -> str:
         with tempfile.NamedTemporaryFile("wb", suffix=".asc", delete=False) as f:
             f.write(data)
+        self.addCleanup(os.unlink, f.name)
         return f.name
 
     def _read(self, name: str) -> bytes:
-        return open(os.path.join(FX, name), "rb").read()
+        return Path(FX, name).read_bytes()
 
     def test_second_armor_block_refused(self) -> None:
         """cat docker.asc other.asc: gpg / apt load both blocks"""
@@ -76,7 +80,7 @@ class DockerKeyTest(unittest.TestCase):
         self.assertEqual(self.check(self._tmp(b"\n\n" + d.replace(b"\n", b"\r\n") + b"\n\n")).returncode, 0)
 
     def test_install_path_checks_before_trusting(self) -> None:
-        src = open(SCRIPT).read()
+        src = Path(SCRIPT).read_text(encoding="utf-8")
         i = src.index("def ensure_docker():")
         body = src[i:src.index("\ndef ", i + 10)]
         self.assertLess(body.index("key_file_fpr("), body.index("os.replace(key + \".new\", key)"))

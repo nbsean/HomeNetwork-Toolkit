@@ -102,7 +102,8 @@ func TestDNSObservedAndReconnect(t *testing.T) {
 			t.Fatal("leak")
 		}
 	}
-	if count, ok := ReconnectDNS(idx, "AI", get, func(s string) bool { return s == id }); !ok || count != 1 {
+	cfg := map[string]any{"pools": []any{"pool"}, "fail_closed": false}
+	if count, ok := ReconnectDNS(idx, "AI", cfg, get, func(s string) bool { return s == id }); !ok || count != 1 {
 		t.Fatal("valid reconnect")
 	}
 	before = strings.ReplaceAll(strings.ReplaceAll(item, "110,", "100,"), "50}", "20}")
@@ -121,13 +122,13 @@ func TestDNSObservedAndReconnect(t *testing.T) {
 	deny := func(string) bool { t.Fatal("closed unrelated connection"); return false }
 	for _, v := range []string{strings.Replace(item, "Inner", "HTTP", 1), strings.Replace(item, "1.1.1.1", "192.0.2.1", 1), strings.Replace(item, id, "../bad", 1), strings.Replace(item, "backup", "guard", 1), strings.Replace(item, "Proxies", "landing", 1), strings.Replace(item, `"Proxies"`, `"Proxies","landing"`, 1)} {
 		after = v
-		if _, ok := ReconnectDNS(idx, "AI", get, deny); ok {
+		if _, ok := ReconnectDNS(idx, "AI", cfg, get, deny); ok {
 			t.Fatal("unsafe reconnect")
 		}
 	}
 	after = item
 	group = `{"alive":true,"now":"Proxies"}`
-	if _, ok := ReconnectDNS(idx, "AI", get, deny); ok {
+	if _, ok := ReconnectDNS(idx, "AI", cfg, get, deny); ok {
 		t.Fatal("still in fallback")
 	}
 }
@@ -211,9 +212,11 @@ func TestMediaDNSReconnect(t *testing.T) {
 	if x["stale_group"] != "YOUTUBE" {
 		t.Fatal(x)
 	}
+	cfg := map[string]any{"members": []any{"pool:p", "sub:a:JP"}}
 	for _, now := range []string{"pool", "Proxies", "REJECT", "jp", "unknown"} {
+		cfg["fail_closed"] = now == "REJECT"
 		group = `{"type":"Fallback","alive":true,"now":"` + now + `"}`
-		n, ok := ReconnectDNS(idx, "YOUTUBE", get, func(s string) bool { return s == id })
+		n, ok := ReconnectDNS(idx, "YOUTUBE", cfg, get, func(s string) bool { return s == id })
 		if ok != (now != "jp" && now != "unknown") || ok != (n == 1) {
 			t.Fatal(now, n, ok)
 		}
@@ -221,11 +224,11 @@ func TestMediaDNSReconnect(t *testing.T) {
 	group = `{"type":"Fallback","alive":false,"now":"REJECT"}`
 	deny := func(string) bool { t.Fatal("unrelated connection closed"); return false }
 	for _, rows = range []string{strings.Replace(row, "YouTube", "Netflix", 1), strings.Replace(row, "jp", "private", 1), strings.Replace(row, "Inner", "HTTP", 1)} {
-		ReconnectDNS(idx, "YOUTUBE", get, deny)
+		ReconnectDNS(idx, "YOUTUBE", cfg, get, deny)
 	}
 	rows = row
 	group = `{"type":"Selector","alive":true,"now":"pool"}`
-	ReconnectDNS(idx, "YOUTUBE", get, deny)
+	ReconnectDNS(idx, "YOUTUBE", cfg, get, deny)
 }
 
 func TestAutomaticMediaDNS(t *testing.T) {
@@ -311,11 +314,11 @@ func TestDNSBatches(t *testing.T) {
 		return true
 	}
 	for i, want := range []int{4, 4, 1} {
-		if n, ok := reconnect(idx, "YOUTUBE", "pool", get, closeOne, nil); n != want || ok != (i == 2) {
+		if n, ok := reconnect(idx, "YOUTUBE", "pool", get, closeOne, nil, nil); n != want || ok != (i == 2) {
 			t.Fatal(n, ok)
 		}
 		now = "jp"
-		if n, ok := reconnect(idx, "YOUTUBE", "pool", get, closeOne, nil); n != 0 || ok {
+		if n, ok := reconnect(idx, "YOUTUBE", "pool", get, closeOne, nil, nil); n != 0 || ok {
 			t.Fatal("stale choice")
 		}
 		now = "pool"

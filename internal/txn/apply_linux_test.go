@@ -39,6 +39,77 @@ func shaFile(t *testing.T, p string) string {
 	return string(b)
 }
 
+func TestApplyRollbackPointWarnings(t *testing.T) {
+	for _, tc := range []struct{ fault, issue string }{{"last", "snapshot"}, {"tx-state.json", "cleanup"}} {
+		t.Run(tc.fault, func(t *testing.T) {
+			b := newBox(t)
+			live := b.liveSHAs()
+			e, s := b.engine(true)
+			path := e.backup(tc.fault)
+			e.commitHook = func() {
+				if e.hasMarker(tc.fault) {
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Mkdir(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rc := e.Apply(context.Background())
+			e.Close()
+			if rc != ExitOK || e.RollbackIssue != tc.issue || !b.published() || strings.Contains(s.text(), "APPLIED:") {
+				t.Fatalf("code=%d warning=%q %s", rc, e.RollbackIssue, s.text())
+			}
+			if markerRef(e.backup("pending")) != e.tx.snapBase || shaFile(t, b.initLog) != "stop\nstart\n" {
+				t.Fatal("lost current rollback point or restarted the running service")
+			}
+			// Even after a storage repair exposes a stale last, the newer
+			// pending marker still pins exactly the snapshot we need.
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeMarker(e.backup("last"), "stale.tar.gz"); err != nil {
+				t.Fatal(err)
+			}
+			r, log := b.engine(true)
+			rc = r.Rollback(context.Background(), "")
+			r.Close()
+			if rc != ExitOK || r.RollbackIssue != "" || b.liveSHAs() != live || r.hasMarker("pending") || r.hasMarker("tx-state.json") {
+				t.Fatalf("failed to recover the latest snapshot: %s", log.text())
+			}
+			b.publish()
+			n, out := b.engine(true)
+			defer n.Close()
+			if n.Apply(context.Background()) != ExitOK || n.RollbackIssue != "" || markerRef(n.backup("last")) != n.tx.snapBase {
+				t.Fatal(out.text())
+			}
+		})
+	}
+}
+
+func TestRollbackCleanupWarning(t *testing.T) {
+	b := newBox(t)
+	e, s := b.engine(true)
+	defer e.Close()
+	live := b.liveSHAs()
+	if e.Apply(context.Background()) != ExitOK {
+		t.Fatal(s.text())
+	}
+	if err := os.Mkdir(e.backup("pending"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if rc := e.Rollback(context.Background(), ""); rc != ExitRestoreF || !b.published() {
+		t.Fatal("implicit rollback ignored a damaged pending marker")
+	}
+	if rc := e.Rollback(context.Background(), e.tx.snapBase); rc != ExitOK || e.RollbackIssue != "cleanup" || b.liveSHAs() != live {
+		t.Fatalf("manual restore result=%d issue=%q %s", rc, e.RollbackIssue, s.text())
+	}
+	if !e.hasMarker("pending") {
+		t.Fatal("removed an unexpected directory")
+	}
+}
+
 // Negative 1 + lock ①/③: concurrent apply loses with exit 1, zero state
 // change, even with _HOMENET_LOCK_HELD=1 and no flock binary on PATH.
 func TestConcurrentApplyLoserExit1ZeroChange(t *testing.T) {

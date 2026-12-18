@@ -2,35 +2,34 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
-	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 )
 
 type accessConnection struct {
-	Metadata struct{ SourceIP string }
-	Download uint64
-	Chains   []string
+	Metadata         struct{ SourceIP string }
+	Upload, Download uint64
+	Chains           []string
 }
 
-func connections(raw string) ([]accessConnection, bool) {
-	var data struct{ Connections json.RawMessage }
-	var entries []accessConnection
-	body, ok := strings.CutSuffix(raw, "\n200")
-	ok = ok && len(body) <= 2<<20 && json.Unmarshal([]byte(body), &data) == nil && json.Unmarshal(data.Connections, &entries) == nil
-	return entries, ok
+func readController(raw []byte, to any) bool {
+	body, ok := bytes.CutSuffix(raw, []byte("\n200"))
+	return ok && len(body) <= 2<<20 && json.Unmarshal(body, to) == nil
 }
 
 // Classify returning connections only. No histories, destinations, hostnames,
 // proxy names or raw controller data are returned.
-func peerExit(h string) string {
+func peerExit(h string) (string, string) {
 	ep, reason := policy.ResolveEndpoints("/etc/openclash/HomeNet-v4.yaml")
 	if reason != "" || (ep.CtrlConnectHost != "127.0.0.1" && ep.CtrlConnectHost != "::1") {
-		return "unknown"
+		return "unknown", "unknown"
 	}
 	host := "127.0.0.1"
 	if ep.CtrlConnectHost == "::1" {
@@ -38,53 +37,79 @@ func peerExit(h string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	fetch := func(path string) string {
+	fetch := func(path string) []byte {
+		// Optional, local-only evidence. Keep the same floor as network
+		// review and recheck it before the optional second controller read.
+		_, avail, ok := (platform.Config{MeminfoPath: "/proc/meminfo"}).Meminfo()
+		kb, err := strconv.Atoi(avail)
+		if !ok || err != nil || kb < 24*1024 || ctx.Err() != nil {
+			return nil
+		}
 		header := "\n"
 		if ep.Secret != "" {
 			header = "Authorization: Bearer " + ep.Secret + "\n"
 		}
 		out, _, rc, err := platform.ExecRunner{}.Run(ctx, "curl", []string{"-q", "-s", "--connect-timeout", "2", "--max-time", "4", "--max-filesize", "2097152", "--noproxy", "*", "--header", "@-", "--write-out", "\n%{http_code}", "--", "http://" + host + ":" + strconv.Itoa(ep.CtrlPort) + path}, []byte(header))
 		if err != nil || rc != 0 {
-			return ""
+			return nil
 		}
-		return string(out)
+		return out
 	}
 	return classifyExit(fetch, h)
 }
-func classifyExit(fetch func(string) string, h string) string {
-	rows, ok := connections(fetch("/connections"))
-	if !ok {
-		return "unknown"
+
+// One bounded snapshot. Only a single matching connection with both
+// counters positive is bidirectional. Traffic is never proof that an
+// application succeeded or a LAN grant was enforced on the wire.
+func classifyExit(fetch func(string) []byte, h string) (string, string) {
+	var rows struct{ Connections []accessConnection }
+	if !readController(fetch("/connections"), &rows) || rows.Connections == nil {
+		return "unknown", "unknown"
 	}
-	var proxies map[string]any
-	result := "idle"
-	for _, c := range rows {
-		if c.Metadata.SourceIP != h || c.Download == 0 || len(c.Chains) == 0 {
+	var doc struct {
+		Proxies map[string]struct{ Type string }
+	}
+	result, traffic := "idle", "idle"
+	for _, c := range rows.Connections {
+		if c.Metadata.SourceIP != h {
+			continue
+		}
+		if c.Download == 0 {
+			if c.Upload > 0 && traffic == "idle" {
+				traffic = "sent"
+			}
+			continue
+		}
+		if c.Upload > 0 {
+			traffic = "bidirectional"
+		} else if traffic != "bidirectional" {
+			traffic = "return"
+		}
+		if result == "unknown" {
+			continue
+		}
+		if len(c.Chains) == 0 || c.Chains[0] == "" {
+			result = "unknown"
 			continue
 		}
 		kind := "proxy"
 		name := c.Chains[0]
-		if name != "DIRECT" && proxies == nil {
-			var doc map[string]any
-			if b, ok := strings.CutSuffix(fetch("/proxies"), "\n200"); ok && len(b) <= 2<<20 {
-				if json.Unmarshal([]byte(b), &doc) != nil {
-					return "unknown"
-				}
-			}
-			proxies, _ = doc["proxies"].(map[string]any)
+		if name != "DIRECT" && doc.Proxies == nil && !readController(fetch("/proxies"), &doc) {
+			result = "unknown"
+			continue
 		}
-		node, _ := proxies[name].(map[string]any)
-		protocol, _ := node["type"].(string)
-		if name != "DIRECT" && protocol == "" {
-			return "unknown"
-		}
+		protocol := doc.Proxies[name].Type
 		if name == "DIRECT" || strings.EqualFold(protocol, "direct") {
 			kind = "direct"
+		} else if protocol == "" || strings.EqualFold(protocol, "reject") {
+			result = "unknown"
+			continue
 		}
 		if result != "idle" && result != kind {
-			return "mixed"
+			result = "mixed"
+		} else {
+			result = kind
 		}
-		result = kind
 	}
-	return result
+	return result, traffic
 }

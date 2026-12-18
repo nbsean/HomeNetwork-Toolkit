@@ -6,7 +6,7 @@
 # - Downloads release IPKs + sha256sums and verifies every checksum before install
 # - Never passes --force-* flags to opkg
 # Usage:
-#   sh install-openwrt.sh [--version latest|v4.10.0] [--proxy URL | --offline DIR SHA256] [--no-luci] [--with-access] [--protect DIR [--previous DIR SHA256] [--prepare-only]] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
+#   sh install-openwrt.sh [--version latest|v4.11.0] [--proxy URL | --offline DIR SHA256] [--no-luci] [--with-access] [--protect DIR [--previous DIR SHA256] [--prepare-only]] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
 #   sh install-openwrt.sh --backup-only DIR [--previous DIR SHA256]
 #   sh install-openwrt.sh --check-rollback DIR SHA256
 set -eu
@@ -149,7 +149,7 @@ fi
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.10.0)" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.11.0)" >&2; exit 2; }
       TAG="$2"
       VERSION_SET=1
       shift 2
@@ -549,7 +549,8 @@ space_for_packages() {
   required=2048
   for file do
     check_memory || return 1
-    tar -xzOf "$TMPDIR/$file" ./control.tar.gz | tar -xzO ./control > "$TMPDIR/control" || return 1
+    tar -xzOf "$TMPDIR/$file" ./control.tar.gz > "$TMPDIR/$file.ctl" || return 1
+    tar -xzOf "$TMPDIR/$file.ctl" ./control > "$TMPDIR/control" || return 1
     if [ -n "$OFFLINE" ]; then
       offline_control "$file" || { echo "ERROR: offline metadata or dependency mismatch for $file" >&2; return 1; }
     fi
@@ -631,8 +632,8 @@ payload_digests() {
   : > "$ipk.links"
   # Recheck each package. Leave another 1 MiB beyond the 24 MiB floor for
   # extra short-lived pipeline processes, otherwise use the original reader.
-  if [ "$#" = 2 ] && [ "$available" -ge 25600 ] && dd iflag=fullblock bs=1 count=0 </dev/null 2>/dev/null && stream_tar_supported; then
-    # Pinned recovery IPK. Two passes irrespective of the file count.
+  if [ "$available" -ge 25600 ] && dd iflag=fullblock bs=1 count=0 </dev/null 2>/dev/null && stream_tar_supported; then
+    # Verified IPK. Two passes irrespective of the file count.
     tar -xzOf "$source_ipk" ./data.tar.gz | LC_ALL=C tar -tzv > "$TMPDIR/member-list" || return 1
     awk '
       /^d/ && NF==6 && $6 ~ /\/$/ {next}
@@ -645,7 +646,7 @@ payload_digests() {
       (tar -xzO && echo ok > "$ipk.inner" && printf x) | hash_members "$1" stream 3< "$TMPDIR/members" || return 1
     [ -s "$ipk.outer" ] && [ -s "$ipk.inner" ]
   else
-    # Minimal BusyBox builds and normal target installation retain the
+    # Minimal BusyBox builds and low-memory devices retain the
     # individual-member path. A failed streaming check never falls back.
     tar -xzOf "$source_ipk" ./data.tar.gz | tar -tz > "$TMPDIR/member-list" || return 1
     sed 's/^/- /' "$TMPDIR/member-list" > "$TMPDIR/members" || return 1
@@ -658,6 +659,23 @@ check_payload() {
   done < "$TMPDIR/$1.links"
   sha256sum -c "$TMPDIR/$1.check" >/dev/null 2>&1
 }
+check_hooks() (
+  name=$1
+  control=$2
+  tar -tzf "$control" > "$TMPDIR/hooks.tmp" || exit 1
+  for hook in preinst postinst prerm postrm; do
+    installed="/usr/lib/opkg/info/$name.$hook"
+    count=$(grep -Fxc "./$hook" "$TMPDIR/hooks.tmp" || :)
+    if [ "$count" = 1 ]; then
+      [ -f "$installed" ] && [ ! -L "$installed" ] || exit 1
+      tar -xzOf "$control" "./$hook" > "$TMPDIR/hook.tmp" || exit 1
+      cmp -s "$TMPDIR/hook.tmp" "$installed" || exit 1
+    elif [ "$count" != 0 ] || [ -e "$installed" ] || [ -L "$installed" ]; then exit 1; fi
+  done
+)
+check_target() {
+  check_payload "$1" && check_hooks "${1%%_*}" "$TMPDIR/$1.ctl"
+}
 preflight_versions() {
   for file do
     name=${file%%_*}
@@ -669,7 +687,7 @@ preflight_versions() {
       }
     fi
     payload_digests "$file" || { echo "ERROR: invalid package contents for $name" >&2; return 1; }
-    if [ "$old" = "${VER}-1" ] && ! check_payload "$file"; then
+    if [ "$old" = "${VER}-1" ] && ! check_target "$file"; then
       echo "ERROR: $name $old has different installed files. Use a newer package revision. No packages changed." >&2
       return 1
     fi
@@ -691,15 +709,7 @@ check_previous() (
       [ "$(grep "^${field%%:*}:" fields.tmp)" = "$field" ] || exit 1
     done
   fi
-  tar -tzf "$control" > hooks.tmp || exit 1
-  for hook in preinst postinst prerm postrm; do
-    installed="/usr/lib/opkg/info/$name.$hook"
-    if grep -Fxq "./$hook" hooks.tmp; then
-      [ -f "$installed" ] && [ ! -L "$installed" ] || exit 1
-      tar -xzOf "$control" "./$hook" > hook.tmp || exit 1
-      cmp -s hook.tmp "$installed" || exit 1
-    elif [ -e "$installed" ] || [ -L "$installed" ]; then exit 1; fi
-  done
+  check_hooks "$name" "$control" || exit 1
   payload_digests "$prior" "$recovery" && check_payload "$prior" || exit 1
 )
 # v4.7 and current backups use the same complete whitelist. An omitted
@@ -1157,7 +1167,7 @@ else
 fi
 record_phase checking-files
 for pkg do
-  check_payload "$pkg" || {
+  check_target "$pkg" || {
     echo "ERROR: installed files differ from $pkg. Recovery: $recovery" >&2
     exit 1
   }

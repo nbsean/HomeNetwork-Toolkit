@@ -23,5 +23,10 @@
   {"name": "规则出口与 DNS 冲突分别提示", "method": "service_rules", "since": "4.10.0"},
   {"name": "前置切回后新旧连接收发核对", "method": "network_review", "since": "4.10.0"},
   {"name": "订阅节点缺少探测记录提示", "method": "sub_status", "since": "4.10.0"},
-  {"name": "VPS 节点停用、还原及编辑中断恢复", "method": "task_start_vps_nodes", "since": "4.10.0"}
+  {"name": "VPS 节点停用、还原及编辑中断恢复", "method": "task_start_vps_nodes", "since": "4.10.0"},
+  {"name": "配置写回与回滚点异常提示", "method": "task_status", "since": "4.11.0"},
+  {"name": "订阅更新后节点核对", "method": "task_status", "since": "4.11.0"},
+  {"name": "规则更新与个人草稿对照", "method": "service_rules", "since": "4.11.0"},
+  {"name": "WireGuard 授权与连接收发诊断", "method": "access_manage", "since": "4.11.0"},
+  {"name": "VPS 节点新增、删除及升级中断恢复", "method": "task_start_vps_nodes", "since": "4.11.0"}
 ]

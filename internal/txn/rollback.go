@@ -20,7 +20,7 @@ func (e *Engine) Rollback(ctx context.Context, explicit string) int {
 	if !e.DryRun && !e.acquireLock() {
 		return ExitErr
 	}
-	unfinished := isFile(e.backup("pending")) || isFile(e.backup("tx-state.json"))
+	unfinished := e.hasMarker("pending") || e.hasMarker("tx-state.json")
 	var snap string
 	if explicit != "" {
 		snap = explicit
@@ -59,10 +59,49 @@ func (e *Engine) Rollback(ctx context.Context, explicit string) int {
 	if isFile(record) && compiler.RestoreAppliedRecord(e.v4Staging(), e.liveCfg(), record) != nil {
 		e.Warn("已恢复配置，但无法核对对应的代际记录，请检查加载状态")
 	}
-	_ = os.Remove(e.backup("pending"))
-	_ = os.Remove(e.backup("tx-state.json"))
+	e.finishMarkers("")
 	e.Log("RESTORED: 快照恢复与服务重载及健康核验全部完成。")
 	return ExitOK
+}
+
+// finishMarkers promotes the already synced pending reference on commit, or
+// removes it after a verified restore. Retire tx-state first: until both steps
+// succeed pending must still outrank any older last during implicit rollback.
+func (e *Engine) finishMarkers(next string) {
+	pending := e.backup("pending")
+	if next != "" {
+		b, err := platform.ReadRegularFile(pending, 256)
+		if err != nil || string(b) != next+"\n" {
+			e.RollbackIssue = "snapshot"
+			e.Warn("回滚标记异常，请核对快照 " + next)
+			return
+		}
+	}
+	if !removeMarker(e.backup("tx-state.json")) {
+		e.RollbackIssue = "cleanup"
+	} else if next != "" {
+		if os.Rename(pending, e.backup("last")) != nil {
+			e.RollbackIssue = "snapshot"
+			e.Warn("回滚点登记失败，请核对快照 " + next)
+			return
+		}
+	} else if !removeMarker(pending) {
+		e.RollbackIssue = "cleanup"
+	}
+	dir, err := os.Open(e.Env.BackupDir)
+	if err == nil {
+		err = dir.Sync()
+		dir.Close()
+	}
+	if err != nil || e.RollbackIssue != "" {
+		e.RollbackIssue = "cleanup"
+		e.Warn("事务标记清理未完成，请检查备份目录")
+	}
+}
+
+func removeMarker(path string) bool {
+	st, err := os.Lstat(path)
+	return os.IsNotExist(err) || err == nil && st.Mode().IsRegular() && os.Remove(path) == nil
 }
 
 // selectImplicit returns (snapshot, exitCode, done). done=true means the
@@ -70,21 +109,21 @@ func (e *Engine) Rollback(ctx context.Context, explicit string) int {
 func (e *Engine) selectImplicit(unfinished bool) (string, int, bool) {
 	var snap string
 	switch {
-	case isFile(e.backup("pending")):
+	case e.hasMarker("pending"):
 		ref := markerRef(e.backup("pending"))
 		if !e.validRef(ref) {
 			e.Warn("RESTORE_FAILED: pending 标记引用无效或快照缺失 (" + ref + ")，拒绝静默跳过！")
 			return "", ExitRestoreF, true
 		}
 		snap = e.backup(ref)
-	case isFile(e.backup("tx-state.json")):
+	case e.hasMarker("tx-state.json"):
 		ref := e.txStateSnapshot()
 		if !e.validRef(ref) {
 			e.Warn("RESTORE_FAILED: tx-state.json 引用无效或快照缺失 (" + ref + ")，拒绝静默跳过！")
 			return "", ExitRestoreF, true
 		}
 		snap = e.backup(ref)
-	case isFile(e.backup("last")):
+	case e.hasMarker("last"):
 		ref := markerRef(e.backup("last"))
 		if !e.validRef(ref) {
 			return "", e.fail("last 标记引用无效或快照缺失 (" + ref + ")，拒绝静默跳过！"), true

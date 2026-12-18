@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import runpy
 import sys
+import tempfile
 import tarfile
 import unittest
 from unittest.mock import patch
@@ -80,6 +81,36 @@ class TestPublishedAudit(unittest.TestCase):
 
     def test_only_current_tag_is_accessed(self):
         self.audit()
+
+    def test_proof_binds_tag_commit_and_every_asset(self):
+        commit = "c" * 40
+        manifest = self.files["sha256sums"]
+        proof = f"{TAG}\n{commit}\n{hashlib.sha256(manifest).hexdigest()}  sha256sums\n".encode() + manifest
+        code = runpy.run_path(str(SCRIPT))
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            (folder / "sha256sums").write_bytes(manifest)
+            for invalid in (proof.replace(b"v9.", b"v8."), proof.replace(commit.encode(), b"d"*40),
+                            proof[:-1], b""):
+                with self.assertRaises(ValueError):
+                    code["verify_proof"](folder, TAG, commit, invalid)
+            def fetch(args, check):
+                self.assertEqual(args[1:4], ["run", "download", "101"])
+                self.assertIn("build-proof-" + TAG, args)
+                (Path(args[-1]) / "build-proof.txt").write_bytes(proof)
+            event = dict(headSha=commit, headBranch=TAG, event="push", conclusion="success", databaseId=101)
+            for runs in [[event], [], [event, event], [dict(event, headBranch="main")],
+                         [dict(event, conclusion="failure")], [dict(event, event="pull_request")]]:
+                with patch("subprocess.check_output", side_effect=[commit.encode(), json.dumps(runs).encode()]), \
+                     patch("subprocess.run", fetch):
+                    if runs == [event]:
+                        code["match_build"](REPO, TAG, commit, folder)
+                    else:
+                        with self.assertRaises(ValueError):
+                            code["match_build"](REPO, TAG, commit, folder)
+            (folder / "sha256sums").write_bytes(manifest + b"\n")
+            with self.assertRaises(ValueError):
+                code["verify_proof"](folder, TAG, commit, proof)
 
     def test_missing_license(self):
         del self.files["LICENSE"]

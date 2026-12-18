@@ -383,19 +383,21 @@ FOCUS = frozenset("telegram openai anthropic google-gemini youtube netflix spoti
 SUMMARY_TITLE = "## 重点服务域名变化"
 
 
-def service_summary(base, names, data, pinned):
-    """Return counts only. Browser-importable examples stay in the separate local tool."""
+def service_delta(base, names, data, selected=None):
+    """Compare public snapshots. No personal rules or device settings are inputs."""
     old = service_lock(base / LOCK)
     prior = (base / NAMES).read_bytes()
     if digest(prior) != old["catalog_sha256"]:
         raise SystemExit("Base service directory SHA-256 mismatch")
     if set(prior.split()) - set(names.split()):
         raise SystemExit("Removed service, review saved routes before migration")
-    if digest(data) == old["source_sha256"]:
-        return ""
-    ids = sorted(FOCUS & set(prior.decode().split()))
-    if not ids:
-        return ""
+    available = set(prior.decode().split())
+    ids = sorted(FOCUS & available if selected is None else selected)
+    if len(ids) > 32 or len(ids) != len(set(ids)) or any(i not in available or len(i) > 96 for i in ids):
+        raise SystemExit("Choose up to 32 distinct services in the pinned catalog")
+    after = digest(data)
+    if after == old["source_sha256"] or not ids:
+        return {"version": 2, "before": old["source_sha256"], "after": after, "changes": []}
     previous = fetch(f"https://raw.githubusercontent.com/{UPSTREAM}/{old['commit']}/geosite.dat")
     if digest(previous) != old["source_sha256"]:
         raise SystemExit("Base service input SHA-256 mismatch")
@@ -407,14 +409,24 @@ def service_summary(base, names, data, pinned):
         out = json.loads(subprocess.check_output(
             ["node", "scripts/service-families.cjs", str(first), "--domain-diff",
              str(catalog), str(last), *ids], cwd=ROOT, timeout=90))
-    if (out["version"] != 2 or out["before"] != old["source_sha256"] or out["after"] != digest(data)
+    if (out["version"] != 2 or out["before"] != old["source_sha256"] or out["after"] != after
             or [row["id"] for row in out["changes"]] != ids):
         raise SystemExit("Unexpected domain comparison")
-    rows = []
     for row in out["changes"]:
+        for direction in ("added", "removed"):
+            n, examples = row[direction]["count"], row[direction]["examples"]
+            if type(n) is not int or n < 0 or not isinstance(examples, list) or len(examples) > min(10, n):
+                raise SystemExit("Invalid domain counts")
+            if any(not isinstance(s, str) or not re.fullmatch(r"[.=][a-zA-Z0-9_.-]{1,253}", s) for s in examples):
+                raise SystemExit("Invalid domain example")
+    return out
+
+
+def service_summary(base, names, data, pinned):
+    """CI publishes only the counts, never the example domains."""
+    rows = []
+    for row in service_delta(base, names, data)["changes"]:
         added, removed = row["added"]["count"], row["removed"]["count"]
-        if any(type(n) is not int or n < 0 for n in (added, removed)):
-            raise SystemExit("Invalid domain counts")
         if added or removed:
             rows.append(f"| {row['id']} | {added} | {removed} |")
     if not rows:
@@ -424,7 +436,7 @@ def service_summary(base, names, data, pinned):
                       "", "仅统计完整域名和域名后缀。请单独核对个人例外、出口及 DNS。", ""])
 
 
-def service_files(refresh, *, preview=False, base=None):
+def service_inputs(refresh, preview=False):
     """Refresh from a single revision, or reproduce the reviewed revision."""
     lock = service_lock(ROOT / LOCK)
     commit = lock["commit"]
@@ -440,12 +452,14 @@ def service_files(refresh, *, preview=False, base=None):
         raise SystemExit("Service directory SHA-256 mismatch")
     if not preview and set((ROOT / NAMES).read_bytes().split()) - set(names.split()):
         raise SystemExit("Removed service, review saved routes before migration")
-    if not preview:
-        web = web_catalog(names)
     data = fetch(f"https://raw.githubusercontent.com/{UPSTREAM}/{commit}/geosite.dat")
-    source = digest(data)
-    if commit == lock["commit"] and source != lock["source_sha256"]:
+    if commit == lock["commit"] and digest(data) != lock["source_sha256"]:
         raise SystemExit("Service input SHA-256 mismatch")
+    return lock, commit, meta, names, data
+
+
+def service_files(refresh, *, preview=False, base=None):
+    lock, commit, meta, names, data = service_inputs(refresh, preview)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "geosite.dat"
         path.write_bytes(data)
@@ -459,7 +473,8 @@ def service_files(refresh, *, preview=False, base=None):
     # membership shrinks. Never offer a writable Web catalog or lock here.
     if preview:
         return {FAMILIES: output, NAMES: names}, ""
-    result = {FAMILIES: output, NAMES: names, ROUTES: web}
+    result = {FAMILIES: output, NAMES: names, ROUTES: web_catalog(names)}
+    source = digest(data)
     if digest(output) != lock["output_sha256"] or digest(names) != lock["catalog_sha256"]:
         if not refresh:
             raise SystemExit("Generated relationships differ from the pinned snapshot; run --write")
@@ -549,7 +564,9 @@ def rule_impact(names, families):
     new = set(names.decode().splitlines())
     delta = edges((ROOT / FAMILIES).read_bytes()) ^ edges(families)
     return {"version": 1, "added": sorted(new - old), "removed": sorted(old - new),
-            "related": sorted({name for edge in delta for name in edge})}
+            # "!" marks partial coverage, not part of a service ID. Keep it
+            # until after the delta so a change to full coverage still counts.
+            "related": sorted({name.removeprefix("!") for edge in delta for name in edge})}
 
 
 def write_impact(path, assets):
@@ -559,6 +576,41 @@ def write_impact(path, assets):
         path.write_bytes(payload)
 
 
+def write_preview(path, selected):
+    # This mode must never refresh the repository snapshot. Do not replace
+    # an unrelated JSON file or leave a partial report after a failed read.
+    if path.suffix.lower() != ".json" or path.is_symlink():
+        raise SystemExit("Expected a local JSON preview file")
+    prior = None
+    if path.exists():
+        if not path.is_file() or path.stat().st_nlink != 1 or path.stat().st_size > 262144:
+            raise SystemExit("Invalid preview file")
+        prior = path.read_bytes()
+        try:
+            previous = json.loads(prior)
+        except ValueError:
+            previous = None
+        if not (isinstance(previous, dict) and previous.get("version") == 2 and
+                isinstance(previous.get("changes"), list) and
+                all(re.fullmatch("[0-9a-f]{64}", str(previous.get(k))) for k in ("before", "after"))):
+            raise SystemExit("Refusing to overwrite an unrelated file")
+    _, _, _, names, data = service_inputs(True)
+    delta = service_delta(ROOT, names, data, selected)
+    payload = (json.dumps(delta, separators=(",", ":")) + "\n").encode("ascii")
+    if len(payload) > 262144:
+        raise SystemExit("Preview exceeds the browser size limit")
+    if prior == payload:
+        return
+    f = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    tmp = Path(f.name)
+    try:
+        with f:
+            f.write(payload)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true", help="refresh all release inputs")
@@ -566,12 +618,21 @@ def main():
     parser.add_argument("--check-services", action="store_true", help="reproduce pinned service relationships")
     parser.add_argument("--service-base", type=Path, help="compare with a base snapshot tree during --check-services")
     parser.add_argument("--service-summary", type=Path, help="save changed public service counts as Markdown")
+    parser.add_argument("--service-preview", type=Path, help="compare the pinned and upstream public GeoSite snapshots locally")
+    parser.add_argument("--services", nargs="+", help="choose up to 32 public catalog IDs for --service-preview")
     parser.add_argument("--write-docs", action="store_true", help="update only release documentation offline")
     parser.add_argument("--write-web", action="store_true", help="rebuild only offline Web assets")
     parser.add_argument("--screenshot-diff-dir", type=Path, help="Save changed mock screenshots when verification fails")
     parser.add_argument("--rule-impact", type=Path, help="write a service delta before changing files, or use with --write")
     parser.add_argument("--check-browser", action="store_true", help="check release Python compatibility, Playwright lock and image")
     args = parser.parse_args()
+    if args.service_preview:
+        if any(v for k, v in vars(args).items() if k not in ("service_preview", "services")):
+            parser.error("--service-preview only accepts --services")
+        write_preview(args.service_preview, args.services)
+        return
+    if args.services:
+        parser.error("--services requires --service-preview")
     if args.service_base and not args.check_services:
         parser.error("--service-base requires --check-services")
     if args.service_summary and not (args.write or args.service_base):

@@ -130,6 +130,7 @@ func checkService(ctx context.Context, ep policy.Endpoints, key string, paths co
 	var idx compiler.ReviewIndex
 	var before map[string]any
 	var sample func() []byte
+	var gen string
 	snapshot := func() map[string]any {
 		if !traceMemory() || ctx.Err() != nil {
 			return nil
@@ -140,34 +141,46 @@ func checkService(ctx context.Context, ep policy.Endpoints, key string, paths co
 		}
 		return map[string]any{"media": h["media"], "pins": h["pins"], "paths": h["paths"], "selected": h["selected"], "pool_health": h["pool_health"], "pool_at": h["pool_at"], "blocked": h["blocked"]}
 	}
-	if detail && traceMemory() {
-		if state, _ := compiler.GenerationState(paths, md); state == "applied" {
-			idx = compiler.IndexForReview(md.Intent.Doc)
+	if traceMemory() {
+		gen = reviewGeneration(paths, md)
+	}
+	if gen != "" {
+		idx = compiler.IndexForReview(md.Intent.Doc)
+		if detail {
 			before = snapshot()
-			sample = func() []byte {
-				if traceMemory() {
-					return get("front-burst-end")
-				}
-				return nil
+		}
+		sample = func() []byte {
+			if traceMemory() {
+				return get("front-burst-end")
 			}
+			return nil
 		}
 	}
 	if ctx.Err() != nil || !reviewMemory(platform.LoadPaths()) {
 		return map[string]any{"http": 0, "phase": "unavailable"}
 	}
 	r := serviceRequest(ctx, ep, key, sample, &idx)
-	if detail {
+	if before != nil || r["match"] != nil {
+		// The selector alone cannot explain a failed request. Verify its
+		// actual socket, explicit guard and generation before attributing it.
+		match, _ := r["match"].(map[string]string)
 		if before != nil {
 			r["before"] = before
 			if after := snapshot(); after != nil {
 				r["after"] = after
 			}
+		} else if !detail && r["http"] == 0 && match["exit"] == "reject" && match["target"] != "" && match["target"] == serviceGroup(md.Intent.Doc, key) {
+			blocked, _ := snapshot()["blocked"].(map[string]string)
+			if why := blocked[match["target"]]; why != "" {
+				r["group_state"] = why
+			}
 		}
-	} else if r["http"] == 0 && r["phase"] != "unavailable" {
-		h := runtime.ReviewHealth(compiler.IndexForReview(md.Intent.Doc), get("/proxies"))
-		blocked, _ := h["blocked"].(map[string]string)
-		if why := blocked[serviceGroup(md.Intent.Doc, key)]; why != "" {
-			r["group_state"] = why
+		if !traceMemory() || reviewGeneration(paths, md) != gen {
+			delete(r, "match")
+			delete(r, "before")
+			delete(r, "after")
+			delete(r, "group_state")
+		} else if r["group_state"] != nil {
 			return r
 		}
 	}

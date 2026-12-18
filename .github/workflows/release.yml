@@ -14,6 +14,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/release.yml'
+      - '.github/workflows/audit-published.yml'
       - 'scripts/release-build.sh'
       - 'scripts/release_docs.py'
       - 'scripts/release_notes.py'
@@ -165,6 +166,23 @@ jobs:
           fi
           grep -q 'all modules verified' A/out/mod-verify.txt
 
+      - name: Bind both matching builds to the tagged commit
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ steps.ref.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/A/out"
+          test "$(cat "$RUNNER_TEMP/commit")" = "$GITHUB_SHA"
+          { printf '%s\n' "$TAG" "$GITHUB_SHA"; sha256sum sha256sums; cat sha256sums; } > "$RUNNER_TEMP/build-proof.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: build-proof-${{ steps.ref.outputs.tag }}
+          path: ${{ runner.temp }}/build-proof.txt
+          if-no-files-found: error
+          retention-days: 90
+
       # Keep timings out of the reproducible asset directory. No previous
       # release downloads. Rebuild the nearest earlier stable tag offline.
       - name: Compare release sizes, memory and performance
@@ -255,6 +273,10 @@ jobs:
         with:
           name: release-${{ needs.build.outputs.tag }}
           path: out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build-proof-${{ needs.build.outputs.tag }}
+          path: proof
       - name: Draft release (not published)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -263,6 +285,7 @@ jobs:
           set -eu
           cd out
           sha256sum -c sha256sums
+          { printf '%s\n' "$TAG" "$GITHUB_SHA"; sha256sum sha256sums; cat sha256sums; } | cmp - ../proof/build-proof.txt
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "release $TAG already exists; leaving it untouched" >&2
             exit 0

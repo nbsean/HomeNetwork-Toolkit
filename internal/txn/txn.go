@@ -70,11 +70,13 @@ type Engine struct {
 
 	// Ctl (v1.6.0 PR H) replaces the controller HTTP call in tests; it
 	// returns "<body>\n<status>" like the curl invocation.
-	Ctl          func(method, path, data string) string
-	NetworkState string
-	NetworkIssue string
-	SourceIssue  string
-	networkProbe func(context.Context, string, string) bool
+	Ctl              func(method, path, data string) string
+	NetworkState     string
+	NetworkIssue     string
+	SourceIssue      string
+	PersistenceIssue string // current core accepted the change, commit tail incomplete
+	RollbackIssue    string // rollback point or transaction marker cleanup incomplete
+	networkProbe     func(context.Context, string, string) bool
 
 	// WindowConfirmed (v1.6.0 PR H): the operator confirmed a maintenance
 	// window for a restart-class apply on a router that requires one.
@@ -218,9 +220,16 @@ func (e *Engine) sleep(ctx context.Context, sec int) {
 	}
 }
 
+// A malformed marker is not an absent one. Never fall through to an older
+// rollback point when its higher-priority reference cannot be opened.
+func (e *Engine) hasMarker(name string) bool {
+	_, err := os.Lstat(e.backup(name))
+	return !os.IsNotExist(err)
+}
+
 // markerRef reads a marker like `tr -d ' \t\r\n' < file`.
 func markerRef(path string) string {
-	b, err := os.ReadFile(path)
+	b, err := platform.ReadRegularFile(path, 4096)
 	if err != nil {
 		return ""
 	}

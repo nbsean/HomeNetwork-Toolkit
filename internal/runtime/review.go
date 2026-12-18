@@ -362,6 +362,9 @@ func reviewLive(idx *compiler.ReviewIndex, q string, b []byte, start time.Time, 
 		}
 		m := match{path: redactedPath(idx, c.Chains)}
 		if !start.IsZero() {
+			if c.Chains[0] == "REJECT" {
+				m.path.Exit = "reject"
+			}
 			// Only the associated selector, never an inferred live first hop.
 			group := idx.Fronts[c.Chains[0]]
 			m.front = idx.Paths[group][group]

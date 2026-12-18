@@ -177,7 +177,31 @@ func engineAction(run func(context.Context, *txn.Engine) int) task.Action {
 				res.Data["attribution"] = e.Attribution
 			}
 		}
+		addCommitWarnings(&res, e)
 		return res
+	}
+}
+
+// Adoption also calls Apply. Both tasks must report the same persistence
+// failures even when the controller already accepted the new configuration.
+func addCommitWarnings(res *task.Result, e *txn.Engine) {
+	if e.RollbackIssue == "" && e.PersistenceIssue == "" {
+		return
+	}
+	if res.Data == nil {
+		res.Data = map[string]any{}
+	}
+	if e.RollbackIssue != "" {
+		res.Data["rollback_issue"] = e.RollbackIssue
+	}
+	if e.PersistenceIssue != "" {
+		res.Data["persistence_issue"] = e.PersistenceIssue
+	}
+	if res.ExitCode == txn.ExitOK && !e.Stale {
+		res.ResultCode = "APPLIED_WITH_WARNING"
+		if e.GenerationOut == "" && e.PersistenceIssue == "" {
+			res.ResultCode = "ROLLBACK_WITH_WARNING"
+		}
 	}
 }
 
@@ -191,6 +215,7 @@ func adoptAction(confirm string) task.Action {
 		if e.Stale {
 			res.ResultCode = "E_STALE"
 		}
+		addCommitWarnings(&res, e)
 		return res
 	}
 }

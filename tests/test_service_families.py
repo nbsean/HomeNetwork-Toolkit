@@ -193,6 +193,45 @@ class ServiceRelease(unittest.TestCase):
         with patch.object(sys, "argv", ["release-version.py", *map(str, flags)]):
             release.main()
 
+    def test_public_preview_is_local_and_keeps_previous_report_on_error(self):
+        self.invoke("--write")
+        targets = [self.lock, self.table, self.root / release.NAMES, self.root / release.BUNDLE]
+        prior = [p.read_bytes() for p in targets]
+        path = self.root / "preview.json"
+        self.invoke("--service-preview", path)
+        self.assertEqual(json.loads(path.read_bytes())["changes"], [])
+        self.commit = "2" * 40
+        self.data = snapshot("extra.google.example")
+        self.invoke("--service-preview", path)
+        report = json.loads(path.read_bytes())
+        self.assertEqual(report["version"], 2)
+        self.assertEqual(report["before"], json.loads(prior[0])["source_sha256"])
+        self.assertEqual(report["after"], release.digest(self.data))
+        self.assertEqual(report["changes"][1]["added"], {"count": 1, "examples": [".extra.google.example"]})
+        self.invoke("--service-preview", path, "--services", "google-gemini")
+        saved = path.read_bytes()
+        self.assertEqual([r["id"] for r in json.loads(saved)["changes"]], ["google-gemini"])
+        os.utime(path, (1700000000, 1700000000))
+        self.invoke("--service-preview", path, "--services", "google-gemini")
+        self.assertEqual(path.stat().st_mtime, 1700000000)
+        for flags in [("--services", "missing"), ("--services", "google", "google"),
+                      ("--write",), ("--write-web",), ("--check-services",)]:
+            with self.assertRaises(SystemExit):
+                self.invoke("--service-preview", path, *flags)
+        self.snapshots["1" * 40] = b"damaged"
+        with self.assertRaisesRegex(SystemExit, "Base service input SHA-256 mismatch"):
+            self.invoke("--service-preview", path)
+        self.assertEqual(path.read_bytes(), saved)
+        self.assertEqual(prior, [p.read_bytes() for p in targets])
+
+    def test_public_preview_refuses_other_files(self):
+        for name in ("unrelated.json", "example.dat"):
+            path = self.root / name
+            path.write_bytes(b"{}")
+            with self.assertRaises(SystemExit):
+                self.invoke("--service-preview", path)
+            self.assertEqual(path.read_bytes(), b"{}")
+
     def test_service_summary_at_write_and_pr_replay(self):
         self.invoke("--write")
         base, summary = self.root / "base", self.root / "summary.md"
@@ -414,6 +453,9 @@ class ServiceRelease(unittest.TestCase):
         result = json.loads(out.read_bytes())
         self.assertIn("example", result["added"])
         self.assertIn("google-gemini", result["related"])
+        affected = release.rule_impact((self.root / release.NAMES).read_bytes(),
+                                       self.table.read_bytes() + b"\n!google @ads @domestic\n")
+        self.assertEqual(affected["related"], ["@ads", "@domestic", "google"])
         self.assertEqual(before, [p.read_bytes() for p in files])
 
     def test_catalog_matches_both_sources_and_is_not_rewritten(self):

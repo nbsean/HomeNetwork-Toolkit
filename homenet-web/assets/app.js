@@ -146,6 +146,7 @@
     status: null,
     saved: null,            // SAVED intent (intent_get); not the running config, see audit
     draft: null,            // local edits (dirty when !== saved)
+    changedLinks: new Set(), // reference ids only. Secret writes survive a draft discard.
     audit: null,            // audit_v4 view, or { error: code } (fail closed)
     generation: '',
     findings: [],
@@ -227,6 +228,7 @@
     else if (a.mode === 'invalid') run = { cls: 'red', text: '已保存的策略无效，未生效' };
     else if (a.not_applied || !a.generation_id) run = { cls: 'amber', text: '已保存，尚未生效' };
     else if ((lf = liveFail(a, 'config'))) run = mismatch(lf);
+    else if (S.changedLinks.size) run = { cls: 'amber', text: '订阅链接已保存，待生效' };
     else if (a.intent_drift) run = { cls: 'amber', text: '已保存/已同步，尚未生效（与运行中不一致）' };
     else if ((lf = liveFail(a, 'live'))) run = mismatch(lf);
     else if (st.pending_tx) run = { cls: 'amber', text: '运行状态待确认（有未完成事务）' };
@@ -365,6 +367,7 @@
     try { await api.logout(); } catch (_) { /* ignore */ }
     if (S.taskUnsub) { S.taskUnsub(); S.taskUnsub = null; }
     if (H.subPollStop) H.subPollStop();   /* v2.4.5: stop the subscription status poll */
+    S.changedLinks.clear();
     S.nodeDefaults=null; S.changeLog=[]; S.status = null; S.saved = null; S.draft = null; S.activeTask = null; S.audit = null; S.auditOpen = false;
     S.nezha = S.web = null; S.snapshots = []; S.secrets = []; S.findings = []; S.generation = '';
     S.staleDraft = false; S.routesMoreErr = false; S.routesMoreClosed = false; S.rulesOpen = false; S.subReadAt = 0;
@@ -387,7 +390,7 @@
   function runtimeBadge() {
     const st = S.status;
     if (!st) return { cls: '', dot: 'gray', text: '未连接' };
-    if (st.pending_tx || dirtyCount() > 0) return { cls: 'amber', dot: 'amber', text: '有待应用' };
+    if (st.pending_tx || dirtyCount() > 0 || S.changedLinks.size || S.audit?.intent_drift) return { cls: 'amber', dot: 'amber', text: '有待应用' };
     if (st.running) return { cls: 'green', dot: 'green', text: '运行中' };
     return { cls: 'red', dot: 'red', text: '未运行' };
   }
@@ -460,7 +463,7 @@
      count. keepDraft: a failed apply keeps the draft for a retry. */
   let refreshSeq = 0, verifiedRead = 0, refreshing = false;
   async function refreshAfterTask(opts) {
-    const seq = ++refreshSeq, prevSaved = S.saved;
+    const seq = ++refreshSeq, prevSaved = S.saved, links = S.changedLinks;
     refreshing = true;
     try {
       const [st, ig] = await Promise.all([api.getStatus(), api.getIntent()]);
@@ -482,6 +485,7 @@
       const untouched = !S.draft || !prevSaved || diffCount(prevSaved, S.draft) === 0;
       S.status = st; S.saved = ig.intent; S.enums = ig.enums || {};
       S.audit = au;
+      if (links === S.changedLinks && au.generation_id && !au.intent_drift && !au.summary?.fail) links.clear();
       S.findings = au.findings || [];
       S.generation = au.generation_id || st.generation_id || '';
       S.secrets = ig.secrets.items || [];
@@ -525,6 +529,14 @@
       return r;
     });
   }
+  function rollbackHint(info) {
+    return ({__proto__:null,snapshot:'回滚点登记失败，请先核对快照',cleanup:'事务记录未清理，请检查备份目录'})[info?.rollback_issue] || '';
+  }
+  function commitHint(info) {
+    const write = ({__proto__:null,write:'已加载，写入失败，重启前请重新检查并生效',marker:'已加载，生效记录写入失败，请核对配置',cleanup:'已生效，临时文件清理未完成'})[info.persistence_issue];
+    const rollback = rollbackHint(info);
+    return rollback ? (write || '已生效') + ' · ' + rollback : write;
+  }
   function followTask(title, method, r, opts, list) {
       if (S.taskUnsub) S.taskUnsub();
       S.activeTask = { id: r.task_id, title: title, method: method, phase: '已提交', state: 'running', wire: 'queued',
@@ -546,6 +558,13 @@
           t.result = snap.result;
           t.reason = snap.reason; t.result_code = snap.result_code;
           if (snap.state === 'failed' && snap.reason) t.phase = snap.phase + ' · ' + reasonText(snap.reason);
+          if (snap.state === 'ok' && ['apply','adopt','rollback'].includes(snap.action)) {
+            const issue = snap.action === 'rollback' ? rollbackHint(snap.result) : commitHint(snap.result || {});
+            if (issue) {
+              t.caution = true;
+              t.phase = snap.action === 'rollback' ? '已回滚 · ' + issue : issue;
+            }
+          }
           S.taskUnsub = null;
           if (snap.action === 'vps_renew') S.lastRenew = { state: snap.state, result_code: snap.result_code, reason: snap.reason, at: new Date().toISOString().slice(0, 16).replace('T', ' ') };
           /* v2.4.x: onDone runs at once (toasts, notes, dialogs); onRefreshed runs after the refresh and only
@@ -571,7 +590,7 @@
     const t = S.activeTask;
     if (!t) { host.innerHTML = ''; return; }
     const run = t.state === 'running';
-    const end = run ? ['run', 'gray'] : (TASK_END[t.wire] || (t.state === 'ok' ? TASK_END.succeeded : TASK_END.failed));
+    const end = run ? ['run', 'gray'] : t.caution ? TASK_END.recovered : (TASK_END[t.wire] || (t.state === 'ok' ? TASK_END.succeeded : TASK_END.failed));
     const n = t.note;
     host.innerHTML =
       '<div class="task-banner ' + end[0] + '" data-wire="' + esc(t.wire || '') + '">' +
@@ -624,26 +643,26 @@
     const host = $('dirtyBarHost');
     const n = dirtyCount();
     const busy = !!S.submitting || (taskRunning() && S.activeTask.method === 'task_start_apply');
-    if ((n <= 0 && !busy) || !api.isAuthed()) { host.innerHTML = ''; return; }
+    if ((!n && !busy && !S.changedLinks.size) || !S.draft || !api.isAuthed()) { host.innerHTML = ''; return; }
     const spof = relaySpof(S.draft);
     host.innerHTML =
       '<div class="dirty-bar">' +
         '<div class="dirty-bar-inner">' +
           '<div style="display:flex;align-items:center;gap:8px;min-width:0;">' +
             '<span class="dot amber"></span>' +
-            '<span>' + (busy ? '正在生效，请等待完成…' : '有 <strong>' + n + '</strong> 项修改未生效' + (spof ? ' · <span style="color:var(--amber);">含单点中转风险</span>' : '')) + '</span>' +
+            '<span>' + (busy ? '正在生效，请等待完成…' : !n ? '订阅链接已保存，待生效' : '有 <strong>' + n + '</strong> 项修改未生效' + (spof ? ' · <span style="color:var(--amber);">含单点中转风险</span>' : '')) + '</span>' +
           '</div>' +
           '<div class="dirty-actions">' +
             (n && !busy ? '<button type="button" class="btn sm" id="previewChanges">变更预览</button>' : '') +
-            '<button type="button" class="btn sm" id="btnDiscardDraft"' + (busy ? ' disabled' : '') + '>放弃修改</button>' +
+            (n || busy ? '<button type="button" class="btn sm" id="btnDiscardDraft"' + (busy ? ' disabled' : '') + '>放弃修改</button>' : '') +
             '<button type="button" class="btn primary sm" id="btnValidateApply"' + (busy ? ' disabled' : '') + '>检查并生效</button>' +
           '</div>' +
         '</div>' +
       '</div>';
     if($('previewChanges'))onClick('previewChanges',H.previewChanges);
-    onClick('btnDiscardDraft', () => {
+    if ($('btnDiscardDraft')) onClick('btnDiscardDraft', () => {
       S.draft = clone(S.saved); S.staleDraft = false; S.routesMoreErr = false; S.routesMoreClosed = false;
-      toast('已放弃未生效修改');
+      toast(S.changedLinks.size ? '已放弃草稿，已保存的订阅链接仍需生效' : '已放弃未生效修改');
       render();
     });
     onClick('btnValidateApply', () => openApplyModal());
@@ -769,7 +788,7 @@
     let unsub = null;
     const spof = relaySpof(d);
     const risks = api.viaRisks(d);
-    const nChanges = dirtyCount();
+    const nChanges = dirtyCount() + S.changedLinks.size;
 
     /* A3: kept region / role pins of relay nodes whose upstream changes.
        Blocking until acknowledged; the upstream's regions are not exposed to
@@ -879,7 +898,7 @@
         (hasCap('adopt') ? '<div class="field-hint" style="margin-top:8px;">只改订阅、节点、策略组或规则时，路由器会尝试不重启直接重新加载（不中断网络）；其余改动按上述方式重启。</div>' +
           '<label class="check-pill block" id="winWrap" style="margin-top:10px;"><input type="checkbox" id="chkWindow"' + (S.window ? ' checked' : '') + '><span>需要重启时，我确认现在是维护窗口</span></label>' : '');
       $('modalFoot').innerHTML = '<button type="button" class="btn" id="vaCancel2">取消</button>' +
-        '<button type="button" class="btn primary" id="vaApplyNow"' + ((spof && !ack) || !report.can_apply ? ' disabled' : '') + '>确认应用（' + n + ' 项改动）</button>';
+        '<button type="button" class="btn primary" id="vaApplyNow"' + ((spof && !ack) || !report.can_apply ? ' disabled' : '') + '>确认应用' + (n ? '（' + n + ' 项改动）' : '') + '</button>';
       onClick('vaCancel2', closeModal);
       const ck = $('chkSpofAck');
       if (ck) ck.addEventListener('change', () => { ack = ck.checked; $('vaApplyNow').disabled = !ack || !report.can_apply; });
@@ -902,7 +921,8 @@
               if (snap.state === 'ok') {
                 const info = snap.result || {};
                 const note = info.network_state === 'restricted' ? '专用组仍拒绝或未确认，已保留断联策略' : '';
-                toast(['已应用 ' + cand, note, info.source_issue].filter(Boolean).join(' · '));
+                const issue = commitHint(info);
+                toast([issue || '已应用 ' + cand, note, info.source_issue].filter(Boolean).join(' · '));
               }
               else if (snap.reason && REASON_ZH[snap.reason]) openModal('应用未成功 · 需要人工处理',
                 '<div class="notice red"><span><strong>' + esc(snap.result_code || snap.state) + '</strong>：' + esc(reasonText(snap.reason)) + '</span></div>' +
@@ -929,6 +949,7 @@
       f.network_state === 'restricted' ? '日常出口和 DNS 已验证，专用组仍拒绝或未确认。' : '尚未确认网络恢复，请检查出口和 DNS。';
     openModal('应用失败 · 已退回上次配置',
       '<div class="notice red" style="margin-bottom:12px;"><span>已退回上次配置。' + esc(status) + '你的草稿已保留。</span></div>' +
+      (rollbackHint(f)?'<div class="notice amber">'+esc(rollbackHint(f))+'</div>':'') +
       '<div class="card-sub" style="margin-bottom:8px;font-weight:600;color:var(--text-2);">失败归因</div>' +
       '<div class="attr-grid" style="margin-bottom:14px;">' +
         '<span>失败阶段</span><span class="mono">' + esc(a.stage) + '</span>' +
@@ -966,6 +987,32 @@
   Object.assign(H, { withSave, validHost, validPort, validSecretURL, patOk, all: selector => document.querySelectorAll(selector), mark, symbol, onClick, fieldLabel, errorSlot, saveButtons, setTaskNote, fmtBytes, fmtDay, $, Api, PRESETS, PROTO_ZH, REGION_ZH, ROLE_ZH, S, auditState, capList, caps, clone, closeModal, copyText, diffCount, driftLines, errNotice, errText, esc, fieldHtml, fieldRead, findingText, fmtAt, formRead, freeRef, hasCap, openApplyModal, openAttribution, openModal, reasonText, refreshAfterTask, relaySpof, render, runTask, secretOf, showError, taskRunning, techDetails, toast });
 
   /* ---------------------------------------------------------------- 18. router + render */
+  // Relative to app.js, including LuCI's same-origin srcdoc. No script name
+  // comes from a URL or input. Keep a successful half if the other has to retry.
+  const scriptURL = document.currentScript?.src;
+  let loadingInbound;
+  function loadInbound() {
+    $('viewHost').innerHTML='<div class="card" role="status">正在读取配置…</div>';
+    if (loadingInbound) return loadingInbound;
+    const load = (file, ready) => ready() || new Promise((resolve,reject) => {
+      const script=document.createElement('script');
+      script.src = new URL(file,scriptURL).href;
+      script.onload = () => ready() ? resolve() : script.onerror();
+      script.onerror = () => { script.remove(); reject(); };
+      document.head.appendChild(script);
+    });
+    const current=()=>S.route==='inbound' && api.isAuthed();
+    return loadingInbound = Promise.allSettled([
+      load('qr.js',()=>window.OfflineQR && window.wgClient && window.portableProfile),
+      load('page-inbound.js',()=>H.renderInbound)
+    ]).then(results=>{
+      loadingInbound=null;
+      if (!current()) return;
+      if (results.every(x=>x.status==='fulfilled')) return render();
+      $('viewHost').innerHTML='<div class="card" role="alert">回连页面加载失败 <button class="btn sm" id="retryInbound">重试</button></div>';
+      onClick('retryInbound',render);
+    });
+  }
   const ROUTES = { overview: () => H.renderOverview(), routes: () => H.renderRoutes(), inbound: () => H.renderInbound(), maintenance: () => H.renderMaintenance() };
 
   let shortcut = '';
@@ -1007,6 +1054,10 @@
     }
     if (!S.draft) S.draft = clone(S.saved);
     if (H.unmanaged()) { H.renderOnboarding(); renderDirtyBar(); renderBrand(); return; }
+    if (S.route === 'inbound' && (!H.renderInbound || !window.OfflineQR || !window.wgClient || !window.portableProfile)) {
+      renderDirtyBar(); renderBrand();
+      return loadInbound();
+    }
     if (S.route === 'maintenance' && !side.ready) {
       $('viewHost').innerHTML = '<div class="card" role="status">正在读取配置…</div>';
       renderDirtyBar(); renderBrand();

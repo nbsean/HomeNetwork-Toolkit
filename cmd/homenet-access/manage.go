@@ -124,27 +124,81 @@ func copyProfiles(ps profiles) profiles {
 	}
 	return next
 }
+
+// Configured OpenWrt flow offload, not proof of driver support or of an
+// individual connection bypassing the firewall. Reuse the isolation read.
+func offload(rows map[string]section) string {
+	var defaults section
+	for _, s := range rows {
+		if s.get(".type") == "defaults" {
+			if defaults != nil {
+				return "unknown"
+			}
+			defaults = s
+		}
+	}
+	hw, set := defaults["flow_offloading_hw"]
+	switch defaults.get("flow_offloading") {
+	case "1":
+		if hw == "1" {
+			return "hardware"
+		}
+		if !set || hw == "0" {
+			return "software"
+		}
+	case "0":
+		if !set || hw == "0" {
+			return "off"
+		}
+	}
+	return "unknown"
+}
+
+// Only the rule-verified view may supply grant counts. Reusing an address
+// never gives the replacement client its predecessor's grant details.
+func authorization(out map[string]any, p profile, l link, h string, v view) string {
+	if g, saved := p.Clients[h]; saved && g.Identity != l.Peers[h] {
+		return "replaced"
+	}
+	grants, known := v.Clients[h]
+	if !known {
+		return "unknown"
+	}
+	paused := len(v.Suspended[h])
+	out["grants"], out["paused"] = len(grants), paused
+	if len(grants) > 0 {
+		return "active"
+	}
+	if paused > 0 {
+		return "paused"
+	}
+	return "none"
+}
+
 func diagnostics(ps profiles, d, h string, fw4 bool) map[string]any {
 	p := ps[d]
 	a := driver(p.Kind)
-	out := map[string]any{"verified": false, "handshake": -1}
+	out := map[string]any{"handshake": -1, "offload": "unknown", "exit": "unknown", "traffic": "unknown"}
 	o := observe(ps, fw4)
 	l := o.device(d, p)
 	need(p.Server == l.Server && l.Peers[h] != "", "unknown peer")
-	out["handshake"] = a.handshake(d, l.Peers[h])
-	out["exit"] = peerExit(h)
+	attempt(func() { out["handshake"] = a.handshake(d, l.Peers[h]) })
 	out["dns"] = o.err == nil && attempt(func() { checkDNS(o.core.DNS) }) == nil
 	out["verified"] = attempt(func() { o.sync(ps, "check", "", fw4) }) == nil
-	if v, ok := o.verified[d]; ok {
-		g, saved := p.Clients[h]
-		if grants, known := v.Clients[h]; known && (!saved || g.Identity == l.Peers[h]) {
-			out["grants"] = len(grants)
-			out["paused"] = len(v.Suspended[h])
-		}
-	}
-	err := attempt(func() { isolated(d, fw4) })
+	auth := authorization(out, p, l, h, o.verified[d])
+	out["authorization"] = auth
+	err := attempt(func() {
+		rows := sections("firewall", "")
+		out["offload"] = offload(rows)
+		isolatedZone(d, fw4, rows)
+	})
 	out["isolated"] = err == nil
 	accessDetail(out, err)
+	// An address alone is ambiguous when a peer changed or interfaces
+	// overlap. Never attribute the previous client's live sockets.
+	if auth != "replaced" && auth != "unknown" && err == nil {
+		out["exit"], out["traffic"] = peerExit(h)
+	}
 	return out
 }
 
