@@ -114,7 +114,8 @@ var (
 	reFieldKey  = regexp.MustCompile(`^[a-z]{1,12}$`)
 	nodeSources = []string{"docker", "host", "third"}
 	nodeActs    = []string{"edit", "remove", "takeover", "restore"}
-	statusProto = append(append([]string(nil), NodeProtos...), "vmess")
+	// Form keys exclude method and proto, which are selected separately.
+	nodeFormKeys = []string{"name", "region", "port", "sni", "dest", "host", "path", "transport", "rotate"}
 )
 
 func labelOK(l Label) bool {
@@ -143,7 +144,7 @@ func fieldsOK(fs []FormField) bool {
 		if !reFieldKey.MatchString(f.Key) || !slices.Contains(FieldTypes, f.Type) || !labelOK(f.Label) || len(f.Options) > 8 {
 			return false
 		}
-		if _, known := nodeKeyOK[f.Key]; !known {
+		if !slices.Contains(nodeFormKeys, f.Key) {
 			return false
 		}
 		for _, o := range f.Options {
@@ -157,10 +158,6 @@ func fieldsOK(fs []FormField) bool {
 	}
 	return true
 }
-
-// nodeKeyOK: form keys the router accepts (the option names of add / edit).
-var nodeKeyOK = map[string]bool{"name": true, "region": true, "port": true, "sni": true, "dest": true, "host": true,
-	"path": true, "transport": true, "rotate": true}
 
 func formsOK(f *Forms) bool {
 	if f == nil {
@@ -207,7 +204,9 @@ func ParseStatus(raw []byte, vpsID int) (NodesStatus, bool) {
 		return NodesStatus{}, false
 	}
 	for _, n := range d.Nodes {
-		if n.CertExpires < 0 || n.CertExpires > 253402300799 || !slices.Contains([]string{"", "issued", "renewed", "unchanged", "client_failed", "rolled_back"}, n.RenewResult) || !reNodeName.MatchString(n.Name) || !slices.Contains(statusProto, n.Protocol) || n.Port < 0 || n.Port > 65535 ||
+		// Existing vmess nodes may appear in status, but cannot be created.
+		if n.CertExpires < 0 || n.CertExpires > 253402300799 || !slices.Contains([]string{"", "issued", "renewed", "unchanged", "client_failed", "rolled_back"}, n.RenewResult) ||
+			!reNodeName.MatchString(n.Name) || (n.Protocol != "vmess" && !slices.Contains(NodeProtos, n.Protocol)) || n.Port < 0 || n.Port > 65535 ||
 			(n.Transport != "tcp" && n.Transport != "udp") || !slices.Contains(nodeSources, n.Source) ||
 			!reStatusTok.MatchString(n.Engine) || !reStatusTok.MatchString(n.Version) || !reStatusTok.MatchString(n.State) ||
 			(n.Group != "" && !reGroupID.MatchString(n.Group)) || len(n.Actions) > len(nodeActs) || len(n.Blocked) > len(nodeActs) {

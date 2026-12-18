@@ -132,9 +132,9 @@ func behaviour(name string, params map[string]string) Action {
 // child only (test code; production has no such knob).
 func applyTestWindDown() {
 	if ms, err := strconv.Atoi(os.Getenv("TASK_TEST_WINDDOWN_MS")); err == nil {
-		for k, v := range windDown {
-			if v > 0 {
-				windDown[k] = time.Duration(ms) * time.Millisecond
+		for i := range actionLimits {
+			if actionLimits[i].windDown > 0 {
+				actionLimits[i].windDown = time.Duration(ms) * time.Millisecond
 			}
 		}
 	}

@@ -2,9 +2,9 @@
 package runtime
 
 import (
-	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 )
@@ -39,7 +39,10 @@ func mediaRef(idx *compiler.ReviewIndex, name string) string {
 type MediaBudget struct {
 	Due     int64
 	Tried   int
-	Pending int    `json:",omitempty"`
+	Pending int `json:",omitempty"`
+	// One landing check moved into the next serial worker. A previous
+	// path's cached health must not discharge it.
+	Refresh bool   `json:"f,omitempty"`
 	Suspect string `json:",omitempty"`
 	Other   uint64 `json:"v,omitempty"`
 	Water   uint64 `json:"w,omitempty"`
@@ -57,16 +60,23 @@ type mediaCandidate struct {
 	selected           string
 	all                []string
 	site               bool
+	wake               string // verified child of a failed landing, this pass only
 	budget             MediaBudget
 }
 
-// Validate the effective ordered selector before any probe or pin change.
-func mediaOrder(idx *compiler.ReviewIndex, p proxyStats, cfg map[string]any, sensitive bool) []string {
-	members, _ := cfg["members"].([]any)
+func mediaMembers(cfg map[string]any, sensitive bool) []any {
+	field := "members"
 	if sensitive {
-		members, _ = cfg["pools"].([]any)
+		field = "pools"
 	}
-	if len(members) == 0 || !strings.EqualFold(p.Type, "fallback") || len(p.All) != len(members)+1 || !slices.Contains(p.All, p.Now) {
+	members, _ := cfg[field].([]any)
+	return members
+}
+
+// Validate the effective ordered selector before any probe or pin change.
+func mediaOrder(idx *compiler.ReviewIndex, p *proxyStats, cfg map[string]any, sensitive bool) []string {
+	members := mediaMembers(cfg, sensitive)
+	if len(members) == 0 || len(p.All) != len(members)+1 || !p.selectedFallback() {
 		return nil
 	}
 	order := p.All
@@ -81,19 +91,16 @@ func mediaOrder(idx *compiler.ReviewIndex, p proxyStats, cfg map[string]any, sen
 		}
 		order = order[:len(order)-1]
 	}
-	valid := true
 	for i, s := range order {
-		ref := mediaRef(idx, s)
+		var ref string
 		if sensitive {
 			ref = idx.Pools[s]
+		} else {
+			ref = mediaRef(idx, s)
 		}
 		if ref == "" || ref != members[i] {
-			valid = false
-			break
+			return nil
 		}
-	}
-	if !valid {
-		return nil
 	}
 	return order
 }
@@ -109,7 +116,7 @@ func ReleaseMediaPin(idx compiler.ReviewIndex, key string, cfg map[string]any, g
 			continue
 		}
 		var p, fresh, after proxyStats
-		if readProxy(get, name, &p) != nil || p.Fixed == "" || slices.Contains(p.All, p.Fixed) || mediaOrder(&idx, p, cfg, false) == nil {
+		if readProxy(get, name, &p) != nil || p.Fixed == "" || slices.Contains(p.All, p.Fixed) || mediaOrder(&idx, &p, cfg, false) == nil {
 			return false
 		}
 		if readProxy(get, name, &fresh) != nil || fresh.Fixed != p.Fixed || fresh.Now != p.Now || fresh.Type != p.Type || !slices.Equal(fresh.All, p.All) {
@@ -124,35 +131,30 @@ func ReleaseMediaPin(idx compiler.ReviewIndex, key string, cfg map[string]any, g
 // The complete ordered fallback including its guard must match.
 // During a front handoff, keep observing selections and DNS but leave
 // due probes uncharged for the next pass with a fresh controller deadline.
-func ObserveMedia(idx compiler.ReviewIndex, deferProbe bool, exits map[string]any, events map[string]MediaEvent, budgets map[string]MediaBudget, now int64, get func(string) []byte, closeOne func(string) bool) bool {
+func ObserveMedia(idx compiler.ReviewIndex, watch *FlowWatch, deferProbe bool, exits map[string]any, events map[string]MediaEvent, budgets map[string]MediaBudget, now int64, get func(string) []byte, closeOne func(string) bool) bool {
 	changed := false
 	var dns dnsSnapshot
 	var candidate mediaCandidate
-	var due []mediaCandidate
+	var due, active []mediaCandidate
+	var samples map[string]landingSignal
 	for name, key := range idx.Targets {
-		sensitive := key == "AI" || key == "HQ_IP"
+		sensitive := sensitiveTarget(key)
 		if !sensitive && !MediaTarget(key) {
 			continue
 		}
 		cfg, _ := exits[strings.ToLower(key)].(map[string]any)
-		members, _ := cfg["members"].([]any)
-		if sensitive {
-			if cfg["fast_recovery"] != true {
-				continue
-			}
-			members, _ = cfg["pools"].([]any)
-		}
-		if len(members) == 0 {
+		if sensitive && cfg["fast_recovery"] != true || len(mediaMembers(cfg, sensitive)) == 0 {
 			continue
 		}
-		var p proxyStats
-		if readProxy(get, name, &p) != nil || p.Fixed != "" {
+		var p recoveryGroup
+		site := !sensitive && cfg["service_probe"] == true
+		if readProxy(get, name, &p) != nil || p.Fixed != "" || !p.matches(name, site) {
 			continue
 		}
-		if p.Now != "REJECT" && (p.Alive == nil || !*p.Alive) {
+		if p.Now != "REJECT" && !p.online() {
 			continue
 		}
-		order := mediaOrder(&idx, p, cfg, sensitive)
+		order := mediaOrder(&idx, &p.proxyStats, cfg, sensitive)
 		if order == nil {
 			continue
 		}
@@ -168,6 +170,9 @@ func ObserveMedia(idx compiler.ReviewIndex, deferProbe bool, exits map[string]an
 			}
 			b, exists := budgets[key]
 			if n == 0 {
+				if watch != nil && !deferProbe && !exists && !old.Retry && old.To == to && idx.Pools[p.Now] != "" {
+					active = append(active, mediaCandidate{group: name, key: key, member: p.Now, selected: p.Now, all: p.All, site: site})
+				}
 				if exists {
 					delete(budgets, key)
 					changed = true
@@ -179,15 +184,26 @@ func ObserveMedia(idx compiler.ReviewIndex, deferProbe bool, exits map[string]an
 			} else if !deferProbe && b.Tried >= 0 && b.Tried <= 4 {
 				member := order[b.Tried%n]
 				ready := b.Due <= now && (b.Tried < 4 || sensitive && (b.Pending == 1 || old.Recheck == "timeout_retry" || old.Recheck == "front_timeout_retry"))
-				// A weak preset may not recheck a stale parent for ten minutes.
-				// Existing local evidence can advance a retry, or authorize one
-				// final check after backoff. Never probe individual nodes here.
-				if !ready && sensitive && idx.Weak && b.Tried > 0 && b.Seen > 0 && b.Pending == 0 {
+				// Reuse one local observation for a shared pool. A normal
+				// first retry always waits six seconds. Only a newer child
+				// result may spend a subsequent slot during backoff.
+				var wake string
+				if !ready && sensitive && b.Tried > 0 && b.Seen > 0 && b.Pending == 0 {
 					member = order[0]
-					ready = recoveredLanding(&idx, member, b.Seen, now, get)
+					sample, found := samples[member]
+					if !found {
+						if samples == nil {
+							samples = make(map[string]landingSignal)
+						}
+						sample = landingEvidence(&idx, member, "", now, get)
+						samples[member] = sample
+					}
+					if sample.at > b.Seen {
+						wake, ready = sample.node, true
+					}
 				}
 				if ready {
-					c := mediaCandidate{group: name, key: key, member: member, selected: p.Now, all: p.All, site: !sensitive && cfg["service_probe"] == true, budget: b}
+					c := mediaCandidate{wake: wake, group: name, key: key, member: member, selected: p.Now, all: p.All, site: site, budget: b}
 					due = append(due, c)
 					if candidate.key == "" || b.Due < candidate.budget.Due || b.Due == candidate.budget.Due && key < candidate.key {
 						candidate = c
@@ -221,30 +237,38 @@ func ObserveMedia(idx compiler.ReviewIndex, deferProbe bool, exits map[string]an
 			changed = true
 		}
 	}
+	if candidate.key != "" || deferProbe || changed {
+		active = nil
+	}
+	changed = watch.observe(&idx, active, events, now, get) || changed
 	if candidate.key != "" {
 		c := candidate
-		// DNS cleanup and other group reads may have taken time. Never
-		// charge a retry or issue probes on a changed selection.
-		var fresh proxyStats
-		if readProxy(get, c.group, &fresh) != nil ||
-			fresh.Fixed != "" || !strings.EqualFold(fresh.Type, "fallback") || fresh.Now != c.selected || !slices.Equal(fresh.All, c.all) {
+		// A stale child may only request its own pool, never a front
+		// repair. Respect the existing handoff when a front is down.
+		if c.wake != "" && !confirmedLanding(&idx, c, now, get) {
+			return changed
+		}
+		// Validate peers before the probe. A successful probe can
+		// itself switch the other parent back to the shared pool.
+		shared := due[:0]
+		for _, peer := range due {
+			if peer.key != c.key && !c.site && !peer.site && c.member == peer.member && currentCandidate(peer, get) {
+				shared = append(shared, peer)
+			}
+		}
+		if !currentCandidate(c, get) {
 			return changed
 		}
 		result, front := "", false
-		if c.key == "AI" || c.key == "HQ_IP" {
+		if c.wake == "" && sensitiveTarget(c.key) {
 			result, front = checkDependency(&idx, c, get)
 		}
 		if result == "" {
 			result = checkMember(c, get)
 		}
-		// The core shares a member's health for identical probe URLs. Charge
-		// each matching budget once. A site-specific result is never shared.
-		for _, peer := range due {
-			if peer.key != c.key && (c.site || peer.site || c.member != peer.member) {
-				continue
-			}
-			sensitive := peer.key == "AI" || peer.key == "HQ_IP"
-			if front && !sensitive {
+		for _, peer := range append(shared, c) {
+			sensitive := sensitiveTarget(peer.key)
+			if front && (!sensitive || peer.wake != "") {
 				continue
 			}
 			b := peer.budget
@@ -274,36 +298,17 @@ func ObserveMedia(idx compiler.ReviewIndex, deferProbe bool, exits map[string]an
 	return changed
 }
 
-// Trust only a newer positive sample of the verified selected child.
-// A manual pin, an ambiguous Smart selection or an old sample cannot wake a pool.
-func recoveredLanding(idx *compiler.ReviewIndex, name string, after, now int64, get func(string) []byte) bool {
-	var pool, node proxyStats
-	if readProxy(get, name, &pool) != nil || pool.Fixed != "" || pool.Alive == nil || *pool.Alive ||
-		!poolMatches(idx, name, &pool) || !slices.Contains(pool.All, pool.Now) {
-		return false
-	}
-	switch strings.ToLower(pool.Type) {
-	case "fallback", "urltest", "smart":
-	default:
-		return false
-	}
-	if pool.checkedAt() == 0 || readProxy(get, pool.Now, &node) != nil || node.Alive == nil || !*node.Alive || len(node.History) == 0 {
-		return false
-	}
-	at := node.checkedAt()
-	return node.History[len(node.History)-1].Delay > 0 && at > max(after, pool.checkedAt()) && at <= now && now-at <= 30
-}
-
 // Only ask the core to update latency, never force a selector or unblock
 // traffic. The next observation sees the core's decision and cleans old DNS.
 func checkMember(c mediaCandidate, get func(string) []byte) string {
-	if c.key == "AI" || c.key == "HQ_IP" {
+	if sensitiveTarget(c.key) {
 		return recoveryCheck(c.member, get)
 	}
 	test := func(site bool) bool {
 		path := compiler.MediaDelayPath(c.group, c.member, site)
-		var d struct{ Delay int }
-		return path != "" && json.Unmarshal(get(path), &d) == nil && d.Delay > 0
+		url, _ := compiler.MediaProbeTarget(c.group, site)
+		started := time.Now()
+		return path != "" && verifiedDelay(c.member, url, get(path), started, get)
 	}
 	// After a failed round refresh the candidate's basic health before
 	// rechecking the real site. A generic success alone never counts as

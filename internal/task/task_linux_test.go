@@ -418,12 +418,12 @@ func TestWindDownKeepsActionOutcomeInReason(t *testing.T) {
 }
 
 func TestWindDownTable(t *testing.T) {
-	if windDown["probe"] != 0 || windDownCap != 90*time.Second {
+	if _, w, ok := lookupLimits("probe"); !ok || w != 0 || windDownCap != 90*time.Second {
 		t.Fatal("probe must not wind down; cap is 90 s")
 	}
 	for _, a := range []string{"sync", "apply", "rollback"} {
-		if windDown[a] != windDownCap {
-			t.Fatalf("%s wind-down %v", a, windDown[a])
+		if _, w, ok := lookupLimits(a); !ok || w != windDownCap {
+			t.Fatalf("%s wind-down %v", a, w)
 		}
 	}
 }

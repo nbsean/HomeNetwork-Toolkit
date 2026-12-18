@@ -282,14 +282,11 @@ func ruleTarget(r string) string {
 	if i := strings.LastIndex(r, "))"); i > 0 && strings.HasPrefix(r, "AND,((") {
 		r = "AND,_" + r[i+2:]
 	}
-	f := strings.Split(r, ",")
-	if f[0] == "MATCH" && len(f) == 2 {
-		return f[1]
+	kind, payload, target, ok := ruleFields(r)
+	if kind == "MATCH" && !ok {
+		return payload
 	}
-	if len(f) >= 3 {
-		return f[2]
-	}
-	return ""
+	return target
 }
 
 func tailOK(rules, main []string) bool {

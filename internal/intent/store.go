@@ -2,8 +2,6 @@ package intent
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -74,8 +72,7 @@ func Load(dir string, lookup RefLookup) (Loaded, error) {
 		return l, ErrCorrupt
 	}
 	l.Present = true
-	sum := sha256.Sum256(b)
-	l.SHA256 = hex.EncodeToString(sum[:])
+	l.SHA256 = platform.SHA256Hex(b)
 	raw, err := DecodeJSON(b)
 	if err != nil {
 		return l, ErrCorrupt

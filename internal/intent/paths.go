@@ -14,7 +14,7 @@ var frontSchema = schema{fields: []field{
 	{key: "id", k: kID, flags: fReq, a: setFront}, labelField,
 	{key: "members", k: kList, flags: fReq | fUniq, a: 1, b: 16, item: &field{k: kStr, a: 32}},
 	{key: "fast_recovery", k: kBool},
-	{key: "fallback", k: kEnum, flags: fReq, enum: []string{"reject", "standard", "direct"}},
+	{key: "fallback", k: kEnum, flags: fReq, enum: &[]string{"reject", "standard", "direct"}},
 }}
 var exitSchema = schema{fields: []field{
 	{key: "id", k: kID, flags: fReq, a: setExit}, labelField,
@@ -22,8 +22,8 @@ var exitSchema = schema{fields: []field{
 	{key: "fail_closed", k: kBool, flags: fReq},
 }, post: postMediaExit}
 var autoSchema = schema{fields: []field{
-	{key: "region", k: kEnum, enum: Regions},
-	{key: "mode", k: kEnum, enum: nodeModes},
+	{key: "region", k: kEnum, enum: &Regions},
+	{key: "mode", k: kEnum, enum: &nodeModes},
 	{key: "exclude", k: kList, flags: fOmitAbs | fUniq, b: MaxSelfNodes, item: &field{k: kMember, a: setNode}},
 }}
 

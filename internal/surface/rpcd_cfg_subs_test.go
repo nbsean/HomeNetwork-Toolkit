@@ -91,3 +91,16 @@ func TestServiceRulesStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderStatusRequiresFinalHTTP200(t *testing.T) {
+	old := subCtlGet
+	defer func() { subCtlGet = old }()
+	for _, suffix := range []string{"", "200", "\n403", "\n200\n", "\n200\x1e", "\n200\n503"} {
+		subCtlGet = func(context.Context, string) string {
+			return `{"providers":{}}` + suffix
+		}
+		if runServiceRules(nil)["available"] != false || runSubStatus(nil)["available"] != false {
+			t.Fatalf("accepted provider status suffix %q", suffix)
+		}
+	}
+}

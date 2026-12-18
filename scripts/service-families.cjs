@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // node scripts/service-families.cjs path/to/geosite.dat [--stdout|--write]
+// Compare selected public domains locally without changing ownership:
+// node scripts/service-families.cjs old.dat --domain-diff catalog.txt new.dat telegram openai
 // MetaCubeX/meta-rules-dat release/geosite.dat (protobuf GeoSiteList).
 // The release input is pinned in scripts/service-families.lock.json.
 // Domain MRS contains full names and suffixes. Never transfer ownership
 // based on a shared CDN, keyword, or regular expression alone.
 const fs = require('node:fs');
 const crypto = require('node:crypto');
-const b = fs.readFileSync(process.argv[2]);
+function source(file) {
+  const stat = fs.statSync(file);
+  if (!stat.isFile() || stat.size > 16 * 1024 * 1024) throw Error('invalid catalog size');
+  return fs.readFileSync(file);
+}
+const b = source(process.argv[2]);
 function fields(b, cb) {
   let i = 0;
   function n() {
@@ -36,32 +43,61 @@ const catalog = fs.readFileSync(process.argv[4] || 'internal/intent/service_name
 const names = new Set(catalog);
 if (names.size !== catalog.length || catalog.some(id => !/^[a-z0-9][a-z0-9_!.-]*$/.test(id)))
   throw Error('invalid or duplicate service name');
-const services = new Map();
-let ads;
-fields(b, (_, v) => {
-  let key;
-  const domains = new Set();
-  fields(v, (f, v) => {
-    if (f === 1) key = v.toString().toLowerCase();
-    if (f !== 2) return;
-    let t = 0,
-      x;
-    fields(v, (f, w) => {
-      if (f === 1) t = w;
-      if (f === 2) x = w.toString();
+function parseCatalog(b) {
+  const services = new Map();
+  let ads;
+  fields(b, (_, v) => {
+    let key;
+    const domains = new Set();
+    fields(v, (f, v) => {
+      if (f === 1) key = v.toString().toLowerCase();
+      if (f !== 2) return;
+      let t = 0,
+        x;
+      fields(v, (f, w) => {
+        if (f === 1) t = w;
+        if (f === 2) x = w.toString();
+      });
+      if (t === 2 || t === 3) {
+        if (!x) throw Error('missing domain');
+        domains.add((t === 2 ? '.' : '=') + x);
+      }
     });
-    if (t === 2 || t === 3) {
-      if (!x) throw Error('missing domain');
-      domains.add((t === 2 ? '.' : '=') + x);
+    if (key === 'category-ads-all') ads = domains;
+    if (names.has(key) && domains.size) {
+      if (services.has(key)) throw Error('duplicate service in source');
+      services.set(key, domains);
     }
   });
-  if (key === 'category-ads-all') ads = domains;
-  if (names.has(key) && domains.size) {
-    if (services.has(key)) throw Error('duplicate service in source');
-    services.set(key, domains);
+  if (services.size !== names.size) throw Error('incomplete service catalog');
+  return { services, ads };
+}
+const { services, ads } = parseCatalog(b);
+// Offline comparison of two public GeoSite snapshots. Only selected services
+// and bounded examples are exported. Never change the ownership tables here.
+if (process.argv[3] === '--domain-diff') {
+  const ids = [...new Set(process.argv.slice(6))].sort();
+  if (!ids.length || ids.length > 32 || ids.some(id => !names.has(id)))
+    throw Error('choose 1 to 32 catalog services');
+  const next = source(process.argv[5]);
+  const other = parseCatalog(next).services;
+  function diff(a, b) {
+    let count = 0;
+    const examples = [];
+    for (const item of a) {
+      if (b.has(item)) continue;
+      count++;
+      if (examples.length < 10 && /^[.=][a-z0-9_.-]{1,253}$/i.test(item)) examples.push(item);
+    }
+    return { count, examples };
   }
-});
-if (services.size !== names.size) throw Error('incomplete service catalog');
+  const digest = data => crypto.createHash('sha256').update(data).digest('hex');
+  const changes = ids.map(id => ({
+    id, added: diff(other.get(id), services.get(id)), removed: diff(services.get(id), other.get(id)),
+  }));
+  process.stdout.write(JSON.stringify({ before: digest(b), after: digest(next), changes })+'\n');
+  return;
+}
 function covers(domains, x) {
   if (domains.has(x)) return true;
   for (

@@ -13,24 +13,27 @@ export CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOAMD64=v1
 case "$(go env GOVERSION)" in
   go1.26.*)
     # Pack x86 instructions without inter-function padding. Keep v1, the
-    # default ELF page alignment and normal runtime inlining on both targets.
-    if [ "$arch" = amd64 ]; then ldflags="$ldflags -funcalign=1"; fi
-    # Avoid duplicating the stack/heap paths for variable-size make.
-    # Keep the same variable-make setting on the runtime and these
-    # libraries. This avoids another 64 KiB text page on arm64 without
-    # changing ELF alignment or the supported processor baseline.
+    # default ELF page alignment and runtime inlining on both targets.
+    # Preserve the x86 runtime budget for short-lived commands. On arm64
+    # a tighter budget saves a 64 KiB page without reducing ELF alignment.
+    if [ "$arch" = amd64 ]; then
+        ldflags="$ldflags -funcalign=1"
+        budget=-32
+    else
+        budget=-64
+    fi
+    export GOEXPERIMENT=newinliner
     shape=-d=maxshapelen=42,variablemakethreshold=0
     set -- "-gcflags=all=-l $shape" \
-        "-gcflags=runtime=-d=inlfuncswithclosures=0,maxshapelen=42,variablemakethreshold=0"
-    # Use normal inlining in selected libraries. The runtime retains
-    # inlining except for functions containing closures.
+        "-gcflags=runtime=$shape,inlfuncswithclosures=0,inlbudgetslack=$budget"
+    # Keep selected library fast paths while limiting duplicated call sites.
     for pkg in compress/... archive/tar bytes errors internal/reflectlite net/netip internal/strconv \
         encoding/binary sync path/filepath regexp regexp/syntax internal/poll sort \
         encoding/base64 encoding/hex slices unicode math/bits unique internal/oserror internal/abi \
-        internal/runtime/maps internal/byteorder internal/fmtsort sync/atomic os/... internal/bytealg internal/cpu \
+        internal/byteorder internal/fmtsort sync/atomic os/... internal/bytealg internal/cpu \
         internal/runtime/syscall/... math/rand/v2 math/rand math io \
         internal/filepathlite internal/syscall/... io/fs internal/godebug internal/bisect net/url math/big; do
-        set -- "$@" "-gcflags=$pkg=$shape"
+        set -- "$@" "-gcflags=$pkg=$shape,inlbudgetslack=-48"
     done
     if [ "$arch" = arm64 ]; then
         set -- "$@" "-gcflags=strconv=$shape" "-gcflags=crypto/...=$shape" "-gcflags=internal/runtime/gc/...=$shape"

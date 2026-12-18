@@ -31,7 +31,8 @@ func syncDir(dir string) error {
 	return f.Sync()
 }
 
-func digest(b []byte) string {
+// SHA256Hex returns the complete lowercase digest of an in-memory value.
+func SHA256Hex(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -44,7 +45,7 @@ func fileDigest(path string) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	return digest(b), nil
+	return SHA256Hex(b), nil
 }
 
 // Never interpret a journal field as an arbitrary filesystem path.
@@ -144,7 +145,7 @@ func RecoverPair(dir string) (string, error) {
 	}
 	sum, body, ok := strings.Cut(string(raw), "\n")
 	v := strings.Split(body, "\n")
-	if !ok || digest([]byte(body)) != sum || len(v) != 6 || v[0] != "1" {
+	if !ok || SHA256Hex([]byte(body)) != sum || len(v) != 6 || v[0] != "1" {
 		return "", ErrPair
 	}
 	paths := [2]string{filepath.Join(dir, "secrets.yaml"), companion(dir, v[1])}
@@ -287,7 +288,7 @@ func writePrivatePair(first string, a []byte, second string, b []byte, publish f
 		}
 	}()
 	paths := [2]string{first, second}
-	fields := []string{"1", rel, "", "", digest(a), digest(b)}
+	fields := []string{"1", rel, "", "", SHA256Hex(a), SHA256Hex(b)}
 	for i, name := range []string{"old0", "old1"} {
 		h, e := fileDigest(paths[i])
 		if e != nil {
@@ -301,7 +302,7 @@ func writePrivatePair(first string, a []byte, second string, b []byte, publish f
 		}
 	}
 	body := strings.Join(fields, "\n")
-	if err = stagePair(stage, a, b, []byte(digest([]byte(body))+"\n"+body)); err != nil {
+	if err = stagePair(stage, a, b, []byte(SHA256Hex([]byte(body))+"\n"+body)); err != nil {
 		return err
 	}
 	if err = syncDir(stage); err != nil {

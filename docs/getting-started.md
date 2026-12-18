@@ -29,7 +29,7 @@ curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetw
 # 1. 预演：确认解析出的版本、架构与下载清单
 sh install-openwrt.sh --dry-run
 
-# 2. 正式安装（可选：--version v4.6.0 / --proxy openclash / --no-luci）
+# 2. 正式安装（可选：--version v4.7.0 / --proxy openclash / --no-luci）
 # 若路由器直连 GitHub 不通且本机已运行 OpenClash，脚本会自动回退走本机代理端口（支持 UCI 认证）
 sh install-openwrt.sh
 ```
@@ -41,6 +41,12 @@ sh install-openwrt.sh
 正式安装前会检查可用内存和可写空间，按包内声明的安装体积加上 2 MiB 余量预留，不抵扣可能位于只读固件中的旧程序。先做依赖预演，安装后再核对版本、RPC、已启用的 Web 和接管状态。未通过时检查输出，不要重复强装。
 
 升级已有设备时可加 `--protect /mnt/private`，指定管理员独占、空间充足、不会通过网络共享的持久目录。该选项会按当前设备已安装的版本取回并校验旧包，另存配置和恢复说明。恢复目录权限为 0700，可能包含私密凭据，不能上传。旧包无法核验时停止升级。若安装或后检失败，先检查恢复目录内的 RECOVER.txt，保留现场；脚本不会自动强制降级或覆盖当前配置。确认升级稳定后请妥善保存或清理恢复集。
+
+受保护升级被中断时，恢复目录中的 phase 提示最后尝试的步骤。安装、文件核对、服务核对和完成检查分别标记为 installing、checking-files、checking-services、verified。记录可能缺失或滞后，不能证明当前网络已连通。请先按 RECOVER.txt 核对校验和、软件版本和设备配置。
+
+首次使用受保护升级时，请在设备外单独保存安装器打印的 `Release tag`、组件选项、恢复目录路径和 `Resume SHA256`。续装时用 `--version vX.Y.Z` 明确指定首次记录的目标版本，不能使用 `latest`。保留原来的组件选项，把 `--protect` 和 `--previous` 换成 `--resume <恢复目录绝对路径> <首次保存的摘要>`。续装仍需下载目标版本的安装包。安装器会核对备份、下载清单、配置及已安装文件。已完成安装时会跳过重复安装，再核对文件和服务。无法确认原摘要时请停止操作，切勿在出错后从设备重新生成摘要。
+
+如果版本已登记但程序文件损坏，同版本续装会停止。取得更高正式版本及其完整 `sha256sums` 文件的可信 SHA-256 后，可保留原 `--resume` 参数、指定新的 `--version` 并加 `--forward <新清单摘要>`。组件和架构必须与第一次升级相同。不要强制重装、清空配置或执行未经核实的降级。若系统本身不能启动、包管理器损坏或没有可信新版本，请保留备份并走设备救援流程。
 
 如果当前安装的是没有线上附件的本地验收包，可同时指定 `--protect /mnt/private --previous /mnt/verified-old <清单的SHA256>`。旧包目录中应有原始 `sha256sums` 和全部已装组件对应的原始 IPK。最后一个参数填写可信构建记录中事先留存的清单摘要（64 位小写十六进制）。不要仅根据待安装机器上收到的文件推断可信摘要。安装器会核对清单、软件包摘要、包名、版本、架构、已安装文件、链接和安装脚本。任何一项不符时停止，不会改用未核实的旧包。此选项只指定恢复材料，新包仍按目标版本下载校验。
 
@@ -58,7 +64,7 @@ sh install-openwrt.sh
 (
   set -eu
   ARCH=aarch64_cortex-a53
-  set -- "homenet_4.6.0-1_${ARCH}.ipk" homenet-web_4.6.0-1_all.ipk luci-app-homenet_4.6.0-1_all.ipk
+  set -- "homenet_4.7.0-1_${ARCH}.ipk" homenet-web_4.7.0-1_all.ipk luci-app-homenet_4.7.0-1_all.ipk
   for pkg do
     hash=$(awk -v name="$pkg" '$2 == name { n++; h=$1 } END { if (n != 1) exit 1; print h }' sha256sums)
     printf '%s  %s\n' "$hash" "$pkg" | sha256sum -c -

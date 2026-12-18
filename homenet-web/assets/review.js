@@ -91,6 +91,11 @@
       const route=d.sensitive[p.target==='AI'?'ai':'hq_ip'];
       if(route.pools.length)lines.push(['落地池',route.pools.map(id=>title(d.self_pools,id)).join(' / ')],['断联策略',route.fail_closed?'直接拒绝':'回落代理']);
     }
+    if(p.target){
+      const [,via,fail]=H.routePath(d,p.target);
+      if(via)lines.push(['前置 → 落地 / 成员',via]);
+      if(fail&&!['AI','HQ_IP'].includes(p.target))lines.push(['断联策略',fail]);
+    }
     const state=({applied:'已核对上次应用',pending:'有待应用',drift:'发布文件有变化'})[r.state]||'未知';
     const staged=({ready:'已生成待应用',stale:'生成结果已过期'})[r.stage];
     lines.push(['已保存配置',staged?state+' · '+staged:state],
@@ -105,16 +110,23 @@
     btn.className='btn sm';btn.textContent='实测 DNS';
     out.className='field-hint';
     out.textContent='点击后由运行内核向当前解析器查询此域名。';
-    box.append(btn,out);
-    btn.onclick=async()=>{
-      btn.disabled=true;
+    const ipv6=btn.cloneNode(false);
+    ipv6.textContent='IPv6 DNS';
+    box.append(btn);
+    if(H.hasCap('dns_aaaa'))box.append(ipv6);
+    box.append(out);
+    btn.onclick=ipv6.onclick=async ev=>{
+      if(btn.disabled)return;
+      const v6=ev.currentTarget===ipv6;
+      ipv6.disabled=btn.disabled=true;
+      out.textContent='正在检查环境…';
       try{
-        const {dns:x}=await H.api.query('network_review',{query:q,dns_probe:true},{silent:true});
+        const {dns:x}=await H.api.query('network_review',{query:v6?'aaaa:'+q:q,dns_probe:true},{silent:true});
         if(!out.isConnected)return;
         const p=x.path,d=S.saved;
         const via=p?[p.group&&target(d,p.group),p.fallback&&'回落代理',p.pool&&title(d.self_pools,p.pool),p.node&&title(d.self_nodes,p.node),p.exit==='direct'?'直连':'策略节点'].filter(Boolean).join(' → '):
           x.mixed?'多条路径':x.result==='resolved'?'可能命中缓存或连接已结束':'未观察到新增回包';
-        out.innerHTML=row('解析结果',x.result==='resolved'?'已解析':x.result==='no_answer'?'未返回地址':'未知')+
+        out.innerHTML=(v6?'IPv6':'IPv4')+row('解析结果',x.result==='resolved'?'已解析':x.result==='no_answer'?'未返回地址':'未知')+
           row('预计 DNS',target(d,expected))+
           row('同期 DNS 回包',x.incomplete?'连接记录不完整':via)+
           (p&&typeof x.reused==='boolean'?row('连接记录',x.reused?'已有连接继续收发':'新增连接有回包'):'')+
@@ -127,17 +139,17 @@
           let confirmed=false;
           reset.onclick=async()=>{
             if(!confirmed){confirmed=true;reset.textContent='确认重建';return;}
-            reset.disabled=btn.disabled=true;
+            reset.disabled=ipv6.disabled=btn.disabled=true;
             try{
               const r=await H.api.mutate('dns_reconnect',{group:x.stale_group,confirm:true});
               note.textContent=r.complete?'已关闭旧解析连接，请重新实测':'仅部分连接已关闭，请重新实测';
             }catch(_){note.textContent='状态已变化或连接不可用，请重新实测';}
-            finally{reset.remove();btn.disabled=false;}
+            finally{reset.remove();ipv6.disabled=btn.disabled=false;}
           };
           out.append(note,reset);
         }
       }catch(e){out.textContent=e.code==='E_BUSY'?window.HomeNetMessages.ERR_ZH.E_BUSY:'无法实测，请核对域名与内核状态';}
-      finally{btn.disabled=false;}
+      finally{ipv6.disabled=btn.disabled=false;}
     };
   }
   H.lookup=()=>{
@@ -162,6 +174,48 @@
       finally{go.disabled=input.disabled=basis.disabled=false;}
     };
   };
+  const signals={__proto__:null,
+    stalled:'疑似断流，仍在等待回包',checked:'落地池复测通过，仍需核对实际访问',
+    failed:'落地池复测未通过',timeout:'落地池复测超时',unconfirmed:'复测结果未确认',
+    front:'前置仍在拒绝',front_timeout:'前置复测超时',site:'通用检测通过，站点检测未通过',dns:'DNS 待复查'};
+  const legacy={__proto__:null,front_ok:'前置已测通，等待复核落地池',target:'检测地址可能异常',
+    timeout_retry:signals.timeout,front_timeout_retry:signals.front_timeout,landing:signals.failed};
+  const traffic={__proto__:null,both:'旧连接仍在接收，新连接已有收发',old:'旧连接仍在接收',new:'切换后新连接已有收发'};
+  const count=n=>Number.isSafeInteger(n)&&n>=0;
+  function recovery(h,d){
+    if(!h?.recovery_state)return '';
+    if(h.recovery_state!=='applied')return row('快速恢复','暂停复核 · '+
+      (h.recovery_state==='pending'?'有待应用':h.recovery_state==='drift'?'发布文件有变化':'未知'));
+    const items=[];
+    // A switch, its budget and live traffic can describe the same group.
+    // Drop obsolete evidence if the core has already changed its selection.
+    for(const id of ['AI','HQ_IP','YOUTUBE','NETFLIX','STREAM',...(d.front_groups||[]).map(g=>'front:'+g.id),...(d.self_pools||[]).map(p=>'pool:'+p.id).filter(k=>h.recovery?.[k])]){
+      const front=id.startsWith('front:'),live=front?h.paths?.[id]:h.media?.[id]?.[0];
+      const ev=(front?h.front_checks:h.switches)?.[id];
+      const current=!ev?.to||!live||live===ev.to;
+      const pin=h.pins?.[id],fixed=pin==='fixed'?'手动固定':pin==='stale'?'固定选择已不在候选中':'';
+      const waiting=h.blocked?.[id]==='waiting';
+      const rejected=live==='REJECT'||h.blocked?.[id]==='reject'||(!live&&ev?.to==='REJECT');
+      const parts=[fixed,waiting?'等待首次探活，当前拒绝':rejected?(fixed?'当前拒绝':'按策略拒绝'):''];
+      const b=current&&!fixed&&!waiting&&h.recovery?.[id];
+      if(b){
+        const old=ev?.recheck;
+        const hint=typeof b.signal==='string'&&signals[b.signal]||
+          (front&&old==='landing'?'前置正常，请检查落地':typeof old==='string'&&(legacy[old]||signals[old]));
+        if(hint)parts.push(hint);
+        if(ev?.retry===true&&hint!==signals.dns)parts.push(signals.dns);
+        if(!hint&&!ev?.retry&&!rejected)parts.push(count(b.wait)?'等待复核':signals.unconfirmed);
+        if(rejected&&count(b.rejected_for))parts.push('已观察拒绝 '+b.rejected_for+' s');
+        if(count(b.attempts)&&b.attempts)parts.push('已复核 '+b.attempts+' 次');
+        if(count(b.wait))parts.push('下次复核最早 '+b.wait+' s');
+      }
+      if(current&&typeof h.traffic?.[id]==='string')parts.push(traffic[h.traffic[id]]);
+      const text=parts.filter(Boolean).join(' · ');
+      if(text)items.push(row(front?title(d.front_groups,id.slice(6)):target(d,id),text));
+    }
+    return items.length?'<details><summary>快速恢复 · '+items.length+'</summary>'+items.join('')+
+      '<p class="field-hint">时间以本次读取为准。切回后仍需核对实际访问。</p></details>':'';
+  }
   H.diagnose=async()=>{
     openModal('网络诊断','<div id="networkReview">正在检查环境…</div>',
       '<button class="btn" data-close>关闭</button><button class="btn sm" id="reviewCopy" disabled>复制脱敏报告</button>');
@@ -171,7 +225,7 @@
       if(!root.isConnected)return;
       const fetchPart=k=>H.api.query(k,k==='access_manage'?{request:{action:'list'}}:{},{silent:true}).catch(()=>null);
       const low=st.mem_free_mib==null||st.mem_free_mib<80;
-      const info=await H.api.review('').catch(()=>({}));
+      const info=await H.api.review(H.hasCap('recovery_traffic')?'recovery:':'').catch(()=>({}));
       if(!root.isConnected)return;
       const parts=[];
       if(low){
@@ -186,12 +240,13 @@
       const audit=!au||au.error?null:au.pass;
       const lines=[['运行状态',health(st.running)],['路由器内存',st.mem_free_mib==null?'未知':st.mem_free_mib+' MiB'],['安全审计',health(audit)],['服务器在线',S.nezha?.vps?.length?S.nezha.vps.filter(v=>v.status==='online').length+' / '+S.nezha.vps.length:'—'],['上游订阅',subs?subs.reduce((a,s)=>a+s.alive,0)+' / '+subs.reduce((a,s)=>a+s.nodes,0):'未知'],['接管接口',wg?String(Object.keys(wg.managed||{}).length):'未知']];
       const report={running:st.running,freeMiB:st.mem_free_mib,audit,subscriptions:subs?.length,pools:d.self_pools.length,nodes:d.self_nodes.length,down:h?.nodes?Object.values(h.nodes).filter(x=>x.alive===false).length:null};
-      let html=renderRows(lines)+H.switchHistory(h);
+      let html=renderRows(lines)+recovery(h,d);
+      if(!h?.recovery_state||h.recovery_state==='applied')html+=H.switchHistory(h);
       if(st.mem_free_mib!=null&&st.mem_free_mib<48)html+='<p class="notice amber">可用内存较低</p>';
       if(!st.running||audit===false)html+='<p class="notice amber">请先检查内核状态和安全审计明细</p>';
       html+='<h3>落地池健康</h3><p class="field-hint">按已保存节点核对内核最近探测。无数据时显示未知，不触发额外测速。</p>';
       for(const pool of d.self_pools){
-        const selected=h?.selected[pool.id], nodes=(pool.front||pool.front_group)?h?.per_pool?.[pool.id]:h?.nodes;
+        const selected=h?.selected?.[pool.id], nodes=(pool.front||pool.front_group)?h?.per_pool?.[pool.id]:h?.nodes;
         const up=pool.nodes.filter(id=>nodes?.[id]?.alive===true&&nodes[id].front!==false).length;
         const missing=pool.nodes.filter(id=>nodes?.[id]?.alive==null).length;
         const summary=up?'可用 '+up+' / '+pool.nodes.length:missing?'状态不完整':'无可用节点，请检查前置与落地';

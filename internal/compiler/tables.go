@@ -70,9 +70,6 @@ var regionTable = [...]struct{ code, flag, filter string }{
 	{"DE", "🇩🇪", "(?i)德国|DE|Germany|法兰克福"},
 }
 
-// roleWeight orders 🌐 全局FALLBACK members (then priority ascending).
-var roleWeight = map[string]int{"standard": 0, "low_cost": 1, "fallback": 2}
-
 // sensitiveTable binds intent.sensitive keys to the high-risk groups.
 var sensitiveTable = [...]struct{ key, group string }{{"ai", gAI}, {"hq_ip", gHQ}}
 
@@ -82,9 +79,31 @@ var businessTable = [...]string{gProxies, gCost, gDirect1st, gNetflix, gYouTube,
 
 // customTargets maps custom_rules[].target keywords to groups (pool:<id>
 // is handled by the caller).
-var customTargets = map[string]string{"MEDIA_JP": "Media-JP", "MEDIA_HK": "Media-HK", "MEDIA_TW": "Media-TW", "DIRECT": "DIRECT", "REJECT": "REJECT", "PROXY": gProxies, "LOW_COST": gCost,
-	// v1.6.0 PR C: business / sensitive groups
-	"DIRECT_FIRST": gDirect1st, "CHINA": gChina, "AI": gAI, "HQ_IP": gHQ, "STREAM": gStream, "NETFLIX": gNetflix, "YOUTUBE": gYouTube}
+var customTargets = [...]struct{ key, group string }{
+	{"MEDIA_JP", "Media-JP"},
+	{"MEDIA_HK", "Media-HK"},
+	{"MEDIA_TW", "Media-TW"},
+	{"DIRECT", "DIRECT"},
+	{"REJECT", "REJECT"},
+	{"PROXY", gProxies},
+	{"LOW_COST", gCost},
+	{"DIRECT_FIRST", gDirect1st},
+	{"CHINA", gChina},
+	{"AI", gAI},
+	{"HQ_IP", gHQ},
+	{"STREAM", gStream},
+	{"NETFLIX", gNetflix},
+	{"YOUTUBE", gYouTube},
+}
+
+func targetGroup(key string) string {
+	for _, t := range customTargets {
+		if t.key == key {
+			return t.group
+		}
+	}
+	return ""
+}
 
 // customSetPrefix names the rule provider of an intent rule_sets[] entry
 // (v1.6.0 PR C); built-in provider names never carry it.
@@ -197,29 +216,40 @@ var profileTable = map[string]struct {
 	"minimal":    {1 << segAdblock, rfStream},
 }
 
-// streamGroups are the C9 groups minimal drops together with their rules.
-var streamGroups = map[string]bool{gNetflix: true, gYouTube: true, gStream: true}
-
 // ruleProviders: RULE-SET name -> behavior and meta-rules-dat path. Only the
 // providers referenced by the emitted rules are written.
-var ruleProviders = map[string][2]string{
-	"private_domain":   {"domain", "geosite/private"},
-	"bilibili_domain":  {"domain", "geosite/bilibili"},
-	"openai_domain":    {"domain", "geosite/openai"},
-	"anthropic_domain": {"domain", "geosite/anthropic"},
-	"paypal_domain":    {"domain", "geosite/paypal"},
-	"ads_domain":       {"domain", "geosite/category-ads-all"},
-	"youtube_domain":   {"domain", "geosite/youtube"},
-	"netflix_domain":   {"domain", "geosite/netflix"},
-	"spotify_domain":   {"domain", "geosite/spotify"},
-	"github_domain":    {"domain", "geosite/github"},
-	"google_domain":    {"domain", "geosite/google"},
-	"telegram_domain":  {"domain", "geosite/telegram"},
-	"telegram_ip":      {"ipcidr", "geoip/telegram"},
-	"microsoft_domain": {"domain", "geosite/microsoft"},
-	"apple_domain":     {"domain", "geosite/apple"},
-	"cn_domain":        {"domain", "geosite/cn"},
-	"cn_ip":            {"ipcidr", "geoip/cn"},
+type providerTable []struct{ name, behavior, path string }
+
+var ruleProviders = providerTable{
+	{"private_domain", "domain", "geosite/private"},
+	{"bilibili_domain", "domain", "geosite/bilibili"},
+	{"openai_domain", "domain", "geosite/openai"},
+	{"anthropic_domain", "domain", "geosite/anthropic"},
+	{"paypal_domain", "domain", "geosite/paypal"},
+	{"ads_domain", "domain", "geosite/category-ads-all"},
+	{"youtube_domain", "domain", "geosite/youtube"},
+	{"netflix_domain", "domain", "geosite/netflix"},
+	{"spotify_domain", "domain", "geosite/spotify"},
+	{"github_domain", "domain", "geosite/github"},
+	{"google_domain", "domain", "geosite/google"},
+	{"telegram_domain", "domain", "geosite/telegram"},
+	{"telegram_ip", "ipcidr", "geoip/telegram"},
+	{"microsoft_domain", "domain", "geosite/microsoft"},
+	{"apple_domain", "domain", "geosite/apple"},
+	{"cn_domain", "domain", "geosite/cn"},
+	{"cn_ip", "ipcidr", "geoip/cn"},
+}
+
+// The fixed table is small. Keep one definition for the service override
+// check and the provider renderer without a startup map and its initializer.
+func (table providerTable) lookup(name string) ([2]string, bool) {
+	for i := range table {
+		src := &table[i]
+		if src.name == name {
+			return [2]string{src.behavior, src.path}, true
+		}
+	}
+	return [2]string{}, false
 }
 
 // ruleProviderBase (v2.1.1): the built-in rule sets come from the jsDelivr
@@ -268,4 +298,6 @@ var dnsDirectSets = []string{"cn_domain", "private_domain", "bilibili_domain"}
 // is blocked or reset, and with fake-ip a domain whose group is switched
 // to a proxy is still resolved remotely by the landing node, so following
 // the group buys nothing for these targets.
-var dnsDirectFirst = map[string]bool{"DIRECT": true, gDirect1st: true, gChina: true}
+func dnsDirectFirst(group string) bool {
+	return group == "DIRECT" || group == gDirect1st || group == gChina
+}

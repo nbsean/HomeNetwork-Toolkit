@@ -19,10 +19,10 @@ import (
 // fails; it never compiles or applies. task_start_nezha_pull is a task
 // method (rpcd_task_methods.go) whose runner is taskrun_nezha_pull.go.
 
-var cfgNezhaMethods = map[string]cfgMethod{
-	"nezha_status": {params: map[string]paramSpec{}, run: runNezhaStatus},
-	"nezha_import": {write: true, run: runNezhaImport, params: map[string]paramSpec{
-		"vps_id": {kindInt, true}, "nodes": {kindArray, false}, "source": {kindString, false}}}, // v2.2.0: + source
+var cfgNezhaMethods = []cfgMethod{
+	{name: "nezha_status", run: runNezhaStatus},
+	{name: "nezha_import", write: true, run: runNezhaImport, params: []paramSpec{
+		{"vps_id", kindInt, true}, {"nodes", kindArray, false}, {"source", kindString, false}}}, // v2.2.0: + source
 }
 
 // All imports (including automated imports) use the same durable pair.
@@ -49,9 +49,18 @@ func runNezhaStatus(_ map[string]any) map[string]any {
 		"pulled_at": nullable(st.PulledAt), "result_code": nullable(st.ResultCode), "reason": nullable(st.Reason),
 		"warnings": st.Warnings,
 	}
-	list := []any{}
+	// All three views of each VPS use the same request-local node index.
+	have := map[string]bool{}
+	nodes, _ := v.Loaded.Doc["self_nodes"].([]any)
+	for _, x := range nodes {
+		if m, ok := x.(map[string]any); ok {
+			id, _ := m["id"].(string)
+			have[id] = true
+		}
+	}
+	list := make([]any, 0, len(sec.Whitelist))
 	for _, id := range sec.Whitelist {
-		list = append(list, vpsStatus(st, id, v.Loaded.Doc)) // v2.4.0: the config is read once per request
+		list = append(list, vpsStatus(st, id, have))
 	}
 	out["vps"] = list
 	return out
@@ -60,19 +69,11 @@ func runNezhaStatus(_ map[string]any) map[string]any {
 // discoveredMeta (v2.2.0) is the non-secret summary of the cached discovery
 // export of one VPS: names, regions, protocols, ports and whether each node
 // is already imported. nil when there is none.
-func discoveredMeta(id int, doc map[string]any, e *nezha.Export) map[string]any {
+func discoveredMeta(id int, have map[string]bool, e *nezha.Export) map[string]any {
 	if e == nil {
 		return nil
 	}
-	have := map[string]bool{}
-	nodes, _ := doc["self_nodes"].([]any)
-	for _, x := range nodes {
-		if m, ok := x.(map[string]any); ok {
-			s, _ := m["id"].(string)
-			have[s] = true
-		}
-	}
-	list := []any{}
+	list := make([]any, 0, len(e.Nodes))
 	for _, n := range e.Nodes {
 		list = append(list, map[string]any{"name": n.Name, "region": n.Region, "protocol": n.Fields["protocol"],
 			"port": n.Fields["port"], "imported": have[nezha.NodeID(id, n.Name)]})
@@ -82,7 +83,7 @@ func discoveredMeta(id int, doc map[string]any, e *nezha.Export) map[string]any 
 
 // vpsStatus is one whitelisted VPS: the cached state when present (never
 // pulled: unknown), plus whether a cached export still validates.
-func vpsStatus(st nezha.State, id int, doc map[string]any) map[string]any {
+func vpsStatus(st nezha.State, id int, have map[string]bool) map[string]any {
 	e, ok := st.Find(id)
 	if !ok {
 		e = nezha.VPS{VPSID: id, Status: nezha.StatusUnknown, Reason: "never_pulled"}
@@ -98,27 +99,27 @@ func vpsStatus(st nezha.State, id int, doc map[string]any) map[string]any {
 	return map[string]any{
 		"vps_id": id, "status": e.Status, "reason": nullable(e.Reason),
 		"last_pull_at": nullable(e.LastPullAt), "last_ok_at": nullable(e.LastOKAt),
-		"export_fresh": e.ExportFresh, "export_available": err == nil && reject == "", "export_reject": nullable(e.Reject), "export": exportView(id, e.Export, doc, export),
-		"discovered": discoveredMeta(id, doc, disc),             // v2.2.0
-		"nodes":      nodesView(id, e.Nodes, doc, export, disc), // v2.3.0: every node of the VPS (no credential)
+		"export_fresh": e.ExportFresh, "export_available": err == nil && reject == "", "export_reject": nullable(e.Reject), "export": exportView(id, e.Export, have, export),
+		"discovered": discoveredMeta(id, have, disc),             // v2.2.0
+		"nodes":      nodesView(id, e.Nodes, have, export, disc), // v2.3.0: every node of the VPS (no credential)
 	}
 }
 
 // nezhaImportArgs validates {vps_id, nodes?, source?}.
 func nezhaImportArgs(p map[string]any) (int, []string, map[string]any) {
 	if s, has := p["source"]; has && s != "export" && s != "discovered" { // v2.2.0
-		return 0, nil, cfgValidation(vault.ValidationErrors{{Path: "source", Code: vault.CodeEnum}})
+		return 0, nil, cfgFieldError("source", vault.CodeEnum)
 	}
 	id, err := strconv.Atoi(p["vps_id"].(json.Number).String())
 	if err != nil || id < 1 {
-		return 0, nil, cfgValidation(vault.ValidationErrors{{Path: "vps_id", Code: vault.CodeRange}})
+		return 0, nil, cfgFieldError("vps_id", vault.CodeRange)
 	}
 	var names []string
 	raw, _ := p["nodes"].([]any)
 	for _, x := range raw {
 		s, ok := x.(string)
 		if !ok || len(raw) > nezha.MaxExportNodes || slices.Contains(names, s) {
-			return 0, nil, cfgValidation(vault.ValidationErrors{{Path: "nodes", Code: vault.CodePattern}})
+			return 0, nil, cfgFieldError("nodes", vault.CodePattern)
 		}
 		names = append(names, s)
 	}
@@ -140,9 +141,9 @@ func importLocked(tx *cfgTx, id int, names []string, discovered bool) map[string
 	cur, err := intent.Load(tx.dir, tx.st)
 	switch {
 	case err != nil || !cur.Present || !cur.Valid:
-		return cfgValidation(vault.ValidationErrors{{Path: "intent", Code: vault.CodeRequired}})
+		return cfgFieldError("intent", vault.CodeRequired)
 	case !slices.Contains(nezha.SectionOf(cur.Doc).Whitelist, id):
-		return cfgValidation(vault.ValidationErrors{{Path: "vps_id", Code: vault.CodeEnum}})
+		return cfgFieldError("vps_id", vault.CodeEnum)
 	}
 	read := nezha.ReadExport
 	if discovered { // v2.2.0: the cached discovery export (same validation)
@@ -153,16 +154,16 @@ func importLocked(tx *cfgTx, id int, names []string, discovered bool) map[string
 	case err != nil:
 		return cfgErr(codeNotFound)
 	case reject != "":
-		return cfgValidation(vault.ValidationErrors{{Path: "export", Code: vault.CodePattern}})
+		return cfgFieldError("export", vault.CodePattern)
 	}
 	plan, ok := nezha.Plan(exp, names)
 	if !ok {
-		return cfgValidation(vault.ValidationErrors{{Path: "nodes", Code: vault.CodeRefMissing}})
+		return cfgFieldError("nodes", vault.CodeRefMissing)
 	}
-	stamp := nowStamp()
+	stamp := nowUTC()
 	for _, pl := range plan {
 		if typ, ok := tx.st.TypeOf(pl.ID); ok && typ != vault.TypeNode {
-			return cfgValidation(vault.ValidationErrors{{Path: "nodes", Code: vault.CodeConflict}})
+			return cfgFieldError("nodes", vault.CodeConflict)
 		}
 		if tx.st.PutIfChanged(pl.ID, pl.Cred(), stamp) != nil {
 			return cfgErr(codeInternal)
@@ -203,17 +204,9 @@ func plannedIDs(plan []nezha.Planned) []string {
 // router has imported it and from where it can be imported ("export" for
 // HomeNet nodes, "discovered" for third-party ones, "" when neither cache
 // carries it).
-func nodesView(id int, s *nezha.NodesStatus, doc map[string]any, export, disc *nezha.Export) map[string]any {
+func nodesView(id int, s *nezha.NodesStatus, have map[string]bool, export, disc *nezha.Export) map[string]any {
 	if s == nil {
 		return nil
-	}
-	have := map[string]bool{}
-	nodes, _ := doc["self_nodes"].([]any)
-	for _, x := range nodes {
-		if m, ok := x.(map[string]any); ok {
-			v, _ := m["id"].(string)
-			have[v] = true
-		}
 	}
 	inExport, inDisc := map[string]bool{}, map[string]bool{}
 	if export != nil {
@@ -247,17 +240,9 @@ func nodesView(id int, s *nezha.NodesStatus, doc map[string]any, export, disc *n
 // exportView (v2.3.2) is the cached export metadata with, per node, whether
 // the router has imported it (the console lists these before the VPS has
 // reported its node list).
-func exportView(id int, e *nezha.ExportMeta, doc map[string]any, full *nezha.Export) any {
+func exportView(id int, e *nezha.ExportMeta, have map[string]bool, full *nezha.Export) any {
 	if e == nil {
 		return nil
-	}
-	have := map[string]bool{}
-	nodes, _ := doc["self_nodes"].([]any)
-	for _, x := range nodes {
-		if m, ok := x.(map[string]any); ok {
-			v, _ := m["id"].(string)
-			have[v] = true
-		}
 	}
 	ports := map[string]string{}
 	if full != nil {

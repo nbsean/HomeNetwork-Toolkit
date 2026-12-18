@@ -294,7 +294,8 @@ func TestBusyWhileTaskActive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer holder.Close()
-	for m := range taskStartActions {
+	for _, action := range taskStartActions {
+		m := action.method
 		args := "{}"
 		if m == "task_start_apply" {
 			args = js(t, map[string]string{"generation_id": gen})

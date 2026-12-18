@@ -6,7 +6,7 @@
 # - Downloads release IPKs + sha256sums and verifies every checksum before install
 # - Never passes --force-* flags to opkg
 # Usage:
-#   sh install-openwrt.sh [--version latest|v4.6.0] [--proxy URL] [--no-luci] [--with-access] [--protect DIR] [--previous DIR SHA256] [--dry-run]
+#   sh install-openwrt.sh [--version latest|v4.7.0] [--proxy URL] [--no-luci] [--with-access] [--protect DIR] [--previous DIR SHA256] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
 set -eu
 
 REPO="nbsean/HomeNetwork-Toolkit"
@@ -16,13 +16,16 @@ WITH_LUCI=1
 WITH_ACCESS=0
 DRY_RUN=0
 PROTECT=""
+RESUME=""
+PIN=""
+FORWARD=""
 PREVIOUS=""
 PREVIOUS_SUM=""
 recovery="not requested"
 
 usage() {
   cat <<'EOF'
-Usage: sh install-openwrt.sh [--version latest|vX.Y.Z] [--proxy URL] [--no-luci] [--with-access] [--protect DIR] [--previous DIR SHA256] [--dry-run]
+Usage: sh install-openwrt.sh [--version latest|vX.Y.Z] [--proxy URL] [--no-luci] [--with-access] [--protect DIR] [--previous DIR SHA256] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
 
 Options:
   --version TAG   Release tag to install (default: latest)
@@ -32,6 +35,8 @@ Options:
   --with-access   Also install optional homenet-access (auto-upgrade if already installed)
   --protect DIR   Keep verified old packages and private config under DIR before upgrade
   --previous DIR SHA256  Use local old packages with independently pinned sha256sums digest (requires --protect)
+  --resume DIR SHA256  Resume the same protected upgrade using its original printed digest
+  --forward SHA256  With --resume only, pin a strictly newer release manifest for repair
   --dry-run       Print resolved tag, architecture, URLs, and opkg command only
   -h, --help      Show this help message
 EOF
@@ -40,7 +45,7 @@ EOF
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.6.0)" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.7.0)" >&2; exit 2; }
       TAG="$2"
       shift 2
       ;;
@@ -55,6 +60,12 @@ while [ "$#" -gt 0 ]; do
     --previous)
       [ "$#" -ge 3 ] && [ -n "$2" ] && [ -z "$PREVIOUS" ] || exit 2
       PREVIOUS="$2"; PREVIOUS_SUM="$3"; shift 3 ;;
+    --forward)
+      [ "$#" -ge 2 ] && [ -z "$FORWARD" ] && [ -n "$2" ] || exit 2
+      FORWARD="$2"; shift 2 ;;
+    --resume)
+      [ "$#" -ge 3 ] && [ -n "$2" ] && [ -z "$RESUME" ] || exit 2
+      RESUME="$2"; PIN="$3"; shift 3 ;;
     --protect)
       [ "$#" -ge 2 ] && [ -n "$2" ] || exit 2
       PROTECT="$2"; shift 2 ;;
@@ -82,6 +93,18 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if [ -n "$FORWARD" ]; then
+  case "$FORWARD" in *[!0-9a-f]*) exit 2;; esac
+  [ -n "$RESUME" ] && [ "${#FORWARD}" = 64 ] || exit 2
+fi
+if [ -n "$RESUME" ]; then
+  [ -z "$PROTECT$PREVIOUS" ] && [ "$TAG" != latest ] || {
+    echo 'ERROR: resume needs an explicit version and cannot replace a backup' >&2; exit 2
+  }
+  case "$RESUME" in /*) ;; *) exit 2;; esac
+  case "$PIN" in *[!0-9a-f]*) exit 2;; esac
+  [ "${#PIN}" -eq 64 ] || exit 2
+fi
 if [ -n "$PREVIOUS" ]; then
   [ -n "$PROTECT" ] && [ -d "$PREVIOUS" ] && [ ! -L "$PREVIOUS" ] || exit 2
   case "$PREVIOUS" in /*) ;; *) exit 2;; esac
@@ -435,7 +458,7 @@ record_previous() {
       echo 'ERROR: recovery directory must be outside web roots' >&2; return 1 ;;
   esac
   umask 077
-  recovery=$(mktemp -d "$PROTECT/homenet-recovery.XXXXXX")
+  recovery=$(mktemp -d "$(cd "$PROTECT" && pwd -P)/homenet-recovery.XXXXXX")
   chmod 700 "$recovery"
   echo "Recovery directory: $recovery"
   if [ -n "$PREVIOUS" ]; then
@@ -481,6 +504,17 @@ record_previous() {
   fi
   cat >"$recovery/RECOVER.txt" <<'EOF'
 Keep this directory private. Never send config.tgz to another person.
+To continue, repeat the original --version and package options using
+--resume DIR PIN instead of --protect and --previous. Use only the digest
+saved independently at the first run. Never derive a new PIN after a failure.
+Resume requires the original downloads and unchanged settings.
+If opkg reports the target version but files are damaged, do not force
+reinstall. For a strictly newer trusted release only, use --version with
+--forward SHA256 (independently verified digest of its complete sha256sums).
+Keep the original recovery PIN and package options for this repair.
+After an interruption, the phase file shows the last attempted step only.
+If it is missing or incomplete, verify the recovery files before any repair.
+A completed package check does not confirm external connectivity.
 Use a trusted management channel. From this directory verify sha256sum -c sha256sums.
 Check installed versions with opkg list-installed and compare with the verified
 IPK names here. Check remaining storage and resolve any failed dependency first.
@@ -491,20 +525,75 @@ Do not extract over live configuration or remove VPN interfaces automatically.
 After recovery verify RPC, Web, routing, access isolation and original settings.
 EOF
   (cd "$recovery" && if [ -f config.tgz ]; then sha256sum config.tgz config.sha256 >>sha256sums; fi
-    sha256sum RECOVER.txt >>sha256sums; sha256sum -c sha256sums >/dev/null)
+    cp "$TMPDIR/selected.sha256" target.sha256 &&
+    sha256sum RECOVER.txt target.sha256 >>sha256sums &&
+    sha256sum -c sha256sums >/dev/null) || return 1
+  digest=$(sha256sum "$recovery/sha256sums") || return 1
+  # Flush the complete recovery set before the first package write.
+  sync || return 1
+  echo "Resume SHA256: ${digest%% *}"
   echo 'Recovery set verified. Contains private configuration. Keep offline and do not share.'
 }
+# An independently saved digest anchors both package sets. Do not
+# execute, source or extract any input from the recovery directory.
+resume_previous() (
+  [ -d "$recovery" ] && [ ! -L "$recovery" ] || exit 1
+  cd "$recovery" || exit 1
+  [ "$(pwd -P)" = "$RESUME" ] || exit 1
+  case "$RESUME" in /www|/www/*|/usr/share/homenet/www|/usr/share/homenet/www/*) exit 1 ;; esac
+  owner=$(id -u) || exit 1
+  LC_ALL=C ls -ldn . | awk -v uid="$owner" 'NR==1 && $1=="drwx------" && $3==uid {ok=1} END{exit !ok}' || exit 1
+  [ ! -d phase ] && [ ! -L phase ] || exit 1
+  [ -f sha256sums ] && [ ! -L sha256sums ] || exit 1
+  digest=$(sha256sum sha256sums) || exit 1
+  [ "${digest%% *}" = "$PIN" ] || exit 1
+  while read -r sum file; do
+    case "$file" in ''|*/*|*[!a-zA-Z0-9_.-]*) exit 1 ;; esac
+    [ -f "$file" ] && [ ! -L "$file" ] || exit 1
+  done <sha256sums
+  sha256sum -c sha256sums >/dev/null || exit 1
+  grep -q '  target[.]sha256$' sha256sums || exit 1
+  if [ -z "$FORWARD" ]; then
+    cmp -s target.sha256 "$TMPDIR/selected.sha256" || exit 1
+  else
+    # Same-version file drift remains a hard stop in preflight_versions.
+    # Require a second trust anchor and exactly the original component set.
+    prior=$(awk 'NR==1{split($2,f,"_");print f[2]}' target.sha256)
+    opkg compare-versions "$prior" '<' "${VER}-1" || exit 1
+    awk -F'  ' '{split($2,f,"_");print f[1],substr($2,length(f[1])+length(f[2])+3)}' target.sha256 > "$TMPDIR/old.set" || exit 1
+    awk -F'  ' '{split($2,f,"_");print f[1],substr($2,length(f[1])+length(f[2])+3)}' "$TMPDIR/selected.sha256" > "$TMPDIR/new.set" || exit 1
+    cmp -s "$TMPDIR/old.set" "$TMPDIR/new.set" || exit 1
+  fi
+  if grep -q '  config[.]sha256$' sha256sums; then
+    while read -r sum file; do [ ! -L "/$file" ] || exit 1; done <config.sha256
+    (cd / && sha256sum -c "$recovery/config.sha256" >/dev/null) || exit 1
+  elif [ -e config.sha256 ] || [ -L config.sha256 ]; then exit 1
+  fi
+)
+# Advisory only. Never authorize a restore based on a progress marker.
+record_phase() {
+  [ -n "$PROTECT$RESUME" ] || return 0
+  phase_tmp=$(mktemp "$recovery/.phase.XXXXXX") &&
+    printf '%s\n' "$1" >"$phase_tmp" && mv -f "$phase_tmp" "$recovery/phase" || {
+    echo "WARNING: cannot record upgrade progress. Recovery: $recovery" >&2
+  }
+}
 check_live() {
+  checking=configuration
   if [ -f "$recovery/config.sha256" ]; then
     (cd / && sha256sum -c "$recovery/config.sha256" >/dev/null) || return 1
   fi
+  checking=package-versions
   for pkg do
     name=${pkg%%_*}
     opkg status "$name" | grep -Fqx "Version: ${VER}-1" || return 1
   done
+  checking=rpc
   ok=$(ubus call homenet status '{}' 2>/dev/null | jsonfilter -e '@.homenet_version' 2>/dev/null) || return 1
   [ "$ok" = "${VER}-1" ] || return 1
+  checking=access
   if [ -s /etc/homenet/access.json ]; then /usr/bin/homenet-access check >/dev/null 2>&1 || return 1; fi
+  checking=web
   if [ "$(uci -q get homenet_web.main.enabled 2>/dev/null || :)" != 0 ];then
     addr=$(ubus call network.interface.lan status | jsonfilter -e '@["ipv4-address"][0].address') || return 1
     case "$addr" in ''|*[!0-9.]*) return 1;; esac
@@ -515,6 +604,13 @@ check_live() {
 resources 2048
 command -v ubus >/dev/null && command -v jsonfilter >/dev/null || { echo "ERROR: missing ubus or jsonfilter" >&2;exit 1; }
 download "sha256sums"
+if [ -n "$FORWARD" ]; then
+  manifest_digest=$(sha256sum "$TMPDIR/sha256sums")
+  [ "${manifest_digest%% *}" = "$FORWARD" ] || {
+    echo 'ERROR: forward release manifest mismatch. No packages changed.' >&2
+    exit 1
+  }
+fi
 # Require exactly one digest for each literal filename, before any install.
 for pkg in "$@"; do
   if ! awk -v f="$pkg" 'length($1)==64 && $1 ~ /^[0-9a-f]+$/ && $0==$1 "  " f { print; n++ } END { exit n!=1 }' \
@@ -523,6 +619,13 @@ for pkg in "$@"; do
     exit 1
   fi
 done
+if [ -n "$RESUME" ]; then
+  recovery="$RESUME"
+  resume_previous || {
+    echo "ERROR: recovery set, target or configuration mismatch. No packages changed." >&2
+    exit 1
+  }
+fi
 for pkg in "$@"; do download "$pkg"; done
 echo "Verifying SHA-256 checksums ..."
 (
@@ -532,13 +635,42 @@ echo "Verifying SHA-256 checksums ..."
 space_for_packages "$@"
 preflight_versions "$@"
 (cd "$TMPDIR" && opkg --noaction install "$@")
-record_previous "$@"
-resources "$required"
-echo "Installing packages via opkg (no --force-* flags) ..."
-if ! (cd "$TMPDIR" && opkg install "$@");then
-  echo "ERROR: installation failed. No forced downgrade. Recovery: $recovery" >&2
-  exit 1
+install=1
+if [ -n "$RESUME" ]; then
+  # Recheck the config after the download, before any installation.
+  if [ -f "$recovery/config.sha256" ]; then
+    (cd / && sha256sum -c "$recovery/config.sha256" >/dev/null) || {
+      echo "ERROR: live settings changed during download. No packages changed." >&2
+      exit 1
+    }
+  fi
+  # A phase marker alone cannot skip or authorize installation.
+  install=0
+  for pkg do
+    name=${pkg%%_*}
+    status=$(opkg status "$name") || { install=1; continue; }
+    if ! printf '%s\n' "$status" | grep -Fqx "Version: ${VER}-1" ||
+        ! printf '%s\n' "$status" | grep -q '^Status: .* installed$'; then
+      install=1
+    fi
+  done
+else
+  record_previous "$@"
 fi
+resources "$required"
+if [ "$install" = 1 ]; then
+  echo "Installing packages via opkg (no --force-* flags) ..."
+  record_phase installing
+  if ! (cd "$TMPDIR" && opkg install "$@"); then
+    if [ -n "$PROTECT$RESUME" ]; then sync; fi
+    echo "ERROR: installation failed. No forced downgrade. Recovery: $recovery" >&2
+    exit 1
+  fi
+  if [ -n "$PROTECT$RESUME" ]; then sync; fi
+else
+  echo "Target packages already installed. Rechecking files and services."
+fi
+record_phase checking-files
 for pkg do
   check_payload "$pkg" || {
     echo "ERROR: installed files differ from $pkg. Recovery: $recovery" >&2
@@ -549,14 +681,16 @@ port="$(uci -q get homenet_web.main.port 2>/dev/null || :)"
 case "$port" in ''|*[!0-9]*|??????*) port=8090 ;; esac
 if [ "$port" -lt 1024 ] || [ "$port" -gt 65535 ]; then port=8090; fi
 retries=0
+record_phase checking-services
 until check_live "$@"; do
   retries=$((retries+1))
   if [ "$retries" -ge 5 ]; then
-    echo "ERROR: post-install verification failed. Check packages, RPC, Web and access status. Recovery: $recovery" >&2
+    echo "ERROR: post-install verification failed at $checking. Recovery: $recovery" >&2
     exit 1
   fi
   sleep 2
 done
+record_phase verified
 echo 'Installed versions and running services verified.'
 if [ "$(uci -q get homenet_web.main.enabled 2>/dev/null || :)" = 0 ]; then
   echo "Done. The HomeNet console remains disabled."

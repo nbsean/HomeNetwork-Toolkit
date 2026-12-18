@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 )
@@ -49,6 +50,8 @@ func TestRecoveryFrontSharedBudget(t *testing.T) {
 			return []byte(`{"type":"Smart","now":"Smart dynamic","all":["X","Y"],"alive":false}`)
 		case "/proxies/front":
 			return []byte(fmt.Sprintf(`{"type":"Fallback","all":["REJECT","F"],"now":%q,"alive":true}`, front))
+		case "/proxies/F":
+			return []byte("{" + probeSnapshot(time.Now(), 23, gateURL) + "}")
 		case compiler.RecoveryDelayPath("F"):
 			calls = append(calls, "front")
 			front = "F"
@@ -61,7 +64,7 @@ func TestRecoveryFrontSharedBudget(t *testing.T) {
 		return []byte(`{"delay":23}`)
 	}
 	tick := func(at int64, deferProbe bool) {
-		ObserveMedia(idx, deferProbe, exits, events, budgets, at, get, func(string) bool { t.Fatal("unexpected cleanup"); return false })
+		ObserveMedia(idx, nil, deferProbe, exits, events, budgets, at, get, func(string) bool { t.Fatal("unexpected cleanup"); return false })
 	}
 	for i := int64(1); i < 86400; i += 15 {
 		tick(i, false)
@@ -151,6 +154,9 @@ func TestFrontRecoveryBoundaries(t *testing.T) {
 					}
 					return raw
 				case "/proxies/sub":
+					if n > 0 {
+						return []byte("{" + probeSnapshot(time.Now(), 15, gateURL) + "}")
+					}
 					return []byte(sub)
 				case compiler.RecoveryDelayPath("sub"):
 					n++
@@ -187,12 +193,12 @@ func TestTimeoutCompensation(t *testing.T) {
 			events, budgets := map[string]MediaEvent{}, map[string]MediaBudget{}
 			i := 0
 			for at := int64(100); at < 400; at++ {
-				ObserveMedia(idx, false, exits, events, budgets, at, func(path string) []byte {
+				ObserveMedia(idx, nil, false, exits, events, budgets, at, func(path string) []byte {
 					switch path {
 					case "/proxies/A":
 						return []byte(`{"type":"Fallback","now":"REJECT","all":["REJECT","P"]}`)
 					case "/proxies/P":
-						return nil
+						return []byte(`{"type":"Fallback","now":"X","all":["X","Y"],"alive":false}`)
 					case compiler.RecoveryDelayPath("P"):
 						if i >= len(tc.results) {
 							t.Fatal("unbounded retries")
@@ -230,7 +236,7 @@ func TestLastFrontTimeoutGetsOnePoolConfirmation(t *testing.T) {
 	front, pool := "REJECT", "REJECT"
 	probes, confirmations := 0, 0
 	for now := int64(10); now < 300; now++ {
-		ObserveMedia(idx, false, exits, events, budgets, now, func(path string) []byte {
+		ObserveMedia(idx, nil, false, exits, events, budgets, now, func(path string) []byte {
 			switch path {
 			case "/proxies/A":
 				return []byte(fmt.Sprintf(`{"type":"Fallback","now":%q,"all":["REJECT","P"],"alive":true}`, pool))
@@ -240,6 +246,8 @@ func TestLastFrontTimeoutGetsOnePoolConfirmation(t *testing.T) {
 				return []byte(fmt.Sprintf(`{"type":"Fallback","now":%q,"all":["REJECT","F"]}`, front))
 			case "/connections":
 				return []byte(`{"connections":[]}`)
+			case "/proxies/F":
+				return []byte("{" + probeSnapshot(time.Now(), 22, gateURL) + "}")
 			case compiler.RecoveryDelayPath("F"):
 				probes++
 				if probes < 5 {

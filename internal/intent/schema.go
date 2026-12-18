@@ -1,7 +1,6 @@
 package intent
 
 import (
-	_ "embed"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 	"strings"
 )
@@ -87,7 +86,7 @@ const (
 	kEnum                   // one of enum
 	kInt                    // integer a..b
 	kBool                   // boolean
-	kRef                    // credential reference of type ref
+	kRef                    // credential reference of type refTypes[a]
 	kMember                 // name of an entry in set a
 	kCIDR                   // private CIDR; a=1 also records a tunnel network
 	kDomain                 // domain or "+." suffix, lowercased
@@ -110,6 +109,24 @@ const (
 	setCount
 )
 
+// Only reference fields need a vault type. Index the closed set with
+// the same descriptor slot used by kID for its set, rather than carrying
+// a string in every field. Index zero is not a credential type.
+const (
+	refURL = iota + 1
+	refNode
+	refEndpoint
+	refInboundCred
+	refToken
+	refDomainList
+)
+
+var refTypes = [...]string{
+	refURL: vault.TypeURL, refNode: vault.TypeNode,
+	refEndpoint: vault.TypeEndpoint, refInboundCred: vault.TypeInboundCred,
+	refToken: vault.TypeToken, refDomainList: vault.TypeDomainList,
+}
+
 // field flags.
 const (
 	fReq     = 1 << iota // required
@@ -125,12 +142,13 @@ type field struct {
 	key   string
 	k     kind
 	flags uint8
-	a, b  int
-	enum  []string
-	ref   string
-	def   any
-	item  *field
-	sub   *schema
+	// Static bounds only. Keep input values full-width through validation.
+	a    uint16    // length, minimum, set or reference index
+	b    int32     // maximum, up to 2^31-1
+	enum *[]string // only kEnum needs a slice header
+	def  any
+	item *field
+	sub  *schema
 }
 
 type schema struct {
@@ -145,9 +163,9 @@ var labelField = field{key: "label", k: kStr, a: maxLabel}
 // Literal list descriptors keep the item constraints in static data.
 var airportSchema = schema{fields: []field{
 	{key: "id", k: kID, flags: fReq, a: setAirport},
-	{key: "role", k: kEnum, flags: fReq, enum: Roles},
+	{key: "role", k: kEnum, flags: fReq, enum: &Roles},
 	{key: "priority", k: kInt, flags: fReq, a: 1, b: MaxAirports},
-	{key: "subscription_ref", k: kRef, flags: fReq, ref: vault.TypeURL},
+	{key: "subscription_ref", k: kRef, flags: fReq, a: refURL},
 	{key: "filter", k: kStr, a: maxFilter},
 	{key: "health_interval_s", k: kInt, a: 60, b: 3600},
 	labelField,
@@ -155,9 +173,9 @@ var airportSchema = schema{fields: []field{
 
 var nodeSchema = schema{fields: []field{
 	{key: "id", k: kID, flags: fReq, a: setNode},
-	{key: "region", k: kEnum, flags: fReq, enum: Regions},
-	{key: "node_ref", k: kRef, flags: fReq, ref: vault.TypeNode},
-	{key: "mode", k: kEnum, flags: fReq, enum: nodeModes},
+	{key: "region", k: kEnum, flags: fReq, enum: &Regions},
+	{key: "node_ref", k: kRef, flags: fReq, a: refNode},
+	{key: "mode", k: kEnum, flags: fReq, enum: &nodeModes},
 	{key: "via", k: kSkip, flags: fReq},
 	labelField,
 }, post: postNode}
@@ -168,10 +186,10 @@ var viaSchema = schema{fields: []field{
 
 var poolSchema = schema{fields: []field{
 	{key: "front_group", k: kMember, a: setFront}, {key: "auto", k: kObj, sub: &autoSchema},
-	{key: "front", k: kEnum, enum: []string{"standard", "low_cost", "low_cost_only", "direct"}},
+	{key: "front", k: kEnum, enum: &[]string{"standard", "low_cost", "low_cost_only", "direct"}},
 	{key: "id", k: kID, flags: fReq, a: setPool},
 	{key: "members", k: kList, flags: fReq | fUniq, b: MaxPoolMember, item: &field{k: kMember, a: setNode}},
-	{key: "strategy", k: kEnum, enum: PoolStrategies, def: "fallback"},
+	{key: "strategy", k: kEnum, enum: &PoolStrategies, def: "fallback"},
 	labelField,
 }}
 
@@ -192,23 +210,23 @@ var mediaExits = schema{fields: []field{
 var generalSchema = schema{fields: []field{
 	{key: "media_exits", k: kObj, sub: &mediaExits},
 	{key: "ipv6", k: kBool, def: true},
-	{key: "geodata_loader", k: kEnum, enum: geodataLoaders, def: "memconservative"},
-	{key: "find_process_mode", k: kEnum, enum: findProcModes, def: "off"},
+	{key: "geodata_loader", k: kEnum, enum: &geodataLoaders, def: "memconservative"},
+	{key: "find_process_mode", k: kEnum, enum: &findProcModes, def: "off"},
 	{key: "health_interval_s", k: kInt, a: 60, b: 3600, def: 300},
 	{key: "layered_rules", k: kBool},
 	{key: "business_rules", k: kBool},
 	{key: "sukka_reject", k: kBool},
 	{key: "business_parts", k: kSkip},
 	{key: "disabled_rules", k: kSkip},
-	{key: "rule_profile", k: kEnum, enum: ruleProfiles, def: "standard"},
+	{key: "rule_profile", k: kEnum, enum: &ruleProfiles, def: "standard"},
 	{key: "default_landing_pool", k: kMember, flags: fNull | fNilDef, a: setPool},
 	{key: "low_cost_pool", k: kMember, flags: fNull | fNilDef, a: setPool},
 	// B4 (Contract v2): optional, no stored default (absent = "standard"),
 	// so existing intents and their normalised form stay byte-identical.
-	{key: "network_preset", k: kEnum, enum: []string{"standard", "weak"}},
+	{key: "network_preset", k: kEnum, enum: &[]string{"standard", "weak"}},
 	// v1.5.0 PR A Tier 1: optional unified Smart toggle; absent = keep the
 	// router's OpenClash settings (no stored default, byte-identical).
-	{key: "smart_core", k: kEnum, enum: SmartCoreValues},
+	{key: "smart_core", k: kEnum, enum: &SmartCoreValues},
 	// v2.0.0: optional LightGBM weight prediction on Smart groups (absent =
 	// false, no stored default). Refused with smart_core "off".
 	{key: "smart_lightgbm", k: kBool},
@@ -218,7 +236,7 @@ var sensitiveGroupSchema = schema{fields: []field{
 	{key: "pools", k: kList, flags: fUniq, b: MaxSelfPools, item: &field{k: kMember, a: setPool}},
 	{key: "fast_recovery", k: kBool},
 	{key: "fail_closed", k: kBool, def: true},
-	{key: "fallback", k: kEnum, enum: sensitiveFallbk},
+	{key: "fallback", k: kEnum, enum: &sensitiveFallbk},
 }, post: postSensitive}
 
 var sensitiveSchema = schema{fields: []field{
@@ -231,21 +249,18 @@ var sensitiveSchema = schema{fields: []field{
 // (url_ref). Exactly one of the two (postRuleSet).
 var ruleSetSchema = schema{fields: []field{
 	{key: "id", k: kRSID, flags: fReq, a: setRuleSet},
-	{key: "behavior", k: kEnum, flags: fReq, enum: RuleSetBehaviors},
-	{key: "format", k: kEnum, flags: fReq, enum: RuleSetFormats},
+	{key: "behavior", k: kEnum, flags: fReq, enum: &RuleSetBehaviors},
+	{key: "format", k: kEnum, flags: fReq, enum: &RuleSetFormats},
 	{key: "url", k: kSkip},
-	{key: "url_ref", k: kRef, ref: vault.TypeURL},
+	{key: "url_ref", k: kRef, a: refURL},
 	{key: "interval_s", k: kInt, a: 3600, b: 604800},
 	labelField,
 }, post: postRuleSet}
 
 // Names from MetaCubeX/meta-rules-dat, meta/geo/geosite. Only catalog entries
 // may become provider names, cache filenames and download paths.
-//
-//go:embed service_names.txt
-var serviceNames string
-
 func KnownService(name string) bool {
+	catalogOnce.Do(loadCatalog)
 	return name != "" && !strings.ContainsAny(name, "\r\n") &&
 		(strings.HasPrefix(serviceNames, name+"\n") || strings.Contains(serviceNames, "\n"+name+"\n"))
 }
@@ -274,7 +289,7 @@ func (v *validator) serviceRoutes(p string, x any) map[string]any {
 }
 
 var ruleSchema = schema{fields: []field{
-	{key: "type", k: kEnum, flags: fReq, enum: RuleTypes},
+	{key: "type", k: kEnum, flags: fReq, enum: &RuleTypes},
 	{key: "value", k: kStr, flags: fReq, a: maxRuleValue},
 	{key: "target", k: kStr, flags: fReq, a: 32},
 	{key: "no_resolve", k: kBool},
@@ -285,7 +300,7 @@ var ruleSchema = schema{fields: []field{
 	// v2.1.0: late rules are emitted after the built-in LAN / domestic tiers
 	// (C3-C6), in the adblock slot C8, keeping their relative list order.
 	{key: "late", k: kBool},
-	{key: "priority", k: kEnum, enum: []string{"force", "normal", "extra"}},
+	{key: "priority", k: kEnum, enum: &[]string{"force", "normal", "extra"}},
 }, post: postRule}
 
 var tunnelSchema = schema{fields: []field{
@@ -297,14 +312,14 @@ var tunnelSchema = schema{fields: []field{
 
 var listenerSchema = schema{fields: []field{
 	{key: "id", k: kID, flags: fReq},
-	{key: "mode", k: kEnum, flags: fReq, enum: listenerModes},
-	{key: "protocol", k: kEnum, flags: fReq, enum: ListenerProtocols},
+	{key: "mode", k: kEnum, flags: fReq, enum: &listenerModes},
+	{key: "protocol", k: kEnum, flags: fReq, enum: &ListenerProtocols},
 	{key: "listen", k: kStr, flags: fReq, a: 64},
 	{key: "port", k: kInt, flags: fReq, a: 1024, b: 65535},
 	{key: "cert_ref", k: kSkip},
-	{key: "route_mode", k: kEnum, enum: routeModes, def: "split_isolated"},
-	{key: "endpoint_ref", k: kRef, flags: fNull | fNilDef, ref: vault.TypeEndpoint},
-	{key: "cred_ref", k: kRef, flags: fNullAbs, ref: vault.TypeInboundCred},
+	{key: "route_mode", k: kEnum, enum: &routeModes, def: "split_isolated"},
+	{key: "endpoint_ref", k: kRef, flags: fNull | fNilDef, a: refEndpoint},
+	{key: "cred_ref", k: kRef, flags: fNullAbs, a: refInboundCred},
 	// T-C V2-3: Reality camouflage target (vless-reality only; defaults
 	// live in the inbound package table).
 	{key: "reality_dest", k: kSkip},
@@ -319,8 +334,8 @@ var inboundSchema = schema{fields: []field{
 
 var nezhaSchema = schema{fields: []field{
 	{key: "enabled", k: kBool, def: false},
-	{key: "panel_ref", k: kRef, flags: fNull | fNilDef, ref: vault.TypeURL},
-	{key: "pat_ref", k: kRef, flags: fNull | fNilDef, ref: vault.TypeToken},
+	{key: "panel_ref", k: kRef, flags: fNull | fNilDef, a: refURL},
+	{key: "pat_ref", k: kRef, flags: fNull | fNilDef, a: refToken},
 	{key: "vps_whitelist", k: kList, flags: fUniq, b: MaxWhitelist, item: &field{k: kInt, a: 1, b: 1<<31 - 1}},
 	{key: "tools", k: kList, flags: fUniq | fNullAbs, b: MaxTools, item: &field{k: kTool}},
 }}
@@ -344,7 +359,7 @@ var docSchema = schema{fields: []field{
 	{key: "service_routes", k: kObj, sub: &serviceSchema},
 	{key: "custom_rules", k: kList, b: MaxRules, item: &field{k: kObj, sub: &ruleSchema}},
 	{key: "tunnels", k: kList, b: MaxTunnels, item: &field{k: kObj, sub: &tunnelSchema}},
-	{key: "personal_ref", k: kRef, flags: fNull | fNilDef, ref: vault.TypeDomainList},
+	{key: "personal_ref", k: kRef, flags: fNull | fNilDef, a: refDomainList},
 	{key: "inbound", k: kObj, flags: fDefObj, sub: &inboundSchema},
 	{key: "nezha", k: kObj, flags: fNullAbs | fDefObj, sub: &nezhaSchema},
 }, post: postDoc}
@@ -361,17 +376,7 @@ func (s *schema) keys() []string {
 func (s *schema) defaults() map[string]any {
 	out := map[string]any{}
 	for i := range s.fields {
-		f := &s.fields[i]
-		switch {
-		case f.def != nil:
-			out[f.key] = f.def
-		case f.k == kList && !f.has(fOmitAbs):
-			out[f.key] = []any{}
-		case f.has(fNilDef):
-			out[f.key] = nil
-		case f.k == kObj && f.has(fDefObj):
-			out[f.key] = f.sub.defaults()
-		}
+		s.fields[i].setDefault(out)
 	}
 	return out
 }
@@ -397,7 +402,7 @@ func (v *validator) obj(p string, x any, s *schema) map[string]any {
 			if f.has(fReq) {
 				v.add(q, vault.CodeRequired)
 			}
-			v.absent(f, out)
+			f.setDefault(out)
 			continue
 		}
 		if f.k == kSkip {
@@ -413,7 +418,7 @@ func (v *validator) obj(p string, x any, s *schema) map[string]any {
 	return out
 }
 
-func (v *validator) absent(f *field, out map[string]any) {
+func (f *field) setDefault(out map[string]any) {
 	switch {
 	case f.def != nil:
 		out[f.key] = f.def
@@ -433,7 +438,7 @@ func (v *validator) value(p string, f *field, x any) (any, bool) {
 	}
 	switch f.k {
 	case kStr:
-		return v.str(p, x, f.a)
+		return v.str(p, x, int(f.a))
 	case kID:
 		s, ok := v.id(p, x)
 		if ok && f.a != setNone {
@@ -447,13 +452,13 @@ func (v *validator) value(p string, f *field, x any) (any, bool) {
 		}
 		return s, ok
 	case kEnum:
-		return v.enum(p, x, f.enum...)
+		return v.enum(p, x, (*f.enum)...)
 	case kInt:
-		return v.integer(p, x, f.a, f.b)
+		return v.integer(p, x, int(f.a), int(f.b))
 	case kBool:
 		return v.boolean(p, x)
 	case kRef:
-		r := v.ref(p, x, f.ref, false)
+		r := v.ref(p, x, refTypes[f.a], false)
 		return r, r != nil
 	case kMember:
 		return v.member(p, x, v.sets[f.a])
@@ -473,7 +478,7 @@ func (v *validator) value(p string, f *field, x any) (any, bool) {
 }
 
 func (v *validator) listValue(p string, f *field, x any) (any, bool) {
-	arr, ok := v.array(p, x, f.a, f.b)
+	arr, ok := v.array(p, x, int(f.a), int(f.b))
 	if !ok {
 		return nil, false
 	}

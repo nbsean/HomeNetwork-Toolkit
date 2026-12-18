@@ -23,7 +23,7 @@ func TestFieldRuleContract(t *testing.T) {
 	}
 	for name, keys := range want {
 		var got []string
-		for _, r := range fieldSpecs[name] {
+		for _, r := range credentialRules(name) {
 			if r.ok == nil || r.code == "" {
 				t.Fatalf("%s missing validation for %s", name, r.name)
 			}

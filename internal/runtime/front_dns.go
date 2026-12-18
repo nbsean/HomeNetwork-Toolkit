@@ -12,21 +12,12 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 )
 
-// Read only a named proxy, enforcing the same controller path and
-// JSON checks for front, landing and service observations.
-func readProxy(get func(string) []byte, name string, out any) error {
-	return json.Unmarshal(get("/proxies/"+policy.URLQuote(name)), out)
-}
-
 // The controller exposes the front and the landing as separate connections.
 // Only a validated change of the complete ordered fallback authorizes a
 // refresh. Never use group or connection names supplied by a client.
 func selectedFront(idx *compiler.ReviewIndex, group string, get func(string) []byte) string {
-	var p proxyStats
-	order := idx.FastFronts[group]
-	if readProxy(get, group, &p) != nil ||
-		p.Fixed != "" || !strings.EqualFold(p.Type, "fallback") || !slices.Equal(order, p.All) || !slices.Contains(order, p.Now) ||
-		p.Now != "REJECT" && (p.Alive == nil || !*p.Alive) {
+	p := readFront(get, group, idx.FastFronts[group])
+	if p == nil || p.Fixed != "" || p.Now != "REJECT" && !p.online() {
 		return ""
 	}
 	return idx.Paths[group][p.Now]
@@ -46,8 +37,8 @@ type FrontChecks struct {
 func ObserveFronts(idx compiler.ReviewIndex, checks FrontChecks, events map[string]MediaEvent, budgets map[string]MediaBudget, now int64, get func(string) []byte, closeOne func(string) bool) (changed, recheck, resumed bool) {
 	// Use one snapshot and one close budget for the whole pass.
 	// A rejected path often has no DNS sessions of its own.
-	var rows map[string]dnsCounter
-	loaded, left := false, maxDNSCloses
+	var dns dnsSnapshot
+	left := maxDNSCloses
 	round := frontRound{parallel: checks.Parallel && !idx.Weak, backup: checks.ShortRequests && !idx.Weak}
 	// A retry on an already failed front can consume the entire serial
 	// deadline. Finish due outage checks first. Ignore stale observations
@@ -90,16 +81,26 @@ func ObserveFronts(idx compiler.ReviewIndex, checks FrontChecks, events map[stri
 		}
 	}
 	var recoveredAt int64
-	var onBypass string
+	var onBypass, returned string
 	tested := map[string]bool{}
-	visit := func(group string) {
+	visit := func(group, to string, probeAt int64) {
 		key := idx.Paths[group][group]
-		to := selectedFront(&idx, group, get)
 		if key == "" {
 			return
 		}
 		old := events[key]
 		b := budgets[key]
+		if b.Refresh && (to == "" || !round.backup || old.At <= 0 || now < old.At || now-old.At > 12) {
+			// Cancel just the one-off refresh. A pin or lost headroom
+			// must not reset the independent front retry clock.
+			b.Refresh, b.Pending = false, 0
+			if b == (MediaBudget{}) {
+				delete(budgets, key)
+			} else {
+				budgets[key] = b
+			}
+			changed = true
+		}
 		// A missing selection, a pin or lost headroom cancels only the
 		// additional check. Keep the original retry and its backoff.
 		if b.ResumeDue > 0 && (to == "" || !round.backup || b.ResumeDue <= now+6) {
@@ -127,27 +128,18 @@ func ObserveFronts(idx compiler.ReviewIndex, checks FrontChecks, events map[stri
 			next.Retry = false
 		}
 		if next.Retry && left > 0 && closeOne != nil {
-			if !loaded {
-				rows = dnsCounters(&idx, get("/connections"))
-				loaded = true
-			}
-			if rows != nil {
-				var ids []string
-				for id, c := range rows {
-					if c.front != group || c.up == 0 || c.down == 0 || !dnsID.MatchString(id) {
-						continue
-					}
-					start, err := time.Parse(time.RFC3339Nano, c.start)
-					if err == nil && start.Unix() < next.At {
-						ids = append(ids, id)
-					}
+			ids, ok := dns.ids(&idx, get, func(c dnsCounter) bool {
+				if c.front != group {
+					return false
 				}
-				if selectedFront(&idx, group, get) == to {
-					n := min(left, len(ids))
-					left -= n
-					_, ok := closeDNS(ids[:n], closeOne)
-					next.Retry = !ok || n < len(ids)
-				}
+				start, err := time.Parse(time.RFC3339Nano, c.start)
+				return err == nil && start.Unix() < next.At
+			})
+			if ok && selectedFront(&idx, group, get) == to {
+				n := min(left, len(ids))
+				left -= n
+				_, ok = closeDNS(ids[:n], closeOne)
+				next.Retry = !ok || n < len(ids)
 			}
 		}
 		// Only a verified return from rejection, not a delay response,
@@ -162,14 +154,20 @@ func ObserveFronts(idx compiler.ReviewIndex, checks FrontChecks, events map[stri
 			}
 		}
 		tried := budgets[key].Tried
-		if frontWork(&idx, group, key, to, old, budgets, now, tested, get, &next, &round) {
+		if frontWork(&idx, group, key, to, old, budgets, probeAt, tested, get, &next, &round) {
 			changed = true
 			// A delay response alone is not evidence of a new selection.
 			// Coalesce simultaneous recoveries into one follow-up.
-			if !round.parallel && !recheck && old.To == to && budgets[key].Tried > tried && budgets[key].Suspect == "" {
+			// An already due rejection can be recorded and retried on
+			// this same pass, before old.To catches up with the switch.
+			if !round.parallel && !recheck && (old.To == to || to == "REJECT" && b.Switch == to) &&
+				budgets[key].Tried > tried && budgets[key].Suspect == "" {
 				actual := selectedFront(&idx, group, get)
 				recheck = actual != "" && actual != to
 				resumed = recheck && actual != "REJECT" && !idx.Weak
+				if resumed && to == "REJECT" {
+					returned = actual
+				}
 			}
 		}
 		if next != old {
@@ -177,12 +175,75 @@ func ObserveFronts(idx compiler.ReviewIndex, checks FrontChecks, events map[stri
 			changed = true
 		}
 	}
-	if rejected != "" && bypass != "" {
-		visit(rejected)
-		visit(bypass)
+	if round.backup && !round.parallel && len(idx.FastFronts) == 2 {
+		// Read both initial selections from the same bounded sample.
+		var a, b string
+		for group := range idx.FastFronts {
+			if a == "" {
+				a = group
+			} else {
+				b = group
+			}
+		}
+		x, y := selectedFront(&idx, a, get), selectedFront(&idx, b, get)
+		oldA, oldB := events[idx.Paths[a][a]], events[idx.Paths[b][b]]
+		paired := x != "" && y != "" && x != "REJECT" && y != "REJECT" && x != "DIRECT" && y != "DIRECT" &&
+			len(idx.FrontPools[a]) == 1 && len(idx.FrontPools[b]) == 1 &&
+			(oldA.To == "REJECT" && oldB.To == "DIRECT" || oldA.To == "DIRECT" && oldB.To == "REJECT")
+		// Keep the rejected side first if due. If its retry is still
+		// cooling down, do the returning peer's landing check first
+		// and re-evaluate the saved deadline after that I/O.
+		retryAt, peerAt := now, now
+		settleFirst := false
+		if paired && oldB.To == "REJECT" || rejected == b && bypass == a ||
+			!paired && serialRecoveryPair(&idx, b, a, y, x, events, budgets, now) {
+			a, b, x, y = b, a, y, x
+		}
+		if x == "REJECT" && !round.rescue && !round.urgent && events[idx.Paths[b][b]].To == "DIRECT" &&
+			serialRecoveryPair(&idx, a, b, x, y, events, budgets, now) {
+			if due := budgets[idx.Paths[a][a]].Due; due > now {
+				retryAt = retryClock(now, due)
+				if retryAt == now {
+					settleFirst = true
+					a, b, x, y = b, a, y, x
+				}
+			}
+		}
+		visit(a, x, retryAt)
+		if settleFirst && !round.exhausted && len(tested) == 1 {
+			peerAt = retryClock(now, budgets[idx.Paths[b][b]].Due)
+		}
+		// A successful retry can leave the actual exit on REJECT. If the
+		// other route is already on a working bypass (or has just returned)
+		// use the remaining serial slot for the blocked exit. Re-enter the
+		// normal transition so DNS, the live pre-send check and accounting
+		// are identical to a fresh observation. Never borrow a third slot.
+		fill := returned != "" && left == maxDNSCloses && !round.exhausted && !round.urgent && !round.rescue && len(tested) == 1 &&
+			x == "REJECT" && recoveryPair(&idx, a, b) && returned == idx.Paths[a][idx.FastFronts[a][1]] &&
+			bypassTransition(&idx, b, y, events, budgets, now)
+		if fill && y != "DIRECT" {
+			visit(a, returned, now)
+		}
+		// A working bypass can become eligible for its first retry
+		// during the other front's I/O. Prefer the real primary over a
+		// refresh of the temporary route, never before its saved cutoff.
+		round.checkBypass = fill && y == "DIRECT"
+		visit(b, y, peerAt)
+		if fill && !round.checkBypass && len(tested) == 2 || paired && round.exhausted && round.deferProbe && recoveryPair(&idx, a, b) {
+			key := idx.Paths[b][b]
+			if wait := budgets[key]; wait.Pending == 1 {
+				wait.Refresh = true
+				budgets[key] = wait
+			}
+		}
+		// An exhausted serial slot left the other refresh pending. Use
+		// the existing one-shot recovery handoff, not a new probe slot.
+		if paired && round.exhausted && round.deferProbe && budgets[idx.Paths[b][b]].Pending > 0 {
+			resumed = true
+		}
 	} else {
 		for group := range idx.FastFronts {
-			visit(group)
+			visit(group, selectedFront(&idx, group, get), now)
 		}
 	}
 	if recoveredAt > 0 && onBypass != "" {
@@ -207,6 +268,20 @@ func ObserveFronts(idx compiler.ReviewIndex, checks FrontChecks, events map[stri
 		var wg sync.WaitGroup
 		for i := range round.jobs {
 			c := &round.jobs[i]
+			// Two landing refreshes already have independent slots. Read
+			// each live selection immediately before its own request. Keep
+			// all state changes and post-probe reads behind the barrier.
+			if round.pairedLandings {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if selectedFront(&idx, c.group, get) == events[c.key].To {
+						c.data = get(c.path)
+						c.sent = true
+					}
+				}()
+				continue
+			}
 			if selectedFront(&idx, c.group, get) != events[c.key].To {
 				continue
 			}
@@ -231,14 +306,21 @@ func ObserveFronts(idx compiler.ReviewIndex, checks FrontChecks, events map[stri
 			}
 			if c.refresh {
 				recheck = recheck || actual != next.To
+				// A delay reply cannot authorize a landing refresh. Only a
+				// fresh selection of the configured primary after REJECT
+				// can use the existing one-shot recovery handoff.
+				order := idx.FastFronts[c.group]
+				if round.backup && next.To == "REJECT" && len(order) == 2 && order[0] == "REJECT" &&
+					actual != next.To && actual == idx.Paths[c.group][order[1]] {
+					resumed = true
+				}
 				continue
 			}
 			if actual != next.To {
 				b.resetStall(&next)
-				if !round.parallel && checks.ShortRequests && !idx.Weak {
-					// Start the first retry delay at the verified switch.
-					// Round up so six full seconds elapse even though the
-					// snapshot clock only records whole seconds.
+				if round.backup && (!round.parallel || actual == "REJECT") {
+					// Carry the verified switch time, rounded up to avoid
+					// moving the retry earlier than six full seconds.
 					b.Switch, b.Due = actual, time.Now().Unix()+7
 				}
 				recheck = true
@@ -263,6 +345,8 @@ func ObserveFronts(idx compiler.ReviewIndex, checks FrontChecks, events map[stri
 type frontRound struct {
 	parallel, urgent, confirm bool
 	backup, rescue            bool
+	pairedLandings            bool
+	checkBypass               bool
 	exhausted, deferProbe     bool
 	streams                   streamSamples
 	jobs                      []stallQuery
@@ -270,6 +354,7 @@ type frontRound struct {
 type stallQuery struct {
 	group, key, path string
 	data             []byte
+	firstDue         int64 // serial first checks only, never persisted
 	sent, refresh    bool
 	deferToBypass    bool
 }
@@ -303,8 +388,20 @@ func frontWork(idx *compiler.ReviewIndex, group, key, to string, previous MediaE
 	if previous.To != to {
 		// A hint only carries the clock, never the choice. Discard a
 		// changed or stale handoff and revalidate before any retry.
-		if n > 0 && before.Switch == to && before.Due >= now-12 && before.Due <= now+7 {
+		if n > 0 && before.Switch == to && before.Due > 0 && before.Due >= now-12 && before.Due <= now+7 {
 			b.Due = max(now+1, before.Due)
+			// A parallel worker starting in the same second has lost no
+			// time. Keep its original six-second timer. Rounding the
+			// handoff up must not add a seventh tick to that path.
+			if round.parallel && to == "REJECT" && before.Due == now+7 {
+				b.Due = now + 6
+			}
+			// When a worker was delayed past the full first-retry wait,
+			// spend the already due slot now. probe still revalidates the
+			// live selection, its headroom and the shared per-round limit.
+			if to == "REJECT" && round.backup && before.Due <= now {
+				b.Due = now
+			}
 		}
 		if to != "REJECT" {
 			b.Pending = len(pools)
@@ -341,6 +438,27 @@ func frontWork(idx *compiler.ReviewIndex, group, key, to string, previous MediaE
 			}
 		}
 	}
+	// When two different landings return through the same primary, their
+	// admission reads can overlap. Both must agree. These two results are
+	// local to this queue fill, never used as dispatch authorization.
+	paired := round.parallel && round.backup && previous.To == "REJECT" && to != "REJECT" && n == 0 &&
+		b.Pending == len(pools) && len(pools) >= 2 && len(tested) == 0 && pools[0] != pools[1]
+	if paired {
+		var wg sync.WaitGroup
+		var peer string
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			peer = selectedFront(idx, group, get)
+		}()
+		first := selectedFront(idx, group, get)
+		wg.Wait()
+		if first != to || peer != to {
+			budgets[key] = b
+			return true
+		}
+		round.pairedLandings = true
+	}
 	// Charge all affected fronts for a shared probe, otherwise the second
 	// front retries the same member on the next tick despite the backoff.
 	probe := func(name string) bool {
@@ -366,7 +484,7 @@ func frontWork(idx *compiler.ReviewIndex, group, key, to string, previous MediaE
 				return false
 			}
 		}
-		if selectedFront(idx, group, get) != to {
+		if !paired && selectedFront(idx, group, get) != to {
 			return false
 		}
 		tested[name] = true
@@ -384,14 +502,33 @@ func frontWork(idx *compiler.ReviewIndex, group, key, to string, previous MediaE
 		}
 		return true
 	}
+	// Read the current clock only for the same validated, independent
+	// DIRECT handoff. A backwards or stale clock cannot advance a retry.
+	if round.checkBypass && to == "DIRECT" && b.Pending == 1 && b.Tried == 0 && b.Due > now {
+		var p proxyStats
+		if ok, _ := landingSelection(idx, group, pools[0], &p, get); ok && p.online() {
+			if current := retryClock(now, b.Due); current > now {
+				now = current
+				b.Refresh = true
+			}
+		}
+	}
 	// A previously blocked upper selector may still consider the landing
 	// unavailable. Refresh once per changed path, never once per consuming exit.
-	for b.Pending > 0 {
+	for b.Pending > 0 && !(round.checkBypass && b.Refresh && b.Due <= now) {
 		pool := pools[len(pools)-b.Pending]
 		// At startup Mihomo may test the landing before its fail-closed
 		// dialer is ready. Repair only an explicitly failed pool. Never
 		// turn a missing status or a healthy cold start into a probe.
-		if previous.To == "" || previous.To == to {
+		if b.Refresh {
+			var p proxyStats
+			if ok, known := landingSelection(idx, group, pool, &p, get); !ok || p.Alive == nil {
+				if known && !ok {
+					b.Pending, b.Refresh = 0, false
+				}
+				break
+			}
+		} else if previous.To == "" || previous.To == to {
 			var p proxyStats
 			if readProxy(get, pool, &p) != nil {
 				break
@@ -405,6 +542,9 @@ func frontWork(idx *compiler.ReviewIndex, group, key, to string, previous MediaE
 			break
 		}
 		b.Pending--
+	}
+	if b.Pending == 0 || !round.backup {
+		b.Refresh = false
 	}
 	if n > 0 {
 		if to == "REJECT" && b.Seen != 0 && !round.backup {
@@ -501,7 +641,6 @@ func frontWork(idx *compiler.ReviewIndex, group, key, to string, previous MediaE
 // for its first byte has lower priority than a download. The raw
 // list (including addresses and connection IDs) never enters the snapshot.
 // A quiet stream can justify a check, never a policy change by itself.
-type progress [2]uint64
 type streamSamples struct {
 	paths map[string]progress
 	// Counter plus one. Zero means the controller did not return a complete sample.
@@ -558,7 +697,7 @@ func (s *streamSamples) read(idx *compiler.ReviewIndex, raw []byte, limit int) {
 			s.received = 0
 			continue
 		}
-		if c.Metadata.Network != "tcp" || strings.EqualFold(c.Metadata.Type, "Inner") || len(c.Chains) < 2 {
+		if !clientTCP(c.Metadata.Network, c.Metadata.Type) || len(c.Chains) < 2 {
 			continue
 		}
 		n, p := c.Chains[0], c.Chains[1]
@@ -575,10 +714,10 @@ func (s *streamSamples) read(idx *compiler.ReviewIndex, raw []byte, limit int) {
 		}
 		key := p + "\x00" + n
 		pair := s.paths[key]
-		if size == 0 && c.Upload > 0 && c.Upload < 16384 && c.ID != "" {
+		if size == 0 && c.Upload > 0 && c.Upload < smallTransferLimit && c.ID != "" {
 			// Continuous uploads cannot inherit a first-byte deadline.
 			size = c.Upload
-		} else if size < 16384 {
+		} else if size < smallTransferLimit {
 			// This path still has a connection. Outgrowing the short
 			// request limit is not the same as disappearing.
 			if limit != 32<<10 {
@@ -587,12 +726,13 @@ func (s *streamSamples) read(idx *compiler.ReviewIndex, raw []byte, limit int) {
 			continue
 		}
 		v := mark(c.ID, size)
-		if v > pair[0] {
-			pair[0], v = v, pair[0]
+		// An established transfer can legitimately become upload-only.
+		// Track both directions in the same two bounded words. Keep the
+		// download size (ranking and short-request threshold) unchanged.
+		if size >= smallTransferLimit && c.Upload > 0 {
+			v ^= (c.Upload * 0x9e3779b97f4a7c15) >> 48
 		}
-		if v != pair[0] {
-			pair[1] = max(pair[1], v)
-		}
+		pair.add(v)
 		s.paths[key] = pair
 	}
 }
@@ -614,7 +754,7 @@ func FrontHint(idx compiler.ReviewIndex, events map[string]MediaEvent, get func(
 		if to != events[key].To {
 			return true
 		}
-		if name, _, _, ok := stalledLanding(&idx, group, get, nil, nil); ok && name != "" {
+		if name, _, _, ok := stalledLanding(&idx, group, get, nil, nil, 0); ok && name != "" {
 			return true
 		}
 	}
@@ -653,8 +793,8 @@ func NoteBurst(idx compiler.ReviewIndex, events map[string]MediaEvent, budgets m
 		if len(order) == 0 || idx.Paths[group][order[0]] != ev.To || selectedFront(&idx, group, get) != ev.To {
 			continue
 		}
-		name, _, pair, ok := stalledLanding(&idx, group, get, &streams, nil)
-		if !ok || name == "" || pair[1] == 0 || pair[0]>>16 >= 16384 || uint16(pair[0]) == uint16(pair[1]) {
+		name, _, pair, ok := stalledLanding(&idx, group, get, &streams, nil, now)
+		if !ok || name == "" || pair[1] == 0 || pair[0]>>16 >= smallTransferLimit || uint16(pair[0]) == uint16(pair[1]) {
 			continue
 		}
 		candidates[n] = candidate{key, idx.FrontPools[group][0] + "\x00" + name, idx.Nodes[name], pair}
@@ -693,6 +833,48 @@ func NoteBurst(idx compiler.ReviewIndex, events map[string]MediaEvent, budgets m
 			Water: c.pair[0], Other: c.pair[1], Due: now + 3}
 	}
 	return n > 0
+}
+
+// Use elapsed time only inside this worker's five-second window.
+// The initial sample remains the cutoff for DNS and stale state.
+func retryClock(start, due int64) int64 {
+	if at := time.Now().Unix(); due > start && at >= due && at <= start+5 {
+		return at
+	}
+	return start
+}
+
+// Only two independent single-landings with opposite outage policies.
+func recoveryPair(idx *compiler.ReviewIndex, a, b string) bool {
+	order := idx.FastFronts[a]
+	return len(order) == 2 && order[0] == "REJECT" && idx.Paths[a]["REJECT"] == "REJECT" &&
+		len(idx.FrontPools[a]) == 1 && directTail(idx, b) &&
+		idx.FrontPools[a][0] != idx.FrontPools[b][0] && order[1] != idx.FastFronts[b][0]
+}
+
+// Called only after recoveryPair. A stale or pinned selection, an older
+// due retry or ongoing failure confirmation keeps its original priority.
+func bypassTransition(idx *compiler.ReviewIndex, group, to string, events map[string]MediaEvent, budgets map[string]MediaBudget, now int64) bool {
+	refs := idx.Paths[group]
+	key := refs[group]
+	old, b := events[key].To, budgets[key]
+	if to == "" || b.Due <= now || b.Due > now+12 || b.Pending != 0 || b.Suspect != "" || b.Blocked != "" {
+		return false
+	}
+	primary := refs[idx.FastFronts[group][0]]
+	return old == "DIRECT" && to == primary && b.Switch == "" ||
+		old == primary && to == "DIRECT" && b.Switch == "DIRECT"
+}
+
+func serialRecoveryPair(idx *compiler.ReviewIndex, a, b, x, y string, events map[string]MediaEvent, budgets map[string]MediaBudget, now int64) bool {
+	if !recoveryPair(idx, a, b) {
+		return false
+	}
+	key := idx.Paths[a][a]
+	due := budgets[key].Due
+	return x == "REJECT" && events[key].To == x && due > 0 && due >= now-12 &&
+		(due <= now || due <= now+5 && events[idx.Paths[b][b]].To == "DIRECT") &&
+		bypassTransition(idx, b, y, events, budgets, now)
 }
 
 // A DIRECT tail means skipping this front only. Never change a selector
@@ -764,7 +946,7 @@ func landingSelection(idx *compiler.ReviewIndex, group, pool string, p *proxySta
 // The dial can succeed while an inner TCP exchange stalls. Only trust a
 // failed path belonging to the currently selected, unpinned landing.
 // An empty answer is not evidence of failure.
-func stalledLanding(idx *compiler.ReviewIndex, group string, get func(string) []byte, streams *streamSamples, watch *MediaBudget) (string, string, progress, bool) {
+func stalledLanding(idx *compiler.ReviewIndex, group string, get func(string) []byte, streams *streamSamples, watch *MediaBudget, now int64) (string, string, progress, bool) {
 	var candidate string
 	var water progress
 	for _, pool := range idx.FrontPools[group] {
@@ -789,8 +971,17 @@ func stalledLanding(idx *compiler.ReviewIndex, group string, get func(string) []
 		if (confirm || !strings.EqualFold(p.Type, "smart")) && l.Alive != nil && !*l.Alive && len(l.History) > 0 && l.History[len(l.History)-1].Delay == 0 {
 			return p.Now, "", progress{}, true
 		}
-		if streams != nil && p.Alive != nil && *p.Alive && l.Alive != nil && *l.Alive {
+		if streams != nil && p.online() && l.online() {
 			v, stillOpen := streams.sample(idx, pool, p.Now, get)
+			// A client may time out and close its stalled stream while the
+			// independent landing probe fails. Finish only that pending front
+			// check on a fresh, complete table for the same unpinned path.
+			// Never arm a probe from TCP disappearance alone.
+			if confirm && !idx.Weak && watch.Water>>16 >= smallTransferLimit && watch.Quiet == 0 &&
+				watch.Due > 0 && now >= watch.Due && now-watch.Due <= 6 &&
+				len(idx.FrontPools[group]) == 1 && streams.received > 0 && !stillOpen {
+				return p.Now, "", progress{}, true
+			}
 			// No reply reached any client between two valid samples.
 			// The original ordered group must still select the same node.
 			if watch != nil && watch.Quiet != 0 && watch.Quiet == streams.received &&
@@ -816,6 +1007,24 @@ func (b *MediaBudget) resetStall(next *MediaEvent) {
 	next.Recheck = ""
 }
 
+// Both checks are already due. Keep the older one first, breaking a tie
+// in favor of the path that has no bypass. Never rank a shared first hop.
+func firstStallBefore(idx *compiler.ReviewIndex, a, b stallQuery) bool {
+	if a.firstDue <= 0 || b.firstDue <= 0 {
+		return false
+	}
+	reject, bypass := a.group, b.group
+	if directTail(idx, a.group) {
+		reject, bypass = bypass, reject
+	}
+	order := idx.FastFronts[reject]
+	if len(order) != 2 || order[0] != "REJECT" || idx.Paths[reject]["REJECT"] != "REJECT" ||
+		!directTail(idx, bypass) || order[1] == idx.FastFronts[bypass][0] {
+		return false
+	}
+	return a.firstDue < b.firstDue || a.firstDue == b.firstDue && a.group == reject
+}
+
 // Two observations before any extra traffic. First try an independent
 // 204 via the same landing. If that works, do not penalize the front.
 // Use a new worker for the front so neither check borrows its deadline.
@@ -823,7 +1032,7 @@ func checkStall(idx *compiler.ReviewIndex, group, key, member string, now int64,
 	if b.Quiet != 0 && (b.Water == 0 || b.Other == 0 || now < b.Seen || now-b.Seen > 30 || idx.Weak) {
 		b.resetStall(next)
 	}
-	name, blocked, pair, known := stalledLanding(idx, group, get, &round.streams, b)
+	name, blocked, pair, known := stalledLanding(idx, group, get, &round.streams, b, now)
 	if !known && b.Quiet == 0 {
 		return
 	}
@@ -862,7 +1071,9 @@ func checkStall(idx *compiler.ReviewIndex, group, key, member string, now int64,
 		// Require a fresh second observation, with the same eight-second
 		// minimum as a stalled transfer, before a bounded cross-check.
 		next.Recheck = "pending"
-		b.Due = max(now+3, b.Seen+8)
+		// Both samples are valid. If the worker was late, avoid an
+		// extra full tick, but still require a fresh third sample.
+		b.Due = max(now+1, b.Seen+8)
 		return
 	} else if b.Suspect != id || b.Due > now+180 || b.Quiet == 0 && b.Water != 0 && b.Tried != 1 {
 		b.waitForStall(id, now, next)
@@ -919,17 +1130,26 @@ func checkStall(idx *compiler.ReviewIndex, group, key, member string, now int64,
 	// not delay a newly failed peer with an authorized bypass.
 	order := idx.FastFronts[group]
 	yield := afterPause && len(idx.FastFronts) == 2 && len(order) == 2 && order[0] == "REJECT"
-	round.jobs = append(round.jobs, stallQuery{group: group, key: key, path: path, deferToBypass: yield})
+	job := stallQuery{group: group, key: key, path: path, deferToBypass: yield}
+	if round.backup && !round.parallel && len(idx.FastFronts) == 2 && len(idx.FrontPools[group]) == 1 &&
+		b.Tried == 0 && !afterPause {
+		job.firstDue = b.Due
+		// Established transfers use a progress window instead of a timer.
+		if water > 0 {
+			job.firstDue = max(job.firstDue, b.Seen+8)
+		}
+	}
+	round.jobs = append(round.jobs, job)
 	// Completing an independent failure check still takes precedence.
 	if !round.parallel && len(round.jobs) == 2 &&
-		(b.Tried == 1 || round.jobs[0].deferToBypass && directTail(idx, group)) {
+		(b.Tried == 1 || round.jobs[0].deferToBypass && directTail(idx, group) ||
+			firstStallBefore(idx, job, round.jobs[0])) {
 		round.jobs[0], round.jobs[1] = round.jobs[1], round.jobs[0]
 	}
 }
 
 func finishStall(b *MediaBudget, next *MediaEvent, now int64, raw []byte) bool {
-	var d struct{ Delay int }
-	ok := json.Unmarshal(raw, &d) == nil && d.Delay > 0
+	ok := positiveDelay(raw) > 0
 	if b.Tried == 0 && !ok {
 		b.Tried = 1
 		b.Due = now

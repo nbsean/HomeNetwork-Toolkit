@@ -2,6 +2,7 @@ package policy
 
 import (
 	"fmt"
+	"net/netip"
 	"strconv"
 	"strings"
 )
@@ -31,25 +32,12 @@ func pyURLHostname(raw string) (string, bool) {
 			rest = rest[i+1:]
 		}
 	}
-	var netloc string
-	if strings.HasPrefix(rest, "//") {
-		rest = rest[2:]
-		end := strings.IndexAny(rest, "/?#")
-		if end < 0 {
-			netloc = rest
-		} else {
-			netloc = rest[:end]
-		}
-	} else if strings.HasPrefix(raw, "//") {
-		rest := raw[2:]
-		end := strings.IndexAny(rest, "/?#")
-		if end < 0 {
-			netloc = rest
-		} else {
-			netloc = rest[:end]
-		}
-	} else {
+	if !strings.HasPrefix(rest, "//") {
 		return "", true
+	}
+	netloc := rest[2:]
+	if end := strings.IndexAny(netloc, "/?#"); end >= 0 {
+		netloc = netloc[:end]
 	}
 	if at := strings.LastIndexByte(netloc, '@'); at >= 0 {
 		netloc = netloc[at+1:]
@@ -259,165 +247,47 @@ func classifyHost(h string) (class, connect string) {
 	if strings.EqualFold(s, "localhost") {
 		return "loopback", "127.0.0.1"
 	}
-	var v6 []int
-	var inner string
-	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
-		inner = s[1 : len(s)-1]
-		v6 = parseIPv6(inner)
-		if v6 == nil {
-			return "invalid", ""
-		}
-	} else {
-		if strings.ContainsAny(s, "[]") {
-			return "invalid", ""
-		}
-		if v4 := parseIPv4(s); v4 != nil {
-			a, b := v4[0], v4[1]
-			if a == 0 && b == 0 && v4[2] == 0 && v4[3] == 0 {
-				return "wildcard", "127.0.0.1"
-			}
-			if a == 127 {
-				return "loopback", s
-			}
-			if a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 100 && b >= 64 && b <= 127) {
-				return "private", s
-			}
-			return "public", ""
-		}
-		inner = s
-		v6 = parseIPv6(inner)
-		if v6 == nil {
-			return "invalid", ""
-		}
+	// Share the strict address parser with intent and routing. Classify
+	// literal bytes, never unmap a v4-mapped v6 address into a private v4.
+	bracketed := strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]")
+	if bracketed {
+		s = s[1 : len(s)-1]
+	} else if strings.ContainsAny(s, "[]") {
+		return "invalid", ""
 	}
-	allZero, loopback := true, true
-	for i, x := range v6 {
-		if x != 0 {
-			allZero = false
-			if i != 7 || x != 1 {
-				loopback = false
-			}
-		}
+	// The existing endpoint format preserves an IPv6 scope in the
+	// connection string, but excludes it from classification.
+	host, scope, scoped := strings.Cut(s, "%")
+	if scoped && strings.Contains(scope, "%") {
+		return "invalid", ""
 	}
-	if allZero {
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return "invalid", ""
+	}
+	if addr.Is4() {
+		if bracketed || scoped {
+			return "invalid", ""
+		}
+		o := addr.As4()
+		a, b := o[0], o[1]
+		if a == 127 {
+			return "loopback", s
+		}
+		if a == 10 || a == 172 && b >= 16 && b <= 31 || a == 192 && b == 168 || a == 100 && b >= 64 && b <= 127 {
+			return "private", s
+		}
+		return "public", ""
+	}
+	v6 := addr.As16()
+	if v6 == [16]byte{} {
 		return "wildcard", "[::1]"
 	}
-	if loopback {
-		return "loopback", "[" + inner + "]"
+	if v6 == [16]byte{15: 1} {
+		return "loopback", "[" + s + "]"
 	}
-	if v6[0]&0xfe00 == 0xfc00 || v6[0]&0xffc0 == 0xfe80 {
-		return "private", "[" + inner + "]"
+	if v6[0]&0xfe == 0xfc || v6[0] == 0xfe && v6[1]&0xc0 == 0x80 {
+		return "private", "[" + s + "]"
 	}
 	return "public", ""
-}
-
-func parseIPv4(s string) []int {
-	parts := strings.Split(s, ".")
-	if len(parts) != 4 {
-		return nil
-	}
-	out := make([]int, 0, 4)
-	for _, g := range parts {
-		if g == "" || len(g) > 3 {
-			return nil
-		}
-		if len(g) > 1 && g[0] == '0' {
-			return nil
-		}
-		n := 0
-		for i := 0; i < len(g); i++ {
-			if g[i] < '0' || g[i] > '9' {
-				return nil
-			}
-			n = n*10 + int(g[i]-'0')
-		}
-		if n > 255 {
-			return nil
-		}
-		out = append(out, n)
-	}
-	return out
-}
-
-func parseIPv6(s string) []int {
-	addr := s
-	if i := strings.LastIndexByte(addr, '%'); i >= 0 {
-		addr = addr[:i]
-	}
-	if !strings.Contains(addr, ":") {
-		return nil
-	}
-	halves := strings.Split(addr, "::")
-	if len(halves) > 2 {
-		return nil
-	}
-	if len(halves) == 2 {
-		if strings.Contains(halves[0], ".") {
-			return nil
-		}
-		left := parseV6Side(halves[0])
-		right := parseV6Side(halves[1])
-		if left == nil || right == nil {
-			return nil
-		}
-		zeros := 8 - len(left) - len(right)
-		if zeros < 1 {
-			return nil
-		}
-		out := append([]int{}, left...)
-		for i := 0; i < zeros; i++ {
-			out = append(out, 0)
-		}
-		return append(out, right...)
-	}
-	side := parseV6Side(addr)
-	if side == nil || len(side) != 8 {
-		return nil
-	}
-	return side
-}
-
-func parseV6Side(s string) []int {
-	if s == "" {
-		return []int{}
-	}
-	toks := strings.Split(s, ":")
-	out := []int{}
-	for idx, tok := range toks {
-		if tok == "" {
-			return nil
-		}
-		if strings.Contains(tok, ".") {
-			if idx != len(toks)-1 {
-				return nil
-			}
-			v4 := parseIPv4(tok)
-			if v4 == nil {
-				return nil
-			}
-			out = append(out, v4[0]<<8|v4[1], v4[2]<<8|v4[3])
-			continue
-		}
-		if len(tok) > 4 {
-			return nil
-		}
-		n := 0
-		for i := 0; i < len(tok); i++ {
-			c := tok[i]
-			var d int
-			switch {
-			case c >= '0' && c <= '9':
-				d = int(c - '0')
-			case c >= 'a' && c <= 'f':
-				d = int(c-'a') + 10
-			case c >= 'A' && c <= 'F':
-				d = int(c-'A') + 10
-			default:
-				return nil
-			}
-			n = n*16 + d
-		}
-		out = append(out, n)
-	}
-	return out
 }

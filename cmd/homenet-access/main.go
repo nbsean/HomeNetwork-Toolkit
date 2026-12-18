@@ -74,9 +74,10 @@ func attempt(fn func()) (err any) { defer func() { err = recover() }(); fn(); re
 // One observation per call. A subsequent commit or recovery always collects
 // fresh state, including any changes since a preview.
 type observation struct {
-	core  core
-	err   any
-	links map[string]link
+	core     core
+	err      any
+	links    map[string]link
+	verified map[string]view // only after matching the live rule signature
 }
 
 func observe(ps profiles, fw4 bool) *observation {
@@ -294,6 +295,9 @@ func (o *observation) sync(ps profiles, action, target string, fw4 bool) string 
 			unmark()
 			_ = os.Remove(ram + "/waiting")
 		}
+	}
+	if action == "check" {
+		o.verified = v
 	}
 	if action == "gateway" {
 		if target != "" {

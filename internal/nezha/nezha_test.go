@@ -555,9 +555,14 @@ func TestPlanAndMerge(t *testing.T) {
 }
 
 func TestToolRequestIsSingleLine(t *testing.T) {
-	b, err := toolRequest(3, "fs.read", map[string]any{"path": ExportPath})
-	if err != nil || strings.ContainsAny(string(b), "\r\n") || !json.Valid(b) {
-		t.Fatalf("%s", b)
+	send := rpcSender(func(b []byte) (platform.RPCReply, error) {
+		if strings.ContainsAny(string(b), "\r\n") || !json.Valid(b) {
+			t.Fatalf("%s", b)
+		}
+		return rpcOK(3, map[string]any{}), nil
+	})
+	if err := send.tool(3, "fs.read", map[string]any{"path": ExportPath}, &fsReadResult{}); err != nil {
+		t.Fatal(err)
 	}
 }
 

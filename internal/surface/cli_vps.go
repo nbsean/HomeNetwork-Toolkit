@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/nezha"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
 // `homenet vps discover --vps-id N --region REG` (v2.2.0): the foreground
@@ -55,16 +56,16 @@ func readPATStdin() []byte {
 // cliVPSDiscover (v2.2.0) is the foreground form of task_start_vps_discover.
 func cliVPSDiscover(c *cli, req nezha.DeployRequest) int {
 	if f := vpsDeployWhitelisted(req.VPSID); f != "" {
-		return cliNezhaEmit(c, "vps_discover", map[string]any{"ok": false, "code": codeValidation, "errors": []map[string]string{{"path": f, "code": "enum"}}})
+		return cliNezhaEmit(c, "vps_discover", cfgFieldError(f, vault.CodeEnum))
 	}
 	pat := readPATStdin()
 	if pat == nil {
-		return cliNezhaEmit(c, "vps_discover", map[string]any{"ok": false, "code": codeValidation, "errors": []map[string]string{{"path": "deploy_pat", "code": "pattern"}}})
+		return cliNezhaEmit(c, "vps_discover", cfgFieldError("deploy_pat", vault.CodePattern))
 	}
 	lk, err := lockAction("vps_discover")
 	if err != nil {
 		clear(pat)
-		return cliNezhaEmit(c, "vps_discover", map[string]any{"ok": false, "code": codeBusy})
+		return cliNezhaEmit(c, "vps_discover", cfgErr(codeBusy))
 	}
 	defer lk.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)

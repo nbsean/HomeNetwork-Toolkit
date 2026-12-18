@@ -454,7 +454,8 @@
       target.innerHTML = (hint?'<p class="notice amber">'+hint+'</p>':'')+'<div class="item-meta">最近握手 · ' + (v.handshake >= 0 ? Math.round(v.handshake) + ' s' : '暂无记录') +
         '<br>DNS 双协议监听 · ' + (v.dns ? '已核验' : '待检查') + '<br>DNS 接管与管理口隔离 · ' + (v.verified ? '规则已核验' : '待检查') +
         '<br>基础隔离区域 · ' + (v.isolated ? '已核验' : '待检查') +
-        '<br>当前回包出口 · ' + kind + '</div><div class="field-hint">仅显示当前活动连接。规则核验不代表端到端连通。</div>';
+        '<br>当前回包出口 · ' + kind+
+        (v.grants!=null?'<br>内网授权 · '+Number(v.grants)+' · 已暂停 '+Number(v.paused):'') + '</div><div class="field-hint">仅显示当前活动连接。规则核验不代表端到端连通。</div>';
     } catch (_) { target.textContent = '读取失败，请刷新重试'; }
   }
 

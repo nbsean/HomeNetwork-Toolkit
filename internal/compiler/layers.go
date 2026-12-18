@@ -22,8 +22,13 @@ const (
 	segFiles
 )
 
-var layerStats = map[uint8]uint8{segDetail: segSensitive, segProtect: segDomesticSensitive, segCDN: segDomesticApps, segFiles: segGeneral, segSystem: segCustom, segChosen: segGeneral, segNormal: segCustom, segExtra: segCustom, segChina: segGeneral}
-var layerRank = map[uint8]uint8{
+// Cover the full uint8 domain so unknown segments retain their zero rank.
+var layerStats = [256]uint8{
+	segDetail: segSensitive, segProtect: segDomesticSensitive, segCDN: segDomesticApps,
+	segFiles: segGeneral, segSystem: segCustom, segChosen: segGeneral,
+	segNormal: segCustom, segExtra: segCustom, segChina: segGeneral,
+}
+var layerRank = [256]uint8{
 	segSystem: 1, segTunnel: 2, segLAN: 3, segCustom: 4, segPersonal: 5, segProtect: 6, segAdblock: 7, segDetail: 8, segCDN: 9, segFiles: 10,
 	segChosen: 11, segNormal: 12, segDomesticSensitive: 13, segDomesticApps: 14,
 	segSensitive: 15, segGeneral: 16, segExtra: 17, segChina: 18, segFinal: 19,
@@ -157,19 +162,11 @@ func OrderDelta(before, doc map[string]any, findings []RuleFinding) map[string]a
 		}
 		g := asMap(d["general"])
 		if g["business_rules"] == true {
-			for k, v := range businessDefaults {
-				if asMap(g["disabled_rules"])["@"+k] == true {
-					continue
+			off, parts := asMap(g["disabled_rules"]), asMap(g["business_parts"])
+			for _, p := range businessParts {
+				if off["@"+p.key] != true {
+					exits["part:"+p.key] = p.destination(parts)
 				}
-				if k == "downloads_extra" {
-					if t := asStr(asMap(g["business_parts"])["downloads"]); t != "" {
-						v = t
-					}
-				}
-				if to := asStr(asMap(g["business_parts"])[k]); to != "" {
-					v = to
-				}
-				exits["part:"+k] = v
 			}
 		}
 		return result, exits

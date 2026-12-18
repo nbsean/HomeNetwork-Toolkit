@@ -40,6 +40,7 @@ func TestListSingleTarget(t *testing.T) {
 	}
 	var mu sync.Mutex
 	reads := 0
+	ids := map[int]bool{}
 	call := func(ctx context.Context, url, tok string, body []byte) (platform.RPCReply, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -49,6 +50,17 @@ func TestListSingleTarget(t *testing.T) {
 		}
 		if req.Params.Name == "fs.read" {
 			reads++
+			if ids[req.ID] {
+				t.Errorf("duplicate read ID %d", req.ID)
+			}
+			ids[req.ID] = true
+			limit := MaxExportBytes
+			if req.Params.Args.Path == StatusPath {
+				limit = maxStatusBytes
+			}
+			if req.Params.Args.Length != limit+1 || req.Params.Args.Encoding != "utf8" {
+				t.Error("incorrect read length or encoding")
+			}
 			if !bytes.Contains(body, []byte(`"server_id":7`)) {
 				t.Error("read unrelated VPS")
 			}
@@ -73,7 +85,10 @@ type pairTestRequest struct {
 	ID     int
 	Params struct {
 		Name string
-		Args struct{ Path string } `json:"arguments"`
+		Args struct {
+			Path, Encoding string
+			Length         int
+		} `json:"arguments"`
 	}
 }
 

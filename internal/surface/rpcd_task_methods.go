@@ -24,51 +24,40 @@ import (
 // file and spawns `__task-run` via the task package. It must never import
 // txn (ruling C2-1); business closures are assembled in taskrun_*.go.
 
-// taskStartActions maps the 4 physical ubus methods to task action labels.
-var taskStartActions = map[string]string{
-	"task_start_probe":    "probe",
-	"task_start_sync":     "sync",
-	"task_start_apply":    "apply",
-	"task_start_rollback": "rollback",
-	// T-C V2-4: diag group; read-only MCP pull, runner never imports txn.
-	"task_start_nezha_pull": "nezha_pull",
-	// v1.6.0 PR D: admin; adoption apply (confirm = the preview hash) / restore
-	"task_start_adopt":         "adopt",
-	"task_start_adopt_restore": "adopt_restore",
-	// v2.0.0: diag; GeoIP / GeoSite (+ LightGBM) refresh through the controller
-	"task_start_data_refresh": "data_refresh",
-	// v2.1.3: diag; one subscription provider re-fetched through the controller
-	"task_start_sub_update": "sub_update",
+// Ordinary task dispatch and the advertised string parameters share one
+// closed table. checkStartParams still applies the action-specific rules.
+// The frozen probe signature advertises groups as a string even though
+// readParams also accepts a string array from ubus.
+var taskStartActions = [...]struct {
+	method, action string
+	params         []string
+}{
+	{"task_start_probe", "probe", []string{"scope", "groups"}},
+	{"task_start_sync", "sync", nil},
+	{"task_start_apply", "apply", []string{"generation_id", "confirm_window"}},
+	{"task_start_rollback", "rollback", []string{"snapshot"}},
+	{"task_start_nezha_pull", "nezha_pull", nil},
+	{"task_start_adopt", "adopt", []string{"confirm"}},
+	{"task_start_adopt_restore", "adopt_restore", nil},
+	{"task_start_data_refresh", "data_refresh", nil},
+	{"task_start_sub_update", "sub_update", []string{"sub"}},
 }
 
-// rpcdSignatures is the G3 `list` output (§2.2): 8 methods.
+// Base signatures for list. Configuration and VPS methods add typed fields.
 func rpcdSignatures() map[string]any {
-	return map[string]any{
+	sig := map[string]any{
 		"status": map[string]any{}, "snapshots": map[string]any{},
-		// B4: optional scope/groups (B1: groups may also be a string array).
-		// The declared ubus type stays "string" (frozen v2 list type). It is
-		// advisory: rpcd's exec plugin (plugin.c rpc_plugin_parse_signature)
-		// only builds the policy that ubusd stores for `ubus -v list`;
-		// libubus ubus_process_invoke never parses the call against it and
-		// rpc_plugin_call forwards blobmsg_format_json(msg) as is, so an
-		// array reaches this process over ubus / rpcd and the CLI alike
-		// (openwrt/rpcd + openwrt/ubus master, read in v1.3 B2; not run on
-		// hardware in Stage 1).
-		"task_start_probe": map[string]any{"scope": "string", "groups": "string"},
-		"task_start_sync":  map[string]any{}, "task_start_apply": map[string]any{"generation_id": "string", "confirm_window": "string"}, // T-C V2-2  // v1.6.0 PR H: + confirm_window ("1")
-		"task_start_rollback":      map[string]any{"snapshot": "string"},
-		"task_status":              map[string]any{"task_id": "string"},
-		"task_start_nezha_pull":    map[string]any{},                    // T-C V2-4
-		"task_start_adopt":         map[string]any{"confirm": "string"}, // v1.6.0 PR D
-		"task_start_adopt_restore": map[string]any{},
-		"task_start_data_refresh":  map[string]any{},                // v2.0.0
-		"task_start_sub_update":    map[string]any{"sub": "string"}, // v2.1.3
+		"task_status": map[string]any{"task_id": "string"},
 	}
-}
-
-func isTaskMethod(m string) bool {
-	_, ok := taskStartActions[m]
-	return ok || m == "task_status"
+	for i := range taskStartActions {
+		t := &taskStartActions[i]
+		params := make(map[string]any, len(t.params))
+		for _, key := range t.params {
+			params[key] = "string"
+		}
+		sig[t.method] = params
+	}
+	return sig
 }
 
 // readParams reads the bounded stdin (64 KiB, rest drained up to 1 MiB) and
@@ -120,13 +109,12 @@ func readBoundedStdin() []byte {
 }
 
 // callTaskStart handles task_start_*. Business errors are ok:false, exit 0.
-func callTaskStart(method string) int {
+func callTaskStart(method, action string) int {
 	params, ok := readParams()
 	if !ok {
 		return emitBusiness(method, "E_INVALID_PARAM", "invalid_params")
 	}
 	stripRPCSession(params)
-	action := taskStartActions[method]
 	if msg := checkStartParams(action, params); msg != "" {
 		return emitBusiness(method, "E_INVALID_PARAM", msg)
 	}
@@ -158,19 +146,25 @@ func callTaskStart(method string) int {
 	if action == "sub_update" && params["sub"] == "" && !taskBusy() { // v2.1.3 (busy wins, like adopt)
 		return emitBusiness(method, "E_INVALID_PARAM", "sub_required")
 	}
-	rec, err := task.Start(task.StartSpec{Dir: platform.TaskRunDir(), Action: action, Params: params, Exe: exe, Env: os.Environ()})
+	return submitTask(method, task.StartSpec{Dir: platform.TaskRunDir(), Action: action, Params: params, Exe: exe, Env: os.Environ()}, cfg.EnvCheckCache)
+}
+
+// Both task families enter here after their own validation. A one-time
+// credential belongs only to StartSpec.Secret, never to Params or the reply.
+func submitTask(method string, spec task.StartSpec, envCache string) int {
+	rec, err := task.Start(spec)
 	switch {
 	case errors.Is(err, task.ErrBusy):
 		return emitBusiness(method, "E_BUSY", "task_busy")
 	case err != nil:
 		return emitBusiness(method, "E_INTERNAL", "task_start_failed")
 	}
-	if probe { // B1: only an accepted task starts the scope's cooldown
-		probeCooldownStamp(params, cfg.EnvCheckCache, time.Now())
+	if spec.Action == "probe" { // B1: only an accepted task starts the scope's cooldown
+		probeCooldownStamp(spec.Params, envCache, time.Now())
 	}
 	return writeJSON(map[string]any{
 		"ok": true, "schema_version": policy.SchemaVersion, "method": method,
-		"task_id": rec.TaskID, "action": action, "state": string(rec.State), "accepted_at": rec.AcceptedAt,
+		"task_id": rec.TaskID, "action": spec.Action, "state": string(rec.State), "accepted_at": rec.AcceptedAt,
 	})
 }
 

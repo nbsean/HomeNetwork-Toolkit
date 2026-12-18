@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"bytes"
 	"encoding/json"
 	"path/filepath"
 	"sort"
@@ -74,21 +75,34 @@ func AppliedState(p Paths, md Mode, m Manifest) string {
 func Audit(p Paths) map[string]any {
 	md := DetectMode(p.Etc)
 	body := map[string]any{"ok": true, "mode": md.Kind, "pass": false, "intent_drift": false, "generation_id": nil}
+	var fs []Finding
 	switch md.Kind {
 	case ModeUnmanaged:
-		fs := []Finding{{Code: "unmanaged", Severity: sevInfo, Path: "intent"}}
-		body["findings"], body["summary"] = fs, summarize(fs)
-		return body
+		fs = []Finding{{Code: "unmanaged", Severity: sevInfo, Path: "intent"}}
 	case ModeInvalid:
-		fs := modeFindings(md)
-		body["findings"], body["summary"] = fs, summarize(fs)
-		return body
+		fs = modeFindings(md)
+	default:
+		fs = auditConfig(p, md, body)
+		body["pass"] = !hasFail(fs)
 	}
+	body["findings"], body["summary"] = fs, summarize(fs)
+	return body
+}
+
+func auditConfig(p Paths, md Mode, body map[string]any) []Finding {
 	fs := []Finding{}
+	var parsed auditParse
+	if asMap(md.Intent.Doc["general"])["smart_lightgbm"] == true {
+		// Only a rendering hint. Read the current generation again next
+		// to the deployed config, in case an apply finished during compile.
+		if hint, err := Applied(p.Staging); err == nil {
+			parsed.published = hint.ConfigSHA256
+		}
+	}
 	skel, err := LoadSkeleton(p.skeleton())
 	if err != nil {
 		fs = append(fs, Finding{"skeleton_missing", sevFail, "skeleton"})
-	} else if _, err := CompileEnv(md, skel, auditEnv); err != nil {
+	} else if _, err := compileEnv(md, skel, auditEnv, &parsed); err != nil {
 		fs = append(fs, compileFindings(err)...)
 	}
 	applied, aerr := Applied(p.Staging)
@@ -98,10 +112,7 @@ func Audit(p Paths) map[string]any {
 	} else {
 		fs = append(fs, Finding{"not_applied", sevInfo, "generation"})
 	}
-	fs = append(fs, liveFindings(ConfigPath(p.ConfigDir), applied, aerr == nil, md)...)
-	body["findings"], body["summary"] = fs, summarize(fs)
-	body["pass"] = !hasFail(fs)
-	return body
+	return append(fs, liveFindings(ConfigPath(p.ConfigDir), applied, aerr == nil, md, parsed)...)
 }
 
 func compileFindings(err error) []Finding {
@@ -113,7 +124,7 @@ func compileFindings(err error) []Finding {
 
 // liveFindings re-checks the deployed v4 config: digest drift against the
 // applied generation and the I-1..I-4 invariants on what is on disk.
-func liveFindings(path string, applied Manifest, hasApplied bool, md Mode) []Finding {
+func liveFindings(path string, applied Manifest, hasApplied bool, md Mode, parsed auditParse) []Finding {
 	b, err := platform.ReadRegularFile(path, policy.MaxRuntimePolicyBytes)
 	if err != nil {
 		if hasApplied {
@@ -125,24 +136,36 @@ func liveFindings(path string, applied Manifest, hasApplied bool, md Mode) []Fin
 	if hasApplied && sha256Hex(b) != applied.ConfigSHA256 {
 		out = append(out, Finding{"config_drift", sevFail, "config"})
 	}
-	root, err := policy.ParseBoundedYAML(b, policy.MaxRuntimePolicyBytes, 0)
-	if err != nil || root.Kind != policy.YMap {
-		return append(out, Finding{"config_unparsable", sevFail, "config"})
-	}
-	m, ok := modelFromYAML(root)
-	if !ok {
-		return append(out, Finding{"config_unparsable", sevFail, "config"})
+	// Always read the live regular file and check the generation digest.
+	// Even a one-byte difference requires an independent bounded parse.
+	m := parsed.view
+	if m == nil || !bytes.Equal(b, parsed.text) {
+		root, err := policy.ParseBoundedYAML(b, policy.MaxRuntimePolicyBytes, 0)
+		if err != nil || root.Kind != policy.YMap {
+			return append(out, Finding{"config_unparsable", sevFail, "config"})
+		}
+		var ok bool
+		if m, ok = modelFromYAML(root); !ok {
+			return append(out, Finding{"config_unparsable", sevFail, "config"})
+		}
 	}
 	p := newPlan(md.Intent.Doc)
 	return append(out, checkModel(m, p.expectOf(), "live.")...)
 }
 
 func summarize(fs []Finding) map[string]any {
-	n := map[string]int{sevFail: 0, sevWarn: 0, sevInfo: 0}
+	var fail, warn, info int
 	for _, f := range fs {
-		n[f.Severity]++
+		switch f.Severity {
+		case sevFail:
+			fail++
+		case sevWarn:
+			warn++
+		case sevInfo:
+			info++
+		}
 	}
-	return map[string]any{"fail": n[sevFail], "warn": n[sevWarn], "info": n[sevInfo]}
+	return map[string]any{"fail": fail, "warn": warn, "info": info}
 }
 
 // Report builds the render_report body for the active generation, or for
@@ -180,6 +203,10 @@ func Report(p Paths, taskID string) map[string]any {
 	return body
 }
 
+func countDiff(before, after int) map[string]any {
+	return map[string]any{"before": before, "after": after, "delta": after - before}
+}
+
 func diffStats(a, b Stats) map[string]any {
 	added, removed, modified := []string{}, []string{}, []string{}
 	for n, sig := range b.Groups {
@@ -199,14 +226,16 @@ func diffStats(a, b Stats) map[string]any {
 	sort.Strings(added)
 	sort.Strings(removed)
 	sort.Strings(modified)
-	rules := []map[string]any{}
+	rules := make([]map[string]any, 0, segCount)
 	for s := uint8(1); s <= segCount; s++ {
 		n := segNames[s]
-		rules = append(rules, map[string]any{"segment": n, "before": a.Rules[n], "after": b.Rules[n], "delta": b.Rules[n] - a.Rules[n]})
+		row := countDiff(a.Rules[n], b.Rules[n])
+		row["segment"] = n
+		rules = append(rules, row)
 	}
 	return map[string]any{
 		"groups":  map[string]any{"added": added, "removed": removed, "modified": modified},
-		"proxies": map[string]any{"before": a.Proxies, "after": b.Proxies, "delta": b.Proxies - a.Proxies},
+		"proxies": countDiff(a.Proxies, b.Proxies),
 		"rules":   rules,
 	}
 }

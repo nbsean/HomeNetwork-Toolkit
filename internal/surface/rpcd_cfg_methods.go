@@ -13,17 +13,27 @@ import (
 // only read; write methods run under .cfg.lock. No response ever carries a
 // credential value: only redacted metadata (vault.Meta).
 
-func runIntentGet(_ map[string]any) map[string]any {
+// The CLI and rpcd expose the same document and secret metadata. Only
+// rpcd adds the capability negotiation data and recovery notice.
+func readIntentBody() map[string]any {
 	v := readCfgView()
 	if v.Code != "" {
 		return cfgErr(v.Code)
 	}
 	out := intentBody(v.Loaded)
+	out["secrets_meta"] = v.Secrets
+	return out
+}
+
+func runIntentGet(_ map[string]any) map[string]any {
+	out := readIntentBody()
+	if out["ok"] == false {
+		return out
+	}
 	if n := intent.RecoveryNotice(); n != "" {
 		out["config_recovery"] = n
 	}
 	out["enums"] = intent.Enums()
-	out["secrets_meta"] = v.Secrets
 	addContract(out, intentCapabilities()) // rpcd_ro_contract.go: contract 2, contract_max, capabilities
 	return out
 }
@@ -101,7 +111,7 @@ func runIntentSet(p map[string]any) map[string]any {
 		rev := cur.Revision + 1
 		switch err := intent.Save(tx.dir, res.Doc, rev); {
 		case errors.Is(err, intent.ErrTooLarge):
-			return cfgValidation(vault.ValidationErrors{{Path: "intent", Code: vault.CodeRange}})
+			return cfgFieldError("intent", vault.CodeRange)
 		case err != nil:
 			return cfgErr(codeInternal)
 		}
@@ -134,7 +144,7 @@ func refErr(ref string) map[string]any {
 	if vault.RefRE.MatchString(ref) {
 		return nil
 	}
-	return cfgValidation(vault.ValidationErrors{{Path: "ref", Code: vault.CodePattern}})
+	return cfgFieldError("ref", vault.CodePattern)
 }
 
 func parseSecret(p map[string]any) (vault.Cred, map[string]any) {
@@ -144,7 +154,7 @@ func parseSecret(p map[string]any) (vault.Cred, map[string]any) {
 	}
 	value, fields, ok := secretInput(p)
 	if !ok {
-		return vault.Cred{}, cfgValidation(vault.ValidationErrors{{Path: "fields", Code: vault.CodeType}})
+		return vault.Cred{}, cfgFieldError("fields", vault.CodeType)
 	}
 	cred, errs := vault.Validate(p["type"].(string), value, fields)
 	if len(errs) > 0 {
@@ -157,11 +167,11 @@ func (tx *cfgTx) putSecret(ref string, cred vault.Cred) map[string]any {
 	old, exists := tx.st.TypeOf(ref)
 	switch {
 	case exists && old == vault.TypeInboundCred:
-		return cfgValidation(vault.ValidationErrors{{Path: "ref", Code: vault.CodeConflict}})
+		return cfgFieldError("ref", vault.CodeConflict)
 	case exists && old != cred.Type && len(tx.inUse[ref]) > 0:
 		return inUseErr(tx.inUse[ref])
 	}
-	if err := tx.st.PutIfChanged(ref, cred, nowStamp()); err != nil {
+	if err := tx.st.PutIfChanged(ref, cred, nowUTC()); err != nil {
 		return cfgErr(codeInternal)
 	}
 	return nil

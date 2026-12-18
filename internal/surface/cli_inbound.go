@@ -47,8 +47,8 @@ func inboundFlags(args []string) (map[string]string, []string, bool) {
 
 // cliGuardEmit prints one guarded document; the exempt path is the same
 // as the rpcd method's.
-func cliGuardEmit(c *cli, method string, body map[string]any, rc int) int {
-	addEnvelope(body) // contract 3: CLI JSON carries the same envelope
+func cliGuardEmit(c *cli, method string, body map[string]any) int {
+	rc := cliEnvelope(body)
 	out, ok := guardMethod(method, body)
 	if !ok {
 		c.err("输出未通过脱敏校验，已拒绝打印")
@@ -71,14 +71,7 @@ func cliInboundRotate(c *cli, o map[string]string) int {
 	if s := o["--ss-cipher"]; s != "" {
 		p["ss_cipher"] = s
 	}
-	body := runInboundRotate(p)
-	rc := 0
-	if body["ok"] == false {
-		rc = 1
-	} else {
-		body["ok"] = true
-	}
-	return cliGuardEmit(c, "inbound_rotate", body, rc)
+	return cliGuardEmit(c, "inbound_rotate", runInboundRotate(p))
 }
 
 var exportViews = map[string]string{"uri": "uri", "clash-node": "clash_node_yaml", "clash-portable": "clash_portable_yaml", "json": "client_json"}
@@ -99,7 +92,7 @@ func cliInboundExport(c *cli, id string, o map[string]string) int {
 	}
 	b, secrets, code := exportBundle(id, o["--host"], port)
 	if code != "" {
-		return cliIntentEmit(c, map[string]any{"ok": false, "code": code}, 1)
+		return cliIntentError(c, code)
 	}
 	views := map[string]any{"uri": b.URI + "\n", "clash_node_yaml": b.Node, "clash_portable_yaml": b.Portable, "client_json": b.Client}
 	out, ok := guardMethod("inbound_export", map[string]any{"export_bundle": views, exemptSecretsKey: secrets})

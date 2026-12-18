@@ -22,7 +22,7 @@ var ErrNotRegular = errors.New("path is not a regular file")
 var ErrTooLarge = errors.New("file exceeds size limit")
 
 // EtcDir is $HOMENET_ETC, else /etc/homenet.
-func EtcDir() string { return envOr("HOMENET_ETC", "/etc/homenet") }
+func EtcDir() string { return EnvOr("HOMENET_ETC", "/etc/homenet") }
 
 // ReadRegularFile reads at most max bytes of a regular file without following
 // a final symlink. A missing file returns an error satisfying os.IsNotExist.

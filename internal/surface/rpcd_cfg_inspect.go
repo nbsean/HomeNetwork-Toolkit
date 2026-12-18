@@ -200,8 +200,13 @@ func inspectionReader(ctx context.Context) (bool, compiler.CacheReader, compiler
 
 func runNetworkReview(p map[string]any) map[string]any {
 	probe := p["dns_probe"] == true
-	if probe && (p["draft"] != nil || !intent.PublicDomain(strings.TrimSuffix(strings.ToLower(p["query"].(string)), "."))) {
-		return cfgErr(codeInvalidParam)
+	query, v6 := p["query"].(string), false
+	if probe {
+		// Only probes use this prefix. IPv6 literals may also start with aaaa:
+		query, v6 = strings.CutPrefix(query, "aaaa:")
+		if p["draft"] != nil || !intent.PublicDomain(strings.TrimSuffix(strings.ToLower(query), ".")) {
+			return cfgErr(codeInvalidParam)
+		}
 	}
 	if id, ok := strings.CutPrefix(p["query"].(string), "snapshot:"); ok {
 		if !platform.RollbackSnapshotNameOK(id) || p["draft"] != nil {
@@ -218,7 +223,11 @@ func runNetworkReview(p map[string]any) map[string]any {
 		}
 		return map[string]any{"comparison": result}
 	}
-	q := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(p["query"].(string)), "."))
+	q := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(query), "."))
+	traffic := q == "recovery:" && !probe
+	if traffic {
+		q = ""
+	}
 	key, service := strings.CutPrefix(q, "service:")
 	if service {
 		if probe || p["draft"] != nil || !runtime.MediaTarget(strings.ToUpper(key)) {
@@ -270,21 +279,8 @@ func runNetworkReview(p map[string]any) map[string]any {
 				} else if ctx.Err() == nil && time.Since(start) < 3*time.Second {
 					// A TLS failure through a proxy is not proof of a DNS failure.
 					host := map[string]string{"stream": "open.spotify.com", "netflix": "www.netflix.com", "youtube": "www.youtube.com"}[key]
-					var answer struct {
-						Status *int
-						Answer []struct {
-							Type int
-							Data string
-						}
-					}
-					if json.Unmarshal(get("/dns/query?name="+host+"&type=A"), &answer) == nil && answer.Status != nil {
-						r["dns"] = "no_answer"
-						for _, a := range answer.Answer {
-							if ip, e := netip.ParseAddr(a.Data); e == nil && ip.Is4() && a.Type == 1 && *answer.Status == 0 {
-								r["dns"] = "resolved"
-								break
-							}
-						}
+					if answer := runtime.DNSAnswer(host, false, get); answer != "unknown" {
+						r["dns"] = answer
 					}
 				}
 			}
@@ -293,7 +289,7 @@ func runNetworkReview(p map[string]any) map[string]any {
 	}
 	idx := compiler.IndexForReview(saved.Doc)
 	if probe {
-		result := runtime.ProbeDNS(idx, q, get)
+		result := runtime.ProbeDNSFamily(idx, q, v6, get)
 		if _, ok := result["stale_group"]; ok {
 			if state, _ := compiler.GenerationState(paths, md); state != "applied" {
 				delete(result, "stale_group")
@@ -308,9 +304,31 @@ func runNetworkReview(p map[string]any) map[string]any {
 			return map[string]any{"health": map[string]any{"low_memory": true}}
 		}
 		if health != nil {
-			if m, e := compiler.Applied(paths.Staging); e == nil && m.IntentSHA256 == md.IntentSHA256 && m.SecretsSHA256 == md.SecretsSHA256 {
+			state := "unknown"
+			m, err := compiler.Applied(paths.Staging)
+			if err == nil {
+				state = compiler.AppliedState(paths, md, m)
+			}
+			health["recovery_state"] = state
+			if state == "applied" {
 				st := loadMedia(paths, m.GenerationID)
+				health["recovery"] = recoverySummary(st, time.Now().Unix())
 				health["switches"] = st.Events
+				if traffic && len(st.Events) > 0 {
+					reads := 0
+					health["traffic"] = runtime.RecoveryTraffic(&idx, st.Events, time.Now().Unix(), func() []byte {
+						if reads > 0 {
+							time.Sleep(200 * time.Millisecond)
+						}
+						reads++
+						_, free, ok := platform.LoadPaths().Meminfo()
+						kb, _ := strconv.Atoi(free)
+						if !ok || kb < 40*1024 || ctx.Err() != nil {
+							return nil
+						}
+						return get("front-streams")
+					})
+				}
 				if len(st.Fronts) > 0 {
 					health["front_checks"] = st.Fronts
 				}
@@ -354,8 +372,8 @@ func controllerAction(ctx context.Context, unpin bool) (func(string) []byte, fun
 	if tok != "" {
 		return unavailable, nil
 	}
-	ep, tok := policy.ResolveEndpoints(rt.Cfg)
-	if tok != "" || ep.CtrlConnectHost == "" || ep.CtrlPort < 1 {
+	ep, ok := controllerEndpoints(rt.Cfg)
+	if !ok {
 		return unavailable, nil
 	}
 	return func(path string) []byte {
@@ -363,24 +381,24 @@ func controllerAction(ctx context.Context, unpin bool) (func(string) []byte, fun
 				return nil
 			}
 			if strings.HasPrefix(path, "/proxies/") && strings.Contains(path, "\x1e") {
-				return controllerBytes(ctx, ep, path, false)
+				return controllerRequest(ctx, &ep, path, false, false)
 			}
 			if key, ok := strings.CutPrefix(path, "service:"); ok {
 				return checkService(ctx, ep, key)
 			}
 			if path == "pair" {
-				return controllerBytes(ctx, ep, "/connections", true)
+				return controllerRequest(ctx, &ep, "/connections", true, false)
 			}
-			raw := controllerBytes(ctx, ep, path, false)
+			raw := controllerRequest(ctx, &ep, path, false, false)
 			if strings.HasPrefix(path, "/proxies/") && strings.Contains(path, "/delay?timeout=3500&") {
 				return recoveryBody(raw)
 			}
 			return checkedBody(raw, 2<<20)
 		}, func(id string) bool {
 			if unpin {
-				return enough() && string(controllerRequest(ctx, ep, "/proxies/"+policy.URLQuote(id), false, true)) == "\n204"
+				return enough() && string(controllerRequest(ctx, &ep, "/proxies/"+policy.URLQuote(id), false, true)) == "\n204"
 			}
-			return enough() && string(controllerBytes(ctx, ep, "/connections/"+id, false)) == "\n204"
+			return enough() && string(controllerRequest(ctx, &ep, "/connections/"+id, false, false)) == "\n204"
 		}
 }
 

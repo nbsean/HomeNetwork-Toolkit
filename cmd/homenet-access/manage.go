@@ -109,6 +109,13 @@ func diagnostics(ps profiles, d, h string, fw4 bool) map[string]any {
 	out["exit"] = peerExit(h)
 	out["dns"] = o.err == nil && attempt(func() { checkDNS(o.core.DNS) }) == nil
 	out["verified"] = attempt(func() { o.sync(ps, "check", "", fw4) }) == nil
+	if v, ok := o.verified[d]; ok {
+		g, saved := p.Clients[h]
+		if grants, known := v.Clients[h]; known && (!saved || g.Identity == l.Peers[h]) {
+			out["grants"] = len(grants)
+			out["paused"] = len(v.Suspended[h])
+		}
+	}
 	out["isolated"] = attempt(func() { isolated(d, fw4) }) == nil
 	return out
 }
