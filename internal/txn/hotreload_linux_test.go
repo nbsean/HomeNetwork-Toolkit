@@ -421,6 +421,43 @@ func TestHotCacheRecoveryNoOverwriteOrLink(t *testing.T) {
 	}
 }
 
+func TestHotCacheBudget(t *testing.T) {
+	dir := t.TempDir()
+	b := ruleBackup{dir: t.TempDir()}
+	left := ruleBackupLimit
+	for _, item := range []struct {
+		name string
+		size int64
+	}{
+		{"first", 3 << 20}, {"over", 2 << 20}, {"small", 128}, {"empty", 0}, {"missing", -1},
+	} {
+		if item.size >= 0 {
+			f, err := os.Create(filepath.Join(dir, item.name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Truncate(item.size); err != nil {
+				t.Fatal(err)
+			}
+			f.Close()
+		}
+		left -= b.protectFile(dir, item.name, left)
+	}
+	if left != (1<<20)-128 || strings.Join(b.files, ",") != "first,small" || b.state.limited != 1 {
+		t.Fatal(left, b)
+	}
+	if _, err := os.Lstat(filepath.Join(b.dir, "over")); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var warnings []string
+	e := Engine{Warn: func(s string) { warnings = append(warnings, s) }}
+	e.Env.RuleDir = dir
+	e.recoverRules(b)
+	if len(warnings) != 1 || e.SourceIssue != "规则缓存已保护 2 份，另有 1 份超出 4 MiB 额度" {
+		t.Fatal(warnings)
+	}
+}
+
 func TestHotCacheSummary(t *testing.T) {
 	var warnings []string
 	e := Engine{Warn: func(s string) { warnings = append(warnings, s) }}

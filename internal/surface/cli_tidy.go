@@ -3,22 +3,15 @@
 package surface
 
 import (
-	"path/filepath"
+	"context"
+	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
-	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
-// v2.1.0: `homenet tidy [--json] [--apply]` (CLI only, no ubus method).
-// Preview by default: public rule set URLs move from the vault into the
-// intent, redundant community rule sets and single-line rules are removed,
-// reject rule sets move behind the domestic tiers. --apply writes the intent
-// (revision + 1) and drops the vault entries it no longer needs, under the
-// configuration lock; `homenet sync` + `homenet apply` then publish it (the
-// changes are all inside the owned rule sections: a hot reload).
-
+// Preview is read-only. Only --apply can commit a fresh, locked plan.
 func cmdTidy(c *cli, args []string) int {
 	asJSON, apply := false, false // --json: the JSON report only
 	for _, a := range args {
@@ -32,60 +25,51 @@ func cmdTidy(c *cli, args []string) int {
 			return 1
 		}
 	}
+	dir := cfgDir()
+	slot, err := platform.LockHeavy(dir)
+	if err != nil {
+		return cliIntentError(c, codeBusy)
+	}
+	defer slot.Close()
 	var pl compiler.TidyPlan
 	var res map[string]any
 	if apply {
-		res = withVault(func(tx *cfgTx) map[string]any { return tidyWrite(tx, &pl) })
+		res = withVault(func(tx *cfgTx) map[string]any { return tidyPlan(tx, &pl, true) })
 	} else {
-		v := readCfgView()
-		if v.Code != "" {
-			return cliIntentError(c, v.Code)
+		stable, err := intent.ReadFence(dir)
+		if err != nil {
+			return cliIntentError(c, "E_RECOVERY_REQUIRED")
 		}
-		st, code := loadVault(cfgDir())
+		st, code := loadVault(dir)
 		if code != "" {
 			return cliIntentError(c, code)
 		}
-		pl = compiler.Tidy(tidyInput(v.Loaded.Doc, st))
-		res = map[string]any{}
+		res = tidyPlan(&cfgTx{dir: dir, st: st}, &pl, false)
+		if !stable() {
+			return cliIntentError(c, codeBusy)
+		}
 	}
 	if code, _ := res["code"].(string); code != "" {
 		return cliIntentError(c, code)
 	}
 	body := map[string]any{"ok": true, "applied": apply && pl.Changed, "changed": pl.Changed, "inline": pl.Inline,
-		"drop_sets": pl.DropSets, "late": pl.Late, "drop_rules": pl.DropRules, "kept": pl.Kept, "delete_refs": len(pl.DeleteRefs)}
+		"partial": pl.Partial, "low_memory": pl.Low, "drop_sets": pl.DropSets, "late": pl.Late, "drop_rules": pl.DropRules, "kept": pl.Kept, "delete_refs": len(pl.DeleteRefs)}
 	if rev, ok := res["revision"]; ok {
 		body["revision"] = rev
 	}
 	if !asJSON {
-		c.log("[tidy] " + map[bool]string{true: "已写入意图；运行 homenet sync 与 homenet apply 生效（热重载）", false: "预览（未修改）；确认后运行 homenet tidy --apply"}[apply && pl.Changed])
+		if !pl.Changed {
+			c.log("[tidy] 无需整理")
+		} else if apply {
+			c.log("[tidy] 已保存。用 homenet sync 输出的代际编号执行 homenet apply --generation <id>。确认维护窗口后才加 --window")
+		} else {
+			c.log("[tidy] 预览（未修改）。确认后运行 homenet tidy --apply")
+		}
 	}
 	return cliIntentEmit(c, body)
 }
 
-// tidyInput reads the core's GeoSite.dat and the cached custom rule set
-// files (read-only; a missing file only makes the proof keep more rules).
-func tidyInput(doc map[string]any, st *vault.Store) compiler.TidyInput {
-	oc := platform.LoadCLIEnv().OpenClashDir
-	in := compiler.TidyInput{Doc: doc, Vault: st, Sets: map[string][]byte{}}
-	if b, err := platform.ReadRegularFile(filepath.Join(oc, "GeoSite.dat"), 64<<20); err == nil {
-		in.GeoSite = b
-	}
-	for _, s := range asAnyList(doc["rule_sets"]) {
-		m, _ := s.(map[string]any)
-		id, _ := m["id"].(string)
-		for _, ext := range []string{"txt", "yaml"} {
-			if b, err := platform.ReadRegularFile(filepath.Join(oc, "rule_provider", "u-"+id+"."+ext), 8<<20); err == nil {
-				in.Sets["u-"+id] = b
-			}
-		}
-	}
-	return in
-}
-
-func asAnyList(x any) []any { l, _ := x.([]any); return l }
-
-// tidyWrite applies the plan under the configuration lock.
-func tidyWrite(tx *cfgTx, pl *compiler.TidyPlan) map[string]any {
+func tidyPlan(tx *cfgTx, pl *compiler.TidyPlan, apply bool) map[string]any {
 	cur, err := intent.Load(tx.dir, tx.st)
 	switch {
 	case err != nil || !cur.Valid:
@@ -93,23 +77,30 @@ func tidyWrite(tx *cfgTx, pl *compiler.TidyPlan) map[string]any {
 	case !cur.Present:
 		return cfgErr("unmanaged")
 	}
-	*pl = compiler.Tidy(tidyInput(cur.Doc, tx.st))
-	if !pl.Changed {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	low, read, _ := inspectionReader(ctx)
+	*pl = compiler.Tidy(ctx, cur, tx.st, low, read)
+	if !apply || !pl.Changed {
 		return map[string]any{}
+	}
+	// Revalidate against the final in-memory vault before writing either file.
+	for _, r := range pl.DeleteRefs {
+		if err := tx.st.Delete(r); err != nil {
+			return cfgErr(codeInternal)
+		}
 	}
 	res := intent.Validate(pl.Doc, tx.st)
 	if len(res.Errors) > 0 {
 		return cfgValidation(res.Errors)
 	}
 	rev := cur.Revision + 1
-	if err := intent.Save(tx.dir, res.Doc, rev); err != nil {
+	if len(pl.DeleteRefs) > 0 {
+		if out := tx.saveIntentPair(res.Doc, rev); out != nil {
+			return out
+		}
+	} else if err := intent.Save(tx.dir, res.Doc, rev); err != nil {
 		return cfgErr(codeInternal)
-	}
-	for _, r := range pl.DeleteRefs {
-		_ = tx.st.Delete(r)
-	}
-	if out := tx.save(); out != nil {
-		return out
 	}
 	return map[string]any{"revision": rev}
 }

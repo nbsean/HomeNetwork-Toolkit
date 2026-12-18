@@ -95,7 +95,8 @@ for c in $need_cmds; do command -v "$c" >/dev/null 2>&1 || { echo "homenet-nodes
 py_ok || { echo "homenet-nodes: missing_dependency python3>=3.7" >&2; exit 10; }
 
 exec python3 - "$R" "$@" <<'PY'
-import base64, fcntl, hashlib, json, os, re, secrets, shutil, signal, subprocess, sys, time, uuid
+import base64, fcntl, hashlib, json, os, re, secrets, shutil, signal, stat, subprocess, sys, time, uuid
+from contextlib import contextmanager
 
 ROOT = sys.argv[1]
 ARGS = sys.argv[2:]
@@ -235,23 +236,27 @@ def run(argv, data=None, check=False, timeout=120):
     return r.returncode, r.stdout
 
 
-def atomic_write(path, text, mode=0o600):
+def sync_dir(d):
+    parent = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(parent)
+    finally:
+        os.close(parent)
+
+
+def atomic_write(path, text, mode=0o600, durable=False):
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with os.fdopen(fd, "w") as f:
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, "wb" if isinstance(text, bytes) else "w") as f:
+        os.fchmod(fd, mode)
         f.write(text)
-        if path == STATE:
+        if path == STATE or durable:
             f.flush()
             os.fsync(f.fileno())
-    os.chmod(tmp, mode)
     os.replace(tmp, path)
     if path == STATE:
-        parent = os.open(STATE_DIR, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(parent)
-        finally:
-            os.close(parent)
+        sync_dir(STATE_DIR)
 
 
 def read_json(path, default=None):
@@ -299,6 +304,10 @@ def load_state():
         if os.path.exists(STATE):
             die("state file unreadable; nothing changed")
         st = {"schema": "homenet.nodes", "version": 1, "front_port": 443, "nodes": []}
+    # Version 2 exists only while recovery is pending. Older managers
+    # must stop before handling a journal they cannot safely replay.
+    if st.get("version") == 2 and isinstance(st.get("owner_change"), dict) and st["owner_change"]:
+        st["version"] = 1
     if st.get("schema") != "homenet.nodes" or st.get("version") != 1:
         die("state file has an unknown format; nothing changed")
     st.setdefault("groups", {})     # third-party / host owners taken over or disabled
@@ -306,6 +315,8 @@ def load_state():
 
 
 def save_state(st):
+    if st.get("owner_change"):
+        st = dict(st, version=2)
     atomic_write(STATE, json.dumps(st, indent=1, sort_keys=True) + "\n")
 
 
@@ -1324,12 +1335,8 @@ def stop_owner(g, rollback=False):
     if t in ("systemd", "docker"):
         if not rollback:
             owner_boot(g, False)
-        try:
-            run(["systemctl" if t == "systemd" else "docker", "stop", i], check=True)
-        except SystemExit:
-            if not rollback:
-                owner_boot(g, True)
-            raise
+        # The transaction owns rollback, including a failed stop command.
+        run(["systemctl" if t == "systemd" else "docker", "stop", i], check=True)
     else:
         if FAKE:
             run(["kill-pid", i])
@@ -1351,11 +1358,7 @@ def start_owner(g):
     t, i = g["type"], g["id"]
     if t in ("systemd", "docker"):
         owner_boot(g, True)
-        try:
-            run(["systemctl" if t == "systemd" else "docker", "start", i], check=True)
-        except SystemExit:
-            owner_boot(g, False)
-            raise
+        run(["systemctl" if t == "systemd" else "docker", "start", i], check=True)
     else:
         argv, cwd = g.get("argv") or [], g.get("cwd") or "/"
         if not argv:
@@ -1514,7 +1517,7 @@ def client_node(st, n, server):
     return {k: str(v) for k, v in f.items()}
 
 
-def write_export(st, vps_id):
+def write_export(st, vps_id, durable=False):
     server = public_ipv4()
     nodes = []
     for n in st["nodes"]:
@@ -1529,7 +1532,7 @@ def write_export(st, vps_id):
             os.unlink(EXPORT)
         except FileNotFoundError:
             pass
-        write_status(st, vps_id, "empty")
+        write_status(st, vps_id, "empty", durable)
         return 0
     canon = json.dumps(nodes, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     doc = {"schema": "homenet.node-export", "version": 1, "vps_id": int(vps_id),
@@ -1539,8 +1542,8 @@ def write_export(st, vps_id):
     low = text.lower()
     if any(m in low for m in ("-----begin", "private", "privkey", "certificate", "fullchain", '"key"')):
         die("export would carry private material; not written")
-    atomic_write(EXPORT, text)
-    write_status(st, vps_id, doc["nodes_sha256"])
+    atomic_write(EXPORT, text, durable=durable)
+    write_status(st, vps_id, doc["nodes_sha256"], durable)
     return len(nodes)
 
 
@@ -1672,6 +1675,7 @@ def status_nodes(st):
                     **cert_summary(n, cache), "state": docker_state(n), "group": n.get("group", ""), "actions": acts, "blocked": {}})
     disc = discovered_nodes()
     onodes, ogroups = owners()
+    running = {}
     for name, d in sorted(disc.items()):
         if name in managed:
             continue
@@ -1679,7 +1683,16 @@ def status_nodes(st):
         gid = info.get("group", "")
         sg = st["groups"].get(gid, {})
         g = ogroups.get(gid, {})
-        state = "disabled" if sg.get("state") == "disabled" else ("running" if g and owner_running(g) else "stopped")
+        # A restored process gets a different PID. Verify the saved command
+        # and working directory for display only, once per owner. Mutations
+        # still require the PID from a fresh discovery.
+        if sg.get("state") == "disabled":
+            state = "disabled"
+        else:
+            if gid not in running:
+                process = g.get("type") == "process" and g.get("argv") and not FAKE
+                running[gid] = original_pid(g) if process else g and owner_running(g)
+            state = "running" if running[gid] else "stopped"
         acts, blocked = ["edit", "remove", "takeover"], {}
         if sg.get("state") == "disabled":
             # v2.5.0: nothing is running, so the record can be removed (restore still available)
@@ -1725,7 +1738,7 @@ def status_groups(st):
     return out
 
 
-def write_status(st, vps_id, digest=None):
+def write_status(st, vps_id, digest=None, durable=False):
     doc = {"schema": "homenet.node-status", "version": 2, "vps_id": int(vps_id),
            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "front_port": st["front_port"],
            "firewall": fw_kind(), "images": VERSIONS, "nodes": status_nodes(st), "groups": status_groups(st), "forms": forms()}
@@ -1739,7 +1752,12 @@ def write_status(st, vps_id, digest=None):
                 die("status would carry a credential; not written")
     if any(m in low for m in ("-----begin", "privkey", "fullchain")):
         die("status would carry private material; not written")
-    atomic_write(STATUS, text)
+    atomic_write(STATUS, text, durable=durable)
+    if durable:
+        # Persist both renames (or deletion of the empty export) and
+        # the directory itself before forgetting the pending operation.
+        sync_dir(EXPORT_DIR)
+        sync_dir(os.path.dirname(EXPORT_DIR))
 
 
 # ------------------------------------------------------------------ Reality target behind a CDN (hint only)
@@ -1961,11 +1979,71 @@ def retire_managed(names):
             shutil.rmtree(d)
 
 
+EDIT_FILES = ("config.json", "tls.crt", "tls.key")
+
+
+def edit_target(st, name):
+    n = find(st, name)
+    if not n or not NAME.fullmatch(name) or name == "front" or os.path.islink(node_dir(n)):
+        die("cannot verify edit target", 4)
+    if not is_host(n):
+        managed_present(n)  # refuse another owner's container, even during recovery
+    return n
+
+
+def edit_files(n, snapshot=False):
+    # Only fixed node-local paths. Never copy or overwrite shared ACME files.
+    d = node_dir(n)
+    files = {}
+    for name in EDIT_FILES:
+        path = d + "/" + name
+        if not os.path.lexists(path) and name != "config.json" and n.get("cert") not in ("self", "own_copy"):
+            continue
+        s = os.lstat(path)
+        if not stat.S_ISREG(s.st_mode) or s.st_nlink != 1 or not 0 < s.st_size <= 131072:
+            die("cannot safely save node files", 4)
+        with open(path, "rb") as f:
+            if snapshot:
+                files[name] = base64.b64encode(f.read()).decode()
+            else:
+                os.fsync(f.fileno())
+    if not snapshot:
+        sync_dir(d)
+    return files
+
+
+def edit_digest(name, files):
+    return hashlib.sha256(json.dumps([name, files], sort_keys=True).encode()).hexdigest()
+
+
+def undo_edit(st, tx, interrupted):
+    n = edit_target(st, tx["edit"])
+    files = tx.get("files", {})
+    if (edit_digest(n["name"], files) != tx.get("digest") or "config.json" not in files or set(files).difference(EDIT_FILES)
+            or (n.get("cert") in ("self", "own_copy") and len(files) != 3)):
+        die("incomplete edit recovery data; nothing changed", 4)
+    saved = {k: base64.b64decode(v, validate=True) for k, v in files.items()}
+    d = node_dir(n)
+    for name in reversed(EDIT_FILES):
+        path = d + "/" + name
+        if name in saved:
+            atomic_write(path, saved[name], durable=True)
+        elif os.path.lexists(path):
+            os.unlink(path)
+    sync_dir(d)
+    # A reboot may have loaded the candidate even before our explicit restart.
+    if interrupted or tx.get("restart"):
+        if not start_node(n, n.get("image")) or not healthy(st, n):
+            die("cannot verify previous settings; retry recovery", 6)
+        if tx["front"]:
+            front_ready(st)
+
+
 def publish_change(st, vps_id, resume=False):
     # The new inventory and the remaining work were committed in ONE rename.
     # An interruption here must finish cleanup, never roll back half a group.
     tx = st["owner_change"]
-    if tx.get("retire"):
+    if tx.get("retire") or (tx.get("standalone") and tx.get("starting") and resume):
         g = tx["owner"]
         if resume and not FAKE:
             running = original_pid(g) if g["type"] == "process" else owner_running(g)
@@ -1973,35 +2051,52 @@ def publish_change(st, vps_id, resume=False):
                 start_owner(g)
         verify_owner(g, tx["gid"])
         retire_managed(tx["retire"])
-    before = {tuple(x) for x in tx["ports"]}
-    fw_sync(st, before)
-    for port, proto in sorted(ports_in_use(st) - before):
-        say("cloud_firewall_hint", "%d/%s" % (port, proto))
-    say("exported", write_export(st, vps_id))
+    if resume and tx.get("edit"):
+        n = edit_target(st, tx["edit"])
+        if not healthy(st, n) and (not start_node(n, n.get("image")) or not healthy(st, n)):
+            die("cannot verify committed edit; retry recovery", 6)
+        if tx["front"]:
+            front_ready(st)
+    if not tx.get("standalone"):
+        before = {tuple(x) for x in tx["ports"]}
+        fw_sync(st, before)
+        for port, proto in sorted(ports_in_use(st) - before):
+            say("cloud_firewall_hint", "%d/%s" % (port, proto))
+    try:
+        say("exported", write_export(st, vps_id, durable=True))
+    except OSError:
+        die("cannot persist node export; retry list on this VPS before downgrading", 6)
     del st["owner_change"]
     save_state(st)
 
 
 def commit_change(st, vps_id, before, retire=()):
+    # Discard the private snapshot in the very rename committing the new node.
+    for key in ("files", "digest"):
+        st["owner_change"].pop(key, None)
     st["owner_change"].update(phase="publish", ports=sorted(before), retire=list(retire))
     save_state(st)
     publish_change(st, vps_id)
 
 
-def undo_change(st):
+def undo_change(st, interrupted=False):
     # Until commit, nodes and groups on disk still describe the previous
     # working configuration. The intent to undo survives another interruption.
     tx = st["owner_change"]
-    g, gid = tx["owner"], tx["gid"]
-    if tx["phase"] == "takeover":
-        retire_managed(g["members"])
-        front_ready(st)
+    g, gid = tx.get("owner"), tx.get("gid")
+    if tx["phase"] == "edit":
+        undo_edit(st, tx, interrupted)
+    elif tx["phase"] in ("takeover", "disable"):
+        if tx["phase"] == "takeover":
+            retire_managed(g["members"])
+            front_ready(st)
         start_owner(g)
         verify_owner(g, gid)
     elif tx["phase"] == "restore":
-        if tx.get("starting"):
-            if FAKE or g["type"] == "process" or owner_running(g):
-                stop_owner(g, rollback=True)
+        # A reboot between stop and resetting the boot policy can bring the
+        # original back. Recheck on every retry before resuming managed nodes.
+        if tx.get("starting") or tx.get("reset_boot"):
+            stop_owner(g, rollback=True)
             tx["starting"] = False
             tx["reset_boot"] = True
             save_state(st)
@@ -2010,7 +2105,8 @@ def undo_change(st):
         for n in members:
             if not managed_present(n) or run(["docker", "start", container(n)])[0]:
                 failed = True
-        front_ready(st)
+        if members:
+            front_ready(st)
         # A failing boot-policy command must not prevent restarting the
         # managed side. Keep the journal until that setting is verified too.
         if tx.get("reset_boot"):
@@ -2028,7 +2124,24 @@ def rollback_change():
     tx = saved.get("owner_change")
     if tx and tx["phase"] != "publish":
         undo_change(saved)
-        say("note", "previous service restored")
+        if tx["phase"] == "edit":
+            print("homenet-nodes: previous settings are back", file=sys.stderr)
+        else:
+            say("note", "previous service restored")
+
+
+@contextmanager
+def changing(st, vps_id, phase, **fields):
+    st["owner_change"] = dict(fields, phase=phase, vps=vps_id)
+    created = not os.path.isdir(STATE_DIR)
+    save_state(st)
+    if created:
+        sync_dir(os.path.dirname(STATE_DIR))
+    try:
+        yield
+    except (SystemExit, Exception):
+        rollback_change()
+        raise
 
 
 def swap_in(st, vps_id, nodes, gid, grp):
@@ -2050,9 +2163,7 @@ def swap_in(st, vps_id, nodes, gid, grp):
         write_config(plan, n)
         export_check(plan, n)
     capture_boot(grp)
-    st["owner_change"] = {"phase": "takeover", "gid": gid, "owner": grp, "vps": vps_id}
-    save_state(st)
-    try:
+    with changing(st, vps_id, "takeover", gid=gid, owner=grp):
         stop_owner(grp)
         for n in nodes:
             if not start_node(n) or not healthy(plan, n):
@@ -2061,9 +2172,6 @@ def swap_in(st, vps_id, nodes, gid, grp):
         st["nodes"] = plan["nodes"]
         st["groups"][gid] = grp
         commit_change(st, vps_id, before)
-    except (SystemExit, Exception):
-        rollback_change()
-        raise
     for n in nodes:
         say("takeover", "group:" + gid, "->", n["name"])
 
@@ -2188,53 +2296,26 @@ def act_edit(st, o, vps_id):
     else:
         m.pop("private_port", None)
         m.pop("sni_route", None)
-    # v2.3.2: the previous files of the node (config and, for self-signed TLS, the pair the
-    # client pins) are kept in memory; a rotate writes a new pair, so a rollback must put the
-    # old one back, otherwise the old pin would not match the served certificate
-    d = node_dir(n)
-    saved = {}
-    for f in ("tls.crt", "tls.key"):
-        try:
-            with open(d + "/" + f, "rb") as fh:
-                saved[f] = (fh.read(), os.stat(d + "/" + f).st_mode & 0o777)
-        except OSError:
-            pass
-
-    def restore_files():
-        for f in ("tls.crt", "tls.key"):
-            if f in saved:
-                with open(d + "/" + f, "wb") as fh:
-                    fh.write(saved[f][0])
-                os.chmod(d + "/" + f, saved[f][1])
-            else:
-                try:
-                    os.unlink(d + "/" + f)
-                except OSError:
-                    pass
-
-    st["nodes"][st["nodes"].index(n)] = m
-    write_config(st, m)
-    if not is_host(m) and m["proto"] in TLS_SHARED and m["port"] == st["front_port"]:
-        m["sni_route"] = sni_route(m)
-
-    def back_to_previous():
-        st["nodes"][st["nodes"].index(m)] = n
-        restore_files()
-        write_config(st, n)
-
-    export_check(st, m, back_to_previous)   # before the running container is touched
-    # the new settings must start; otherwise the previous node is restored as it was
-    if not start_node(m) or not healthy(st, m):
-        say("note", "the edited node did not start; previous settings restored")
-        back_to_previous()
-        ok = start_node(n, n.get("image") if not is_host(n) else None)
-        write_front(st)
-        die("node %s did not start with the new settings; the previous settings are back%s"
-            % (n["name"], "" if ok and healthy(st, n) else " but the node is not running"), 6)
+    files = edit_files(edit_target(st, name), snapshot=True)
+    front = bool(n.get("sni_route") or m.get("private_port"))
+    with changing(st, vps_id, "edit", edit=name, front=front, files=files, digest=edit_digest(name, files)):
+        candidate = dict(st, nodes=[m if x is n else x for x in st["nodes"]])
+        write_config(candidate, m)
+        if m.get("private_port"):
+            m["sni_route"] = sni_route(m)
+        export_check(candidate, m)  # before the running service is touched
+        edit_files(m)
+        st["owner_change"]["restart"] = True
+        save_state(st)  # still describes the original node
+        if not start_node(m) or not healthy(candidate, m):
+            die("node %s did not start with the new settings" % name, 6)
+        if front:
+            front_ready(candidate)
+        st["nodes"] = candidate["nodes"]
+        commit_change(st, vps_id, before)
     say("node", m["name"], m["proto"], m["port"], "running")
     if m["proto"] == "vless-reality" and cdn_of(m.get("dest", "")):
         say("hint", "reality_target_cdn", m["name"], cdn_of(m["dest"]))
-    apply_nodes(st, vps_id, [], before)        # started once above: only front, state, firewall, export
 
 
 def act_remove(st, o, vps_id):
@@ -2279,13 +2360,16 @@ def act_remove(st, o, vps_id):
                                 "kind": onodes.get(m, {}).get("kind", "")} for m in g["members"]})
     say("group", gid, g["type"], "members=" + ",".join(g["members"]))
     capture_boot(grp)
-    stop_owner(grp)
-    st["groups"][gid] = grp
-    save_state(st)
+    original_ports(grp, gid)
+    if not FAKE and not owner_running(grp):
+        die("original service is no longer running; refresh discovery", 4)
+    with changing(st, vps_id, "disable", gid=gid, owner=grp, standalone=True):
+        stop_owner(grp)
+        st["groups"][gid] = grp
+        commit_change(st, vps_id, ())
     for m in g["members"]:
         say("removed", m)
     say("note", "disabled, nothing deleted; restore starts it again")
-    say("exported", write_export(st, vps_id))
 
 
 def act_takeover(st, o, vps_id):
@@ -2311,41 +2395,28 @@ def act_restore(st, o, vps_id):
         die("nothing to restore for this node", 3)
     before = ports_in_use(st)
     members = [x for x in st["nodes"] if x.get("group") == gid]
-    if not members:
-        original_ports(g, gid)
-        start_owner(g)
-        try:
-            verify_owner(g, gid)
-        except (SystemExit, Exception):
-            stop_owner(g)
-            raise
-        del st["groups"][gid]
-        apply_nodes(st, vps_id, [], before)
-    else:
-        plan = dict(st, nodes=[x for x in st["nodes"] if x.get("group") != gid])
-        ports = original_ports(g, gid)
-        if any(our_listener(plan, port, udp) for port, udp in ports):
-            die("an original port is still in use by another managed node", 4)
-        if any(is_host(x) or x["name"] not in g["members"] or not managed_present(x) for x in members):
-            die("cannot verify managed group; nothing changed", 4)
-        st["owner_change"] = {"phase": "restore", "gid": gid, "owner": g, "vps": vps_id}
-        save_state(st)
-        try:
-            for m in members:
-                run(["docker", "stop", container(m)], check=True)
+    plan = dict(st, nodes=[x for x in st["nodes"] if x.get("group") != gid])
+    ports = original_ports(g, gid)
+    if any(our_listener(plan, port, udp) for port, udp in ports):
+        die("an original port is still in use by another managed node", 4)
+    if any(is_host(x) or x["name"] not in g["members"] or not managed_present(x) for x in members):
+        die("cannot verify managed group; nothing changed", 4)
+    if not members and not FAKE and (original_pid(g) if g["type"] == "process" else owner_running(g)):
+        die("original service already running; refresh discovery", 4)
+    with changing(st, vps_id, "restore", gid=gid, owner=g, standalone=not members):
+        for m in members:
+            run(["docker", "stop", container(m)], check=True)
+        if members:
             front_ready(plan)
-            if any(listening(port, udp) for port, udp in ports):
-                die("an original port is still occupied", 6)
-            st["owner_change"]["starting"] = True
-            save_state(st)
-            start_owner(g)
-            verify_owner(g, gid)
-            st["nodes"] = plan["nodes"]
-            del st["groups"][gid]
-            commit_change(st, vps_id, before, [m["name"] for m in members])
-        except (SystemExit, Exception):
-            rollback_change()
-            raise
+        if any(listening(port, udp) for port, udp in ports):
+            die("an original port is still occupied", 6)
+        st["owner_change"]["starting"] = True
+        save_state(st)
+        start_owner(g)
+        verify_owner(g, gid)
+        st["nodes"] = plan["nodes"]
+        del st["groups"][gid]
+        commit_change(st, vps_id, before, [m["name"] for m in members])
     for m in g.get("members", []):
         say("restored", m)
 
@@ -2503,12 +2574,13 @@ def reconcile_disabled(st):
         say("note", "owner is running again, disabled record dropped", gid)
 
 
-def act_list(st, vps_id):
+def act_list(st, vps_id, recovered=False):
     reconcile_disabled(st)
     fw_retry(ports_in_use(st))
     for x in status_nodes(st):
         say("node", x["name"], x["protocol"], x["port"], x["source"], x["state"])
-    say("exported", write_export(st, vps_id))
+    # A recovery refresh must not replace the synced pair with buffered files.
+    say("exported", write_export(st, vps_id, durable=recovered))
 
 
 # ------------------------------------------------------------------ main
@@ -2529,6 +2601,10 @@ def main():
         die("another node operation is running", 9)
     try:
         st = load_state()
+        # Under the lock only a killed writer can leave an uncommitted temp
+        # snapshot. A partial write must never be replayed as an operation.
+        if os.path.lexists(STATE + ".tmp"):
+            os.unlink(STATE + ".tmp")
         if (any(os.path.lexists(DEPLOY_DIR + "/node.%s.json" % p) for p in OLD_FRAGMENT_PROTOS)
                 or any(n.get("origin", "").startswith("host:") for n in st["nodes"])):
             die("old one-click host state; migrate or remove with v3.0.3 before managing nodes", 4)
@@ -2537,14 +2613,17 @@ def main():
         if tx:
             if tx["vps"] != vps_id:
                 die("owner recovery belongs to another VPS", 4)
-            if tx["phase"] == "publish":
-                publish_change(st, vps_id, resume=True)
-            else:
-                undo_change(st)
-            say("note", "recovered interrupted group operation")
+            try:
+                if tx["phase"] == "publish":
+                    publish_change(st, vps_id, resume=True)
+                else:
+                    undo_change(st, interrupted=True)
+            except (SystemExit, Exception):
+                die("node recovery unfinished; retry list on this VPS", 6)
+            say("note", "recovered interrupted node operation")
             if act != "list":
-                die("group state changed during recovery; refresh before retrying", 4)
-        {"list": lambda: act_list(st, vps_id), "add": lambda: act_add(st, o, vps_id), "edit": lambda: act_edit(st, o, vps_id),
+                die("node state changed during recovery; refresh before retrying", 4)
+        {"list": lambda: act_list(st, vps_id, bool(tx)), "add": lambda: act_add(st, o, vps_id), "edit": lambda: act_edit(st, o, vps_id),
          "remove": lambda: act_remove(st, o, vps_id), "upgrade": lambda: act_upgrade(st, vps_id),
          "takeover": lambda: act_takeover(st, o, vps_id), "front": lambda: act_front(st, o, vps_id),
          "restore": lambda: act_restore(st, o, vps_id)}[act]()

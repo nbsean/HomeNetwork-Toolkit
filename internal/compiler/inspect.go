@@ -15,6 +15,7 @@ type CacheReader func(file string) []byte
 
 type RuleOverlap struct {
 	Reordered bool   `json:"reordered,omitempty"`
+	DNS       bool   `json:"dns_conflict,omitempty"`
 	Peer      int    `json:"peer"` // one based, zero for a built-in
 	Service   string `json:"service,omitempty"`
 	Target    string `json:"target"`
@@ -23,6 +24,7 @@ type RuleOverlap struct {
 	Earlier   bool   `json:"earlier"`
 }
 type RuleFinding struct {
+	Suggest bool          `json:"suggest,omitempty"`
 	Index   int           `json:"index"`
 	Kind    string        `json:"kind"`
 	Total   int           `json:"total,omitempty"`
@@ -34,6 +36,7 @@ type RuleFinding struct {
 type inspectionRow struct {
 	id                    int
 	text, target, service string
+	dns                   string
 	domains               []domainMatcher
 	opaque                bool
 	queried, hit          bool
@@ -179,6 +182,7 @@ func inspect(ctx context.Context, doc map[string]any, low bool, read CacheReader
 	rows, pinned := inspectRows(doc)
 	custom := customSetSpecs(doc)
 	rules := asList(doc["custom_rules"])
+	layered := asMap(doc["general"])["layered_rules"] == true
 	out := make([]RuleFinding, len(rules))
 	for i, x := range rules {
 		out[i] = RuleFinding{Index: i + 1, Kind: "unchecked"}
@@ -188,8 +192,29 @@ func inspect(ctx context.Context, doc map[string]any, low bool, read CacheReader
 	}
 	var want []string
 	requested := map[string]bool{}
-	for _, r := range rows {
+	for j := range rows {
+		r := &rows[j]
 		kind, payload, _, _ := ruleFields(r.text)
+		// Compare the resolver each rule would select if it won, including
+		// later identical lines shadowed by customDNS's first occurrence.
+		if layered && query == nil && r.target != "REJECT" {
+			domain := kind == "DOMAIN" || kind == "DOMAIN-SUFFIX"
+			if kind == "RULE-SET" {
+				src, _ := providerSource(payload)
+				domain = domainPolicy(payload, src[0]) || custom[payload].behavior == "domain"
+			}
+			if domain {
+				r.dns = r.target
+				if r.id != 0 {
+					if via := asStr(asMap(rules[r.id-1])["dns_target"]); via != "" {
+						r.dns = resolveRuleTarget(via)
+					}
+				}
+				if dnsDirectFirst(r.dns) {
+					r.dns = "DIRECT"
+				}
+			}
+		}
 		if low && r.id == 0 && kind == "RULE-SET" {
 			src, ok := providerSource(payload)
 			if k, found := strings.CutPrefix(src[1], "geosite/"); ok && found && !requested[k] {
@@ -238,18 +263,21 @@ func inspect(ctx context.Context, doc map[string]any, low bool, read CacheReader
 	}
 	partial := low || asStr(doc["personal_ref"]) != ""
 	remainingDomains := 450000
+	if low {
+		remainingDomains = 32000 // even a 256 KiB file can contain 262k empty lines
+	}
 	load := func(r *inspectionRow) {
 		kind, payload, _, ok := ruleFields(r.text)
 		if !ok {
 			return
 		}
 		switch kind {
-		case "DOMAIN", "DOMAIN-SUFFIX", "GEOSITE":
-			if kind == "GEOSITE" {
-				loadGeo()
-			}
-			e := effRule(r.text, -1, geo, nil)
-			r.domains, r.opaque = e.ms, e.unknown || low && kind == "GEOSITE"
+		case "DOMAIN", "DOMAIN-SUFFIX":
+			r.domains = []domainMatcher{{domainKind(kind), payload}}
+		case "GEOSITE":
+			loadGeo()
+			r.domains = geo[strings.ToLower(payload)]
+			r.opaque = low || len(r.domains) == 0
 		case "RULE-SET":
 			n := payload
 			path := n + ".mrs"
@@ -260,6 +288,7 @@ func inspect(ctx context.Context, doc map[string]any, low bool, read CacheReader
 				path = n + "." + customSetExt[c.format]
 			} else if _, ok := sukka.lookup(n); ok {
 				path = n + ".txt"
+				r.service = n
 			} else {
 				src, ok := providerSource(n)
 				if !ok || src[0] != "domain" {
@@ -329,15 +358,25 @@ func inspect(ctx context.Context, doc map[string]any, low bool, read CacheReader
 		}
 		o := &out[r.id-1]
 		o.Kind = "none"
-		if id := seen[r.text]; id != 0 {
+		if pos := seen[r.text]; pos != 0 {
+			prev := rows[pos-1]
 			o.Kind = "duplicate"
-			if asMap(rules[r.id-1])["dns_target"] != asMap(rules[id-1])["dns_target"] {
+			diff := prev.dns != r.dns
+			if diff {
 				o.Kind = "conflict"
+				// Editing the first rule must also show the later DNS exception.
+				first := &out[prev.id-1]
+				first.Kind = "conflict"
+				if len(first.Matches) < 12 {
+					first.Matches = append(first.Matches, RuleOverlap{Peer: r.id, Full: true, Target: inspectTarget(r.target), DNS: true})
+				} else {
+					first.Limited, partial = true, true
+				}
 			}
-			o.Matches = []RuleOverlap{{Peer: id, Earlier: true, Full: true, Target: inspectTarget(r.target)}}
+			o.Matches = []RuleOverlap{{Peer: prev.id, Earlier: true, Full: true, Target: inspectTarget(r.target), DNS: diff}}
 			continue
 		}
-		seen[r.text] = r.id
+		seen[r.text] = j + 1
 		load(r)
 		o.Total = len(r.domains)
 		o.Limited = r.opaque
@@ -415,8 +454,9 @@ func inspect(ctx context.Context, doc map[string]any, low bool, read CacheReader
 				partial = true
 				continue
 			}
-			o.Matches = append(o.Matches, RuleOverlap{Peer: r.id, Service: r.service, Target: inspectTarget(r.target), Count: count, Full: full, Earlier: j < i})
-			if a.target != r.target {
+			diff := a.dns != "" && r.dns != "" && a.dns != r.dns
+			o.Matches = append(o.Matches, RuleOverlap{Peer: r.id, Service: r.service, Target: inspectTarget(r.target), Count: count, Full: full, Earlier: j < i, DNS: diff})
+			if a.target != r.target || diff {
 				o.Kind = "conflict"
 			} else if o.Kind != "conflict" {
 				if full {

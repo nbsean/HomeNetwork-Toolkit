@@ -3,33 +3,14 @@
 package compiler
 
 import (
-	"regexp"
+	"context"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
-
-// v2.1.0 tidy (CLI only): a preview-first cleanup of an adopted intent.
-//  1. public rule set URLs move from the vault into the intent (url);
-//  2. community rule sets a built-in set already covers with the same
-//     target are removed (closed table below);
-//  3. reject rule sets move behind the built-in LAN / domestic tiers (late);
-//  4. single-line custom rules whose every match already lands on the same
-//     policy through a later rule are removed. The proof uses the core's own
-//     data: GeoSite.dat for GEOSITE and the built-in rule sets (generated
-//     from the same categories) and the cached custom rule set files. A rule
-//     whose later rules cannot be read is kept.
-// Only names, types, targets and public domains are reported.
-
-// TidyInput is what the plan reads: the stored intent, the vault, the
-// GeoSite.dat image and the cached custom rule set files (u-<id> -> bytes).
-type TidyInput struct {
-	Doc     map[string]any
-	Vault   *vault.Store
-	GeoSite []byte
-	Sets    map[string][]byte
-}
 
 // TidyRule is one single-line custom rule of the report.
 type TidyRule struct {
@@ -49,154 +30,171 @@ type TidyPlan struct {
 	Late       []string       `json:"late"`
 	DropRules  []TidyRule     `json:"drop_rules"`
 	Kept       []TidyRule     `json:"kept"`
+	Low        bool           `json:"low_memory"`
+	Partial    bool           `json:"partial"`
 	Changed    bool           `json:"changed"`
 }
 
-// redundantSets: community rule set name prefixes a built-in set covers
-// with the same target (DIRECT: private_domain; DIRECT_FIRST: the built-in
-// Apple / Microsoft sets).
-var redundantSets = [...][2]string{{"lan_", "DIRECT"}, {"apple_cdn", "DIRECT_FIRST"}, {"apple_cn", "DIRECT_FIRST"}, {"microsoft_cdn", "DIRECT_FIRST"}}
-
-// Tidy computes the plan on a copy of the document.
-func Tidy(in TidyInput) TidyPlan {
-	doc := cloneJSON(in.Doc)
-	var pl TidyPlan
+// Tidy uses the same bounded inspection and effective order as the Web UI.
+// A current cache hit alone cannot prove that two independently updated
+// sources will keep matching. Never change priority or infer a source by ID.
+func Tidy(ctx context.Context, cur intent.Loaded, st *vault.Store, low bool, read CacheReader) TidyPlan {
+	// All other sections, including potentially large node lists, are
+	// read-only. Copy the root and only the rule sets we actually edit.
+	doc := maps.Clone(cur.Doc)
+	pl := TidyPlan{Doc: doc, Low: low}
 	sets := asList(doc["rule_sets"])
 	rules := asList(doc["custom_rules"])
-	setTarget := map[string]string{}
-	for _, r := range rules {
-		if m := asMap(r); m["type"] == "RULE-SET" {
-			setTarget[asStr(m["value"])] = asStr(m["target"])
-		}
-	}
+	// Even a public-looking URL might also be an airport or panel credential.
+	// Inline only URLs used exclusively by rule sets. Retire each ref once.
 	refs := map[string]int{}
 	for _, s := range sets {
-		if r := asStr(asMap(s)["url_ref"]); r != "" {
-			refs[r]++
+		if ref := asStr(asMap(s)["url_ref"]); ref != "" {
+			refs[ref]++
 		}
 	}
-	drop := map[string]bool{}
-	var keptSets []any
-	for _, s := range sets {
-		m := asMap(s)
-		id := asStr(m["id"])
-		red := false
-		for _, x := range redundantSets {
-			red = red || strings.HasPrefix(id, x[0]) && setTarget[id] == x[1]
+	for _, u := range cur.Uses {
+		if !strings.HasSuffix(u.Path, ".url_ref") {
+			delete(refs, u.Ref)
 		}
-		if red && asMap(doc["general"])["business_rules"] != true {
-			drop[id] = true
-			pl.DropSets = append(pl.DropSets, id)
-			if r := asStr(m["url_ref"]); r != "" {
-				if refs[r]--; refs[r] == 0 {
-					pl.DeleteRefs = append(pl.DeleteRefs, r)
-				}
-			}
+	}
+	if len(refs) > 0 {
+		sets = append([]any(nil), sets...)
+		doc["rule_sets"] = sets
+	}
+	for i, s := range sets {
+		m := asMap(s)
+		ref := asStr(m["url_ref"])
+		if refs[ref] <= 0 || st == nil {
 			continue
 		}
-		if r := asStr(m["url_ref"]); r != "" && in.Vault != nil {
-			if c, ok := in.Vault.Cred(r); ok && c.Type == vault.TypeURL && intent.PublicRuleSetURL(c.Value) {
-				delete(m, "url_ref")
-				m["url"] = c.Value
-				pl.Inline = append(pl.Inline, id)
-				if refs[r]--; refs[r] == 0 {
-					pl.DeleteRefs = append(pl.DeleteRefs, r)
-				}
+		if c, ok := st.Cred(ref); ok && c.Type == vault.TypeURL && intent.PublicRuleSetURL(c.Value) {
+			m = maps.Clone(m)
+			sets[i] = m
+			delete(m, "url_ref")
+			m["url"] = c.Value
+			pl.Inline = append(pl.Inline, asStr(m["id"]))
+			if refs[ref]--; refs[ref] == 0 {
+				pl.DeleteRefs = append(pl.DeleteRefs, ref)
 			}
 		}
-		keptSets = append(keptSets, m)
 	}
-	var kept []any
-	for _, r := range rules {
-		m := asMap(r)
-		if m["type"] == "RULE-SET" {
-			id := asStr(m["value"])
-			if drop[id] {
-				continue
+	if len(rules) == 0 {
+		pl.Changed = len(pl.Inline) > 0
+		return pl
+	}
+	use := ruleSetUses(rules)
+	sources := SourceMatches(cur.Doc)
+	// A personal list or an inferred GeoSite category can never authorize
+	// removal. Skip those reads and indexes, including all MRS conversions.
+	// Only the Web's full inspection needs them to find advisory overlaps.
+	cache := map[string]bool{}
+	for i, src := range sources {
+		if !low && src.Reason == "shared" && use[asStr(asMap(rules[i-1])["value"])] == 1 {
+			cache[src.Provider+".txt"] = true
+		}
+	}
+	findings, partial := InspectLocalRules(ctx, cur.Doc, low, func(name string) []byte {
+		if cache[name] {
+			return read(name)
+		}
+		return nil
+	}, nil)
+	pl.Partial = partial
+	low = low || ctx.Err() != nil
+	kept := make([]any, 0, len(rules))
+	for i, x := range rules {
+		m := asMap(x)
+		r := TidyRule{Index: i, Type: asStr(m["type"]), Value: asStr(m["value"]), Target: asStr(m["target"])}
+		f := &findings[i]
+		var remove bool
+		remove, r.Reason = tidyAction(rules, use, sources, i, f, low)
+		if remove {
+			if r.Type == "RULE-SET" {
+				pl.DropSets = append(pl.DropSets, r.Value)
 			}
-			if asMap(doc["general"])["layered_rules"] != true && strings.HasPrefix(id, "reject") && m["target"] == "REJECT" && m["late"] != true {
-				m["late"] = true
-				pl.Late = append(pl.Late, id)
+			pl.DropRules = append(pl.DropRules, r)
+			continue
+		}
+		kept = append(kept, x)
+		if r.Reason == "none" && partial {
+			r.Reason = "unverified"
+		}
+		if r.Reason != "none" {
+			pl.Kept = append(pl.Kept, r)
+		}
+	}
+	if len(pl.DropSets) > 0 {
+		out := make([]any, 0, len(sets)-len(pl.DropSets))
+		for _, x := range sets {
+			if !slices.Contains(pl.DropSets, asStr(asMap(x)["id"])) {
+				out = append(out, x)
 			}
 		}
-		kept = append(kept, m)
-	}
-	if len(sets) > 0 {
-		doc["rule_sets"] = keptSets
+		doc["rule_sets"] = out
 	}
 	doc["custom_rules"] = kept
-	pl.Doc = doc
-	tidyRules(&pl, in)
-	pl.Changed = len(pl.Inline)+len(pl.DropSets)+len(pl.Late)+len(pl.DropRules) > 0
+	pl.Changed = len(pl.Inline)+len(pl.DropRules) > 0
 	return pl
 }
 
-// tidyRule is one entry of the effective rule order for the proof.
-type tidyRule struct {
-	text    string // emitted rule
-	ci      int    // custom_rules index (-1: built-in)
-	typ     string // DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / SET (matchers) / OTHER
-	target  string // group name
-	ms      []domainMatcher
-	unknown bool // matchers could not be read
-	opaque  bool // known matchers plus entries that may capture more (regex, wildcard, logic, resolving IP)
+func ruleSetUses(rules []any) map[string]int {
+	use := map[string]int{}
+	for _, x := range rules {
+		if m := asMap(x); m["type"] == "RULE-SET" {
+			use[asStr(m["value"])]++ // include disabled and differently routed references
+		}
+	}
+	return use
 }
 
-func tidyRules(pl *TidyPlan, in TidyInput) {
-	doc := pl.Doc
-	tagged, _ := inspectRows(doc)
-	// GeoSite categories needed: GEOSITE rules and built-in rule sets.
-	var want []string
-	for _, t := range tagged {
-		kind, payload, _, ok := ruleFields(t.text)
-		switch {
-		case kind == "GEOSITE" && ok:
-			want = append(want, payload)
-		case kind == "RULE-SET" && ok:
-			if src, ok := providerSource(payload); ok && strings.HasPrefix(src[1], "geosite/") {
-				want = append(want, strings.TrimPrefix(src[1], "geosite/"))
+// SuggestTidy applies the CLI's conservative defaults to Web findings.
+// Manual selections still require the normal preview and a second click.
+func SuggestTidy(doc map[string]any, rows []RuleFinding, sources map[int]SourceMatch, low bool) {
+	rules := asList(doc["custom_rules"])
+	use := ruleSetUses(rules)
+	for i := range rows {
+		rows[i].Suggest, _ = tidyAction(rules, use, sources, i, &rows[i], low)
+	}
+}
+
+func tidyAction(rules []any, use map[string]int, sources map[int]SourceMatch, i int, f *RuleFinding, low bool) (bool, string) {
+	m := asMap(rules[i])
+	kind, target := asStr(m["type"]), asStr(m["target"])
+	switch {
+	case m["disabled"] == true:
+	case kind == "RULE-SET" && use[asStr(m["value"])] > 1:
+		return false, "multiple_references"
+	case f.Kind == "conflict":
+		for _, hit := range f.Matches {
+			if hit.DNS && hit.Target == target {
+				return false, "dns_differs"
+			}
+		}
+	case m["dns_target"] != nil:
+		return false, "manual_dns"
+	case kind == "RULE-SET":
+		src := sources[i+1]
+		if src.Reason == "shared" && !low && !f.Limited {
+			for _, h := range f.Matches {
+				if h.Peer == 0 && h.Service == src.Provider && h.Earlier && h.Full && !h.DNS && h.Target == target {
+					return true, "shared:" + src.Provider
+				}
+			}
+		}
+		return false, "source_unverified"
+	case f.Kind == "duplicate":
+		return true, f.Kind
+	case !low && f.Kind == "covered" && !f.Limited && (kind == "DOMAIN" || kind == "DOMAIN-SUFFIX"):
+		// A literal may be subsumed by an earlier literal, never by a
+		// cached provider or by a later lower-priority rule.
+		for _, h := range f.Matches {
+			if h.Peer > 0 && h.Full && h.Earlier && !h.DNS && h.Target == target && asMap(rules[h.Peer-1])["type"] == "DOMAIN-SUFFIX" {
+				return true, f.Kind
 			}
 		}
 	}
-	geo := geositeCategories(in.GeoSite, want)
-	cust := asList(doc["custom_rules"])
-	var eff []tidyRule
-	for _, t := range tagged {
-		eff = append(eff, effRule(t.text, t.id-1, geo, in.Sets))
-	}
-	removed := map[int]bool{}
-	for k := len(eff) - 1; k >= 0; k-- {
-		r := eff[k]
-		if r.ci < 0 {
-			continue
-		}
-		m := asMap(cust[r.ci])
-		row := TidyRule{Index: r.ci, Type: asStr(m["type"]), Value: asStr(m["value"]), Target: asStr(m["target"])}
-		if m["dns_target"] != nil {
-			continue
-		} // An equal traffic route can still use a different resolver.
-		if r.typ == "OTHER" || r.unknown || len(r.ms) != 1 || m["type"] == "RULE-SET" || m["type"] == "GEOSITE" {
-			continue // IP / process / port rules and rule sets are never proven redundant here
-		}
-		ok, why := coveredLater(r, eff[k+1:], removed)
-		if ok {
-			removed[r.ci] = true
-			row.Reason = why
-			pl.DropRules = append([]TidyRule{row}, pl.DropRules...)
-		} else if why != "" {
-			row.Reason = why
-			pl.Kept = append([]TidyRule{row}, pl.Kept...)
-		}
-	}
-	if len(removed) > 0 {
-		var out []any
-		for i, r := range cust {
-			if !removed[i] {
-				out = append(out, r)
-			}
-		}
-		doc["custom_rules"] = out
-	}
+	return false, f.Kind
 }
 
 func domainKind(kind string) byte {
@@ -209,41 +207,6 @@ func domainKind(kind string) byte {
 		return 'k'
 	}
 	return 0
-}
-
-func effRule(text string, ci int, geo map[string][]domainMatcher, sets map[string][]byte) tidyRule {
-	kind, payload, _, ok := ruleFields(text)
-	r := tidyRule{text: text, ci: ci, target: ruleTarget(text), typ: "OTHER"}
-	noResolve := strings.HasSuffix(text, ",no-resolve")
-	switch k := domainKind(kind); {
-	case !ok:
-	case !noResolve && (kind == "IP-CIDR" || kind == "IP-CIDR6" || kind == "GEOIP" || kind == "IP-ASN"):
-		// a resolving IP rule can capture a domain after its lookup
-		r.typ, r.unknown = "SET", true
-	case k != 0:
-		r.typ, r.ms = "SET", []domainMatcher{{k, payload}}
-	case kind == "GEOSITE":
-		ms, ok := geo[strings.ToLower(payload)]
-		r.typ, r.ms, r.unknown = "SET", ms, !ok
-	case kind == "RULE-SET":
-		r.typ = "SET"
-		if src, ok := providerSource(payload); ok {
-			if !strings.HasPrefix(src[1], "geosite/") {
-				r.typ = "OTHER" // built-in ip sets are no-resolve
-				if !noResolve {
-					r.typ, r.unknown = "SET", true
-				}
-				break
-			}
-			ms, ok := geo[strings.TrimPrefix(src[1], "geosite/")]
-			r.ms, r.unknown = ms, !ok
-		} else if b, ok := sets[payload]; ok {
-			r.ms, r.opaque = setMatchers(b)
-		} else {
-			r.unknown = true
-		}
-	}
-	return r
 }
 
 // setMatchers reads a cached text / yaml rule set: classical lines
@@ -280,128 +243,4 @@ func setMatchers(b []byte) (out []domainMatcher, opaque bool) {
 		}
 	}
 	return out, opaque
-}
-
-// wildMatch: Mihomo DOMAIN-WILDCARD semantics (* any run, ? one character).
-func wildMatch(p, s string) bool {
-	if p == "" {
-		return s == ""
-	}
-	switch p[0] {
-	case '*':
-		for i := 0; i <= len(s); i++ {
-			if wildMatch(p[1:], s[i:]) {
-				return true
-			}
-		}
-		return false
-	case '?':
-		return s != "" && wildMatch(p[1:], s[1:])
-	}
-	return s != "" && s[0] == p[0] && wildMatch(p[1:], s[1:])
-}
-
-// coveredLater: the first later rule that matches the whole space of r
-// decides; an earlier one that captures part of it with another target, or
-// whose content is unknown with another target, keeps r.
-func coveredLater(r tidyRule, later []tidyRule, removed map[int]bool) (bool, string) {
-	x := r.ms[0]
-	for _, s := range later {
-		if s.ci >= 0 && removed[s.ci] || s.typ != "SET" {
-			continue
-		}
-		if s.unknown {
-			if s.target != r.target {
-				return false, "unknown_before_cover"
-			}
-			continue
-		}
-		full, part := coverage(x, s.ms)
-		part = part || s.opaque
-		switch {
-		case full && s.target == r.target:
-			return true, "covered_by:" + ruleName(s)
-		case full:
-			return false, "target_differs:" + ruleName(s)
-		case part && s.target != r.target:
-			return false, "partly_routed_by:" + ruleName(s)
-		}
-	}
-	return false, ""
-}
-
-func ruleName(s tidyRule) string {
-	kind, payload, _, _ := ruleFields(s.text)
-	if s.ci >= 0 {
-		return "custom:" + kind + "," + payload
-	}
-	return "builtin:" + kind + "," + payload
-}
-
-// coverage of matcher x by ms: full = every domain x matches is matched;
-// part = some are.
-func coverage(x domainMatcher, ms []domainMatcher) (full, part bool) {
-	under := func(d, parent string) bool { return d == parent || strings.HasSuffix(d, "."+parent) }
-	for _, m := range ms {
-		switch m.kind {
-		case 's':
-			if under(x.v, m.v) {
-				return true, true
-			}
-			if x.kind == 's' && strings.HasSuffix(m.v, "."+x.v) {
-				part = true
-			}
-		case 'f':
-			if m.v == x.v && x.kind == 'f' {
-				return true, true
-			}
-			if x.kind == 's' && under(m.v, x.v) {
-				part = true
-			}
-		case 'k':
-			if x.kind != 'k' && strings.Contains(x.v, m.v) {
-				return true, true
-			}
-		case '?': // regex: tested on the name itself and on one subdomain
-			if re, err := regexp.Compile(m.v); err != nil || re.MatchString(x.v) || re.MatchString("x0."+x.v) {
-				part = true
-			}
-		case 'w':
-			// a wildcard (* any run, ? one char) can only match names with as
-			// many labels as it has dots unless a * spans dots; it overlaps x
-			// when its literal tail is x itself or under x (suffix), or when
-			// it matches x exactly (full).
-			tail := m.v[strings.LastIndexAny(m.v, "*?")+1:]
-			if wildMatch(m.v, x.v) {
-				part = true
-			}
-			if x.kind == 's' && (under(strings.TrimPrefix(tail, "."), x.v) || strings.HasSuffix(x.v, tail)) {
-				part = true
-			}
-		}
-	}
-	return false, part
-}
-
-// cloneJSON deep-copies a decoded JSON value.
-func cloneJSON(m map[string]any) map[string]any {
-	var c func(x any) any
-	c = func(x any) any {
-		switch v := x.(type) {
-		case map[string]any:
-			o := make(map[string]any, len(v))
-			for k, e := range v {
-				o[k] = c(e)
-			}
-			return o
-		case []any:
-			o := make([]any, len(v))
-			for i, e := range v {
-				o[i] = c(e)
-			}
-			return o
-		}
-		return x
-	}
-	return c(m).(map[string]any)
 }

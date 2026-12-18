@@ -122,7 +122,7 @@ func (t *flowTable) sample(idx *compiler.ReviewIndex, c mediaCandidate, shared b
 		}
 		id, pool := idx.Nodes[node], idx.Pools[c.member]
 		if id == "" || pool == "" || !slices.Contains(idx.Members[pool], id) || len(idx.FastFronts[idx.Fronts[node]]) > 0 ||
-			idx.Variants[pool] != nil && idx.Variants[pool][id] != node {
+			!poolVariant(idx, pool, id, node) {
 			continue
 		}
 		start, err := time.Parse(time.RFC3339Nano, v.Start)
@@ -262,7 +262,9 @@ func (w *FlowWatch) observe(idx *compiler.ReviewIndex, active []mediaCandidate, 
 			continue
 		}
 		s = s.observe(prev)
-		if s.Signal == "stalled" && s.At == now {
+		// A second wakeup in the same second reuses the first sample.
+		// Do not turn a replay into another independent verification.
+		if s.Signal == "stalled" && s.At == now && prev.At != now {
 			verified, failed := flowFailure(idx, c, path, prev.At, now, read)
 			if !verified || !w.Ready() {
 				continue
@@ -287,4 +289,287 @@ func (w *FlowWatch) observe(idx *compiler.ReviewIndex, active []mediaCandidate, 
 		changed = changed || s != prev
 	}
 	return changed || len(w.Paths) != len(old)
+}
+
+// Track two downloads per opted-in path. A written request still waiting
+// for its first byte has lower priority than a download. The raw
+// list (including addresses and connection IDs) never enters the snapshot.
+// A quiet stream can justify a check, never a policy change by itself.
+type streamSamples struct {
+	paths map[string]progress
+	// Counter plus one. Zero means the controller did not return a complete sample.
+	received uint64
+}
+
+// Mix in a short local tag so equal-length responses on different
+// connections do not normally look like a stalled transfer.
+func mark(id string, n uint64) uint64 {
+	var tag uint16
+	for i := 0; i < len(id); i++ {
+		tag = tag*31 + uint16(id[i])
+	}
+	return n<<16 | uint64(tag)
+}
+
+func (s *streamSamples) sample(idx *compiler.ReviewIndex, pool, name string, get func(string) []byte) (progress, bool) {
+	if s.paths == nil {
+		s.read(idx, get("front-streams"), 256<<10)
+	}
+	pair, present := s.paths[pool+"\x00"+name]
+	return pair, present
+}
+
+func (s *streamSamples) read(idx *compiler.ReviewIndex, raw []byte, limit int) {
+	s.paths = map[string]progress{}
+	s.received = 0
+	var doc struct {
+		DownloadTotal *uint64
+		Connections   []struct {
+			ID       string
+			Metadata struct{ Network, Type string }
+			Chains   []string
+			Download *uint64
+			Upload   uint64
+		}
+	}
+	if len(raw) > limit || json.Unmarshal(raw, &doc) != nil {
+		return
+	}
+	if doc.DownloadTotal != nil {
+		if doc.Connections != nil {
+			s.received = *doc.DownloadTotal + 1
+		} else if len(raw) <= 1024 {
+			// Mihomo uses JSON null for an empty table in some builds.
+			// Distinguish that from a missing field in a partial response.
+			var empty struct{ Connections json.RawMessage }
+			if json.Unmarshal(raw, &empty) == nil && string(empty.Connections) == "null" {
+				s.received = *doc.DownloadTotal + 1
+			}
+		}
+	}
+	for _, c := range doc.Connections {
+		if c.Metadata.Network == "" || c.Metadata.Type == "" {
+			s.received = 0
+			continue
+		}
+		if !clientTCP(c.Metadata.Network, c.Metadata.Type) || len(c.Chains) < 2 {
+			continue
+		}
+		n, p := c.Chains[0], c.Chains[1]
+		if idx.Pools[p] == "" || idx.Nodes[n] == "" || len(idx.FastFronts[idx.Fronts[n]]) == 0 {
+			continue
+		}
+		var size uint64
+		if c.Download != nil {
+			size = *c.Download
+		} else {
+			// Keep ordinary stream tracking on older controllers, but
+			// never use a missing counter to corroborate a short sample.
+			s.received = 0
+		}
+		key := p + "\x00" + n
+		pair := s.paths[key]
+		if size == 0 && c.Upload > 0 && c.Upload < smallTransferLimit && c.ID != "" {
+			// Continuous uploads cannot inherit a first-byte deadline.
+			size = c.Upload
+		} else if size < smallTransferLimit {
+			// This path still has a connection. Outgrowing the short
+			// request limit is not the same as disappearing.
+			if limit != 32<<10 {
+				s.paths[key] = pair
+			}
+			continue
+		}
+		v := mark(c.ID, size)
+		// An established transfer can legitimately become upload-only.
+		// Track both directions in the same two bounded words. Keep the
+		// download size (ranking and short-request threshold) unchanged.
+		if size >= smallTransferLimit && c.Upload > 0 {
+			v ^= (c.Upload * 0x9e3779b97f4a7c15) >> 48
+		}
+		pair.add(v)
+		s.paths[key] = pair
+	}
+}
+
+// FrontHint reads local health only, never connections, delays or DNS.
+func FrontHint(idx compiler.ReviewIndex, events map[string]MediaEvent, get func(string) []byte) bool {
+	if idx.Weak || len(idx.FastFronts) > 2 {
+		return false
+	}
+	for group := range idx.FastFronts {
+		key := idx.Paths[group][group]
+		if events[key].To == "" || len(idx.FrontPools[group]) != 1 {
+			continue
+		}
+		to := selectedFront(&idx, group, get)
+		if to == "" {
+			continue
+		}
+		if to != events[key].To {
+			return true
+		}
+		if name, _, _, ok := stalledLanding(&idx, group, get, nil, nil, 0); ok && name != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// NoteBurst remembers a pair of unanswered requests on one validated
+// landing. This is not a failure or permission to change the selection.
+// Read a small snapshot before the short-lived connections disappear.
+func NoteBurst(idx compiler.ReviewIndex, events map[string]MediaEvent, budgets map[string]MediaBudget, now int64, get func(string) []byte) bool {
+	if idx.Weak || len(idx.FastFronts) == 0 || len(idx.FastFronts) > 2 || budgets == nil {
+		return false
+	}
+	raw := get("front-burst")
+	var streams streamSamples
+	streams.read(&idx, raw, 32<<10)
+	if streams.received == 0 || len(streams.paths) == 0 {
+		return false
+	}
+	type candidate struct {
+		key, path, node string
+		pair            progress
+	}
+	var candidates [2]candidate
+	n := 0
+	for group := range idx.FastFronts {
+		key := idx.Paths[group][group]
+		ev := events[key]
+		if ev.To == "" || ev.Retry || ev.Recheck != "" || len(idx.FrontPools[group]) != 1 || budgets[key] != (MediaBudget{}) {
+			continue
+		}
+		order := idx.FastFronts[group]
+		if len(order) > 0 && order[0] == "REJECT" {
+			order = order[1:]
+		}
+		if len(order) == 0 || idx.Paths[group][order[0]] != ev.To || selectedFront(&idx, group, get) != ev.To {
+			continue
+		}
+		name, _, pair, ok := stalledLanding(&idx, group, get, &streams, nil, now)
+		if !ok || name == "" || pair[1] == 0 || pair[0]>>16 >= smallTransferLimit || uint16(pair[0]) == uint16(pair[1]) {
+			continue
+		}
+		candidates[n] = candidate{key, idx.FrontPools[group][0] + "\x00" + name, idx.Nodes[name], pair}
+		n++
+	}
+	// Another landing can finish while the two selections are being
+	// verified. Spend only the unused half of the local read budget.
+	// If the global count moved, require exactly one still-open, identical
+	// pair and start its entire observation period again. Never subtract
+	// guessed traffic or carry a deadline across a successful download.
+	if n == 2 && len(raw) <= 16<<10 {
+		var last streamSamples
+		last.read(&idx, get("front-burst-end"), 16<<10)
+		if last.received < streams.received {
+			return false
+		}
+		moved := last.received != streams.received
+		n = 0
+		for _, c := range candidates {
+			p, open := last.paths[c.path]
+			if open && p != c.pair || moved && !open {
+				continue
+			}
+			candidates[n] = c
+			n++
+		}
+		if moved {
+			if n != 1 {
+				return false
+			}
+			now, streams.received = time.Now().Unix(), last.received
+		}
+	}
+	for _, c := range candidates[:n] {
+		budgets[c.key] = MediaBudget{Suspect: c.node, Seen: now, Quiet: streams.received,
+			Water: c.pair[0], Other: c.pair[1], Due: now + 3}
+	}
+	return n > 0
+}
+
+func landingSelection(idx *compiler.ReviewIndex, group, pool string, p *proxyStats, get func(string) []byte) (matched, known bool) {
+	id := idx.Pools[pool]
+	if id == "" {
+		return false, true
+	}
+	if readProxy(get, pool, p) != nil {
+		return false, false
+	}
+	if p.Fixed != "" || len(p.All) != len(idx.Members[id]) {
+		return false, true
+	}
+	// A single verified member is unambiguous even when Smart reports
+	// a virtual choice. Never guess which path a multi-member group took.
+	if strings.EqualFold(p.Type, "smart") {
+		if len(p.All) != 1 || p.Alive == nil || p.Now != p.All[0] && !smartMarker(p) {
+			return false, true
+		}
+		p.Now = p.All[0]
+	} else if !strings.EqualFold(p.Type, "fallback") && !strings.EqualFold(p.Type, "URLTest") {
+		return false, true
+	}
+	if !slices.Contains(p.All, p.Now) || idx.Fronts[p.Now] != group {
+		return false, true
+	}
+	if !poolMatches(idx, pool, p) {
+		return false, false
+	}
+	return true, true
+}
+
+// The dial can succeed while an inner TCP exchange stalls. Only trust a
+// failed path belonging to the currently selected, unpinned landing.
+// An empty answer is not evidence of failure.
+func stalledLanding(idx *compiler.ReviewIndex, group string, get func(string) []byte, streams *streamSamples, watch *MediaBudget, now int64) (string, string, progress, bool) {
+	var candidate string
+	var water progress
+	for _, pool := range idx.FrontPools[group] {
+		var p proxyStats
+		if ok, known := landingSelection(idx, group, pool, &p, get); !known {
+			return "", "", progress{}, false
+		} else if !ok {
+			continue
+		}
+		if p.Alive != nil && !*p.Alive {
+			return p.Now, pool, progress{}, true
+		}
+		var l proxyStats
+		if readProxy(get, p.Now, &l) != nil {
+			return "", "", progress{}, false
+		}
+		// A Smart group can stay healthy while our independent check
+		// has just marked its only member down. Only carry that verified
+		// failure through to front confirmation. A stale member history
+		// alone must not start an outage or choose a different member.
+		confirm := watch != nil && watch.Tried == 1 && watch.Suspect == idx.Nodes[p.Now]
+		if (confirm || !strings.EqualFold(p.Type, "smart")) && l.Alive != nil && !*l.Alive && len(l.History) > 0 && l.History[len(l.History)-1].Delay != nil && *l.History[len(l.History)-1].Delay == 0 {
+			return p.Now, "", progress{}, true
+		}
+		if streams != nil && p.online() && l.online() {
+			v, stillOpen := streams.sample(idx, pool, p.Now, get)
+			// A client may time out and close its stalled stream while the
+			// independent landing probe fails. Finish only that pending front
+			// check on a fresh, complete table for the same unpinned path.
+			// Never arm a probe from TCP disappearance alone.
+			if confirm && !idx.Weak && watch.Water>>16 >= smallTransferLimit && watch.Quiet == 0 &&
+				watch.Due > 0 && now >= watch.Due && now-watch.Due <= 6 &&
+				len(idx.FrontPools[group]) == 1 && streams.received > 0 && !stillOpen {
+				return p.Now, "", progress{}, true
+			}
+			// No reply reached any client between two valid samples.
+			// The original ordered group must still select the same node.
+			if watch != nil && watch.Quiet != 0 && watch.Quiet == streams.received &&
+				watch.Suspect == idx.Nodes[p.Now] && len(idx.FrontPools[group]) == 1 &&
+				(!stillOpen || v == (progress{watch.Water, watch.Other})) {
+				return p.Now, "", progress{}, true
+			}
+			if v[0] > water[0] {
+				water, candidate = v, p.Now
+			}
+		}
+	}
+	return candidate, "", water, true
 }

@@ -61,7 +61,7 @@ func TestFrontDNSSwitch(t *testing.T) {
 	status = first
 	flip = true
 	run(100)
-	if closes != 0 || !state["front:a"].Retry {
+	if closes != 0 || !state["front:a"].Retry || state["front:a"].From != "DIRECT" {
 		t.Fatal("selection race")
 	}
 	flip = false
@@ -1094,6 +1094,21 @@ func TestFrontHintLocalOnly(t *testing.T) {
 	FrontHint(idx, nil, deny)
 	idx.FrontPools["A"] = []string{"pool", "other"}
 	FrontHint(idx, events, deny)
+}
+
+func TestFrontSnapshotGap(t *testing.T) {
+	var samples streamSamples
+	idx := compiler.ReviewIndex{}
+	for _, missing := range []string{"", "{}", `{"downloadTotal":20}`, strings.Repeat(" ", 32<<10+1)} {
+		samples.read(&idx, []byte(`{"connections":[],"downloadTotal":20}`), 32<<10)
+		if samples.received != 21 {
+			t.Fatal("complete snapshot missing")
+		}
+		samples.read(&idx, []byte(missing), 32<<10)
+		if samples.received != 0 {
+			t.Fatal("partial sample reused an old counter")
+		}
+	}
 }
 
 func TestFrontSerialPriority(t *testing.T) {

@@ -628,6 +628,8 @@ func TestMediaCoreRestart(t *testing.T) {
 	p := compiler.Paths{RunDir: t.TempDir()}
 	st := loadMedia(p, "gen", "32:777")
 	st.Budgets["front:a"] = runtime.MediaBudget{Due: 42, Switch: "REJECT"}
+	st.Fronts = map[string]runtime.MediaEvent{"front:a": {From: "standard", To: "node:a", At: 40}}
+	st.Watch.Paths = map[string]runtime.FlowSample{"AI": {Tag: 3, At: 40, Waiting: true}}
 	st.Watch.Incident = "stalled"
 	st.Watch.Cooldown = time.Now().Unix() + 80
 	st.Events["AI"] = runtime.MediaEvent{To: "REJECT"}
@@ -639,7 +641,7 @@ func TestMediaCoreRestart(t *testing.T) {
 	}
 	for _, identity := range []string{"32:999", "33:777", ""} {
 		got := loadMedia(p, "gen", identity)
-		if len(got.Budgets) != 0 || len(got.Events) != 0 || got.Watch.Incident != "" || got.Watch.Cooldown != st.Watch.Cooldown {
+		if len(got.Budgets) != 0 || len(got.Events) != 0 || len(got.Fronts) != 0 || len(got.Watch.Paths) != 0 || got.Watch.Incident != "" || got.Watch.Cooldown != st.Watch.Cooldown {
 			t.Fatal("restart reused evidence or waived cooldown")
 		}
 	}
