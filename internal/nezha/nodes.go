@@ -296,10 +296,8 @@ func (v VPS) nodeCheck(name string, now int64) string {
 	return "unknown"
 }
 
-// nodesFinish: the script's events, then the read-only pull of the export so
-// the router cache matches the VPS. An export that no longer exists (the
-// last node removed) is not a failure: the pull keeps the old cache, which
-// the caller trims (RemovedName).
+// A node operation only changes one VPS. Refresh that server with the
+// same inventory and paired reads as list. Full refresh remains explicit.
 func (s DeploySpec) nodesFinish(ctx context.Context, d *deployer) DeployOutcome {
 	if s.Req.NodeAction == "list" && s.ListStage != nil {
 		s.ListStage(4)
@@ -315,9 +313,7 @@ func (s DeploySpec) nodesFinish(ctx context.Context, d *deployer) DeployOutcome 
 	}
 	out.Data["router_synced"] = false // v2.3.2: the VPS did it; whether the router has re-read the result
 	if s.Pull.Budget > 0 {
-		if s.Req.NodeAction == "list" {
-			s.Pull.listTarget = s.Req.VPSID
-		}
+		s.Pull.listTarget = s.Req.VPSID
 		p := Pull(ctx, s.Pull)
 		if v, ok := p.State.Find(s.Req.VPSID); ok && v.ExportFresh {
 			out.Stage = 5

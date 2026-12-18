@@ -78,3 +78,51 @@ func TestFlowSummarySharedPool(t *testing.T) {
 		t.Fatal(m)
 	}
 }
+
+func TestDiagnosticLimitsAndFullRecoverySnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		kb, size int
+		want     string
+	}{
+		{31, 0, "memory"}, {32, 0, "memory"}, {39, 0, "memory"},
+		{40, 0, "unavailable"}, {40, 32 << 10, ""}, {40, 32769, "table"},
+	} {
+		if got := observationLimit(tc.kb*1024, true, make([]byte, tc.size)); got != tc.want {
+			t.Fatal(tc, got)
+		}
+	}
+	p := compiler.Paths{RunDir: t.TempDir()}
+	st := loadMedia(p, "g4-20261218T015900Z-aaaaaaaa")
+	st.Fronts = map[string]runtime.MediaEvent{}
+	names := []string{"YOUTUBE", "NETFLIX", "STREAM", "AI", "HQ_IP"}
+	var cfg []any
+	for _, c := range "abcdefgh" {
+		id := strings.Repeat(string(c), 16)
+		names = append(names, "exit:"+id, "front:"+id)
+		cfg = append(cfg, map[string]any{"id": id, "fast_recovery": true})
+	}
+	cfg = append(cfg, map[string]any{"id": "off"})
+	if len(recoveryTargets(nil, map[string]any{"exit_groups": cfg})) != 8 {
+		t.Fatal("unexpected opt-in count")
+	}
+	for _, k := range names {
+		dst := st.Events
+		if strings.HasPrefix(k, "front:") {
+			dst = st.Fronts
+		}
+		dst[k] = runtime.MediaEvent{At: 1700000000, To: "REJECT", From: "pool:aaaaaaaaaaaaaaaa", Retry: true, Recheck: "front_timeout_retry", Previous: 1699999999}
+		st.Budgets[k] = runtime.MediaBudget{Tried: 3, Due: 1700000010, Seen: 1700000000, Pending: 1}
+	}
+	if !saveMedia(p, st) {
+		t.Fatal("full snapshot exceeded budget")
+	}
+	got := loadMedia(p, st.Generation)
+	if len(recoverySummary(got, 1700000001)) != len(names) {
+		t.Fatal("incomplete recovery summary")
+	}
+	for _, k := range names {
+		if got.Budgets[k] != st.Budgets[k] {
+			t.Fatal("lost budget", k)
+		}
+	}
+}

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Bundled by release-version.py. All three streams only contain static data.
-const [size, offset, assetsLen, labelLen, end, length, split, enSize, enLength] = DATA_PARAMS;
+const [size, offset, assetsLen, labelLen, end, length, split, enSize, enLength, repeats] = DATA_PARAMS;
 const digits = new Uint8Array(127);
 // Printable ASCII except double quote, slash, backslash and backtick.
 for (let c = 32, n = 0; c < 127; c++) {
@@ -28,6 +28,10 @@ const [groups, brands, rules] = JSON.parse(new TextDecoder().decode(assets));
 const start = length - end;
 tinf_uncompress(binary.subarray(offset), scratch.subarray(start,start + labelLen));
 const view = new DataView(scratch.buffer);
+// Undo the lookup table's 16-bit deltas in the same scratch buffer.
+for (let i = length + 2; i < start + labelLen; i += 2) {
+  view.setUint16(i, view.getUint16(i - 2, true) + view.getUint16(i, true), true);
+}
 for (let i = start, j = 0; i < length; j += 2) {
   let v = scratch[i++];
   if (v >= 128) {
@@ -36,8 +40,32 @@ for (let i = start, j = 0; i < length; j += 2) {
   }
   view.setUint16(j, v, true);
 }
-const text = new TextDecoder('utf-16le').decode(scratch.subarray(0,length));
-const [messages, keys, fragments] = JSON.parse(text);
+// Keep only the dictionary text for later English lookup. Slices and the
+// regexp's last input must not hold the entire page or scratch buffer alive.
+const at = new Uint16Array(scratch.buffer, 0, length / 2).indexOf(0) * 2;
+const decoder = new TextDecoder('utf-16le', {ignoreBOM:true});
+const keyText = decoder.decode(scratch.subarray(at + 2,length));
+function expand(decoder, scratch) {
+  const keys = keyText.split('\0');
+  let next = repeats, raw = '';
+  // Single-use phrases occur in reading order after the numbered entries.
+  function tokenText(token) {
+    const code = token.charCodeAt(0);
+    if (code === 1) return '","';
+    if (code === 2) return '\\"';
+    const index = code === 0xe000 ? next++ : code - 0xe001;
+    if (index >= keys.length) throw Error('Invalid phrase');
+    return keys[index];
+  }
+  // Streaming preserves surrogate pairs across chunk boundaries.
+  for (let i = 0; i < at; i += 8192) {
+    const end = Math.min(at, i + 8192);
+    const text = decoder.decode(scratch.subarray(i,end), {stream:end < at});
+    raw += text.replace(/[\x01\x02\ue000-\uf8ff]/g, tokenText);
+  }
+  return JSON.parse(raw);
+}
+const [messages, fragments] = expand(decoder, scratch);
 // Append static rules to the local, parser-blocking sheet before the first render.
 if (g.document) {
   const sheet = g.document.querySelector('link[rel="stylesheet"]').sheet;
@@ -46,13 +74,11 @@ if (g.document) {
     catch (e) { if (e.name !== 'SyntaxError') throw e; } // unsupported selector
   }
 }
-for (const list of Object.values(fragments)) {
-  for (let i = 0; i < list.length; i++) if (typeof list[i] === 'number') list[i] = keys[list[i]];
-}
 g.HomeNetFragments = fragments;
 g.HomeNetMessages = messages;
 // Hold only the compressed translations until the first English lookup.
 function dictionary() {
+  const keys = keyText.split('\0');
   const bytes = tinf_uncompress(decode(DATA_EN, enSize), new Uint8Array(enLength));
   const values = new TextDecoder().decode(bytes).split('\0');
   if (values.length !== keys.length) throw Error('Translation count');

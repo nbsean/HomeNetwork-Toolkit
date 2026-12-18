@@ -77,7 +77,7 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 			// blocks traffic. Report the selection without altering the core.
 			if f.Now == "REJECT" {
 				x.Front = nil
-				if idx.Paths[front][f.Now] == "REJECT" && slices.Contains(f.All, f.Now) {
+				if declaredGuard(&idx, front, "REJECT") && slices.Contains(f.All, f.Now) {
 					available := false
 					x.Front = &available
 				}
@@ -138,11 +138,29 @@ func pathSelections(idx compiler.ReviewIndex, proxies map[string]proxyStats) map
 	return out
 }
 
+// Look up the compiled policy each time. A guard must appear under its
+// own group and map to itself; a display name alone cannot authorize it.
+func declaredGuard(idx *compiler.ReviewIndex, group, guard string) bool {
+	return idx.Paths[group][guard] == guard
+}
+
+func dailyTarget(idx *compiler.ReviewIndex, name string) bool {
+	key := idx.Targets[name]
+	return key == "PROXY"
+}
+
 func MediaTarget(t string) bool {
 	return t == "YOUTUBE" || t == "NETFLIX" || t == "STREAM"
 }
 
 func sensitiveTarget(t string) bool { return t == "AI" || t == "HQ_IP" }
+
+// RecoveryTarget recognizes snapshot keys only. A live operation must also
+// check named groups against the active generation and their ordered members.
+func RecoveryTarget(key string) bool {
+	id, named := strings.CutPrefix(key, "exit:")
+	return sensitiveTarget(key) || MediaTarget(key) || named && intent.ValidID(id)
+}
 
 func smartMarker(p *proxyStats) bool {
 	return strings.Contains(strings.ToLower(p.Now), "smart")
@@ -171,11 +189,14 @@ func reviewTargets(idx *compiler.ReviewIndex, proxies map[string]proxyStats) (ma
 	out := map[string][]string{}
 	for name, target := range idx.Targets {
 		sensitive := sensitiveTarget(target)
-		if !sensitive && !MediaTarget(target) {
+		if !sensitive && !MediaTarget(target) && !slices.Contains(idx.FastExits, target) {
 			continue
 		}
 		p := proxies[name]
 		fallback := p.selectedFallback()
+		if strings.HasPrefix(target, "exit:") && (!fallback || !slices.Equal(p.All, idx.FlowParents[name])) {
+			continue
+		}
 		if fallback && p.Fixed != "" {
 			pins[target] = "stale"
 			if slices.Contains(p.All, p.Fixed) {

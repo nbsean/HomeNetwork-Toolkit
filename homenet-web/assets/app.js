@@ -359,11 +359,14 @@
   }
 
   async function logout() {
+    ++refreshSeq;
+    side = {};
     rememberList(null);
     try { await api.logout(); } catch (_) { /* ignore */ }
     if (S.taskUnsub) { S.taskUnsub(); S.taskUnsub = null; }
     if (H.subPollStop) H.subPollStop();   /* v2.4.5: stop the subscription status poll */
     S.nodeDefaults=null; S.changeLog=[]; S.status = null; S.saved = null; S.draft = null; S.activeTask = null; S.audit = null; S.auditOpen = false;
+    S.nezha = S.web = null; S.snapshots = []; S.secrets = []; S.findings = []; S.generation = '';
     S.staleDraft = false; S.routesMoreErr = false; S.routesMoreClosed = false; S.rulesOpen = false; S.subReadAt = 0;
     closeModal(); renderTaskBanner(); renderDirtyBar(); lockTaskButtons(); renderSession();
     $('viewHost').innerHTML = ''; $('railLinks').replaceChildren();
@@ -411,38 +414,20 @@
   }
 
   /* ---------------------------------------------------------------- 6. data loading */
-  async function loadAll() {
+  function loadAll() {
     resumeList();
-    try {
-      const [st, ig] = await Promise.all([api.getStatus(), api.getIntent()]);
-      S.status = st;
-      if (ig.recovery === 'restored') toast('上次保存中断，已恢复原配置和凭据');
-      else if (ig.recovery === 'committed') toast('上次保存已完成，已清理临时文件');
-      else if (ig.recovery === 'discarded') toast('上次保存中断，原配置未改变');
-      S.saved = ig.intent;
-      S.draft = clone(ig.intent);
-      S.enums = ig.enums || {};
-      await loadSide(ig.secrets);
-    } catch (e) { showError(e); }
-    renderSession();
-    render();
+    return refreshAfterTask({initial:true});
   }
-  async function loadSide(secrets) {
-    const soft = (p, dflt) => p.catch((e) => { if (e && e.code === 'E_AUTH') throw e; return dflt; });
-    /* the audit never degrades to an empty (green) list: an error is kept */
-    const auditOf = (p) => p.catch((e) => { if (e && e.code === 'E_AUTH') throw e; return { error: (e && e.code) || 'E_UNKNOWN' }; });
-    const [au, sn, sl, nz] = await Promise.all([
-      auditOf(api.query('audit_v4')), soft(api.query('snapshots'), { items: [] }),
-      secrets || soft(api.query('secret_list'), { items: [] }), soft(api.query('nezha_status'), { configured: false, vps: [], lkg_at: '', read_failed: true })
-    ]);
-    S.audit = au;
-    S.findings = au.findings || [];
-    S.generation = au.generation_id || (S.status && S.status.generation_id) || '';
-    S.snapshots = sn.items || [];
-    S.secrets = sl.items || [];
+  // Share optional reads only within one configuration refresh. A slow
+  // response from another session or an earlier refresh cannot commit.
+  let side = {};
+  const soft = (p, dflt) => p.catch((e) => { if (e && e.code === 'E_AUTH') throw e; return dflt; });
+  async function loadVPS(current) {
+    const nz = await soft(api.query('nezha_status'), { configured: false, vps: [], lkg_at: '', read_failed: true });
+    if (current !== side) return;
     for (const v of nz.vps || []) {
       const prev = S.nezha?.vps?.find(x=>x.id===v.id);
-      if (!prev?.nodes || !v.nodes || v.status!=='online') continue;
+      if (!prev?.nodes || !v.nodes || v.status!=='online'||v.fresh===false) continue;
       const byName=list=>new Map(list.map(n=>[n.name,[n.state,n.protocol,n.port,n.version,n.source].join('/')]));
       const a=byName(prev.nodes.nodes),b=byName(v.nodes.nodes);
       const summary={added:[],missing:[],updated:[]};
@@ -455,29 +440,61 @@
       else if(v.nodes.generated_at===prev.nodes.generated_at)v.changes=prev.changes;
     }
     S.nezha = nz;
-    S.web = hasCap('web_config') ? await soft(api.query('web_config'), null) : null;
-    if (hasCap('sub_update')) H.subRecordRead(await soft(api.query('sub_status'), null));
-    else H.subResetReads();
+  }
+  async function loadMaintenance(current) {
+    try {
+      const [sn,web] = await Promise.all([soft(api.query('snapshots'), {items: []}),
+        hasCap('web_config') ? soft(api.query('web_config'), null) : null, H.loadVPS()]);
+      if (current !== side) return;
+      S.snapshots = sn.items || [];
+      S.web = web;
+      current.ready = true;
+      if (S.route === 'maintenance') render();
+    } catch (e) {
+      if (current === side) { current.maintenance = current.vps = null; showError(e); }
+    }
   }
   /* v2.4.x: after every refresh the draft follows the saved intent unless the user changed it:
      an untouched draft (equal to the intent read before the refresh) takes the new intent, an
      edited one is kept. The comparison runs after the reads return, so edits made while they ran
      count. keepDraft: a failed apply keeps the draft for a retry. */
-  let refreshSeq = 0;
+  let refreshSeq = 0, verifiedRead = 0, refreshing = false;
   async function refreshAfterTask(opts) {
     const seq = ++refreshSeq, prevSaved = S.saved;
+    refreshing = true;
     try {
       const [st, ig] = await Promise.all([api.getStatus(), api.getIntent()]);
       if (seq !== refreshSeq) return;   /* a newer refresh started: this answer is stale */
+      if (opts?.initial) {
+        S.status = st;
+        renderBrand();
+        $('viewHost').innerHTML = '<div class="card" role="status">正在读取配置…</div>';
+        if (ig.recovery === 'restored') toast('上次保存中断，已恢复原配置和凭据');
+        else if (ig.recovery === 'committed') toast('上次保存已完成，已清理临时文件');
+        else if (ig.recovery === 'discarded') toast('上次保存中断，原配置未改变');
+      }
+      // Audit determines onboarding and apply state. Never assume a pass.
+      const au = await api.query('audit_v4').catch(e => {
+        if (e?.code === 'E_AUTH') throw e;
+        return {error:e?.code || 'E_UNKNOWN'};
+      });
+      if (seq !== refreshSeq) return;
       const untouched = !S.draft || !prevSaved || diffCount(prevSaved, S.draft) === 0;
       S.status = st; S.saved = ig.intent; S.enums = ig.enums || {};
+      S.audit = au;
+      S.findings = au.findings || [];
+      S.generation = au.generation_id || st.generation_id || '';
+      S.secrets = ig.secrets.items || [];
       if (untouched && !(opts && opts.keepDraft)) S.draft = S.saved ? clone(S.saved) : null;
       /* edits kept over an intent that changed on the router: saving them would overwrite that
          change, so check-and-apply asks first (S.staleDraft) */
       else if (S.saved && prevSaved && diffCount(prevSaved, S.saved) > 0 && S.draft) S.staleDraft = true;
-      await loadSide(ig.secrets);
-    } catch (e) { showError(e); }
-    if (seq === refreshSeq) { renderSession(); render(); }
+      side = {};
+      H.subInvalidate();
+      if (!hasCap('sub_update')) H.subResetReads();
+      verifiedRead = seq;
+    } catch (e) { if (seq === refreshSeq) showError(e); }
+    if (seq === refreshSeq) { refreshing = false; renderSession(); return render(); }
   }
   function secretOf(ref) { return S.secrets.find(s => s.ref === ref) || { ref: ref, configured: false }; }
 
@@ -734,6 +751,12 @@
   }
 
   function openApplyModal(startAt) {
+    // getIntent can have a newer base revision while the matching audit
+    // and draft comparison are pending. Never submit against that revision.
+    if (verifiedRead !== refreshSeq) {
+      if (!refreshing) refreshAfterTask();
+      return toast('正在读取配置…');
+    }
     if (S.staleDraft) {
       openModal('路由器上的配置已变化',
         '<div class="notice amber"><span>你有尚未保存的修改，而路由器上的配置在此期间被改过（例如另一个页面保存、导入或删除了节点）。直接保存会用你的版本覆盖那些变化。</span></div>',
@@ -741,7 +764,7 @@
         () => onClick('stDrop', () => { S.draft = clone(S.saved); S.staleDraft = false; closeModal(); toast('已改用路由器上的配置'); render(); }));
       return;
     }
-    const d = S.draft;
+    const d = S.draft, base = verifiedRead;
     let report = null, cand = '', times = '', ack = false, saved = false, applying = false;
     let unsub = null;
     const spof = relaySpof(d);
@@ -766,6 +789,12 @@
     }
 
     function renderPrecheck() {
+      // A delayed confirmation of retained relay settings belongs to the
+      // original draft, even if a refresh completed while it was open.
+      if (base !== refreshSeq || d !== S.draft) {
+        closeModal();
+        return toast('路由器上的配置已变化');
+      }
       $('modalBody').innerHTML = stepper(1) +
         '<div class="card-sub" style="margin-bottom:10px;">保存草稿并在沙箱中预检，尚未改动现网配置：</div>' +
         '<div class="step-list">' +
@@ -931,6 +960,7 @@
   /* ---------------------------------------------------------------- v2.1.2: shared namespace for the page files
      (page-*.js, loaded after this file). api / transport are getters: routeB() replaces them. */
   const H = window.HomeNetUI = window.HomeNetUI || {};
+  H.loadVPS = () => side.vps ||= loadVPS(side);
   Object.defineProperty(H, 'api', { get: () => api });
   Object.defineProperty(H, 'transport', { get: () => transport });
   Object.assign(H, { withSave, validHost, validPort, validSecretURL, patOk, all: selector => document.querySelectorAll(selector), mark, symbol, onClick, fieldLabel, errorSlot, saveButtons, setTaskNote, fmtBytes, fmtDay, $, Api, PRESETS, PROTO_ZH, REGION_ZH, ROLE_ZH, S, auditState, capList, caps, clone, closeModal, copyText, diffCount, driftLines, errNotice, errText, esc, fieldHtml, fieldRead, findingText, fmtAt, formRead, freeRef, hasCap, openApplyModal, openAttribution, openModal, reasonText, refreshAfterTask, relaySpof, render, runTask, secretOf, showError, taskRunning, techDetails, toast });
@@ -977,9 +1007,16 @@
     }
     if (!S.draft) S.draft = clone(S.saved);
     if (H.unmanaged()) { H.renderOnboarding(); renderDirtyBar(); renderBrand(); return; }
+    if (S.route === 'maintenance' && !side.ready) {
+      $('viewHost').innerHTML = '<div class="card" role="status">正在读取配置…</div>';
+      renderDirtyBar(); renderBrand();
+      return side.maintenance ||= loadMaintenance(side);
+    }
+    if (S.route === 'routes' && hasCap('sub_update')) side.sub ||= H.subRefresh();
     (ROUTES[S.route] || H.renderOverview)();
     renderDirtyBar();
     renderBrand();
+    if (S.route === 'routes') return side.sub;
   }
 
   /* ---------------------------------------------------------------- 19. theme (memory only) + hash routing

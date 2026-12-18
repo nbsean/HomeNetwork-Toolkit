@@ -31,6 +31,12 @@ async function capture() {
     await page.click('#btnLogin');
     await expect(page.locator('#hnVersion')).toHaveText('HomeNet ' + version);
 
+    // Login now paints the version before the deferred audit. Wait for the
+    // completed fixture before switching themes or measuring native selects.
+    await expect(page.locator('#auditBadge')).toHaveText('通过');
+    await expect(page.locator('#selProbeScope')).toHaveValue('active');
+    await page.waitForLoadState('networkidle');
+
     for (const [name, route, theme] of [
       ['overview', 'overview', 'light'], ['overview-dark', 'overview', 'dark'],
       ['routes', 'routes', 'light'], ['inbound', 'inbound', 'light'],

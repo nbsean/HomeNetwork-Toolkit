@@ -1,6 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // homenet-web console QA against the local /ubus stub (stub/server.js).
-import { test, expect, Page, Request } from '@playwright/test';
+import { test as base, expect, Page, Request } from '@playwright/test';
+import { once } from 'node:events';
+import type { Server } from 'node:http';
+
+// Playwright isolates workers in separate processes. Keep the mutable stub
+// inside its worker and let the OS allocate a free loopback port.
+const test = base.extend<{}, { stubOrigin: string }>({
+  stubOrigin: [async ({}, use) => {
+    const server: Server = require('./stub/server.js');
+    server.listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') throw Error('No loopback address');
+      await use(`http://127.0.0.1:${addr.port}`);
+    } finally {
+      server.close();
+      server.closeAllConnections();
+    }
+  }, { scope: 'worker' }],
+  baseURL: async ({ stubOrigin }, use) => use(stubOrigin)
+});
 
 const packageVersion = require('../paths.js').packageVersion();
 const PASS = 'qa-fixture-pw';
@@ -1492,8 +1513,8 @@ test('B5 zh <-> en: switching back restores the Chinese text exactly; inputs and
   expect(await page.locator('#viewHost').innerText()).toBe(zh);
 });
 
-test('B5 en: the login dialog is translated before sign-in', async ({ browser }) => {
-  const ctx = await browser.newContext({ locale: 'en-US' });
+test('B5 en: the login dialog is translated before sign-in', async ({ browser, baseURL }) => {
+  const ctx = await browser.newContext({ locale: 'en-US', baseURL });
   const page = await ctx.newPage();
   await reset(page);
   await page.goto('/#/overview');
@@ -1644,8 +1665,10 @@ test('v1.5.0 L: embedded session expiry asks to reload the router page (no secon
   await page.goto('/__luci2-host.html');
   const f = page.frameLocator('#hn');
   await expect(f.locator('#viewHost .stack')).toBeVisible();
-  await page.request.post('/__ctl/expire');
   await f.locator('a.nav-tab[data-tab="maintenance"]').click();
+  // Entering maintenance now performs its own authenticated reads.
+  await expect(f.locator('#btnPull')).toBeVisible();
+  await page.request.post('/__ctl/expire');
   await f.locator('#btnPull').click();
   await expect(f.locator('#btnHostReload')).toBeVisible({ timeout: 15000 });
   await expect(f.locator('#inpPass')).toHaveCount(0);
@@ -2186,6 +2209,42 @@ test('v2.1.3 while an apply runs, the bottom bar is locked (no second check-and-
   await expect(page.locator('.task-banner.ok')).toBeVisible();
   expect(starts.filter((m) => m === 'task_start_apply')).toHaveLength(1);
   await expect(page.locator('#dirtyBarHost')).toBeEmpty(); /* applied: no pending changes left */
+});
+
+test('partial subscription snapshots keep healthy counts and label the cached row until recovery', async ({ page }) => {
+  await page.clock.install();
+  await reset(page, { caps: true, subStatus: 'partial' });
+  const calls = homenetCalls(page);
+  await login(page, { hash: '#/routes' });
+  const first = page.locator('#subSt_s1'), second = page.locator('#subSt_s2');
+  const tick = async (mode: string) => {
+    await page.request.post('/__ctl/substatus', { data: {mode} });
+    await page.clock.runFor(46000);
+  };
+  await expect(first).toContainText('节点 90（在线 80）');
+  await expect(second).toContainText('状态不完整');
+  await expect(second).not.toContainText(/上次缓存|没有节点|尚未生效|控制器不可达/);
+  await tick('ok');
+  await expect(second).toContainText('节点 117（在线 114）');
+  await tick('partial');
+  await expect(first).toContainText('节点 92（在线 85）');
+  await expect(first).not.toContainText('上次缓存');
+  await expect(second).toContainText('上次缓存');
+  await expect(second).toContainText('节点 117（在线 114）');
+  await tick('both');
+  await expect(first).toContainText('上次缓存');
+  await expect(second).toContainText('上次缓存');
+  await tick('ok');
+  await expect(first).not.toContainText('上次缓存');
+  await expect(second).not.toContainText('上次缓存');
+  expect(calls.some(x=>/^task_start|intent_set|secret_set/.test(x.m)||x.p.dns_probe)).toBe(false);
+});
+
+test('invalid subscription response is distinct from an unreachable controller', async ({page}) => {
+  await reset(page, {caps:true, subStatus:'invalid'});
+  await login(page, {hash:'#/routes'});
+  await expect(page.locator('#subSt_s1')).toContainText('状态不完整');
+  await expect(page.locator('#subSt_s1')).not.toContainText('控制器不可达');
 });
 
 test('one unreadable poll answer does not stop the refresh', async ({ page }) => {
@@ -2955,7 +3014,7 @@ test('v2.4.x a draft edited while the apply refresh is slow is kept', async ({ p
   await page.click('#vaApplyNow');
   await expect(page.locator('.task-banner')).toHaveAttribute('data-wire', 'succeeded', { timeout: 15000 });
   await page.locator('label.check-pill', { has: page.locator('input[value="standard"]') }).click();   // edit meanwhile
-  const done = page.waitForResponse((r) => r.url().endsWith('/ubus') && (r.request().postData() || '').includes('"homenet","nezha_status"'));
+  const done = page.waitForResponse((r) => r.url().endsWith('/ubus') && (r.request().postData() || '').includes('"homenet","audit_v4"'));
   release();
   await done;                                                      // the held refresh has landed
   await page.waitForTimeout(800);
@@ -4416,6 +4475,8 @@ test('Local diagnostics: switch duration, route evidence, cached VPS and no auto
   await page.click('#modalCloseBtn');
   await page.click('[data-tab=maintenance]');
   await page.click('#match_7 summary');
+  await expect(page.locator('.vps-row').filter({has:page.locator('#match_7')}).locator('.item-main > .item-meta').first()).toContainText('上次缓存');
+  await expect(page.locator('.vps-row').filter({has:page.locator('#match_7')}).locator('.mn-row .mn-meta .pill.amber').first()).toContainText('上次缓存');
   await expect(page.locator('#match_7')).toContainText('上次缓存');
   await expect(page.locator('#match_7')).toContainText('两份列表不同步');
   await expect(page.locator('#match_7')).toContainText('QA 节点 1');
@@ -4510,4 +4571,181 @@ test('WG clearing suspended grants is a staged change and sending it is explicit
   await page.click('#wgSave');
   await expect(page.locator('#wgFile')).toBeVisible();
   expect(calls.find(c=>c.m==='access_grant')?.p).toEqual({device:'wg_home',peer:'10.2.3.3',revision:'v1',lan:[]});
+});
+
+// Independent lazy reads, stale responses and local-only relationship checks.
+test('Staged loading shows overview before optional reads and discards a delayed VPS result', async ({page})=>{
+  await reset(page,{caps:true});
+  const calls=homenetCalls(page);
+  let release!:()=>void, seen!:()=>void, finished!:()=>void;
+  const ready=new Promise<void>(r=>{seen=r}), gate=new Promise<void>(r=>{release=r});
+  const done=new Promise<void>(r=>{finished=r});
+  let held=false;
+  await page.route('**/ubus',async route=>{
+    if(route.request().postDataJSON().params?.[2]!=='nezha_status'||held)return route.continue();
+    held=true;
+    const response=await route.fetch(),json=await response.json();
+    json.result[1].vps[0].status='offline';
+    seen(); await gate;
+    await route.fulfill({response,json});finished();
+  });
+  await login(page);
+  expect(calls.some(x=>['sub_status','nezha_status','snapshots','web_config'].includes(x.m))).toBe(false);
+  await page.click('[data-tab=maintenance]');
+  await ready;
+  await page.click('[data-tab=routes]');
+  await expect(page.locator('#subSt_s1')).toContainText('在线 80');
+  await page.click('.btn-edit-ap[data-idx="0"]');
+  await page.fill('#apLabel','QA local draft');
+  await page.click('#apEditSave');
+  await page.evaluate(()=>(window as any).HomeNetUI.refreshAfterTask());
+  await page.click('[data-tab=maintenance]');
+  await expect(page.locator('.mn-row[data-name="r1"]')).toBeVisible();
+  release();await done;
+  await page.waitForLoadState('networkidle');
+  expect(await page.evaluate(()=>{
+    const {S}=(window as any).HomeNetUI;
+    return [S.nezha.vps[0].status,S.draft.subs[0].label];
+  })).toEqual(['online','QA local draft']);
+  expect(calls.filter(x=>x.m==='nezha_status')).toHaveLength(2);
+});
+
+test('Subscription expiry differentiates unreported and unlimited and keeps old counts on malformed refresh',async({page})=>{
+  await reset(page,{caps:true});
+  let step=0;
+  await page.route('**/ubus',async route=>{
+    if(route.request().postDataJSON().params?.[2]!=='sub_status')return route.continue();
+    const response=await route.fetch(),json=await response.json(),data=json.result[1];
+    if(!step){data.subs[0].expire=-1;data.subs[1].expire=0;}
+    else if(step===1)delete data.subs;
+    else {data.subs[0].expire=1;data.subs[1].expire=Math.floor(Date.now()/1000)+14*86400;}
+    return route.fulfill({response,json});
+  });
+  await login(page,{hash:'#/routes'});
+  await expect(page.locator('#subSt_s1 .sourceExpiry')).toHaveText('未提供');
+  await expect(page.locator('#subSt_s2 .sourceExpiry')).toHaveText('无到期限制');
+  step=1;
+  await page.evaluate(()=>(window as any).HomeNetUI.refreshAfterTask());
+  await expect(page.locator('#subSt_s1')).toContainText('在线 80');
+  step=2;
+  await page.evaluate(()=>(window as any).HomeNetUI.refreshAfterTask());
+  await expect(page.locator('#subSt_s1 .sourceExpiry')).toContainText('已过期');
+  await expect(page.locator('#subSt_s2 .sourceExpiry')).toContainText('剩余');
+});
+
+test('Replacing a subscription previews fixed, role and regional links without fetching or mutating anything',async({page})=>{
+  await reset(page,{caps:true});
+  await login(page,{hash:'#/routes'});
+  const calls=homenetCalls(page);
+  await page.evaluate(()=>{
+    const d=(window as any).HomeNetUI.S.draft;
+    d.front_groups.push({id:'qa',label:'QA front',members:['sub:s1:HK'],fallback:'reject'});
+    d.exit_groups.push({id:'media',label:'QA exit',members:['sub:s1:JP'],fail_closed:true});
+    d.self_nodes.push({id:'m',mode:'relay',via:{role:'standard',region:'KR'}});
+    d.self_nodes.push({id:'q',mode:'relay',via:{role:'low_cost',region:'SG'}});
+  });
+  await page.click('.btn-edit-ap[data-idx="0"]');
+  await expect(page.locator('#replacementAreas')).toBeHidden();
+  await page.fill('#apUrl','https://sub.example.invalid/new');
+  const areas=page.locator('#replacementAreas');
+  for(const label of ['HK','JP','KR','QA 节点 2'])await expect(areas).toContainText(label);
+  await expect(areas).not.toContainText('SG');
+  await expect(page.locator('#modalBody details')).toContainText('QA front');
+  await expect(page.locator('#modalBody details')).toContainText('QA exit');
+  await page.click('#modalCloseBtn');
+  expect(calls.some(x=>x.m==='secret_set'||x.m==='intent_set'||x.m.startsWith('task_start'))).toBe(false);
+});
+
+test('VPS impact includes front-only and grouped nodes, separates auto exclusions and unsaved paths',async({page})=>{
+  await reset(page,{caps:true,routeExperience:true,unusedNode:true,streamSwitch:true});
+  await login(page,{hash:'#/maintenance'});
+  const calls=homenetCalls(page);
+  await page.evaluate(()=>{
+    const h=(window as any).HomeNetUI;
+    for(const d of [h.S.saved,h.S.draft]){
+      d.self_pools[0].nodes=['n3'];
+      d.self_pools[2].auto.exclude=['n1'];
+      d.front_groups[0].fallback='reject';
+      d.custom_rules[0].dns_target='pool:p2';
+      d.custom_rules[0].target='DIRECT';
+    }
+    h.S.draft.front_groups[0].members=['node:n3'];
+    h.S.draft.self_pools[2].auto.exclude=[];
+    h.S.draft.self_pools[2].label='<img src=x>';
+    h.S.nezha.vps[0].nodes.nodes.find((x:any)=>x.name==='ex_vm_38080').node_id='n1';
+    h.render();
+  });
+  for(const sel of ['.btn-mn-act[data-name="r1"][data-act="remove"]','.btn-mn-act[data-name="ex_vr_9443"][data-act="edit"]','.btn-mn-up']){
+    await page.click(sel);
+    const panel=page.locator('#nodeImpact');
+    for(const label of ['已保存配置','当前草稿','前置组 · 香港前置','无备用前置','受影响的落地池 · QA 中转池','自动池排除 · 自动香港','OpenAI','YouTube','#1 · DNS','<img src=x>'])await expect(panel).toContainText(label);
+    await expect(panel.locator('img')).toHaveCount(0);
+    await expect(panel).not.toContainText('demo.example');
+    await page.click('#modalCloseBtn');
+  }
+  expect(calls.some(x=>x.m==='intent_set'||x.m.startsWith('task_start'))).toBe(false);
+});
+
+test('Optional exit recovery preserves explicit fallback and reject choices', async ({page})=>{
+  await reset(page,{caps:true,exitRecovery:true});
+  await login(page,{hash:'#/routes'});
+  await page.click('#pathPanel>summary');
+  await page.click('[data-path=exit_groups]:not([data-id])');
+  await expect(page.locator('#pathFast')).not.toBeChecked();
+  await page.fill('#pathLabel','Music');
+  await page.selectOption('#pathPick','pool:p1');
+  await page.click('#pathAdd');
+  await page.check('#pathFast');
+  await expect(page.locator('#pathFail')).toHaveValue('reject');
+  await page.selectOption('#pathFail','proxy');
+  await page.click('#pathSave');
+  await page.click('[data-path=exit_groups][data-id=exit_1]');
+  await expect(page.locator('#pathFast')).toBeChecked();
+  await expect(page.locator('#pathFail')).toHaveValue('proxy');
+  await page.click('#pathSave');
+  const doc=await saveAndCapture(page);
+  expect(doc.exit_groups[0]).toMatchObject({fast_recovery:true,fail_closed:false,members:['pool:p1']});
+});
+test('WG preflight shows an actionable reason without enabling apply',async ({page})=>{
+  await reset(page,{wgDemo:true,zoneError:true,zoneDetail:'inactive'});
+  await login(page,{hash:'#/inbound'});
+  await page.click('#btnWG');
+  await page.click('#wgSetup');
+  await expect(page.locator('#wgPlan')).toContainText('防火墙区域尚未生效');
+  await expect(page.locator('#wgDo')).toBeDisabled();
+  await expect(page.locator('#wgSure')).toBeHidden();
+});
+
+test('A delayed audit cannot save an old draft with the revision of a new intent', async ({page})=>{
+  await reset(page,{pins:true});
+  const sent=homenetCalls(page);
+  await login(page,{hash:'#/routes'});
+  await page.locator('.sel-via').first().selectOption('s2');
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#viaRisk')).toBeVisible();
+  let unhold!:()=>void, seen!:()=>void;
+  const gate=new Promise<void>(r=>{unhold=r}),audit=new Promise<void>(r=>{seen=r});
+  await page.route('**/ubus',async route=>{
+    const method=route.request().postDataJSON().params?.[2];
+    if(method==='intent_get'){
+      const response=await route.fetch(),json=await response.json();
+      json.result[1].revision++;
+      json.result[1].intent.airports[0].label='QA external change';
+      return route.fulfill({response,json});
+    }
+    if(method==='audit_v4'){seen();await gate;}
+    return route.continue();
+  });
+  const refreshing=page.evaluate(()=>(window as any).HomeNetUI.refreshAfterTask());
+  await audit;
+  try {
+    await page.click('#vrGo');
+    await expect(page.locator('#modalBody')).toBeHidden();
+    await page.click('#btnValidateApply');
+    await expect(page.locator('#toastHost')).toContainText('正在读取配置');
+  } finally { unhold(); }
+  await refreshing;
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#stDrop')).toBeVisible();
+  expect(sent.filter(x=>x.m==='intent_set')).toHaveLength(0);
 });

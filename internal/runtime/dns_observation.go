@@ -76,22 +76,35 @@ func dnsCounters(idx *compiler.ReviewIndex, raw []byte) map[string]dnsCounter {
 			continue
 		}
 		p := redactedPath(idx, x.Chains)
-		outer := idx.Targets[x.Chains[len(x.Chains)-1]]
-		p.Fallback = len(x.Chains) >= 3 && idx.Targets[x.Chains[len(x.Chains)-2]] == "PROXY" &&
-			outer == p.Group && sensitiveTarget(outer) && x.Chains[0] != "REJECT" && x.Chains[0] != "DIRECT"
 		c := dnsCounter{up: x.Upload, down: x.Download, path: p}
 		if len(x.Chains) >= 2 && p.Node != "" {
 			c.front, c.start = idx.Fronts[x.Chains[0]], x.Start
 		}
-		if MediaTarget(outer) && len(x.Chains) >= 3 {
-			via := x.Chains[len(x.Chains)-2]
-			if knownMediaExit(idx, via) {
-				c.via = via
-			}
-		}
+		c.via = dnsMember(idx, x.Chains)
+		c.path.Fallback = sensitiveTarget(p.Group) && dailyTarget(idx, c.via)
 		rows[x.ID] = c
 	}
 	return rows
+}
+
+// Use the immediate child of the outer owner. A daily fallback may use the
+// same pool as the primary. A standalone DNS rule has no parent to invalidate.
+func dnsMember(idx *compiler.ReviewIndex, chain []string) string {
+	if len(chain) < 3 || chain[0] == "DIRECT" || chain[0] == "REJECT" {
+		return ""
+	}
+	group, via := idx.Targets[chain[len(chain)-1]], chain[len(chain)-2]
+	if !RecoveryTarget(group) || !knownDNSExit(idx, group, via) {
+		return ""
+	}
+	if pool := idx.Pools[via]; pool != "" {
+		id := idx.Nodes[chain[0]]
+		if len(chain) != 3 || id == "" || !slices.Contains(idx.Members[pool], id) ||
+			idx.Variants[pool] != nil && idx.Variants[pool][id] != chain[0] {
+			return ""
+		}
+	}
+	return via
 }
 
 // ProbeDNS is explicitly requested. Ignore stale connections, idle pools,
@@ -166,45 +179,62 @@ func ProbeDNSFamily(idx compiler.ReviewIndex, q string, v6 bool, get func(string
 		res["reused"] = reused
 		res["path"] = chosen.path
 	}
-	if (chosen.path.Fallback || chosen.via != "") && chosen.stale(currentExit(&idx, chosen.path.Group, get)) {
-		res["stale_group"] = chosen.path.Group
+	// Custom exits have no manual reconnect RPC.
+	key := chosen.path.Group
+	if chosen.via != "" && (MediaTarget(key) || sensitiveTarget(key)) && chosen.stale(currentExit(&idx, key, nil, get)) {
+		res["stale_group"] = key
 	}
 	return res
 }
 
-func knownMediaExit(idx *compiler.ReviewIndex, name string) bool {
-	return idx.Pools[name] != "" || idx.Subscriptions[name] != "" || idx.Targets[name] == "PROXY"
+func knownDNSExit(idx *compiler.ReviewIndex, key, name string) bool {
+	return idx.Pools[name] != "" || dailyTarget(idx, name) || !sensitiveTarget(key) && idx.Subscriptions[name] != ""
 }
 
-func (c *dnsCounter) stale(now string) bool {
-	return now != "" && (c.path.Fallback || c.via != "" && c.via != now)
+type dnsSelection struct {
+	member string
+	legacy bool
 }
 
-func currentExit(idx *compiler.ReviewIndex, group string, get func(string) []byte) string {
-	if !sensitiveTarget(group) && !MediaTarget(group) {
-		return ""
+func (c *dnsCounter) stale(now dnsSelection) bool {
+	return now.member != "" && c.via != "" && c.via != now.member && (!now.legacy || c.path.Fallback)
+}
+
+func currentExit(idx *compiler.ReviewIndex, group string, order []string, get func(string) []byte) dnsSelection {
+	if !sensitiveTarget(group) && !MediaTarget(group) && !slices.Contains(idx.FastExits, group) {
+		return dnsSelection{}
 	}
 	for name, key := range idx.Targets {
 		if key != group {
 			continue
 		}
 		var x struct {
-			Now   string
-			Alive bool
-			Type  string
+			Now, Type, Fixed string
+			Alive            bool
+			All              []string
 		}
-		if readProxy(get, name, &x) != nil {
-			return ""
+		if readProxy(get, name, &x) != nil || x.Fixed != "" || len(order) > 0 && !slices.Equal(x.All, order) ||
+			len(x.All) > 0 && !slices.Contains(x.All, x.Now) {
+			break
 		}
-		if MediaTarget(group) {
-			if strings.EqualFold(x.Type, "Fallback") && (x.Now == "REJECT" || x.Alive && knownMediaExit(idx, x.Now)) {
-				return x.Now
+		if strings.HasPrefix(group, "exit:") && (len(order) == 0 || !slices.Equal(order, idx.FlowParents[name])) {
+			break
+		}
+		// A legacy status without the selector order can only confirm the original
+		// daily-to-pool handoff. Never extend that exception to new paths.
+		fallback := strings.EqualFold(x.Type, "Fallback")
+		if sensitiveTarget(group) && len(x.All) == 0 {
+			if (fallback || x.Type == "") && x.Alive && idx.Pools[x.Now] != "" {
+				return dnsSelection{x.Now, true}
 			}
-		} else if x.Alive {
-			return idx.Pools[x.Now]
+			break
 		}
+		if fallback && (x.Now == "REJECT" || x.Alive && knownDNSExit(idx, group, x.Now)) {
+			return dnsSelection{member: x.Now}
+		}
+		break
 	}
-	return ""
+	return dnsSelection{}
 }
 
 var dnsID = regexp.MustCompile("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
@@ -239,9 +269,9 @@ func (s *dnsSnapshot) ids(idx *compiler.ReviewIndex, get func(string) []byte, ma
 	return ids, s.rows != nil
 }
 
-func reconnect(idx compiler.ReviewIndex, group, expected string, get func(string) []byte, closeOne func(string) bool, snapshot *dnsSnapshot) (int, bool) {
-	now := currentExit(&idx, group, get)
-	if now == "" || expected != "" && now != expected {
+func reconnect(idx compiler.ReviewIndex, group, expected string, get func(string) []byte, closeOne func(string) bool, snapshot *dnsSnapshot, order ...string) (int, bool) {
+	now := currentExit(&idx, group, order, get)
+	if now.member == "" || expected != "" && now.member != expected {
 		return 0, false
 	}
 	if snapshot == nil {
@@ -250,7 +280,7 @@ func reconnect(idx compiler.ReviewIndex, group, expected string, get func(string
 	ids, ok := snapshot.ids(&idx, get, func(c dnsCounter) bool {
 		return c.path.Group == group && c.stale(now)
 	})
-	if !ok || currentExit(&idx, group, get) != now {
+	if !ok || currentExit(&idx, group, order, get) != now {
 		return 0, false
 	}
 	return closeDNS(ids, closeOne)
@@ -295,7 +325,7 @@ func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, no
 			}
 			key := idx.Targets[c.Chains[last]]
 			e := events[key]
-			if !sensitiveTarget(key) && !MediaTarget(key) || e.At <= 0 || e.At > now || e.To == "" || e.From == "" || e.To == "REJECT" {
+			if !RecoveryTarget(key) || e.At <= 0 || e.At > now || e.To == "" || e.From == "" || e.To == "REJECT" {
 				continue
 			}
 			t, err := time.Parse(time.RFC3339Nano, c.Start)

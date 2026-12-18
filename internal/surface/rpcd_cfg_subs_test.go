@@ -92,6 +92,31 @@ func TestServiceRulesStatus(t *testing.T) {
 	}
 }
 
+func TestSubStatusPartialAndInvalid(t *testing.T) {
+	old := subCtlGet
+	defer func() { subCtlGet = old }()
+	for _, test := range []struct {
+		body          string
+		good, partial bool
+	}{
+		{`{"providers":{"sub_ok":{"proxies":[]},"sub_bad":{"proxies":"private-data"}}}`, true, true},
+		{`{"providers":{"sub_bad":null}}`, false, true},
+		{`{"providers":null}`, false, false},
+	} {
+		subCtlGet = func(context.Context, string) string { return test.body + "\n200" }
+		out := runSubStatus(nil)
+		raw, _ := json.Marshal(out)
+		if out["available"] != test.good || (!test.good && out["reason"] != "invalid_provider") ||
+			strings.Contains(string(raw), "private-data") || strings.Contains(string(raw), `"incomplete":["bad"]`) != test.partial ||
+			strings.Contains(string(raw), `"id":"ok"`) != test.good {
+			t.Fatal("incorrect partial status or diagnostic")
+		}
+		if _, ok := guardMethod("sub_status", out); !ok {
+			t.Fatal("guard rejected partial status")
+		}
+	}
+}
+
 func TestProviderStatusRequiresFinalHTTP200(t *testing.T) {
 	old := subCtlGet
 	defer func() { subCtlGet = old }()

@@ -142,6 +142,58 @@ func TestSingleHopPlan(t *testing.T) {
 	}
 }
 
+func TestFastExitSchedule(t *testing.T) {
+	for _, weak := range []bool{false, true} {
+		d := pathDoc()
+		if weak {
+			asMap(d["general"])["network_preset"] = "weak"
+		}
+		original := dnsText(t, d)
+		exit := asMap(asList(d["exit_groups"])[0])
+		if len(IndexForReview(d).FastExits) != 0 {
+			t.Fatal("legacy exit enrolled")
+		}
+		exit["fast_recovery"] = "true"
+		if len(intent.Validate(d, fixtureStore(t)).Errors) == 0 {
+			t.Fatal("accepted non-boolean")
+		}
+		for _, enabled := range []bool{false, true} {
+			exit["fast_recovery"] = enabled
+			md := mustV4(t, d)
+			if string(mustCompile(t, md).text) != original {
+				t.Fatal("changed Mihomo health checks, routes or DNS")
+			}
+			idx := IndexForReview(md.Intent.Doc)
+			if slices.Contains(idx.FastExits, "exit:music") != enabled || len(idx.FastFronts) != 0 {
+				t.Fatal("opt-in isolation", idx.FastExits, idx.FastFronts)
+			}
+			if enabled && (!slices.Equal(idx.FlowParents["Exit-music"], []string{"REJECT", poolGroupPrefix + "main"}) ||
+				len(idx.RecoveryFronts["Front-home"]) != 2 || idx.RecoveryFronts["Front-home"][0] != "REJECT") {
+				t.Fatal("no verified path for named group")
+			}
+		}
+	}
+}
+
+func TestFastExitSubscriptionOnly(t *testing.T) {
+	d := fixtureDoc()
+	for _, name := range []string{"self_nodes", "self_pools", "sensitive", "custom_rules"} {
+		delete(d, name)
+	}
+	d["general"] = pathMap{}
+	group := pathMap{"id": "concert", "members": []any{"sub:b:JP", "sub:a"}, "fail_closed": false}
+	d["exit_groups"] = []any{group}
+	d["service_routes"] = pathMap{"spotify": "exit:concert"}
+	original := dnsText(t, d)
+	group["fast_recovery"] = true
+	md := mustV4(t, d)
+	idx := IndexForReview(md.Intent.Doc)
+	if string(mustCompile(t, md).text) != original || len(idx.Pools) != 0 ||
+		!slices.Equal(idx.FlowParents["Exit-concert"], []string{regionGroup("JP", "b"), subGroupPrefix + "a", gProxies}) {
+		t.Fatal("lost subscription-only path", idx.FlowParents)
+	}
+}
+
 func TestFastFrontSchedule(t *testing.T) {
 	d := pathDoc()
 	original := dnsText(t, d)

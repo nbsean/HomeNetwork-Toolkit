@@ -212,6 +212,9 @@ func RegionFilters() map[string]*regexp.Regexp {
 // raw endpoints or controller data and is never serialized.
 type ReviewIndex struct {
 	FastFronts, FrontPools map[string][]string
+	// Only opt-in named exit IDs. This does not change the group's
+	// emitted health schedule or authorize a new probe endpoint.
+	FastExits []string
 	// Dependency evidence for confirmed service outages only. This map
 	// never arms front monitoring or changes the core's probe schedule.
 	RecoveryFronts map[string][]string
@@ -274,14 +277,20 @@ func IndexForReview(doc map[string]any) ReviewIndex {
 			}
 		}
 	}
-	if asMap(p.sensitive["ai"])["fast_recovery"] == true || asMap(p.sensitive["hq_ip"])["fast_recovery"] == true ||
+	for _, raw := range asList(doc["exit_groups"]) {
+		cfg := asMap(raw)
+		if cfg["fast_recovery"] == true {
+			x.FastExits = append(x.FastExits, "exit:"+asStr(cfg["id"]))
+		}
+	}
+	if len(x.FastExits) > 0 || asMap(p.sensitive["ai"])["fast_recovery"] == true || asMap(p.sensitive["hq_ip"])["fast_recovery"] == true ||
 		len(asMap(p.general["media_exits"])) != 0 {
 		x.RecoveryFronts = map[string][]string{}
 		if len(p.subs) > 0 {
 			std, _ := p.baseFronts()
 			x.RecoveryFronts[std.name] = std.proxies
 		}
-		if len(x.Pools) > 0 {
+		if len(x.Pools) > 0 || len(x.FastExits) > 0 {
 			daily, cost := p.landingGroups()
 			x.FlowParents = map[string][]string{daily.name: daily.proxies, cost.name: cost.proxies}
 		}

@@ -10,12 +10,14 @@ on:
     paths:
       - 'homenet-web/**'
       - 'contracts/**'
+      - 'scripts/size-limits.conf'
       - 'scripts/doc-screenshots.Dockerfile'
       - '.github/workflows/validate-homenet-web.yml'
   pull_request:
     paths:
       - 'homenet-web/**'
       - 'contracts/**'
+      - 'scripts/size-limits.conf'
       - 'scripts/doc-screenshots.Dockerfile'
       - '.github/workflows/validate-homenet-web.yml'
   workflow_dispatch:
@@ -54,11 +56,17 @@ jobs:
         env:
           SOURCE_DATE_EPOCH: '1767225600'
         run: |
-          sh homenet-web/build-ipk.sh "$RUNNER_TEMP/a"
+          set -euo pipefail
+          sh homenet-web/build-ipk.sh "$RUNNER_TEMP/a" | tee "$RUNNER_TEMP/web-build.log"
+          . scripts/size-limits.conf
+          shipped=$(awk '/^\[build-ipk\] shipped www\// {print $4}' "$RUNNER_TEMP/web-build.log")
+          test "$shipped" -gt 0 && test "$shipped" -le "$WWW_SHIPPED_CAP" || exit 1
+          free=$((WWW_SHIPPED_CAP - shipped))
+          [ "$free" -ge "$WARN_FREE_BYTES" ] || echo "::warning::Shipped Web size headroom $free bytes"
           sh homenet-web/build-ipk.sh "$RUNNER_TEMP/b"
-          cmp "$RUNNER_TEMP/a/homenet-web_4.7.0-1_all.ipk" "$RUNNER_TEMP/b/homenet-web_4.7.0-1_all.ipk"
+          cmp "$RUNNER_TEMP/a/homenet-web_4.8.0-1_all.ipk" "$RUNNER_TEMP/b/homenet-web_4.8.0-1_all.ipk"
           www=$(cat homenet-web/www/* | wc -c)
-          ipk=$(wc -c < "$RUNNER_TEMP/a/homenet-web_4.7.0-1_all.ipk")
+          ipk=$(wc -c < "$RUNNER_TEMP/a/homenet-web_4.8.0-1_all.ipk")
           echo "www/ uncompressed: $www B (shipped cap 327680); IPK: $ipk B"
           test "$www" -le 425984  # v2.3.0: source cap 416 KiB (shipped cap 320 KiB unchanged)
 
@@ -80,11 +88,16 @@ jobs:
 
       - name: Playwright
         run: |
+          started=$SECONDS
           mkdir -p homenet-web/tests/ui/test-results
           docker run --rm --network none --shm-size=1g --user "$(id -u):$(id -g)" \
             -e HOME=/tmp -e CI=1 -v "$PWD:/repo:ro" \
             -v "$PWD/homenet-web/tests/ui/test-results:/repo/homenet-web/tests/ui/test-results" \
-            -w /repo/homenet-web/tests/ui homenet-ui-ci /opt/qa/node_modules/.bin/playwright test
+            -w /repo/homenet-web/tests/ui homenet-ui-ci sh -ec '
+              /opt/qa/node_modules/.bin/playwright test --list --reporter=json > test-results/expected.json
+              /opt/qa/node_modules/.bin/playwright test
+              node check-suite.cjs'
+          echo "Browser tests and coverage check took $((SECONDS - started)) seconds." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Playwright artifacts on failure
         if: failure()

@@ -88,6 +88,11 @@ func vpsStatus(st nezha.State, id int, have map[string]bool) map[string]any {
 	if !ok {
 		e = nezha.VPS{VPSID: id, Status: nezha.StatusUnknown, Reason: "never_pulled"}
 	}
+	// A cached export can still be verified and imported offline, but an
+	// unconfirmed VPS must not expose cached management actions as current.
+	if e.Status != nezha.StatusOnline && !e.ExportFresh {
+		e.Nodes = nil
+	}
 	full, reject, err := st.ReadExport(cfgDir(), id)
 	var export, disc *nezha.Export
 	if err == nil && reject == "" {

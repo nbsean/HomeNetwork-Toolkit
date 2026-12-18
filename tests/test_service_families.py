@@ -180,6 +180,35 @@ class ServiceRelease(unittest.TestCase):
             self.invoke("--write")
         self.assertIn("example", (self.root / release.NAMES).read_text())
 
+    def test_preview_removed_service_without_mutating_inputs(self):
+        self.invoke("--write")
+        inputs = [self.lock, self.table, *(self.root / name for name in (
+            release.NAMES, release.REVISION, release.ROUTES, release.CATALOG, release.BUNDLE))]
+        before = [f.read_bytes() for f in inputs]
+        self.commit = "2" * 40
+        self.names = ["google", "replacement"]
+        self.data = (site("google", "google.example", "parent.example", "third.example")
+                     + site("replacement", "ai.google.example") + site("category-ads-all", "ads.example"))
+        report = self.root / "impact.json"
+        def preview(*extra):
+            with patch.object(sys, "argv", ["release-version.py", "--rule-impact", str(report), *extra]):
+                release.main()
+        preview()
+        data = json.loads(report.read_bytes())
+        self.assertEqual(data["removed"], ["google-gemini"])
+        self.assertEqual(data["added"], ["replacement"])
+        self.assertEqual(data["related"], ["google", "google-gemini", "replacement"])
+        stamp = report.stat().st_mtime_ns
+        preview()
+        self.assertEqual(report.stat().st_mtime_ns, stamp)
+        with self.assertRaisesRegex(SystemExit, "Removed service"):
+            preview("--write")
+        self.mismatch = True
+        with self.assertRaisesRegex(SystemExit, "builds differ"):
+            preview()
+        self.assertEqual([f.read_bytes() for f in inputs], before)
+        self.assertEqual(report.stat().st_mtime_ns, stamp)
+
     def test_web_only_is_offline_and_idempotent(self):
         self.invoke("--write")
         with patch.object(release, "fetch", side_effect=AssertionError("unexpected network")):
@@ -193,20 +222,29 @@ class ServiceRelease(unittest.TestCase):
             self.assertEqual(output.stat().st_mtime_ns, stamp)
 
     def test_offline_labels_round_trip_in_the_shipped_decoder(self):
-        # Exercise both index widths, surrogate pairs and JS delimiters.
+        # Both index widths, surrogate pairs, reserved markers, overlapping
+        # phrases and integer keys (JS enumerates those in numeric order).
         label = 'DATA_EN / " ' + chr(96) + ' 🎧 ' + ''.join(chr(0x4E00 + i) for i in range(960))
-        messages = {"titles": {"wide": label, "ascii": "DATA_B91"}}
+        # Split this surrogate pair exactly at the loader's 8 KiB boundary.
+        pad = 'x' * (4095 - len('[{"pad":"')) + '🎧'
+        messages = {"pad": pad, "titles": {"wide": label, "ascii": "DATA_B91",
+                                           "9": '打开页面 / 打开', "1": '关闭页面 / 打开'}}
+        markup = {"a": ['<b title="打开">关闭</b>', '\0\1\2\ue000\ue001\uf8ff', '\\ue000']}
+        en = {"打开": "open", "打开页面": "open page", "关闭页面": "close page",
+              "关闭": "close", "未引用": "unused"}
         source = self.root / "homenet-web/assets/messages.json"
         source.write_bytes(json.dumps(messages).encode())
+        source.with_name("markup.json").write_bytes(json.dumps(markup).encode())
+        source.with_name("en.json").write_bytes(json.dumps(en).encode())
         self.invoke("--write-web")
         bundle = self.root / release.BUNDLE
         out = subprocess.check_output([
             "node", "-e",
-            "globalThis.HomeNetI18n = {setDict() {}}; require(process.argv[1]);"
-            "process.stdout.write(JSON.stringify(globalThis.HomeNetMessages));",
+            "let dict; globalThis.HomeNetI18n = {setDict(d) {dict=d}}; require(process.argv[1]);"
+            "process.stdout.write(JSON.stringify([HomeNetMessages,HomeNetFragments,dict]));",
             str(bundle),
         ])
-        self.assertEqual(json.loads(out), messages)
+        self.assertEqual(json.loads(out), [messages, markup, en])
 
     def test_selected_domain_deltas_are_local_and_bounded(self):
         old, new = self.root / "base.dat", self.root / "candidate.dat"

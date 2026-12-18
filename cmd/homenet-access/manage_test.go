@@ -28,6 +28,28 @@ func TestWizardZone(t *testing.T) {
 		t.Fatal("shared zone")
 	}
 }
+func TestAccessFailureIsBounded(t *testing.T) {
+	z := section{".type": "zone", "name": "solo", "device": "wg0", "input": "DROP", "forward": "REJECT"}
+	for _, c := range []struct {
+		err  any
+		want string
+	}{
+		{attempt(func() { zoneFor("wg0", nil) }), "dedicated"},
+		{attempt(func() {
+			zoneFor("wg0", map[string]section{"a": z, "b": {".type": "forwarding", "src": "solo", "dest": "lan"}})
+		}), "exceptions"},
+		{"inactive firewall zone", "inactive"}, {"missing WG identity", "identity"},
+		{"LAN overlap", "overlap"}, {"no active peers", "no_peers"},
+		{"unknown error containing private diagnostics", ""}, {nil, ""}, {[]byte("private"), ""},
+	} {
+		o := map[string]any{}
+		accessDetail(o, c.err)
+		if c.want == "" && len(o) != 0 || c.want != "" && o["detail"] != c.want {
+			t.Fatal("unexpected detail", o)
+		}
+	}
+}
+
 func TestBoundDevicePicker(t *testing.T) {
 	r := map[string]section{}
 	for _, h := range []string{"192.168.1.1", "192.168.1.2", "192.168.1.3", "192.168.1.4", "192.168.1.5", "192.168.2.2"} {

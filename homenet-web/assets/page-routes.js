@@ -76,10 +76,11 @@
     if (!hasCap('sub_update')) return '';
     const st = S.subStatus;
     const note=S.subNotes?.[id];
+    const s=st?.subs?.find(x=>x.id===id);
     const issue=note?.error?'<div class="sourceAlert item-meta" role="status">'+esc(note.text)+'</div>':'';
+    if (!st && !S.subReadAt) return '<div class="item-meta sub-status" id="subSt_'+esc(id)+'">读取中</div>';
     /* v2.4.5: keep the row when the first read failed, so the poll can fill it in later */
-    if (!st || !st.available) return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '"><span class="pill">状态暂不可读</span> 代理内核未运行或控制器不可达'+issue+'</div>';
-    const s = (st.subs || []).find(x => x.id === id);
+    if (!s && !st?.available || s?.stale && s.nodes==null) return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '"><span class="pill">状态暂不可读</span> '+(s?.stale||st?.reason==='invalid_provider'?'状态不完整':'代理内核未运行或控制器不可达')+issue+'</div>';
     if (!s) return '<div class="item-meta sub-status" id="subSt_' + esc(id) + '"><span class="pill amber">尚未生效</span> 保存并生效后才会拉取这个订阅'+issue+'</div>';
     const pills = [], parts = [];
     parts.push('节点 ' + s.nodes + '（在线 ' + s.alive + '）');
@@ -89,8 +90,8 @@
       parts.push('已用 ' + fmtBytes(used) + ' / ' + fmtBytes(s.total));
       if (left / s.total <= SUB_WARN_LEFT) pills.push(['amber', '流量即将用完']);
     }
-    if (s.expire > 0) {
-      const days = Math.floor((s.expire * 1000 - Date.now()) / 86400000);
+    const days = Number.isSafeInteger(s.expire) && s.expire > 0 && s.expire <= 8640000000000 ? Math.floor((s.expire * 1000 - Date.now()) / 86400000) : null;
+    if (days !== null) {
       parts.push('到期 ' + fmtDay(s.expire));
       if (days < 0) pills.push(['red', '已过期']);
       else if (days <= SUB_WARN_DAYS) pills.push(['amber', days + ' 天后到期']);
@@ -104,7 +105,6 @@
       const used = Math.max(0, (s.upload > 0 ? s.upload : 0) + (s.download > 0 ? s.download : 0));
       bar = '<div class="bar-track sub-bar"><div class="bar-fill' + ((s.total - used) / s.total <= SUB_WARN_LEFT ? ' amber' : '') + '" style="width:' + Math.min(100, Math.round(used / s.total * 100)) + '%;"></div></div>';
     }
-    const days = s.expire > 0 ? Math.floor((s.expire * 1000 - Date.now()) / 86400000) : null;
     const used = Math.max(0, s.upload || 0) + Math.max(0, s.download || 0);
     const pct = Math.round(used * 1000 / s.total) / 10;
     return '<div class="sub-data" id="subSt_' + esc(id) + '">' +
@@ -112,10 +112,11 @@
       '<div class="sourceMeta">' + (s.updated_at ? esc(fmtAt(s.updated_at).slice(5)) + ' 更新' : '尚未更新') + '</div></div>' +
       '<div class="sourceTraffic">' + (s.total > 0 ? '<div class="quantity"><span><span class="mobileLabel">已用 </span>' +
         esc(fmtBytes(used)) + ' / ' + esc(fmtBytes(s.total)) + '</span><b class="' + (pct >= 90 ? 'high' : '') + '">' + pct + '%</b></div>' + bar : '—') + '</div>' +
-      '<div class="sourceExpiry"><div class="dateText">' + (days === null ? '无到期限制' : '<span class="mobileLabel">到期 </span>' + esc(fmtDay(s.expire))) +
-      '</div><div class="sourceMeta ' + (days < 0 ? 'expired' : days <= SUB_WARN_DAYS ? 'high' : '') + '">' +
+      '<div class="sourceExpiry"><div class="dateText">' + (days === null ? (s.expire === 0 ? '无到期限制' : '未提供') : '<span class="mobileLabel">到期 </span>' + esc(fmtDay(s.expire))) +
+      '</div><div class="sourceMeta ' + (days < 0 ? 'expired' : days !== null && days <= SUB_WARN_DAYS ? 'high' : '') + '">' +
       (days === null ? '' : days < 0 ? '已过期' : days === 0 ? '今天到期' : '剩余 ' + days + ' 天') + '</div></div>' +
-      '<div class="sourceMore item-meta">' + pills.map(p => '<span class="pill ' + p[0] + '">' + esc(p[1]) + '</span> ').join('') + esc(parts.join(' · ')) + '</div>'+issue+'</div>';
+      '<div class="sourceMore item-meta">' + pills.map(p => '<span class="pill ' + p[0] + '">' + esc(p[1]) + '</span> ').join('') + esc(parts.join(' · ')) + '</div>'+
+      (s.stale?'<div class="sourceAlert item-meta" role="status">状态不完整 · 上次缓存</div>':'')+issue+'</div>';
   }
   /* v2.4.5: while the routes page is open, re-read the subscription status on its own so the
      numbers (online nodes, traffic, expiry) do not stay frozen from the moment the page loaded.
@@ -173,18 +174,34 @@
   });
   function subRecordRead(st) {
     S.subReadAt = Date.now();
-    if (st && st.available) {
-      for(const s of st.subs||[]){
+    const ok = Array.isArray(st?.subs) && (st.available === true || !!st.incomplete?.length);
+    if (ok) {
+      for(const s of st.subs){
         const old=S.subNotes?.[s.id];
         if(old?.error&&s.updated_at&&s.updated_at!==old.at&&old.at!==undefined)delete S.subNotes[s.id];
       }
+      // Keep earlier numbers visible only as a labelled snapshot. Do not use
+      // them as current evidence in the region picker or health summary.
+      for(const id of st.incomplete||[]){
+        st.subs.push({...S.subStatus?.subs?.find(s=>s.id===id),id,stale:true});
+      }
       S.subStatus = st;
-      subLastOk = S.subReadAt;
+      if(st.available)subLastOk = S.subReadAt;
       subFails = 0;
-    } else subFails++;
+    } else {
+      ++subFails;
+      if (!S.subStatus?.subs?.length) {
+        S.subStatus = st?.reason==='invalid_provider'?st:null;
+        for (const ap of S.draft?.subs || []) {
+          const el = $('subSt_'+ap.id);
+          if (el) el.outerHTML = subLine(ap.id);
+        }
+      }
+    }
     subStale();
-    return !!(st && st.available);
+    return ok;
   }
+  function subInvalidate() { ++subEpoch; subPollBusy = false; }
   function subResetReads() { sourceBaseline=null; checkedProviders = ''; serviceStatus = null; serviceRead = 0; serviceBusy = false; ++serviceEpoch; S.subNotes=null; S.subStatus = null; S.subReadAt = 0; subFails = 0; subLastOk = 0; }
   function subPollStart() { ++subEpoch; subPollBusy = false; subActiveAt = Date.now(); subAuthDead = false; if (!subPoll) subPoll = setInterval(subRefresh, SUB_POLL_MS); }
   function subPollStop() { ++subEpoch; subPollBusy = false; subResetReads(); if (subPoll) { clearInterval(subPoll); subPoll = 0; } }
@@ -1007,7 +1024,7 @@
       (e.to!==now?'历史记录，当前选择已变化或待核实<br>':summarized?'':(e.retry?'DNS 待复查':e.recheck==='site'?'通用检测通过，站点检测未通过':esc(hint||'实际解析路径请在分流查询中核对'))+'<br>')+
       '时间为内核选择的观察记录，不代表实际断网时长。</div></details>';
   }
-  H.switchHistory=h=>['YOUTUBE','NETFLIX','STREAM','AI','HQ_IP'].map(g=>switchDetails(h,g,true)).join('');
+  H.switchHistory=h=>['YOUTUBE','NETFLIX','STREAM','AI','HQ_IP',...(S.saved?.exit_groups||[]).filter(g=>g.fast_recovery).map(g=>'exit:'+g.id)].map(g=>switchDetails(h,g,true)).join('');
   function editMedia(d,k,h,refresh){
     const group=k.toUpperCase(),stale=h?.pins?.[group]==='stale';
     const cfg=d.general.media_exits?.[k], order=[...(cfg?.members||[])];
@@ -1067,7 +1084,7 @@
           update();
         };
         const counts=()=>{
-          const st=S.subStatus, sub=st?.available&&st.subs?.find(x=>'sub:'+x.id===pick.value);
+          const st=S.subStatus, sub=st?.available&&st.subs?.find(x=>!x.stale&&'sub:'+x.id===pick.value);
           for(const opt of region.options){
             const pair=opt.value?sub?.regions?.[opt.value]:sub&&[sub.alive,sub.nodes];
             opt.textContent=(opt.value?mediaRegions[opt.value]:'全部地区')+(pair?' · '+pair.join('/'):'');
@@ -1109,19 +1126,31 @@
   }
 
   // Resolve dependencies in the draft. Never infer a live route from this graph.
-  function affected(d,kind,id){
+  function affected(d,kind,id,links){
     const sub=kind==='sub'&&d.subs.find(a=>a.id===id), hit=new Set(), targets=new Set();
+    const nodes=kind==='node'?(id instanceof Set?id:new Set([id])):null;
+    const match=m=>nodes?m.startsWith('node:')&&nodes.has(m.slice(5)):sub&&(m==='sub:'+id||m.startsWith('sub:'+id+':'));
+    const fronts=new Set();
+    for(const g of d.front_groups||[]){
+      if(!g.members.some(match)&&!(sub?.role==='standard'&&g.fallback==='standard'))continue;
+      fronts.add(g.id);
+      if(links){
+        links.fronts.push(g.label||g.id);
+        if(g.fallback==='reject'&&g.members.every(match))links.last.push(g.label||g.id);
+      }else if(sub)hit.add('前置组 · '+(g.label||g.id));
+    }
     for(const p of d.self_pools){
-      const usesNode=pathNodes(d,p).some(({id:n})=>{
-        const node=d.self_nodes.find(x=>x.id===n), v=node?.via;
+      if(links&&p.auto?.exclude?.some(n=>nodes.has(n)))links.excluded.push(p.label);
+      const usesNode=pathNodes(d,p).some(node=>{
+        const v=node.via;
         const front=p.front_group||(!p.front&&v?.front_group);
-        const group=front&&d.front_groups.find(g=>g.id===front);
-        if(group&&(group.members.some(m=>m===kind+':'+id||m.startsWith(kind+':'+id+':'))||sub&&group.fallback==='standard'))return true;
-        return kind==='node'?id===n:sub&&!p.front_group&&!p.front&&node?.mode==='relay'&&(v?.upstream?v.upstream===id:v?.role?v.role===sub.role:!!v?.region);
+        if(nodes?.has(node.id)||fronts.has(front))return true;
+        return sub&&!front&&!p.front&&node.mode==='relay'&&usesSource(v,sub);
       });
       if(kind==='pool'&&p.id===id||usesNode||sub&&(poolRole(p)===sub.role||p.front==='low_cost'&&sub.role==='standard'||!p.front&&p.mode==='relay'&&(p.via===id||p.via==='role:'+sub.role))){
         targets.add('pool:'+p.id);
-        if(kind!=='pool')hit.add(p.label);
+        if(links)links.pools.push(p.label);
+        else if(kind!=='pool')hit.add(p.label);
       }
     }
     if(sub)targets.add('PROXY');
@@ -1156,6 +1185,16 @@
     });
     return [...hit];
   }
+  function usesSource(v,sub){
+    return v?.upstream?v.upstream===sub.id:v?.role?v.role===sub.role:!!v?.region;
+  }
+  H.nodeImpact=(d,ids)=>{
+    const nodes=new Set(d.self_nodes.filter(n=>ids.some(id=>H.api.sameNode(n.id,id))).map(n=>n.id));
+    const links={fronts:[],pools:[],last:[],excluded:[]};
+    const hits=nodes.size?affected(d,'node',nodes,links):[];
+    return [['无备用前置',links.last],['前置组',links.fronts],['受影响的落地池',links.pools],['可能影响',hits],['自动池排除',links.excluded]]
+      .filter(([,names])=>names.length).map(([key,names])=>key+' · '+names.join('、'));
+  };
   function impact(d,kind,id){
     const items=affected(d,kind,id);
     return items.length?'<details class="field"><summary>可能影响 · '+items.length+'</summary><p class="field-hint">'+esc(items.join('、'))+'<br>DNS 跟随对应出口，单独指定的 DNS 保持原设置。</p></details>':'';
@@ -1369,7 +1408,7 @@
       '<select class="select" id="pathRegion" aria-label="订阅地区" hidden><option value="">不限地区</option>'+pathRegions(d)+'</select><button class="btn sm" id="pathAdd">添加</button></div></div>'+
       H.fieldLabel('pathFail','全部断联时')+'<select class="select" id="pathFail"><option value="reject">拒绝连接</option>'+
       (front?((d.subs.length?'<option value="standard">回落标准前置</option>':'')+'<option value="direct">直接连接落地节点</option>'):'<option value="proxy">回落日常默认</option>')+'</select></div>'+
-      (front?'<label class="check-pill block"><input id="pathFast" type="checkbox"'+(g?.fast_recovery?' checked':'')+'><span>快速恢复</span></label><div class="field-hint">平时保留低频检查，断联后按需复测，切换时重连相关 DNS。</div>':'')+
+      (front||hasCap('exit_recovery')?'<label class="check-pill block"><input id="pathFast" type="checkbox"'+(g?.fast_recovery?' checked':'')+'><span>快速恢复</span></label><div class="field-hint">平时保留低频检查，断联后按需复测，切换时重连相关 DNS。</div>':'')+
       '<div class="field-hint" id="pathHint"></div>',foot,()=>{
        const fail=$('pathFail'),pick=$('pathPick'),region=$('pathRegion');
        fail.value=g?.fallback||(g?.fail_closed===false?'proxy':'reject');
@@ -1399,7 +1438,7 @@
         if(list.some(x=>x!==g&&x.label===label))return toast('名称已存在');
         if(front&&d.self_pools.some(p=>p.front_group===id&&pathNodes(d,p).some(n=>members.includes('node:'+n.id))))return toast('前置节点不能同时作为本池落地');
         const next={id,label,members,...(front?{fallback:fail.value}:{fail_closed:fail.value==='reject'})};
-        if(front&&$('pathFast').checked)next.fast_recovery=true;
+        if($('pathFast')?.checked)next.fast_recovery=true;
         if(g)list[list.indexOf(g)]=next;else list.push(next);
         if(services)services(target);closeModal();render();
        };
@@ -2538,8 +2577,12 @@
     const roles = (S.enums && S.enums.roles) || Object.keys(ROLE_ZH);
     const refs=[...(d.front_groups||[]),...(d.exit_groups||[]),...Object.values(d.general.media_exits||{})];
     const areas=new Set(refs.flatMap(g=>g.members||[]).filter(m=>m.startsWith('sub:'+ap.id+':')).map(m=>m.split(':')[2]));
-    for(const n of d.self_nodes)if(n.via?.upstream===ap.id&&n.via.region)areas.add(n.via.region);
-    const areaNote=areas.size?'<p id="replacementAreas" class="field-hint" hidden>更换前请确认新订阅包含以下地区 · '+esc([...areas].join(' / '))+'</p>':'';
+    for(const n of d.self_nodes)if(n.via?.region&&usesSource(n.via,ap))areas.add(n.via.region);
+    for(const [key,t] of Object.entries(d.service_routes))if(media[t]&&!off(d,key))areas.add(t.slice(6));
+    const fixed=d.self_nodes.filter(n=>n.via?.upstream===ap.id).map(n=>n.label);
+    const areaNote='<div id="replacementAreas" class="field-hint" hidden>请核对固定选择和地区'+
+      (areas.size?'<br>更换前请确认新订阅包含以下地区 · '+esc([...areas].join(' / ')):'')+
+      (fixed.length?'<br>固定 · '+esc(fixed.join('、')):'')+'</div>';
     openModal('编辑上游订阅',impact(d,'sub',ap.id)+areaNote+
       H.fieldLabel('apLabel', '显示名称') + '<input class="input" id="apLabel" value="' + esc(ap.label !== ap.id ? ap.label : '') + '" maxlength="32"></div>' +
       H.fieldLabel('apRole', '角色') + '<select class="select" id="apRole">' + roles.map(r =>
@@ -2551,7 +2594,7 @@
         $('apUrl').oninput=()=>{
           const hint=$('modalBody').querySelector('details');
           if(hint&&$('apUrl').value)hint.open=true;
-          if(areas.size)$('replacementAreas').hidden=!$('apUrl').value.trim();
+          $('replacementAreas').hidden=!$('apUrl').value.trim();
         };
         H.onClick('apEditSave', async () => {
           const url = $('apUrl').value.trim(), label = $('apLabel').value.trim() || ap.id, role = $('apRole').value;
@@ -2605,5 +2648,5 @@
   }
 
 
-  Object.assign(H, { ruleTargetText, mountServices, renderRoutes, subRecordRead, subResetReads, subPollStart, subPollStop });
+  Object.assign(H, { ruleTargetText, mountServices, renderRoutes, subRefresh, subInvalidate, subRecordRead, subResetReads, subPollStart, subPollStop });
 })();
