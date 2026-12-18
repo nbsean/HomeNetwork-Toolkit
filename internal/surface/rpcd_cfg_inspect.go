@@ -148,7 +148,9 @@ func inspectPlan(plan map[string]any) map[string]any {
 			compiler.AttachRuleHits(res.Doc, rows, runtime.ReviewRules([]byte(body)))
 		}
 	}
-	return map[string]any{"sources": compiler.SourceMatches(res.Doc), "inspection": rows, "partial": partial, "low_memory": low}
+	sources := compiler.SourceMatches(res.Doc)
+	compiler.SuggestTidy(res.Doc, rows, sources, low || ctx.Err() != nil)
+	return map[string]any{"sources": sources, "inspection": rows, "partial": partial, "low_memory": low}
 }
 
 func inspectionReader(ctx context.Context) (bool, compiler.CacheReader, compiler.GeoStream) {
@@ -301,10 +303,13 @@ func runNetworkReview(p map[string]any) map[string]any {
 						health["incident"] = map[string]any{"age": age, "result": st.Watch.Incident}
 					}
 				}
-				if traffic && len(st.Events) > 0 {
+				if len(st.Fronts) > 0 {
+					health["front_checks"] = st.Fronts
+				}
+				if traffic && (len(st.Events) > 0 || len(st.Fronts) > 0) {
 					reads := 0
 					packets := map[string]runtime.DatagramActivity{}
-					health["traffic"] = runtime.RecoveryTraffic(&idx, st.Events, time.Now().Unix(), func() []byte {
+					health["traffic"] = runtime.RecoveryTraffic(&idx, st.Events, health, time.Now().Unix(), func() []byte {
 						if reads > 0 {
 							time.Sleep(200 * time.Millisecond)
 						}
@@ -323,9 +328,6 @@ func runNetworkReview(p map[string]any) map[string]any {
 					if len(packets) > 0 {
 						health["datagrams"] = packets
 					}
-				}
-				if len(st.Fronts) > 0 {
-					health["front_checks"] = st.Fronts
 				}
 			}
 		}

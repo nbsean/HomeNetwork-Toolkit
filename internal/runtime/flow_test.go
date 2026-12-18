@@ -29,6 +29,7 @@ func TestFlowEvidence(t *testing.T) {
 		{"peer-pin", "", 0}, {"front-pin", "", 0}, {"front-reject", "", 0}, {"pool-pin", "", 0}, {"disabled", "", 0},
 		{"defer", "", 0}, {"pressure", "", 0}, {"drop", "", 0}, {"inner", "", 0}, {"udp", "", 0}, {"foreign", "", 0},
 		{"large", "", 0}, {"incomplete", "", 0}, {"fast-front", "", 0}, {"smart", "", 0}, {"reorder", "", 0}, {"rollback", "", 0},
+		{"missed", "", 0}, {"replay", "stalled", 0}, {"duplicate-id", "", 0}, {"foreign-front", "", 0},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			idx, cfg := dependencyFixture()
@@ -42,6 +43,12 @@ func TestFlowEvidence(t *testing.T) {
 			if tc.mode == "fast-front" {
 				idx.FastFronts = idx.RecoveryFronts
 			}
+			if tc.mode == "foreign-front" {
+				idx.Nodes["X~other"] = "x"
+				if dnsMember(&idx, []string{"X~other", "P", "A"}) != "" {
+					t.Fatal("reused DNS confirmation from a different first hop")
+				}
+			}
 			events := map[string]MediaEvent{"AI": {To: "pool:pool", At: 20}, "HQ_IP": {To: "pool:pool", At: 20}}
 			if tc.mode == "old-flow" {
 				events["AI"] = MediaEvent{To: "pool:pool", At: 33}
@@ -50,7 +57,7 @@ func TestFlowEvidence(t *testing.T) {
 			permit := tc.mode != "pressure"
 			watch := FlowWatch{Ready: func() bool { return permit }}
 			var now int64
-			var tick, probes, snapshots int
+			var tick, probes, snapshots, checks int
 			read := func(path string) []byte {
 				switch path {
 				case "/proxies/A", "/proxies/H":
@@ -76,7 +83,7 @@ func TestFlowEvidence(t *testing.T) {
 						up *= 1024
 					case "receiving":
 						down += tick
-					case "single", "two", "rotating", "rotating-good", "rotating-old":
+					case "single", "two", "duplicate-id", "rotating", "rotating-good", "rotating-old":
 						down = 0
 					case "reset":
 						if tick == 2 {
@@ -91,6 +98,14 @@ func TestFlowEvidence(t *testing.T) {
 					}
 					x := flowJSON("private-id", "A", up, down)
 					switch tc.mode {
+					case "duplicate-id":
+						x += "," + x
+					case "foreign-front":
+						x = strings.Replace(x, `"X"`, `"X~other"`, 1)
+					case "missed":
+						if tick == 1 {
+							return nil
+						}
 					case "rotating", "rotating-good", "rotating-old":
 						x = flowJSON(fmt.Sprint("s", tick), "A", 120, 0) + "," + flowJSON(fmt.Sprint("t", tick), "A", 64, 0)
 						if tc.mode != "rotating-old" {
@@ -115,6 +130,7 @@ func TestFlowEvidence(t *testing.T) {
 					}
 					return []byte(`{"connections":[` + x + `]}`)
 				case "/proxies/P":
+					checks++
 					sel, pin, all := "X", "", `["X","Y"]`
 					if tc.mode == "pool-pin" {
 						pin = "X"
@@ -144,7 +160,7 @@ func TestFlowEvidence(t *testing.T) {
 					if tc.mode == "old-failure" {
 						at = 99
 					}
-					if tc.mode == "no-failure" || tc.mode == "rotating-good" {
+					if tc.mode == "no-failure" || tc.mode == "rotating-good" || tc.mode == "replay" {
 						ms = 23
 					}
 					return []byte("{" + probeSnapshot(time.Unix(at, 0), ms, url) + "}")
@@ -187,6 +203,13 @@ func TestFlowEvidence(t *testing.T) {
 			}
 			if probes != tc.probes || snapshots > 3 || len(budget) != 0 || events["AI"].To != "pool:pool" {
 				t.Fatal(probes, snapshots, events, budget)
+			}
+			if tc.mode == "replay" {
+				tick--
+				ObserveMedia(idx, &watch, false, cfg, events, budget, now, read, nil)
+			}
+			if (tc.mode == "replay" && checks != 1 || tc.mode == "foreign-front" && checks != 0) || probes != tc.probes {
+				t.Fatal("redundant validation", checks, probes)
 			}
 			if x := watch.Paths["AI"].Signal; tc.mode != "shared" && x != tc.signal {
 				t.Fatal("signal", x, watch)
@@ -403,12 +426,14 @@ func TestFlowRoutes(t *testing.T) {
 
 func TestServicePathSocket(t *testing.T) {
 	idx, _ := dependencyFixture()
+	idx.Fronts = map[string]string{"X": "private"}
+	idx.Paths = map[string]map[string]string{"private": {"private": "front:f"}}
 	now := time.Now()
 	b := fmt.Sprintf(`{"connections":[{"metadata":{"network":"tcp","host":"example.org","sourceIP":"127.0.0.1","sourcePort":"2222"},"start":%q,"chains":["X","P","A"]}]}`, now.UTC().Format(time.RFC3339Nano))
 	lookup := func(raw string, at time.Time) map[string]string {
 		return ServicePath(&idx, []byte(raw), at, "example.org", "127.0.0.1", "2222")
 	}
-	if m := lookup(b, now); m["target"] != "AI" || m["pool"] != "pool" {
+	if m := lookup(b, now); m["target"] != "AI" || m["pool"] != "pool" || m["front"] != "front:f" {
 		t.Fatal(m)
 	}
 	for _, s := range []string{strings.Replace(b, "2222", "2223", 1), strings.Replace(b, "tcp", "udp", 1), strings.Replace(b, "example.org", "example.net", 1), strings.Replace(b, "127.0.0.1", "127.0.0.2", 1), b + strings.Repeat(" ", 32<<10)} {

@@ -47,6 +47,15 @@ func VisitInspectionCache(path string, limit int, visit func(io.Reader) bool) bo
 }
 
 func openRuleCache(path string, limit int) (*os.File, os.FileInfo) {
+	f, info := openCacheSource(path)
+	if f != nil && info.Size() > int64(limit) {
+		f.Close()
+		return nil, nil
+	}
+	return f, info
+}
+
+func openCacheSource(path string) (*os.File, os.FileInfo) {
 	if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() {
 		return nil, nil
 	}
@@ -55,7 +64,7 @@ func openRuleCache(path string, limit int) (*os.File, os.FileInfo) {
 		return nil, nil
 	}
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > int64(limit) {
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
 		f.Close()
 		return nil, nil
 	}
@@ -72,14 +81,20 @@ func CopyRuleCache(path, dst string, limit int) int {
 	return n
 }
 
+// ErrCacheBudget identifies a real, nonempty file before any bytes are copied.
+var ErrCacheBudget = errors.New("rule backup budget exceeded")
+
 // BackupRuleCache preserves write errors for the rollback summary. A missing
 // or ineligible input is not a failed write. Never forward raw errors to RPC.
 func BackupRuleCache(path, dst string, limit int) (int, error) {
-	src, info := openRuleCache(path, limit)
+	src, info := openCacheSource(path)
 	if src == nil {
 		return 0, os.ErrInvalid
 	}
 	defer src.Close()
+	if info.Size() > int64(limit) {
+		return 0, ErrCacheBudget
+	}
 	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return 0, err

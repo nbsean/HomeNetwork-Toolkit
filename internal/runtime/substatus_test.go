@@ -106,3 +106,19 @@ func TestRegionalStatus(t *testing.T) {
 		t.Fatal("unrequested statistics")
 	}
 }
+
+func TestUnknownSubscriptionHealth(t *testing.T) {
+	for _, tc := range []struct {
+		records        string
+		alive, unknown int
+	}{
+		{`{},{"alive":null},{"alive":"true"}`, 0, 3},
+		{`{"alive":false},{"alive":false}`, 0, 0},
+		{`{"alive":true},{"alive":false},{}`, 1, 1},
+	} {
+		rows, incomplete, ok := RegionalStatus(`{"providers":{"sub_a":{"proxies":[` + tc.records + `]}}}`)
+		if !ok || len(incomplete) != 0 || len(rows) != 1 || rows[0].Alive != tc.alive || rows[0].Unknown != tc.unknown {
+			t.Fatal(tc, rows)
+		}
+	}
+}

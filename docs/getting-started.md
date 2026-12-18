@@ -29,7 +29,7 @@ curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetw
 # 1. 预演：确认解析出的版本、架构与下载清单
 sh install-openwrt.sh --dry-run
 
-# 2. 正式安装（可选：--version v4.9.0 / --proxy openclash / --no-luci）
+# 2. 正式安装（可选：--version v4.10.0 / --proxy openclash / --no-luci）
 # 若路由器直连 GitHub 不通且本机已运行 OpenClash，脚本会自动回退走本机代理端口（支持 UCI 认证）
 sh install-openwrt.sh
 ```
@@ -93,7 +93,11 @@ sh install-openwrt.sh --check-rollback "$BACKUP" "$BACKUP_SUM"
 sh install-openwrt.sh --check-rollback "$RECOVERY" "$RESUME_SUM"
 ```
 
-检查全程离线，仅在临时目录写入核验数据。它会核对目录权限、清单、旧包及其架构、配置归档与当前设置，逐项显示程序版本是否一致。缺包、摘要不符、配置或凭据变化、事务未完成均会返回非零状态。成功只表示恢复材料通过这些检查，仍需人工核对依赖及版本兼容性。检查不会安装、降级、恢复文件或改变续装进度。
+检查全程离线，仅在临时目录写入核验数据。它会核对目录权限、清单、旧包及其架构、配置归档与当前设置，双向比对已装组件和备份清单。同版本还会核对文件、链接和维护脚本。检查结果会标出备份后增减的组件、混用版本的恢复包和无法确认的安装状态。缺包、摘要不符、配置或凭据变化、事务未完成均会返回非零状态。成功只表示恢复材料通过这些检查，仍需人工核对依赖及版本兼容性。检查不会安装、降级、恢复文件或改变续装进度。
+
+每个包开始校验时都会重新检查可用内存。低于 24 MiB 时停止，达到 24 MiB 但不足 25 MiB 时逐文件读取。达到 25 MiB 且工具支持完整分块读取和所需的归档清单格式时，先列出恢复包内容，再顺序读取一次文件数据，逐个核对 SHA-256。大程序按 8 KiB 分块处理，不在内存中展开整个安装包。工具不支持时沿用逐文件读取。校验失败直接停止，不会改用另一种方式跳过错误。
+
+回退路由器程序前，如有中断的 VPS 节点操作，请先用当前版本在对应 VPS 上[完成恢复](./vps-nodes.md#操作中断后怎么办)。本机的离线检查不会连接 VPS。
 
 旧版程序可能无法读取带有新字段的配置。例如，v4.7.0 不能读取自定义出口组的 `fast_recovery` 字段，即使值为 `false` 也会提示风险。回退前另外保存升级后新增或修改的内容，确保使用相互匹配的程序、配置和凭据。不要直接用旧程序覆盖正在使用的新配置。
 
@@ -113,7 +117,7 @@ sh install-openwrt.sh --check-rollback "$RECOVERY" "$RESUME_SUM"
 (
   set -eu
   ARCH=aarch64_cortex-a53
-  set -- "homenet_4.9.0-1_${ARCH}.ipk" homenet-web_4.9.0-1_all.ipk luci-app-homenet_4.9.0-1_all.ipk
+  set -- "homenet_4.10.0-1_${ARCH}.ipk" homenet-web_4.10.0-1_all.ipk luci-app-homenet_4.10.0-1_all.ipk
   for pkg do
     hash=$(awk -v name="$pkg" '$2 == name { n++; h=$1 } END { if (n != 1) exit 1; print h }' sha256sums)
     printf '%s  %s\n' "$hash" "$pkg" | sha256sum -c -
@@ -149,8 +153,12 @@ homenet sync            # 编译意图 → 不变量检查 → 生成暂存代�
 homenet apply --generation "$GENERATION_ID"  # 先将上一步输出的代际编号赋给 GENERATION_ID
 # 以下命令按需分别使用
 homenet rollback --dry-run  # 预演回滚，确认后去掉 --dry-run 才会执行
-homenet tidy                # 只预览规则整理，确认后用 homenet tidy --apply 写入，再同步并生效
+homenet tidy --json         # 只预览规则整理，检查 drop_rules、drop_sets 和 kept
 ```
+
+整理按实际顺序核对出口和 DNS。Web 体检与命令行使用同一套移除建议，停用项、多处引用和手动指定 DNS 的规则默认保留。手动 DNS 即使恰好等于当前出口也会保留，避免以后调整出口时改变原意。仅名称相似或来源不明的规则集也会保留。内存不足时只删除确认等效的重复规则，缺少缓存时不据此删除规则集。公开规则集链接可移出凭据库，与订阅或面板共用的凭据会保留。
+
+命令行报告中 `index` 从 0 开始，页面上的规则编号从 1 开始。核对预览后执行 `homenet tidy --apply`，此时会重新检查当前配置，暂不改变运行线路。若期间修改过配置或更新过规则，请先重新预览。运行 `homenet sync`，将它输出的代际编号赋给 `GENERATION_ID`，再执行 `homenet apply --generation "$GENERATION_ID"`。若需同步清理凭据，配置与凭据会一起提交。
 
 仅修改订阅或规则时，系统优先尝试热重载。若提示需要重启，请安排维护窗口，确认可以短暂断网后再给 `apply` 加 `--window`。若显示已回滚但连接仍不通，请检查节点及 DNS，详见[故障排查](./troubleshooting.md)。
 

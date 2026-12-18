@@ -65,6 +65,7 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 	smart := map[string]bool{}
 	poolAt := map[string]int64{}
 	selected := map[string]string{}
+	var pending map[string]bool
 	for name, id := range idx.Nodes {
 		a, ok := body.Proxies[name]
 		if !ok {
@@ -99,15 +100,19 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 	}
 	for group, id := range idx.Pools {
 		a, ok := body.Proxies[group]
-		if !ok {
+		if !ok || !poolMatches(&idx, group, &a) {
+			if pending == nil {
+				pending = map[string]bool{}
+			}
+			// A missing member list is not proof of a configuration change.
+			pending[id] = a.All != nil
 			continue
 		}
 		groups[id] = group
-		matched := poolMatches(&idx, group, &a)
-		if matched && strings.EqualFold(a.Type, "smart") {
+		if strings.EqualFold(a.Type, "smart") {
 			smart[id] = true
 		}
-		if a.Alive != nil && matched {
+		if a.Alive != nil {
 			pools[id] = *a.Alive
 			if at := a.checkedAt(); at > 0 {
 				poolAt[id] = at
@@ -121,22 +126,37 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 				}
 			}
 		}
-		if now := idx.Nodes[a.Now]; now != "" && slices.Contains(idx.Members[id], now) {
+		if now := idx.Nodes[a.Now]; now != "" && slices.Contains(a.All, a.Now) {
 			selected[id] = now
 		}
 	}
 	pins, blocked, media := reviewTargets(&idx, body.Proxies)
-	return map[string]any{"pins": pins, "smart_pools": smart, "pool_health": pools, "pool_at": poolAt, "paths": pathSelections(idx, body.Proxies), "blocked": blocked, "per_pool": variants, "nodes": nodes, "selected": selected, "groups": groups, "media": media}
+	h := map[string]any{"pins": pins, "smart_pools": smart, "pool_health": pools, "pool_at": poolAt, "paths": pathSelections(idx, body.Proxies, pins), "blocked": blocked, "per_pool": variants, "nodes": nodes, "selected": selected, "groups": groups, "media": media}
+	if pending != nil {
+		h["pool_pending"] = pending
+	}
+	return h
 }
 
 // Only return the selected member if it is in both the declared path
 // and the live group. Never return arbitrary controller names or addresses.
-func pathSelections(idx compiler.ReviewIndex, proxies map[string]proxyStats) map[string]string {
+func pathSelections(idx compiler.ReviewIndex, proxies map[string]proxyStats, pins map[string]string) map[string]string {
 	out := map[string]string{}
 	for name, refs := range idx.Paths {
 		live, ok := proxies[name]
 		if !ok || live.Now == "" || !slices.Contains(live.All, live.Now) {
 			continue
+		}
+		if order := idx.FastFronts[name]; len(order) != 0 {
+			if !live.selectedFallback() || !slices.Equal(order, live.All) {
+				continue
+			}
+			if live.Fixed != "" {
+				pins[refs[name]] = "fixed"
+				if !slices.Contains(order, live.Fixed) {
+					pins[refs[name]] = "stale"
+				}
+			}
 		}
 		if ref := refs[live.Now]; ref != "" && live.Now != name {
 			out[refs[name]] = ref
@@ -182,11 +202,18 @@ func poolMatches(idx *compiler.ReviewIndex, name string, p *proxyStats) bool {
 	}
 	for i, member := range p.All {
 		n := idx.Nodes[member]
-		if n == "" || n != idx.Members[id][i] || idx.Variants[id] != nil && idx.Variants[id][n] != member {
+		if n == "" || n != idx.Members[id][i] || !poolVariant(idx, id, n, member) {
 			return false
 		}
 	}
 	return true
+}
+
+func poolVariant(idx *compiler.ReviewIndex, id, node, name string) bool {
+	if idx.Variants[id] != nil {
+		return idx.Variants[id][node] == name
+	}
+	return !strings.Contains(name, "~")
 }
 
 // Read the pin, guard and selected path from the same controller row.
@@ -231,11 +258,11 @@ func reviewTargets(idx *compiler.ReviewIndex, proxies map[string]proxyStats) (ma
 		var path []string
 		for range 10 {
 			a, ok := proxies[name]
-			if !ok {
+			if !ok || idx.Pools[name] != "" && !poolMatches(idx, name, &a) {
 				break
 			}
 			next := a.Now
-			if strings.EqualFold(a.Type, "smart") && len(a.All) > 0 && next != "REJECT" && next != "DIRECT" && !slices.Contains(a.All, next) && (idx.Subscriptions[name] != "" || poolMatches(idx, name, &a) && smartMarker(&a)) {
+			if strings.EqualFold(a.Type, "smart") && len(a.All) > 0 && next != "REJECT" && next != "DIRECT" && !slices.Contains(a.All, next) && (idx.Subscriptions[name] != "" || idx.Pools[name] != "" && smartMarker(&a)) {
 				out[target] = append(path, "SMART")
 				break
 			}
@@ -311,6 +338,7 @@ func reviewLive(idx *compiler.ReviewIndex, q string, b []byte, start time.Time, 
 	type match struct {
 		path          dnsPath
 		rule, service string
+		front         string
 	}
 	count := 0
 	var chosen match
@@ -333,6 +361,11 @@ func reviewLive(idx *compiler.ReviewIndex, q string, b []byte, start time.Time, 
 			continue
 		}
 		m := match{path: redactedPath(idx, c.Chains)}
+		if !start.IsZero() {
+			// Only the associated selector, never an inferred live first hop.
+			group := idx.Fronts[c.Chains[0]]
+			m.front = idx.Paths[group][group]
+		}
 		switch c.Rule {
 		case "Domain", "DomainSuffix", "DomainKeyword", "IPCIDR", "IPCIDR6", "RuleSet", "GeoIP", "GeoSite", "Match":
 			m.rule = c.Rule
@@ -351,7 +384,7 @@ func reviewLive(idx *compiler.ReviewIndex, q string, b []byte, start time.Time, 
 		result["mixed"] = true
 	} else if count > 0 {
 		path := map[string]string{"exit": chosen.path.Exit, "target": chosen.path.Group, "pool": chosen.path.Pool,
-			"node": chosen.path.Node, "service": chosen.service, "rule": chosen.rule}
+			"node": chosen.path.Node, "service": chosen.service, "rule": chosen.rule, "front": chosen.front}
 		for key, v := range path {
 			if v == "" {
 				delete(path, key)

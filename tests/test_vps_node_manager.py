@@ -16,8 +16,11 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 from helpers.route_fixture import route_path
 
@@ -29,6 +32,7 @@ SCRIPT = os.path.join(ROOT, "vps", "node-manager.sh")
 class TestNodeManager(unittest.TestCase):
     def setUp(self) -> None:
         self.r = tempfile.mkdtemp()
+        self.script = SCRIPT
         self.node_env = dict(os.environ, HOMENET_DEPLOY_ROOT=self.r, HOMENET_NODES_FAKE="1",
                              PATH=route_path(self.r))
 
@@ -36,7 +40,7 @@ class TestNodeManager(unittest.TestCase):
         shutil.rmtree(self.r, ignore_errors=True)
 
     def nm(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["sh", SCRIPT, *args], env=self.node_env, capture_output=True, text=True, timeout=60)
+        return subprocess.run(["sh", self.script, *args], env=self.node_env, capture_output=True, text=True, timeout=60)
 
     def ok(self, *args: str) -> str:
         p = self.nm(*args)
@@ -376,19 +380,98 @@ class TestNodeManager(unittest.TestCase):
         self.assertIn("systemctl start x-ui.service", self.calls())
         self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["nodes"], [])
 
-    def _interrupt(self, hook, *args):
+    def _interrupt(self, hook, *args, scope=""):
         """Kill only a copy of the simulated worker, with no production fault switches."""
-        with open(SCRIPT) as f:
+        with open(self.script) as f:
             src = f.read()
-        self.assertEqual(src.count("\n" + hook + "\n"), 1, hook)
+        start = src.index("\ndef " + scope + "(") if scope else 0
+        end = src.index("\ndef ", start + 1) if scope else len(src)
+        body = src[start:end]
+        self.assertEqual(body.count("\n" + hook + "\n"), 1, hook)
         fixture = os.path.join(self.r, "interrupt.sh")
         with open(fixture, "w") as f:
             last = hook.splitlines()[-1]
             indent = " " * (len(last) - len(last.lstrip()))
-            f.write(src.replace("\n" + hook + "\n", "\n" + hook + "\n" + indent
-                                + "os.kill(os.getpid(), signal.SIGKILL)\n"))
+            f.write(src[:start] + body.replace("\n" + hook + "\n", "\n" + hook + "\n" + indent
+                                              + "os.kill(os.getpid(), signal.SIGKILL)\n") + src[end:])
         p = subprocess.run(["sh", fixture, *args], env=self.node_env, capture_output=True, text=True, timeout=20)
         self.assertEqual(p.returncode, -9, p.stderr + p.stdout)
+
+    def _fail_sync(self, rel, *args):
+        # Inject an I/O failure only into the private simulated worker.
+        script = Path(self.r, "fail-sync.sh")
+        marker = "def sync_dir(d):"
+        src = Path(SCRIPT).read_text()
+        self.assertEqual(src.count(marker), 1)
+        script.write_text(src.replace(marker, """
+real_sync = os.fsync
+def fail_sync(fd):
+    if os.readlink("/proc/self/fd/" + str(fd)) == ROOT + %r:
+        raise OSError("simulated sync failure")
+    real_sync(fd)
+os.fsync = fail_sync
+""" % rel + marker))
+        self.script = str(script)
+        try:
+            p = self.nm(*args)
+        finally:
+            self.script = SCRIPT
+        self.assertEqual(p.returncode, 6)
+        self.assertIn("retry list", p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
+        doc = self.jload("etc/homenet-nodes/nodes.json")
+        self.assertEqual((doc["version"], doc["owner_change"]["phase"]), (2, "publish"))
+        return doc
+
+    def test_edit_export_barriers_preserve_committed_record(self) -> None:
+        self.reality(port="30331")
+        args = ("list", "--vps-id", "29")
+        journal = self._fail_sync("/etc/homenet-export/nodes.v1.json.tmp", "edit", "--vps-id", "29",
+                                  "--name", "r1", "--port", "30332")
+        self.assertEqual(journal["nodes"][0]["port"], 30332)
+        start = len(self.calls())
+        for p in ("/etc/homenet-export/status.v1.json.tmp", "/etc/homenet-export", "/etc"):
+            self.assertEqual(self._fail_sync(p, *args), journal)
+        self.ok(*args)
+        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["version"], 1)
+        self.assertNotIn("owner_change", self.jload("etc/homenet-nodes/nodes.json"))
+        export = self.jload("etc/homenet-export/nodes.v1.json")
+        self.assertEqual(export["nodes"][0]["port"], "30332")
+        self.assertEqual(export["nodes_sha256"], self.jload("etc/homenet-export/status.v1.json")["export_sha256"])
+        self.assertFalse(any(x.startswith(("docker rm", "docker start", "docker run")) for x in self.calls()[start:]))
+
+    def test_restored_process_identity_is_shared_only_by_its_own_group(self) -> None:
+        self._third_party()
+        ns = {}
+        # Load definitions only. Stand in for /proc without starting a service.
+        source = Path(SCRIPT).read_text().split("<<'PY'\n", 1)[1].rsplit("\nmain()\nPY", 1)[0]
+        with patch.object(sys, "argv", ["test", self.r]):
+            exec(compile(source, SCRIPT, "exec"), ns)
+        nodes, groups = ns["owners"]()
+        owner = groups["g0123456789"]
+        owner.update(type="process", argv=["xray", "run"], cwd=self.r, id="123")
+        lookup = Mock(side_effect=[456, None])
+        ns.update(FAKE=False, owners=lambda: (nodes, groups), original_pid=lookup,
+                  owner_running=Mock(side_effect=AssertionError("must not use stale PID")))
+        st = {"groups": {}, "nodes": []}
+        for expected in ("running", "stopped"):
+            self.assertEqual([r["state"] for r in ns["status_nodes"](st)], [expected] * 2)
+        self.assertEqual(lookup.call_count, 2)
+        self.assertEqual(owner["id"], "123")  # display never grants authority to stop a new PID
+
+    def test_disable_empty_export_retries_directory_sync(self) -> None:
+        self._third_party()
+        stale = Path(self.r, "etc/homenet-export/nodes.v1.json")
+        stale.write_text("{}")
+        journal = self._fail_sync("/etc/homenet-export", "remove", "--vps-id", "29", "--name", "ex_vr_9443")
+        self.assertFalse(stale.exists())
+        stale.write_text("{}")  # emulate a deletion lost on power failure
+        self.assertEqual(self._fail_sync("/etc/homenet-export", "list", "--vps-id", "29"), journal)
+        self.ok("list", "--vps-id", "29")
+        self.assertFalse(stale.exists())
+        self.assertEqual(self.jload("etc/homenet-export/status.v1.json")["export_sha256"], "empty")
+        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["version"], 1)
+        self.assertEqual(self.calls().count("systemctl stop x-ui.service"), 1)
 
     def test_taken_over_restore_keeps_managed_until_original_ready(self) -> None:
         uid = self._third_party()
@@ -429,13 +512,13 @@ class TestNodeManager(unittest.TestCase):
     def test_takeover_interruption_recovers_saved_owner_after_rediscovery(self) -> None:
         self._third_party()
         self.node_env["HOMENET_NODES_FAKE_BOOT"] = "enabled-runtime"
-        self._interrupt('        stop_owner(grp)', "takeover", "--vps-id", "29", "--name", "ex_vr_9443")
+        self._interrupt('        stop_owner(grp)', "takeover", "--vps-id", "29", "--name", "ex_vr_9443", scope="swap_in")
         path = "etc/homenet-nodes/nodes.json"
         saved = self.jload(path)
         self.assertEqual(saved["owner_change"]["owner"]["unit_boot"], "enabled-runtime")
         self.assertFalse(saved["nodes"])
         os.unlink(os.path.join(self.r, "var/lib/homenet-deploy/discovered-owners.json"))
-        self._interrupt("        retire_managed(g[\"members\"])", "list", "--vps-id", "29")
+        self._interrupt('            retire_managed(g["members"])', "list", "--vps-id", "29")
         self.assertIn("owner_change", self.jload(path))
         self.ok("list", "--vps-id", "29")
         self.assertNotIn("owner_change", self.jload(path))
@@ -448,7 +531,7 @@ class TestNodeManager(unittest.TestCase):
         self.ok("takeover", *args)
         path = "etc/homenet-nodes/nodes.json"
         saved = self.jload(path)
-        self._interrupt("            start_owner(g)", "restore", *args)
+        self._interrupt("        start_owner(g)", "restore", *args, scope="act_restore")
         self.assertTrue(self.jload(path)["owner_change"]["starting"])
         self._interrupt('            tx["reset_boot"] = True\n            save_state(st)', "list", "--vps-id", "29")
         self.assertIn("owner_change", self.jload(path))
@@ -519,6 +602,56 @@ class TestNodeManager(unittest.TestCase):
         self.ok("restore", "--vps-id", "29", "--name", "ex_vr_9443")
         self.assertIn("systemctl enable x-ui.service", self.calls())
 
+    def test_standalone_disable_interrupted_during_stop_and_recovery(self) -> None:
+        self._third_party()
+        self.reality("other", port="30331")
+        self.node_env["HOMENET_NODES_FAKE_BOOT"] = "enabled-runtime"
+        path = "etc/homenet-nodes/nodes.json"
+        saved = self.jload(path)
+        start = len(self.calls())
+        self._interrupt("        stop_owner(grp)", "remove", "--vps-id", "29", "--name", "ex_vr_9443", scope="act_remove")
+        self.assertEqual(self.jload(path)["version"], 2)
+        tx = self.jload(path)["owner_change"]
+        self.assertEqual((tx["phase"], tx["owner"]["unit_boot"]), ("disable", "enabled-runtime"))
+        self.assertEqual(self.calls()[-1], "systemctl stop x-ui.service")
+        # Another VPS or a failed health check cannot clear the recovery record.
+        before = len(self.calls())
+        self.assertEqual(self.nm("list", "--vps-id", "30").returncode, 4)
+        self.assertFalse(any(not c.startswith("docker ps ") for c in self.calls()[before:]))
+        self.assertEqual(self._nm_env({"HOMENET_NODES_FAKE_OWNER_DOWN": "1"}, "list", "--vps-id", "29").returncode, 6)
+        self.assertEqual(self.jload(path)["owner_change"], tx)
+        self._interrupt("        start_owner(g)", "list", "--vps-id", "29", scope="undo_change")
+        self.assertEqual(self.calls()[-2:], ["systemctl enable --runtime x-ui.service", "systemctl start x-ui.service"])
+        self.ok("list", "--vps-id", "29")
+        self.assertEqual(self.jload(path), saved)
+        self.assertFalse(any(x.startswith(("docker rm", "docker start", "docker run")) for x in self.calls()[start:]))
+        self.assertEqual([n["name"] for n in self.jload("etc/homenet-export/nodes.v1.json")["nodes"]], ["other"])
+
+    def test_standalone_restore_interrupted_before_and_after_commit(self) -> None:
+        self._third_party()
+        args = ("--vps-id", "29", "--name", "ex_vm_38080")
+        path = "etc/homenet-nodes/nodes.json"
+        self.ok("remove", *args)
+        saved = self.jload(path)
+        self._interrupt("        start_owner(g)", "restore", *args, scope="act_restore")
+        self.assertTrue(self.jload(path)["owner_change"]["starting"])
+        self._interrupt('            tx["reset_boot"] = True\n            save_state(st)', "list", "--vps-id", "29")
+        self.assertEqual(self.calls()[-1], "systemctl stop x-ui.service")
+        self.ok("list", "--vps-id", "29")
+        self.assertEqual(self.jload(path), saved)
+        self.assertIn("systemctl disable x-ui.service", self.calls()[-3:])
+        self.assertTrue(all(n["state"] == "disabled" for n in self.jload("etc/homenet-export/status.v1.json")["nodes"]))
+        # After commit, verification may fail, but recovery must never undo the restore.
+        self._interrupt('    st["owner_change"].update(phase="publish", ports=sorted(before), retire=list(retire))\n    save_state(st)',
+                        "restore", *args)
+        start = len(self.calls())
+        self.assertEqual(self._nm_env({"HOMENET_NODES_FAKE_OWNER_DOWN": "1"}, "list", "--vps-id", "29").returncode, 6)
+        self.assertEqual(self.jload(path)["owner_change"]["phase"], "publish")
+        self.ok("list", "--vps-id", "29")
+        self.assertFalse(self.jload(path)["groups"])
+        self.assertFalse(any(c.startswith(("systemctl stop", "docker rm", "docker run")) for c in self.calls()[start:]))
+        self.assertFalse(any(n["state"] == "disabled" for n in self.jload("etc/homenet-export/status.v1.json")["nodes"]))
+
     def test_restore_keeps_the_original_boot_setting(self) -> None:
         for mode in ("disabled", "static", "enabled-runtime"):
             with self.subTest(mode=mode):
@@ -539,8 +672,9 @@ class TestNodeManager(unittest.TestCase):
         self.node_env["HOMENET_NODES_FAKE_FAIL"] = "systemctl stop"
         p = self.nm("remove", "--vps-id", "29", "--name", "ex_vr_9443")
         self.assertNotEqual(p.returncode, 0)
-        self.assertEqual(self.calls()[-3:], ["systemctl disable x-ui.service", "systemctl stop x-ui.service",
-                                             "systemctl enable x-ui.service"])
+        self.assertEqual(self.calls()[-4:], ["systemctl disable x-ui.service", "systemctl stop x-ui.service",
+                                             "systemctl enable x-ui.service", "systemctl start x-ui.service"])
+        self.assertNotIn("owner_change", self.jload("etc/homenet-nodes/nodes.json"))
         self.assertNotIn("removed ex_vr_9443", p.stdout)
 
     def test_unknown_boot_setting_does_not_stop_owner(self) -> None:
@@ -562,8 +696,8 @@ class TestNodeManager(unittest.TestCase):
         self.node_env["HOMENET_NODES_FAKE_FAIL"] = "docker start"
         p = self.nm("restore", "--vps-id", "29", "--name", "ex_vm_38080")
         self.assertNotEqual(p.returncode, 0)
-        self.assertEqual(self.calls()[-3:], ["docker update --restart on-failure:4 guest",
-                                             "docker start guest", "docker update --restart no guest"])
+        self.assertEqual(self.calls()[-4:], ["docker update --restart on-failure:4 guest", "docker start guest",
+                                             "docker stop guest", "docker update --restart no guest"])
         self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["groups"]["g0123456789"]["state"], "disabled")
         self.node_env.pop("HOMENET_NODES_FAKE_FAIL")
         self.ok("restore", "--vps-id", "29", "--name", "ex_vm_38080")
@@ -730,6 +864,90 @@ class TestNodeManager(unittest.TestCase):
         st = self.jload("etc/homenet-nodes/nodes.json")["nodes"][0]
         self.assertEqual(st["pin"], pin)
         self.assertEqual(self.jload("etc/homenet-export/nodes.v1.json")["nodes"][0]["fingerprint"], pin)
+
+    def test_edit_interrupted_mid_pair_then_again_during_rollback(self) -> None:
+        self.ok("add", "--vps-id", "29", "--proto", "hysteria2", "--name", "h1", "--region", "US", "--port", "31440")
+        self.reality("other", port="31441")
+        d = Path(self.r) / "etc/homenet-nodes/h1"
+        state = d.parent / "nodes.json"
+        saved = state.read_bytes()
+        files = {f: (d / f).read_bytes() for f in ("config.json", "tls.crt", "tls.key")}
+        exp = self.jload("etc/homenet-export/nodes.v1.json")
+        self._interrupt('            atomic_write(f, tag + "\\n", 0o600)', "edit", "--vps-id", "29", "--name", "h1",
+                        "--rotate", "yes", scope="self_signed")
+        self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(state.parent.stat().st_mode), 0o700)
+        self.assertNotEqual((d / "tls.key").read_bytes(), files["tls.key"])
+        self.assertEqual((d / "tls.crt").read_bytes(), files["tls.crt"])
+        self.assertEqual(self.jload("etc/homenet-export/nodes.v1.json"), exp)
+        recovery = state.read_bytes()
+        bad = json.loads(recovery)
+        bad["owner_change"]["files"]["tls.key"] = "AA=="
+        state.write_text(json.dumps(bad))
+        runs = self._runs("h1")
+        self.assertIn("incomplete edit recovery data", self.nm("list", "--vps-id", "29").stderr)
+        self.assertEqual(self._runs("h1"), runs)
+        self.assertEqual(json.loads(state.read_bytes()), bad)
+        state.write_bytes(recovery)
+        self._interrupt("            atomic_write(path, saved[name], durable=True)", "list", "--vps-id", "29")
+        self.assertIn("owner_change", json.loads(state.read_bytes()))
+        fail = self._nm_env({"HOMENET_NODES_FAKE_FAIL": "docker run"}, "list", "--vps-id", "29")
+        self.assertIn("retry recovery", fail.stderr)
+        self.assertIn("owner_change", json.loads(state.read_bytes()))
+        out = self.ok("list", "--vps-id", "29")
+        self.assertEqual(saved, state.read_bytes())
+        for name, content in files.items():
+            self.assertEqual((d / name).read_bytes(), content)
+        self.assertEqual(self._runs("other"), 1)
+        self.assertFalse(any(d.glob("*.tmp")))
+        self.assertEqual(self.jload("etc/homenet-export/nodes.v1.json")["nodes_sha256"], exp["nodes_sha256"])
+        for data in (out, fail.stdout, fail.stderr, json.dumps(self.jload("etc/homenet-export/status.v1.json"))):
+            self.assertNotIn(files["tls.key"].decode().strip(), data)
+            self.assertNotIn("owner_change", data)
+
+    def test_edit_host_interrupted_before_and_after_commit(self) -> None:
+        # Use real ephemeral keypairs in this fixture. Keep systemd and firewall simulated.
+        self.script = Path(self.r) / "real-certs.sh"
+        src = Path(SCRIPT).read_text()
+        begin = src.index("def self_signed(")
+        self.script.write_text(src[:begin] + src[begin:].replace("    if FAKE:", "    if False:", 1))
+        self.ok("add", "--vps-id", "29", "--method", "host", "--proto", "anytls", "--name", "h1",
+                "--region", "US", "--port", "31442")
+        args = ("--vps-id", "29", "--name", "h1", "--rotate", "yes", "--port", "31443")
+        path = "etc/homenet-nodes/nodes.json"
+        old = self.jload(path)
+        old_exp = self.jload("etc/homenet-export/nodes.v1.json")
+        d = Path(self.r) / "etc/homenet-nodes/h1"
+        files = {f: (d / f).read_bytes() for f in ("config.json", "tls.crt", "tls.key")}
+        self._interrupt('        st["nodes"] = candidate["nodes"]', "edit", *args)
+        self.assertTrue(self.jload(path)["owner_change"]["restart"])
+        self.assertNotEqual((d / "config.json").read_bytes(), files["config.json"])
+        # An unrelated mutation triggers recovery only, never the requested action.
+        result = self.nm("remove", "--vps-id", "29", "--name", "h1")
+        self.assertEqual(result.returncode, 4)
+        self.assertIn("refresh before retrying", result.stderr)
+        self.assertEqual(self.jload(path), old)
+        for name, content in files.items():
+            self.assertEqual((d / name).read_bytes(), content)
+        self.assertEqual(self.jload("etc/homenet-export/nodes.v1.json"), old_exp)
+        self.assertEqual(sum(c.startswith("systemctl restart ") for c in self.calls()), 3)
+        self._interrupt('    st["owner_change"].update(phase="publish", ports=sorted(before), retire=list(retire))\n    save_state(st)',
+                        "edit", *args)
+        st = self.jload(path)
+        self.assertNotIn("files", st["owner_change"])
+        self.assertNotEqual(st["nodes"][0]["pin"], old["nodes"][0]["pin"])
+        self.assertEqual(st["nodes"][0]["port"], 31443)
+        self.ok("list", "--vps-id", "29")
+        self.assertNotIn("owner_change", self.jload(path))
+        def openssl(*args):
+            return subprocess.check_output(["openssl", *args], timeout=10)
+        self.assertEqual(openssl("x509", "-in", d / "tls.crt", "-noout", "-pubkey"),
+                         openssl("pkey", "-in", d / "tls.key", "-pubout"))
+        pin = hashlib.sha256(openssl("x509", "-in", d / "tls.crt", "-outform", "DER")).hexdigest()
+        self.assertEqual(pin, st["nodes"][0]["pin"])
+        n = self.jload("etc/homenet-export/nodes.v1.json")["nodes"][0]
+        self.assertEqual((n["ca_sha256"], n["port"]), (st["nodes"][0]["pin"], "31443"))
+        self.assertEqual(sum(c.startswith("systemctl restart ") for c in self.calls()), 4)
 
     def test_edit_export_failure_touches_nothing(self) -> None:
         self.ok("add", "--vps-id", "29", "--proto", "anytls", "--name", "e2", "--region", "US", "--port", "31004")

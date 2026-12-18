@@ -138,7 +138,7 @@ func checkService(ctx context.Context, ep policy.Endpoints, key string, paths co
 		if h == nil {
 			return nil
 		}
-		return map[string]any{"media": h["media"], "pins": h["pins"], "paths": h["paths"], "pool_health": h["pool_health"], "pool_at": h["pool_at"], "blocked": h["blocked"]}
+		return map[string]any{"media": h["media"], "pins": h["pins"], "paths": h["paths"], "selected": h["selected"], "pool_health": h["pool_health"], "pool_at": h["pool_at"], "blocked": h["blocked"]}
 	}
 	if detail && traceMemory() {
 		if state, _ := compiler.GenerationState(paths, md); state == "applied" {

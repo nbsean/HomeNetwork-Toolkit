@@ -927,12 +927,12 @@ test('Network recovery separates earlier streams from new traffic without a prob
 });
 
 test('Network review separates saved policy, draft and returning connections without saving', async ({page})=>{
-  await reset(page, {wgDemo:true,guard:true});
+  await reset(page, {wgDemo:true,guard:true,pendingHealth:true});
   await login(page);
   const calls=homenetCalls(page);
   await page.click('#networkHealth');
-  await expect(page.locator('#networkReview')).toContainText('62 ms');
-  await expect(page.locator('#networkReview')).toContainText('连续失败 3');
+  await expect(page.locator('#networkReview')).toContainText('有待应用');
+  await expect(page.locator('#networkReview')).not.toContainText(/62 ms|连续失败 3/);
   await expect(page.locator('#networkReview')).toContainText('暂停复核');
   await page.click('#modalCloseBtn');
   await page.click('#routeLookup');
@@ -2120,12 +2120,18 @@ test('Rule inspection previews changes without saving the router', async ({ page
   }
   await page.click('#btnInspect');
   await expect(page.locator('.inspect-pick[value="1"]')).not.toBeChecked();
-  await expect(page.locator('.inspect-pick[value="2"]')).toBeChecked();
+  const off=page.locator('.inspect-pick[value="2"]');
+  await expect(off).not.toBeChecked();
+  await expect(page.locator('#inspectNext')).toBeDisabled();
+  await off.locator('xpath=ancestor::details/summary').click();
+  await off.check();
   await page.click('#inspectNext');
   await expect(page.locator('#inspectSummary')).toContainText('DNS 策略不变');
   await page.click('#modalCloseBtn');
   await expect(page.locator('.rule-row')).toHaveCount(2);
   await page.click('#btnInspect');
+  await off.locator('xpath=ancestor::details/summary').click();
+  await off.check();
   await page.click('#inspectNext');
   await expect(page.locator('#inspectNext')).toHaveText('移入草稿');
   await page.click('#inspectNext');
@@ -3695,6 +3701,26 @@ test('Duplicate public list and memory advice stay separate from route conflicts
  }
 });
 
+test('Rule inspection keeps a DNS-only exception and labels it consistently',async({page})=>{
+ await reset(page,{caps:true});
+ await login(page,{hash:'#/routes'});
+ await openRules(page);
+ await page.click('#btnOrder');await page.click('#orderApply');
+ await page.click('#btnAddRule');
+ await page.fill('#ruleValue','api.example.invalid');
+ await page.selectOption('#ruleTarget','AI');
+ await page.selectOption('#ruleDNSExit','HQ_IP');
+ await page.click('#ruleSave');
+ await page.getByRole('button',{name:'保留顺序并保存'}).click();
+ await openRules(page);
+ await page.click('#btnInspect');
+ const box=page.locator('#modalBody');
+ await expect(box.locator('.inspect-pick')).not.toBeChecked();
+ await expect(box.locator('label.check-pill')).toContainText('DNS 不同');
+ await expect(box).not.toContainText('出口不同');
+ await expect(page.locator('#inspectNext')).toBeDisabled();
+});
+
 test('Conflict explains which exit wins and distinguishes a pinned DNS choice',async({page})=>{
  await reset(page,{caps:true});
  await login(page,{hash:'#/routes'});
@@ -3714,7 +3740,14 @@ test('Conflict explains which exit wins and distinguishes a pinned DNS choice',a
  await page.click('#ruleSave');
  await expect(page.locator('#modalBody')).toContainText('先匹配 Gemini');
  await expect(page.locator('#modalBody')).toContainText('DNS 高质量');
+ await expect(page.locator('#modalBody')).toContainText('出口不同 · DNS 不同');
  await page.getByRole('button',{name:'返回编辑'}).click();
+ await page.selectOption('#ruleTarget','AI');
+ await page.click('#ruleSave');
+ await expect(page.locator('#modalBody')).toContainText('DNS 不同');
+ await expect(page.locator('#modalBody')).not.toContainText('出口不同');
+ await page.getByRole('button',{name:'返回编辑'}).click();
+ await page.selectOption('#ruleTarget','DIRECT');
  await select.selectOption('');
  await expect(select.locator('option:checked')).toContainText('国内解析');
 });

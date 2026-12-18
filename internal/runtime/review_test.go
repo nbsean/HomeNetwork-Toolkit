@@ -60,7 +60,7 @@ func TestControllerReviewBoundaries(t *testing.T) {
 		t.Fatal("unsafe controller response")
 	}
 	idx := compiler.ReviewIndex{Nodes: map[string]string{"private": "n"}, Pools: map[string]string{"pool": "p"}, Members: map[string][]string{"p": {"n"}}}
-	x := ReviewHealth(idx, []byte(`{"proxies":{"private":{"alive":true},"pool":{"now":"private"}}}`))
+	x := ReviewHealth(idx, []byte(`{"proxies":{"private":{"alive":true},"pool":{"now":"private","all":["private"]}}}`))
 	b, _ := json.Marshal(x)
 	if strings.Contains(string(b), "private") || x["selected"].(map[string]string)["p"] != "n" {
 		t.Fatal("bad health mapping")
@@ -134,11 +134,42 @@ func TestDNSObservedAndReconnect(t *testing.T) {
 
 func TestReviewSharedPoolHealth(t *testing.T) {
 	idx := compiler.ReviewIndex{Nodes: map[string]string{"std": "n", "n~low_cost": "n"}, Fronts: map[string]string{"n~low_cost": "cheap"}, Pools: map[string]string{"landing": "p"}, Members: map[string][]string{"p": {"n"}}, Variants: map[string]map[string]string{"p": {"n": "n~low_cost"}}}
-	raw := []byte(`{"proxies":{"std":{"alive":true},"n~low_cost":{"alive":false},"cheap":{"alive":false},"landing":{"now":"n~low_cost"}}}`)
+	raw := []byte(`{"proxies":{"std":{"alive":true},"n~low_cost":{"alive":false},"cheap":{"alive":false},"landing":{"now":"n~low_cost","all":["n~low_cost"]}}}`)
 	x := ReviewHealth(idx, raw)
 	b, _ := json.Marshal(x)
 	if !*x["nodes"].(map[string]health)["n"].Alive || *x["per_pool"].(map[string]map[string]health)["p"]["n"].Alive || strings.Contains(string(b), "~") {
 		t.Fatal("wrong branch health or alias exposed")
+	}
+}
+
+func TestReviewPoolSelectionNeedsAppliedMembers(t *testing.T) {
+	idx := compiler.ReviewIndex{
+		Nodes:    map[string]string{"base": "n", "n~cost": "n", "other": "o"},
+		Pools:    map[string]string{"P": "p", "S": "s"},
+		Members:  map[string][]string{"p": {"n", "o"}, "s": {"n"}},
+		Variants: map[string]map[string]string{"s": {"n": "n~cost"}},
+		Targets:  map[string]string{"Y": "YOUTUBE"},
+	}
+	for _, tc := range []struct{ all, now, choice string }{
+		{`["base","other"]`, "base", "n"},
+		{`["base","other"]`, "n~cost", ""},
+		{`["other","base"]`, "base", ""},
+		{`["n~cost","other"]`, "n~cost", ""},
+		{`["base"]`, "base", ""},
+		{`null`, "base", ""},
+	} {
+		doc := fmt.Sprintf(`{"proxies":{"Y":{"now":"P"},"P":{"all":%s,"now":%q,"alive":true},"S":{"all":["n~cost"],"now":"n~cost"},"base":{"alive":false},"n~cost":{"alive":true}}}`, tc.all, tc.now)
+		h := ReviewHealth(idx, []byte(doc))
+		choices := h["selected"].(map[string]string)
+		if choices["p"] != tc.choice || choices["s"] != "n" || (len(h["media"].(map[string][]string)["YOUTUBE"]) != 0) != (tc.choice != "") {
+			t.Fatal(tc, h)
+		}
+		if tc.all != `["base","other"]` {
+			changed, present := h["pool_pending"].(map[string]bool)["p"]
+			if !present || changed != (tc.all != "null") || h["groups"].(map[string]string)["p"] != "" || h["pool_health"].(map[string]bool)["p"] {
+				t.Fatal(tc, h)
+			}
+		}
 	}
 }
 
@@ -431,7 +462,7 @@ func TestPathSelectionPrivacy(t *testing.T) {
 	idx := compiler.ReviewIndex{Paths: map[string]map[string]string{"hub": {"hub": "front:mygroup", "allowed": "node:a"}}}
 	for _, name := range []string{"allowed", "private.example.invalid", ""} {
 		data := map[string]proxyStats{"hub": {Now: name, All: []string{name}}}
-		sel := pathSelections(idx, data)
+		sel := pathSelections(idx, data, map[string]string{})
 		if name == "allowed" {
 			if sel["front:mygroup"] != "node:a" {
 				t.Fatal("lost allowed selection")
@@ -786,13 +817,75 @@ func TestRecoveryTraffic(t *testing.T) {
 		{cur + strings.Repeat(" ", 256<<10), "", ""},
 	} {
 		calls := 0
-		out := RecoveryTraffic(&idx, events, 110, func() []byte {
+		out := RecoveryTraffic(&idx, events, nil, 110, func() []byte {
 			calls++
 			return []byte(`{"connections":[` + []string{tc.first, tc.next}[calls-1] + `]}`)
 		}, nil)
 		if out["HQ_IP"] != tc.want || len(out) > 1 || tc.first == cur && calls != 1 {
 			t.Fatal(tc.want, out, calls)
 		}
+	}
+}
+
+func TestFrontRecoveryTraffic(t *testing.T) {
+	idx := compiler.ReviewIndex{
+		Nodes:      map[string]string{"N": "n", "A": "a"},
+		Fronts:     map[string]string{"N": "F"},
+		Paths:      map[string]map[string]string{"F": {"F": "front:f", "A": "node:a", "B": "standard"}},
+		FastFronts: map[string][]string{"F": {"A", "B"}},
+		FrontPools: map[string][]string{"F": {"P"}},
+		Pools:      map[string]string{"P": "p"},
+		Members:    map[string][]string{"p": {"n"}},
+	}
+	const core = `{"proxies":{"F":{"type":"Fallback","now":"A","all":["A","B"]},"P":{"all":["N"],"now":"N"}}}`
+	for _, tc := range []struct {
+		mode, old, new, key, want string
+		reads                     int
+	}{
+		{"verified", `"B","F"`, `"A","F"`, "front:f", "both", 2},
+		{"same landing", `"N","P"`, `"N","P"`, "landing:front:f", "both", 2},
+		{"silent", `"N","P"`, `"N","P"`, "", "", 2},
+		{"wrong member", `"A","F"`, `"B","F"`, "", "", 1},
+		{"different pool", `"N","other"`, `"N","other"`, "", "", 1},
+		{"pinned", `"B","F"`, `"A","F"`, "", "", 0},
+		{"reordered", `"B","F"`, `"A","F"`, "", "", 0},
+		{"stale", `"B","F"`, `"A","F"`, "", "", 0},
+		{"initial", `"B","F"`, `"A","F"`, "", "", 0},
+		{"low memory", `"B","F"`, `"A","F"`, "", "", 1},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			doc := core
+			e := MediaEvent{At: 100, From: "standard", To: "node:a"}
+			switch tc.mode {
+			case "pinned":
+				doc = strings.Replace(doc, `"type"`, `"fixed":"A","type"`, 1)
+			case "reordered":
+				doc = strings.Replace(doc, `["A","B"]`, `["B","A"]`, 1)
+			case "stale":
+				doc = strings.Replace(doc, `"now":"A"`, `"now":"B"`, 1)
+			case "initial":
+				e.From = ""
+			}
+			h := ReviewHealth(idx, []byte(doc))
+			h["front_checks"] = map[string]MediaEvent{"front:f": e}
+			calls := 0
+			out := RecoveryTraffic(&idx, nil, h, 110, func() []byte {
+				calls++
+				if tc.mode == "low memory" {
+					return nil
+				}
+				n := calls
+				if tc.mode == "silent" {
+					n = 0
+				}
+				return []byte(fmt.Sprintf(`{"connections":[
+					{"id":"private","start":"1970-01-01T00:01:38Z","metadata":{"type":"HTTP","network":"tcp"},"chains":[%s],"upload":11,"download":%d},
+					{"id":"new","start":"1970-01-01T00:01:42Z","metadata":{"type":"HTTP","network":"tcp"},"chains":[%s],"upload":11,"download":%d}]}`, tc.old, n, tc.new, n))
+			}, nil)
+			if calls != tc.reads || out[tc.key] != tc.want || len(out) > 1 || tc.want == "" && len(out) != 0 {
+				t.Fatal(out, calls)
+			}
+		})
 	}
 }
 
@@ -839,13 +932,18 @@ func TestDatagramEvidence(t *testing.T) {
 		{"foreign", strings.Replace(both, "current", "other", 1), "", DatagramActivity{}},
 		{"inner", strings.Replace(both, "TProxy", "Inner", 1), "", DatagramActivity{}},
 		{"policy", strings.Replace(both, "4500", "443", 1), "", DatagramActivity{}},
+		{"policy-retry", strings.Replace(first, "4500", "443", 1), strings.Replace(again, "4500", "443", 1), DatagramActivity{}},
+		{"v4-mapped", strings.Replace(both, "2001:db8::1", "::ffff:192.0.2.1", 1), "", DatagramActivity{Reply: true, V4: true}},
+		{"v4-mapped-unspecified", strings.Replace(both, "2001:db8::1", "::ffff:0.0.0.0", 1), "", DatagramActivity{Reply: true}},
+		{"rejected-v6-accepted-v4", strings.Replace(both, "4500", "443", 1) + "," + strings.NewReplacer("private", "second", "2001:db8::1", "192.0.2.1").Replace(both), "", DatagramActivity{Reply: true, V4: true}},
+		{"retry-reset", again, first, DatagramActivity{}},
 		{"boundary", strings.Replace(both, "41Z", "40Z", 1), "", DatagramActivity{}},
 		{"oversize", first, again + strings.Repeat(" ", 256<<10), DatagramActivity{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			packets := map[string]DatagramActivity{}
 			n := 0
-			tcp := RecoveryTraffic(&idx, events, 110, func() []byte {
+			tcp := RecoveryTraffic(&idx, events, nil, 110, func() []byte {
 				n++
 				return []byte(`{"connections":[` + []string{tc.a, tc.b}[n-1] + `]}`)
 			}, packets)

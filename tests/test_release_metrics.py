@@ -62,10 +62,16 @@ class ReleaseMetrics(unittest.TestCase):
             run["samples"][k] = [{"us": [100] * 20, "rss": [500] * 20, "debug": "never-print"}] * 3
             result = metrics.summarize(builds, run)
             self.assertNotIn("never-print", json.dumps(result))
-            text = metrics.markdown(result, {"GO_BIN_HARD": 130, "GO_BIN_WARN_ARM64": 100})
+            caps = {"GO_BIN_HARD": 130, "GO_BIN_WARN_ARM64": 100, "WARN_FREE_BYTES": 5}
+            text = metrics.markdown(result, caps)
             self.assertIn(digest, text)
             self.assertIn("预警", text)
             self.assertIn("无历史基线" if k == "current" else "120 | 110 | -10 | 20", text)
+
+        self.assertIn("125 B", text)
+        for size, over in [(125, False), (126, True)]:
+            result["current"]["bytes"]["homenet arm64"] = size
+            self.assertEqual("主程序超过预警线" in metrics.markdown(result, caps), over)
 
     def test_check_manifest_before_payload(self):
         with tempfile.TemporaryDirectory() as temp:

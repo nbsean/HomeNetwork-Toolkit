@@ -102,7 +102,14 @@ def markdown(report, caps):
         slack = f"{caps[cap]-n:,}" if cap else "—"
         diff = f"{n-prior:+,}" if old else "—"
         lines.append(f"| {k} | {prior if old else '—'} | {n} | {diff} | {slack} |")
-    if current["bytes"]["homenet arm64"] > caps["GO_BIN_WARN_ARM64"]:
+    # Use the verified previous build when available. Keep an offline
+    # fallback for the first release and size-gate.sh without tag history.
+    warn = caps["GO_BIN_WARN_ARM64"]
+    if old:
+        warn = old["bytes"]["homenet arm64"] + caps["WARN_FREE_BYTES"]
+        if warn != caps["GO_BIN_WARN_ARM64"]:
+            lines += ["", f"ARM64 离线预警线与上版不一致，发布对照按 {warn:,} B 预警。"]
+    if current["bytes"]["homenet arm64"] > warn:
         lines += ["", "ARM64 主程序超过预警线。"]
     lines += ["", "同机 Linux x86_64 离线测试，每项预热 2 次后取 20 次，按上版 → 本版显示。耗时和内存只用于观察，不代替实机验收。", "",
               "| 任务 | 中位 ms | P95 ms | 峰值内存中位 KiB | 最高 KiB |", "|---|---:|---:|---:|---:|"]

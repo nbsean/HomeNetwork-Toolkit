@@ -400,6 +400,14 @@ func recoverySummary(st mediaState, now int64) map[string]any {
 func saveMedia(p compiler.Paths, st mediaState) bool {
 	st.Watch.Ready = nil
 	b, err := json.Marshal(st)
+	if len(b) > 4096 && len(st.Fronts) > 0 {
+		// Optional diagnostic history must never evict monitoring state.
+		for k, e := range st.Fronts {
+			e.From = ""
+			st.Fronts[k] = e
+		}
+		b, err = json.Marshal(st)
+	}
 	if len(b) > 4096 && st.Watch.Incident != "" {
 		st.Watch.Incident, st.Watch.IncidentAt = "", 0
 		b, err = json.Marshal(st)

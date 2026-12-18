@@ -24,6 +24,7 @@ type SubStatus struct {
 	ID        string            `json:"id"`                // the intent airport id (provider name without "sub_")
 	Nodes     int               `json:"nodes"`             // proxies in the provider
 	Alive     int               `json:"alive"`             // proxies whose last health check succeeded
+	Unknown   int               `json:"unknown,omitempty"` // absent or malformed health, not an offline result
 	UpdatedAt string            `json:"updated_at"`        // RFC 3339 (core clock), "" when never fetched
 	Upload    int64             `json:"upload"`            // bytes; -1 = not reported
 	Download  int64             `json:"download"`
@@ -122,6 +123,9 @@ func parseSubs(body, sub string, members *SubMembership, incomplete *[]string) (
 				}
 			}
 			a, hasAlive := pm["alive"].(bool)
+			if !hasAlive {
+				s.Unknown++
+			}
 			if s.Regions != nil {
 				name, _ := pm["name"].(string)
 				if name == "" || len(name) > 1024 || !hasAlive {
