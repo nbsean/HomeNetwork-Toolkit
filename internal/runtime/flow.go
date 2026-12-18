@@ -14,15 +14,18 @@ import (
 // No connection ID, destination or controller name is retained. The worker
 // never uses these counters as a reason to force a selection or close a flow.
 type FlowWatch struct {
-	Ready    func() bool           `json:"-"`
-	Paths    map[string]FlowSample `json:"p,omitempty"`
-	Cooldown int64                 `json:"c,omitempty"`
+	Ready      func() bool           `json:"-"`
+	Paths      map[string]FlowSample `json:"p,omitempty"`
+	IncidentAt int64                 `json:"a,omitempty"`
+	Incident   string                `json:"s,omitempty"`
+	Cooldown   int64                 `json:"c,omitempty"`
 }
 
 type FlowSample struct {
 	Tag      uint64 `json:"i"`
 	Upload   uint64 `json:"u,omitempty"`
 	Download uint64 `json:"d,omitempty"`
+	Route    uint64 `json:"r,omitempty"`
 	Peer     uint64 `json:"p,omitempty"`
 	At       int64  `json:"t"`
 	Waiting  bool   `json:"w,omitempty"`
@@ -81,11 +84,24 @@ func flowParent(idx *compiler.ReviewIndex, pool string, chain []string) (string,
 	return parent, len(order) > 0 && order[0] == pool
 }
 
+func flowTag(tag uint64, parts ...string) uint64 {
+	for _, part := range parts {
+		for i := 0; i < len(part); i++ {
+			tag = (tag ^ uint64(part[i])) * 1099511628211
+		}
+		tag *= 1099511628211
+	}
+	return tag
+}
+
 // Prefer two outstanding first replies over an idle long-lived socket.
-// The same pair must still be waiting on precisely the same member.
+// A replacement pair must be entirely new, on precisely the same path.
+// A route tag only correlates observations. It never authorizes a probe.
 func (t *flowTable) sample(idx *compiler.ReviewIndex, c mediaCandidate, shared bool, old FlowSample, after, now int64) (FlowSample, flowPath) {
 	var established FlowSample
 	var short progress
+	fresh := true
+	var route uint64
 	var establishedPath, shortPath flowPath
 	for _, v := range t.Connections {
 		if len(v.Chains) < 2 || len(v.Chains) > 3 || v.Chains[1] != c.member ||
@@ -115,13 +131,8 @@ func (t *flowTable) sample(idx *compiler.ReviewIndex, c mediaCandidate, shared b
 		}
 		// Match consecutive samples without retaining the connection ID.
 		// The tag is never used to authorize a path or identify a user.
-		tag := uint64(14695981039346656037) // FNV-1a, as in the compiler's scheduling tags.
-		for _, part := range [...]string{v.ID, v.Start, node, c.member, path.parent} {
-			for i := 0; i < len(part); i++ {
-				tag = (tag ^ uint64(part[i])) * 1099511628211
-			}
-			tag *= 1099511628211
-		}
+		hop := flowTag(14695981039346656037, node, c.member, path.parent)
+		tag := flowTag(hop, v.ID, v.Start)
 		if tag == 0 {
 			continue
 		}
@@ -129,6 +140,8 @@ func (t *flowTable) sample(idx *compiler.ReviewIndex, c mediaCandidate, shared b
 			if *v.Upload >= smallTransferLimit || shortPath.node != "" && shortPath != path {
 				continue
 			}
+			fresh = fresh && start.Unix() > old.At && tag != old.Tag && tag != old.Peer
+			route = hop
 			shortPath = path
 			short.add(tag)
 		} else if established.Tag == 0 || tag == old.Tag || established.Tag != old.Tag && tag > established.Tag {
@@ -137,7 +150,13 @@ func (t *flowTable) sample(idx *compiler.ReviewIndex, c mediaCandidate, shared b
 		}
 	}
 	if short[1] != 0 {
-		return FlowSample{Tag: short[0], Peer: short[1], At: now}, shortPath
+		s := FlowSample{Tag: short[0], Peer: short[1], At: now, Route: route}
+		if fresh && old.Peer != 0 && route != 0 && old.Route == route && now-old.At >= 8 && now-old.At <= 45 {
+			// Short TLS attempts may have closed before the next local read.
+			// This still needs an independent, newer same-URL node failure.
+			s.Signal = "stalled"
+		}
+		return s, shortPath
 	}
 	return established, establishedPath
 }
@@ -199,11 +218,17 @@ func (w *FlowWatch) observe(idx *compiler.ReviewIndex, active []mediaCandidate, 
 	if w == nil {
 		return false
 	}
+	// Single anonymous observation, retained only in this generation's
+	// RAM snapshot. It is display-only and cannot schedule a probe.
+	expired := w.IncidentAt != 0 && (now < w.IncidentAt || now-w.IncidentAt > 300)
+	if expired {
+		w.Incident, w.IncidentAt = "", 0
+	}
 	old := w.Paths
 	w.Paths = nil
 	var table flowTable
 	if len(active) == 0 || w.Ready == nil || !w.Ready() {
-		return len(old) != 0
+		return expired || len(old) != 0
 	}
 	read := func(path string) []byte {
 		if !w.Ready() {
@@ -213,9 +238,9 @@ func (w *FlowWatch) observe(idx *compiler.ReviewIndex, active []mediaCandidate, 
 	}
 	raw := get("front-burst")
 	if len(raw) > 32<<10 || json.Unmarshal(raw, &table) != nil || len(table.Connections) == 0 {
-		return len(old) != 0
+		return expired || len(old) != 0
 	}
-	changed := false
+	changed := expired
 	// One extra slot per distinct opted-in pool, independent of rule count.
 	// Use a pool label for shared evidence, never attribute it to the owner.
 	for i := 0; i < 2*len(active); i++ {
@@ -248,6 +273,10 @@ func (w *FlowWatch) observe(idx *compiler.ReviewIndex, active []mediaCandidate, 
 				if s.Signal == "landing" {
 					s.Signal = "failed"
 				}
+				changed = true
+			}
+			if s.Signal != "stalled" || w.IncidentAt == 0 || now-w.IncidentAt > 90 {
+				w.IncidentAt, w.Incident = now, s.Signal
 				changed = true
 			}
 		}

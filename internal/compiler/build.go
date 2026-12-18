@@ -289,6 +289,10 @@ func (p *plan) selfNode(m map[string]any) selfNode {
 // build expands the plan into the structural model (no credentials).
 func (p *plan) build() *model {
 	m := newModel()
+	// Reserve the common built-ins and known expansions once. This is
+	// only a sizing hint, the checker still enforces all graph limits.
+	n := 16 + len(p.media) + len(p.pools) + len(p.extra) + (1+len(p.subs))*(1+len(p.regions))
+	m.groups = make([]group, 0, min(n, maxGroups))
 	m.dnsVia = p.dnsVia
 	for _, n := range p.nodes {
 		m.addProxy(proxyNode{name: n.name, dialer: n.dialer})

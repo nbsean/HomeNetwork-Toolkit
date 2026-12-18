@@ -16,7 +16,7 @@
 
 <!-- release:version -->
 
-**v4.8.0** · [功能版本](docs/homenet-web.md#feature-versions)
+**v4.9.0** · [功能版本](docs/homenet-web.md#feature-versions)
 
 <!-- /release:version -->
 
@@ -95,9 +95,9 @@
 ```sh
 # 先在路由器确认架构
 opkg print-architecture
-opkg install ./homenet_4.8.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.8.0-1_all.ipk \
-  ./luci-app-homenet_4.8.0-1_all.ipk
+opkg install ./homenet_4.9.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.9.0-1_all.ipk \
+  ./luci-app-homenet_4.9.0-1_all.ipk
 ```
 
 <!-- /release:install -->
@@ -108,7 +108,7 @@ opkg install ./homenet_4.8.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # 预演：查看识别出的版本、架构与下载清单
-> sh install-openwrt.sh             # 正式安装（可选：--version v4.8.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
+> sh install-openwrt.sh             # 正式安装（可选：--version v4.9.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
 > ```
 
 如需接管专用 WireGuard 接口，可在支持该组件的版本中添加 `--with-access`。已安装的接管包随脚本升级。普通安装不自动接管接口。详见[接管与撤销](docs/homenet-web.md#dedicated-access)。

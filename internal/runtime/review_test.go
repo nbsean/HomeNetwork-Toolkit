@@ -789,9 +789,74 @@ func TestRecoveryTraffic(t *testing.T) {
 		out := RecoveryTraffic(&idx, events, 110, func() []byte {
 			calls++
 			return []byte(`{"connections":[` + []string{tc.first, tc.next}[calls-1] + `]}`)
-		})
+		}, nil)
 		if out["HQ_IP"] != tc.want || len(out) > 1 || tc.first == cur && calls != 1 {
 			t.Fatal(tc.want, out, calls)
 		}
+	}
+}
+
+func TestSingleFailureHealth(t *testing.T) {
+	idx := compiler.ReviewIndex{Nodes: map[string]string{"X": "n"}, Pools: map[string]string{"P": "p"}, Members: map[string][]string{"p": {"n"}}}
+	for _, tc := range []struct {
+		samples  string
+		failures int
+	}{
+		{`[{"delay":0}]`, 1},
+		{`[{"delay":0},{"delay":null}]`, 0},
+		{`[{"delay":0},{"delay":0}]`, 2},
+		{`[{"delay":0},{}]`, 0},
+	} {
+		h := ReviewHealth(idx, []byte(`{"proxies":{"P":{"type":"Smart","now":"Smart Auto","all":["X"],"alive":true},"X":{"alive":false,"history":`+tc.samples+`}}}`))
+		if h["nodes"].(map[string]health)["n"].Failures != tc.failures || !h["smart_pools"].(map[string]bool)["p"] || h["selected"].(map[string]string)["p"] != "" {
+			t.Fatal("wrong snapshot", h)
+		}
+	}
+}
+
+func TestDatagramEvidence(t *testing.T) {
+	idx := compiler.ReviewIndex{Targets: map[string]string{"HQ": "HQ_IP"}, Pools: map[string]string{"current": "b", "other": "c"}}
+	events := map[string]MediaEvent{"HQ_IP": {From: "REJECT", To: "pool:b", At: 100}}
+	row := func(up, down int) string {
+		return fmt.Sprintf(`{"id":"private","chains":["node","current","HQ"],"start":"1970-01-01T00:01:41Z","metadata":{"network":"udp","type":"TProxy","destinationIP":"2001:db8::1","destinationPort":"4500"},"upload":%d,"download":%d}`, up, down)
+	}
+	first := row(16, 0)
+	again := row(20, 0)
+	both := row(16, 32)
+	feedback := DatagramActivity{Reply: true, V6: true}
+	for _, tc := range []struct {
+		name, a, b string
+		want       DatagramActivity
+	}{
+		{"response", both, "", feedback},
+		{"v4", strings.Replace(both, "2001:db8::1", "192.0.2.1", 1), "", DatagramActivity{Reply: true, V4: true}},
+		{"dual", both + "," + strings.NewReplacer("private", "second", "2001:db8::1", "192.0.2.1").Replace(both), "", DatagramActivity{Reply: true, V4: true, V6: true}},
+		{"waiting", first, again, DatagramActivity{V6: true}},
+		{"returned", first, both, feedback},
+		{"idle", first, first, DatagramActivity{}},
+		{"silent", first, "", DatagramActivity{}},
+		{"changed", first, strings.Replace(again, "private", "second", 1), DatagramActivity{}},
+		{"foreign", strings.Replace(both, "current", "other", 1), "", DatagramActivity{}},
+		{"inner", strings.Replace(both, "TProxy", "Inner", 1), "", DatagramActivity{}},
+		{"policy", strings.Replace(both, "4500", "443", 1), "", DatagramActivity{}},
+		{"boundary", strings.Replace(both, "41Z", "40Z", 1), "", DatagramActivity{}},
+		{"oversize", first, again + strings.Repeat(" ", 256<<10), DatagramActivity{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			packets := map[string]DatagramActivity{}
+			n := 0
+			tcp := RecoveryTraffic(&idx, events, 110, func() []byte {
+				n++
+				return []byte(`{"connections":[` + []string{tc.a, tc.b}[n-1] + `]}`)
+			}, packets)
+			v, ok := packets["HQ_IP"]
+			if v != tc.want || ok != (tc.want != DatagramActivity{}) || len(tcp) != 0 || n > 2 {
+				t.Fatal(tcp, packets, n)
+			}
+			data, _ := json.Marshal(packets)
+			if strings.Contains(string(data), "private") || strings.Contains(string(data), "db8") {
+				t.Fatal("address retained")
+			}
+		})
 	}
 }

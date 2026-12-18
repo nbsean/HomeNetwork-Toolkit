@@ -6,8 +6,9 @@
 # - Downloads release IPKs + sha256sums and verifies every checksum before install
 # - Never passes --force-* flags to opkg
 # Usage:
-#   sh install-openwrt.sh [--version latest|v4.8.0] [--proxy URL | --offline DIR SHA256] [--no-luci] [--with-access] [--protect DIR [--previous DIR SHA256] [--prepare-only]] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
+#   sh install-openwrt.sh [--version latest|v4.9.0] [--proxy URL | --offline DIR SHA256] [--no-luci] [--with-access] [--protect DIR [--previous DIR SHA256] [--prepare-only]] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
 #   sh install-openwrt.sh --backup-only DIR [--previous DIR SHA256]
+#   sh install-openwrt.sh --check-rollback DIR SHA256
 set -eu
 
 REPO="nbsean/HomeNetwork-Toolkit"
@@ -23,6 +24,7 @@ FORWARD=""
 PREVIOUS=""
 PREVIOUS_SUM=""
 BACKUP_ONLY=0
+CHECK_ROLLBACK=0
 PREPARE_ONLY=0
 OFFLINE=""
 OFFLINE_SUM=""
@@ -33,6 +35,7 @@ usage() {
   cat <<'EOF'
 Usage: sh install-openwrt.sh [--version latest|vX.Y.Z] [--proxy URL | --offline DIR SHA256] [--no-luci] [--with-access] [--protect DIR [--previous DIR SHA256] [--prepare-only]] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
        sh install-openwrt.sh --backup-only DIR [--previous DIR SHA256]
+       sh install-openwrt.sh --check-rollback DIR SHA256
        sh install-openwrt.sh --check-only [--check-network]
 
 Options:
@@ -42,6 +45,7 @@ Options:
   --no-luci       Skip luci-app-homenet
   --with-access   Also install optional homenet-access (auto-upgrade if already installed)
   --backup-only DIR  Back up installed components and settings without selecting a target
+  --check-rollback DIR SHA256  Offline comparison with a pinned backup or recovery set. No restore
   --offline DIR SHA256  Stage local IPKs from a pinned manifest (explicit --version, dependencies installed)
   --protect DIR   Keep verified old packages and private config under DIR before upgrade
   --previous DIR SHA256  Use local old IPKs for --protect or --backup-only (required for offline backup)
@@ -132,10 +136,17 @@ if [ "${1:-}" = --check-only ]; then
   exit $?
 fi
 
+if [ "${1:-}" = --check-rollback ]; then
+  [ "$#" = 3 ] && [ -n "$2" ] || exit 2
+  CHECK_ROLLBACK=1
+  RESUME="$2"; PIN="$3"
+  shift 3
+fi
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.8.0)" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.9.0)" >&2; exit 2; }
       TAG="$2"
       VERSION_SET=1
       shift 2
@@ -195,7 +206,7 @@ if [ -n "$FORWARD" ]; then
   [ -n "$RESUME" ] && [ "${#FORWARD}" = 64 ] || exit 2
 fi
 if [ -n "$RESUME" ]; then
-  [ -z "$PROTECT$PREVIOUS" ] && [ "$TAG" != latest ] || {
+  [ -z "$PROTECT$PREVIOUS" ] && { [ "$TAG" != latest ] || [ "$CHECK_ROLLBACK" = 1 ]; } || {
     echo 'ERROR: resume needs an explicit version and cannot replace a backup' >&2; exit 2
   }
   case "$RESUME" in /*) ;; *) exit 2;; esac
@@ -390,7 +401,7 @@ resolve_latest_tag() {
   TAG="$resolved"
 }
 
-if [ "$BACKUP_ONLY" = 0 ]; then
+if [ "$BACKUP_ONLY$CHECK_ROLLBACK" = 00 ]; then
   if [ "$TAG" = "latest" ]; then resolve_latest_tag; fi
   if ! printf "%s" "$TAG" | grep -Eq "^v[0-9]+[.][0-9]+[.][0-9]+$" || [ "$(printf "%s" "$TAG" | wc -l)" -ne 0 ]; then
     echo "ERROR: expected a stable vX.Y.Z tag" >&2; exit 2
@@ -425,7 +436,9 @@ PKG_LUCI="luci-app-homenet_${VER}-1_all.ipk"
 
 PKG_ACCESS="homenet-access_${VER}-1_${ARCH}.ipk"
 echo "Detected architecture : ${ARCH}"
-if [ "$BACKUP_ONLY" = 1 ]; then
+if [ "$CHECK_ROLLBACK" = 1 ]; then
+  echo 'Read-only rollback review. No download, restore or downgrade.'
+elif [ "$BACKUP_ONLY" = 1 ]; then
   set -- homenet homenet-web luci-app-homenet homenet-access
   if [ "$DRY_RUN" = 1 ]; then echo '[dry-run] Would back up installed components and private configuration only.'; exit 0; fi
 else
@@ -449,7 +462,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
   exit 0
 fi
 
-if { [ "$BACKUP_ONLY" = 0 ] || [ -z "$PREVIOUS" ]; } && ! command -v curl >/dev/null 2>&1; then
+if [ "$CHECK_ROLLBACK" = 0 ] && { [ "$BACKUP_ONLY" = 0 ] || [ -z "$PREVIOUS" ]; } && ! command -v curl >/dev/null 2>&1; then
   echo "ERROR: curl is required for asset downloads or LAN Web verification" >&2
   exit 1
 fi
@@ -630,6 +643,74 @@ check_previous() (
 # v4.7 and current backups use the same complete whitelist. An omitted
 # entry (including an absent config.sha256) pins the absence of that file.
 CONFIG_FILES='etc/config/homenet_web etc/homenet/intent.json etc/homenet/secrets.yaml etc/homenet/access.json'
+cfg_dir=/etc/homenet
+
+# Keep the kernel lock local to the snapshot/check, never across network
+# transfers, opkg or service restarts. Match intent.Lock and PairPending.
+# Older OpenWrt builds may have flock(2) but no flock utility. Also fence
+# reads like intent.ReadFence: refuse pending transactions or a replaced
+# vault/lock even if the content hashes subsequently returned to normal.
+cfg_mark() {
+  [ ! -L "$cfg_dir" ] || return 1
+  if [ ! -e "$cfg_dir" ]; then echo absent; return; fi
+  [ -d "$cfg_dir" ] || return 1
+  for marker in .cfg-txn .cfg-stage .cfg-done; do
+    if [ -e "$cfg_dir/$marker" ] || [ -L "$cfg_dir/$marker" ]; then
+      echo 'ERROR: unfinished configuration transaction. Complete recovery before retrying.' >&2
+      return 1
+    fi
+  done
+  set -- "$cfg_dir"
+  for entry in "$cfg_dir/.cfg.lock" "$cfg_dir/secrets.yaml"; do
+    [ ! -L "$entry" ] || return 1
+    [ -e "$entry" ] || continue
+    [ -f "$entry" ] || return 1
+    set -- "$@" "$entry"
+  done
+  ls -di "$@"
+}
+with_config() (
+  [ -n "$PROTECT$RESUME" ] || exit 0
+  before=$(cfg_mark) || exit 1
+  lock="$cfg_dir/.cfg.lock"
+  if [ -f "$lock" ]; then
+    if command -v flock >/dev/null 2>&1; then
+      exec 9<"$lock"
+      flock -n 9 || { echo 'ERROR: configuration busy. Retry after saving.' >&2; exit 1; }
+    elif [ -r /proc/locks ]; then
+      # A paused writer may not have reached its journal yet.
+      inode=$(ls -di "$lock" | awk '{print $1}')
+      [ -n "$inode" ] && awk -v i="$inode" '$2=="FLOCK" && $6 ~ (":" i "$") {exit 1}' /proc/locks ||
+        { echo 'ERROR: configuration busy. Retry after saving.' >&2; exit 1; }
+    fi
+  fi
+  "$@" || exit 1
+  after=$(cfg_mark) && [ "$before" = "$after" ] || exit 1
+)
+
+# Compare archived bytes to the four-file whitelist without extracting
+# over the router. A successful listing alone cannot prove a coherent tar.
+verify_config_archive() (
+  archive=$recovery/config.tgz
+  manifest=$TMPDIR/original.sha256
+  if [ ! -s "$manifest" ]; then
+    [ ! -e "$archive" ] && [ ! -L "$archive" ] && [ ! -e "$recovery/config.sha256" ]
+    exit $?
+  fi
+  [ -f "$archive" ] && [ ! -L "$archive" ] || exit 1
+  tar -tzf "$archive" > "$TMPDIR/archive.files" || exit 1
+  : > "$TMPDIR/config.files"
+  while read -r expected f; do
+    case " $CONFIG_FILES " in *" $f "*) ;; *) exit 1;; esac
+    [ -n "$f" ] && [ "${#expected}" = 64 ] || exit 1
+    printf '%s\n' "$f" >> "$TMPDIR/config.files" || exit 1
+    : > "$TMPDIR/read-ok"
+    actual=$( (tar -xzOf "$archive" "$f" && echo ok > "$TMPDIR/read-ok") | sha256sum) || exit 1
+    [ -s "$TMPDIR/read-ok" ] && [ "${actual%% *}" = "$expected" ] || exit 1
+  done < "$manifest"
+  cmp -s "$TMPDIR/archive.files" "$TMPDIR/config.files"
+)
+
 check_config() (
   [ -n "$PROTECT$RESUME" ] || exit 0
   original=$TMPDIR/original.sha256
@@ -660,6 +741,20 @@ check_config() (
   if [ "$#" -eq 0 ]; then [ ! -s "$original" ]; exit $?; fi
   (cd / && sha256sum "$@") > "$TMPDIR/live.sha256" || exit 1
   cmp -s "$original" "$TMPDIR/live.sha256"
+)
+snapshot_config() (
+  set --
+  for f in $CONFIG_FILES; do
+    [ ! -L "/$f" ] || exit 1
+    if [ -e "/$f" ]; then [ -f "/$f" ] || exit 1; set -- "$@" "$f"; fi
+  done
+  : > "$TMPDIR/original.sha256"
+  if [ "$#" -gt 0 ]; then
+    (cd / && sha256sum "$@") >"$TMPDIR/original.sha256" || exit 1
+    cp "$TMPDIR/original.sha256" "$recovery/config.sha256" || exit 1
+    tar -czf "$recovery/config.tgz" -C / "$@" || exit 1
+  fi
+  verify_config_archive && check_config snapshot
 )
 record_previous() {
   [ -n "$PROTECT" ] || return 0
@@ -708,19 +803,7 @@ record_previous() {
   done
   [ -s "$recovery/sha256sums" ] || { echo 'ERROR: protected upgrade requires an existing installation' >&2; return 1; }
   (cd "$recovery" && sha256sum -c sha256sums) || return 1
-  set --
-  for f in $CONFIG_FILES; do
-    [ ! -L "/$f" ] || return 1
-    if [ -e "/$f" ]; then [ -f "/$f" ] || return 1; set -- "$@" "$f"; fi
-  done
-  : > "$TMPDIR/original.sha256"
-  if [ "$#" -gt 0 ]; then
-    (cd / && sha256sum "$@") >"$TMPDIR/original.sha256" || return 1
-    cp "$TMPDIR/original.sha256" "$recovery/config.sha256" || return 1
-    tar -czf "$recovery/config.tgz" -C / "$@" || return 1
-    tar -tzf "$recovery/config.tgz" >/dev/null || return 1
-  fi
-  check_config snapshot || return 1
+  with_config snapshot_config || { echo 'ERROR: configuration snapshot not verified.' >&2; return 1; }
   if [ "$BACKUP_ONLY" = 1 ]; then
     cat >"$recovery/RECOVER.txt" <<'EOF'
 Keep this directory private. Never send config.tgz to another person.
@@ -746,6 +829,7 @@ EOF
   fi
   cat >>"$recovery/RECOVER.txt" <<'EOF'
 Use a trusted management channel. From this directory verify sha256sum -c sha256sums.
+For a read-only assessment use --check-rollback DIR SHA256 with the saved digest.
 Check installed versions with opkg list-installed and compare with the verified
 IPK names here. Check remaining storage and resolve any failed dependency first.
 If the original packages are missing, install only their matching verified IPKs.
@@ -770,9 +854,10 @@ EOF
   else echo "Resume SHA256: ${digest%% *}"; fi
   echo 'Recovery set verified. Contains private configuration. Keep offline and do not share.'
 }
-# An independently saved digest anchors both package sets. Do not
-# execute, source or extract any input from the recovery directory.
-resume_previous() (
+# An independently saved digest anchors the files. Never execute, source
+# or unpack recovery input into the live filesystem. Shared by both
+# protected resume and the standalone read-only rollback assessment.
+verify_previous() {
   [ -d "$recovery" ] && [ ! -L "$recovery" ] || exit 1
   cd "$recovery" || exit 1
   [ "$(pwd -P)" = "$RESUME" ] || exit 1
@@ -785,9 +870,19 @@ resume_previous() (
   [ "${digest%% *}" = "$PIN" ] || exit 1
   while read -r _ file; do
     case "$file" in ''|*/*|*[!a-zA-Z0-9_.-]*) exit 1 ;; esac
-    [ -f "$file" ] && [ ! -L "$file" ] || exit 1
+    [ -f "$file" ] && [ ! -L "$file" ] || { echo 'ERROR: missing or unsafe recovery file.' >&2; exit 1; }
   done <sha256sums
   sha256sum -c sha256sums >/dev/null || exit 1
+  : > "$TMPDIR/original.sha256"
+  if grep -q '  config[.]sha256$' sha256sums; then
+    grep -q '  config[.]tgz$' sha256sums || exit 1
+    cp config.sha256 "$TMPDIR/original.sha256" || exit 1
+  elif [ -e config.sha256 ] || [ -L config.sha256 ]; then exit 1
+  fi
+  verify_config_archive || { echo 'ERROR: inconsistent configuration archive.' >&2; exit 1; }
+}
+resume_previous() (
+  verify_previous
   grep -q '  target[.]sha256$' sha256sums || exit 1
   if [ -z "$FORWARD" ]; then
     cmp -s target.sha256 "$TMPDIR/selected.sha256" || exit 1
@@ -800,12 +895,63 @@ resume_previous() (
     awk -F'  ' '{split($2,f,"_");print f[1],substr($2,length(f[1])+length(f[2])+3)}' "$TMPDIR/selected.sha256" > "$TMPDIR/new.set" || exit 1
     cmp -s "$TMPDIR/old.set" "$TMPDIR/new.set" || exit 1
   fi
-  : > "$TMPDIR/original.sha256"
-  if grep -q '  config[.]sha256$' sha256sums; then
-    cp config.sha256 "$TMPDIR/original.sha256" || exit 1
-  elif [ -e config.sha256 ] || [ -L config.sha256 ]; then exit 1
-  fi
-  check_config early
+  with_config check_config early
+)
+rollback_config() {
+  # v4.7 rejects even an explicit false flag on a named exit. Never
+  # print a JSON value or conflate it with a front or sensitive group.
+  case "$old_core" in
+    4.[0-7].*|[0-3].*)
+      intent=$cfg_dir/intent.json
+      if [ -f "$intent" ] && [ ! -L "$intent" ]; then
+        if ! jsonfilter -i "$intent" -e '@.schema_version' >/dev/null 2>&1; then
+          echo 'ERROR: unable to review current configuration schema.' >&2
+          return 1
+        fi
+        if jsonfilter -i "$intent" -e '@.exit_groups[*].fast_recovery' 2>/dev/null | grep -Eq '^(true|false)$'; then
+          echo 'ERROR: older core cannot read exit_groups.fast_recovery. Keep the original configuration and credentials together.' >&2
+          return 1
+        fi
+      fi ;;
+  esac
+  check_config snapshot || {
+    echo 'ERROR: live configuration or credentials differ. Save later edits separately and review the matched originals.' >&2
+    return 1
+  }
+}
+check_rollback() (
+  verify_previous
+  grep -q '  RECOVER[.]txt$' sha256sums || exit 1
+  old_core=
+  seen=' '
+  while read -r _ file; do
+    case "$file" in
+      RECOVER.txt|target.sha256|config.sha256|config.tgz) continue ;;
+      homenet_*.ipk|homenet-access_*.ipk) arch="$ARCH" ;;
+      homenet-web_*.ipk|luci-app-homenet_*.ipk) arch=all ;;
+      *) exit 1 ;;
+    esac
+    name=${file%%_*}
+    case "$seen" in *" $name "*) exit 1 ;; esac
+    seen="$seen$name "
+    old=${file#*_}
+    old=${old%%_*}
+    printf '%s\n' "$old" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$' || exit 1
+    [ "$file" = "${name}_${old}_${arch}.ipk" ] || exit 1
+    tar -xzOf "$file" ./control.tar.gz | tar -xzO ./control > "$TMPDIR/control" || exit 1
+    for field in "Package: $name" "Version: $old" "Architecture: $arch"; do
+      [ "$(grep "^${field%%:*}:" "$TMPDIR/control")" = "$field" ] || exit 1
+    done
+    if [ "$name" = homenet ]; then old_core=$old; fi
+    current=$(installed_version "$name") || current=
+    if [ "$current" = "$old" ]; then state='same version'
+    elif [ -z "$current" ]; then state='installed state unconfirmed'
+    else state='different version, manual review required'; fi
+    echo "$name $old ($arch): $state"
+  done < sha256sums
+  [ -n "$old_core" ] || { echo 'ERROR: recovery set lacks the core package.' >&2; exit 1; }
+  with_config rollback_config || exit 1
+  echo 'Verified recovery files. Current settings match. Review dependencies and downgrade compatibility manually.'
 )
 # Advisory only. Never authorize a restore based on a progress marker.
 record_phase() {
@@ -817,7 +963,7 @@ record_phase() {
 }
 check_live() {
   checking=configuration
-  check_config installed || return 1
+  with_config check_config installed || return 1
   checking=package-versions
   for pkg do
     name=${pkg%%_*}
@@ -832,6 +978,11 @@ check_live() {
   check_web
 }
 resources 2048
+if [ "$CHECK_ROLLBACK" = 1 ]; then
+  recovery=$RESUME
+  check_rollback || { echo 'ERROR: rollback review incomplete or unsafe. No changes made.' >&2; exit 1; }
+  exit 0
+fi
 if [ "$BACKUP_ONLY" = 1 ]; then
   record_previous "$@"
   echo 'Backup completed. No packages changed.'
@@ -893,7 +1044,7 @@ if [ -n "$RESUME$OFFLINE" ]; then
   done
 fi
 # Detect changes during download or preflight before any package write.
-check_config ready || {
+with_config check_config ready || {
   echo "ERROR: live settings changed during upgrade preparation. No packages changed." >&2
   exit 1
 }

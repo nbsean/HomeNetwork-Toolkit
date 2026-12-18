@@ -67,6 +67,24 @@ func writeWebExec(t *testing.T, p, body string) {
 
 func (w *webBox) log(p string) string { b, _ := os.ReadFile(p); return string(b) }
 
+// Both enable and disable reply before their detached init script runs.
+// Wait for each complete log line so the last writer cannot race TempDir cleanup.
+func (w *webBox) waitRestarts(t *testing.T, count int) {
+	t.Helper()
+	want := strings.Repeat("restart\n", count)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := w.log(w.initLog)
+		if got == want {
+			return
+		}
+		if !strings.HasPrefix(want, got) || time.Now().After(deadline) {
+			t.Fatalf("homenet-web init calls: got %q, want %q", got, want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestWebConfigRead(t *testing.T) {
 	w := newWebBox(t)
 	m := w.ok("web_config", map[string]any{})
@@ -81,6 +99,7 @@ func TestWebConfigRead(t *testing.T) {
 func TestWebConfigSetWritesOnlyHomenetWeb(t *testing.T) {
 	w := newWebBox(t)
 	m := w.ok("web_config_set", map[string]any{"enabled": true, "port": 8443})
+	w.waitRestarts(t, 1)
 	if m["port"] != float64(8443) || m["enabled"] != true {
 		t.Fatalf("reply %v", m)
 	}
@@ -94,14 +113,8 @@ func TestWebConfigSetWritesOnlyHomenetWeb(t *testing.T) {
 	if !strings.Contains(ul, "set homenet_web.main.port=8443") || !strings.Contains(ul, "commit homenet_web") {
 		t.Fatalf("uci log:\n%s", ul)
 	}
-	// the restart is detached (reply first): wait briefly for the stub
-	for i := 0; i < 50 && w.log(w.initLog) == ""; i++ {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if strings.TrimSpace(w.log(w.initLog)) != "restart" {
-		t.Fatalf("only the homenet-web instance restarts: %q", w.log(w.initLog))
-	}
 	w.ok("web_config_set", map[string]any{"enabled": false, "port": 8443})
+	w.waitRestarts(t, 2)
 	if !strings.Contains(w.log(w.uciLog), "set homenet_web.main.enabled=0") {
 		t.Fatal("disable not written")
 	}

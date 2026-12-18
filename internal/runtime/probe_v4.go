@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"encoding/json"
 	"sort"
 	"strconv"
 	"strings"
@@ -11,13 +12,14 @@ import (
 // Probe pieces: providers are sub_<id>; self nodes are inline proxies of
 // HomeNet-v4.yaml named <REGION>-Self-Direct-<id> / <REGION>-Self-Relay-<id>.
 
-// subSummary counts the nodes of the sub_* providers (ok when any > 0).
-func subSummary(body string) (bool, int, int) {
+// Empty subscriptions may only pass a standalone probe when the active
+// YAML explicitly has none and the controller confirms no sub_* entry.
+func subSummary(body string, selfHosted bool) (bool, int, int) {
 	root, ok := decodeJSONObject(body)
 	if !ok {
 		return false, 0, 0
 	}
-	provs, _ := root["providers"].(map[string]any)
+	provs, valid := root["providers"].(map[string]any)
 	n, total := 0, 0
 	for k, v := range provs {
 		if !strings.HasPrefix(k, "sub_") {
@@ -30,21 +32,25 @@ func subSummary(body string) (bool, int, int) {
 		n++
 		total += c
 	}
-	return total > 0, n, total
+	return total > 0 || selfHosted && valid && n == 0 && json.Valid([]byte(body)), n, total
 }
 
-func (r *probeRun) subProviders() (string, string) {
+func (r *probeRun) subProviders(selfHosted bool) string {
 	code, body := r.ctrlGet("http://" + r.ctrlBind + "/providers/proxies")
-	if code != "200" {
+	if code != "200" || r.curlRC != 0 {
 		r.p.Warn("FAIL subscription-providers: HTTP=" + orZeros(code))
 		r.allOK = false
-		return code, body
+		return body
 	}
 	if r.p.NoSubs {
 		r.p.Log("NOT_RUN subscription-providers: 意图未定义订阅（纯自建）")
-		return code, body
+		return body
 	}
-	ok, n, total := subSummary(body)
+	ok, n, total := subSummary(body, selfHosted)
+	if ok && n == 0 {
+		r.p.Log("NOT_RUN subscription-providers: 运行配置无订阅（纯自建）")
+		return body
+	}
 	line := "subscription-providers (providers=" + strconv.Itoa(n) + ", total=" + strconv.Itoa(total) + ")"
 	if ok {
 		r.p.Log("PASS " + line)
@@ -52,7 +58,7 @@ func (r *probeRun) subProviders() (string, string) {
 		r.p.Warn("FAIL " + line + "：订阅节点数为 0")
 		r.allOK = false
 	}
-	return code, body
+	return body
 }
 
 // attribute (B2) runs after a failed v4 probe pass: the live Proxies

@@ -275,25 +275,87 @@ func (r NodesResult) RemovedNames() []string {
 
 // Verify only the fresh paired status. A running process is not proof
 // of public reachability. A previous status must never confirm a new edit.
-func (v VPS) nodeCheck(name string, now int64) string {
+func (v VPS) pairedNode(name string) *NodeStatus {
 	if name == "" || !v.ExportFresh || v.Nodes == nil || v.Status != StatusOnline ||
 		v.Export == nil || v.Export.Digest == "" || v.Nodes.ExportSHA != v.Export.Digest {
+		return nil
+	}
+	var hit *NodeStatus
+	for i := range v.Nodes.Nodes {
+		if n := &v.Nodes.Nodes[i]; n.Name == name {
+			if hit != nil {
+				return nil
+			}
+			hit = n
+		}
+	}
+	return hit
+}
+
+func (n *NodeStatus) check(now int64) (process, cert string) {
+	process = "inactive"
+	if n.State == "running" || n.State == "active" {
+		process = "running"
+	}
+	switch {
+	case n.RenewResult == "rolled_back" || n.RenewResult == "client_failed" || n.CertExpires > 0 && n.CertExpires <= now:
+		cert = "certificate"
+	case n.CertExpires > now:
+		cert = "unexpired"
+	case n.Protocol == "vless-ws-tls" || n.Protocol == "anytls" || n.Protocol == "hysteria2":
+		cert = "unknown"
+	}
+	return
+}
+
+func (v VPS) nodeCheck(name string, now int64) string {
+	n := v.pairedNode(name)
+	if n == nil {
 		return "unknown"
 	}
-	for _, n := range v.Nodes.Nodes {
-		if n.Name != name {
+	state, cert := n.check(now)
+	if state == "running" && cert == "certificate" {
+		return cert
+	}
+	return state
+}
+
+// Only report nodes actually changed by this run. The paired status also
+// has to match the managed node, exported protocol and requested version.
+// Current, third-party and unrelated nodes cannot confirm an upgrade.
+func (v VPS) upgradeChecks(events []string, now int64) []map[string]string {
+	out := []map[string]string{}
+	for _, event := range events {
+		f := strings.Fields(event)
+		if len(f) < 3 || f[0] != "node" || !reNodeName.MatchString(f[1]) {
 			continue
 		}
-		if n.State != "running" && n.State != "active" {
-			return "inactive"
+		want := "outdated"
+		if len(f) == 4 && f[2] == "upgraded" && f[3] != want {
+			want = f[3]
+		} else if len(f) != 3 || f[2] != "upgrade_failed_rolled_back" {
+			continue
 		}
-		if n.RenewResult == "rolled_back" || n.RenewResult == "client_failed" ||
-			n.CertExpires > 0 && n.CertExpires <= now {
-			return "certificate"
+		for _, prev := range out {
+			if prev["name"] == f[1] {
+				return []map[string]string{}
+			}
 		}
-		return "running"
+		row := map[string]string{"name": f[1], "action": f[2], "process": "unknown"}
+		if n := v.pairedNode(f[1]); n != nil && (n.Source == "docker" || n.Source == "host") && n.Version == want {
+			for _, meta := range v.Export.Nodes {
+				if meta.Name == n.Name && meta.Protocol == n.Protocol {
+					row["process"], row["cert"] = n.check(now)
+					break
+				}
+			}
+		}
+		out = append(out, row)
+		if len(out) == MaxExportNodes {
+			break
+		}
 	}
-	return "unknown"
+	return out
 }
 
 // A node operation only changes one VPS. Refresh that server with the
@@ -312,10 +374,12 @@ func (s DeploySpec) nodesFinish(ctx context.Context, d *deployer) DeployOutcome 
 		s.Pull.Budget = time.Until(dl) - 2*time.Second
 	}
 	out.Data["router_synced"] = false // v2.3.2: the VPS did it; whether the router has re-read the result
+	var refreshed VPS
 	if s.Pull.Budget > 0 {
 		s.Pull.listTarget = s.Req.VPSID
 		p := Pull(ctx, s.Pull)
 		if v, ok := p.State.Find(s.Req.VPSID); ok && v.ExportFresh {
+			refreshed = v
 			out.Stage = 5
 			out.Data["router_synced"] = true
 			if s.Req.NodeAction == "add" || s.Req.NodeAction == "edit" {
@@ -323,6 +387,9 @@ func (s DeploySpec) nodesFinish(ctx context.Context, d *deployer) DeployOutcome 
 			}
 			s.logf("stage 5: export pulled and validated (read-only token)")
 		}
+	}
+	if s.Req.NodeAction == "upgrade" {
+		out.Data["upgrade_checks"] = refreshed.upgradeChecks(res.Events, time.Now().Unix())
 	}
 	return out
 }

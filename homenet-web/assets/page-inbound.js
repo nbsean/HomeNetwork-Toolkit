@@ -393,11 +393,22 @@
       plan.textContent = '正在检查环境…';
       if (removing) {
         revision = managed[device];
-        manage('stale',device).then(r=>{
-          if(!plan.isConnected||ticket!==version||!r.count||dev.disabled)return;
-          const rows=(r.peers||[]).map(x=>esc([x.label,x.peer,x.reason==='replaced'?'设备身份已更换':'对端已移除'].filter(Boolean).join(' · ')));
-          $('staleBox').innerHTML='<div class="field-hint">'+rows.join('<br>')+
-            (rows.length<r.count?'<br>确认后会清理全部失效授权。':'')+'</div><button class="btn sm" id="prunePeers">清理失效对端（'+Number(r.count)+'）</button>';
+        const rows=[], box=$('staleBox');
+        const load=(rev,count)=>manage('stale',device,{revision:rev,offset:rows.length}).then(r=>{
+          if(!plan.isConnected||ticket!==version||dev.disabled)return;
+          // Old helpers ignore offset. Never offer bulk removal for a
+          // repeated first page or for a list that changed between reads.
+          if(!r.count&&!rev)return;
+          if(!r.revision||!r.peers?.length||rev&&(r.revision!==rev||r.offset!==rows.length||r.count!==count))throw Error();
+          for(const x of r.peers)rows.push(esc([x.label,x.peer,x.reason==='replaced'?'设备身份已更换':'对端已移除'].filter(Boolean).join(' · ')));
+          box.innerHTML='<div class="field-hint">'+rows.join('<br>')+'</div>';
+          if(rows.length<r.count){
+            box.insertAdjacentHTML('beforeend','<button class="btn sm" id="morePeers">查看更多（'+rows.length+' / '+Number(r.count)+'）</button>');
+            $('morePeers').onclick=e=>{e.currentTarget.disabled=true;load(r.revision,r.count);};
+            return;
+          }
+          if(rows.length!==r.count)throw Error();
+          box.insertAdjacentHTML('beforeend','<button class="btn sm" id="prunePeers">清理失效对端（'+rows.length+'）</button>');
           $('prunePeers').onclick=async()=>{
             const b=$('prunePeers');
             if(!b.dataset.sure){b.dataset.sure='1';b.textContent='确认删除失效授权';return;}
@@ -415,6 +426,7 @@
             }
           };
         }).catch(()=>{if(plan.isConnected&&ticket===version)$('staleBox').textContent='失效授权读取失败，请返回重试。';});
+        load();
         plan.innerHTML = '<p class="notice amber">将移除此接口的授权、设备名称和接管规则。原有隧道及密钥保留，访问权限交回基础防火墙。</p>';
       } else {
         try {

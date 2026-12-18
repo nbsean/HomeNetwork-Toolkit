@@ -16,10 +16,15 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 )
 
-// Adapters supply verified identities, never credentials. A name prefix
-// alone cannot establish device ownership or justify a firewall change.
+// Discovery alone never authorizes interface management. A future read-only
+// adapter can report ownership conflicts without exposing a setup option.
 type adapter interface {
 	devices() []string
+}
+
+// Management requires a verified server and peer identities, never credentials.
+type managedAdapter interface {
+	adapter
 	discover(string) link
 	handshake(device, identity string) int64
 	checkAttach(string)
@@ -27,9 +32,9 @@ type adapter interface {
 
 const defaultKind = "wg"
 
-func driver(kind string) adapter {
-	a := adapters[kind]
-	need(a != nil, "unsupported adapter")
+func driver(kind string) managedAdapter {
+	a, ok := adapters[kind].(managedAdapter)
+	need(kind != "" && ok, "unsupported adapter")
 	return a
 }
 
@@ -52,7 +57,7 @@ func candidates() map[string]string {
 	return out
 }
 
-var adapters = map[string]adapter{"wg": wireguard{}}
+var adapters = map[string]adapter{defaultKind: wireguard{}}
 
 type endpoint struct{ IP, Port, Local string }
 type link struct {
@@ -60,6 +65,21 @@ type link struct {
 	Peers           map[string]string
 	Outer           []endpoint
 }
+
+// Validate the complete identity binding at the adapter boundary. An empty
+// peer set permits revocation after the last peer leaves, but a missing
+// snapshot must never be interpreted as permission to prune every grant.
+func (l link) validate() {
+	need(l.Server != "" && l.Peers != nil && len(l.Peers) <= 32, "invalid interface identity")
+	network(l.Gateway + "/32")
+	seen := map[string]bool{l.Server: true}
+	for h, id := range l.Peers {
+		network(h + "/32")
+		need(h != l.Gateway && id != "" && !seen[id], "invalid peer identity")
+		seen[id] = true
+	}
+}
+
 type grant struct {
 	Pins     map[string]string `json:",omitempty"`
 	Label    string            `json:",omitempty"`

@@ -197,3 +197,47 @@ func TestPairedNodeCheck(t *testing.T) {
 		t.Fatal("stale status")
 	}
 }
+
+func TestUpgradeChecksOnlyAffectedPairedNodes(t *testing.T) {
+	v := VPS{ExportFresh: true, Status: StatusOnline,
+		Export: &ExportMeta{Digest: "a", Nodes: []NodeMeta{{Name: "n1", Protocol: "anytls"}, {Name: "n2", Protocol: "hysteria2"}}},
+		Nodes: &NodesStatus{ExportSHA: "a", Nodes: []NodeStatus{
+			{Name: "n1", Protocol: "anytls", Source: "host", State: "active", Version: "1.2", CertExpires: 101},
+			{Name: "n2", Protocol: "hysteria2", Source: "docker", State: "exited", Version: "outdated", CertExpires: 100},
+		}}}
+	events := []string{"node n1 upgraded 1.2", "node n2 upgrade_failed_rolled_back", "node n3 current",
+		"node n4 skipped_cleanup_failed", "node missing upgraded 1.2", "node a/b upgraded 1.2"}
+	out := v.upgradeChecks(events, 100)
+	if len(out) != 3 || out[0]["process"] != "running" || out[0]["cert"] != "unexpired" ||
+		out[1]["process"] != "inactive" || out[1]["cert"] != "certificate" || out[2]["process"] != "unknown" {
+		t.Fatal(out)
+	}
+	n := &v.Nodes.Nodes[0]
+	n.CertExpires = 0
+	if v.upgradeChecks(events, 100)[0]["cert"] != "unknown" {
+		t.Fatal("missing certificate expiry reported valid")
+	}
+	n.RenewResult = "client_failed"
+	if v.upgradeChecks(events, 100)[0]["cert"] != "certificate" {
+		t.Fatal("failed renewal overlooked")
+	}
+	if len(v.upgradeChecks(append(events, events[0]), 100)) != 0 {
+		t.Fatal("repeated events must not confirm two upgrades")
+	}
+	for _, modify := range []func(){
+		func() { v.ExportFresh = false },
+		func() { v.Nodes.ExportSHA = "b" },
+		func() { v.Status = StatusUnknown },
+		func() { n.Source = "third" },
+		func() { n.Version = "outdated" },
+		func() { n.Protocol = "vmess" },
+		func() { v.Nodes.Nodes = append(v.Nodes.Nodes, *n) },
+	} {
+		old := *n
+		modify()
+		if v.upgradeChecks(events, 100)[0]["process"] != "unknown" {
+			t.Fatal("invalid evidence")
+		}
+		v.ExportFresh, v.Nodes.ExportSHA, v.Status, *n = true, "a", StatusOnline, old
+	}
+}

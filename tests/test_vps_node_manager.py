@@ -376,6 +376,136 @@ class TestNodeManager(unittest.TestCase):
         self.assertIn("systemctl start x-ui.service", self.calls())
         self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["nodes"], [])
 
+    def _interrupt(self, hook, *args):
+        """Kill only a copy of the simulated worker, with no production fault switches."""
+        with open(SCRIPT) as f:
+            src = f.read()
+        self.assertEqual(src.count("\n" + hook + "\n"), 1, hook)
+        fixture = os.path.join(self.r, "interrupt.sh")
+        with open(fixture, "w") as f:
+            last = hook.splitlines()[-1]
+            indent = " " * (len(last) - len(last.lstrip()))
+            f.write(src.replace("\n" + hook + "\n", "\n" + hook + "\n" + indent
+                                + "os.kill(os.getpid(), signal.SIGKILL)\n"))
+        p = subprocess.run(["sh", fixture, *args], env=self.node_env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(p.returncode, -9, p.stderr + p.stdout)
+
+    def test_taken_over_restore_keeps_managed_until_original_ready(self) -> None:
+        uid = self._third_party()
+        args = ("--vps-id", "29", "--name", "ex_vr_9443")
+        self.ok("takeover", *args)
+        path = "etc/homenet-nodes/nodes.json"
+        saved = self.jload(path)
+        files = [os.path.join(self.r, "etc/homenet-nodes", n["name"], "config.json") for n in saved["nodes"]]
+        configs = []
+        for file in files:
+            with open(file, "rb") as f:
+                configs.append(f.read())
+        for fail in [{"HOMENET_NODES_FAKE_FAIL": "systemctl start"},
+                     {"HOMENET_NODES_FAKE_FAIL": "systemctl enable"},
+                     {"HOMENET_NODES_FAKE_FAIL": "docker stop hn-ex-vm"},
+                     {"HOMENET_NODES_FAKE_OWNER_DOWN": "1"}]:
+            with self.subTest(fail=fail):
+                start = len(self.calls())
+                p = self._nm_env(fail, "restore", *args)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertNotIn(uid, p.stdout + p.stderr)
+                self.assertNotIn("restored ex_", p.stdout)
+                calls = self.calls()[start:]
+                self.assertFalse(any(x.startswith("docker rm -f hn-ex-") for x in calls))
+                self.assertIn("docker start hn-ex-vr-9443", calls)
+                self.assertIn("docker start hn-ex-vm-38080", calls)
+                self.assertEqual(saved, self.jload(path))
+                for file, old in zip(files, configs):
+                    with open(file, "rb") as f:
+                        self.assertEqual(f.read(), old)
+        start = len(self.calls())
+        self.ok("restore", *args)
+        calls = self.calls()[start:]
+        self.assertLess(calls.index("systemctl start x-ui.service"), calls.index("docker rm -f hn-ex-vr-9443"))
+        self.assertFalse(any(os.path.exists(f) for f in files))
+        self.assertFalse(self.jload(path)["groups"])
+
+    def test_takeover_interruption_recovers_saved_owner_after_rediscovery(self) -> None:
+        self._third_party()
+        self.node_env["HOMENET_NODES_FAKE_BOOT"] = "enabled-runtime"
+        self._interrupt('        stop_owner(grp)', "takeover", "--vps-id", "29", "--name", "ex_vr_9443")
+        path = "etc/homenet-nodes/nodes.json"
+        saved = self.jload(path)
+        self.assertEqual(saved["owner_change"]["owner"]["unit_boot"], "enabled-runtime")
+        self.assertFalse(saved["nodes"])
+        os.unlink(os.path.join(self.r, "var/lib/homenet-deploy/discovered-owners.json"))
+        self._interrupt("        retire_managed(g[\"members\"])", "list", "--vps-id", "29")
+        self.assertIn("owner_change", self.jload(path))
+        self.ok("list", "--vps-id", "29")
+        self.assertNotIn("owner_change", self.jload(path))
+        self.assertIn("systemctl enable --runtime x-ui.service", self.calls())
+        self.assertIn("systemctl start x-ui.service", self.calls())
+
+    def test_restore_interruption_and_retry_are_safe(self) -> None:
+        self._third_party()
+        args = ("--vps-id", "29", "--name", "ex_vm_38080")
+        self.ok("takeover", *args)
+        path = "etc/homenet-nodes/nodes.json"
+        saved = self.jload(path)
+        self._interrupt("            start_owner(g)", "restore", *args)
+        self.assertTrue(self.jload(path)["owner_change"]["starting"])
+        self._interrupt('            tx["reset_boot"] = True\n            save_state(st)', "list", "--vps-id", "29")
+        self.assertIn("owner_change", self.jload(path))
+        self.ok("list", "--vps-id", "29")
+        self.assertEqual(saved, self.jload(path))
+        self.assertIn("docker start hn-ex-vm-38080", self.calls())
+        self.ok("restore", *args)
+
+    def test_restore_requires_every_original_listener_and_supports_legacy_records(self) -> None:
+        self._third_party()
+        args = ("--vps-id", "29", "--name", "ex_vm_38080")
+        self.ok("takeover", *args)
+        path = "etc/homenet-nodes/nodes.json"
+        saved = self.jload(path)
+        g = saved["groups"]["g0123456789"]
+        g["member_info"].pop("ex_vr_9443")
+        os.unlink(os.path.join(self.r, "var/lib/homenet-deploy/discovered-owners.json"))
+        for members in ([], ["ex_vm_38080", "ex_vr_9443"], ["ex_vm_38080", "unknown"]):
+            g["members"] = members
+            if "unknown" in members:
+                g.pop("member_info")
+            with open(os.path.join(self.r, path), "w") as f:
+                json.dump(saved, f)
+            start = len(self.calls())
+            p = self.nm("restore", *args)
+            self.assertEqual(p.returncode, 4)
+            self.assertFalse(any(c.startswith(("docker stop", "docker rm", "systemctl start"))
+                                 for c in self.calls()[start:]))
+            self.assertEqual(self.jload(path), saved)
+        g["members"] = ["ex_vm_38080", "ex_vr_9443"]
+        with open(os.path.join(self.r, path), "w") as f:
+            json.dump(saved, f)
+        self.ok("restore", *args)
+        self.assertFalse(self.jload(path)["nodes"])
+
+    def test_commit_recovery_keeps_complete_group_and_finishes_cleanup(self) -> None:
+        self._third_party()
+        args = ("--vps-id", "29", "--name", "ex_vm_38080")
+        path = "etc/homenet-nodes/nodes.json"
+        self._interrupt('    st["owner_change"].update(phase="publish", ports=sorted(before), retire=list(retire))\n    save_state(st)',
+                        "takeover", *args)
+        saved = self.jload(path)
+        self.assertEqual(saved["owner_change"]["phase"], "publish")
+        self.assertEqual(saved["groups"]["g0123456789"]["unit_boot"], "enabled")
+        self.assertEqual(len(saved["nodes"]), 2)
+        self.ok("list", "--vps-id", "29")
+        self.assertNotIn("owner_change", self.jload(path))
+        self.assertNotIn("systemctl start x-ui.service", self.calls())
+        p = self._nm_env({"HOMENET_NODES_FAKE_FAIL": "docker rm -f hn-ex-vm"}, "restore", *args)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(self.jload(path)["owner_change"]["phase"], "publish")
+        self.ok("list", "--vps-id", "29")
+        self.assertFalse(self.jload(path)["nodes"])
+        self.assertNotIn("owner_change", self.jload(path))
+        self.assertEqual(self.calls().count("systemctl start x-ui.service"), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.r, "etc/homenet-nodes/ex_vm_38080")))
+
     def test_third_party_remove_disables_the_group_and_restore_starts_it(self) -> None:
         self._third_party()
         out = self.ok("remove", "--vps-id", "29", "--name", "ex_vm_38080")
@@ -388,6 +518,57 @@ class TestNodeManager(unittest.TestCase):
         self.assertEqual(states["ex_vr_9443"], ("disabled", ["restore", "remove"]))   # v2.5.0: the record can be removed too
         self.ok("restore", "--vps-id", "29", "--name", "ex_vr_9443")
         self.assertIn("systemctl enable x-ui.service", self.calls())
+
+    def test_restore_keeps_the_original_boot_setting(self) -> None:
+        for mode in ("disabled", "static", "enabled-runtime"):
+            with self.subTest(mode=mode):
+                self._third_party()
+                self.node_env["HOMENET_NODES_FAKE_BOOT"] = mode
+                start = len(self.calls())
+                self.ok("remove", "--vps-id", "29", "--name", "ex_vr_9443")
+                self.ok("restore", "--vps-id", "29", "--name", "ex_vm_38080")
+                calls = self.calls()[start:]
+                self.assertIn("systemctl stop x-ui.service", calls)
+                self.assertIn("systemctl start x-ui.service", calls)
+                changes = [s for s in calls if s.startswith(("systemctl enable", "systemctl disable"))]
+                self.assertEqual(changes, ["systemctl disable --runtime x-ui.service",
+                                           "systemctl enable --runtime x-ui.service"] if mode == "enabled-runtime" else [])
+
+    def test_stop_failure_rolls_back_boot_setting(self) -> None:
+        self._third_party()
+        self.node_env["HOMENET_NODES_FAKE_FAIL"] = "systemctl stop"
+        p = self.nm("remove", "--vps-id", "29", "--name", "ex_vr_9443")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(self.calls()[-3:], ["systemctl disable x-ui.service", "systemctl stop x-ui.service",
+                                             "systemctl enable x-ui.service"])
+        self.assertNotIn("removed ex_vr_9443", p.stdout)
+
+    def test_unknown_boot_setting_does_not_stop_owner(self) -> None:
+        self._third_party()
+        self.node_env["HOMENET_NODES_FAKE_BOOT"] = "unknown"
+        p = self.nm("remove", "--vps-id", "29", "--name", "ex_vr_9443")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(any(s.startswith(("systemctl stop", "systemctl disable")) for s in self.calls()))
+
+    def test_restore_keeps_docker_retry_count_and_can_retry_after_failure(self) -> None:
+        self._third_party()
+        path = "var/lib/homenet-deploy/discovered-owners.json"
+        g = self.jload(path)
+        g["groups"]["g0123456789"].update(type="docker", id="guest")
+        with open(os.path.join(self.r, path), "w") as f:
+            json.dump(g, f)
+        self.node_env["HOMENET_NODES_FAKE_BOOT"] = "on-failure 4"
+        self.ok("remove", "--vps-id", "29", "--name", "ex_vr_9443")
+        self.node_env["HOMENET_NODES_FAKE_FAIL"] = "docker start"
+        p = self.nm("restore", "--vps-id", "29", "--name", "ex_vm_38080")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(self.calls()[-3:], ["docker update --restart on-failure:4 guest",
+                                             "docker start guest", "docker update --restart no guest"])
+        self.assertEqual(self.jload("etc/homenet-nodes/nodes.json")["groups"]["g0123456789"]["state"], "disabled")
+        self.node_env.pop("HOMENET_NODES_FAKE_FAIL")
+        self.ok("restore", "--vps-id", "29", "--name", "ex_vm_38080")
+        self.assertEqual(self.calls().count("docker update --restart on-failure:4 guest"), 2)
+        self.assertFalse(self.jload("etc/homenet-nodes/nodes.json")["groups"])
 
     def test_disabled_third_party_node_can_be_removed_and_is_importable_after_a_restart(self) -> None:
         """v2.5.0: a disabled group is stopped; removing the node drops the record only,

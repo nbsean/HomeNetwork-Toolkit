@@ -36,6 +36,7 @@ type inspectionRow struct {
 	text, target, service string
 	domains               []domainMatcher
 	opaque                bool
+	queried, hit          bool
 }
 
 func inspectRows(doc map[string]any) ([]inspectionRow, map[string]bool) {
@@ -76,35 +77,49 @@ func RuleDNSChanged(before, after map[string]any) bool {
 	return !sameDNS(a.dns, b.dns) || !maps.EqualFunc(a.inlineDNS, b.inlineDNS, sameList)
 }
 
-// Compare exact and suffix domains only. Keywords, wildcards and resolving
-// IP rules are not evidence of full coverage.
-func domainIndex(ms []domainMatcher) (map[domainMatcher]bool, bool) {
-	idx := make(map[domainMatcher]bool, len(ms))
+// One index entry per domain. Keep both kinds for distinct conflict
+// counts. Keywords and wildcard matches cannot prove full coverage.
+const (
+	exactBit  byte = 1
+	suffixBit byte = 2
+)
+
+func domainIndex(ms []domainMatcher) (map[string]byte, bool) {
+	idx := make(map[string]byte, len(ms))
 	limited := false
 	for _, m := range ms {
 		if (m.kind != 's' && m.kind != 'f') || strings.ContainsAny(m.v, "*?") || m.v == "" {
 			limited = true
 			continue
 		}
-		idx[m] = true
+		bit := exactBit
+		if m.kind == 's' {
+			bit = suffixBit
+		}
+		idx[m.v] |= bit
 	}
 	return idx, limited
 }
-func domainCovered(m domainMatcher, idx map[domainMatcher]bool) bool {
-	if m.kind != 'f' && m.kind != 's' {
+
+func childDomain(name, parent string) bool {
+	n := len(name) - len(parent)
+	return n > 0 && name[n-1] == '.' && strings.HasSuffix(name, parent)
+}
+
+func domainCovered(m domainMatcher, idx map[string]byte) bool {
+	if m.kind != 's' && m.kind != 'f' {
 		return false
 	}
-	if idx[m] {
-		return true
-	}
 	for v := m.v; v != ""; {
-		if idx[domainMatcher{'s', v}] {
+		bits := idx[v]
+		if bits&suffixBit != 0 || bits&exactBit != 0 && m.kind == 'f' && v == m.v {
 			return true
 		}
 		_, v, _ = strings.Cut(v, ".")
 	}
 	return false
 }
+
 func inspectTarget(t string) string {
 	for _, target := range customTargets {
 		if t == target.group {
@@ -277,6 +292,11 @@ func inspect(ctx context.Context, doc map[string]any, low bool, read CacheReader
 				r.domains, r.opaque = setMatchers(b)
 				r.opaque = true
 			} else if c, ok := custom[n]; !ok || c.behavior == "domain" && c.format != "yaml" {
+				if query != nil {
+					r.queried = true
+					r.hit, r.opaque = reviewDomainLines(b, query.query)
+					return
+				}
 				r.domains, r.opaque = inspectDomainLines(b, lines)
 			} else {
 				r.domains, r.opaque = setMatchers(b)
@@ -357,14 +377,16 @@ func inspect(ctx context.Context, doc map[string]any, low bool, read CacheReader
 			if budget < 0 || ctx.Err() != nil {
 				return out, true
 			}
-			// Two single exact domains can only overlap by equality. Avoid
-			// repeatedly splitting unrelated hostnames in the common case.
-			if len(a.domains) == 1 && len(r.domains) == 1 && a.domains[0].kind == 'f' && r.domains[0].kind == 'f' && a.domains[0].v != r.domains[0].v {
-				continue
-			}
+			// A single provider entry needs no per-label map lookups. The
+			// existing comparison limit still charges every inspected item.
 			count := 0
 			for _, m := range a.domains {
-				if domainCovered(m, index) {
+				if len(r.domains) == 1 && !limited {
+					t := r.domains[0]
+					if (m.kind == 's' || m.kind == 'f') && (m == t || t.kind == 's' && (m.v == t.v || childDomain(m.v, t.v))) {
+						count++
+					}
+				} else if domainCovered(m, index) {
 					count++
 				}
 			}
@@ -376,9 +398,12 @@ func inspect(ctx context.Context, doc map[string]any, low bool, read CacheReader
 					return out, true
 				}
 				v := a.domains[0].v
-				for m := range index {
-					if m.v == v || strings.HasSuffix(m.v, "."+v) {
+				for name, bits := range index {
+					if name == v || childDomain(name, v) {
 						count++
+						if bits == exactBit|suffixBit {
+							count++
+						}
 					}
 				}
 			}
@@ -410,6 +435,18 @@ func inspect(ctx context.Context, doc map[string]any, low bool, read CacheReader
 
 // Most large providers are plain domain lists. Iterate without allocating
 // a slice of lines or splitting each line into comma-separated fields.
+func listDomain(v string) domainMatcher {
+	kind := byte('f')
+	if strings.HasPrefix(v, "+.") {
+		kind = 's'
+		v = v[2:]
+	}
+	if len(v) == 0 || len(v) > 253 || v[0] == '.' || strings.ContainsAny(v, " ,/:*?\t") {
+		return domainMatcher{}
+	}
+	return domainMatcher{kind, strings.ToLower(v)}
+}
+
 func inspectDomainLines(b []byte, lines int) ([]domainMatcher, bool) {
 	out := make([]domainMatcher, 0, lines)
 	limited := false
@@ -418,18 +455,40 @@ func inspectDomainLines(b []byte, lines int) ([]domainMatcher, bool) {
 		if v == "" || v[0] == '#' {
 			continue
 		}
-		kind := byte('f')
-		if strings.HasPrefix(v, "+.") {
-			kind = 's'
-			v = v[2:]
-		}
-		if len(v) == 0 || len(v) > 253 || v[0] == '.' || strings.ContainsAny(v, " ,/:*?\t") {
+		m := listDomain(v)
+		if m.kind == 0 {
 			limited = true
 			continue
 		}
-		out = append(out, domainMatcher{kind, strings.ToLower(v)})
+		out = append(out, m)
 	}
 	return out, limited
+}
+
+// A single-destination preview only needs the hit and completeness flags.
+// Scan even after a hit so malformed entries cannot turn into proof.
+func reviewDomainLines(b []byte, q string) (hit, limited bool) {
+	valid := false
+	for line := range bytes.Lines(b) {
+		v := bytes.TrimSpace(line)
+		if len(v) == 0 || v[0] == '#' {
+			continue
+		}
+		if len(v) > 255 {
+			limited = true
+			continue
+		}
+		m := listDomain(string(v))
+		if m.kind == 0 {
+			limited = true
+			continue
+		}
+		valid = true
+		if !hit && (q == m.v || m.kind == 's' && childDomain(q, m.v)) {
+			hit = true
+		}
+	}
+	return hit, limited || !valid
 }
 
 // Report address overlaps conservatively. Resolving and no-resolve rules

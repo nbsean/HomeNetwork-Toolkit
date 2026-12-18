@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -48,8 +49,7 @@ func delayValid(body string) string {
 
 // nodes runs the direct/relay delay checks of the first self node of each
 // role (inline proxies: /proxies/<node>/delay).
-func (r *probeRun) nodes(_ string) {
-	direct, relay := r.pickNodes()
+func (r *probeRun) nodes(direct, relay string) {
 	retries := nodeRetries(r.p.NodeRetries)
 	encURL := policy.URLQuote(r.p.ProbeURL)
 	for _, role := range []string{"direct", "relay"} {
@@ -61,42 +61,87 @@ func (r *probeRun) nodes(_ string) {
 			r.p.Log("NOT_RUN " + role + ": 意图未定义该角色的自建节点")
 			continue
 		}
-		r.nodeDelay(role, node, encURL, retries)
+		r.nodeDelay(role, node, node, encURL, retries)
 	}
 }
 
-// activeGroups (B4 scope=active) probes the current selection of each
-// group once: never a "test all" burst. A group that is absent or has no
-// selection is NOT_RUN, not a failure.
+// A real member (even one containing "Smart") takes precedence. A Smart
+// algorithm marker is not a proxy name. In that case use just the group's
+// own /proxies/<group>/delay, never /group/<group>/delay or an arbitrary
+// member. A stale pin or an explicit rejection cannot authorize a probe.
+func activeTarget(group, body string) (target, label string) {
+	var p struct {
+		Name string
+		proxyStats
+	}
+	if json.Unmarshal([]byte(body), &p) != nil || p.Name != "" && p.Name != group ||
+		p.Now == "" || p.Now == group || p.Now == "." || p.Now == ".." || len(p.All) == 0 ||
+		p.Now == "REJECT" || p.Now == "REJECT-DROP" || p.Fixed != "" && p.Fixed != p.Now {
+		return "", ""
+	}
+	if slices.Contains(p.All, p.Now) {
+		return p.Now, "selected"
+	}
+	if p.Fixed == "" && strings.EqualFold(p.Type, "smart") && smartMarker(&p.proxyStats) &&
+		!slices.Contains(p.All, "") && !slices.Contains(p.All, group) {
+		return group, "Smart"
+	}
+	return "", ""
+}
+
+// Missing optional groups remain NOT_RUN. An existing group without a
+// verified selection must not make an active probe pass.
 func (r *probeRun) activeGroups() {
-	for _, g := range r.p.Groups {
-		code, body := r.ctrlGet("http://" + r.ctrlBind + "/proxies/" + policy.URLQuote(g))
-		root, _ := decodeJSONObject(body)
-		now, _ := root["now"].(string)
-		if code != "200" || now == "" {
-			r.p.Log("NOT_RUN active (" + g + "): 无当前选择")
+	checked := false
+	for i, g := range r.p.Groups {
+		if slices.Contains(r.p.Groups[:i], g) {
 			continue
 		}
-		r.nodeDelay("active "+g, now, policy.URLQuote(r.p.ProbeURL), 1)
+		code, body := r.ctrlGet("http://" + r.ctrlBind + "/proxies/" + policy.URLQuote(g))
+		if code == "404" && r.curlRC == 0 {
+			if r.p.RequireGroups {
+				r.p.Warn("FAIL active " + g + " (unconfirmed): 已选组不在运行配置中")
+				r.allOK = false
+			} else {
+				r.p.Log("NOT_RUN active (" + g + "): 无当前选择")
+			}
+			continue
+		}
+		target, label := activeTarget(g, body)
+		if r.curlRC != 0 || code != "200" || target == "" {
+			r.p.Warn("FAIL active " + g + " (unconfirmed): 无法确认当前选择或已拒绝")
+			r.allOK = false
+			continue
+		}
+		checked = true
+		r.nodeDelay("active "+g, target, label, policy.URLQuote(r.p.ProbeURL), 1)
+	}
+	if !checked {
+		r.allOK = false
 	}
 }
 
-func (r *probeRun) nodeDelay(role, node, encURL string, retries int) {
+func (r *probeRun) nodeDelay(role, node, label, encURL string, retries int) {
 	enc := policy.URLQuote(node)
 	q := "?url=" + encURL + "&timeout=5000&expected=204"
 	delayURL := "http://" + r.ctrlBind + "/proxies/" + enc + "/delay" + q
 	code, ok := "", "0"
 	for attempt := 1; attempt <= retries; attempt++ {
 		c, body := r.ctrlGet(delayURL)
-		code, ok = c, delayValid(body)
-		if code == "200" && ok == "1" {
-			r.p.Log("PASS " + role + " (" + node + ")")
+		code = c
+		if r.p.Groups == nil {
+			ok = delayValid(body)
+		} else if r.curlRC == 0 && positiveDelay([]byte(body)) > 0 {
+			ok = "1"
+		}
+		if code == "200" && ok == "1" && r.curlRC == 0 {
+			r.p.Log("PASS " + role + " (" + label + ")")
 			return
 		}
 		if attempt < retries {
 			r.p.sleep(2)
 		}
 	}
-	r.p.Warn("FAIL " + role + " (" + node + "): HTTP=" + orZeros(code) + " delay_valid=" + ok)
+	r.p.Warn("FAIL " + role + " (" + label + "): HTTP=" + orZeros(code) + " delay_valid=" + ok)
 	r.allOK = false
 }

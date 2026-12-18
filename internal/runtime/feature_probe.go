@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 )
@@ -117,7 +118,7 @@ func cachedVersion(path, digest string) (string, string, string) {
 	data, info, err := platform.ReadRegularFileInfo(path, 128)
 	if err == nil && digest != "" && info.Mode().Perm() == 0600 {
 		f := strings.Split(string(data), " ")
-		if len(f) == 4 && f[0] == digest && (f[1] == "yes" || f[1] == "no") && (f[2] == "" || reCoreVersion.FindString(f[2]) == f[2]) {
+		if len(f) == 4 && f[0] == digest && (f[1] == "yes" || f[1] == "no") && (f[2] == "" || intent.CoreAtLeast(f[2], "v0.0.0")) {
 			switch f[3] {
 			case "unknown", "alpha", "alpha_smart", "meta":
 				return f[2], f[1], f[3]

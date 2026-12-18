@@ -4,8 +4,11 @@ package platform
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
+	"path/filepath"
+	"syscall"
 	"time"
 )
 
@@ -62,26 +65,166 @@ func openRuleCache(path string, limit int) (*os.File, os.FileInfo) {
 // CopyRuleCache writes exclusively into the private candidate directory.
 // A failed copy aborts preflight; its caller removes the entire directory.
 func CopyRuleCache(path, dst string, limit int) int {
+	n, err := BackupRuleCache(path, dst, limit)
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+// BackupRuleCache preserves write errors for the rollback summary. A missing
+// or ineligible input is not a failed write. Never forward raw errors to RPC.
+func BackupRuleCache(path, dst string, limit int) (int, error) {
 	src, info := openRuleCache(path, limit)
 	if src == nil {
-		return -1
+		return 0, os.ErrInvalid
 	}
 	defer src.Close()
 	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return -1
+		return 0, err
 	}
+	if err := copyCacheData(f, src, info); err != nil {
+		// Failed copies are not charged to the remaining backup budget.
+		_ = os.Remove(dst)
+		return 0, err
+	}
+	return int(info.Size()), nil
+}
+
+// Copy only the size checked on open. Both backup and restore must
+// complete the write, fsync and verify the same source revision.
+func copyCacheData(f, src *os.File, info os.FileInfo) error {
 	n, err := io.CopyN(f, src, info.Size())
 	if err == nil {
 		err = f.Sync()
 	}
-	if f.Close() != nil || err != nil || n != info.Size() {
-		return -1
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
 	}
-	if after, e := src.Stat(); e != nil || !SameRevision(info, after) {
-		return -1
+	if err != nil {
+		return err
 	}
-	return int(n)
+	after, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	if n != info.Size() || !SameRevision(info, after) {
+		return errors.New("rule cache changed during copy")
+	}
+	return nil
+}
+
+// CacheResult intentionally contains no path, provider name or raw error.
+type CacheResult uint8
+
+const (
+	CacheFailed CacheResult = iota
+	CacheKept
+	CacheFilledMissing
+	CacheFilledEmpty
+	CacheChanged
+	CacheNoSpace
+	CacheNoLink
+)
+
+// CacheWriteError classifies a failed write without retaining its path.
+func CacheWriteError(err error) CacheResult {
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		return CacheNoSpace
+	}
+	return CacheFailed
+}
+
+func cacheLinkError(err error) CacheResult {
+	switch {
+	case errors.Is(err, os.ErrExist):
+		return CacheChanged
+	case errors.Is(err, syscall.EOPNOTSUPP), errors.Is(err, syscall.ENOSYS), errors.Is(err, syscall.EPERM):
+		return CacheNoLink
+	default:
+		return CacheWriteError(err)
+	}
+}
+
+// RestoreRuleCache publishes a bounded private backup only into a missing
+// or still-empty slot. Never truncate the live file during a slow copy.
+func RestoreRuleCache(path, dst string, limit int) CacheResult {
+	dir := filepath.Dir(dst)
+	parent, err := os.Lstat(dir)
+	if err != nil || !parent.IsDir() {
+		return CacheFailed
+	}
+	before, err := os.Lstat(dst)
+	if !os.IsNotExist(err) {
+		if err != nil || !before.Mode().IsRegular() {
+			return CacheFailed
+		}
+		if before.Size() != 0 {
+			return CacheKept
+		}
+	}
+	src, info := openRuleCache(path, limit)
+	if src == nil {
+		return CacheFailed
+	}
+	defer src.Close()
+	if info.Mode() != 0600 || !privateOwner(info) {
+		return CacheFailed
+	}
+	f, err := os.CreateTemp(dir, ".homenet-cache-")
+	if err != nil {
+		return CacheWriteError(err)
+	}
+	tmp := f.Name()
+	defer func() {
+		if tmp != "" {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := f.Chmod(0600); err != nil {
+		f.Close()
+		return CacheWriteError(err)
+	}
+	if err := copyCacheData(f, src, info); err != nil {
+		return CacheWriteError(err)
+	}
+	if after, e := os.Lstat(path); e != nil || !SameRevision(info, after) {
+		return CacheFailed
+	}
+	if after, e := os.Lstat(dir); e != nil || !after.IsDir() || !os.SameFile(parent, after) {
+		return CacheFailed
+	}
+	status := publishCache(tmp, dst, before)
+	if status == CacheFilledMissing || status == CacheFilledEmpty {
+		tmp = ""
+		if err := syncDir(dir); err != nil {
+			return CacheWriteError(err)
+		}
+	}
+	return status
+}
+
+func publishCache(tmp, dst string, before os.FileInfo) CacheResult {
+	if before == nil {
+		// No-clobber publish if the core filled the slot during recovery.
+		if err := os.Link(tmp, dst); err != nil {
+			return cacheLinkError(err)
+		}
+		if err := os.Remove(tmp); err != nil {
+			return CacheWriteError(err)
+		}
+		return CacheFilledMissing
+	}
+	if after, err := os.Lstat(dst); os.IsNotExist(err) || err == nil && !SameRevision(before, after) {
+		return CacheChanged
+	} else if err != nil {
+		return CacheFailed
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		return CacheWriteError(err)
+	}
+	return CacheFilledEmpty
 }
 
 // Bounded stdout. Do not let malformed cache contents fill an RPC buffer.

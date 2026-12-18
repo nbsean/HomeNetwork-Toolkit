@@ -32,7 +32,7 @@ func nodeFields(name string) map[string]any {
 }
 
 // exportDoc builds a valid export (nodes_sha256 over the canonical nodes).
-func exportDoc(t *testing.T, id int, nodes ...map[string]any) []byte {
+func exportDoc(t testing.TB, id int, nodes ...map[string]any) []byte {
 	t.Helper()
 	canon, err := CanonicalJSON(nodes)
 	if err != nil {
@@ -112,7 +112,7 @@ func argID(a map[string]any) string {
 	return ""
 }
 
-func goodPanel(t *testing.T) *panel {
+func goodPanel(t testing.TB) *panel {
 	return &panel{
 		whoami:  map[string]any{"user_id": 1, "is_admin": false, "token_id": 2, "scopes": []string{"nezha:server:read", "nezha:inventory:read"}, "server_ids": []int{7, 8}},
 		servers: []map[string]any{{"id": 7, "name": "a", "online": true}, {"id": 8, "name": "b", "online": true}, {"id": 9, "name": "c", "online": true}},

@@ -19,10 +19,66 @@ import (
 type ruleBackup struct {
 	dir   string
 	files []string
+	state cacheSummary
+}
+
+// One bounded summary per reverted reload. Never retain the filename,
+// controller data or the underlying filesystem errors in the task.
+type cacheSummary struct {
+	missing, empty                             int
+	noSpace, noLink, changed, failed, pressure bool
+}
+
+func (s *cacheSummary) record(r platform.CacheResult) {
+	switch r {
+	case platform.CacheKept:
+		return
+	case platform.CacheFilledMissing:
+		s.missing++
+	case platform.CacheFilledEmpty:
+		s.empty++
+	case platform.CacheNoSpace:
+		s.noSpace = true
+	case platform.CacheNoLink:
+		s.noLink = true
+	case platform.CacheChanged:
+		s.changed = true
+	default:
+		s.failed = true
+	}
+}
+
+func (s cacheSummary) report(e *Engine) {
+	if s.missing+s.empty > 0 {
+		e.Warn("[provider] 规则缓存已补回（缺失 " + strconv.Itoa(s.missing) + "，空文件 " + strconv.Itoa(s.empty) + "），等待内核复验")
+	}
+	var why []string
+	if s.pressure {
+		why = append(why, "内存保护")
+	}
+	if s.noSpace {
+		why = append(why, "存储空间不足")
+	}
+	if s.noLink {
+		why = append(why, "无法创建硬链接")
+	}
+	if s.changed {
+		why = append(why, "目标已变化")
+	}
+	if s.failed {
+		why = append(why, "读写或校验失败")
+	}
+	if len(why) != 0 {
+		e.sourceWarning("规则缓存补回未确认（" + strings.Join(why, "、") + "）")
+	}
 }
 
 func (e *Engine) protectRules(ctx context.Context, h *hotState) (b ruleBackup) {
-	if readPressure() != nil || e.Env.RuleDir == "" {
+	if e.Env.RuleDir == "" {
+		return
+	}
+	if readPressure() != nil {
+		b.state.pressure = true
 		return
 	}
 	st, err := os.Lstat(e.Env.RuleDir)
@@ -42,6 +98,7 @@ func (e *Engine) protectRules(ctx context.Context, h *hotState) (b ruleBackup) {
 	}
 	b.dir, err = e.newTempDir("homenet-rules.", nil)
 	if err != nil {
+		b.state.record(platform.CacheWriteError(err))
 		return
 	}
 	left := 4 << 20
@@ -50,10 +107,17 @@ func (e *Engine) protectRules(ctx context.Context, h *hotState) (b ruleBackup) {
 		if !ok || filepath.Base(file) != file || (compiler.ManagedRuleURL(file) == "" && !pinnedCache.MatchString(file) && !strings.HasPrefix(file, "u-")) {
 			continue
 		}
-		if readPressure() != nil || ctx.Err() != nil {
+		if readPressure() != nil {
+			b.state.pressure = true
 			break
 		}
-		n := platform.CopyRuleCache(filepath.Join(e.Env.RuleDir, file), filepath.Join(b.dir, file), left)
+		if ctx.Err() != nil {
+			break
+		}
+		n, err := platform.BackupRuleCache(filepath.Join(e.Env.RuleDir, file), filepath.Join(b.dir, file), left)
+		if err != nil && err != os.ErrInvalid && !os.IsExist(err) {
+			b.state.record(platform.CacheWriteError(err))
+		}
 		if n > 0 {
 			left -= n
 			b.files = append(b.files, file)
@@ -64,21 +128,14 @@ func (e *Engine) protectRules(ctx context.Context, h *hotState) (b ruleBackup) {
 
 func (e *Engine) recoverRules(b ruleBackup) {
 	for _, file := range b.files {
-		target := filepath.Join(e.Env.RuleDir, file)
-		st, err := os.Lstat(target)
-		// Mihomo owns any non-empty update. Never roll back a newer live
-		// cache or replace links. Revalidation after PUT remains mandatory.
-		if !os.IsNotExist(err) && (err != nil || !st.Mode().IsRegular() || st.Size() != 0) {
-			continue
-		}
 		if readPressure() != nil {
-			return
+			b.state.pressure = true
+			break
 		}
-		data := platform.ReadInspectionCache(filepath.Join(b.dir, file), 4<<20)
-		if len(data) > 0 && platform.WritePrivateFile(target, data) == nil {
-			e.Warn("[provider] 已找回上一配置的规则缓存，等待内核复验")
-		}
+		target := filepath.Join(e.Env.RuleDir, file)
+		b.state.record(platform.RestoreRuleCache(filepath.Join(b.dir, file), target, 4<<20))
 	}
+	b.state.report(e)
 }
 
 // Only inspect new core messages from this operation. Never copy log

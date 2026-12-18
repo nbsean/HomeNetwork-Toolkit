@@ -40,7 +40,6 @@ func (wireguard) discover(dev string) link {
 	addr := strings.Fields(run("ip", "-o", "-4", "addr", "show", "dev", dev, "scope", "global"))
 	need(len(addr) > 3 && strings.Count(strings.Join(addr, " "), " inet ") == 1, "WG gateway")
 	gw := strings.Split(addr[3], "/")[0]
-	network(gw + "/32")
 	l := link{sum(pub), gw, map[string]string{}, nil}
 	for _, row := range strings.Split(get("allowed-ips"), "\n") {
 		if row == "" {
@@ -55,14 +54,28 @@ func (wireguard) discover(dev string) link {
 	}
 	need(len(l.Peers) <= 32, "WG peer limit")
 	local := get("listen-port")
+	l.endpoints(local, get("endpoints"))
+	return l
+}
+
+// allowed-ips and endpoints come from two separate reads. Do not combine
+// the addresses of a departed peer with an exception for its replacement.
+func (l *link) endpoints(local, raw string) {
 	n, e := strconv.ParseUint(local, 10, 16)
 	need(e == nil && n > 0, "listen port")
-	for _, row := range strings.Split(get("endpoints"), "\n") {
+	pending := make(map[string]bool, len(l.Peers))
+	for _, id := range l.Peers {
+		pending[id] = true
+	}
+	for _, row := range strings.Split(raw, "\n") {
 		if row == "" {
 			continue
 		}
 		f := strings.Fields(row)
 		need(len(f) == 2, "endpoint")
+		id := sum(f[0])
+		need(pending[id], "invalid peer identity")
+		delete(pending, id)
 		if f[1] == "(none)" {
 			continue
 		}
@@ -73,6 +86,6 @@ func (wireguard) discover(dev string) link {
 			l.Outer = append(l.Outer, endpoint{ip.String(), strconv.Itoa(int(a.Port())), local})
 		}
 	}
+	need(len(pending) == 0, "invalid peer identity")
 	sort.Slice(l.Outer, func(i, j int) bool { return encode(l.Outer[i]) < encode(l.Outer[j]) })
-	return l
 }

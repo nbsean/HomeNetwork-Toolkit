@@ -213,7 +213,12 @@
       }
       const flow=current&&traffic[h.traffic?.[id]];
       if(flow)parts.push(flow);
-      if(current&&!front&&!fixed&&!waiting&&!b&&!limit&&ev?.from&&live&&live!=='REJECT'&&h.traffic&&!flow)
+      const udp=current&&!fixed&&!waiting&&!rejected&&h.datagrams?.[id];
+      if(udp){
+        const family=[udp.v4?'IPv4':'',udp.v6?'IPv6':''].filter(Boolean).join('/');
+        parts.push(['UDP',family,udp.reply?'已有双向流量':'仍在发送，尚未观察到回包'].filter(Boolean).join(' · '));
+      }
+      if(current&&!front&&!fixed&&!waiting&&!b&&!limit&&ev?.from&&live&&live!=='REJECT'&&h.traffic&&!flow&&!udp)
         parts.push('出口已切换，等待业务回包');
       if(b&&!count(b.wait)&&b.attempts>=4&&!ev?.retry&&!front)parts.push('等待内核新记录');
       const text=parts.filter(Boolean).join(' · ');
@@ -221,6 +226,43 @@
     }
     return items.length?'<details><summary>快速恢复 · '+items.length+'</summary>'+items.join('')+
       '<p class="field-hint">时间以本次读取为准。切回后仍需核对实际访问。</p></details>':'';
+  }
+  // This explicit check is separate from opening, refreshing or copying the panel.
+  // Use the actual socket match for attribution, never the saved service owner.
+  function wireTrace(root,report,d){
+    const btn=$('checkTLS'),dest=$('traceResult');
+    if(!btn)return;
+    const errors={__proto__:null,tls:'站点握手失败',certificate:'证书校验失败',proxy:'代理拒绝连接',dns:'DNS 解析失败',connect:'连接失败',timeout:'检测超时',busy:'路由器忙'};
+    btn.onclick=async()=>{
+      btn.disabled=true;
+      report.checks=[];
+      // Per-click ordinals preserve equality across the two checks. Never copy
+      // device identifiers or controller strings into the exported report.
+      const refs=new Map();
+      const ref=id=>id?(refs.get(id)||refs.set(id,refs.size+1).size):0;
+      const snapshot=h=>h&&Object.entries(h.media||{}).map(([g,path])=>[ref('group:'+g),...(Array.isArray(path)?path.map(ref):[])]);
+      dest.textContent='正在检测…';
+      const rows=[];
+      for(const key of ['connectivity','telegram']){
+        const r=await H.api.query('network_review',{query:'service:'+key},{silent:true}).catch(e=>({phase:e?.code==='E_BUSY'?'busy':'unavailable'}));
+        if(!root.isConnected)return;
+        const label=key==='telegram'?'Telegram':'HTTPS 204';
+        const status=r.http?'HTTP '+r.http:(errors[r.phase]||'暂时无法检测');
+        const x=r.match;
+        const brief=h=>h&&[h.media,h.paths,h.pins,h.blocked];
+        const moved=r.before&&r.after?changed(brief(r.before),brief(r.after)):null;
+        const path=x?[x.exit==='direct'?'直连':target(d,x.target),x.pool&&title(d.self_pools,x.pool),x.node&&title(d.self_nodes,x.node)].filter(Boolean).join(' → '):'实际路径未确认';
+        const times=(k,v)=>count(v)?k+' '+v+' ms':'';
+        const note=[r.dns==='resolved'?'DNS 有应答':r.dns==='no_answer'?'DNS 无有效应答':'',times('DNS',r.dns_ms),times('TCP',r.tcp_ms),r.connect?'CONNECT '+r.connect:'',times('TLS',r.tls_ms),times('合计',r.ms)].filter(Boolean);
+        rows.push(row(label,status)+'<p class="field-hint">'+esc([path,moved?'检测期间选择有变化':'',...note].filter(Boolean).join(' · '))+'</p>');
+        dest.innerHTML=rows.join('');
+        // No names, identifiers, raw controller responses, URLs or headers.
+        report.checks.push({key,phase:errors[r.phase]?r.phase:undefined,http:count(r.http)?r.http:0,connect:count(r.connect)?r.connect:0,ms:count(r.ms)?r.ms:null,matched:!!x,moved,
+          path:x?[ref(x.target&&'group:'+x.target),ref(x.pool&&'pool:'+x.pool),ref(x.node&&'node:'+x.node)]:[],
+          before:snapshot(r.before),after:snapshot(r.after)});
+      }
+      btn.disabled=false;
+    };
   }
   H.diagnose=async()=>{
     openModal('网络诊断','<div id="networkReview">正在检查环境…</div>',
@@ -231,7 +273,7 @@
       if(!root.isConnected)return;
       await H.loadVPS?.();
       if(!root.isConnected)return;
-      const fetchPart=k=>H.api.query(k,k==='access_manage'?{request:{action:'list'}}:{},{silent:true}).catch(()=>null);
+      const fetchPart=k=>k==='access_manage'&&info.access_missing?null:H.api.query(k,k==='access_manage'?{request:{action:'list'}}:{},{silent:true}).catch(e=>k==='access_manage'&&e?.code==='E_BUSY'?{busy:true}:null);
       const low=st.mem_free_mib==null||st.mem_free_mib<80;
       const info=await H.api.review(H.hasCap('recovery_traffic')?'recovery:':'').catch(e=>({busy:e?.code==='E_BUSY'}));
       if(!root.isConnected)return;
@@ -246,27 +288,31 @@
       if(!root.isConnected)return;
       const h=info.health,d=S.saved,subs=sub?.available&&!sub.incomplete?.length?sub.subs:null;
       const audit=!au||au.error?null:au.pass;
-      const lines=[['运行状态',health(st.running)],['路由器内存',st.mem_free_mib==null?'未知':st.mem_free_mib+' MiB'],['安全审计',health(audit)],['服务器在线',S.nezha?.vps?.length?S.nezha.vps.filter(v=>v.status==='online').length+' / '+S.nezha.vps.length:'—'],['上游订阅',subs?subs.reduce((a,s)=>a+s.alive,0)+' / '+subs.reduce((a,s)=>a+s.nodes,0):'未知'],['接管接口',wg?String(Object.keys(wg.managed||{}).length):'未知']];
-      const report={running:st.running,freeMiB:st.mem_free_mib,audit,subscriptions:subs?.length,pools:d.self_pools.length,nodes:d.self_nodes.length,down:h?.nodes?Object.values(h.nodes).filter(x=>x.alive===false).length:null};
+      const access=info.access_missing?'未安装接管组件':wg?.busy?'路由器忙':!wg?.managed?'读取失败':wg.waiting?'等待接管':String(Object.keys(wg.managed).length||'未接管');
+      const lines=[['运行状态',health(st.running)],['路由器内存',st.mem_free_mib==null?'未知':st.mem_free_mib+' MiB'],['安全审计',health(audit)],['服务器在线',S.nezha?.vps?.length?S.nezha.vps.filter(v=>v.status==='online').length+' / '+S.nezha.vps.length:'—'],['上游订阅',subs?subs.reduce((a,s)=>a+s.alive,0)+' / '+subs.reduce((a,s)=>a+s.nodes,0):'未知'],['回连接管接口',access]];
+      const report={running:st.running,freeMiB:st.mem_free_mib,audit,subscriptions:subs?.length,pools:d.self_pools.length,nodes:d.self_nodes.length,down:h?.nodes?Object.values(h.nodes).filter(x=>x.alive===false&&x.failures>1).length:null};
       let html=renderRows(lines)+(info.busy?row('快速恢复','任务忙，请稍后复查'):recovery(h,d));
       if(!h?.recovery_state||h.recovery_state==='applied')html+=H.switchHistory(h);
       if(st.mem_free_mib!=null&&st.mem_free_mib<48)html+='<p class="notice amber">可用内存较低</p>';
       if(!st.running||audit===false)html+='<p class="notice amber">请先检查内核状态和安全审计明细</p>';
-      html+='<h3>落地池健康</h3><p class="field-hint">按已保存节点核对内核最近探测。无数据时显示未知，不触发额外测速。</p>';
+      if(h?.incident&&signals[h.incident.result]) html+=row('最近断流记录',h.incident.age+' 秒前 · '+signals[h.incident.result]);
+      if(H.hasCap('service_trace'))html+='<div class="field"><button class="btn sm" id="checkTLS">检测 HTTPS 与 Telegram</button><div class="field-hint">按需检查，DNS 单独查询。耗时为累计值。默认拒绝客户端 UDP/443，支持回退的应用可改用 TCP。</div><div id="traceResult" role="status"></div></div>';
+      html+='<h3>落地池健康</h3><p class="field-hint">仅显示内核最近探测。单次失败不能确认节点断联。</p>';
       for(const pool of d.self_pools){
         const selected=h?.selected?.[pool.id], nodes=(pool.front||pool.front_group)?h?.per_pool?.[pool.id]:h?.nodes;
-        const up=pool.nodes.filter(id=>nodes?.[id]?.alive===true&&nodes[id].front!==false).length;
-        const missing=pool.nodes.filter(id=>nodes?.[id]?.alive==null).length;
-        const summary=up?'可用 '+up+' / '+pool.nodes.length:missing?'状态不完整':'无可用节点，请检查前置与落地';
+        const up=pool.nodes.filter(id=>nodes?.[id]?.alive===true&&nodes[id].delay>0&&nodes[id].front!==false).length;
+        const summary=(h?.smart_pools?.[pool.id]?'Smart · ':'')+'最近探测通过 '+up+' / '+pool.nodes.length;
         const shared=pool.nodes.filter(id=>d.self_pools.some(other=>other!==pool&&other.nodes.includes(id))).length;
         const members=pool.nodes.map(id=>{
           const x=nodes?.[id];
-          return row((id===selected?'✓ ':'')+title(d.self_nodes,id),[health(x?.alive),x?.delay>0?x.delay+' ms':'',x?.front!==undefined?'前置 '+health(x.front):'',x?.failures?'连续失败 '+x.failures:''].filter(Boolean).join(' · '));
+          const status=x?.alive===true&&x.failures?'待复核':x?.failures===1?'单次失败，待复核':x?.failures>1?'连续失败 '+x.failures:x?.alive===false?'待复核':x?.delay>0?x.delay+' ms':'暂无测速记录';
+          return row((id===selected?'✓ ':'')+title(d.self_nodes,id),[status,x?.front!==undefined?'前置 '+health(x.front):'',x?.at?H.fmtAt(new Date(x.at*1000).toISOString()).slice(5):''].filter(Boolean).join(' · '));
         });
         html+='<details open><summary>'+esc(pool.label)+' · '+esc(summary)+(shared?' · 共享节点 '+shared:'')+(pool.nodes.length===1?' · 单节点':'')+'</summary>'+members.join('')+(h?.groups?.[pool.id]?'<label class="check-pill"><input type="checkbox" value="'+esc(pool.id)+'">选择探活</label>':'')+'</details>';
       }
       if(Object.keys(h?.groups||{}).length)html+='<button class="btn sm" disabled id="probePools">检测选中落地池</button>';
       root.innerHTML=html+'<p class="field-hint">✓ 表示内核当前选择。连接诊断请进入外部回连。</p>';
+      wireTrace(root,report,d);
       const test=$('probePools');
       if(test){
         const checked=()=>Array.from(root.querySelectorAll('input:checked'),el=>h.groups[el.value]);

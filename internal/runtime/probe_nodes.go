@@ -132,14 +132,20 @@ func nonEmptyFile(p string) bool {
 
 // pickNodes selects the first direct and relay self node from the inline
 // proxies of the running config (<REGION>-Self-Direct-<id> /
-// <REGION>-Self-Relay-<id>); names only.
-func (r *probeRun) pickNodes() (string, string) {
+// <REGION>-Self-Relay-<id>). A standalone probe cannot rely on the
+// current draft. Use the compiler's explicit empty provider map and
+// an actual self node as evidence, never a missing section alone.
+func (r *probeRun) pickNodes() (string, string, bool) {
 	direct, relay := "", ""
+	empty := false
 	root, err := policy.ParseBoundedYAML(readCapped(r.cfg), policy.MaxRuntimePolicyBytes, policy.MaxYAMLAliases)
 	if err != nil || root == nil || root.Kind != policy.YMap {
-		return "", ""
+		return "", "", false
 	}
 	for i, k := range root.Keys {
+		if k == "proxy-providers" {
+			empty = root.Vals[i].Kind == policy.YMap && len(root.Vals[i].Keys) == 0
+		}
 		if k != "proxies" || root.Vals[i].Kind != policy.YSeq {
 			continue
 		}
@@ -161,7 +167,7 @@ func (r *probeRun) pickNodes() (string, string) {
 			}
 		}
 	}
-	return direct, relay
+	return direct, relay, empty && (direct != "" || relay != "")
 }
 
 func readCapped(path string) []byte {

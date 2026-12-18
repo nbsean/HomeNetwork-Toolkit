@@ -214,6 +214,11 @@ def run(argv, data=None, check=False, timeout=120):
             if check:
                 die("command failed: %s %s (exit 1)" % (argv[0], argv[1] if len(argv) > 1 else ""))
             return 1, ""
+        if argv[:2] == ["systemctl", "is-enabled"]:
+            boot = os.environ.get("HOMENET_NODES_FAKE_BOOT", "enabled")
+            return (1 if boot == "disabled" else 0), boot
+        if argv[:2] == ["docker", "inspect"] and "RestartPolicy" in line:
+            return 0, os.environ.get("HOMENET_NODES_FAKE_BOOT", "no 0")
         if argv[:2] == ["systemctl", "show"] and "MainPID" in line:
             return 0, "MainPID=4242\n"
         if argv[:2] == ["docker", "inspect"] and argv[-1] == FRONT and os.path.isfile(STATE_DIR + "/front/nginx.conf"):
@@ -236,8 +241,17 @@ def atomic_write(path, text, mode=0o600):
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     with os.fdopen(fd, "w") as f:
         f.write(text)
+        if path == STATE:
+            f.flush()
+            os.fsync(f.fileno())
     os.chmod(tmp, mode)
     os.replace(tmp, path)
+    if path == STATE:
+        parent = os.open(STATE_DIR, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(parent)
+        finally:
+            os.close(parent)
 
 
 def read_json(path, default=None):
@@ -580,13 +594,37 @@ def host_bin(eng, ver):
     return "%s/%s-%s/%s" % (BIN_DIR, eng, ver, eng)
 
 
+def host_machine():
+    name = os.uname().machine.lower()
+    return {"arm64": "aarch64", "amd64": "x86_64"}.get(name, name)
+
+
+def check_machine(path, machine):
+    # Reject wrong-architecture caches before touching a running service.
+    # Executing "version" alone is inconclusive on hosts with binfmt emulation.
+    if os.path.islink(path) or not os.path.isfile(path) or not os.access(path, os.X_OK):
+        die("unusable host binary; nothing changed", 6)
+    with open(path, "rb") as f:
+        header = f.read(20)
+    arch = {"aarch64": 183, "x86_64": 62}.get(machine)
+    if (arch is None or len(header) != 20 or header[:6] != b"\x7fELF\x02\x01"
+            or int.from_bytes(header[18:20], "little") != arch):
+        die("host binary architecture mismatch; nothing changed", 6)
+
+
 def install_bin(eng, ver):
-    """the pinned binary of eng at ver, downloaded once and sha256-checked (fail closed)"""
+    """Install a pinned engine only after checking the archive and executable."""
     path = host_bin(eng, ver)
-    if os.path.exists(path):
+    machine = host_machine()
+    if os.path.lexists(path):
+        if not FAKE:
+            check_machine(path, machine)
         return path
     if ver != VERSIONS[eng]:
         die("%s %s is not installed and is not the pinned version; nothing changed" % (eng, ver), 4)
+    src = BIN_SRC[eng].get(machine)
+    if not FAKE and not src:
+        die("no %s build for this machine (%s)" % (eng, machine), 10)
     d = os.path.dirname(path)
     os.makedirs(d, mode=0o755, exist_ok=True)
     if FAKE:
@@ -594,55 +632,49 @@ def install_bin(eng, ver):
             f.write("install %s %s\n" % (eng, ver))
         atomic_write(path, "#!/bin/sh\nexit 0\n", 0o755)
         return path
-    src = BIN_SRC[eng].get(os.uname().machine)
-    if not src:
-        die("no %s build for this machine (%s)" % (eng, os.uname().machine), 10)
     url, want, member = src
+    import tarfile
+    import tempfile
     import urllib.request
-    tmp = d + "/.download"
-    h = hashlib.sha256()
-    try:
-        with urllib.request.urlopen(url, timeout=120) as r, open(tmp, "wb") as f:
-            total = 0
-            while True:
-                b = r.read(1 << 16)
-                if not b:
-                    break
-                total += len(b)
-                if total > 96 << 20:
-                    raise OSError("too large")
-                h.update(b)
-                f.write(b)
-    except (OSError, ValueError) as e:
+    import zipfile
+    with tempfile.TemporaryDirectory(dir=d) as work:
+        tmp = work + "/download"
+        staged = work + "/" + eng
+        h = hashlib.sha256()
         try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        die("%s download failed (%s); nothing changed" % (eng, type(e).__name__), 6)
-    if h.hexdigest() != want:
-        os.unlink(tmp)
-        die("%s sha256 mismatch (fail closed, nothing installed)" % eng, 6)
-    data = None
-    if url.endswith(".zip"):
-        import zipfile
-        with zipfile.ZipFile(tmp) as z:
-            data = z.read(member)
-    else:
-        import tarfile
-        with tarfile.open(tmp, "r:gz") as t:
-            m = t.getmember(member)
-            if not m.isfile():
-                die("%s archive has no binary" % eng, 6)
-            data = t.extractfile(m).read()
-    os.unlink(tmp)
-    with open(path + ".new", "wb") as f:
-        f.write(data)
-    os.chmod(path + ".new", 0o755)
-    os.replace(path + ".new", path)
-    rc, out = run([path, "version"])
-    if rc != 0:
-        shutil.rmtree(d, ignore_errors=True)
-        die("%s %s does not run on this VPS; removed" % (eng, ver), 6)
+            with urllib.request.urlopen(url, timeout=120) as r, open(tmp, "wb") as f:
+                total = 0
+                while True:
+                    b = r.read(1 << 16)
+                    if not b:
+                        break
+                    total += len(b)
+                    if total > 96 << 20:
+                        raise OSError("too large")
+                    h.update(b)
+                    f.write(b)
+            if h.hexdigest() != want:
+                die("%s sha256 mismatch (fail closed, nothing installed)" % eng, 6)
+            # Stream only the exact pinned member. No archive path is extracted.
+            with open(staged, "wb") as dst:
+                if url.endswith(".zip"):
+                    with zipfile.ZipFile(tmp) as z, z.open(member) as source:
+                        shutil.copyfileobj(source, dst, 1 << 16)
+                else:
+                    with tarfile.open(tmp, "r:gz") as t:
+                        m = t.getmember(member)
+                        if not m.isfile():
+                            die("%s archive has no binary" % eng, 6)
+                        with t.extractfile(m) as source:
+                            shutil.copyfileobj(source, dst, 1 << 16)
+            os.chmod(staged, 0o755)
+            check_machine(staged, machine)
+            rc, _ = run([staged, "version"])
+            if rc != 0:
+                die("%s %s does not run on this VPS; nothing installed" % (eng, ver), 6)
+            os.replace(staged, path)
+        except (OSError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile) as e:
+            die("%s download or installation failed (%s); nothing installed" % (eng, type(e).__name__), 6)
     say("installed", eng, ver, "sha256 verified")
     return path
 
@@ -1228,48 +1260,109 @@ def owner_running(g):
     return True
 
 
-def stop_owner(g):
-    """disable what runs a third-party group; nothing is deleted"""
+def owner_boot(g, restore):
+    """Apply only the boot setting we changed. Old records lack systemd state."""
     t, i = g["type"], g["id"]
     if t == "systemd":
-        run(["systemctl", "stop", i], check=True)
-        run(["systemctl", "disable", i])
+        boot = g.get("unit_boot", "enabled")
+        if boot in ("enabled", "enabled-runtime"):
+            flags = ["--runtime"] if boot == "enabled-runtime" else []
+            run(["systemctl", "enable" if restore else "disable"] + flags + [i], check=True)
     elif t == "docker":
-        rc, out = run(["docker", "inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", i])
-        g["restart_policy"] = out.strip() or "no"
-        run(["docker", "update", "--restart", "no", i])
-        run(["docker", "stop", i], check=True)
+        policy = g.get("restart_policy") or "unless-stopped"
+        if policy != "no":
+            run(["docker", "update", "--restart", policy if restore else "no", i], check=True)
+
+
+def capture_boot(g):
+    """Read the original setting before persisting a handover or stopping anything."""
+    t, i = g["type"], g["id"]
+    if t == "systemd":
+        rc, out = run(["systemctl", "is-enabled", i])
+        status = out.strip()
+        if (status not in ("enabled", "enabled-runtime", "disabled", "static", "indirect")
+                or rc not in (0, 1) or (rc != 0 and status != "disabled")):
+            die("cannot confirm service boot setting; nothing changed", 4)
+        g["unit_boot"] = status
+    elif t == "docker":
+        fmt = "{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}"
+        _, out = run(["docker", "inspect", "-f", fmt, i], check=True)
+        policy, _, retries = out.strip().partition(" ")
+        if policy not in ("no", "always", "unless-stopped", "on-failure") or not retries.isdigit():
+            die("cannot confirm container restart policy; nothing changed", 4)
+        if policy == "on-failure" and retries != "0":
+            policy += ":" + retries
+        g["restart_policy"] = policy
+    elif not g.get("argv"):
+        die("cannot restart a process without its command", 4)
+
+
+def original_pid(g):
+    # A restarted foreground process gets a new PID. Never kill or assume
+    # ownership based on an old PID alone, including on an interrupted retry.
+    matches = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            if os.readlink("/proc/" + pid + "/cwd") != (g.get("cwd") or "/"):
+                continue
+            with open("/proc/" + pid + "/cmdline", "rb") as f:
+                args = f.read().decode("utf-8", "replace").split("\0")
+            if [a for a in args if a] == g.get("argv"):
+                matches.append(int(pid))
+        except OSError:
+            pass
+    if len(matches) > 1:
+        die("ambiguous original process identity", 4)
+    return matches[0] if matches else None
+
+
+def stop_owner(g, rollback=False):
+    """Stop without replacing the boot setting captured before a takeover."""
+    t, i = g["type"], g["id"]
+    if t in ("systemd", "docker"):
+        if not rollback:
+            owner_boot(g, False)
+        try:
+            run(["systemctl" if t == "systemd" else "docker", "stop", i], check=True)
+        except SystemExit:
+            if not rollback:
+                owner_boot(g, True)
+            raise
     else:
         if FAKE:
             run(["kill-pid", i])
         else:
-            try:
-                os.kill(int(i), signal.SIGTERM)
-            except (OSError, ValueError):
-                pass
+            pid = original_pid(g)
+            if not pid and rollback:
+                return
+            if not pid or (not rollback and str(pid) != i):
+                die("the original process changed; run discovery again", 4)
+            os.kill(pid, signal.SIGTERM)
             for _ in range(10):
-                try:
-                    os.kill(int(i), 0)
-                except OSError:
-                    break
+                if not original_pid(g):
+                    return
                 time.sleep(0.5)
+            die("original process did not stop", 6)
 
 
 def start_owner(g):
     t, i = g["type"], g["id"]
-    if t == "systemd":
-        run(["systemctl", "enable", i])
-        run(["systemctl", "start", i], check=True)
-    elif t == "docker":
-        run(["docker", "update", "--restart", g.get("restart_policy") or "unless-stopped", i])
-        run(["docker", "start", i], check=True)
+    if t in ("systemd", "docker"):
+        owner_boot(g, True)
+        try:
+            run(["systemctl" if t == "systemd" else "docker", "start", i], check=True)
+        except SystemExit:
+            owner_boot(g, False)
+            raise
     else:
         argv, cwd = g.get("argv") or [], g.get("cwd") or "/"
         if not argv:
             die("the original process cannot be started again (command unknown)", 4)
         if FAKE:
             run(["spawn"] + argv)
-        else:
+        elif not original_pid(g):
             subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
         say("note", "the original process was started again in the background; it does not survive a reboot")
@@ -1798,47 +1891,181 @@ def inbound_users(ib, kind):
     return len((ib.get("settings") or {}).get("clients") or [])
 
 
-def swap_in(st, vps_id, nodes, stop, start, label):
-    """stop the originals, start the managed nodes; on any failure undo and start the originals"""
-    for n in nodes:
-        reason = check_imported(st, n)
-        if reason:
-            for x in nodes:
-                shutil.rmtree(node_dir(x), ignore_errors=True)
-            die(reason, 4)
+def original_ports(g, gid):
+    # Imported nodes may have been edited after takeover. Never check the
+    # edited port as proof that the ORIGINAL program is listening.
+    info = g.get("member_info")
+    if info is None:  # records predating the stored original endpoints
+        onodes, _ = owners()
+        info = {m: v for m, v in onodes.items() if v.get("group") == gid}
+    ports = set()
+    for m in g.get("members", []):
+        row = info.get(m, {})
+        if not row and g.get("member_info") is None:
+            # Legacy discovery encoded the original protocol and port in
+            # names. Only the exact historical spellings are trustworthy.
+            match = re.fullmatch(r"(?:ex|dk)_(vr|vw|vm|hy|at)_([1-9][0-9]{0,4})", m)
+            if match:
+                row = {"port": match[2], "protocol": "hysteria2" if match[1] == "hy" else "vmess"}
+        if (not re.fullmatch(r"[1-9][0-9]{0,4}", str(row.get("port"))) or int(row["port"]) > 65535
+                or row.get("protocol") not in (*ENGINE, "vmess")):
+            die("cannot verify every original listener; retain managed configuration", 4)
+        ports.add((int(row["port"]), row["protocol"] in UDP))
+    if not ports:
+        die("missing original listeners; retain managed configuration", 4)
+    return ports
+
+
+def verify_owner(g, gid):
+    ports = original_ports(g, gid)
+    for _ in range(1 if FAKE else 10):
+        if FAKE:
+            up = os.environ.get("HOMENET_NODES_FAKE_OWNER_DOWN") != "1"
+        else:
+            up = original_pid(g) if g["type"] == "process" else owner_running(g)
+        if up and all(wait_listening(p, udp, tries=1) for p, udp in ports):
+            return
+        if not FAKE and not up:
+            time.sleep(1)
+    die("original service or listener unavailable", 6)
+
+
+def managed_present(n):
+    # Retrying cleanup must never displace an unrelated container.
+    if FAKE:
+        return True
+    name = container(n)
+    _, out = run(["docker", "ps", "-a", "-q", "--filter", "name=^/%s$" % name], check=True)
+    if not out.strip():
+        return False
+    _, out = run(["docker", "inspect", "-f", '{{index .Config.Labels "homenet.node"}}', name], check=True)
+    if out.strip() != n["name"]:
+        die("managed container identity changed", 4)
+    return True
+
+
+def front_ready(st):
+    if write_front(st) and not wait_listening(st["front_port"]):
+        die("the SNI front did not start", 6)
+
+
+def retire_managed(names):
+    for name in names:
+        if not NAME.fullmatch(name) or name == "front":
+            die("unexpected member in owner transaction", 4)
+        n = {"name": name}
+        if managed_present(n):
+            run(["docker", "rm", "-f", container(n)], check=True)
+        d = node_dir(n)
+        if os.path.lexists(d):
+            shutil.rmtree(d)
+
+
+def publish_change(st, vps_id, resume=False):
+    # The new inventory and the remaining work were committed in ONE rename.
+    # An interruption here must finish cleanup, never roll back half a group.
+    tx = st["owner_change"]
+    if tx.get("retire"):
+        g = tx["owner"]
+        if resume and not FAKE:
+            running = original_pid(g) if g["type"] == "process" else owner_running(g)
+            if not running:  # e.g. host rebooted with a manual or static unit
+                start_owner(g)
+        verify_owner(g, tx["gid"])
+        retire_managed(tx["retire"])
+    before = {tuple(x) for x in tx["ports"]}
+    fw_sync(st, before)
+    for port, proto in sorted(ports_in_use(st) - before):
+        say("cloud_firewall_hint", "%d/%s" % (port, proto))
+    say("exported", write_export(st, vps_id))
+    del st["owner_change"]
+    save_state(st)
+
+
+def commit_change(st, vps_id, before, retire=()):
+    st["owner_change"].update(phase="publish", ports=sorted(before), retire=list(retire))
+    save_state(st)
+    publish_change(st, vps_id)
+
+
+def undo_change(st):
+    # Until commit, nodes and groups on disk still describe the previous
+    # working configuration. The intent to undo survives another interruption.
+    tx = st["owner_change"]
+    g, gid = tx["owner"], tx["gid"]
+    if tx["phase"] == "takeover":
+        retire_managed(g["members"])
+        front_ready(st)
+        start_owner(g)
+        verify_owner(g, gid)
+    elif tx["phase"] == "restore":
+        if tx.get("starting"):
+            if FAKE or g["type"] == "process" or owner_running(g):
+                stop_owner(g, rollback=True)
+            tx["starting"] = False
+            tx["reset_boot"] = True
+            save_state(st)
+        members = [n for n in st["nodes"] if n.get("group") == gid]
+        failed = False
+        for n in members:
+            if not managed_present(n) or run(["docker", "start", container(n)])[0]:
+                failed = True
+        front_ready(st)
+        # A failing boot-policy command must not prevent restarting the
+        # managed side. Keep the journal until that setting is verified too.
+        if tx.get("reset_boot"):
+            owner_boot(g, False)
+        if failed or not all(healthy(st, n) for n in members):
+            die("could not verify managed rollback; retry recovery", 6)
+    else:
+        die("unknown owner transaction; nothing changed", 4)
+    del st["owner_change"]
+    save_state(st)
+
+
+def rollback_change():
+    saved = load_state()
+    tx = saved.get("owner_change")
+    if tx and tx["phase"] != "publish":
+        undo_change(saved)
+        say("note", "previous service restored")
+
+
+def swap_in(st, vps_id, nodes, gid, grp):
+    """Stage and validate the complete group before stopping its original."""
     before = ports_in_use(st)
-    stop()
-    added = []
-    ok = True
-    try:
-        for n in nodes:
-            st["nodes"].append(n)
-            added.append(n)
-            if n["proto"] in TLS_SHARED and n["port"] == st["front_port"]:
-                n["private_port"] = free_private(st)
-            if n.get("cert") == "kept":
-                n["cert"] = "own_copy"
-            write_config(st, n)
-            if n["proto"] in TLS_SHARED and n["port"] == st["front_port"]:
-                n["sni_route"] = sni_route(n)
-            if not start_node(n) or not healthy(st, n):
-                ok = False
-                break
-        if ok and front_routes(st) and write_front(st):
-            ok = wait_listening(st["front_port"])
-    except SystemExit:
-        ok = False
-    if not ok:
-        for n in added:
-            run(["docker", "rm", "-f", container(n)])
-            st["nodes"].remove(n)
-            shutil.rmtree(node_dir(n), ignore_errors=True)
-        write_front(st)
-        start()
-        die("the managed node did not start; the original was started again", 6)
+    plan = dict(st, nodes=list(st["nodes"]))
     for n in nodes:
-        say("takeover", label, "->", n["name"])
-    apply_nodes(st, vps_id, [], before)
+        reason = check_imported(plan, n)
+        if reason:
+            die(reason, 4)
+        if not FAKE and managed_present(n):
+            die("managed container name is in use", 4)
+        if n["proto"] in TLS_SHARED and n["port"] == st["front_port"]:
+            n["private_port"] = free_private(plan)
+            n["sni_route"] = sni_route(n)
+        if n.get("cert") == "kept":
+            n["cert"] = "own_copy"
+        plan["nodes"].append(n)
+        write_config(plan, n)
+        export_check(plan, n)
+    capture_boot(grp)
+    st["owner_change"] = {"phase": "takeover", "gid": gid, "owner": grp, "vps": vps_id}
+    save_state(st)
+    try:
+        stop_owner(grp)
+        for n in nodes:
+            if not start_node(n) or not healthy(plan, n):
+                die("managed node did not start", 6)
+        front_ready(plan)
+        st["nodes"] = plan["nodes"]
+        st["groups"][gid] = grp
+        commit_change(st, vps_id, before)
+    except (SystemExit, Exception):
+        rollback_change()
+        raise
+    for n in nodes:
+        say("takeover", "group:" + gid, "->", n["name"])
 
 
 def takeover(st, vps_id, name):
@@ -1855,6 +2082,10 @@ def takeover(st, vps_id, name):
     reason = group_takeover_blocker(st, gid, g, disc, onodes)
     if reason:
         die("this node's group cannot be rebuilt in Docker (%s); it can only be disabled" % reason, 4)
+    if (gid in st["groups"] or name not in g["members"] or len(set(g["members"])) != len(g["members"])
+            or any(not NAME.fullmatch(m) or m == "front" or find(st, m) or onodes[m].get("group") != gid
+                   for m in g["members"])):
+        die("conflicting group or member; run discovery again", 4)
     nodes = []
     for m in g["members"]:
         n, why = managed_from_third(m, disc[m], onodes[m])
@@ -1862,12 +2093,10 @@ def takeover(st, vps_id, name):
             die("%s: %s" % (m, why), 4)
         n["group"] = gid
         nodes.append(n)
-    grp = dict(g, members=list(g["members"]), state="taken_over")
+    grp = dict(g, members=list(g["members"]), state="taken_over",
+               member_info={n["name"]: {"port": n["port"], "protocol": n["proto"]} for n in nodes})
     say("group", gid, g["type"], "members=" + ",".join(g["members"]))
-    swap_in(st, vps_id, nodes, lambda: stop_owner(grp), lambda: start_owner(grp), "group:" + gid)
-    st["groups"][gid] = grp
-    save_state(st)
-    write_status(st, vps_id)
+    swap_in(st, vps_id, nodes, gid, grp)
     return [n["name"] for n in nodes]
 
 
@@ -2049,6 +2278,7 @@ def act_remove(st, o, vps_id):
                member_info={m: {"protocol": disc.get(m, {}).get("protocol", ""), "port": disc.get(m, {}).get("port", "0"),
                                 "kind": onodes.get(m, {}).get("kind", "")} for m in g["members"]})
     say("group", gid, g["type"], "members=" + ",".join(g["members"]))
+    capture_boot(grp)
     stop_owner(grp)
     st["groups"][gid] = grp
     save_state(st)
@@ -2080,16 +2310,44 @@ def act_restore(st, o, vps_id):
     if not gid or not g:
         die("nothing to restore for this node", 3)
     before = ports_in_use(st)
-    for m in [x for x in st["nodes"] if x.get("group") == gid]:
-        run(["docker", "rm", "-f", container(m)])
-        st["nodes"].remove(m)
-        shutil.rmtree(node_dir(m), ignore_errors=True)
-    write_front(st)
-    start_owner(g)
-    del st["groups"][gid]
+    members = [x for x in st["nodes"] if x.get("group") == gid]
+    if not members:
+        original_ports(g, gid)
+        start_owner(g)
+        try:
+            verify_owner(g, gid)
+        except (SystemExit, Exception):
+            stop_owner(g)
+            raise
+        del st["groups"][gid]
+        apply_nodes(st, vps_id, [], before)
+    else:
+        plan = dict(st, nodes=[x for x in st["nodes"] if x.get("group") != gid])
+        ports = original_ports(g, gid)
+        if any(our_listener(plan, port, udp) for port, udp in ports):
+            die("an original port is still in use by another managed node", 4)
+        if any(is_host(x) or x["name"] not in g["members"] or not managed_present(x) for x in members):
+            die("cannot verify managed group; nothing changed", 4)
+        st["owner_change"] = {"phase": "restore", "gid": gid, "owner": g, "vps": vps_id}
+        save_state(st)
+        try:
+            for m in members:
+                run(["docker", "stop", container(m)], check=True)
+            front_ready(plan)
+            if any(listening(port, udp) for port, udp in ports):
+                die("an original port is still occupied", 6)
+            st["owner_change"]["starting"] = True
+            save_state(st)
+            start_owner(g)
+            verify_owner(g, gid)
+            st["nodes"] = plan["nodes"]
+            del st["groups"][gid]
+            commit_change(st, vps_id, before, [m["name"] for m in members])
+        except (SystemExit, Exception):
+            rollback_change()
+            raise
     for m in g.get("members", []):
         say("restored", m)
-    apply_nodes(st, vps_id, [], before)
 
 
 def act_upgrade(st, vps_id):
@@ -2275,6 +2533,17 @@ def main():
                 or any(n.get("origin", "").startswith("host:") for n in st["nodes"])):
             die("old one-click host state; migrate or remove with v3.0.3 before managing nodes", 4)
         require_current_front()
+        tx = st.get("owner_change")
+        if tx:
+            if tx["vps"] != vps_id:
+                die("owner recovery belongs to another VPS", 4)
+            if tx["phase"] == "publish":
+                publish_change(st, vps_id, resume=True)
+            else:
+                undo_change(st)
+            say("note", "recovered interrupted group operation")
+            if act != "list":
+                die("group state changed during recovery; refresh before retrying", 4)
         {"list": lambda: act_list(st, vps_id), "add": lambda: act_add(st, o, vps_id), "edit": lambda: act_edit(st, o, vps_id),
          "remove": lambda: act_remove(st, o, vps_id), "upgrade": lambda: act_upgrade(st, vps_id),
          "takeover": lambda: act_takeover(st, o, vps_id), "front": lambda: act_front(st, o, vps_id),

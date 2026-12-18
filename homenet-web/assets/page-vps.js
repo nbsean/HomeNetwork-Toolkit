@@ -178,6 +178,19 @@
     if (!(d.events || []).some(x => /^upgrade_summary /.test(x))) return '';
     return '；已升级：' + upCount(d, 'upgraded') + (upCount(d, 'rolled_back') ? '，升级失败已回到原版本：' + upCount(d, 'rolled_back') : '');
   }
+  function upgradeNotes(d) {
+    const checks=d.upgrade_checks||[], notes=checks.map(n=>{
+      const back=n.action==='upgrade_failed_rolled_back';
+      const state=({running:'节点进程运行中',inactive:'节点未正常运行'})[n.process]||'节点状态未确认';
+      const cert=({unexpired:'证书未过期',certificate:'请核对证书有效期及续期结果',unknown:'证书 · 未提供'})[n.cert];
+      return {text:[n.name,back?'已回滚':'已升级',state,cert].filter(Boolean).join(' · '),
+        warn:back||n.process!=='running'||!!n.cert&&n.cert!=='unexpired'};
+    });
+    if(!upSum(d)||checks.length!==upCount(d,'upgraded')+upCount(d,'rolled_back'))
+      notes.push({text:'缺少同批记录，节点状态未确认',warn:true});
+    notes.push({text:(d.router_synced?'路由器已同步':'未同步')+' · 公网连通性待实测',warn:!d.router_synced});
+    return notes;
+  }
   /* a failed task carries no result: the VPS lines are in the task log. The last line
      "homenet-nodes: error: upgrade_failed_nodes a,b[,+N]" names every node (it survives the log
      tail); the per-node lines are a fallback */
@@ -213,7 +226,8 @@
           { text: cut(sync), warn: true }, { text: cut(hint) }, { text: cut(cdnHint), warn: true },
           { text: gone.length ? '路由器上的 ' + gone.join('、') + ' 已删除，请检查并生效' : '' },
           { text: kept.length ? kept.join('、') + ' 仍在落地池中，已保留' : '' },
-          { text: cut(upSum(d)) }
+          { text: cut(upSum(d)) },
+          ...(action==='upgrade'&&snap.state==='ok'?upgradeNotes(d):[])
         ], snap.task_id);
       }
     }).catch(showError);

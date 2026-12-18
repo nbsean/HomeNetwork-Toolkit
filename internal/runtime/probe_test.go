@@ -305,3 +305,15 @@ func TestDNSIllegalHostRejectedWithoutExec(t *testing.T) {
 		t.Fatal("validLookupHost")
 	}
 }
+
+func TestProbeFailedHandshake(t *testing.T) {
+	f := newProbeFixture(t, loopbackCfg)
+	for _, rc := range []int{35, 60, 28, 6, 7} {
+		f.run.h["curl"] = func([]string, string) (string, int) { return "body-private\n000", rc }
+		r := probeRun{ctx: context.Background(), p: f.env, curl: "curl", allOK: true}
+		r.egress()
+		if r.allOK || !f.sink.has("[homenet][WARN] FAIL mixed-port/egress: HTTP=000 stage="+ServiceError(rc)) || strings.Contains(strings.Join(f.sink.lines, " "), "body-private") {
+			t.Fatal("transport failure lost or exposed")
+		}
+	}
+}

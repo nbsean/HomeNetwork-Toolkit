@@ -40,19 +40,71 @@ def snapshot(*extra):
             + site("category-ads-all", "ads.example"))
 
 
+def copy_preflight(root):
+    for script in ("release-version.py", "release_docs.py", "release_notes.py", "audit-release.py",
+                   "release-metrics.py", "doc-screenshots.Dockerfile", "capture-doc-screenshots.js"):
+        (root / "scripts").mkdir(exist_ok=True)
+        shutil.copyfile(ROOT / "scripts" / script, root / "scripts" / script)
+    ui = Path("homenet-web/tests/ui")
+    (root / ui).mkdir(parents=True, exist_ok=True)
+    for name in ("package.json", "package-lock.json"):
+        shutil.copyfile(ROOT / ui / name, root / ui / name)
+
+
 class Preflight(unittest.TestCase):
     def test_browser_pin_mismatch(self):
         release.verify_browser(ROOT)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for file in ("homenet-web/tests/ui/package.json", "homenet-web/tests/ui/package-lock.json",
-                         "scripts/doc-screenshots.Dockerfile"):
-                (root / file).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(ROOT / file, root / file)
+            copy_preflight(root)
             path = root / "scripts/doc-screenshots.Dockerfile"
             path.write_text("FROM mcr.microsoft.com/playwright:v1.0.0-noble@sha256:" + "0" * 64)
             with self.assertRaisesRegex(SystemExit, "Playwright version mismatch"):
                 release.verify_browser(root)
+
+    def test_release_python_minimum(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            copy_preflight(root)
+            release.verify_release_python(root)
+            path = root / "scripts/release_notes.py"
+            path.write_text("x: str | None = None\n")
+            with self.assertRaisesRegex(SystemExit, "annotations import in release_notes"):
+                release.verify_release_python(root)
+            path.write_text("from __future__ import annotations\nmatch x:\n    case _: pass\n")
+            with self.assertRaisesRegex(SystemExit, "3.9 syntax"):
+                release.verify_release_python(root)
+
+    def test_installed_runtime_must_match_before_capture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            copy_preflight(root)
+            ui = root / "homenet-web/tests/ui"
+            pin = json.loads((ui / "package.json").read_bytes())["devDependencies"]["@playwright/test"]
+            modules = ui / "node_modules"
+            for name in ("@playwright/test", "playwright", "playwright-core"):
+                directory = modules / name
+                directory.mkdir(parents=True)
+                pkg = directory / "package.json"
+                pkg.write_text(json.dumps({"version": pin}))
+            index = modules / "@playwright/test/index.js"
+            index.write_text("exports.chromium={launch:async()=>({version:()=> '123',close:async()=>{}})}")
+            def runtime(version):
+                (modules / "playwright-core/browsers.json").write_text(json.dumps(
+                    {"browsers": [{"name": "chromium-headless-shell", "browserVersion": version}]}))
+                return subprocess.run(["node", "scripts/capture-doc-screenshots.js", "--check-runtime"],
+                                      cwd=root, capture_output=True, text=True)
+            result = runtime("123")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Chromium runtime", runtime("124").stderr)
+            pkg.write_text('{"version":"1.0.0"}')
+            self.assertIn("playwright-core runtime", runtime("123").stderr)
+
+    def test_screenshot_trigger_covers_inputs(self):
+        workflow = (ROOT / ".github/workflows/doc-screenshots.yml").read_text(encoding="utf-8")
+        for source in ("contracts/README.md", "homenet-web/tests/paths.js", "homenet-web/www/**",
+                       "homenet-web/tests/ui/stub/**", "scripts/release_notes.py"):
+            self.assertIn(f"      - '{source}'", workflow)
 
     def test_only_transient_fetches_retry(self):
         import io
@@ -85,6 +137,7 @@ class ServiceRelease(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        copy_preflight(self.root)
         for name in ("scripts/service-families.cjs", release.LOCK, "internal/compiler/business.go", "internal/compiler/tables.go"):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, self.root / name)
@@ -98,7 +151,7 @@ class ServiceRelease(unittest.TestCase):
         self.names = ["google", "google-gemini"]
         self.mismatch = False
         web = self.root / release.ROUTES
-        shutil.copytree(ROOT / "homenet-web/assets", web.parent)
+        shutil.copytree(ROOT / "homenet-web/assets", web.parent, ignore=shutil.ignore_patterns("node_modules"))
         (self.root / release.BUNDLE).parent.mkdir(parents=True)
         web.write_text('[["test", "google google-gemini"]]')
         self.screens = self.enterContext(patch.object(release, "screenshots", return_value={}))
@@ -253,11 +306,31 @@ class ServiceRelease(unittest.TestCase):
         args = ["node", "scripts/service-families.cjs", str(old), "--domain-diff",
                 release.NAMES, str(new), "google-gemini"]
         result = json.loads(subprocess.check_output(args, cwd=self.root))
+        self.assertEqual(result["version"], 2)
         self.assertEqual(result["before"], hashlib.sha256(old.read_bytes()).hexdigest())
         row, = result["changes"]
         self.assertEqual(row["added"]["count"], 11)
         self.assertEqual(len(row["added"]["examples"]), 10)
         self.assertEqual(row["removed"], {"examples": [".old.example"], "count": 1})
+        out = self.root / "delta.json"
+        export = args[:-1] + ["--out", str(out), args[-1]]
+        subprocess.check_call(export, cwd=self.root)
+        self.assertEqual(json.loads(out.read_bytes()), result)
+        stamp = out.stat().st_mtime_ns
+        subprocess.check_call(export, cwd=self.root)
+        self.assertEqual(out.stat().st_mtime_ns, stamp)
+        self.assertNotEqual(subprocess.run(export + [args[-1]], cwd=self.root, capture_output=True).returncode, 0)
+        new.write_bytes(snapshot("new.example") + site("google", "bad.example"))
+        self.assertNotEqual(subprocess.run(export, cwd=self.root, capture_output=True).returncode, 0)
+        new.write_bytes(site("google", "missing.example"))
+        self.assertNotEqual(subprocess.run(export, cwd=self.root, capture_output=True).returncode, 0)
+        self.assertEqual(json.loads(out.read_bytes()), result)
+        new.write_bytes(old.read_bytes())
+        subprocess.check_call(export, cwd=self.root)
+        self.assertEqual(json.loads(out.read_bytes())["changes"][0]["removed"]["count"], 0)
+        out.write_text("{}")
+        self.assertNotEqual(subprocess.run(export, cwd=self.root, capture_output=True).returncode, 0)
+        self.assertEqual(out.read_text(), "{}")
         self.assertFalse(self.table.exists())
         new.write_bytes(b"bad")
         self.assertNotEqual(subprocess.run(args, cwd=self.root, capture_output=True).returncode, 0)

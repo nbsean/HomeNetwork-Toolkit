@@ -22,7 +22,7 @@ func TestContractScalarAndCapabilities(t *testing.T) {
 	want["data_refresh"], want["smart_lightgbm"] = true, true // v2.0.0
 	want["fast_recovery"], want["dns_evidence"] = true, true
 	want["dns_aaaa"] = true
-	want["recovery_traffic"] = true
+	want["recovery_traffic"], want["service_trace"] = true, true
 	want["media_exits"] = true
 	want["path_groups"] = true
 	want["exit_recovery"] = true

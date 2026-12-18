@@ -16,6 +16,7 @@ type request struct {
 	Revision string `json:"revision"`
 	Peer     string `json:"peer"`
 	Confirm  bool   `json:"confirm"`
+	Offset   int    `json:"offset"`
 }
 
 func summary(ps profiles) map[string]any {
@@ -26,7 +27,8 @@ func summary(ps profiles) map[string]any {
 	available := []string{}
 	devices := candidates()
 	for _, dev := range keys(devices) {
-		if len(available) < 16 && devices[dev] != "" && ps[dev].Kind == "" {
+		_, supported := adapters[devices[dev]].(managedAdapter)
+		if supported && len(available) < 16 && devices[dev] != "" && ps[dev].Kind == "" {
 			available = append(available, dev)
 		}
 	}
@@ -49,7 +51,7 @@ func accessDetail(out map[string]any, failure any) {
 		out["detail"] = "exceptions"
 	case "inactive firewall zone":
 		out["detail"] = "inactive"
-	case "missing WG identity":
+	case "missing WG identity", "invalid peer identity", "invalid interface identity", "interface changed":
 		out["detail"] = "identity"
 	case "no active peers":
 		out["detail"] = "no_peers"
@@ -58,13 +60,15 @@ func accessDetail(out map[string]any, failure any) {
 	}
 }
 
-func preview(ps profiles, d string, fw4 bool) (profile, map[string]any) {
+func preview(ps profiles, d string, fw4 bool) (profile, link, map[string]any) {
 	out := map[string]any{"ready": false, "fw4": fw4}
 	var selected profile
+	var l link
 	stage := "zone"
 	err := attempt(func() {
 		need(len(ps) < 16 && ps[d].Kind == "", "interface already managed")
-		kind := candidates()[d]
+		owners := candidates()
+		kind := owners[d]
 		a := driver(kind)
 		a.checkAttach(d)
 		z := isolated(d, fw4)
@@ -73,7 +77,9 @@ func preview(ps profiles, d string, fw4 bool) (profile, map[string]any) {
 		subnet := addresses(lan)
 		need(lan != d && len(subnet) > 0, "LAN unavailable")
 		stage = "peers"
-		l := a.discover(d)
+		o := observe(nil, fw4)
+		o.owners = owners
+		l = o.device(d, profile{Kind: kind})
 		need(len(l.Peers) > 0, "no active peers")
 		for _, n := range subnet {
 			need(!n.Contains(netip.MustParseAddr(l.Gateway)), "LAN overlap")
@@ -85,8 +91,7 @@ func preview(ps profiles, d string, fw4 bool) (profile, map[string]any) {
 		selected = profile{kind, l.Server, lan, map[string]grant{}}
 		next := copyProfiles(ps)
 		next[d] = selected
-		o := observe(next, fw4)
-		o.links[d] = l
+		o.core = inspect(fw4)
 		p, v, fault := o.compile(next, true)
 		need(fault == nil && v[d].Revision == revision(d, selected, l), "route unavailable")
 		stage = "tools"
@@ -110,7 +115,7 @@ func preview(ps profiles, d string, fw4 bool) (profile, map[string]any) {
 		out["reason"] = stage
 		accessDetail(out, err)
 	}
-	return selected, out
+	return selected, l, out
 }
 func copyProfiles(ps profiles) profiles {
 	next := profiles{}
@@ -142,12 +147,14 @@ func diagnostics(ps profiles, d, h string, fw4 bool) map[string]any {
 	accessDetail(out, err)
 	return out
 }
-func staleSummary(p profile, l link, gone []string, token string) map[string]any {
+
+// Each page is bound to the complete sorted grant list and the live peer
+// identities. Never let a second read silently splice two generations.
+func (u request) staleSummary(p profile, l link, gone []string, token string) map[string]any {
+	i := u.Offset
+	need(i == 0 || i > 0 && i < len(gone) && i%16 == 0 && u.Revision == token, "stale grant")
 	peers := []map[string]string{}
-	for _, h := range gone {
-		if len(peers) == 16 {
-			break
-		}
+	for _, h := range gone[i:min(i+16, len(gone))] {
 		a, err := netip.ParseAddr(h)
 		need(err == nil && a.Is4(), "invalid peer")
 		reason := "missing"
@@ -156,7 +163,7 @@ func staleSummary(p profile, l link, gone []string, token string) map[string]any
 		}
 		peers = append(peers, map[string]string{"peer": h, "label": label(p.Clients[h].Label), "reason": reason})
 	}
-	return map[string]any{"count": len(gone), "revision": token, "peers": peers}
+	return map[string]any{"count": len(gone), "revision": token, "peers": peers, "offset": i}
 }
 
 func manage(ps profiles, fw4 bool) string {
@@ -174,13 +181,13 @@ func manage(ps profiles, fw4 bool) string {
 		driver(pr.Kind)
 		return encode(liveBindings(pr.LAN, nil))
 	case "stale", "prune":
-		l := driver(pr.Kind).discover(d)
+		l := observe(nil, fw4).device(d, pr)
 		gone := staleGrants(pr, l)
 		token := revision(d, pr, l)
 		if u.Action == "stale" {
-			return encode(staleSummary(pr, l, gone, token))
+			return encode(u.staleSummary(pr, l, gone, token))
 		}
-		need(u.Confirm && u.Revision == token && len(gone) > 0, "stale grant")
+		need(u.Confirm && u.Revision == token && u.Offset == 0 && len(gone) > 0, "stale grant")
 		next := copyProfiles(ps)
 		kept := map[string]grant{}
 		for h, g := range pr.Clients {
@@ -200,16 +207,18 @@ func manage(ps profiles, fw4 bool) string {
 	case "diagnose":
 		return encode(diagnostics(ps, d, u.Peer, fw4))
 	case "preview":
-		_, result := preview(ps, d, fw4)
+		_, _, result := preview(ps, d, fw4)
 		return encode(result)
 	case "activate", "withdraw":
 		need(u.Confirm && u.Revision != "", "confirmation required")
 		next := copyProfiles(ps)
 		action := "enable"
+		var expected link
 		if u.Action == "activate" {
-			p, result := preview(ps, d, fw4)
+			p, l, result := preview(ps, d, fw4)
 			need(result["ready"] == true && u.Revision == result["revision"], "stale grant")
 			next[d] = p
+			expected = l
 		} else {
 			need(adapters[pr.Kind] != nil && u.Revision == sum(encode(pr)), "stale grant")
 			need(attempt(func() { isolated(d, fw4) }) == nil, "unsafe withdrawal")
@@ -225,7 +234,11 @@ func manage(ps profiles, fw4 bool) string {
 				run(init, "enable")
 				run(init, "start")
 			}
-			syncRules(next, action, d, fw4)
+			if action == "enable" {
+				syncEdit(next, action, d, fw4, expected)
+			} else {
+				syncRules(next, action, d, fw4)
+			}
 			if len(next) == 0 {
 				run(init, "stop")
 				run(init, "disable")

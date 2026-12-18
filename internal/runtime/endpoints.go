@@ -33,10 +33,10 @@ type ProbeEnv struct {
 	// egress chain (<= 3 hops) and per sub_* provider {name, nodes,
 	// status}. Names and counts only; nil = log lines only.
 	Attrib func(chain []string, providers []any)
-	// Groups (B4 task_start_probe scope=active): when set, the node phase
-	// probes only the current selection ("now") of each named group, one
-	// delay call each, instead of the direct/relay checks.
-	Groups []string
+	// Non-nil for a manual, single-pass group check. Only the default
+	// active scope can skip missing groups. Apply always runs a full probe.
+	Groups        []string
+	RequireGroups bool
 	// SubNodes (v2.4.0) receives, for a passing probe only, the node count the
 	// running core reports for every sub_* provider (from the body the probe read)
 	SubNodes    func(map[string]int)
