@@ -8,6 +8,8 @@ server has its own namespace. All coordination uses inherited pipes, so
 revocation cannot disable the test's control path.
 """
 
+from __future__ import annotations
+
 import json
 import os
 from pathlib import Path

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compare paired local task_status samples. Never send requests or echo input."""
+from __future__ import annotations
+
 import json
 import statistics
 import sys
