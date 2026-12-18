@@ -34,6 +34,9 @@ class TestReleaseWorkflow(unittest.TestCase):
         self.assertRegex(self.wf, r"for n in A B")
         self.assertIn('cmp "A/out/$f" "B/out/$f"', self.wf)
         self.assertIn('cmp "pub/$f" "A/out/$f"', self.wf)
+        self.assertIn('--package-details "$RUNNER_TEMP/package-details.json"', self.wf)
+        self.assertIn('runner.temp }}/package-details.json', self.wf)
+        self.assertNotIn('package-details.json', self.wf.split("\n  draft:\n")[1])
 
     def test_public_release_requires_matching_build(self):
         self.assertEqual(self.wf.count('sha256sum sha256sums; cat sha256sums'), 2)

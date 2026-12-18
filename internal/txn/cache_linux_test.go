@@ -184,12 +184,12 @@ func TestFlashWrites(t *testing.T) {
 	e.Env.SecDir = filepath.Join(e.Env.OpenClashDir, "sec")
 	e.Log = func(string) {}
 	src := filepath.Join(e.providerDir(), "sub_a.yaml")
-	dst := filepath.Join(e.lkgDir(), "sub_a.yaml")
+	dst := e.lkgFile("sub_a", testSources["sub_a"])
 	save := func(text string, n int) {
 		if err := os.WriteFile(src, []byte(text), 0600); err != nil {
 			t.Fatal(err)
 		}
-		e.saveLKG(map[string]int{"sub_a": n})
+		e.saveLKG(map[string]int{"sub_a": n}, testSources)
 	}
 	save("one", 1)
 	old, err := os.Stat(dst)

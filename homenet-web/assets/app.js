@@ -321,7 +321,7 @@
           '<div class="modal-card" role="dialog" aria-modal="true" style="width:min(95vw,420px);">' +
             '<div class="modal-head"><h3 class="modal-title">' + (isRelogin ? '会话已过期，请重新登录' : '登录 HomeNet') + '</h3></div>' +
             (isRelogin
-              ? '<div class="notice amber" style="margin-bottom:14px;"><span>路由器拒绝了上一次请求（会话失效）。重新登录后将<strong>自动重试一次</strong>刚才的操作，未保存的草稿不会丢失。</span></div>'
+              ? '<div class="notice amber" style="margin-bottom:14px;"><span>路由器拒绝了上一次请求（会话失效）。重新登录后可继续核对进度，未保存的草稿会保留。</span></div>'
               : '<p class="login-lead">' + (routeB() ? '独立服务模式：输入 homenet-serve 启动时显示的访问令牌。令牌只保存在本页内存中，刷新或关闭页面即失效。' : '使用路由器账户登录（默认 root）。会话令牌只保存在本页内存中，刷新或关闭页面即失效。') + '</p>') +
             '<form id="loginForm" autocomplete="off">' +
               '<div class="field"' + (routeB() ? ' hidden' : '') + '><label class="field-label" for="inpUser">用户名</label>' +
@@ -330,7 +330,7 @@
                 '<input class="input" id="inpPass" type="password" autocomplete="current-password" placeholder="' + (routeB() ? '启动时输出的 64 位令牌' : '路由器登录密码') + '">' +
                 '<div class="field-err" id="loginErr" style="display:none;"></div></div>' +
               '<div class="modal-foot" style="margin-top:6px;">' +
-                '<button type="submit" class="btn primary" id="btnLogin">' + (isRelogin ? '重新登录并重试' : '登录') + '</button>' +
+                '<button type="submit" class="btn primary" id="btnLogin">' + (isRelogin ? '重新登录' : '登录') + '</button>' +
               '</div>' +
             '</form>' +
           '</div>' +
@@ -342,7 +342,16 @@
         const btn = $('btnLogin');
         btn.disabled = true; btn.textContent = '登录中…';
         try {
-          await api.login($('inpUser').value.trim() || 'root', $('inpPass').value);
+          const user = $('inpUser').value.trim() || 'root';
+          await api.login(user, $('inpPass').value);
+          if (!routeB() && user !== owner) {
+            ++identity;
+            if (S.taskUnsub) S.taskUnsub();
+            S.taskUnsub = S.activeTask = null;
+            rememberTask(null);
+            owner = user;
+            renderTaskBanner();
+          }
           $('inpPass').value = '';
           $('authHost').innerHTML = '';
           const r = authResolve; authResolve = null;
@@ -351,7 +360,7 @@
           if (H.subPollStart) H.subPollStart();   /* v2.4.5: logout stopped the subscription poll */
           if (r) r(true);
         } catch (e) {
-          btn.disabled = false; btn.textContent = isRelogin ? '重新登录并重试' : '登录';
+          btn.disabled = false; btn.textContent = isRelogin ? '重新登录' : '登录';
           const el = $('loginErr'); el.style.display = 'block';
           el.textContent = e.code === 'E_AUTH' ? (routeB() ? '访问令牌无效' : '用户名或密码错误') : errText(e);
           $('inpPass').classList.add('is-err');
@@ -363,9 +372,13 @@
   async function logout() {
     ++refreshSeq;
     side = {};
-    rememberList(null);
-    try { await api.logout(); } catch (_) { /* ignore */ }
+    ++identity;
+    rememberTask(null);
+    S.saving = null;
     if (S.taskUnsub) { S.taskUnsub(); S.taskUnsub = null; }
+    S.activeTask = null;
+    closeModal();
+    try { await api.logout(); } catch (_) { /* ignore */ }
     if (H.subPollStop) H.subPollStop();   /* v2.4.5: stop the subscription status poll */
     S.changedLinks.clear();
     S.nodeDefaults=null; S.changeLog=[]; S.status = null; S.saved = null; S.draft = null; S.activeTask = null; S.audit = null; S.auditOpen = false;
@@ -418,8 +431,8 @@
 
   /* ---------------------------------------------------------------- 6. data loading */
   function loadAll() {
-    resumeList();
-    return refreshAfterTask({initial:true});
+    const session=identity;
+    return refreshAfterTask({initial:true}).then(()=>{if(session===identity)resumeTask();});
   }
   // Share optional reads only within one configuration refresh. A slow
   // response from another session or an earlier refresh cannot commit.
@@ -503,29 +516,43 @@
   function secretOf(ref) { return S.secrets.find(s => s.ref === ref) || { ref: ref, configured: false }; }
 
   /* ---------------------------------------------------------------- 7. task banner (template component) */
-  // Keep only the opaque task ID on the current history entry, including the LuCI host on reload.
-  function listHistory() {
+  // History is scoped to the current page. Never persist credentials, task
+  // options or labels. Non-default logins have no stable owner on reload.
+  let identity = 0, owner = HOST ? window.parent.L.env.username || 'root' : 'root';
+  const taskNames = {__proto__:null,apply:'应用配置',rollback:'回滚',adopt:'接管现有配置',
+    adopt_restore:'撤销接管',sub_update:'更新订阅',vps_nodes:'管理服务器节点',vps_renew:'证书续期',
+    vps_discover:'识别已有节点',data_refresh:'更新数据',nezha_pull:'同步节点',probe:'立即检查'};
+  function taskHistory() {
     try { return window.top.history; } catch (_) { return window.history; }
   }
-  function rememberList(id) {
+  function rememberTask(id) {
     try {
-      const history = listHistory();
-      const entry = Object.assign({}, history.state);
-      if (id) entry.homenetListTask = id; else delete entry.homenetListTask;
+      const history = taskHistory();
+      const entry = {...history.state};
+      delete entry.homenetListTask;
+      delete entry.homenetTask;
+      if (id && owner === 'root') entry.homenetTask = [id, Date.now(), HOST ? 'luci' : transport.kind];
       history.replaceState(entry, '');
     } catch (_) {}
   }
-  function resumeList() {
-    let id;
-    try { id = listHistory().state?.homenetListTask; } catch (_) { return; }
-    if (!S.activeTask && /^t-\d{8}T\d{6}Z-[0-9a-f]{8}$/.test(id)) followTask('读取服务器节点情况', 'task_start_vps_nodes', {task_id:id}, {}, true);
+  function resumeTask() {
+    if (S.activeTask || !api.isAuthed()) return;
+    let state;
+    try { state = taskHistory().state; } catch (_) { return; }
+    const item = state?.homenetTask;
+    if (!item && !state?.homenetListTask) return;
+    const id = item ? item[0] : state.homenetListTask;
+    if (owner !== 'root' || (item && (item[2] !== (HOST ? 'luci' : transport.kind) ||
+        !(Math.abs(Date.now()-item[1]) < 1800000))) || !/^t-\d{8}T\d{6}Z-[0-9a-f]{8}$/.test(id)) return rememberTask(null);
+    followTask('读取任务状态', '', {task_id:id}, {resume:true}, !item);
   }
   function runTask(title, method, params, opts) {
-    opts = opts || {};
+    const session = identity;
     return api.startTask(method, params).then(r => {
+      if (identity !== session || !api.isAuthed()) return r;
       const list = method === 'task_start_vps_nodes' && params.action === 'list';
-      rememberList(list ? r.task_id : null);
-      followTask(title, method, r, opts, list);
+      rememberTask(r.task_id);
+      followTask(title, method, r, opts || {}, list);
       return r;
     });
   }
@@ -544,11 +571,22 @@
       renderTaskBanner(); renderDirtyBar(); lockTaskButtons();
       S.taskUnsub = api.subscribeTask(r.task_id, (snap, err) => {
         const t = S.activeTask; if (!t || t.id !== r.task_id) return;
+        if (!err && (snap.stale || !taskNames[snap.action] || r.action && r.action !== snap.action)) {
+          if (S.taskUnsub) S.taskUnsub();
+          err = {code:'E_UNKNOWN'};
+        }
         if (err) {
-          if (!list) { showError(err); return; }
-          t.phase = err.code === 'E_TRANSPORT' ? '连接中断，等待重连' : '无法读取任务状态';
-          if (err.code !== 'E_TRANSPORT') { rememberList(null); t.state = 'failed'; t.statusUnknown = true; S.taskUnsub = null; }
-          renderTaskBanner(); lockTaskButtons(); return;
+          t.phase = err.code === 'E_TRANSPORT' ? '连接中断，等待重连' : snap?.stale ? snap.phase : '无法读取任务状态，结果待核对';
+          if (err.code !== 'E_TRANSPORT') {
+            if (err.code !== 'E_UNAVAILABLE') rememberTask(null);
+            t.wire = t.state = 'failed'; t.statusUnknown = true; S.taskUnsub = null;
+          }
+          renderTaskBanner(); renderDirtyBar(); lockTaskButtons(); return;
+        }
+        if (opts.resume) {
+          t.method = 'task_start_' + snap.action;
+          list = t.list = snap.action === 'vps_nodes' && (list || snap.result?.action === 'list' || snap.list_stage_ms?.length > 0);
+          t.title = list ? '读取服务器节点情况' : taskNames[snap.action];
         }
         t.stages = snap.list_stage_ms || [];
         t.phase = snap.phase; t.state = snap.state; t.wire = snap.wire_state;
@@ -566,7 +604,25 @@
             }
           }
           S.taskUnsub = null;
-          if (snap.action === 'vps_renew') S.lastRenew = { state: snap.state, result_code: snap.result_code, reason: snap.reason, at: new Date().toISOString().slice(0, 16).replace('T', ' ') };
+          rememberTask(null);
+          if (snap.action === 'adopt' && snap.state !== 'ok') {
+            const code = snap.result_code;
+            const text = snap.wire_state === 'recovered' && code === 'APPLY_FAILED_RESTORED' ? '接管未完成，已恢复原配置' :
+              ['ERROR','E_STALE'].includes(code) && snap.wire_state === 'failed' ? '接管未完成，未切换运行配置' : '接管未完成，恢复状态待核对';
+            t.phase = text + (snap.reason ? ' · ' + reasonText(snap.reason) : '');
+          }
+          if (opts.resume && snap.action === 'vps_nodes') H.nodeResult(snap,t.title,snap.result?.action);
+          if (opts.resume && snap.action === 'sub_update') {
+            const {ok,pending,note}=H.subResult(snap);
+            if (note) setTaskNote([{text:note,bad:!ok&&!pending,warn:pending}],t.id);
+          }
+          if (opts.resume && snap.action === 'apply') {
+            if (snap.wire_state === 'recovered') S.lastFailure = snap.result;
+            if (snap.result?.network_state === 'restricted') {
+              t.caution = true; t.phase += ' · 专用组仍拒绝或未确认，已保留断联策略';
+            }
+          }
+          if (snap.action === 'vps_renew') S.lastRenew = { result:snap.wire_result?.last_result, verification:snap.wire_result?.verification, state: snap.state, result_code: snap.result_code, reason: snap.reason, at: new Date().toISOString().slice(0, 16).replace('T', ' ') };
           /* v2.4.x: onDone runs at once (toasts, notes, dialogs); onRefreshed runs after the refresh and only
              while this task is still the one in the banner (a newer task or a closed banner stops it) */
           if (opts.onDone) opts.onDone(snap);
@@ -622,7 +678,7 @@
       '</div>';
     onClick('btnToggleTaskLog', () => { t.logExpanded = !t.logExpanded; renderTaskBanner(); });
     const d = $('btnDismissTask');
-    if (d) d.addEventListener('click', () => { rememberList(null); S.activeTask = null; renderTaskBanner(); });
+    if (d) d.addEventListener('click', () => { rememberTask(null); S.activeTask = null; renderTaskBanner(); });
   }
   /* v2.4.x: a lasting summary of a finished task in the banner (until closed); items: [{ text, bad }] */
   function setTaskNote(items, taskId) {
@@ -643,19 +699,22 @@
     const host = $('dirtyBarHost');
     const n = dirtyCount();
     const busy = !!S.submitting || (taskRunning() && S.activeTask.method === 'task_start_apply');
-    if ((!n && !busy && !S.changedLinks.size) || !S.draft || !api.isAuthed()) { host.innerHTML = ''; return; }
+    const pending = (S.audit?.not_applied || S.audit?.intent_drift) && !S.status?.pending_tx &&
+      !S.audit.error && !['invalid','unmanaged'].includes(S.audit.mode) &&
+      !(S.route === 'routes' && S.draft?.subs.length && S.audit.intent_drift);
+    if ((!n && !busy && !pending && !S.changedLinks.size) || !S.draft || !api.isAuthed()) { host.innerHTML = ''; return; }
     const spof = relaySpof(S.draft);
     host.innerHTML =
       '<div class="dirty-bar">' +
         '<div class="dirty-bar-inner">' +
           '<div style="display:flex;align-items:center;gap:8px;min-width:0;">' +
             '<span class="dot amber"></span>' +
-            '<span>' + (busy ? '正在生效，请等待完成…' : !n ? '订阅链接已保存，待生效' : '有 <strong>' + n + '</strong> 项修改未生效' + (spof ? ' · <span style="color:var(--amber);">含单点中转风险</span>' : '')) + '</span>' +
+            '<span>' + (busy ? '正在生效，请等待完成…' : !n ? (S.changedLinks.size ? '订阅链接已保存，待生效' : '已保存，尚未生效') : '有 <strong>' + n + '</strong> 项修改未生效' + (spof ? ' · <span style="color:var(--amber);">含单点中转风险</span>' : '')) + '</span>' +
           '</div>' +
           '<div class="dirty-actions">' +
             (n && !busy ? '<button type="button" class="btn sm" id="previewChanges">变更预览</button>' : '') +
             (n || busy ? '<button type="button" class="btn sm" id="btnDiscardDraft"' + (busy ? ' disabled' : '') + '>放弃修改</button>' : '') +
-            '<button type="button" class="btn primary sm" id="btnValidateApply"' + (busy ? ' disabled' : '') + '>检查并生效</button>' +
+            '<button type="button" class="btn primary sm" id="btnValidateApply"' + (busy || S.saving || taskRunning() ? ' disabled' : '') + '>' + (!n && pending && !busy ? '继续检查并生效' : '检查并生效') + '</button>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -772,6 +831,8 @@
   function openApplyModal(startAt) {
     // getIntent can have a newer base revision while the matching audit
     // and draft comparison are pending. Never submit against that revision.
+    if (S.status?.pending_tx) return toast('有未完成事务');
+    if (S.saving || taskRunning() || S.submitting) return toast('正在处理，请稍候');
     if (verifiedRead !== refreshSeq) {
       if (!refreshing) refreshAfterTask();
       return toast('正在读取配置…');
@@ -783,7 +844,15 @@
         () => onClick('stDrop', () => { S.draft = clone(S.saved); S.staleDraft = false; closeModal(); toast('已改用路由器上的配置'); render(); }));
       return;
     }
-    const d = S.draft, base = verifiedRead;
+    const draft = S.draft, d = clone(draft), base = verifiedRead, session = identity;
+    let closed = false;
+    function current() {
+      if (closed || session !== identity) return false;
+      if (base === refreshSeq && draft === S.draft && !diffCount(d,draft)) return true;
+      closeModal();
+      toast('路由器上的配置已变化');
+      return false;
+    }
     let report = null, cand = '', times = '', ack = false, saved = false, applying = false;
     let unsub = null;
     const spof = relaySpof(d);
@@ -810,10 +879,7 @@
     function renderPrecheck() {
       // A delayed confirmation of retained relay settings belongs to the
       // original draft, even if a refresh completed while it was open.
-      if (base !== refreshSeq || d !== S.draft) {
-        closeModal();
-        return toast('路由器上的配置已变化');
-      }
+      if (!current()) return;
       $('modalBody').innerHTML = stepper(1) +
         '<div class="card-sub" style="margin-bottom:10px;">保存草稿并在沙箱中预检，尚未改动现网配置：</div>' +
         '<div class="step-list">' +
@@ -825,11 +891,29 @@
       onClick('vaCancel', closeModal);
       (async () => {
         try {
-          await api.setIntent(clone(d));
-          H.recordChanges(S.saved,d);saved = true; S.saved = clone(d); S.staleDraft = false;
+          const checking = !dirtyCount();
+          S.saving = d;
+          try {
+            await api.setIntent(d, checking);
+          } finally {
+            if (S.saving === d) { S.saving = null; renderDirtyBar(); }
+          }
+          if (session !== identity) return;
+          if (!checking && base === refreshSeq) {
+            H.recordChanges(S.saved,d);
+            S.saved = d; S.staleDraft = false;
+          }
+          saved = true;
+          if (closed) { refreshAfterTask({keepDraft:true}); return; }
+          if (!current()) return;
           const r = await api.startTask('task_start_sync', {});
+          if (!current()) return;
           unsub = api.subscribeTask(r.task_id, (snap, err) => {
-            if (err) { const pe = $('pcErr'); if (pe) pe.innerHTML = errNotice(err); return; }
+            if (!current()) return;
+            if (err && err.code !== 'E_TRANSPORT') return showErrIn(err);
+            $('pcErr').innerHTML = err ? errNotice(err) : '';
+            if (err) return;
+            if (snap.stale) return showErrIn({code:'E_UNAVAILABLE',message:snap.phase});
             const log = snap.log_tail.join('\n');
             const waiting = log.includes('[precheck:wait]') && !log.includes('[precheck:core]');
             const idx = waiting || log.includes('[precheck:core]') ? 3 : 2;
@@ -846,13 +930,14 @@
               const core = /precheck_core_ms=(\d+)/.exec(log), wait = /precheck_wait_ms=(\d+)/.exec(log);
               times = core ? ' · 等待内存释放 ' + ((wait ? wait[1] : 0) / 1000).toFixed(1) + ' 秒 · 内核语法预检 ' + (core[1] / 1000).toFixed(1) + ' 秒' : '';
               cand = snap.generation_id || (snap.result && snap.result.candidate) || '';
-              api.query('render_report', { task_id: r.task_id }).then((rep) => { report = rep; cand = rep.generation_id || cand; renderConfirm(); }).catch(showErrIn);
+              api.query('render_report', { task_id: r.task_id }).then((rep) => { if (!current()) return; report = rep; cand = rep.generation_id || cand; renderConfirm(); }).catch(showErrIn);
             }
           });
         } catch (e) { showErrIn(e); }
       })();
     }
     function showErrIn(e, extra, logs) {
+      if (!current()) return;
       const pe = $('pcErr');
       if (pe) pe.innerHTML = (extra ? extra : errNotice(e)) + (e.code === 'E_VALIDATION' ? '<div class="field-hint">请在「线路与分流」修正字段 <span class="mono">' + esc(e.path) + '</span> 后重试。</div>' : '');
       const f = $('modalFoot'); if (f) f.innerHTML = '<button type="button" class="btn" id="vaCancel">关闭</button>';
@@ -904,6 +989,7 @@
       if (ck) ck.addEventListener('change', () => { ack = ck.checked; $('vaApplyNow').disabled = !ack || !report.can_apply; });
       const cw = $('chkWindow'); if (cw) cw.addEventListener('change', () => { S.window = cw.checked; $('winWrap').classList.toggle('sel', cw.checked); });
       onClick('vaApplyNow', () => {
+        if (!current()) return;
         const params = cand ? { generation_id: cand } : {};
         if (S.window && hasCap('adopt')) params.confirm_window = '1';
         applying = true;
@@ -938,8 +1024,9 @@
     openModal('检查并生效', '', '', () => {
       if (risks.length) renderViaRisk(); else renderPrecheck();
     }, () => {
+      closed = true;
       if (unsub) unsub();
-      if (saved && !applying) refreshAfterTask();   // saved (and maybe synced) but not applied: re-read audit
+      if (saved && !applying && identity === session) refreshAfterTask();   // saved (and maybe synced) but not applied: re-read audit
     });
   }
 
@@ -1124,7 +1211,7 @@
     closeModal(); render(); window.scrollTo(0, 0); revealShortcut();
   });
   window.addEventListener('hashchange', () => {
-    if (S.activeTask?.list) rememberList(S.activeTask.id);
+    rememberTask(taskRunning() ? S.activeTask.id : null);
     S.route = parseHash().route;
     closeModal();
     render();

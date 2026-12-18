@@ -127,7 +127,15 @@ func TestAdoptRefusesBeforeAnyWrite(t *testing.T) {
 // vault, re-enable the overwrite script and leave the backup.
 func TestAdoptSyncFailureUndoesWrites(t *testing.T) {
 	e, rec, req := adoptEngine(t)
+	e.Env.OpenClashDir = t.TempDir()
+	req.CachePaths = map[string]string{"P1": "fresh.yaml"}
+	if err := os.WriteFile(filepath.Join(e.Env.OpenClashDir, "fresh.yaml"), []byte("proxies:\n  - {name: clean}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	code := e.Adopt(context.Background(), req)
+	if hits, _ := filepath.Glob(filepath.Join(e.providerDir(), lkgGlob)); len(hits) != 0 {
+		t.Fatal("failed precheck seeded live provider for a later same-name retry")
+	}
 	if code == ExitOK || e.AdoptReason() != "sync_failed" {
 		t.Fatalf("code=%d reason=%q", code, e.AdoptReason())
 	}

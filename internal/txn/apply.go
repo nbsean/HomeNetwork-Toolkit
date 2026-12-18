@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 )
 
 // Apply ports cmd_apply (homenet:2520-2707). Phase order is the bash one:
@@ -111,12 +112,24 @@ func (e *Engine) phaseCleanCache(ctx context.Context) bool {
 
 func (e *Engine) phasePromote(ctx context.Context) bool {
 	e.writeState("PROMOTING", "")
+	e.oldSubs = e.activeSources()
+	if e.adopting {
+		e.oldSubs = nil // an unmanaged installation has no trusted HomeNet slot
+	}
+	e.newSubs = subscriptionSources(platform.ReadInspectionCache(e.v4.staged.Config, maxSeedBytes))
+	if len(e.newSubs) != len(e.v4Airports()) || !e.alignSubscriptions(e.oldSubs, e.newSubs) {
+		e.Warn("订阅缓存来源切换失败，触发回滚")
+		return false
+	}
+	if e.adopting {
+		e.Log("接管订阅缓存种子: " + strconv.Itoa(e.seedAdoptedCaches(e.adoptSeeds, e.providerDir())))
+	}
 	return e.promoteV4()
 }
 
 func (e *Engine) phaseStart(ctx context.Context) bool {
 	e.writeState("STARTING", "")
-	e.restoreLKGIfBroken()
+	e.restoreLKGIfBroken(e.newSubs)
 	if !e.runInit(ctx, e.Env.OpenClashInit, "start") {
 		e.Warn("启动 OpenClash 失败，触发回滚")
 		return false
@@ -142,7 +155,16 @@ func (e *Engine) phaseProbe(ctx context.Context) bool {
 	}
 	switch rc := e.probePhase(ctx); rc {
 	case 0:
-		e.saveLKG(e.subNodes) // v2.4.0: the caches the core has just proven
+		if !e.replacementsReady(e.subNodes) {
+			return false
+		}
+		if e.adoptInput != nil {
+			if v := e.invariantViolation(ctx, *e.adoptInput); v != "" {
+				e.Warn("接管后关键开关异常: " + v)
+				return false
+			}
+		}
+		e.saveLKG(e.subNodes, e.newSubs)
 		return true
 	case probeFailed:
 		e.Warn("双路探活未通过，触发自动快照回滚！")
@@ -174,6 +196,7 @@ func (e *Engine) commit() int {
 		e.prune(e.Env.KeepSnapshots)
 	}
 	if e.PersistenceIssue == "" && e.RollbackIssue == "" {
+		e.trimSubscriptions()
 		e.Log("APPLIED: 事务上线与真实双路探活全部通过！")
 	}
 	return e.commitExit()

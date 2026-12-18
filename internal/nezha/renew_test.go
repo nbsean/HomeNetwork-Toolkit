@@ -97,3 +97,16 @@ func TestRenewDeployUploadsAcmeScriptAndParsesResult(t *testing.T) {
 		t.Fatalf("%v", d)
 	}
 }
+
+func TestRenewVerificationEvidence(t *testing.T) {
+	for _, v := range []string{"pending", "verified", "rolled_back", "unknown", "invalid"} {
+		d := renewDone(renewLine + "unchanged verification=" + v + "\n").Renew.Data()
+		if v == "unknown" || v == "invalid" {
+			if d["verification"] != nil {
+				t.Fatal("unsupported handshake evidence")
+			}
+		} else if d["verification"] != v {
+			t.Fatal("lost handshake evidence")
+		}
+	}
+}

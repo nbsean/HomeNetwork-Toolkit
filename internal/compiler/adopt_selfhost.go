@@ -211,6 +211,10 @@ func ProviderPaths(source, running []byte, selfOnly bool) map[string]string {
 		if selfOnly && scalar(get(get(get(pp, n), "override"), "dialer-proxy")) == "" {
 			continue
 		}
+		if !selfOnly && (scalar(get(get(pp, n), "url")) == "" ||
+			scalar(get(get(pp, n), "url")) != scalar(get(get(rp, n), "url"))) {
+			continue // a same-named provider in an older running copy
+		}
 		path := scalar(get(get(rp, n), "path"))
 		if path == "" {
 			path = scalar(get(get(pp, n), "path"))

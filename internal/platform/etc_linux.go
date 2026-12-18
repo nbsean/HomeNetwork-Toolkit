@@ -18,6 +18,19 @@ func privateOwner(fi os.FileInfo) bool {
 	return ok && st.Nlink == 1 && int(st.Uid) == os.Geteuid()
 }
 
+func PrivateCacheDirectory(fi os.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && fi.Mode() == os.ModeDir|0700 && int(st.Uid) == os.Geteuid()
+}
+
+// Renaming a live provider cache into holding changes ctime but can
+// preserve a very old mtime. Do not start its grace period too early.
+func oldPrivateCache(fi os.FileInfo, cutoff time.Time) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && privateOwner(fi) && fi.ModTime().Before(cutoff) &&
+		time.Unix(int64(st.Ctim.Sec), int64(st.Ctim.Nsec)).Before(cutoff)
+}
+
 func SameRevision(a, b os.FileInfo) bool {
 	x, ok := a.Sys().(*syscall.Stat_t)
 	y, ok2 := b.Sys().(*syscall.Stat_t)

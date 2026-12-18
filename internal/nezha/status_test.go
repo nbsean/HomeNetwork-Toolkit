@@ -22,7 +22,13 @@ func TestParseStatusV2(t *testing.T) {
 	if !ok || len(s.Nodes) != 2 || len(s.Groups) != 1 || s.Forms == nil || s.Nodes[1].Blocked["edit"] != "variant_not_supported" {
 		t.Fatalf("%v %+v", ok, s)
 	}
+	rawFlags := strings.Replace(goodStatus, `"source":"docker"`, `"source":"docker","export_limited":true,"verify_pending":true`, 1)
+	if flagged, ok := ParseStatus([]byte(rawFlags), 7); !ok || !flagged.Nodes[0].VerifyPending || !flagged.Nodes[0].ExportLimited {
+		t.Fatal("lost verification or export limits")
+	}
 	for _, bad := range []struct{ from, to string }{
+		{`"source":"docker"`, `"source":"docker","export_limited":"true"`},
+		{`"source":"docker"`, `"source":"docker","verify_pending":1`},
 		{`"version":2`, `"version":1`},
 		{`"vps_id":7`, `"vps_id":8`},
 		{`"source":"docker"`, `"source":"panel"`},

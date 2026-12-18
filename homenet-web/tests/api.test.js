@@ -461,7 +461,7 @@ test('task polling follows visibility, recovers after disconnect and releases li
     if (s) stages = Array.from(s.list_stage_ms);
   }, { poll: true });
   assert.equal(streams, 0);
-  pending.shift().resolve({ state: 'running', list_stage_ms: [110, 20] });
+  pending.shift().resolve({ task_id: 'fixture', state: 'running', list_stage_ms: [110, 20] });
   await settle();
   assert.equal(delay(), 1000);
   visibility(true);
@@ -476,7 +476,7 @@ test('task polling follows visibility, recovers after disconnect and releases li
   assert.equal(delay(), 1000);
   assert.deepEqual(stages, [110, 20]);
   fire();
-  pending.shift().resolve({ state: 'succeeded', list_stage_ms: [110, 75, 410, 255] });
+  pending.shift().resolve({ task_id: 'fixture', state: 'succeeded', list_stage_ms: [110, 75, 410, 255] });
   await settle();
   assert.deepEqual(stages, [110, 75, 410, 255]);
   assert.deepEqual(updates, ['running', 'E_TRANSPORT', 'ok']);

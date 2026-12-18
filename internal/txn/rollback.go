@@ -46,6 +46,12 @@ func (e *Engine) Rollback(ctx context.Context, explicit string) int {
 			return code
 		}
 	}
+	if !e.pinRestore(filepath.Base(snap)) {
+		if unfinished {
+			return ExitRestoreF
+		}
+		return ExitErr
+	}
 	if e.DryRun {
 		e.Log("[dry-run] 计划执行: 安全恢复受管清单路径 -> 清理 cache.db/残余临时文件与断链 -> " + e.Env.NetworkInit + " reload -> " + e.Env.OpenClashInit + " start -> 健康核验")
 		return ExitOK
@@ -62,6 +68,22 @@ func (e *Engine) Rollback(ctx context.Context, explicit string) int {
 	e.finishMarkers("")
 	e.Log("RESTORED: 快照恢复与服务重载及健康核验全部完成。")
 	return ExitOK
+}
+
+// The engine lock covers selection through cleanup. A retry must name the
+// same target as every existing journal, even with an explicit CLI argument.
+func (e *Engine) pinRestore(ref string) bool {
+	pending := e.backup("pending")
+	present := e.hasMarker("pending")
+	if present && markerRef(pending) != ref || e.hasMarker("tx-state.json") && e.txStateSnapshot() != ref {
+		e.Err("恢复目标与未完成事务不符，请核对 pending 和 tx-state.json，仅重试原目标。撤销接管请使用 homenet adopt restore")
+		return false
+	}
+	if !present && !e.DryRun && writeMarker(pending, ref) != nil {
+		e.Err("无法登记恢复目标，请检查备份目录和可用空间（未停服）")
+		return false
+	}
+	return true
 }
 
 // finishMarkers promotes the already synced pending reference on commit, or
@@ -111,6 +133,10 @@ func (e *Engine) selectImplicit(unfinished bool) (string, int, bool) {
 	switch {
 	case e.hasMarker("pending"):
 		ref := markerRef(e.backup("pending"))
+		if strings.HasPrefix(ref, "adopt-") {
+			e.Err("接管事务未完成，请使用 homenet adopt restore 重试")
+			return "", ExitRestoreF, true
+		}
 		if !e.validRef(ref) {
 			e.Warn("RESTORE_FAILED: pending 标记引用无效或快照缺失 (" + ref + ")，拒绝静默跳过！")
 			return "", ExitRestoreF, true

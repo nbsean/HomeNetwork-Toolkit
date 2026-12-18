@@ -198,6 +198,31 @@ func TestPairedNodeCheck(t *testing.T) {
 	}
 }
 
+func TestNodeImportRequiresSameBatchAndMembership(t *testing.T) {
+	v := VPS{ExportFresh: true, Status: StatusOnline,
+		Export: &ExportMeta{Digest: "x", Nodes: []NodeMeta{{Name: "a", Protocol: "vmess"}}},
+		Nodes: &NodesStatus{ExportSHA: "x", Nodes: []NodeStatus{
+			{Name: "a", Protocol: "vmess-ws", Source: "docker", State: "running"},
+			{Name: "b", Protocol: "anytls", Source: "host", State: "active", ExportLimited: true},
+			{Name: "c", Protocol: "ss2022", Source: "host", State: "active"},
+		}}}
+	if v.nodeImport("a") != "ready" || v.nodeImport("b") != "unknown" || v.nodeImport("c") != "display" {
+		t.Fatal("invalid import availability")
+	}
+	v.Export.Nodes = append(v.Export.Nodes, make([]NodeMeta, MaxExportNodes-1)...)
+	if v.nodeCheck("b", 100) != "running" || v.nodeImport("b") != "limited" {
+		t.Fatal("health and export availability confused")
+	}
+	v.Export.Nodes[0].Protocol = "anytls"
+	if v.nodeImport("a") != "unknown" {
+		t.Fatal("protocol mismatch")
+	}
+	v.Nodes.ExportSHA = "y"
+	if v.nodeImport("b") != "unknown" {
+		t.Fatal("unpaired import")
+	}
+}
+
 func TestUpgradeChecksOnlyAffectedPairedNodes(t *testing.T) {
 	v := VPS{ExportFresh: true, Status: StatusOnline,
 		Export: &ExportMeta{Digest: "a", Nodes: []NodeMeta{{Name: "n1", Protocol: "anytls"}, {Name: "n2", Protocol: "hysteria2"}}},
@@ -212,7 +237,21 @@ func TestUpgradeChecksOnlyAffectedPairedNodes(t *testing.T) {
 		out[1]["process"] != "inactive" || out[1]["cert"] != "certificate" || out[2]["process"] != "unknown" {
 		t.Fatal(out)
 	}
+	for i, want := range []string{"running", "inactive"} {
+		node, meta := &v.Nodes.Nodes[i], &v.Export.Nodes[i]
+		np, mp := node.Protocol, meta.Protocol
+		node.Protocol, meta.Protocol = "vmess-ws", "vmess"
+		if v.upgradeChecks(events, 100)[i]["process"] != want {
+			t.Fatal("VMess-WS upgrade or rollback not recognized")
+		}
+		node.Protocol, meta.Protocol = np, mp
+	}
 	n := &v.Nodes.Nodes[0]
+	n.VerifyPending = true
+	if v.upgradeChecks(events, 100)[0]["cert"] != "pending" {
+		t.Fatal("pending handshake reported as verified")
+	}
+	n.VerifyPending = false
 	n.CertExpires = 0
 	if v.upgradeChecks(events, 100)[0]["cert"] != "unknown" {
 		t.Fatal("missing certificate expiry reported valid")

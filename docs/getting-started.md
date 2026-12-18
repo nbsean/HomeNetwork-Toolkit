@@ -29,7 +29,7 @@ curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetw
 # 1. 预演：确认解析出的版本、架构与下载清单
 sh install-openwrt.sh --dry-run
 
-# 2. 正式安装（可选：--version v4.11.0 / --proxy openclash / --no-luci）
+# 2. 正式安装（可选：--version v4.12.0 / --proxy openclash / --no-luci）
 # 若路由器直连 GitHub 不通且本机已运行 OpenClash，脚本会自动回退走本机代理端口（支持 UCI 认证）
 sh install-openwrt.sh
 ```
@@ -38,7 +38,7 @@ sh install-openwrt.sh
 
 #### 受保护升级
 
-正式安装前会检查可用内存和可写空间，按包内声明的安装体积加上 2 MiB 余量预留，不抵扣可能位于只读固件中的旧程序。先做依赖预演，安装后再核对版本、RPC、已启用的 Web 和接管状态。未通过时检查输出，不要重复强装。
+正式安装前会检查可用内存和可写空间，按包内声明的安装体积加上 2 MiB 余量预留，不抵扣可能位于只读固件中的旧程序。先做依赖预演，安装后再核对版本、RPC、已启用的 Web 和接管状态。升级前已运行的内核、已加载的配置和正在运行的快速恢复服务，会在安装后再次核对。受保护升级会在校验清单覆盖的恢复说明里记录这三项要求，中断续装也会核对。首次安装和原先停用的内核无需为检查而启动。未通过时保留恢复目录并检查输出，不要重复强装。
 
 升级已有设备时可加 `--protect /mnt/private`，指定管理员独占、空间充足、不会通过网络共享的持久目录。该选项会按当前设备已安装的版本取回并校验旧包，另存配置和恢复说明。恢复目录权限为 0700，可能包含私密凭据，不能上传。旧包无法核验时停止升级。若安装或后检失败，先检查恢复目录内的 RECOVER.txt，保留现场；脚本不会自动强制降级或覆盖当前配置。确认升级稳定后请妥善保存或清理恢复集。
 
@@ -117,7 +117,7 @@ sh install-openwrt.sh --check-rollback "$RECOVERY" "$RESUME_SUM"
 (
   set -eu
   ARCH=aarch64_cortex-a53
-  set -- "homenet_4.11.0-1_${ARCH}.ipk" homenet-web_4.11.0-1_all.ipk luci-app-homenet_4.11.0-1_all.ipk
+  set -- "homenet_4.12.0-1_${ARCH}.ipk" homenet-web_4.12.0-1_all.ipk luci-app-homenet_4.12.0-1_all.ipk
   for pkg do
     hash=$(awk -v name="$pkg" '$2 == name { n++; h=$1 } END { if (n != 1) exit 1; print h }' sha256sums)
     printf '%s  %s\n' "$hash" "$pkg" | sha256sum -c -
@@ -136,7 +136,7 @@ sh install-openwrt.sh --check-rollback "$RECOVERY" "$RESUME_SUM"
 
 安装完成后打开控制台 `http://<路由器 LAN 地址>:8090/`（或在 LuCI 2 进入 **服务 → HomeNet**）：
 
-- **已经在用 OpenClash**：点击 **「接管现有配置」**，只读预览每一项迁移结果后一键接管（失败自动撤销，随时可恢复）；或在终端执行：
+- **已经在用 OpenClash**：点击 **「接管现有配置」**，先预览再确认。切换前中止会保留原运行配置，切换后失败会尝试恢复。只有恢复检查通过才显示已恢复。若状态待核对，请保留备份和事务标记，核对运行状态后重新执行原恢复操作。也可以在终端操作。
   ```sh
   homenet adopt preview                    # 只读预览并获取确认码
   homenet adopt apply --confirm "$CONFIRM_CODE"  # 先把预览确认码填入 CONFIRM_CODE，再执行接管

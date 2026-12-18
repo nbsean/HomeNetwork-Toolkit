@@ -908,7 +908,9 @@ test('Batch import is explicit, single-source, and never submits a deployment to
   const calls=homenetCalls(page);
   await page.click('.batchImport[data-v="7"][data-src="discovered"]');
   await expect(page.locator('#manyImport')).toBeDisabled();
-  for(const item of await page.locator('#modalBody input[type=checkbox]').all())await item.check();
+  const items=page.locator('#modalBody input[type=checkbox]');
+  await expect(items).toHaveCount(2);
+  for(const item of await items.all())await item.check();
   await page.click('#manyImport');
   await expect.poll(()=>calls.filter(x=>x.m==='nezha_import').length).toBe(1);
   expect(calls.find(x=>x.m==='nezha_import')?.p).toEqual({vps_id:7,nodes:['ex_vr_9443','ex_vm_38080'],source:'discovered'});
@@ -938,7 +940,7 @@ test('Network review separates saved policy, draft and returning connections wit
   await page.click('#routeLookup');
   await page.fill('#routeQuery','test.example.org');
   await page.click('#routeGo');
-  await expect(page.locator('#routeResult')).toContainText('暂无活跃回包');
+  await expect(page.locator('#routeResult')).toContainText('生效版本未确认');
   await expect(page.locator('#routeResult')).toContainText('内核规则预计出口');
   await expect(page.locator('#routeResult')).toContainText('已生成待应用');
   expect(calls.some(x=>x.p?.dns_probe)).toBe(false);
@@ -1865,7 +1867,7 @@ test('v1.5.0 E: subscription edit (label, role, replace URL write-only) and dele
   await page.click('#apEditSave');
   await expect(page.locator('#viewHost')).toContainText('QA 订阅 B2');
   const ss = sent.filter((x) => x.m === 'secret_set').pop()!;
-  expect(ss.p).toEqual({ ref: 'sub_spare', type: 'url', value: 'https://sub.example.invalid/new' });
+  expect(ss.p).toEqual({ ref: 'sub_spare', type: 'url', value: 'https://sub.example.invalid/new',fields:{base:'1',replace:'s2',match:'0f1e2d3c'} });
   await saveAll(page, sent);
   const doc = intentOf(sent);
   expect(doc.airports[1]).toEqual({ id: 's2', role: 'low_cost', priority: 2, subscription_ref: 'sub_spare', label: 'QA 订阅 B2' });
@@ -1996,7 +1998,7 @@ test('v2.0.0 onboarding: create stores the link write-only, writes revision 1, o
 });
 
 test('v2.0.0 onboarding: adoption preview shows hashes only; every sign-off + window gates the start', async ({ page }) => {
-  await reset(page, { caps: true, unmanaged: true });
+  await reset(page, { caps: true, unmanaged: true, expectWindow: true });
   await login(page);
   await page.click('#btnOnbAdopt');
   const modal = page.locator('#modalHost .modal-card');
@@ -2025,7 +2027,9 @@ test('v2.0.0 onboarding: a blocker keeps the adoption disabled', async ({ page }
   await login(page);
   await page.click('#btnOnbAdopt');
   await expect(page.locator('#adoptBlockers')).toBeVisible();
-  for (const el of await page.locator('.adopt-sign input').all()) await el.check();
+  const signs = page.locator('.adopt-sign input');
+  await expect(signs).toHaveCount(5);
+  for (const el of await signs.all()) await el.check();
   await page.check('#adoptWin');
   await expect(page.locator('#adoptGo')).toBeDisabled();
   expect((await state(page)).counts.adopt || 0).toBe(0);
@@ -2894,6 +2898,7 @@ test('v2.4.x maintenance times are formatted; overview memory, audit badge and f
   await expect(page.locator('#memBar')).toHaveClass(/amber/);
   await expect(page.locator('#memNote')).toContainText('48 MiB');
   await expect(page.locator('#auditBadge')).toHaveClass(/red/);
+  await expect(page.locator('.flow-chip').first()).toBeVisible();
   for (const c of await page.locator('.flow-chip').all()) expect(await c.evaluate((e) => getComputedStyle(e).whiteSpace)).toBe('nowrap');
   await reset(page, { caps: true, memFreeKb: 20 * 1024 });
   await page.reload();
@@ -3159,8 +3164,7 @@ test('v2.4.x an import changes the router intent: the untouched draft follows it
   await expect(page.locator('#dirtyBarHost')).toBeEmpty();
   await page.click('.btn-mn-imp[data-name="ws1"]');
   await expect(page.locator('#toastHost')).toContainText('已导入');
-  await page.waitForTimeout(800);
-  await expect(page.locator('#dirtyBarHost')).toBeEmpty();
+  await expectSavedOnly(page);
   await page.goto('/#/routes');
   await expect(page.locator('#viewHost')).toContainText('ws1');   // the draft has the imported node
 });
@@ -3173,7 +3177,7 @@ test('v2.4.x unsaved edits survive a refresh that brings a changed intent, with 
   await page.goto('/#/maintenance');
   await page.click('.btn-mn-imp[data-name="ws1"]');                 // the router intent changes meanwhile
   await expect(page.locator('#toastHost')).toContainText('已导入');
-  await page.waitForTimeout(800);
+  await expect.poll(() => page.evaluate(() => (window as any).HomeNetUI.S.staleDraft)).toBe(true);
   await page.goto('/#/routes');
   await expect(page.locator('input[value="weak"]')).toBeChecked();
   await expect(page.locator('.dirty-bar')).toBeVisible();
@@ -3209,7 +3213,7 @@ test('v2.4.x edits kept over a changed router intent are not saved without a dec
   await page.goto('/#/maintenance');
   await page.click('.btn-mn-imp[data-name="ws1"]');                 // the router intent changes (refresh follows)
   await expect(page.locator('#toastHost')).toContainText('已导入');
-  await page.waitForTimeout(800);
+  await expect.poll(() => page.evaluate(() => (window as any).HomeNetUI.S.staleDraft)).toBe(true);
   await page.click('#btnValidateApply');
   await expect(page.locator('.modal-card')).toContainText('路由器上的配置已变化');
   expect(sent.some((x) => x.m === 'intent_set')).toBe(false);       // nothing saved
@@ -3217,7 +3221,7 @@ test('v2.4.x edits kept over a changed router intent are not saved without a dec
   await expect(page.locator('.modal-card')).toHaveCount(0);
   await page.click('#btnValidateApply');                            // still asks
   await page.click('#stDrop');
-  await expect(page.locator('#dirtyBarHost')).toBeEmpty();         // the draft is the router intent now
+  await expectSavedOnly(page);         // the draft is the router intent now
   expect(sent.some((x) => x.m === 'intent_set')).toBe(false);
   await page.goto('/#/routes');
   await expect(page.locator('#viewHost')).toContainText('ws1');
@@ -3245,12 +3249,11 @@ test('v2.4.x an older refresh answering late never puts the newer state back', a
   await page.waitForTimeout(300);
   await page.click('.btn-mn-imp[data-name="ws1"]');                 // intent changes; refresh 2 reads revision 2
   await expect(page.locator('#toastHost')).toContainText('已导入');
-  await page.waitForTimeout(800);
+  await expectSavedOnly(page);
   const done = page.waitForResponse((r) => r.url().endsWith('/ubus') && (r.request().postData() || '').includes('"homenet","intent_get"'));
   release();                                                        // refresh 1 answers last, with revision 1
-  await done;
-  await page.waitForTimeout(800);
-  await expect(page.locator('#dirtyBarHost')).toBeEmpty();         // no phantom changes
+  await (await done).finished();
+  await expectSavedOnly(page);         // no phantom changes
   await page.goto('/#/routes');
   await expect(page.locator('#viewHost')).toContainText('ws1');    // still the newer intent
   /* the next save is based on the newer revision (an old one would be refused as a conflict) */
@@ -3398,8 +3401,7 @@ test('v2.4.x logging out ends the session flags: no auto-open from an old pre-ch
   await page.goto('/#/maintenance');
   await page.click('.btn-mn-imp[data-name="ws1"]');
   await expect(page.locator('#toastHost')).toContainText('已导入');
-  await page.waitForTimeout(800);
-  expect(await page.evaluate(() => (window as any).HomeNetUI.S.staleDraft)).toBe(true);
+  await expect.poll(() => page.evaluate(() => (window as any).HomeNetUI.S.staleDraft)).toBe(true);
   await logout(page);
   await reset(page, { caps: true });
   await login(page, { hash: '#/routes' });
@@ -3873,7 +3875,7 @@ test('subscription edit: a referenced role blocks the entire edit, cancel and re
   await page.selectOption('#apRole', 'low_cost');
   await page.click('#apEditSave');
   await expect(page.locator('#modalHost')).toBeEmpty();
-  expect(sent.filter(x => x.m === 'secret_set').map(x => x.p)).toEqual([{ref: 'sub_spare', type: 'url', value: url}]);
+  expect(sent.filter(x => x.m === 'secret_set').map(x => x.p)).toEqual([{ref: 'sub_spare', type: 'url', value: url,fields:{base:'1',replace:'s2',match:'0f1e2d3c'}}]);
   await open();
   await expect(page.locator('#apLabel')).toHaveValue('QA approved');
   await expect(page.locator('#apRole')).toHaveValue('low_cost');
@@ -5201,4 +5203,336 @@ test('v4.11 lazy inbound resolves both scripts against LuCI srcdoc asset paths',
   expect(loaded).toContain('qr.js');
   expect(loaded).toContain('page-inbound.js');
   expect((await state(page)).counts.login||0).toBe(0);
+});
+
+test('VPS capacity previews the real takeover order and separates import from process state',async({page})=>{
+  await reset(page,{caps:true});
+  const sent=await nodeCalls(page);
+  await page.route('**/ubus',async route=>{
+    const method=route.request().postDataJSON().params?.[2];
+    if(!['nezha_status','task_status'].includes(method))return route.continue();
+    const response=await route.fetch(),json=await response.json(),data=json.result[1];
+    if(method==='nezha_status'){
+      const s=data.vps[0].nodes, [base,host,first,last]=s.nodes;
+      s.export_limit=16;
+      host.verify_pending=true;
+      host.renew_result='renewed';
+      // Group names are displayed alphabetically, but the owner appends Reality first.
+      last.export_limited=true;
+      if(first.source==='docker'){
+        first.import_from='export';
+        last.import_from='';
+      }
+      for(let i=0;i<13;i++)s.nodes.push({...base,name:'slot'+i,node_id:'nz7_slot'+i,imported:false});
+      s.nodes.push({...base,name:'only',node_id:'nz7_only',protocol:'ss2022',import_from:'',imported:false});
+      s.forms.methods[0].protocols.push({id:'ss2022',label:{zh:'SS',en:'SS'},fields:[]});
+    }else if(data.result?.action==='takeover'){
+      Object.assign(data.result,{router_synced:true,node_check:'running',node_import:'limited'});
+    }
+    await route.fulfill({response,json});
+  });
+  await login(page,{hash:'#/maintenance'});
+  const view=page.locator('#viewHost'),modal=page.locator('.modal-card');
+  await expect(view).toContainText('节点导出 · 15 / 16 · 剩余 1');
+  const ws=page.locator('.mn-row[data-name="ws1"]');
+  await expect(ws).toContainText('证书待核验');
+  await expect(ws).not.toContainText('续期成功');
+  await expect(page.locator('.mn-row[data-name="only"]')).toContainText('仅展示，无法导入');
+  await page.click('.btn-mn-act[data-name="ex_vr_9443"][data-act="edit"]');
+  await expect(modal).toContainText('可能无法导入 · ex_vm_38080');
+  await modal.locator('[data-close]').last().click();
+  expect(sent.some(x=>x.m==='task_start_vps_nodes')).toBe(false);
+  await page.click('.btn-mn-act[data-name="ex_vm_38080"][data-act="takeover"]');
+  await expect(modal).toContainText('可能无法导入 · ex_vm_38080');
+  await page.fill('#mnPat',NPAT);
+  await page.click('#mnGo');
+  const note=page.locator('#taskNote');
+  await expect(note).toContainText('节点进程运行中',{timeout:15000});
+  await expect(note).toContainText('超出导出上限');
+  await expect(note).toHaveClass(/amber/);
+  await expect(view).toContainText('节点导出 · 16 / 16 · 剩余 0');
+  const missed=page.locator('.mn-row[data-name="ex_vm_38080"]');
+  await expect(missed).toContainText('超出导出上限');
+  await expect(missed.locator('.btn-mn-imp')).toHaveCount(0);
+  await page.click('.btn-mn-add[data-id="7"]');
+  await expect(modal).toContainText('新节点可能无法导入');
+  await page.selectOption('#mnProto',{label:'SS'});
+  await expect(modal).toContainText('仅展示，无法导入');
+  await expect(modal).not.toContainText('新节点可能无法导入');
+  expect(sent.filter(x=>x.m==='task_start_vps_nodes')).toHaveLength(1);
+});
+
+test('VPS upgrade lists skipped nodes separately from upgraded and rolled back nodes',async({page})=>{
+  await reset(page,{caps:true,checkUpgrade:true});
+  await page.route('**/ubus',async route=>{
+    if(route.request().postDataJSON().params?.[2]!=='task_status')return route.continue();
+    const response=await route.fetch(),json=await response.json(),result=json.result[1].result;
+    if(result?.action==='upgrade'){
+      result.events.push('node stop1 skipped_stopped','node wait1 skipped_unknown','node clean1 skipped_cleanup_failed');
+      result.upgrade_checks[0].cert='pending';
+    }
+    await route.fulfill({response,json});
+  });
+  await login(page,{hash:'#/maintenance'});
+  await page.locator('.btn-mn-up').first().click();
+  await expect(page.locator('.modal-card')).toContainText('仅升级运行中的节点');
+  await page.fill('#mnPat',NPAT);
+  await page.click('#mnGo');
+  const note=page.locator('#taskNote');
+  await expect(note).toContainText('r1 · 已升级 · 节点进程运行中 · 证书待核验',{timeout:15000});
+  await expect(note).toContainText('stop1 · 已跳过 · 已停机');
+  await expect(note).toContainText('wait1 · 已跳过 · 状态未确认');
+  await expect(note).toContainText('clean1 · 已跳过 · 待清理');
+  await expect(note).not.toContainText('缺少同批记录');
+  await expect(note).toHaveClass(/amber/);
+});
+
+for (const hold of ['intent_set','render_report']) {
+  test('cancel precheck ignores a late '+hold+' and keeps the next edit', async({page})=>{
+    await reset(page,{taskPolls:1});
+    const calls=homenetCalls(page);
+    await login(page,{hash:'#/routes'});
+    const edit=async(label:string)=>{
+      await page.click('.btn-edit-ap[data-idx="1"]');
+      await page.fill('#apLabel',label);
+      await page.click('#apEditSave');
+    };
+    await edit('saved copy');
+    let release!:()=>void, reached!:()=>void;
+    const gate=new Promise<void>(r=>release=r), ready=new Promise<void>(r=>reached=r);
+    await page.route('**/ubus',async route=>{
+      if(route.request().postDataJSON().params?.[2]!==hold)return route.continue();
+      const response=await route.fetch();
+      reached(); await gate;
+      await route.fulfill({response});
+    });
+    await page.click('#btnValidateApply');
+    await ready;
+    await page.click('#vaCancel');
+    await edit('kept copy');
+    await page.click('#btnAddSub');
+    const response=page.waitForResponse(r=>r.url().endsWith('/ubus')&&r.request().postDataJSON().params?.[2]===hold);
+    release();await (await response).finished();
+    await expect(page.locator('#inpApLabel')).toBeVisible();
+    await expect(page.locator('#vaApplyNow')).toHaveCount(0);
+    await page.click('#apCancel');
+    await expect(page.locator('.sources')).toContainText('kept copy');
+    await expect(page.locator('#btnValidateApply')).toBeEnabled();
+    expect(calls.filter(x=>x.m==='task_start_sync')).toHaveLength(hold==='intent_set'?0:1);
+    expect(calls.filter(x=>x.m==='intent_set')).toHaveLength(1);
+    expect(calls.some(x=>x.m==='task_start_apply')).toBe(false);
+  });
+}
+test('saved first setup can continue without another write after cancellation',async({page})=>{
+  await reset(page,{applied:false,taskPolls:1});
+  const calls=homenetCalls(page);
+  await login(page);
+  await expect(page.locator('#btnValidateApply')).toHaveText('继续检查并生效');
+  await page.click('#btnValidateApply');
+  await page.click('#vaCancel2');
+  await expect(page.locator('#btnValidateApply')).toBeEnabled();
+  await page.reload();
+  await page.fill('#inpPass',PASS);await page.click('#btnLogin');
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#vaApplyNow')).toBeVisible();
+  if(await page.locator('#chkSpofAck').count())await page.check('#chkSpofAck');
+  await expect(page.locator('#vaApplyNow')).toBeEnabled();
+  await page.click('#vaApplyNow');
+  await expect(page.locator('.task-banner.ok')).toBeVisible();
+  expect(calls.filter(x=>x.m==='task_start_apply')).toHaveLength(1);
+  expect(calls.some(x=>x.m==='intent_set')).toBe(false);
+});
+for(const embedded of [false,true]) {
+  test('resume an accepted task once on reload, embedded='+embedded,async({page})=>{
+    await reset(page,{hostSession:HOST_SID,taskPolls:2});
+    if(embedded)await page.goto('/__luci2-host.html');else await login(page);
+    const ui=embedded?page.frameLocator('#hn'):page;
+    await ui.locator('#btnProbeNow').click();
+    await expect(ui.locator('.task-banner.run')).toBeVisible();
+    await page.reload();
+    if(!embedded){await page.fill('#inpPass',PASS);await page.click('#btnLogin');}
+    await expect(ui.locator('.task-banner.ok')).toBeVisible();
+    expect((await state(page)).counts.task_start_probe).toBe(1);
+    expect(await page.evaluate(()=>history.state?.homenetTask)).toBeUndefined();
+  });
+}
+test('stale task unlocks controls without replaying the request',async({page})=>{
+  await reset(page,{staleAction:'probe'});
+  const calls=homenetCalls(page);
+  await login(page);await page.click('#btnProbeNow');
+  await expect(page.locator('.task-banner.fail')).toContainText('执行进程已退出，结果待核对');
+  await expect(page.locator('#btnProbeNow')).toBeEnabled();
+  expect(calls.filter(x=>x.m==='task_status')).toHaveLength(1);
+});
+for(const [state,code,why] of [['failed','ERROR','未切换运行配置'],['recovered','APPLY_FAILED_RESTORED','已恢复原配置'],['recovery_failed','RESTORE_FAILED','恢复状态待核对']]){
+  test('adoption outcome reflects '+state,async({page})=>{
+    await reset(page,{unmanaged:true,adoptFailed:{state,result_code:code}});
+    await login(page);
+    await page.click('#btnOnbAdopt');
+    const signs=page.locator('.adopt-sign input');
+    await expect(signs).toHaveCount(5);
+    for(const input of await signs.all())await input.check();
+    await page.check('#adoptWin');await page.click('#adoptGo');
+    await expect(page.locator('.task-banner')).toContainText(why);
+    if(state!=='recovered')await expect(page.locator('.task-banner')).not.toContainText('已恢复原配置');
+  });
+}
+test('new subscription cannot reuse a saved or draft-only reference',async({page})=>{
+  await login(page,{hash:'#/routes'});
+  const calls=homenetCalls(page);
+  for(let i=0;i<2;i++){
+    await page.click('#btnAddSub');
+    await page.fill('#inpApLabel','extra');
+    await page.fill('#inpApUrl','https://example.invalid/test');
+    await page.click('#apSave');
+    await page.locator('.morepop').filter({has:page.locator('.btn-del-ap[data-idx="2"]')}).locator('summary').click();
+    await page.click('.btn-del-ap[data-idx="2"]');
+  }
+  const added=calls.filter(x=>x.m==='secret_set').map(x=>x.p);
+  expect(added.map(x=>x.fields)).toEqual([{add:'sub_c',base:'1'},{add:'sub_d',base:'1'}]);
+  expect(added[0].ref).not.toEqual(added[1].ref);
+  expect(calls.some(x=>x.m==='intent_set')).toBe(false);
+});
+
+async function expectSavedOnly(page:Page){
+  await expect(page.locator('#dirtyBarHost')).toContainText('已保存，尚未生效');
+  await expect(page.locator('#btnValidateApply')).toHaveText('继续检查并生效');
+  await expect(page.locator('#btnDiscardDraft, #previewChanges')).toHaveCount(0);
+  expect(await page.evaluate(()=>{const ui=(window as any).HomeNetUI;return ui.diffCount(ui.S.saved,ui.S.draft);})).toBe(0);
+}
+
+test('manual check keeps the HTTP outcome and explains missing socket evidence',async({page})=>{
+  await reset(page,{siteReplies:['memory','table','generation','no_match'].map(observation=>({http:204,observation}))});
+  const calls=homenetCalls(page);
+  await login(page,{hash:'#/routes'});
+  await page.click('#mediaGroup summary');
+  await page.click('[data-media=stream]');
+  for(const label of ['内存保护','连接表超过观察上限','生效版本未确认','未捕获本次连接']){
+    await page.click('#checkSite');
+    await expect(page.locator('#siteResult')).toContainText(label);
+    await expect(page.locator('#siteResult')).toContainText('HTTP 204');
+  }
+  expect(calls.filter(x=>x.p.query==='service:stream')).toHaveLength(4);
+});
+
+test('Sukka extra download summary follows the parent, overrides it or switches off',async({page})=>{
+  let stamp=1;
+  await page.route('**/ubus',async route=>{
+    const params=route.request().postDataJSON().params;
+    if(params?.[2]!=='service_rules'||params[3]?.plan)return route.continue();
+    const res=await route.fetch(),r=await res.json();
+    r.result[1].providers.sk_download_extra=String(stamp++);
+    return route.fulfill({response:res,json:r});
+  });
+  await login(page,{hash:'#/routes'});
+  await page.click('#serviceDetails > summary');
+  await expect.poll(()=>stamp).toBeGreaterThan(1);
+  const fresh=page.waitForResponse(r=>r.url().endsWith('/ubus')&&r.request().postDataJSON().params?.[2]==='service_rules');
+  await page.click('#serviceRefresh');await (await fresh).finished();
+  for(const [mode,label] of [['follow','直连'],['override','拒绝'],['off','不启用']]){
+    await page.evaluate(mode=>{
+      const g=(window as any).HomeNetUI.S.draft.general;
+      g.business_rules=true;g.business_parts={downloads:'DIRECT'};
+      if(mode==='override')g.business_parts.downloads_extra='REJECT';
+      if(mode==='off')g.disabled_rules={'@downloads_extra':true};
+    },mode);
+    await page.click('#sourceImpact');
+    await expect(page.locator('#modalBody')).toContainText('Sukka 补充下载'+(mode==='off'?' · ':' → ')+label);
+    await page.click('#modalCloseBtn');
+  }
+});
+
+test('pure self mode retains a single continue action after cancelling a saved draft',async({page})=>{
+  const calls=homenetCalls(page);
+  await login(page,{hash:'#/routes'});
+  await page.click('#btnPureSelf');await page.click('#psGo');
+  await page.click('#btnValidateApply');await page.click('#vaCancel2');
+  await expectSavedOnly(page);
+  await expect(page.locator('#applySaved')).toHaveCount(0);
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#vaApplyNow')).toBeVisible();
+  expect(calls.filter(x=>x.m==='intent_set')).toHaveLength(1);
+});
+
+test('standalone REST recovers an already accepted apply from its ID, without repeating it',async({page})=>{
+  await reset(page,{routeB:true,taskPolls:1});
+  const starts:string[]=[];
+  page.on('request',r=>{if(r.url().includes('/call/task_start_'))starts.push(r.url().split('/').pop()!);});
+  await page.goto('/#/routes');
+  await page.fill('#inpPass',ROUTE_B_TOKEN);await page.click('#btnLogin');
+  await page.click('#btnPureSelf');await page.click('#psGo');
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#vaApplyNow')).toBeEnabled();
+  let arrived!:()=>void,release!:()=>void;
+  const ready=new Promise<void>(r=>arrived=r),gate=new Promise<void>(r=>release=r);
+  await page.route('**/tasks/*/events',async route=>{
+    // The operation finishes on the router but its final response never
+    // reaches the page. The next login must only read its recorded result.
+    await route.fetch();arrived();await gate;
+    await route.abort().catch(()=>{});
+  },{times:1});
+  await page.click('#vaApplyNow');
+  await ready;
+  const id=await page.evaluate(()=>history.state.homenetTask[0]);
+  await page.reload();release();
+  await page.fill('#inpPass',ROUTE_B_TOKEN);await page.click('#btnLogin');
+  await expect(page.locator('.task-banner.ok')).toContainText('应用配置');
+  expect(await page.evaluate(()=>(window as any).HomeNetUI.S.activeTask.id)).toEqual(id);
+  expect(starts).toEqual(['task_start_sync','task_start_apply']);
+});
+
+for (const action of ['rollback','sub_update','vps_nodes']) {
+  test('only read the recorded '+action+' after a page reload',async({page})=>{
+    await reset(page,{taskPolls:2});
+    const calls=homenetCalls(page);
+    await login(page);
+    // Use the same in-page task adapter as the three dialogs. Do not put
+    // action, node, parameters or session details into browser storage.
+    await page.evaluate(async action=>{
+      const ui=(window as any).HomeNetUI;
+      const params=action==='vps_nodes'?{action:'list',vps_id:1,pat:'nzp_'+'b'.repeat(24)}:
+        action==='sub_update'?{sub:'s1'}:{};
+      await ui.runTask('fixture','task_start_'+action,params);
+    },action);
+    const kept=await page.evaluate(()=>history.state?.homenetTask);
+    expect(kept[0]).toMatch(/^t-\d{8}T\d{6}Z-[0-9a-f]{8}$/);
+    expect(JSON.stringify(kept)).not.toMatch(/nzp_|fixture|s1|rollback|sub_update|vps_nodes/);
+    await page.reload();await page.fill('#inpPass',PASS);await page.click('#btnLogin');
+    await expect(page.locator('.task-banner.ok')).toBeVisible();
+    expect(calls.filter(x=>x.m.startsWith('task_start_'))).toHaveLength(1);
+    expect(calls.filter(x=>x.m==='task_status').every(x=>x.p.task_id===kept[0])).toBeTruthy();
+  });
+}
+
+test('cache history is local, optional and distinguishes partial totals on mobile', async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const cache={total_bytes:524288,verified_bytes:262144,parked_bytes:131072,legacy_bytes:131072,other_bytes:0};
+  for (const partial of [false,true]) {
+    await reset(page,{historyCache:{...cache,partial}});
+    if(partial)await page.reload();
+    await login(page);
+    const calls=homenetCalls(page);
+    await page.click('#networkHealth');
+    const summary=page.locator('#networkReview summary').filter({hasText:'订阅历史缓存'});
+    await expect(summary).toContainText(partial?'统计未完成':'512 KB');
+    await summary.click();
+    await expect(page.locator('#networkReview')).toContainText('不含运行副本');
+    await expect(page.locator('#networkReview')).toContainText('256 KB');
+    await noHorizontalOverflow(page);
+    expect(calls.filter(x=>x.m==='network_review').map(x=>x.p.query)).toEqual(['recovery:']);
+    expect(calls.some(x=>x.m.startsWith('task_start_')||x.p.dns_probe)).toBe(false);
+  }
+});
+
+for (const [result, verification, label] of [
+  ['not_due', '', '暂未到续期时间'], ['unchanged', 'pending', '证书待核验'],
+  ['unchanged', 'verified', '证书握手已通过'], ['renewed', '', '已换证，握手未确认'],
+  ['unchanged', 'rolled_back', '已恢复原证书'], ['unchanged', '', '证书未更换']
+]) test('ACME distinguishes ' + label, async ({page}) => {
+  await reset(page,{renewResult:{last_result:result,verification},taskPolls:1});
+  await login(page,{hash:'#/maintenance'});
+  await page.locator('.btn-renew').first().click();
+  await page.fill('#rnPat',['nzp','qa'.repeat(13)].join('_'));
+  await page.click('#rnGo');
+  await expect(page.locator('#acmeState')).toContainText(label);
 });

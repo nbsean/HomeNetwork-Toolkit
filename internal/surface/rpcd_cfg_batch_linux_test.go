@@ -12,6 +12,18 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
+func (b *cfgBox) subGuard() map[string]string {
+	b.t.Helper()
+	for _, entry := range b.ok("secret_list", map[string]any{})["secrets"].([]any) {
+		item := entry.(map[string]any)
+		if item["ref"] == "sub_a" {
+			return map[string]string{"base": "1", "replace": "s1", "match": item["fingerprint"].(string)}
+		}
+	}
+	b.t.Fatal("missing subscription")
+	return nil
+}
+
 func TestSecretBatchAllOrNothing(t *testing.T) {
 	b := newCfgBox(t)
 	b.seed()
@@ -25,6 +37,7 @@ func TestSecretBatchAllOrNothing(t *testing.T) {
 	}
 	orig, doc := read("secrets.yaml"), read("intent.json")
 	row := map[string]any{"ref": "sub_a", "type": "url", "value": "https://new.example.invalid/CANARY"}
+	row["fields"] = b.subGuard()
 	valid := map[string]any{"ref": "extra", "type": "url", "value": cfgCanaryURL}
 	check := func(p any, code string) {
 		t.Helper()
@@ -79,6 +92,7 @@ func TestSecretBatchInitialAndRotate(t *testing.T) {
 	b.fail("secret_batch", js(t, req), codeConflict)
 	delete(req, "initial")
 	req["rotate"] = map[string]any{"ref": "in_test", "protocol": "trojan"}
+	row["fields"] = b.subGuard()
 	row["value"] = "https://next.example.invalid/CANARY"
 	path := clientPath(b.etc, "in_test")
 	if err := os.MkdirAll(path, 0700); err != nil {
@@ -106,6 +120,8 @@ func TestSecretBatchInitialAndRotate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	b.fail("secret_batch", js(t, req), codeConflict)
+	row["fields"] = b.subGuard()
 	b.ok("secret_batch", req)
 	if next, err := os.ReadFile(path); err != nil || bytes.Equal(first, next) {
 		t.Fatal("explicit rotation was skipped")

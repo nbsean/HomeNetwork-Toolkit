@@ -92,7 +92,7 @@ async function pool(name, code) {
   return (await terser.minify(wrapped, {ecma:2020, compress:false, mangle:{reserved}, format:{max_line_len:2000}})).code;
 }
 async function build(name, inputs) {
-  const sources = inputs.map(f => fs.readFileSync(path.join(__dirname, f), 'utf8'));
+  const sources = inputs.map(require('./read-source.cjs'));
   // Preserve the two audited wire-key declarations verbatim and privately scoped.
   let wire = '';
   if (name === 'api.js') sources[0] = sources[0].replace(/^  var (?:VIA_)?SUB_KEY = .*$/gm, line => { wire += line+'\n'; return ''; });

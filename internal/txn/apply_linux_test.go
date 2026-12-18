@@ -88,7 +88,7 @@ func TestApplyRollbackPointWarnings(t *testing.T) {
 	}
 }
 
-func TestRollbackCleanupWarning(t *testing.T) {
+func TestRollbackDamagedPendingBlocksExplicitUntilRepaired(t *testing.T) {
 	b := newBox(t)
 	e, s := b.engine(true)
 	defer e.Close()
@@ -102,11 +102,17 @@ func TestRollbackCleanupWarning(t *testing.T) {
 	if rc := e.Rollback(context.Background(), ""); rc != ExitRestoreF || !b.published() {
 		t.Fatal("implicit rollback ignored a damaged pending marker")
 	}
-	if rc := e.Rollback(context.Background(), e.tx.snapBase); rc != ExitOK || e.RollbackIssue != "cleanup" || b.liveSHAs() != live {
+	if rc := e.Rollback(context.Background(), e.tx.snapBase); rc != ExitRestoreF || !b.published() {
 		t.Fatalf("manual restore result=%d issue=%q %s", rc, e.RollbackIssue, s.text())
 	}
 	if !e.hasMarker("pending") {
 		t.Fatal("removed an unexpected directory")
+	}
+	if err := os.Remove(e.backup("pending")); err != nil {
+		t.Fatal(err)
+	}
+	if rc := e.Rollback(context.Background(), e.tx.snapBase); rc != ExitOK || b.liveSHAs() != live {
+		t.Fatal(s.text())
 	}
 }
 

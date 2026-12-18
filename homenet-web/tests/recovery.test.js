@@ -3,24 +3,22 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const vm = require('node:vm');
-const { PKG } = require('./paths.js');
-const source = f => fs.readFileSync(PKG + '/assets/' + f, 'utf8');
+const source = require('../assets/read-source.cjs');
 const scripts = ['review.js', 'page-routes.js'].map(f => new vm.Script(source(f), {filename:f}));
 
-async function diagnose(health, trace) {
+async function diagnose(health, trace, cache) {
   const calls = [], root = {isConnected:true}, copy = {}, checkTLS={}, traceResult={};
   const saved = {
     general:{}, exit_groups:[{id:'music',label:'Music',fast_recovery:true}], front_groups:[{id:'f',label:'Local front'}], self_nodes:[{id:'n',label:'Local node'}],
     self_pools:[{id:'p',label:'Local pool',nodes:['n']}]
   };
   const ui = {
-    S:{saved}, $:id=>({networkReview:root,reviewCopy:copy,checkTLS,traceResult})[id], esc:String, fmtAt:String,
+    S:{saved}, $:id=>({networkReview:root,reviewCopy:copy,checkTLS,traceResult})[id], esc:String, fmtAt:String,fmtBytes:x=>x+' B',
     openModal(){}, copyText:JSON.parse, hasCap:k=>k==='recovery_traffic'||trace&&k==='service_trace',
     api:{
       getStatus:async()=>({running:true,mem_free_mib:64}),
-      review:async q=>{calls.push(q);return {health:{recovery_state:'applied',...health}};},
+      review:async q=>{calls.push(q);return {sub_cache:cache,health:{recovery_state:'applied',...health}};},
       query:async (k,p)=>{calls.push(k);return k==='network_review'?trace[p.query]:{};}
     }
   };
@@ -28,7 +26,7 @@ async function diagnose(health, trace) {
     HomeNetServiceData:{serviceCatalog:[],brands:{}},addEventListener(){},setInterval(){}});
   ctx.document = ctx.window = ctx;
   for (const script of scripts) script.runInContext(ctx);
-  if(typeof trace==='function')return trace(ui);
+  if(typeof trace==='function')return trace(ui,ctx);
   await ui.diagnose();
   assert.deepEqual(calls,['recovery:','audit_v4','sub_status','access_manage']);
   assert.equal(copy.disabled,false,root.textContent);
@@ -188,3 +186,55 @@ test('UDP evidence stays separate from TCP recovery and rejection',async()=>{
   for(const shift of [{media:{'exit:music':['REJECT']}},{pins:{'exit:music':'fixed'}},{media:{'exit:music':['pool:q']}}])
     assert.doesNotMatch(await diagnose({...route,datagrams,...shift}),/已有双向流量/);
 });
+
+test('history cache is optional, local to diagnostics and reports partial counts honestly',async()=>{
+  assert.doesNotMatch(await diagnose({}),/订阅历史缓存/);
+  const cache={total_bytes:33,verified_bytes:10,parked_bytes:8,legacy_bytes:12,other_bytes:3};
+  assert.match(await diagnose({},null,cache),/订阅历史缓存 · 33 B.*已验证备份.*10 B.*保留供回退.*8 B.*旧版备份.*12 B.*其他.*3 B/);
+  const partial=await diagnose({},null,{...cache,partial:true,legacy_bytes:'private'});
+  assert.match(partial,/订阅历史缓存 · 统计未完成.*旧版备份.*未知/);
+  assert.doesNotMatch(partial,/private|33 B/);
+});
+
+test('switch observations show connection starts only for matching selectors',async()=>{
+  const h={media:{'exit:music':['pool:p']},paths:{'front:f':'node:n'},traffic:{},
+    front_checks:{'front:f':{from:'REJECT',to:'node:n',at:100}},
+    switches:{'exit:music':{from:'REJECT',to:'pool:p',at:100}},
+    observed_after:{'exit:music':{dns:2,tcp:4},'front:f':{tcp:1},'landing:front:f':{dns:3,tcp:5}}};
+  const html=await diagnose(h);
+  assert.match(html,/Local front.*观察到切换.*前置连接 \+1 s · 落地 DNS \+3 s · 落地连接 \+5 s/);
+  assert.match(html,/Music.*观察到切换.*加密 DNS \+2 s · 业务连接 \+4 s/);
+  assert.match(html,/无法确认首个请求成功时间/);
+  const paused=await diagnose({...h,observation_limit:'memory',observed_after:null});
+  assert.match(paused,/内存保护中.*观察到切换/);
+  assert.doesNotMatch(paused,/\+\d+ s|等待业务回包/);
+  for(const shift of [{pins:{'front:f':'fixed','exit:music':'fixed'}},{recovery_state:'pending'},
+    {paths:{'front:f':'standard'},media:{'exit:music':['REJECT']}}])
+    assert.doesNotMatch(await diagnose({...h,...shift}),/观察到切换|\+\d+ s/);
+});
+
+test('named DNS advice shows saved members, honors rejection and never adds a reconnect action',()=>diagnose({},async(ui,ctx)=>{
+  const elems=[],box={isConnected:true,append:x=>elems.push(x)};
+  const ids={routeQuery:{value:'test.invalid'},routeGo:{},routeBasis:{value:'saved'},routeResult:box};
+  const g=ui.S.saved.exit_groups[0];
+  g.members=['pool:p'];g.fail_closed=false;
+  ui.$=id=>ids[id];
+  // review.js closed over the original lookup. Supply a minimal DOM for this modal.
+  ctx.createElement=()=>({isConnected:true,cloneNode:()=>({})});
+  new vm.Script(source('review.js')).runInContext(ctx);
+  ui.hasCap=k=>k==='dns_evidence';
+  ui.api.review=async()=>({preview:{},state:'applied'});
+  const dns={result:'resolved',path:{group:'exit:music'},stale_group:'exit:music',observed_member:'pool:p',current_member:'PROXY'};
+  let reads=0;
+  ui.api.query=async(k,p)=>{reads++;assert.equal(k,'network_review');assert.equal(p.dns_probe,true);return {dns};};
+  ui.lookup();
+  await ids.routeGo.onclick();
+  const [btn,out]=elems;
+  const query=async()=>{await btn.onclick({currentTarget:btn});return out.innerHTML;};
+  assert.match(await query(),/观察到的解析出口.*Local pool.*当前选择.*日常默认.*不会断开已有连接/);
+  g.fail_closed=true;dns.current_member='REJECT';
+  assert.match(await query(),/当前选择.*拒绝/);
+  dns.current_member='node:private';
+  assert.doesNotMatch(await query(),/private|观察到的解析出口/);
+  assert.equal(reads,3);assert.equal(elems.length,2);
+}));

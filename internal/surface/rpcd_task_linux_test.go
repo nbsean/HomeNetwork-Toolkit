@@ -177,8 +177,9 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		"secret_set":       {"ref": isStr, "type": isStr, "value": isStr, "fields": isTable},
 		"secret_delete":    {"ref": isStr},
 		"secret_batch":     {"items": isArr, "rotate": isTable, "initial": isTable},
-		"audit_v4":         {},                                                // T-C V2-2
-		"render_report":    {"task_id": isStr},                                // T-C V2-2
+		"audit_v4":         {},                 // T-C V2-2
+		"render_report":    {"task_id": isStr}, // T-C V2-2
+		"task_start_adopt": {"confirm": isStr, "confirm_window": isStr},
 		"task_start_apply": {"generation_id": isStr, "confirm_window": isStr}, // T-C V2-2
 
 		"inbound_rotate":  {"ref": isStr, "protocol": isStr, "ss_cipher": isStr}, // T-C V2-3
@@ -240,6 +241,24 @@ func TestTaskStatusValidationAndNotFound(t *testing.T) {
 	if _, err := os.Stat(b.run); !os.IsNotExist(err) {
 		t.Fatal("task_status must not create anything")
 	}
+}
+
+func TestAdoptRestoreRetryOnlyWithAdoptionPending(t *testing.T) {
+	b := newRPCBox(t)
+	p := filepath.Join(b.bdir, "pending")
+	os.WriteFile(p, []byte("openclash-backup-test.tar.gz\n"), 0o600)
+	b.wantErr("task_start_adopt_restore", "{}", "E_PENDING_TX")
+	os.WriteFile(p, []byte("adopt-20260101T000000Z\n"), 0o600)
+	b.wantErr("task_start_sync", "{}", "E_PENDING_TX")
+	tx := filepath.Join(b.bdir, "tx-state.json")
+	os.WriteFile(tx, []byte("{}\n"), 0o600)
+	b.wantErr("task_start_adopt_restore", "{}", "E_PENDING_TX")
+	os.Remove(tx)
+	m, raw, _ := b.call("task_start_adopt_restore", "{}")
+	if m["ok"] != true {
+		t.Fatalf("adopt restore retry refused: %s", raw)
+	}
+	b.waitFinal(m["task_id"].(string))
 }
 
 func TestPendingTxBlocksNonRollback(t *testing.T) {
@@ -353,4 +372,12 @@ func TestProbeGroupsValidatedAgainstGenerationRPC(t *testing.T) {
 		t.Fatalf("array not stored in the comma form: %s", rec)
 	}
 	b.waitFinal(ok["task_id"].(string))
+}
+
+func TestAdoptWindowArgument(t *testing.T) {
+	for value, want := range map[string]string{"1": "", "true": "invalid_confirm_window", "0": "invalid_confirm_window"} {
+		if got := checkStartParams("adopt", map[string]string{"confirm": "012345abcdef", "confirm_window": value}); got != want {
+			t.Fatalf("confirm_window %q: %q", value, got)
+		}
+	}
 }

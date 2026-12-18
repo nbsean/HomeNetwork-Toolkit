@@ -9,7 +9,7 @@ const cliUsage = `HomeNetwork-Toolkit 统一运维入口 (homenet)
 
 开始使用（在控制台中操作更方便：LuCI「服务 → HomeNet」或独立控制台）:
   adopt inspect|preview                    只读预览如何接管路由器上现有的 OpenClash 配置
-  adopt apply --confirm <确认码>           备份后接管（失败自动撤销）
+  adopt apply --confirm <确认码> [--window] 备份后接管（失败自动撤销）
   adopt restore                            恢复接管前的原配置
 
 日常命令:

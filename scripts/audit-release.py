@@ -35,8 +35,9 @@ EVIDENCE = {"stdlib-arm64.txt","stdlib-amd64.txt","router-binaries.txt",
             "go-version.txt","mod-verify.txt","changes.txt"}
 
 
-def safe_archive(archive, package):
+def safe_archive(archive, package, evidence=None):
     seen = set()
+    files, times = [], []
     for entry in archive:
         name = entry.name.removeprefix("./")
         if name in ("", ".") and entry.isdir():
@@ -45,6 +46,11 @@ def safe_archive(archive, package):
                 not any(p in ("", "..", ".") for p in name.split("/")), "Invalid archive path: " + package)
         require(".codex-attachments" not in name.casefold().split("/"), "Local attachment in " + package)
         seen.add(name)
+        if evidence is not None:
+            # Hash the installed names, ownership, permissions and links. Never
+            # expose individual file names, content or timestamps in a report.
+            files.append([name, entry.type.hex(), entry.mode, entry.uid, entry.gid, entry.linkname])
+            times.append((name, entry.mtime))
         if entry.isdir():
             continue
         if entry.issym():
@@ -56,6 +62,37 @@ def safe_archive(archive, package):
                 "Private file in " + package)
         data = archive.extractfile(entry).read()
         require(not PRIVATE.search(data), "Credential marker in " + package)
+        if evidence is not None:
+            files[-1].append(hashlib.sha256(data).hexdigest())
+    if evidence is not None:
+        for field, rows in (("files", files), ("times", times)):
+            evidence[field] = hashlib.sha256(json.dumps(sorted(rows)).encode()).hexdigest()
+
+
+def package_difference(before, after):
+    if before["data"]["files"] != after["data"]["files"]:
+        return "installed files, links or permissions changed"
+    if before["control"]["files"] != after["control"]["files"]:
+        return "package control or installation hooks changed"
+    if any(before[k]["times"] != after[k]["times"] for k in ("data", "control")):
+        return "installed files and hooks match; archive timestamps differ"
+    return "installed files and hooks match; outer packaging or compression differs"
+
+
+def explain_build(proof, saved, current):
+    # Supporting details are diagnostic only. A byte mismatch always fails.
+    if not saved.is_file() or not current:
+        return
+    try:
+        old = json.loads(saved.read_bytes())
+        if old["manifest"] != proof.splitlines()[2].split()[0].decode("ascii"):
+            return
+        for package, after in sorted(current.items()):
+            before = old["packages"].get(package)
+            if before and before["sha256"] != after["sha256"]:
+                print(f"{package}: {package_difference(before, after)}")
+    except (ValueError, IndexError, KeyError, TypeError, AttributeError, OSError):
+        print("Build details unavailable")
 
 
 def verify_proof(folder, tag, commit, proof):
@@ -66,7 +103,7 @@ def verify_proof(folder, tag, commit, proof):
     require(proof == expected, "Tag, commit or attachments differ from the verified build")
 
 
-def match_build(repo, tag, commit, folder):
+def match_build(repo, tag, commit, folder, details=None):
     require(re.fullmatch("[0-9a-f]{40}", commit), "Invalid commit")
     require(output("git", "rev-parse", f"refs/tags/{tag}^{{commit}}").decode().strip() == commit,
             "Published tag moved")
@@ -79,7 +116,12 @@ def match_build(repo, tag, commit, folder):
     with tempfile.TemporaryDirectory() as dest:
         subprocess.run(["gh", "run", "download", str(ids[0]), "-R", repo,
                         "-n", "build-proof-" + tag, "-D", dest], check=True)
-        verify_proof(folder, tag, commit, (Path(dest) / "build-proof.txt").read_bytes())
+        proof = (Path(dest) / "build-proof.txt").read_bytes()
+        try:
+            verify_proof(folder, tag, commit, proof)
+        except ValueError:
+            explain_build(proof, Path(dest) / "package-details.json", details)
+            raise
 
 
 def verify(repo, tag, folder, commit=None):
@@ -88,14 +130,15 @@ def verify(repo, tag, folder, commit=None):
     require(release["tagName"] == tag and not release["isDraft"] and not release["isPrerelease"],
             "Expected a published stable release")
     subprocess.run(["gh", "release", "download", tag, "-R", repo, "-D", str(folder)], check=True)
-    count = verify_files(folder, tag, release["assets"])
+    details = {} if commit else None
+    count = verify_files(folder, tag, release["assets"], details)
     if commit:
-        match_build(repo, tag, commit, folder)
+        match_build(repo, tag, commit, folder, details)
         print(f"{tag}: all {count} attachments match the offline builds at {commit}.")
     return count
 
 
-def verify_files(folder, tag, published=None):
+def verify_files(folder, tag, published=None, details=None):
     local = published is None
     version = tag[1:] + "-1"
     arches = ["aarch64_cortex-a53", "aarch64_cortex-a53_neon-vfpv4", "aarch64_generic", "x86_64"]
@@ -134,15 +177,19 @@ def verify_files(folder, tag, published=None):
     sizes = {}
     for package in packages:
         pkg, arch = package.removesuffix(".ipk").split(f"_{version}_")
+        record = {}
+        if details is not None:
+            record = {"data": {}, "control": {}, "sha256": manifest[package]}
+            details[package] = record
         with tarfile.open(folder / package) as outer:
             safe_archive(outer, package)
             with tarfile.open(fileobj=io.BytesIO(member(outer, "control.tar.gz"))) as ctl:
-                safe_archive(ctl, package)
+                safe_archive(ctl, package, record.get("control"))
                 fields = member(ctl, "control").decode().splitlines()
                 require(f"Version: {version}" in fields and "License: GPL-3.0-or-later" in fields, package)
                 require(f"Package: {pkg}" in fields and f"Architecture: {arch}" in fields, package)
             with tarfile.open(fileobj=io.BytesIO(member(outer, "data.tar.gz"))) as payload:
-                safe_archive(payload,package)
+                safe_archive(payload, package, record.get("data"))
                 if local:
                     if package in core:
                         sizes[arch] = payload.getmember("./usr/bin/homenet").size
@@ -184,10 +231,18 @@ def main():
     parser.add_argument("tag", nargs="?")
     parser.add_argument("--local", type=Path, help="Audit an offline release build against VERSION")
     parser.add_argument("--match-build", help="Also require the tag build proof for this commit")
+    parser.add_argument("--package-details", type=Path, help="Save diagnostic hashes beside the CI build proof")
     args = parser.parse_args()
+    if args.package_details and not args.local:
+        parser.error("--package-details requires --local")
     if args.local:
         tag = "v" + (Path(__file__).resolve().parents[1] / "VERSION").read_text().strip()
-        count = verify_files(args.local, tag)
+        details = {} if args.package_details else None
+        count = verify_files(args.local, tag, details=details)
+        if args.package_details:
+            manifest = hashlib.sha256((args.local / "sha256sums").read_bytes()).hexdigest()
+            with args.package_details.open("x", encoding="utf-8") as dst:
+                json.dump({"manifest": manifest, "packages": details}, dst, sort_keys=True)
         print(f"Local {tag}: {count} attachments verified")
         return
     if not args.repo or not args.tag:

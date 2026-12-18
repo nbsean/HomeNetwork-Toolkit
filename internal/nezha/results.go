@@ -13,6 +13,7 @@ type RenewResult struct {
 	FingerprintMatch *bool
 	LastResult, Host string
 	Chain            []string
+	Verification     string
 }
 
 // Data is the B3b shape {renewed, not_after, fingerprint_match,
@@ -29,5 +30,9 @@ func (r RenewResult) Data() map[string]any {
 	if len(r.Chain) > 0 {
 		fp = r.Chain[0][:16]
 	}
-	return map[string]any{"renewed": r.Renewed, "not_after": na, "fingerprint_match": fm, "fingerprint": fp, "last_result": r.LastResult}
+	data := map[string]any{"renewed": r.Renewed, "not_after": na, "fingerprint_match": fm, "fingerprint": fp, "last_result": r.LastResult}
+	if r.Verification != "" {
+		data["verification"] = r.Verification
+	}
+	return data
 }

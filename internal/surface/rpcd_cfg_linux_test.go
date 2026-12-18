@@ -91,6 +91,60 @@ func minimalIntent() map[string]any {
 	}
 }
 
+func TestCfgSubscriptionGuard(t *testing.T) {
+	b := newCfgBox(t)
+	b.seed()
+	b.ok("intent_set", map[string]any{"base_revision": 0, "intent": minimalIntent()})
+	cred := filepath.Join(b.etc, "secrets.yaml")
+	doc := filepath.Join(b.etc, "intent.json")
+	before, _ := os.ReadFile(cred)
+	config, _ := os.ReadFile(doc)
+	req := map[string]any{"ref": "sub_a", "type": "url", "value": cfgCanaryURL + "2"}
+	// Stale Web bundles and batch writes cannot sidestep the version check.
+	b.fail("secret_set", js(t, req), "E_CONFLICT")
+	b.fail("secret_batch", js(t, map[string]any{"items": []any{req}}), "E_CONFLICT")
+	conflict := func(fields map[string]string) {
+		t.Helper()
+		req["fields"] = fields
+		b.fail("secret_set", js(t, req), "E_CONFLICT")
+	}
+	conflict(map[string]string{"base": "1", "add": "s2"}) // freed in the draft only
+	req["ref"] = "sub_b"
+	conflict(map[string]string{"base": "1", "add": "s1"}) // same ID, different reference
+	conflict(map[string]string{"base": "0", "add": "s2"})
+	req["fields"] = map[string]string{"add": "s2"}
+	b.fail("secret_set", js(t, req), "E_VALIDATION")
+	if !platform.MatchesPrivateFile(cred, before) {
+		t.Fatal("rejected add mutated vault")
+	}
+	add := map[string]string{"base": "1", "add": "s2"}
+	req["fields"] = add
+	b.ok("secret_set", req)
+	req["value"] = cfgCanaryURL + "3"
+	conflict(add) // another tab had the same free ID
+	if data, _ := os.ReadFile(cred); !strings.Contains(string(data), "CANARYURL0001") || !strings.Contains(string(data), "CANARYURL00012") {
+		t.Fatal("draft addition replaced the wrong source")
+	}
+	var fp string
+	for _, item := range b.ok("secret_list", map[string]any{})["secrets"].([]any) {
+		s := item.(map[string]any)
+		if s["ref"] == "sub_a" {
+			fp = s["fingerprint"].(string)
+		}
+	}
+	req["ref"] = "sub_a"
+	conflict(map[string]string{"base": "1", "replace": "s2", "match": fp})
+	conflict(map[string]string{"base": "0", "replace": "s1", "match": fp})
+	edit := map[string]string{"base": "1", "replace": "s1", "match": fp}
+	req["fields"] = edit
+	b.ok("secret_set", req)
+	req["value"] = cfgCanaryURL + "4"
+	conflict(edit)
+	if data, _ := os.ReadFile(cred); !strings.Contains(string(data), "CANARYURL00013") || strings.Contains(string(data), "CANARYURL00014") || !platform.MatchesPrivateFile(doc, config) {
+		t.Fatal("stale tab replaced the new source or edited the binding")
+	}
+}
+
 func TestCfgSecretSetListAndIntentGetNeverEchoValues(t *testing.T) {
 	b := newCfgBox(t)
 	b.seed()

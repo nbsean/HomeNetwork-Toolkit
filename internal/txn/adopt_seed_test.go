@@ -25,7 +25,7 @@ func TestAdoptSeedsAirportCaches(t *testing.T) {
 	os.Chtimes(src, old, old)
 	// a second provider without a cache, and a path escaping the directory
 	seeds := map[string]string{"flower": "./proxy_provider/flower.yaml", "prpr": "./proxy_provider/prpr.yaml", "evil": "../../etc/passwd"}
-	n := e.seedAdoptedCaches(seeds)
+	n := e.seedAdoptedCaches(seeds, e.providerDir())
 	if n != 1 {
 		t.Fatalf("seeded %d, want 1", n)
 	}
@@ -40,7 +40,7 @@ func TestAdoptSeedsAirportCaches(t *testing.T) {
 	}
 	// an existing valid v4 cache is never overwritten
 	os.WriteFile(src, []byte("proxies:\n  - {name: c}\n"), 0o600)
-	if e.seedAdoptedCaches(map[string]string{"flower": "./proxy_provider/flower.yaml"}) != 0 {
+	if e.seedAdoptedCaches(map[string]string{"flower": "./proxy_provider/flower.yaml"}, e.providerDir()) != 0 {
 		t.Fatal("valid cache overwritten")
 	}
 	if b2, _ := os.ReadFile(dst); string(b2) != string(body) {
