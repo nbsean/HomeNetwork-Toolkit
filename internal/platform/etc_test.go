@@ -53,7 +53,7 @@ func TestRegularSHA256(t *testing.T) {
 		if err := os.WriteFile(path, data, 0600); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := RegularSHA256(path, n); err != nil || got != digest(data) {
+		if got, err := RegularSHA256(path, n); err != nil || got != SHA256Hex(data) {
 			t.Fatalf("size %d: wrong digest or error: %v", n, err)
 		}
 		if n > 0 {

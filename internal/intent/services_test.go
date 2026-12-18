@@ -34,6 +34,10 @@ func TestPlanServices(t *testing.T) {
 	}
 }
 func TestServiceCatalog(t *testing.T) {
+	catalogOnce.Do(loadCatalog)
+	if len(serviceChildren) == 0 {
+		t.Fatal("empty catalog")
+	}
 	for parent, children := range serviceChildren {
 		if !KnownService(parent) {
 			t.Fatal(parent)

@@ -14,7 +14,7 @@ func compiledText(t *testing.T) (string, expect, []string) {
 	m := p.build()
 	rules := p.rules(md.Intent.Doc, personalList(md.Intent.Doc, md.Vault))
 	m.setRules(rules, false) // PR-DNS: also derives ruleSets + dns
-	b, err := render(p, m, rules, md.Vault, md.Intent.Doc, string(skeleton(t)))
+	b, err := renderBlock(p, m, md.Vault, md.Intent.Doc, string(skeleton(t)), "")
 	if err != nil {
 		t.Fatal(err)
 	}

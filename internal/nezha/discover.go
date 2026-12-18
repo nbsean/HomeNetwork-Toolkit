@@ -119,15 +119,10 @@ func parseDiscoverOut(out string) DiscoverResult {
 }
 
 // discoverRead is stage 4: one fs.read of DiscoveredPath with the deploy
-// PAT (same transport and integrity checks as the pull's readExport),
+// PAT (same transport and integrity checks as the pull),
 // ParseExport, then the private cache file discovered-<id>.json.
 func (d *deployer) discoverRead(ctx context.Context, id int, etc string) (Export, string) {
-	var r fsReadResult
-	args := map[string]any{"server_id": id, "path": DiscoveredPath, "length": MaxExportBytes + 1, "encoding": "utf8"}
-	if err := d.tool(ctx, "fs.read", args, &r, false); err != nil {
-		return Export{}, "fs_read_" + FailClass(err)
-	}
-	raw, reason := checkRead(r)
+	raw, reason := readRemote(ctx, d.tool, id, DiscoveredPath, MaxExportBytes)
 	if reason != "" {
 		return Export{}, reason
 	}

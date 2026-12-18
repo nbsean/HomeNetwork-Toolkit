@@ -8,7 +8,7 @@ port rules against contracts/ (the only path read outside the package), the
 shipped SPA hygiene
 (SPDX, no storage / cookie / eval / external URL / mock transport / banned
 wording, contract never compared to 3, size cap) and runs the sh init
-harness plus the node apiClient unit test.
+harness plus the Node API client and diagnostic tests.
 """
 
 from __future__ import annotations
@@ -141,7 +141,7 @@ class TestHomenetWebPackage(unittest.TestCase):
     def test_makefile_contract(self) -> None:
         mk = _read(MAKEFILE)
         self.assertIn("PKG_NAME:=homenet-web", mk)
-        self.assertIn("PKG_VERSION:=4.6.0", mk)
+        self.assertIn("PKG_VERSION:=4.7.0", mk)
         self.assertIn("PKG_RELEASE:=1", mk)
         self.assertIn("PKG_LICENSE:=GPL-3.0-or-later", mk)
         self.assertIn("DEPENDS:=+uhttpd +uhttpd-mod-ubus +rpcd +homenet", mk)
@@ -305,9 +305,9 @@ class TestHomenetWebPackage(unittest.TestCase):
         # The two static Base91 strings can spell arbitrary ASCII by chance.
         # Ignore only literal chunks at the loader's exact decode call sites.
         # lang.test.js verifies the decoded assets against their sources.
-        chunks = r'"[^"\x60/\\\r\n]{1,500}"(?:\+\n"[^"\x60/\\\r\n]{1,500}")*'
+        chunks = r'"[^"\x60/\\\r\n]{1,2000}"(?:\+\n"[^"\x60/\\\r\n]{1,2000}")*'
         for name in ("size", "enSize"):
-            text, count = re.subn(r"decode\(" + chunks + r", " + name + r"\)", "decode(DATA, " + name + ")", text)
+            text, count = re.subn(r"(?<![\w$.])decode\(" + chunks + r", " + name + r"\)", "decode(DATA, " + name + ")", text)
             if count != 1:
                 raise AssertionError("unexpected offline loader payload for " + name)
         return text
@@ -317,6 +317,10 @@ class TestHomenetWebPackage(unittest.TestCase):
         self.assertEqual(self._loader_wording(text), 'decode(DATA, size); decode(DATA, enSize); label="qwrt"')
         with self.assertRaises(AssertionError):
             self._loader_wording(text.replace('"abcd"', 'read()'))
+        for invalid in (text.replace('decode(', 'other.decode('),
+                        text.replace('qwrT', 'z' * 2001), text.replace('qwrT', 'https://other.invalid')):
+            with self.assertRaises(AssertionError):
+                self._loader_wording(invalid)
 
     def test_spa_forbidden_constructs(self) -> None:
         sources = self._spa()
@@ -407,7 +411,9 @@ class TestHomenetWebPackage(unittest.TestCase):
             if REQUIRE_NODE:
                 self.fail("REQUIRE_NODE=1 but no node binary was found")
             self.skipTest("node is not installed")
-        proc = subprocess.run([node, "--test", os.path.join(TEST_DIR, "api.test.js")], capture_output=True, text=True, timeout=120)
+        suites = ["api.test.js", "recovery.test.js"]
+        proc = subprocess.run([node, "--test", *(os.path.join(TEST_DIR, f) for f in suites)],
+                              capture_output=True, text=True, encoding="utf-8", timeout=120)
         self.assertEqual(proc.returncode, 0, proc.stdout[-3000:] + proc.stderr[-2000:])
 
     # ---------------------------------------------------------------- IPK build
@@ -422,7 +428,7 @@ class TestHomenetWebPackage(unittest.TestCase):
                 out = os.path.join(base, sub)
                 proc = subprocess.run([sh, BUILD, out], capture_output=True, text=True, timeout=120, env=env)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                ipk = os.path.join(out, "homenet-web_4.6.0-1_all.ipk")
+                ipk = os.path.join(out, "homenet-web_4.7.0-1_all.ipk")
                 digests.append(open(ipk, "rb").read())
             self.assertEqual(digests[0], digests[1], "IPK build is not reproducible")
             with tarfile.open(fileobj=io.BytesIO(digests[0]), mode="r:gz") as outer:
@@ -436,7 +442,7 @@ class TestHomenetWebPackage(unittest.TestCase):
                 self.assertEqual(control.getmember("./postinst").mode & 0o777, 0o755)
                 self.assertEqual(control.getmember("./prerm").mode & 0o777, 0o755)
             self.assertIn("Package: homenet-web\n", ctl)
-            self.assertIn("Version: 4.6.0-1\n", ctl)
+            self.assertIn("Version: 4.7.0-1\n", ctl)
             self.assertIn("Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 4.0.0)\n", ctl)
             self.assertIn("Architecture: all\n", ctl)
             self.assertIn("License: GPL-3.0-or-later\n", ctl)

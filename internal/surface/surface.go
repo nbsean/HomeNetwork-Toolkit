@@ -95,13 +95,14 @@ func rpcdMain(args []string) int {
 			return callTaskStatus()
 		case method == vpsRenewMethod || method == vpsDiscoverMethod || method == vpsNodesMethod: // B4, B3b, v2.2.0: same typed parameters + secret pipe
 			return callVPSTask(method)
-		case isTaskMethod(method):
-			return callTaskStart(method)
-		case isCfgMethod(method):
-			return callCfg(method)
-		default:
-			return emitError(method, "E_USAGE", "unsupported_method")
 		}
+		for i := range taskStartActions {
+			t := &taskStartActions[i]
+			if t.method == method {
+				return callTaskStart(method, t.action)
+			}
+		}
+		return callCfg(method)
 	default:
 		return emitError(args[0], "E_USAGE", "usage")
 	}

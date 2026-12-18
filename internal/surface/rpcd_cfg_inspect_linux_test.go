@@ -107,7 +107,7 @@ func TestLayeredPreviewIsReadOnly(t *testing.T) {
 func TestDNSCheckBoundaries(t *testing.T) {
 	b := newCfgBox(t)
 	b.seed()
-	for _, args := range []string{`{"query":"host.lan","dns_probe":true}`, `{"query":"192.0.2.1","dns_probe":true}`, `{"query":"example.org","draft":{},"dns_probe":true}`, `{"query":"host.invalid/path","dns_probe":true}`} {
+	for _, args := range []string{`{"query":"aaaa:host.lan","dns_probe":true}`, `{"query":"aaaa:example.org&x=1","dns_probe":true}`, `{"query":"host.lan","dns_probe":true}`, `{"query":"192.0.2.1","dns_probe":true}`, `{"query":"example.org","draft":{},"dns_probe":true}`, `{"query":"host.invalid/path","dns_probe":true}`} {
 		b.fail("network_review", args, codeInvalidParam)
 	}
 	for _, args := range []string{`{"group":"AI","confirm":false}`, `{"group":"DIRECT","confirm":true}`, `{"group":"AI","confirm":true,"id":"custom"}`} {
@@ -477,6 +477,59 @@ func TestMediaSnapshotBounded(t *testing.T) {
 	}
 }
 
+func TestSerialPeerDelay(t *testing.T) {
+	for _, mode := range []string{"paired", "future", "old", "no-clock", "expired", "parallel", "no-memory", "weak", "not-rejected", "pinned", "shared", "shared-pool", "in-progress", "pending-landing", "not-ready", "multi-pool", "not-direct", "no-switch"} {
+		idx := compiler.ReviewIndex{
+			Weak:       mode == "weak",
+			FastFronts: map[string][]string{"A": {"REJECT", "a"}, "B": {"b", "DIRECT"}},
+			FrontPools: map[string][]string{"A": {"pa"}, "B": {"pb"}},
+			Paths: map[string]map[string]string{
+				"A": {"A": "front:a", "a": "node:a", "REJECT": "REJECT"},
+				"B": {"B": "front:b", "b": "node:b", "DIRECT": "DIRECT"},
+			},
+		}
+		a := runtime.MediaBudget{Switch: "REJECT", Due: 111}
+		b := runtime.MediaBudget{Suspect: "lb", Due: 97}
+		e := runtime.MediaEvent{To: "node:b", Recheck: "pending"}
+		switch mode {
+		case "future":
+			b.Due = 101
+		case "old":
+			b.Due = 87
+		case "no-clock":
+			b.Due = 0
+		case "expired":
+			a.Due = 104
+		case "not-rejected":
+			a.Switch = "DIRECT"
+		case "pinned":
+			e.To = ""
+		case "shared":
+			e.To, idx.Paths["B"]["b"] = "node:a", "node:a"
+		case "shared-pool":
+			idx.FrontPools["B"] = []string{"pa"}
+		case "in-progress":
+			b.Tried = 1
+		case "pending-landing":
+			b.Pending = 1
+		case "not-ready":
+			e.Recheck = ""
+		case "multi-pool":
+			idx.FrontPools["B"] = []string{"pb", "pc"}
+		case "not-direct":
+			idx.FastFronts["B"][1] = "standard"
+		}
+		st := mediaState{
+			Fronts:  map[string]runtime.MediaEvent{"front:a": {To: "node:a"}, "front:b": e},
+			Budgets: map[string]runtime.MediaBudget{"front:a": a, "front:b": b},
+		}
+		code := mediaDelay(idx, st, mode == "parallel", mode != "parallel" && mode != "no-memory", mode != "no-switch", 100, 104)
+		if (code == 33) != (mode == "paired") {
+			t.Fatal(mode, code)
+		}
+	}
+}
+
 func TestMediaDelay(t *testing.T) {
 	low := mediaState{Budgets: map[string]runtime.MediaBudget{"front:a": {Due: 103}}}
 	if got := mediaDelay(compiler.ReviewIndex{}, low, false, false, false, 100, 103); got != 10 {
@@ -551,5 +604,21 @@ func TestRecoveryBodyAndWorkerDelay(t *testing.T) {
 		if got := mediaDelay(compiler.ReviewIndex{Weak: true}, st, false, false, false, 101, 102); got == 30 {
 			t.Fatal("stale wakeup")
 		}
+	}
+}
+
+func TestRecoverySummaryAndRemainingTime(t *testing.T) {
+	st := mediaState{
+		Fronts:  map[string]runtime.MediaEvent{"front:a": {At: 72, To: "REJECT"}},
+		Budgets: map[string]runtime.MediaBudget{"front:a": {Due: 115, Tried: 3}, "orphan": {Tried: 1}},
+	}
+	q := recoverySummary(st, 100)
+	info := q["front:a"].(map[string]any)
+	if len(q) != 1 || len(info) != 3 || info["wait"] != int64(15) || info["rejected_for"] != int64(28) {
+		t.Fatal(q)
+	}
+	st.Budgets["front:a"] = runtime.MediaBudget{Quiet: 1, Seen: 93, Due: 101}
+	if mediaDelay(compiler.ReviewIndex{}, st, true, false, false, 100, 100) != 11 {
+		t.Fatal("late first byte")
 	}
 }

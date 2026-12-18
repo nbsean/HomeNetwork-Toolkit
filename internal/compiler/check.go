@@ -72,8 +72,9 @@ type model struct {
 	subRules  map[string][]string
 	inlineDNS map[string][]string
 	ruleSets  map[string]string // rule-provider name -> behavior
-	// customSets (v1.6.0 PR C): u-<id> -> behavior of the intent rule sets.
-	customSets map[string]string
+	// Validated intent specs are shared by the DNS builder and renderer.
+	// The independent re-read still obtains ruleSets from emitted YAML.
+	customSets map[string]customSet
 	dns        dnsModel
 }
 

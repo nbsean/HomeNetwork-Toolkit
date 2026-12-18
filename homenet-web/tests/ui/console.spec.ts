@@ -864,6 +864,16 @@ test('Batch import is explicit, single-source, and never submits a deployment to
   expect(calls.find(x=>x.m==='nezha_import')?.p).toEqual({vps_id:7,nodes:['ex_vr_9443','ex_vm_38080'],source:'discovered'});
 });
 
+test('Network recovery separates earlier streams from new traffic without a probe',async({page})=>{
+  await reset(page,{streamSwitch:true});
+  await login(page);
+  const calls=homenetCalls(page);
+  await page.click('#networkHealth');
+  await expect(page.locator('#networkReview')).toContainText('旧连接仍在接收，新连接已有收发');
+  expect(calls.filter(x=>x.m==='network_review').map(x=>x.p.query)).toEqual(['recovery:']);
+  expect(calls.some(x=>x.p?.dns_probe||x.m==='task_start_probe')).toBe(false);
+});
+
 test('Network review separates saved policy, draft and returning connections without saving', async ({page})=>{
   await reset(page, {wgDemo:true,guard:true});
   await login(page);
@@ -871,6 +881,7 @@ test('Network review separates saved policy, draft and returning connections wit
   await page.click('#networkHealth');
   await expect(page.locator('#networkReview')).toContainText('62 ms');
   await expect(page.locator('#networkReview')).toContainText('连续失败 3');
+  await expect(page.locator('#networkReview')).toContainText('暂停复核');
   await page.click('#modalCloseBtn');
   await page.click('#routeLookup');
   await page.fill('#routeQuery','test.example.org');
@@ -879,6 +890,9 @@ test('Network review separates saved policy, draft and returning connections wit
   await expect(page.locator('#routeResult')).toContainText('内核规则预计出口');
   await expect(page.locator('#routeResult')).toContainText('已生成待应用');
   expect(calls.some(x=>x.p?.dns_probe)).toBe(false);
+  await page.getByRole('button',{name:'IPv6 DNS'}).click();
+  await expect(page.locator('#routeResult')).toContainText('已解析');
+  expect(calls.filter(x=>x.p?.dns_probe).map(x=>x.p.query)).toEqual(['aaaa:test.example.org']);
   await page.getByRole('button',{name:'实测 DNS'}).click();
   await expect(page.locator('#routeResult')).toContainText('已解析');
   await expect(page.locator('#routeResult')).toContainText('已有连接继续收发');

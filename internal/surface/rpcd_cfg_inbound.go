@@ -19,17 +19,22 @@ import (
 // (exemptPaths in rpcd_cfg_common.go), which still refuses any PEM private
 // key marker and any server private key byte.
 
-var cfgInboundMethods = map[string]cfgMethod{
-	"dns_reconnect":   {write: true, run: runDNSReconnect, params: map[string]paramSpec{"group": {kindString, true}, "confirm": {kindBool, true}}},
-	"media_unpin":     {write: true, run: runUnpin, params: map[string]paramSpec{"group": {kindString, true}, "confirm": {kindBool, true}}},
-	"network_review":  {run: runNetworkReview, params: map[string]paramSpec{"dns_probe": {kindBool, false}, "query": {kindString, true}, "draft": {kindObject, false}}},
-	"access_manage":   {write: true, run: runAccessManage, params: map[string]paramSpec{"request": {kindObject, true}}},
-	"access_grant":    {write: true, run: runAccessGrant, params: map[string]paramSpec{"pins": {kindObject, false}, "label": {kindString, false}, "device": {kindString, true}, "peer": {kindString, true}, "revision": {kindString, true}, "lan": {kindArray, true}}},
-	"inbound_network": {run: runInboundNetwork, params: map[string]paramSpec{"listener_id": {kindString, false}}},
-	"inbound_rotate": {write: true, run: runInboundRotate, params: map[string]paramSpec{
-		"ref": {kindString, true}, "protocol": {kindString, true}, "ss_cipher": {kindString, false}}},
-	"inbound_export": {run: runInboundExport, params: map[string]paramSpec{
-		"listener_id": {kindString, true}, "endpoint_override": {kindObject, false}}},
+var groupConfirmParams = []paramSpec{{"group", kindString, true}, {"confirm", kindBool, true}}
+var rotateParams = []paramSpec{{"ref", kindString, true}, {"protocol", kindString, true}, {"ss_cipher", kindString, false}}
+
+var cfgInboundMethods = []cfgMethod{
+	{name: "dns_reconnect", write: true, run: runDNSReconnect, params: groupConfirmParams},
+	{name: "media_unpin", write: true, run: runUnpin, params: groupConfirmParams},
+	{name: "network_review", run: runNetworkReview, params: []paramSpec{
+		{"dns_probe", kindBool, false}, {"query", kindString, true}, {"draft", kindObject, false}}},
+	{name: "access_manage", write: true, run: runAccessManage, params: []paramSpec{{"request", kindObject, true}}},
+	{name: "access_grant", write: true, run: runAccessGrant, params: []paramSpec{
+		{"pins", kindObject, false}, {"label", kindString, false}, {"device", kindString, true},
+		{"peer", kindString, true}, {"revision", kindString, true}, {"lan", kindArray, true}}},
+	{name: "inbound_network", run: runInboundNetwork, params: []paramSpec{{"listener_id", kindString, false}}},
+	{name: "inbound_rotate", write: true, run: runInboundRotate, params: rotateParams},
+	{name: "inbound_export", run: runInboundExport, params: []paramSpec{
+		{"listener_id", kindString, true}, {"endpoint_override", kindObject, false}}},
 }
 
 const exportDirName = "export"
@@ -46,11 +51,11 @@ func rotationFields(p map[string]any) (map[string]string, map[string]any) {
 		return nil, e
 	}
 	if spec, ok := intent.Protocol(proto); !ok || !spec.Inbound() {
-		return nil, cfgValidation(vault.ValidationErrors{{Path: "protocol", Code: vault.CodeEnum}})
+		return nil, cfgFieldError("protocol", vault.CodeEnum)
 	}
 	fields, err := inbound.Generate(proto, cipher)
 	if err != nil {
-		return nil, cfgValidation(vault.ValidationErrors{{Path: "ss_cipher", Code: vault.CodeEnum}})
+		return nil, cfgFieldError("ss_cipher", vault.CodeEnum)
 	}
 	return fields, nil
 }
@@ -66,7 +71,7 @@ func runInboundRotate(p map[string]any) map[string]any {
 
 func rotateLocked(tx *cfgTx, ref string, fields map[string]string) map[string]any {
 	if old, ok := tx.st.TypeOf(ref); ok && old != vault.TypeInboundCred {
-		return cfgValidation(vault.ValidationErrors{{Path: "ref", Code: vault.CodeConflict}})
+		return cfgFieldError("ref", vault.CodeConflict)
 	}
 	client, err := inbound.RotateClient(ref, fields)
 	if err != nil {
@@ -83,7 +88,7 @@ func rotateLocked(tx *cfgTx, ref string, fields map[string]string) map[string]an
 	if _, err := platform.RegularFileExists(path); err != nil {
 		return cfgErr(codeInternal)
 	}
-	if err := tx.st.Put(ref, vault.Cred{Type: vault.TypeInboundCred, Fields: fields}, nowStamp()); err != nil {
+	if err := tx.st.Put(ref, vault.Cred{Type: vault.TypeInboundCred, Fields: fields}, nowUTC()); err != nil {
 		return cfgErr(codeInternal)
 	}
 	if e := tx.savePair(path, append(b, '\n')); e != nil {
@@ -124,7 +129,7 @@ func exportParams(p map[string]any) (string, int, bool) {
 func runInboundExport(p map[string]any) map[string]any {
 	host, port, ok := exportParams(p)
 	if !ok {
-		return cfgValidation(vault.ValidationErrors{{Path: "endpoint_override", Code: vault.CodePattern}})
+		return cfgFieldError("endpoint_override", vault.CodePattern)
 	}
 	b, secrets, code := exportBundle(p["listener_id"].(string), host, port)
 	if code != "" {

@@ -2,6 +2,8 @@
 """Offline release checks with synthetic GeoSiteList messages and no router data."""
 from __future__ import annotations
 
+import gzip
+import hashlib
 import importlib.util
 import json
 import os
@@ -36,6 +38,37 @@ def snapshot(*extra):
     return (site("google", "google.example", "parent.example", "third.example")
             + site("google-gemini", "ai.google.example", *extra)
             + site("category-ads-all", "ads.example"))
+
+
+class Preflight(unittest.TestCase):
+    def test_browser_pin_mismatch(self):
+        release.verify_browser(ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for file in ("homenet-web/tests/ui/package.json", "homenet-web/tests/ui/package-lock.json",
+                         "scripts/doc-screenshots.Dockerfile"):
+                (root / file).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / file, root / file)
+            path = root / "scripts/doc-screenshots.Dockerfile"
+            path.write_text("FROM mcr.microsoft.com/playwright:v1.0.0-noble@sha256:" + "0" * 64)
+            with self.assertRaisesRegex(SystemExit, "Playwright version mismatch"):
+                release.verify_browser(root)
+
+    def test_only_transient_fetches_retry(self):
+        import io
+        def failure(code, headers):
+            return release.urllib.error.HTTPError("https://example.org", code, "test", headers, None)
+        with patch.object(release.time, "sleep") as delay:
+            with patch.object(release.urllib.request, "urlopen", side_effect=[
+                    failure(429, {"Retry-After": "3"}), io.BytesIO(b"verified later")]):
+                self.assertEqual(release.fetch("https://example.org"), b"verified later")
+                delay.assert_called_once_with(3)
+            for status, headers, kind in [(403, {}, release.urllib.error.HTTPError),
+                                          (403, {"X-RateLimit-Remaining": "0", "Retry-After": "90"}, SystemExit)]:
+                with patch.object(release.urllib.request, "urlopen", side_effect=failure(status, headers)) as http:
+                    with self.assertRaises(kind):
+                        release.fetch("https://example.org")
+                    self.assertEqual(http.call_count, 1)
 
 
 class AssetNotices(unittest.TestCase):
@@ -97,6 +130,29 @@ class ServiceRelease(unittest.TestCase):
         with patch.object(sys, "argv", ["release-version.py", flag]):
             release.main()
 
+    def test_business_catalog_only_accepts_the_complete_compiler_table(self):
+        path = self.root / "internal/compiler/business.go"
+        source = path.read_text(encoding="utf-8")
+        row = '\t{"sk_reject", "domain", "domainset/reject"},\n'
+        self.assertIn(row, source)
+        with patch.object(release, "fetch", side_effect=self.fetch) as fetch:
+            release.verify_business_sources()
+            self.assertEqual(fetch.call_count, 6)  # Five Sukka lists and Steam China.
+        for label, bad in {
+            "missing": source.replace(row, ""),
+            "duplicate": source.replace(row, row + row),
+            "unknown": source.replace(row, row.replace("sk_reject", "sk_other")),
+            "unparsed": source.replace(row, row + "\tunexpectedProvider,\n"),
+            "outside table": source.replace(row, "") + row,
+            "duplicate table": source + "\nvar sukka = providerTable{\n" + row + "}\n",
+            "wrong base": source.replace("ruleset.skk.moe", "example.invalid"),
+        }.items():
+            with self.subTest(label=label), patch.object(release, "fetch") as fetch:
+                path.write_text(bad, encoding="utf-8")
+                with self.assertRaisesRegex(SystemExit, "Review business provider catalog"):
+                    release.verify_business_sources()
+                fetch.assert_not_called()
+
     def test_business_sources_reject_unsafe_or_empty_input(self):
         self.invoke("--write")
         before = self.table.read_bytes(), self.lock.read_bytes()
@@ -152,6 +208,22 @@ class ServiceRelease(unittest.TestCase):
         ])
         self.assertEqual(json.loads(out), messages)
 
+    def test_selected_domain_deltas_are_local_and_bounded(self):
+        old, new = self.root / "base.dat", self.root / "candidate.dat"
+        old.write_bytes(snapshot("old.example"))
+        new.write_bytes(snapshot(*(chr(97+i) for i in range(11))))
+        args = ["node", "scripts/service-families.cjs", str(old), "--domain-diff",
+                release.NAMES, str(new), "google-gemini"]
+        result = json.loads(subprocess.check_output(args, cwd=self.root))
+        self.assertEqual(result["before"], hashlib.sha256(old.read_bytes()).hexdigest())
+        row, = result["changes"]
+        self.assertEqual(row["added"]["count"], 11)
+        self.assertEqual(len(row["added"]["examples"]), 10)
+        self.assertEqual(row["removed"], {"examples": [".old.example"], "count": 1})
+        self.assertFalse(self.table.exists())
+        new.write_bytes(b"bad")
+        self.assertNotEqual(subprocess.run(args, cwd=self.root, capture_output=True).returncode, 0)
+
     def test_rule_impact_is_read_only(self):
         self.invoke("--write")
         self.commit = "2" * 40
@@ -166,6 +238,22 @@ class ServiceRelease(unittest.TestCase):
         self.assertIn("example", result["added"])
         self.assertIn("google-gemini", result["related"])
         self.assertEqual(before, [p.read_bytes() for p in files])
+
+    def test_catalog_matches_both_sources_and_is_not_rewritten(self):
+        self.invoke("--write")
+        packed = self.root / release.CATALOG
+        expected = (self.root / release.NAMES).read_bytes() + b"\0" + self.table.read_bytes()
+        self.assertEqual(gzip.decompress(packed.read_bytes()), expected)
+        stamp = packed.stat().st_mtime_ns
+        self.invoke("--write")
+        self.assertEqual(stamp, packed.stat().st_mtime_ns)
+        packed.write_bytes(b"bad")
+        with self.assertRaisesRegex(SystemExit, "service_catalog.gz"):
+            self.invoke("--check-services")
+        self.assertEqual(packed.read_bytes(), b"bad")
+        for bad in (b"", b"x\0y", b"a" * 65536):
+            with self.assertRaises(ValueError):
+                release.pack_catalog(bad, b"x")
 
     def test_refresh_and_replay(self):
         self.invoke("--write")

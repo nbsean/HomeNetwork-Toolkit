@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -102,4 +103,101 @@ func TestAuditDetectsLiveDriftAndInvariantBreak(t *testing.T) {
 		t.Fatalf("drift audit: %v", a["findings"])
 	}
 	assertNoCredential(t, a)
+}
+
+func TestAuditSmartRenderingMustMatchPublishedBytes(t *testing.T) {
+	p, _ := reportPaths(t)
+	doc := fixtureDoc()
+	if doc["general"] == nil {
+		doc["general"] = map[string]any{}
+	}
+	asMap(doc["general"])["smart_lightgbm"] = true
+	p.Etc = writeFixture(t, doc)
+	md := DetectMode(p.Etc)
+	plain := mustCompile(t, md)
+	smart, err := CompileEnv(md, skeleton(t), Env{CoreSmart: "yes"})
+	if err != nil || bytes.Equal(plain.text, smart.text) {
+		t.Fatal("missing Smart variant", err)
+	}
+	for _, hint := range []string{"", sha256Hex(plain.text), sha256Hex(smart.text), sha256Hex([]byte("unrelated"))} {
+		want := plain.text
+		if hint == sha256Hex(smart.text) {
+			want = smart.text
+		}
+		a := auditParse{published: hint}
+		if _, err := compileEnv(md, skeleton(t), auditEnv, &a); err != nil || a.view == nil || !bytes.Equal(a.text, want) {
+			t.Fatal("wrong audit rendering", err)
+		}
+	}
+	man, err := Stage(p.Staging, smart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := VerifyStaged(p.Staging, man.GenerationID, md)
+	path := ConfigPath(p.ConfigDir)
+	if err != nil || Promote(s, path) != nil || MarkApplied(p.Staging, s) != nil {
+		t.Fatal("could not apply Smart fixture", err)
+	}
+	for _, live := range [][]byte{smart.text, plain.text, []byte("bad: ["), smart.text} {
+		if err := os.WriteFile(path, live, 0600); err != nil {
+			t.Fatal(err)
+		}
+		result := Audit(p)
+		assertNoCredential(t, result)
+		if result["pass"] != bytes.Equal(live, smart.text) {
+			t.Fatal("manifest hint masked a live change")
+		}
+	}
+}
+
+func TestAuditReusesOnlyIdenticalReparsedBytes(t *testing.T) {
+	p, md := reportPaths(t)
+	var parsed auditParse
+	v, err := compileEnv(md, skeleton(t), auditEnv, &parsed)
+	if err != nil || parsed.view == nil || len(parsed.text) == 0 {
+		t.Fatal("missing validated parse", err)
+	}
+	path := filepath.Join(t.TempDir(), "live.yaml")
+	man := Manifest{ConfigSHA256: sha256Hex(v.text)}
+	mismatch := bytes.Clone(v.text)
+	mismatch[len(mismatch)-1] = 0 // identical length, invalid YAML
+	for _, b := range [][]byte{v.text, mismatch, append(append([]byte{}, v.text...), '#'), []byte("bad: ["), []byte("k: &a b\nv: *a"), []byte("k: x\nk: x"), []byte("{}")} {
+		if err := os.WriteFile(path, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, has := range []bool{false, true} {
+			old := liveFindings(path, man, has, md, auditParse{})
+			got := liveFindings(path, man, has, md, parsed)
+			if bytes.Equal(b, mismatch) && !hasFail(got) {
+				t.Fatal("same-length change bypassed YAML validation")
+			}
+			// Broken configurations can produce findings from several
+			// map keys. Compare every code, severity, path and multiplicity.
+			counts := map[Finding]int{}
+			for _, x := range old {
+				counts[x]++
+			}
+			for _, x := range got {
+				counts[x]--
+			}
+			for x, n := range counts {
+				if n != 0 {
+					t.Fatal("changed audit finding", x.Code, n, len(b), has)
+				}
+			}
+		}
+	}
+	if err := os.MkdirAll(p.ConfigDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range [][]byte{v.text, []byte("broken: ["), v.text} {
+		if err := os.WriteFile(ConfigPath(p.ConfigDir), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		result := Audit(p)
+		assertNoCredential(t, result)
+		if result["pass"] != bytes.Equal(b, v.text) {
+			t.Fatal("stale result after rewriting live file")
+		}
+	}
 }

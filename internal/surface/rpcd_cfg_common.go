@@ -2,12 +2,13 @@ package surface
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/inbound"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
@@ -52,69 +53,69 @@ const (
 )
 
 type paramSpec struct {
+	name     string
 	kind     paramKind
 	required bool
 }
 
 type cfgMethod struct {
-	params map[string]paramSpec
+	name   string
+	params []paramSpec
 	write  bool
 	run    func(p map[string]any) map[string]any
 }
 
-var secretParams = map[string]paramSpec{
-	"ref": {kindString, true}, "type": {kindString, true}, "value": {kindString, false}, "fields": {kindObject, false},
+var secretParams = []paramSpec{
+	{"ref", kindString, true}, {"type", kindString, true}, {"value", kindString, false}, {"fields", kindObject, false},
 }
 
-// cfgMethods is the fixed v4 method table.
-var cfgMethods = map[string]cfgMethod{
-	"intent_get":  {params: map[string]paramSpec{}, run: runIntentGet},
-	"secret_list": {params: map[string]paramSpec{}, run: runSecretList},
-	"intent_set": {write: true, run: runIntentSet, params: map[string]paramSpec{
-		"base_revision": {kindInt, true}, "intent": {kindObject, true}}},
-	"secret_set": {write: true, run: runSecretSet, params: secretParams},
-	"secret_batch": {write: true, run: runSecretBatch, params: map[string]paramSpec{
-		"items": {kindArray, true}, "rotate": {kindObject, false}, "initial": {kindObject, false}}},
-	"secret_delete": {write: true, run: runSecretDelete, params: map[string]paramSpec{"ref": {kindString, true}}},
-}
-
-func isCfgMethod(m string) bool {
-	_, ok := lookupCfg(m)
-	return ok
+// Keep the small method and parameter tables in static data. Empty parameter
+// lists still advertise an empty object and reject any supplied parameter.
+var cfgMethods = []cfgMethod{
+	{name: "intent_get", run: runIntentGet},
+	{name: "secret_list", run: runSecretList},
+	{name: "intent_set", write: true, run: runIntentSet, params: []paramSpec{
+		{"base_revision", kindInt, true}, {"intent", kindObject, true}}},
+	{name: "secret_set", write: true, run: runSecretSet, params: secretParams},
+	{name: "secret_batch", write: true, run: runSecretBatch, params: []paramSpec{
+		{"items", kindArray, true}, {"rotate", kindObject, false}, {"initial", kindObject, false}}},
+	{name: "secret_delete", write: true, run: runSecretDelete, params: []paramSpec{{"ref", kindString, true}}},
 }
 
 // Use one registry for both dispatch and the advertised rpcd interface.
 // Parameter validation still uses the original typed, closed whitelists.
-var cfgTables = [...]map[string]cfgMethod{
+var cfgTables = [][]cfgMethod{
 	cfgMethods, cfgReportMethods, cfgNezhaMethods, cfgWebMethods,
 	cfgAdoptMethods, cfgSubMethods, cfgInboundMethods,
 }
 
-func lookupCfg(m string) (cfgMethod, bool) {
+func lookupCfg(m string) (*cfgMethod, bool) {
 	for _, table := range cfgTables {
-		if spec, ok := table[m]; ok {
-			return spec, true
+		for i := range table {
+			if table[i].name == m {
+				return &table[i], true
+			}
 		}
 	}
-	return cfgMethod{}, false
+	return nil, false
 }
 
 // rpcd uses example JSON values to advertise blobmsg types. Required and
 // optional fields have the same type and remain distinct in readCfgParams.
-func paramSignature(params map[string]paramSpec) map[string]any {
+func paramSignature(params []paramSpec) map[string]any {
 	out := make(map[string]any, len(params))
-	for name, p := range params {
+	for _, p := range params {
 		switch p.kind {
 		case kindString:
-			out[name] = "string"
+			out[p.name] = "string"
 		case kindInt:
-			out[name] = 0
+			out[p.name] = 0
 		case kindObject:
-			out[name] = map[string]any{}
+			out[p.name] = map[string]any{}
 		case kindArray:
-			out[name] = []any{}
+			out[p.name] = []any{}
 		case kindBool:
-			out[name] = true
+			out[p.name] = true
 		default:
 			panic("unknown rpcd parameter type")
 		}
@@ -122,15 +123,18 @@ func paramSignature(params map[string]paramSpec) map[string]any {
 	return out
 }
 
-func addCfgSignatures(sig map[string]any, table map[string]cfgMethod) {
-	for method, spec := range table {
-		sig[method] = paramSignature(spec.params)
+func addCfgSignatures(sig map[string]any, table []cfgMethod) {
+	for _, spec := range table {
+		sig[spec.name] = paramSignature(spec.params)
 	}
 }
 
 // callCfg is the single entry of every v4 method (exit 0 on every result).
 func callCfg(method string) int {
-	spec, _ := lookupCfg(method)
+	spec, found := lookupCfg(method)
+	if !found {
+		return emitError(method, "E_USAGE", "unsupported_method")
+	}
 	p, ok := readCfgParams(os.Stdin, spec.params)
 	if !ok {
 		return emitCfg(method, cfgErr(codeInvalidParam))
@@ -141,7 +145,7 @@ func callCfg(method string) int {
 // readCfgParams decodes the bounded stdin, strips the string session key
 // and applies the typed whitelist. Any violation is a single false result
 // (the caller reports E_INVALID_PARAM without echoing anything).
-func readCfgParams(r io.Reader, spec map[string]paramSpec) (map[string]any, bool) {
+func readCfgParams(r io.Reader, spec []paramSpec) (map[string]any, bool) {
 	raw, err := io.ReadAll(io.LimitReader(r, maxCfgInput+1))
 	if len(raw) > maxCfgInput {
 		drainStdin()
@@ -160,24 +164,37 @@ func readCfgParams(r io.Reader, spec map[string]paramSpec) (map[string]any, bool
 		}
 		m = obj
 	}
-	if s, has := m[rpcSessionKey]; has {
-		if _, isStr := s.(string); !isStr {
-			return nil, false
-		}
-		delete(m, rpcSessionKey)
+	if !stripParamSession(m) {
+		return nil, false
 	}
 	return m, validParams(m, spec)
 }
 
-func validParams(m map[string]any, spec map[string]paramSpec) bool {
+func stripParamSession(m map[string]any) bool {
+	if s, has := m[rpcSessionKey]; has {
+		if _, isStr := s.(string); !isStr {
+			return false
+		}
+		delete(m, rpcSessionKey)
+	}
+	return true
+}
+
+func validParams(m map[string]any, spec []paramSpec) bool {
 	for k, v := range m {
-		ps, known := spec[k]
-		if !known || !kindOK(ps.kind, v) {
+		var kind paramKind // Zero is invalid, so unknown names always fail.
+		for _, p := range spec {
+			if p.name == k {
+				kind = p.kind
+				break
+			}
+		}
+		if !kindOK(kind, v) {
 			return false
 		}
 	}
-	for k, ps := range spec {
-		if _, has := m[k]; ps.required && !has {
+	for _, p := range spec {
+		if _, has := m[p.name]; p.required && !has {
 			return false
 		}
 	}
@@ -227,6 +244,11 @@ func cfgErr(code string, errs ...vault.FieldError) map[string]any {
 
 func cfgValidation(errs vault.ValidationErrors) map[string]any {
 	return cfgErr(codeValidation, capErrors(errs)...)
+}
+
+// A single invalid field has the same public shape in the CLI and rpcd.
+func cfgFieldError(path, code string) map[string]any {
+	return cfgErr(codeValidation, vault.FieldError{Path: path, Code: code})
 }
 
 // capErrors keeps at most 64 findings so the response stays bounded.
@@ -326,25 +348,15 @@ func withoutPublicSets(m map[string]any) map[string]any {
 	for i, x := range sets {
 		e, _ := x.(map[string]any)
 		if u, ok := e["url"].(string); ok && intent.PublicRuleSetURL(u) {
-			c := map[string]any{}
-			for k, v := range e {
-				if k != "url" {
-					c[k] = v
-				}
-			}
+			c := maps.Clone(e)
+			delete(c, "url")
 			x = c
 		}
 		cp[i] = x
 	}
-	d := map[string]any{}
-	for k, v := range doc {
-		d[k] = v
-	}
+	d := maps.Clone(doc)
 	d["rule_sets"] = cp
-	o := map[string]any{}
-	for k, v := range m {
-		o[k] = v
-	}
+	o := maps.Clone(m)
 	o["intent"] = d
 	return o
 }
@@ -371,6 +383,17 @@ func redactIdentity(v any) bool {
 
 // cfgDir is the v4 configuration directory.
 func cfgDir() string { return platform.EtcDir() }
+
+// Configuration commands use fixed executables and arguments without a shell.
+func cfgCommand(name string, args ...string) ([]byte, bool) {
+	out, _, code, err := platform.ExecRunner{}.Run(context.Background(), name, args, nil)
+	return out, err == nil && code == 0
+}
+
+func cfgUCI(key string) (string, bool) {
+	out, ok := cfgCommand("uci", "-q", "get", key)
+	return strings.TrimSpace(string(out)), ok
+}
 
 // withCfgLock prepares the directory, takes .cfg.lock and runs fn.
 func withCfgLock(fn func(dir string) map[string]any) map[string]any {
@@ -460,5 +483,3 @@ func intentBody(l intent.Loaded) map[string]any {
 		"intent": doc, "errors": capErrors(l.Errors),
 	}
 }
-
-func nowStamp() string { return time.Now().UTC().Format("2006-01-02T15:04:05Z") }

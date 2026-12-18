@@ -96,14 +96,8 @@ func atoiOr(s string) int {
 }
 
 func cliNezhaEmit(c *cli, method string, body map[string]any) int {
-	rc := 0
-	if body["ok"] == false {
-		rc = 1
-	} else {
-		body["ok"] = true
-	}
 	body["method"] = method
-	return cliIntentEmit(c, body, rc)
+	return cliIntentEmit(c, body)
 }
 
 func cliNezhaPull(c *cli) int {

@@ -15,11 +15,18 @@ import (
 // Linux subprocess tests in rpcd_cfg_linux_test.go cover the full __rpcd
 // path, the .cfg.lock and the session canary.
 
-var specSet = cfgMethods["secret_set"].params
-
-func params(t *testing.T, in string, spec map[string]paramSpec) (map[string]any, bool) {
+func mustCfgMethod(t *testing.T, name string) *cfgMethod {
 	t.Helper()
-	return readCfgParams(strings.NewReader(in), spec)
+	spec, ok := lookupCfg(name)
+	if !ok {
+		t.Fatalf("missing method %s", name)
+	}
+	return spec
+}
+
+func params(t *testing.T, in, method string) (map[string]any, bool) {
+	t.Helper()
+	return readCfgParams(strings.NewReader(in), mustCfgMethod(t, method).params)
 }
 
 func TestCfgParamsRejectInvalidInputs(t *testing.T) {
@@ -31,19 +38,18 @@ func TestCfgParamsRejectInvalidInputs(t *testing.T) {
 		`{"ref":"a","type":"url","UBUS_RPC_SESSION":"x"}`,
 	}
 	for _, in := range bad {
-		if _, ok := params(t, in, specSet); ok {
+		if _, ok := params(t, in, "secret_set"); ok {
 			t.Errorf("accepted %s", in)
 		}
 	}
-	set := cfgMethods["intent_set"].params
 	for _, in := range []string{`{"base_revision":"1","intent":{}}`, `{"base_revision":1.5,"intent":{}}`,
 		`{"base_revision":1,"intent":[]}`, `{"intent":{}}`, `{"base_revision":1e400,"intent":{}}`} {
-		if _, ok := params(t, in, set); ok {
+		if _, ok := params(t, in, "intent_set"); ok {
 			t.Errorf("intent_set accepted %s", in)
 		}
 	}
 	for _, in := range []string{`{"x":1}`, `{"ubus_rpc_session":5}`} {
-		if _, ok := params(t, in, cfgMethods["intent_get"].params); ok {
+		if _, ok := params(t, in, "intent_get"); ok {
 			t.Errorf("intent_get accepted %s", in)
 		}
 	}
@@ -51,18 +57,18 @@ func TestCfgParamsRejectInvalidInputs(t *testing.T) {
 
 func TestCfgParamsRejectOversizeInput(t *testing.T) {
 	in := `{"ref":"a","type":"url","value":"` + strings.Repeat("x", maxCfgInput) + `"}`
-	if _, ok := params(t, in, specSet); ok {
+	if _, ok := params(t, in, "secret_set"); ok {
 		t.Fatal("input above 64 KiB accepted")
 	}
 }
 
 func TestCfgParamsStripStringSessionOnly(t *testing.T) {
-	p, ok := params(t, `{"ubus_rpc_session":"CANARYSESSION","ref":"a","type":"url"}`, specSet)
+	p, ok := params(t, `{"ubus_rpc_session":"CANARYSESSION","ref":"a","type":"url"}`, "secret_set")
 	if !ok || len(p) != 2 || p["ref"] != "a" {
 		t.Fatalf("session strip: %v %v", ok, p)
 	}
 	for _, in := range []string{"", " ", "null", "{}", `{"ubus_rpc_session":"s"}`} {
-		if p, ok := params(t, in, cfgMethods["secret_list"].params); !ok || len(p) != 0 {
+		if p, ok := params(t, in, "secret_list"); !ok || len(p) != 0 {
 			t.Errorf("empty input %q refused", in)
 		}
 	}
@@ -101,19 +107,19 @@ func TestCfgSignaturesCoverTheMethodTable(t *testing.T) {
 	if len(sig) != 6 || len(cfgMethods) != 6 {
 		t.Fatalf("6 methods expected")
 	}
-	for name, m := range cfgMethods {
-		s, ok := sig[name].(map[string]any)
+	for _, m := range cfgMethods {
+		s, ok := sig[m.name].(map[string]any)
 		if !ok || len(s) != len(m.params) {
-			t.Fatalf("%s signature does not match its whitelist", name)
+			t.Fatalf("%s signature does not match its whitelist", m.name)
 		}
-		for k := range m.params {
-			if _, ok := s[k]; !ok {
-				t.Fatalf("%s: %s missing from signature", name, k)
+		for _, p := range m.params {
+			if _, ok := s[p.name]; !ok {
+				t.Fatalf("%s: %s missing from signature", m.name, p.name)
 			}
 		}
 	}
 	for _, name := range []string{"intent_get", "secret_list"} {
-		if cfgMethods[name].write {
+		if mustCfgMethod(t, name).write {
 			t.Fatalf("%s must be read-only", name)
 		}
 	}
@@ -179,16 +185,93 @@ func TestCfgIntentGetReportsCorruptIntentWithoutContent(t *testing.T) {
 func TestRPCRegistryHasNoCollisions(t *testing.T) {
 	list := rpcdSignatures()
 	addVPSSignatures(list)
-	for _, table := range cfgTables {
-		for name, spec := range table {
-			if _, exists := list[name]; exists {
-				t.Fatalf("duplicate rpcd method %s", name)
-			}
-			found, ok := lookupCfg(name)
-			if !ok || found.run == nil || spec.write != found.write {
-				t.Fatalf("method not dispatchable: %s", name)
+	// The three read methods and three VPS methods have separate handlers.
+	if len(list) != len(taskStartActions)+6 {
+		t.Fatal("task method names overlap or a signature is missing")
+	}
+	for _, task := range taskStartActions {
+		fields, ok := list[task.method].(map[string]any)
+		if task.action == "" || task.method != "task_start_"+task.action || !ok || len(fields) != len(task.params) {
+			t.Fatalf("inconsistent task declaration %s", task.method)
+		}
+		for _, name := range task.params {
+			if fields[name] != "string" {
+				t.Fatalf("%s.%s not advertised as a string", task.method, name)
 			}
 		}
-		addCfgSignatures(list, table)
 	}
+	for _, table := range cfgTables {
+		for i := range table {
+			spec := &table[i]
+			if _, exists := list[spec.name]; exists || spec.name == "" {
+				t.Fatalf("duplicate or empty rpcd method %q", spec.name)
+			}
+			list[spec.name] = true
+			if found, ok := lookupCfg(spec.name); !ok || found != spec || found.run == nil {
+				t.Fatalf("method not dispatchable: %s", spec.name)
+			}
+		}
+	}
+}
+
+func TestCLIEnvelopeMatchesReadAndValidationResults(t *testing.T) {
+	cfgEnv(t)
+	for _, body := range []map[string]any{readIntentBody(), runSecretList(nil)} {
+		if cliEnvelope(body) != 0 || body["ok"] != true || body["method"] != nil || body["capabilities"] != nil {
+			t.Fatal("CLI read did not preserve its own success shape")
+		}
+		if e, ok := body["envelope"].(map[string]any); !ok || e["ok"] != true || e["code"] != "ok" {
+			t.Fatal("CLI read envelope missing")
+		}
+	}
+	body := cfgFieldError("intent", vault.CodeType)
+	if cliEnvelope(body) != 1 || body["ok"] != false {
+		t.Fatal("CLI validation did not fail")
+	}
+	e, ok := body["envelope"].(map[string]any)
+	if !ok || e["ok"] != false || e["code"] != codeValidation || e["path"] != "intent" || e["detail_code"] != vault.CodeType {
+		t.Fatal("CLI lost validation field details")
+	}
+}
+
+func TestRPCParameterTables(t *testing.T) {
+	check := func(method string, spec []paramSpec) {
+		t.Helper()
+		m := paramSignature(spec)
+		if len(m) != len(spec) || m[""] != nil || m[rpcSessionKey] != nil {
+			t.Fatalf("%s: duplicate, empty or reserved parameter", method)
+		}
+		for _, p := range spec {
+			if p.kind == kindInt {
+				m[p.name] = json.Number("0")
+			}
+		}
+		if !validParams(m, spec) {
+			t.Fatalf("%s rejected its declared parameter types", method)
+		}
+		for _, p := range spec {
+			value := m[p.name]
+			delete(m, p.name)
+			if validParams(m, spec) == p.required {
+				t.Fatalf("%s: incorrect handling of absent %s", method, p.name)
+			}
+			m[p.name] = nil
+			if validParams(m, spec) {
+				t.Fatalf("%s accepted null %s", method, p.name)
+			}
+			m[p.name] = value
+		}
+		m["unexpected"] = "x"
+		if validParams(m, spec) {
+			t.Fatalf("%s accepted an unknown parameter", method)
+		}
+	}
+	for _, table := range cfgTables {
+		for _, m := range table {
+			check(m.name, m.params)
+		}
+	}
+	check(vpsRenewMethod, vpsRenewParams)
+	check(vpsDiscoverMethod, vpsDiscoverParams)
+	check(vpsNodesMethod, vpsNodesParams)
 }

@@ -721,7 +721,7 @@
       getStatus,
       getIntent: getIntent,
       review: (query, draft) => invoke('network_review', Object.assign({query}, draft ? {draft:wireIntent(draft,rawDoc,origView)} : {})).then(r=>{
-        if (query && !query.startsWith('snapshot:') && !r?.preview) throw new Error('Invalid review');
+        if (query==='recovery:' ? !r?.health : query && !query.startsWith('snapshot:') && !r?.preview) throw new Error('Invalid review');
         return r;
       }),
       // Use the save adapter for pending pool-mode edits. Never expose raw

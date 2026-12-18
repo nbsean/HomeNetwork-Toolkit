@@ -68,7 +68,7 @@ func inspectRows(doc map[string]any) ([]inspectionRow, map[string]bool) {
 func RuleDNSChanged(before, after map[string]any) bool {
 	build := func(d map[string]any) model {
 		p := newPlan(d)
-		m := model{dnsVia: p.dnsVia, customSets: customSetBehaviors(d)}
+		m := model{dnsVia: p.dnsVia, customSets: customSetSpecs(d)}
 		m.setRules(p.rules(d, ""), len(activeRoutes(d)) > 0)
 		return m
 	}
@@ -106,9 +106,9 @@ func domainCovered(m domainMatcher, idx map[domainMatcher]bool) bool {
 	return false
 }
 func inspectTarget(t string) string {
-	for name, v := range customTargets {
-		if t == v {
-			return name
+	for _, target := range customTargets {
+		if t == target.group {
+			return target.key
 		}
 	}
 	if strings.HasPrefix(t, exitPrefix) {
@@ -144,8 +144,8 @@ func AttachRuleHits(doc map[string]any, findings []RuleFinding, observed []Obser
 			continue
 		}
 		x := observed[i+2]
-		f := strings.Split(r.text, ",")
-		if !x.Extra.Disabled && strings.EqualFold(strings.ReplaceAll(f[0], "-", ""), x.Type) && f[1] == x.Payload && r.target == x.Proxy {
+		kind, payload, _, ok := ruleFields(r.text)
+		if ok && !x.Extra.Disabled && strings.EqualFold(strings.ReplaceAll(kind, "-", ""), x.Type) && payload == x.Payload && r.target == x.Proxy {
 			findings[r.id-1].Hits = x.Extra.HitCount
 			findings[r.id-1].Misses = x.Extra.MissCount
 		}
@@ -174,15 +174,16 @@ func inspect(ctx context.Context, doc map[string]any, low bool, read CacheReader
 	var want []string
 	requested := map[string]bool{}
 	for _, r := range rows {
-		if low && r.id == 0 && strings.HasPrefix(r.text, "RULE-SET,") {
-			src, ok := providerSource(strings.Split(r.text, ",")[1])
+		kind, payload, _, _ := ruleFields(r.text)
+		if low && r.id == 0 && kind == "RULE-SET" {
+			src, ok := providerSource(payload)
 			if k, found := strings.CutPrefix(src[1], "geosite/"); ok && found && !requested[k] {
 				want = append(want, k)
 				requested[k] = true
 			}
 		}
-		if strings.HasPrefix(r.text, "GEOSITE,") {
-			k := strings.ToLower(strings.Split(r.text, ",")[1])
+		if kind == "GEOSITE" {
+			k := strings.ToLower(payload)
 			if !requested[k] {
 				want = append(want, k)
 				requested[k] = true
@@ -223,26 +224,26 @@ func inspect(ctx context.Context, doc map[string]any, low bool, read CacheReader
 	partial := low || asStr(doc["personal_ref"]) != ""
 	remainingDomains := 450000
 	load := func(r *inspectionRow) {
-		f := strings.Split(r.text, ",")
-		if len(f) < 3 {
+		kind, payload, _, ok := ruleFields(r.text)
+		if !ok {
 			return
 		}
-		switch f[0] {
+		switch kind {
 		case "DOMAIN", "DOMAIN-SUFFIX", "GEOSITE":
-			if f[0] == "GEOSITE" {
+			if kind == "GEOSITE" {
 				loadGeo()
 			}
 			e := effRule(r.text, -1, geo, nil)
-			r.domains, r.opaque = e.ms, e.unknown || low && f[0] == "GEOSITE"
+			r.domains, r.opaque = e.ms, e.unknown || low && kind == "GEOSITE"
 		case "RULE-SET":
-			n := f[1]
+			n := payload
 			path := n + ".mrs"
 			if c, ok := custom[n]; ok {
 				if c.behavior == "ipcidr" {
 					return
 				}
 				path = n + "." + customSetExt[c.format]
-			} else if _, ok := sukka[n]; ok {
+			} else if _, ok := sukka.lookup(n); ok {
 				path = n + ".txt"
 			} else {
 				src, ok := providerSource(n)
@@ -272,7 +273,7 @@ func inspect(ctx context.Context, doc map[string]any, low bool, read CacheReader
 				return
 			}
 			remainingDomains -= lines
-			if sk, ok := sukka[n]; ok && sk[0] == "classical" {
+			if sk, ok := sukka.lookup(n); ok && sk[0] == "classical" {
 				r.domains, r.opaque = setMatchers(b)
 				r.opaque = true
 			} else if c, ok := custom[n]; !ok || c.behavior == "domain" && c.format != "yaml" {
@@ -443,11 +444,11 @@ func inspectPrefixes(rows []inspectionRow, out []RuleFinding) {
 		if !strings.HasPrefix(r.text, "IP-CIDR") {
 			continue
 		}
-		f := strings.SplitN(r.text, ",", 3)
-		if len(f) != 3 {
+		_, payload, _, ok := ruleFields(r.text)
+		if !ok {
 			continue
 		}
-		if p, e := netip.ParsePrefix(f[1]); e == nil {
+		if p, e := netip.ParsePrefix(payload); e == nil {
 			ips = append(ips, prefixRow{i, p})
 		}
 	}

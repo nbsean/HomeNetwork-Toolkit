@@ -3,20 +3,39 @@
 package intent
 
 import (
+	"compress/gzip"
 	_ "embed"
+	"io"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // Generated offline by scripts/service-families.cjs. A plain row lists
 // completely covered services. A !row lists only additional partial intersections.
 //
-//go:embed service_families.txt
-var serviceFamilies string
+//go:embed service_catalog.gz
+var catalogData string
 
-var serviceChildren, serviceOverlap = loadFamilies()
+var catalogOnce sync.Once
+var serviceNames string
+var serviceChildren, serviceOverlap map[string][]string
 
-func loadFamilies() (map[string][]string, map[string][]string) {
+// The release check pairs the two original files byte for byte. Decode
+// only for commands that actually use the catalog. Read through EOF to
+// check gzip's CRC, and fail closed if the embedded resource is damaged.
+func loadCatalog() {
+	r, err := gzip.NewReader(strings.NewReader(catalogData))
+	if err != nil {
+		panic(err)
+	}
+	defer r.Close()
+	data, err := io.ReadAll(io.LimitReader(r, 65537))
+	names, serviceFamilies, ok := strings.Cut(string(data), "\x00")
+	if err != nil || len(data) > 65536 || !ok || names == "" {
+		panic("invalid embedded service catalog")
+	}
+	serviceNames = names
 	children, overlap := map[string][]string{}, map[string][]string{}
 	for line := range strings.Lines(serviceFamilies) {
 		f := strings.Fields(line)
@@ -32,16 +51,18 @@ func loadFamilies() (map[string][]string, map[string][]string) {
 			}
 		}
 	}
-	return children, overlap
+	serviceChildren, serviceOverlap = children, overlap
 }
 
 func ServiceCovers(parent, child string) bool {
+	catalogOnce.Do(loadCatalog)
 	return slices.Contains(serviceChildren[parent], child)
 }
 
 // CoveredServices reports domain coverage, not a claim about the selected
 // exit. Prefer the narrowest loaded provider, with a stable tie break.
 func CoveredServices(providers map[string]string) map[string]string {
+	catalogOnce.Do(loadCatalog)
 	covered := map[string]string{}
 	for parent, children := range serviceChildren {
 		if _, ok := providers[parent+"_domain"]; !ok {
@@ -61,11 +82,13 @@ func CoveredServices(providers map[string]string) map[string]string {
 }
 
 func ServiceOverlaps(child, other string) bool {
+	catalogOnce.Do(loadCatalog)
 	list, known := serviceOverlap[child]
 	return !known || ServiceCovers(other, child) || ServiceCovers(child, other) || slices.Contains(list, other)
 }
 
 func ServiceRank(id string) int {
+	catalogOnce.Do(loadCatalog)
 	rank := 0
 	for _, child := range serviceChildren[id] {
 		rank = max(rank, 1+ServiceRank(child))
@@ -77,10 +100,28 @@ func ServiceRank(id string) int {
 // selected explicitly and falls back to the existing streaming selector.
 func MediaRoute(s string) bool { return s == "MEDIA_JP" || s == "MEDIA_HK" || s == "MEDIA_TW" }
 
-var serviceDefaults = map[string]string{
-	"openai": "AI", "anthropic": "AI", "paypal": "HQ_IP", "youtube": "YOUTUBE",
-	"netflix": "NETFLIX", "spotify": "STREAM", "github": "PROXY", "google": "PROXY",
-	"telegram": "PROXY", "microsoft": "DIRECT_FIRST", "apple": "DIRECT_FIRST", "bilibili": "DIRECT",
+var serviceDefaults = [...]struct{ id, target string }{
+	{"openai", "AI"},
+	{"anthropic", "AI"},
+	{"paypal", "HQ_IP"},
+	{"youtube", "YOUTUBE"},
+	{"netflix", "NETFLIX"},
+	{"spotify", "STREAM"},
+	{"github", "PROXY"},
+	{"google", "PROXY"},
+	{"telegram", "PROXY"},
+	{"microsoft", "DIRECT_FIRST"},
+	{"apple", "DIRECT_FIRST"},
+	{"bilibili", "DIRECT"},
+}
+
+func defaultTarget(id string) string {
+	for _, t := range serviceDefaults {
+		if t.id == id {
+			return t.target
+		}
+	}
+	return ""
 }
 
 // Only catalog services and named business features may be disabled.
@@ -109,6 +150,7 @@ func disabledRules(raw any) (map[string]any, bool) {
 // only the changes allowed by the selected parent(s). An explicit exception
 // remains authoritative unless the caller accepts the proposed patch.
 func PlanServices(p map[string]any) (map[string]any, bool) {
+	catalogOnce.Do(loadCatalog)
 	profile, ok1 := p["profile"].(string)
 	target, ok2 := p["target"].(string)
 	parent, ok3 := p["parent"].(string)
@@ -171,7 +213,8 @@ func PlanServices(p map[string]any) (map[string]any, bool) {
 		if disabled[id] == true {
 			return ""
 		}
-		if v.minimal && streamTargets[serviceDefaults[id]] {
+		base := defaultTarget(id)
+		if v.minimal && streamTargets[base] {
 			return ""
 		}
 		if value, ok := checked[id].(string); ok {
@@ -185,7 +228,7 @@ func PlanServices(p map[string]any) (map[string]any, bool) {
 				return "LOW_COST"
 			}
 		}
-		return serviceDefaults[id]
+		return base
 	}
 	if parent != "" && owner(parent) != target {
 		return nil, false

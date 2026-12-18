@@ -3,8 +3,6 @@ package nezha
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"slices"
@@ -219,6 +217,35 @@ func renderCommand(r DeployRequest) (string, bool) {
 	return "", false
 }
 
+// Each mode selects its packaged file, remote path, completion marker and
+// stage 3 log message together. Commands stay in the per-mode templates.
+type deployScript struct {
+	mode, packaged, remote, marker, message string
+}
+
+var deployScripts = [...]deployScript{
+	{RenewMode, AcmeScriptRel, RemoteAcme, acmeDone, "stage 3: remote renew finished"},
+	{DiscoverMode, DiscoverScriptRel, RemoteDiscover, discoverDone, "stage 3: remote discovery finished (read-only)"},
+	{NodesMode, NodesScriptRel, RemoteNodes, nodesDone, "stage 3: remote node operation finished"},
+}
+
+func (r DeployRequest) script() *deployScript {
+	for i := range deployScripts {
+		if deployScripts[i].mode == r.Mode {
+			return &deployScripts[i]
+		}
+	}
+	return nil
+}
+
+// ScriptPath returns the packaged script below the share directory.
+func (r DeployRequest) ScriptPath() string {
+	if script := r.script(); script != nil {
+		return script.packaged
+	}
+	return ""
+}
+
 // SecretCaller is the deploy transport (platform.CurlJSONRPCSecret).
 type SecretCaller func(ctx context.Context, url string, token, body []byte, long bool) (platform.RPCReply, error)
 
@@ -275,7 +302,8 @@ func deployFail(stage int, reason string) DeployOutcome {
 func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 	defer clear(s.PAT)
 	cmd, ok := renderCommand(s.Req)
-	if !ok {
+	script := s.Req.script()
+	if !ok || script == nil {
 		return deployFail(0, "request")
 	}
 	url, okURL := Endpoint(s.Pull.URL)
@@ -292,7 +320,7 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 	b, total := s.budget()
 	ctx, cancel := context.WithTimeout(ctx, total)
 	defer cancel()
-	d := &deployer{call: s.Call, url: url, tok: s.PAT, log: s.logf, path: s.Req.remote(), done: s.Req.done()}
+	d := &deployer{call: s.Call, url: url, tok: s.PAT, log: s.logf, script: script}
 	var permissionLog func(string)
 	if s.Req.Mode == NodesMode && s.Req.NodeAction == "list" {
 		permissionLog = s.Log
@@ -308,9 +336,9 @@ func Deploy(ctx context.Context, s DeploySpec) DeployOutcome {
 			return d.upload(ctx, s.Req.VPSID, s.Script)
 		}, "stage 2: script written to the vps (sha256 verified)"},
 		{needExec, func() string {
-			pre := installPrefix(d.path)
+			pre := installPrefix(script.remote)
 			return d.exec(ctx, s.Req.VPSID, pre+cmd)
-		}, s.Req.stage3()},
+		}, script.message},
 	}
 	for i, st := range steps {
 		if s.Req.Mode == NodesMode && s.Req.NodeAction == "list" && s.ListStage != nil {
@@ -367,53 +395,29 @@ func scriptOK(b []byte) bool {
 
 // ScriptSHA256 is the hex sha256 of the script.
 func ScriptSHA256(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	return platform.SHA256Hex(b)
 }
 
 type deployer struct {
-	call SecretCaller
-	url  string
-	tok  []byte
-	next int
-	log  func(string)
-	out  string // stdout of the stage 3 command
-	// path / done: the remote script and its success marker (B3b)
-	path, done string
+	call   SecretCaller
+	url    string
+	tok    []byte
+	next   int
+	log    func(string)
+	out    string // stdout of the stage 3 command
+	script *deployScript
 }
 
-// rpc posts one JSON-RPC request and returns the checked raw result.
-func (d *deployer) rpc(ctx context.Context, method string, params any, long bool) (json.RawMessage, error) {
+func (d *deployer) sender(ctx context.Context, long bool) rpcSender {
+	return func(body []byte) (platform.RPCReply, error) {
+		return d.call(ctx, d.url, d.tok, body, long)
+	}
+}
+
+// Only server.exec uses the long transport timeout.
+func (d *deployer) tool(ctx context.Context, name string, args map[string]any, out any) error {
 	d.next++
-	env := map[string]any{"jsonrpc": "2.0", "id": d.next, "method": method}
-	if params != nil {
-		env["params"] = params
-	}
-	body, err := json.Marshal(env)
-	if err != nil {
-		return nil, fail(FailParse)
-	}
-	rep, err := d.call(ctx, d.url, d.tok, body, long)
-	if err != nil {
-		return nil, fail(FailTransport)
-	}
-	return parseResult(rep, d.next)
-}
-
-// tool is one tools/call; out receives structuredContent.
-func (d *deployer) tool(ctx context.Context, name string, args map[string]any, out any, long bool) error {
-	raw, err := d.rpc(ctx, "tools/call", map[string]any{"name": name, "arguments": args}, long)
-	if err != nil {
-		return err
-	}
-	sc, err := toolResult(raw)
-	if err != nil {
-		return err
-	}
-	if json.Unmarshal(sc, out) != nil {
-		return fail(FailParse)
-	}
-	return nil
+	return d.sender(ctx, name == "server.exec").tool(d.next, name, args, out)
 }
 
 // preflight is stage 1. read (v2.3.2, discovery): stage 4 reads the result
@@ -438,7 +442,7 @@ func (d *deployer) preflight(ctx context.Context, id int, read bool, logf func(s
 
 func (d *deployer) checkScope(ctx context.Context, id int, read bool) string {
 	var w whoami
-	if err := d.tool(ctx, "meta.whoami", map[string]any{}, &w, false); err != nil {
+	if err := d.tool(ctx, "meta.whoami", nil, &w); err != nil {
 		return "whoami_" + FailClass(err)
 	}
 	if reason := deployScope(w, id); reason != "" {
@@ -451,7 +455,8 @@ func (d *deployer) checkScope(ctx context.Context, id int, read bool) string {
 }
 
 func (d *deployer) checkTools(ctx context.Context, read bool) string {
-	raw, err := d.rpc(ctx, "tools/list", map[string]any{}, false)
+	d.next++
+	raw, err := d.sender(ctx, false).request(d.next, "tools/list", map[string]any{})
 	if err != nil {
 		return "tools_list_" + FailClass(err)
 	}
@@ -502,27 +507,22 @@ func scopeHas(owned []string, want string) bool {
 	return false
 }
 
-// upload is stage 2.
+// Stage 2 writes to the staging path and checks the panel's sha256.
 func (d *deployer) upload(ctx context.Context, id int, script []byte) string {
-	return d.uploadTo(ctx, id, d.path, script)
-}
-
-// uploadTo writes script to path + StageSuffix and checks the panel's sha256.
-func (d *deployer) uploadTo(ctx context.Context, id int, path string, script []byte) string {
+	path := d.script.remote
 	var r struct {
 		Size   int    `json:"size"`
 		SHA256 string `json:"sha256"`
 	}
 	args := map[string]any{"server_id": id, "path": path + StageSuffix, "content": string(script), "encoding": "utf8", "mode": "0700", "create_dirs": true}
-	// Read-side argv (--max-time 15): only server.exec takes the long one.
-	if err := d.tool(ctx, "fs.write", args, &r, false); err != nil {
+	if err := d.tool(ctx, "fs.write", args, &r); err != nil {
 		return "fs_write_" + FailClass(err)
 	}
 	if r.Size != len(script) || r.SHA256 != ScriptSHA256(script) {
 		// Never renamed: best-effort removal of the staging file only.
 		var x execResult
 		_ = d.tool(ctx, "server.exec", map[string]any{"server_id": id, "cmd": "/bin/sh",
-			"args": []string{"-c", "rm -f " + shellQuote(path+StageSuffix)}, "timeout_seconds": 10}, &x, true)
+			"args": []string{"-c", "rm -f " + shellQuote(path+StageSuffix)}, "timeout_seconds": 10}, &x)
 		return "fs_write_" + RejectTransport
 	}
 	return ""
@@ -552,7 +552,7 @@ type execResult struct {
 func (d *deployer) exec(ctx context.Context, id int, cmd string) string {
 	var r execResult
 	args := map[string]any{"server_id": id, "cmd": "/bin/sh", "args": []string{"-c", cmd}, "timeout_seconds": execTimeout}
-	if err := d.tool(ctx, "server.exec", args, &r, true); err != nil {
+	if err := d.tool(ctx, "server.exec", args, &r); err != nil {
 		return "server_exec_" + FailClass(err)
 	}
 	d.out = r.Out
@@ -568,7 +568,7 @@ func (d *deployer) exec(ctx context.Context, id int, cmd string) string {
 		return "remote_exit_10"
 	case r.ExitCode != 0:
 		return "remote_exit_" + strconv.Itoa(r.ExitCode)
-	case !strings.Contains(r.Out, d.done):
+	case !strings.Contains(r.Out, d.script.marker):
 		return "remote_incomplete"
 	}
 	return ""
@@ -679,17 +679,4 @@ func (s DeploySpec) logf(line string) {
 	if s.Log != nil {
 		s.Log(line)
 	}
-}
-
-func (r DeployRequest) stage3() string {
-	if r.Mode == RenewMode {
-		return "stage 3: remote renew finished"
-	}
-	if r.Mode == DiscoverMode {
-		return "stage 3: remote discovery finished (read-only)"
-	}
-	if r.Mode == NodesMode {
-		return "stage 3: remote node operation finished"
-	}
-	return ""
 }

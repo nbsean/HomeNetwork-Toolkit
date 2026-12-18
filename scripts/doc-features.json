@@ -6,5 +6,9 @@
   {"name": "批量保存与中断恢复", "method": "secret_batch", "since": "4.4.1"},
   {"name": "流媒体出口与自动复测", "method": "network_review", "since": "4.5.0"},
   {"name": "单层自建前置与自定义出口组", "method": "intent_set", "since": "4.5.0"},
-  {"name": "分流变更预览与弱网按需恢复", "method": "network_review", "since": "4.6.0"}
+  {"name": "分流变更预览与弱网按需恢复", "method": "network_review", "since": "4.6.0"},
+  {"name": "断流提示与切换后收发核对", "method": "network_review", "since": "4.7.0"},
+  {"name": "IPv6 DNS 查询", "method": "network_review", "since": "4.7.0"},
+  {"name": "VPS 节点变更后的进程与证书核对", "method": "task_start_vps_nodes", "since": "4.7.0"},
+  {"name": "接管设备的有效和暂停授权计数", "method": "access_manage", "since": "4.7.0"}
 ]

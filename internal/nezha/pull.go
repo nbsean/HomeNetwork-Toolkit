@@ -2,8 +2,6 @@ package nezha
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"sort"
 	"strconv"
 	"strings"
@@ -166,39 +164,31 @@ func (c *client) pullOne(ctx context.Context, s PullSpec, prev State, id int, on
 		v.Reason = firstNonEmpty(v.Reason, "fs_read_disabled")
 		return v
 	}
-	var nodes *NodesStatus
-	paired := s.listTarget == id && listed && on && listErr == ""
-	var raw []byte
-	var reason string
-	if paired {
+	var status chan *NodesStatus
+	if s.listTarget == id && listed && on && listErr == "" {
 		// The inventory and permission checks are complete. Reserve a separate
 		// JSON-RPC ID and wait for both validated reads before changing the cache.
 		statusClient := *c
 		c.next++
-		status := make(chan *NodesStatus, 1)
+		status = make(chan *NodesStatus, 1)
 		go func() { status <- statusClient.readStatus(ctx, id) }()
-		raw, reason = c.readExport(ctx, id)
+	}
+	raw, reason := readRemote(ctx, c.tool, id, ExportPath, MaxExportBytes)
+	var nodes *NodesStatus
+	if status != nil {
 		nodes = <-status
-		v.Nodes = old.Nodes
 		if nodes == nil || ctx.Err() != nil {
 			v.Reason = "node_status_unavailable"
 			return v
 		}
-	} else {
-		raw, reason = c.readExport(ctx, id)
-	}
-	statusForExport := func() *NodesStatus {
-		if paired {
-			return nodes
-		}
-		return c.readStatus(ctx, id)
 	}
 	// The remote publisher may be between two atomic writes. An explicit
 	// mismatch must never clear or replace a previously verified pair.
 	match := func(digest string) bool {
-		nodes = statusForExport()
+		if status == nil {
+			nodes = c.readStatus(ctx, id)
+		}
 		if nodes != nil && nodes.ExportSHA != "" && nodes.ExportSHA != digest {
-			v.Nodes = old.Nodes
 			v.Reason = "cache_mismatch"
 			return false
 		}
@@ -252,25 +242,10 @@ func markListed(v VPS, on bool) VPS {
 	return v
 }
 
-// readExport is one fs.read of ExportPath with a transport integrity check.
-func (c *client) readExport(ctx context.Context, id int) ([]byte, string) {
-	var r fsReadResult
-	args := map[string]any{"server_id": id, "path": ExportPath, "length": MaxExportBytes + 1, "encoding": "utf8"}
-	if err := c.tool(ctx, "fs.read", args, &r); err != nil {
-		return nil, "fs_read_" + FailClass(err)
-	}
-	return checkRead(r)
-}
-
 // readStatus (v2.3.0) reads and validates the node status file; nil when
 // absent or invalid.
 func (c *client) readStatus(ctx context.Context, id int) *NodesStatus {
-	var r fsReadResult
-	args := map[string]any{"server_id": id, "path": StatusPath, "length": maxStatusBytes + 1, "encoding": "utf8"}
-	if err := c.tool(ctx, "fs.read", args, &r); err != nil {
-		return nil
-	}
-	raw, reason := checkRead(r)
+	raw, reason := readRemote(ctx, c.tool, id, StatusPath, maxStatusBytes)
 	if reason != "" {
 		return nil
 	}
@@ -287,8 +262,7 @@ func checkRead(r fsReadResult) ([]byte, string) {
 	if r.Truncated || r.Size > MaxExportBytes || len(r.Content) > MaxExportBytes {
 		return nil, "fs_read_" + RejectTooLarge
 	}
-	sum := sha256.Sum256([]byte(r.Content))
-	if r.Encoding != "utf8" || r.Size != len(r.Content) || (r.SHA256 != "" && r.SHA256 != hex.EncodeToString(sum[:])) {
+	if r.Encoding != "utf8" || r.Size != len(r.Content) || (r.SHA256 != "" && r.SHA256 != platform.SHA256Hex([]byte(r.Content))) {
 		return nil, "fs_read_" + RejectTransport
 	}
 	return []byte(r.Content), ""

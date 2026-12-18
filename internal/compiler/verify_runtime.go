@@ -217,12 +217,12 @@ func RecoveryPools(raw []byte) (pools, groups []string) {
 			continue
 		}
 		g := m.groups[i]
-		if streamGroups[name] && g.typ != "fallback" {
+		if mediaKey(name) != "" && g.typ != "fallback" {
 			continue
 		}
 		bound := false
 		for _, member := range g.proxies {
-			if !strings.HasPrefix(member, poolGroupPrefix) && !((streamGroups[name] || strings.HasPrefix(name, exitPrefix)) && (strings.HasPrefix(member, subGroupPrefix) || regionGroupID(member) != "")) {
+			if !strings.HasPrefix(member, poolGroupPrefix) && !((mediaKey(name) != "" || strings.HasPrefix(name, exitPrefix)) && (strings.HasPrefix(member, subGroupPrefix) || regionGroupID(member) != "")) {
 				continue
 			}
 			bound = true
@@ -238,6 +238,10 @@ func RecoveryPools(raw []byte) (pools, groups []string) {
 	return
 }
 
+// RecoveryProbeURL is shared by the ordinary fallback and its targeted
+// checks. A controller-reported URL never supplies a request destination.
+const RecoveryProbeURL = probeURL
+
 func RecoveryDelayPath(group string) string {
 	return "/proxies/" + policy.URLQuote(group) + "/delay?timeout=3500&expected=204&url=" + policy.URLQuote(probeURL)
 }
@@ -249,9 +253,15 @@ func MediaDelayPath(group, member string, site bool) string {
 	if key == "" || member == "" {
 		return ""
 	}
-	url, status := probeURL, "204"
-	if site {
-		url, status = mediaEndpoint(key)
-	}
+	url, status := MediaProbeTarget(group, site)
 	return "/proxies/" + policy.URLQuote(member) + "/delay?timeout=2200&expected=" + policy.URLQuote(status) + "&url=" + policy.URLQuote(url)
+}
+
+// MediaProbeTarget identifies the compiler-owned history to verify after a
+// test. Never issue a request using an arbitrary controller URL.
+func MediaProbeTarget(group string, site bool) (string, string) {
+	if site {
+		return mediaEndpoint(mediaKey(group))
+	}
+	return probeURL, "204"
 }

@@ -107,7 +107,7 @@ func TestVPSDeployDeadlineNoWindDown(t *testing.T) {
 	if d, ok := Deadline("vps_renew"); !ok || d != 300*time.Second {
 		t.Fatalf("vps_deploy deadline %v %v", d, ok)
 	}
-	if w, ok := windDown["vps_renew"]; !ok || w != 0 {
+	if _, w, ok := lookupLimits("vps_renew"); !ok || w != 0 {
 		t.Fatalf("vps_deploy wind-down %v %v", w, ok)
 	}
 	if LockFD != 3 || SecretFD != 4 || SecretArg != "--pat-fd=4" {

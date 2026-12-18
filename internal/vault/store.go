@@ -95,8 +95,7 @@ func LoadWithDigest(dir string, hash bool) (*Store, string, error) {
 	s.Present = true
 	var digest string
 	if hash {
-		sum := sha256.Sum256(b)
-		digest = hex.EncodeToString(sum[:])
+		digest = platform.SHA256Hex(b)
 	}
 	return s, digest, nil
 }

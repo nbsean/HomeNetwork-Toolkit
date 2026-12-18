@@ -26,9 +26,13 @@ func TestParseStatusV2(t *testing.T) {
 		{`"version":2`, `"version":1`},
 		{`"vps_id":7`, `"vps_id":8`},
 		{`"source":"docker"`, `"source":"panel"`},
+		{`"protocol":"vmess"`, `"protocol":"unknown"`},
+		{`"id":"anytls"`, `"id":"vmess"`},
 		{`"actions":["edit","remove"]`, `"actions":["edit","rm -rf"]`},
 		{`"type":"enum"`, `"type":"script"`},
 		{`"key":"transport"`, `"key":"password"`},
+		{`"key":"transport"`, `"key":"method"`},
+		{`"key":"transport"`, `"key":"proto"`},
 		{`"label":{"zh":"节点名"`, `"label":{"zh":"<b>x</b>"`},
 		{`"group":"g0123456789"`, `"group":"../x"`},
 		{`"id":"docker"`, `"id":"podman"`},
@@ -40,5 +44,21 @@ func TestParseStatusV2(t *testing.T) {
 		if _, ok := ParseStatus([]byte(raw), 7); ok {
 			t.Fatalf("accepted with %q", bad.to)
 		}
+	}
+}
+
+func TestStatusFormKeysAndSize(t *testing.T) {
+	for _, key := range []string{"name", "region", "port", "sni", "dest", "host", "path", "transport", "rotate"} {
+		raw := strings.Replace(goodStatus, `"key":"name"`, `"key":"`+key+`"`, 1)
+		if _, ok := ParseStatus([]byte(raw), 7); !ok {
+			t.Errorf("rejected form key %q", key)
+		}
+	}
+	raw := goodStatus + strings.Repeat(" ", (48<<10)-len(goodStatus))
+	if _, ok := ParseStatus([]byte(raw), 7); !ok {
+		t.Fatal("rejected status at 48 KiB")
+	}
+	if _, ok := ParseStatus([]byte(raw+" "), 7); ok {
+		t.Fatal("accepted status over 48 KiB")
 	}
 }

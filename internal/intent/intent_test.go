@@ -474,3 +474,27 @@ func TestGeneralSmartLightGBM(t *testing.T) {
 		t.Fatalf("absent smart_lightgbm must stay absent: %v", r.Doc["general"])
 	}
 }
+
+// Indexing credential types must never turn a wrong-type reference into
+// an untyped one, including the nested listener and panel fields.
+func TestCredentialTypeBindings(t *testing.T) {
+	want := map[string]string{
+		"subscription_ref": vault.TypeURL, "node_ref": vault.TypeNode,
+		"url_ref": vault.TypeURL, "endpoint_ref": vault.TypeEndpoint,
+		"cred_ref": vault.TypeInboundCred, "panel_ref": vault.TypeURL,
+		"pat_ref": vault.TypeToken, "personal_ref": vault.TypeDomainList,
+	}
+	for _, table := range []*schema{&airportSchema, &nodeSchema, &ruleSetSchema, &listenerSchema, &nezhaSchema, &docSchema} {
+		for _, f := range table.fields {
+			if f.k == kRef {
+				if f.a == 0 || int(f.a) >= len(refTypes) || refTypes[f.a] != want[f.key] {
+					t.Fatalf("wrong binding for %s", f.key)
+				}
+				delete(want, f.key)
+			}
+		}
+	}
+	if len(want) != 0 {
+		t.Fatal("missing reference bindings", want)
+	}
+}

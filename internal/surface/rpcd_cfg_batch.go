@@ -18,7 +18,7 @@ func runSecretBatch(p map[string]any) map[string]any {
 	if len(items) == 0 || len(items) > 64 || (rotate != nil && initial != nil) {
 		return cfgErr(codeInvalidParam)
 	}
-	if rotate != nil && !validParams(rotate, cfgInboundMethods["inbound_rotate"].params) {
+	if rotate != nil && !validParams(rotate, rotateParams) {
 		return cfgErr(codeInvalidParam)
 	}
 	return withVault(func(tx *cfgTx) map[string]any {
@@ -61,7 +61,7 @@ func runSecretBatch(p map[string]any) map[string]any {
 			}
 			data, err := intent.Encode(res.Doc, 1)
 			if errors.Is(err, intent.ErrTooLarge) {
-				return cfgValidation(vault.ValidationErrors{{Path: "intent", Code: vault.CodeRange}})
+				return cfgFieldError("intent", vault.CodeRange)
 			}
 			if err != nil {
 				return cfgErr(codeInternal)

@@ -48,7 +48,7 @@ func TestBusinessRouting(t *testing.T) {
 	check("RULE-SET,apple-cn_domain,"+gDirect1st, "RULE-SET,apple-update_domain,"+gCost, "RULE-SET,apple_domain,"+gCost)
 	check("RULE-SET,win-update_domain,"+gCost, "RULE-SET,microsoft_domain,"+gCost)
 	for _, r := range []string{"JP", "HK", "TW"} {
-		name := customTargets["MEDIA_"+r]
+		name := targetGroup("MEDIA_" + r)
 		if i, ok := m.gidx[name]; !ok || m.groups[i].proxies[1] != gStream {
 			t.Fatal(name)
 		}
@@ -260,11 +260,12 @@ func TestSourcePolicyAndManualDNS(t *testing.T) {
 	if m.ruleSets["sk_reject"] != "" || m.ruleSets["ads_domain"] == "" {
 		t.Fatal("default blocking")
 	}
-	for k, v := range sukka {
+	for _, v := range sukka {
+		k := v.name
 		if k == "sk_reject" {
 			continue
 		}
-		if m.ruleSets[k] != v[0] || strings.Count(raw, sukkaBase+v[1]+".txt") != 1 {
+		if m.ruleSets[k] != v.behavior || strings.Count(raw, sukkaBase+v.path+".txt") != 1 {
 			t.Fatal(k)
 		}
 	}
@@ -307,7 +308,10 @@ func TestBusinessSharedSources(t *testing.T) {
 		} else if name == "sk_reject" {
 			target = "REJECT"
 		}
-		spec := sukka[name]
+		spec, found := sukka.lookup(name)
+		if !found {
+			t.Fatal(name)
+		}
 		url := sukkaBase + spec[1] + ".txt"
 		set := map[string]any{"id": "manual", "behavior": spec[0], "format": "text", "url": url, "interval_s": 43200}
 		r := map[string]any{"type": "RULE-SET", "value": "manual", "target": target, "priority": "extra"}

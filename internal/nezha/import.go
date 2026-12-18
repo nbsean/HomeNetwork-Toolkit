@@ -1,11 +1,10 @@
 package nezha
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"slices"
 	"strconv"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
@@ -17,8 +16,7 @@ import (
 // NodeID is the deterministic self_node id and vault ref of one exported
 // node: "nz" + the first 10 hex digits of sha256("<vps_id>/<name>").
 func NodeID(vpsID int, name string) string {
-	sum := sha256.Sum256([]byte(strconv.Itoa(vpsID) + "/" + name))
-	return "nz" + hex.EncodeToString(sum[:])[:10]
+	return "nz" + platform.SHA256Hex([]byte(strconv.Itoa(vpsID) + "/" + name))[:10]
 }
 
 // Planned is one node to import.

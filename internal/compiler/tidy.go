@@ -148,12 +148,12 @@ func tidyRules(pl *TidyPlan, in TidyInput) {
 	// GeoSite categories needed: GEOSITE rules and built-in rule sets.
 	var want []string
 	for _, t := range tagged {
-		f := strings.Split(t.text, ",")
+		kind, payload, _, ok := ruleFields(t.text)
 		switch {
-		case f[0] == "GEOSITE" && len(f) > 2:
-			want = append(want, f[1])
-		case f[0] == "RULE-SET" && len(f) > 2:
-			if src, ok := providerSource(f[1]); ok && strings.HasPrefix(src[1], "geosite/") {
+		case kind == "GEOSITE" && ok:
+			want = append(want, payload)
+		case kind == "RULE-SET" && ok:
+			if src, ok := providerSource(payload); ok && strings.HasPrefix(src[1], "geosite/") {
 				want = append(want, strings.TrimPrefix(src[1], "geosite/"))
 			}
 		}
@@ -199,27 +199,35 @@ func tidyRules(pl *TidyPlan, in TidyInput) {
 	}
 }
 
+func domainKind(kind string) byte {
+	switch kind {
+	case "DOMAIN":
+		return 'f'
+	case "DOMAIN-SUFFIX":
+		return 's'
+	case "DOMAIN-KEYWORD":
+		return 'k'
+	}
+	return 0
+}
+
 func effRule(text string, ci int, geo map[string][]domainMatcher, sets map[string][]byte) tidyRule {
-	f := strings.Split(text, ",")
+	kind, payload, _, ok := ruleFields(text)
 	r := tidyRule{text: text, ci: ci, target: ruleTarget(text), typ: "OTHER"}
 	noResolve := strings.HasSuffix(text, ",no-resolve")
-	switch {
-	case len(f) < 3:
-	case !noResolve && (f[0] == "IP-CIDR" || f[0] == "IP-CIDR6" || f[0] == "GEOIP" || f[0] == "IP-ASN"):
+	switch k := domainKind(kind); {
+	case !ok:
+	case !noResolve && (kind == "IP-CIDR" || kind == "IP-CIDR6" || kind == "GEOIP" || kind == "IP-ASN"):
 		// a resolving IP rule can capture a domain after its lookup
 		r.typ, r.unknown = "SET", true
-	case f[0] == "DOMAIN":
-		r.typ, r.ms = "SET", []domainMatcher{{'f', f[1]}}
-	case f[0] == "DOMAIN-SUFFIX":
-		r.typ, r.ms = "SET", []domainMatcher{{'s', f[1]}}
-	case f[0] == "DOMAIN-KEYWORD":
-		r.typ, r.ms = "SET", []domainMatcher{{'k', f[1]}}
-	case f[0] == "GEOSITE":
-		ms, ok := geo[strings.ToLower(f[1])]
+	case k != 0:
+		r.typ, r.ms = "SET", []domainMatcher{{k, payload}}
+	case kind == "GEOSITE":
+		ms, ok := geo[strings.ToLower(payload)]
 		r.typ, r.ms, r.unknown = "SET", ms, !ok
-	case f[0] == "RULE-SET":
+	case kind == "RULE-SET":
 		r.typ = "SET"
-		if src, ok := providerSource(f[1]); ok {
+		if src, ok := providerSource(payload); ok {
 			if !strings.HasPrefix(src[1], "geosite/") {
 				r.typ = "OTHER" // built-in ip sets are no-resolve
 				if !noResolve {
@@ -229,7 +237,7 @@ func effRule(text string, ci int, geo map[string][]domainMatcher, sets map[strin
 			}
 			ms, ok := geo[strings.TrimPrefix(src[1], "geosite/")]
 			r.ms, r.unknown = ms, !ok
-		} else if b, ok := sets[f[1]]; ok {
+		} else if b, ok := sets[payload]; ok {
 			r.ms, r.opaque = setMatchers(b)
 		} else {
 			r.unknown = true
@@ -243,29 +251,28 @@ func effRule(text string, ci int, geo map[string][]domainMatcher, sets map[strin
 // suffix, "x" full); other lines are ignored (they cannot match a domain
 // rule's space). yaml payload items are unquoted the same way.
 func setMatchers(b []byte) (out []domainMatcher, opaque bool) {
-	for _, ln := range strings.Split(string(b), "\n") {
+	for ln := range strings.Lines(string(b)) {
 		ln = strings.TrimSpace(ln)
 		ln = strings.Trim(strings.TrimPrefix(ln, "- "), `"'`)
 		if ln == "" || ln[0] == '#' || strings.HasSuffix(ln, ":") {
 			continue
 		}
-		f := strings.Split(ln, ",")
-		switch {
-		case len(f) >= 2 && f[0] == "DOMAIN":
-			out = append(out, domainMatcher{'f', strings.ToLower(f[1])})
-		case len(f) >= 2 && f[0] == "DOMAIN-SUFFIX":
-			out = append(out, domainMatcher{'s', strings.ToLower(f[1])})
-		case len(f) >= 2 && f[0] == "DOMAIN-KEYWORD":
-			out = append(out, domainMatcher{'k', strings.ToLower(f[1])})
-		case len(f) >= 2 && f[0] == "DOMAIN-REGEX":
-			out = append(out, domainMatcher{'?', strings.Join(f[1:], ",")})
-		case len(f) >= 2 && f[0] == "DOMAIN-WILDCARD":
-			out = append(out, domainMatcher{'w', strings.ToLower(f[1])})
-		case len(f) >= 2 && (strings.HasPrefix(f[0], "DOMAIN-") || f[0] == "GEOSITE" || f[0] == "AND" || f[0] == "OR" || f[0] == "NOT" || f[0] == "SUB-RULE"):
-			opaque = true // regex / wildcard / logic: may capture more
-		case len(f) >= 2 && (f[0] == "IP-CIDR" || f[0] == "IP-CIDR6" || f[0] == "GEOIP" || f[0] == "IP-ASN" || f[0] == "IP-SUFFIX"):
-			opaque = opaque || len(f) < 3 || f[len(f)-1] != "no-resolve" // resolving IP line
-		case len(f) >= 2 && strings.Contains(f[0], "-"):
+		// Keep the entire regex payload (including commas). Other matchers
+		// use only the first value. No split slice per cache line.
+		kind, tail, hasValue := strings.Cut(ln, ",")
+		value, _, hasFlag := strings.Cut(tail, ",")
+		switch k := domainKind(kind); {
+		case hasValue && k != 0:
+			out = append(out, domainMatcher{k, strings.ToLower(value)})
+		case hasValue && kind == "DOMAIN-REGEX":
+			out = append(out, domainMatcher{'?', tail})
+		case hasValue && kind == "DOMAIN-WILDCARD":
+			out = append(out, domainMatcher{'w', strings.ToLower(value)})
+		case hasValue && (strings.HasPrefix(kind, "DOMAIN-") || kind == "GEOSITE" || kind == "AND" || kind == "OR" || kind == "NOT" || kind == "SUB-RULE"):
+			opaque = true
+		case hasValue && (kind == "IP-CIDR" || kind == "IP-CIDR6" || kind == "GEOIP" || kind == "IP-ASN" || kind == "IP-SUFFIX"):
+			opaque = opaque || !hasFlag || !strings.HasSuffix(tail, ",no-resolve")
+		case hasValue && strings.Contains(kind, "-"):
 		case strings.HasPrefix(ln, "+.") || strings.HasPrefix(ln, "."):
 			out = append(out, domainMatcher{'s', strings.ToLower(strings.TrimLeft(ln, "+."))})
 		case !strings.ContainsAny(ln, " ,/:"):
@@ -324,11 +331,11 @@ func coveredLater(r tidyRule, later []tidyRule, removed map[int]bool) (bool, str
 }
 
 func ruleName(s tidyRule) string {
-	f := strings.Split(s.text, ",")
+	kind, payload, _, _ := ruleFields(s.text)
 	if s.ci >= 0 {
-		return "custom:" + f[0] + "," + f[1]
+		return "custom:" + kind + "," + payload
 	}
-	return "builtin:" + f[0] + "," + f[1]
+	return "builtin:" + kind + "," + payload
 }
 
 // coverage of matcher x by ms: full = every domain x matches is matched;

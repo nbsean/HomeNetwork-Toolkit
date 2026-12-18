@@ -7,10 +7,21 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/bin" "$work/assets" "$work/tmp"
 export TMPDIR="$work/tmp" FIXTURE="$work"
-# Redirect installed payload paths in this fixture only. Invoke the disk stub
+# Isolate payload, package hooks and config even on a provisioned router.
+# Simulate interruption only in the child installer. Invoke the disk stub
 # explicitly because some BusyBox shells prefer built-in applets over PATH.
 # shellcheck disable=SC2016
 sed -e 's|"${member#.}"|"$FIXTURE/root${member#.}"|' \
+    -e 's|installed="/usr/lib/opkg/|installed="$FIXTURE/root/usr/lib/opkg/|' \
+    -e 's|"/\$f"|"$FIXTURE/root/$f"|g' \
+    -e 's|"/\$file"|"$FIXTURE/root/$file"|g' \
+    -e 's|(cd / && sha256sum|(cd "$FIXTURE/root" \&\& sha256sum|g' \
+    -e 's|-C / "\$@"|-C "$FIXTURE/root" "$@"|' \
+    -e 's|-s /etc/homenet/access.json|-s "$FIXTURE/root/etc/homenet/access.json"|' \
+    -e '/^record_phase checking-files$/a\
+if [ "$MODE" = stop_files ]; then exit 93; fi' \
+    -e '/^record_phase checking-services$/a\
+if [ "$MODE" = stop_services ]; then exit 93; fi' \
     -e 's|df -k "\$mount"|"$FIXTURE/bin/df" -k "$mount"|' "$installer" > "$work/install"
 installer="$work/install"
 mkdir -p "$work/root/etc/config" "$work/root/usr/libexec/rpcd" "$work/data/usr/libexec/rpcd" "$work/data/etc/config"
@@ -67,11 +78,11 @@ case "$1" in
   --noaction) [ "$2" = install ]; [ "$MODE" != blocked ] ;;
   status)
     if [ "$2" = homenet-access ] && [ "$MODE" = upgrade ];then echo 'Status: install user installed';fi
-    if grep -qx installed "$FIXTURE/events";then echo 'Version: 9.8.7-1';exit 0;fi
+    if grep -qx installed "$FIXTURE/events";then echo 'Version: 9.8.7-1';if [ "$2" != homenet-access ];then echo 'Status: install user installed';fi;exit 0;fi
     case "$MODE" in
       newer) echo 'Version: 9.8.7-2' ;;
       upgrade) echo 'Version: 9.8.6-1' ;;
-      local_ok|local_hash|local_bytes|protected|after_backup|oldbad|installfail|same|stale|badlink) echo 'Version: 9.8.7-1' ;;
+      local_ok|local_hash|local_bytes|protected|stop_files|stop_services|after_backup|oldbad|installfail|same|stale|badlink) echo 'Version: 9.8.7-1' ;;
     esac ;;
   install)
     shift
@@ -136,7 +147,7 @@ if [ "$MODE" = oldbad ];then case "$out" in */homenet-recovery.*/*.ipk) echo bro
 if [ "$MODE" = corrupt ] && [ "$name" = homenet-web_9.8.7-1_all.ipk ]; then echo broken >> "$out"; fi
 EOF
 chmod +x "$work/bin/"curl "$work/bin/"uci "$work/bin/"opkg
-for MODE in direct direct_retry fallback unavailable corrupt partial partial_timeout partial_fallback partial_offline manual environment access upgrade minimal blocked duplicate missing damaged local_ok local_hash local_bytes protected oldbad installfail same stale newer skipped badlink tight after_backup; do
+for MODE in direct direct_retry fallback unavailable corrupt partial partial_timeout partial_fallback partial_offline manual environment access upgrade minimal blocked duplicate missing damaged local_ok local_hash local_bytes protected oldbad installfail same stale newer skipped badlink tight after_backup stop_files stop_services; do
   export MODE
   cp "$work"/data/usr/homenet* "$work/data/usr/luci-app-homenet" "$work/root/usr/"
   target=/usr/bin/homenet
@@ -153,13 +164,14 @@ for MODE in direct direct_retry fallback unavailable corrupt partial partial_tim
       if [ "$MODE" = local_hash ];then echo changed >>"$work/$MODE/local/sha256sums";fi
       if [ "$MODE" = local_bytes ];then echo changed >>"$work/$MODE/local/homenet_9.8.7-1_x86_64.ipk";fi
       sh "$installer" --protect "$work/$MODE" --previous "$work/$MODE/local" "${pin%% *}" ;;
-    protected|oldbad|installfail|after_backup) mkdir "$work/$MODE"; sh "$installer" --protect "$work/$MODE" ;;
+    protected|oldbad|installfail|after_backup|stop_files|stop_services) mkdir "$work/$MODE"; sh "$installer" --protect "$work/$MODE" ;;
     access|duplicate|missing|damaged) sh "$installer" --with-access ;;
     minimal) sh "$installer" --no-luci --with-access ;;
     manual) sh "$installer" --proxy openclash ;;
     environment) HTTPS_PROXY=http://127.0.0.1:7890 sh "$installer" ;;
     *) sh "$installer" ;;
   esac > "$work/log" 2>&1 || status=$?
+  if [ "$MODE" = stop_files ];then cp "$work/log" "$work/stop_files.log";fi
   [ -z "$(ls -A "$TMPDIR")" ]
   if grep -q fixture-password "$work/log"; then exit 1; fi
   case "$MODE" in
@@ -186,13 +198,18 @@ for MODE in direct direct_retry fallback unavailable corrupt partial partial_tim
       grep -q 'remains disabled' "$work/log"
       grep -qx 'direct homenet-access_9.8.7-1_x86_64.ipk' "$work/events"
       if [ "$MODE" = minimal ]; then ! grep -q luci-app "$work/events"; fi ;;
+    stop_files|stop_services)
+      [ "$status" = 93 ]
+      grep -qx installed "$work/events"
+      (cd "$work/$MODE"/homenet-recovery.* && grep -qx "checking-${MODE#stop_}" phase &&
+        test -s config.tgz && sha256sum -c sha256sums >/dev/null) ;;
     protected|local_ok)
       [ "$status" = 0 ]
       grep -qx installed "$work/events"
-      (cd "$work/$MODE"/homenet-recovery.* && test -f RECOVER.txt && sha256sum -c sha256sums >/dev/null) ;;
+      (cd "$work/$MODE"/homenet-recovery.* && grep -qx verified phase && test -f RECOVER.txt && sha256sum -c sha256sums >/dev/null) ;;
     oldbad|local_hash|local_bytes) [ "$status" != 0 ]; ! grep -q 'installed' "$work/events" ;;
     installfail) [ "$status" != 0 ]; grep -qx failed-install "$work/events"
-      (cd "$work/$MODE"/homenet-recovery.* && test -f RECOVER.txt && sha256sum -c sha256sums >/dev/null) ;;
+      (cd "$work/$MODE"/homenet-recovery.* && grep -qx installing phase && test -f RECOVER.txt && sha256sum -c sha256sums >/dev/null) ;;
     direct|direct_retry|fallback|partial|partial_timeout|partial_fallback|manual|environment) [ "$status" = 0 ]; grep -qx installed "$work/events" ;;
     *) [ "$status" != 0 ]; if grep -qx installed "$work/events"; then exit 1; fi ;;
   esac
@@ -209,3 +226,59 @@ for MODE in direct direct_retry fallback unavailable corrupt partial partial_tim
   esac
   echo "$MODE passed"
 done
+
+# Preserve the digest received on the original run. Even a valid marker
+# cannot authorize a different target, changed config or damaged old IPK.
+set -- "$work"/stop_files/homenet-recovery.*
+dir=$1
+pin=$(sed -n 's/^Resume SHA256: //p' "$work/stop_files.log")
+[ "${#pin}" = 64 ]
+MODE=resume
+export MODE
+: > "$work/events"
+echo installed >> "$work/events"
+resume() {
+  sh "$installer" --version v9.8.7 --resume "$dir" "$pin" "$@" > "$work/log" 2>&1
+}
+expect_refusal() {
+  if resume "$@";then echo "unexpected resume success";exit 1;fi
+  [ "$(grep -c '^installed$' "$work/events")" = 1 ]
+}
+echo verified > "$dir/phase"
+expect_refusal --no-luci
+forward=$(sha256sum "$work/assets/sha256sums")
+expect_refusal --forward "${forward%% *}"
+expect_refusal --forward "$pin"
+expect_refusal --protect "$work"
+expect_refusal --resume "$dir" "$pin"
+pin0=$pin
+pin=0000000000000000000000000000000000000000000000000000000000000000
+expect_refusal
+pin=$pin0
+echo changed > "$work/root/etc/config/homenet_web"
+expect_refusal
+echo customized > "$work/root/etc/config/homenet_web"
+chmod 755 "$dir"
+expect_refusal
+chmod 700 "$dir"
+mv "$dir/target.sha256" "$dir/hidden"
+ln -s hidden "$dir/target.sha256"
+expect_refusal
+rm "$dir/target.sha256"
+mv "$dir/hidden" "$dir/target.sha256"
+# No phase file after an interrupted write. A second interruption during
+# resume must leave the original recovery set usable.
+rm "$dir/phase"
+MODE=stop_services
+resume && exit 1 || [ "$?" = 93 ]
+grep -qx checking-services "$dir/phase"
+MODE=resume
+resume
+grep -qx verified "$dir/phase"
+[ "$(grep -c '^installed$' "$work/events")" = 1 ]
+: > "$work/events"
+resume
+grep -qx installed "$work/events"
+echo damaged >> "$dir/homenet_9.8.7-1_x86_64.ipk"
+expect_refusal
+echo 'resume passed'

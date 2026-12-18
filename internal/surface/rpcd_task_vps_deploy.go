@@ -3,7 +3,6 @@ package surface
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"slices"
@@ -35,19 +34,19 @@ const (
 // vpsDiscoverParams (v2.2.0, task_start_vps_discover, admin): vps_id
 // (whitelisted, else E_NOT_FOUND), region (every discovered node's region),
 // deploy_pat (one-time: the discovery needs fs.write + server.exec).
-var vpsDiscoverParams = map[string]paramSpec{
-	"vps_id": {kindInt, true}, "region": {kindString, true}, "deploy_pat": {kindString, true},
+var vpsDiscoverParams = []paramSpec{
+	{"vps_id", kindInt, true}, {"region", kindString, true}, {"deploy_pat", kindString, true},
 }
 
 // vpsNodesParams (v2.3.0, task_start_vps_nodes, admin): vps_id (whitelisted),
 // action (node-manager action), options (object of string values, the closed
 // per-action set of nezha.nodeActions), deploy_pat.
-var vpsNodesParams = map[string]paramSpec{
-	"vps_id": {kindInt, true}, "action": {kindString, true}, "options": {kindObject, false}, "deploy_pat": {kindString, true},
+var vpsNodesParams = []paramSpec{
+	{"vps_id", kindInt, true}, {"action", kindString, true}, {"options", kindObject, false}, {"deploy_pat", kindString, true},
 }
 
-var vpsRenewParams = map[string]paramSpec{
-	"vps_id": {kindInt, true}, "host": {kindString, false}, "force": {kindBool, false}, "deploy_pat": {kindString, true},
+var vpsRenewParams = []paramSpec{
+	{"vps_id", kindInt, true}, {"host", kindString, false}, {"force", kindBool, false}, {"deploy_pat", kindString, true},
 }
 
 func addVPSSignatures(sig map[string]any) {
@@ -88,18 +87,8 @@ func callVPSTask(method string) int {
 		return emitBusiness(method, codeInternal, "self_exe_unresolved")
 	}
 	action := vpsActionOf(req.Mode)
-	rec, err := task.Start(task.StartSpec{Dir: platform.TaskRunDir(), Action: action, Params: req.Params(),
-		Exe: exe, Env: os.Environ(), Secret: pat})
-	switch {
-	case errors.Is(err, task.ErrBusy):
-		return emitBusiness(method, codeBusy, "task_busy")
-	case err != nil:
-		return emitBusiness(method, codeInternal, "task_start_failed")
-	}
-	return writeJSON(map[string]any{
-		"ok": true, "schema_version": policy.SchemaVersion, "method": method,
-		"task_id": rec.TaskID, "action": action, "state": string(rec.State), "accepted_at": rec.AcceptedAt,
-	})
+	return submitTask(method, task.StartSpec{Dir: platform.TaskRunDir(), Action: action, Params: req.Params(),
+		Exe: exe, Env: os.Environ(), Secret: pat}, "")
 }
 
 // parseVPSTask applies the typed whitelist of method. ok=false is
@@ -124,17 +113,14 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 		}
 		vals[k] = x
 	}
-	if s, has := vals[rpcSessionKey]; has {
-		if _, isStr := s.(string); !isStr {
-			return nezha.DeployRequest{}, nil, "", false
-		}
-		delete(vals, rpcSessionKey)
+	if !stripParamSession(vals) {
+		return nezha.DeployRequest{}, nil, "", false
 	}
 	if len(patRaw) < 2 || patRaw[0] != '"' || patRaw[len(patRaw)-1] != '"' {
 		return nezha.DeployRequest{}, nil, "", false
 	}
 	vals["deploy_pat"] = ""
-	var spec map[string]paramSpec
+	var spec []paramSpec
 	switch method {
 	case vpsRenewMethod:
 		spec = vpsRenewParams
@@ -145,15 +131,8 @@ func parseVPSTask(method string, raw []byte) (nezha.DeployRequest, []byte, strin
 	default:
 		return nezha.DeployRequest{}, nil, "", false
 	}
-	for k, v := range vals {
-		if ps, known := spec[k]; !known || !kindOK(ps.kind, v) {
-			return nezha.DeployRequest{}, nil, "", false
-		}
-	}
-	for k, ps := range spec {
-		if _, has := vals[k]; ps.required && !has {
-			return nezha.DeployRequest{}, nil, "", false
-		}
+	if !validParams(vals, spec) {
+		return nezha.DeployRequest{}, nil, "", false
 	}
 	str := func(k string) string { s, _ := vals[k].(string); return s }
 	num := func(k string) int {
@@ -257,10 +236,9 @@ func vpsDeployWhitelisted(id int) string {
 	return ""
 }
 
-// emitVPSValidation is the closed E_VALIDATION envelope (path + code only).
+// Task errors include the task schema and method as well as the field.
 func emitVPSFieldError(method, path, code string) int {
-	return writeJSON(map[string]any{
-		"ok": false, "schema_version": policy.SchemaVersion, "method": method,
-		"code": codeValidation, "errors": []vault.FieldError{{Path: path, Code: code}},
-	})
+	out := cfgFieldError(path, code)
+	out["schema_version"], out["method"] = policy.SchemaVersion, method
+	return writeJSON(out)
 }

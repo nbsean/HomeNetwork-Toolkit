@@ -24,7 +24,7 @@ const NOW = '2026-01-01T00:00:00Z';
 const GEN = 'g4-20260101T000000Z-0000000a';
 const SUB = 'airports'; // intent.json data-layer key (v2.1 schema)
 const CAPS = { acme: true, ca_fingerprint: true, ca_fingerprint_protocols: ['anytls', 'vless-ws-tls'], network_preset: true,
-  probe_scope: true, smart_toggle: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, service_routes: true, fast_recovery:true, dns_evidence:true, rule_switches:true,media_exits:true,path_groups:true,business_rules:true, layered_rules:true, network_review:true, rule_inspection: true, inbound_quick: true, wg_native: true, sub_update: true, vps_discover: true, vps_nodes: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
+  probe_scope: true, smart_toggle: true, web_config: true, adopt: true, rule_sets: true, data_refresh: true, smart_lightgbm: true, rule_sets_inline: true, via_auto: true, service_routes: true, fast_recovery:true, dns_evidence:true, dns_aaaa:true,recovery_traffic:true, rule_switches:true,media_exits:true,path_groups:true,business_rules:true, layered_rules:true, network_review:true, rule_inspection: true, inbound_quick: true, wg_native: true, sub_update: true, vps_discover: true, vps_nodes: true, vps_protocols: ['hysteria2', 'vless-reality', 'vless-ws-tls'] };
 // intent_get enums: the backend's closed value tables (subset used by the console forms)
 const ENUMS = { find_process_mode: ['off', 'strict', 'always'], geodata_loader: ['memconservative', 'standard'],
   rule_profile: ['standard', 'no_adblock', 'minimal'], listener_modes: ['local', 'public'],
@@ -421,14 +421,14 @@ function homenet(method, p) {
     case 'dns_reconnect':return env(method,{closed:1,complete:true});
     case 'network_review':
       if(scn.smartPool&&!p.query)return env(method,{health:{pins:{NETFLIX:scn.stalePin?'stale':undefined,YOUTUBE:'fixed'},media:{NETFLIX:['pool:p2','SMART'],YOUTUBE:['pool:p1','SMART']},pool_health:{p2:true},pool_at:{p2:1767225884},nodes:{n2:{alive:false,at:1767225600}}}});
-      if(scn.lowReview&&!p.query)return env(method,{health:{low_memory:true}});
+      if(scn.lowReview&&(!p.query||p.query==='recovery:'))return env(method,{health:{low_memory:true}});
       if(p.query?.startsWith('service:')){
         const result=scn.siteReplies?.shift();
         if(result==='busy')return biz(method,'E_BUSY');
         return env(method,result||{http:204,ms:126});
       }
       if(p.dns_probe){const group=p.query==='video.example.org'?'YOUTUBE':'AI';return env(method,{dns:{result:'resolved',stale_group:group,reused:true,path:{group,exit:'policy'}}});}
-      return env(method,p.query?{state:'pending',stage:'ready',active:{kind:'DOMAIN',target:'DIRECT'},preview:{kind:'DOMAIN',index:1,target:'AI',dns:'AI',partial:true},live:{hits:0}}:{health:{switches:scn.streamSwitch?{YOUTUBE:{to:'pool:p2',from:'sub:s1:JP',at:1796622000,previous:1796621914,recheck:'site'}}:{},media:{YOUTUBE:scn.streamSwitch?['pool:p2','node:n2']:['PROXY','pool:p1','node:n1'],NETFLIX:['PROXY','sub:s1','SMART'],STREAM:['LOW_COST','pool:p2','node:n2']},groups:{p1:'fixture-pool'},nodes:{n1:{alive:true,delay:62},n2:{alive:false,failures:3,front:true}},selected:{p1:'n1'}}});
+      return env(method,p.query&&p.query!=='recovery:'?{state:'pending',stage:'ready',active:{kind:'DOMAIN',target:'DIRECT'},preview:{kind:'DOMAIN',index:1,target:'AI',dns:'AI',partial:true},live:{hits:0}}:{health:{recovery_state:scn.streamSwitch?'applied':'pending',traffic:scn.streamSwitch&&p.query==='recovery:'?{YOUTUBE:'both'}:{},switches:scn.streamSwitch?{YOUTUBE:{to:'pool:p2',from:'sub:s1:JP',at:1796622000,previous:1796621914,recheck:'site'}}:{},media:{YOUTUBE:scn.streamSwitch?['pool:p2','node:n2']:['PROXY','pool:p1','node:n1'],NETFLIX:['PROXY','sub:s1','SMART'],STREAM:['LOW_COST','pool:p2','node:n2']},groups:{p1:'fixture-pool'},nodes:{n1:{alive:true,delay:62},n2:{alive:false,failures:3,front:true}},selected:{p1:'n1'}}});
     case 'access_manage': {
       const q=p.request;
       if (!scn.wgDemo) return biz(method,'E_VALIDATION');

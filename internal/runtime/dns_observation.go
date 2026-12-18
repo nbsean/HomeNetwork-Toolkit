@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 )
@@ -16,7 +17,6 @@ import (
 type dnsCounter struct {
 	up, down     uint64
 	path         dnsPath
-	fallback     bool
 	via          string
 	front, start string
 }
@@ -28,16 +28,39 @@ type dnsPath struct {
 	Node     string `json:"node,omitempty"`
 }
 
-func dnsCounters(idx *compiler.ReviewIndex, raw []byte) map[string]dnsCounter {
-	var b struct {
-		DownloadTotal *uint64
-		Connections   []struct {
-			ID, Start        string
-			Metadata         struct{ Type, Network, DestinationIP, DestinationPort string }
-			Chains           []string
-			Upload, Download uint64
+// Both diagnostics and DNS observations translate a nonempty inner-to-outer
+// chain the same way. Only identifiers in the compiled index may leave it.
+func redactedPath(idx *compiler.ReviewIndex, chain []string) dnsPath {
+	p := dnsPath{Exit: "policy"}
+	if chain[0] == "DIRECT" {
+		p.Exit = "direct"
+	}
+	for _, name := range chain {
+		if id := idx.Targets[name]; id != "" {
+			p.Group = id
+		}
+		if id := idx.Pools[name]; id != "" {
+			p.Pool = id
+		}
+		if id := idx.Nodes[name]; id != "" {
+			p.Node = id
 		}
 	}
+	return p
+}
+
+type connectionTable struct {
+	DownloadTotal *uint64
+	Connections   []struct {
+		ID, Start        string
+		Metadata         struct{ Type, Network, DestinationIP, DestinationPort string }
+		Chains           []string
+		Upload, Download uint64
+	}
+}
+
+func dnsCounters(idx *compiler.ReviewIndex, raw []byte) map[string]dnsCounter {
+	var b connectionTable
 	if len(raw) > 2<<20 || json.Unmarshal(raw, &b) != nil || b.Connections == nil && b.DownloadTotal == nil {
 		return nil
 	}
@@ -52,26 +75,11 @@ func dnsCounters(idx *compiler.ReviewIndex, raw []byte) map[string]dnsCounter {
 		default:
 			continue
 		}
-		p := dnsPath{Exit: "policy"}
-		if x.Chains[0] == "DIRECT" {
-			p.Exit = "direct"
-		}
-		fallback := len(x.Chains) >= 3 && idx.Targets[x.Chains[len(x.Chains)-2]] == "PROXY"
-		for _, s := range x.Chains {
-			if id := idx.Targets[s]; id != "" {
-				p.Group = id
-			}
-			if id := idx.Pools[s]; id != "" {
-				p.Pool = id
-			}
-			if id := idx.Nodes[s]; id != "" {
-				p.Node = id
-			}
-		}
+		p := redactedPath(idx, x.Chains)
 		outer := idx.Targets[x.Chains[len(x.Chains)-1]]
-		fallback = fallback && outer == p.Group && (outer == "AI" || outer == "HQ_IP") && x.Chains[0] != "REJECT" && x.Chains[0] != "DIRECT"
-		p.Fallback = fallback
-		c := dnsCounter{up: x.Upload, down: x.Download, path: p, fallback: fallback}
+		p.Fallback = len(x.Chains) >= 3 && idx.Targets[x.Chains[len(x.Chains)-2]] == "PROXY" &&
+			outer == p.Group && sensitiveTarget(outer) && x.Chains[0] != "REJECT" && x.Chains[0] != "DIRECT"
+		c := dnsCounter{up: x.Upload, down: x.Download, path: p}
 		if len(x.Chains) >= 2 && p.Node != "" {
 			c.front, c.start = idx.Fronts[x.Chains[0]], x.Start
 		}
@@ -89,7 +97,16 @@ func dnsCounters(idx *compiler.ReviewIndex, raw []byte) map[string]dnsCounter {
 // ProbeDNS is explicitly requested. Ignore stale connections, idle pools,
 // one-way handshakes, failed answers and ambiguous simultaneous paths.
 func ProbeDNS(idx compiler.ReviewIndex, q string, get func(string) []byte) map[string]any {
-	before := dnsCounters(&idx, get("/connections"))
+	return ProbeDNSFamily(idx, q, false, get)
+}
+
+// Only the address family is selectable. Never interpolate a DNS type or
+// arbitrary resolver supplied by a client into the controller URL.
+func DNSAnswer(q string, v6 bool, get func(string) []byte) string {
+	rr, code := "A", 1
+	if v6 {
+		rr, code = "AAAA", 28
+	}
 	var answer struct {
 		Status *int
 		Answer []struct {
@@ -97,20 +114,26 @@ func ProbeDNS(idx compiler.ReviewIndex, q string, get func(string) []byte) map[s
 			Data string
 		}
 	}
-	res := map[string]any{"result": "unknown"}
-	raw := get("/dns/query?name=" + q + "&type=A")
+	raw := get("/dns/query?name=" + q + "&type=" + rr)
 	if len(raw) > 65536 || json.Unmarshal(raw, &answer) != nil || answer.Status == nil {
-		return res
+		return "unknown"
 	}
-	res["result"] = "no_answer"
-	if *answer.Status != 0 {
-		return res
-	}
-	for _, a := range answer.Answer {
-		if ip, e := netip.ParseAddr(a.Data); e == nil && ip.Is4() && a.Type == 1 {
-			res["result"] = "resolved"
-			break
+	if *answer.Status == 0 {
+		for _, a := range answer.Answer {
+			if ip, e := netip.ParseAddr(a.Data); e == nil && a.Type == code && ip.Is6() == v6 && !ip.Is4In6() && ip.Zone() == "" {
+				return "resolved"
+			}
 		}
+	}
+	return "no_answer"
+}
+
+// Snapshot the same counters on both sides of a single, opt-in query.
+func ProbeDNSFamily(idx compiler.ReviewIndex, q string, v6 bool, get func(string) []byte) map[string]any {
+	before := dnsCounters(&idx, get("/connections"))
+	res := map[string]any{"result": DNSAnswer(q, v6, get)}
+	if res["result"] == "unknown" {
+		return res
 	}
 	if before == nil {
 		res["incomplete"] = true
@@ -143,7 +166,7 @@ func ProbeDNS(idx compiler.ReviewIndex, q string, get func(string) []byte) map[s
 		res["reused"] = reused
 		res["path"] = chosen.path
 	}
-	if (chosen.fallback || chosen.via != "") && chosen.stale(currentExit(&idx, chosen.path.Group, get)) {
+	if (chosen.path.Fallback || chosen.via != "") && chosen.stale(currentExit(&idx, chosen.path.Group, get)) {
 		res["stale_group"] = chosen.path.Group
 	}
 	return res
@@ -153,12 +176,12 @@ func knownMediaExit(idx *compiler.ReviewIndex, name string) bool {
 	return idx.Pools[name] != "" || idx.Subscriptions[name] != "" || idx.Targets[name] == "PROXY"
 }
 
-func (c dnsCounter) stale(now string) bool {
-	return now != "" && (c.fallback || c.via != "" && c.via != now)
+func (c *dnsCounter) stale(now string) bool {
+	return now != "" && (c.path.Fallback || c.via != "" && c.via != now)
 }
 
 func currentExit(idx *compiler.ReviewIndex, group string, get func(string) []byte) string {
-	if group != "AI" && group != "HQ_IP" && !MediaTarget(group) {
+	if !sensitiveTarget(group) && !MediaTarget(group) {
 		return ""
 	}
 	for name, key := range idx.Targets {
@@ -200,6 +223,22 @@ type dnsSnapshot struct {
 	rows   map[string]dnsCounter
 }
 
+// Both cleanup paths require a complete local read, a validated controller
+// ID and data in both directions. Each caller must still recheck selection.
+func (s *dnsSnapshot) ids(idx *compiler.ReviewIndex, get func(string) []byte, match func(dnsCounter) bool) ([]string, bool) {
+	if !s.loaded {
+		s.rows = dnsCounters(idx, get("/connections"))
+		s.loaded = true
+	}
+	var ids []string
+	for id, c := range s.rows {
+		if c.up > 0 && c.down > 0 && dnsID.MatchString(id) && match(c) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, s.rows != nil
+}
+
 func reconnect(idx compiler.ReviewIndex, group, expected string, get func(string) []byte, closeOne func(string) bool, snapshot *dnsSnapshot) (int, bool) {
 	now := currentExit(&idx, group, get)
 	if now == "" || expected != "" && now != expected {
@@ -208,21 +247,10 @@ func reconnect(idx compiler.ReviewIndex, group, expected string, get func(string
 	if snapshot == nil {
 		snapshot = &dnsSnapshot{}
 	}
-	if !snapshot.loaded {
-		snapshot.rows = dnsCounters(&idx, get("/connections"))
-		snapshot.loaded = true
-	}
-	rows := snapshot.rows
-	if rows == nil {
-		return 0, false
-	}
-	var ids []string
-	for id, c := range rows {
-		if c.stale(now) && c.path.Group == group && c.down > 0 && c.up > 0 && dnsID.MatchString(id) {
-			ids = append(ids, id)
-		}
-	}
-	if currentExit(&idx, group, get) != now {
+	ids, ok := snapshot.ids(&idx, get, func(c dnsCounter) bool {
+		return c.path.Group == group && c.stale(now)
+	})
+	if !ok || currentExit(&idx, group, get) != now {
 		return 0, false
 	}
 	return closeDNS(ids, closeOne)
@@ -242,4 +270,64 @@ func closeDNS(ids []string, closeOne func(string) bool) (int, bool) {
 		count++
 	}
 	return count, count == len(ids)
+}
+
+// RecoveryTraffic runs only on an explicit diagnosis. Connection IDs,
+// endpoints, timestamps and counters never leave this call. Counters from
+// before a switch cannot demonstrate that an older connection recovered.
+func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, now int64, read func() []byte) map[string]string {
+	type sample struct {
+		group, start string
+		down         uint64
+	}
+	old := map[string]sample{}
+	result := map[string]string{}
+	for pass := 0; pass < 2; pass++ {
+		var table connectionTable
+		raw := read()
+		if len(raw) > 256<<10 || json.Unmarshal(raw, &table) != nil || table.Connections == nil {
+			break
+		}
+		for _, c := range table.Connections {
+			last := len(c.Chains) - 1
+			if last < 1 || c.ID == "" || c.Upload == 0 || !clientTCP(c.Metadata.Network, c.Metadata.Type) {
+				continue
+			}
+			key := idx.Targets[c.Chains[last]]
+			e := events[key]
+			if !sensitiveTarget(key) && !MediaTarget(key) || e.At <= 0 || e.At > now || e.To == "" || e.From == "" || e.To == "REJECT" {
+				continue
+			}
+			t, err := time.Parse(time.RFC3339Nano, c.Start)
+			if err != nil || t.Unix() > now+1 {
+				continue
+			}
+			// Transitions are recorded in whole seconds. Ignore the
+			// boundary second instead of assigning a connection by guess.
+			if t.Unix() > e.At {
+				if c.Download > 0 && mediaRef(idx, c.Chains[last-1]) == e.To {
+					switch result[key] {
+					case "old", "both":
+						result[key] = "both"
+					default:
+						result[key] = "new"
+					}
+				}
+			} else if t.Unix() < e.At && mediaRef(idx, c.Chains[last-1]) == e.From {
+				if pass == 0 {
+					old[c.ID] = sample{key, c.Start, c.Download}
+				} else if before := old[c.ID]; before.group == key && before.start == c.Start && c.Download > before.down {
+					if result[key] == "new" || result[key] == "both" {
+						result[key] = "both"
+					} else {
+						result[key] = "old"
+					}
+				}
+			}
+		}
+		if len(old) == 0 {
+			break
+		}
+	}
+	return result
 }

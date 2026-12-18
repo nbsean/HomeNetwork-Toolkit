@@ -5,6 +5,7 @@ package nezha
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -46,7 +47,7 @@ func TestDiscoverValidateParamsAndTemplate(t *testing.T) {
 	if _, ok := ParseDeployParams(p); ok {
 		t.Fatal("extra key accepted")
 	}
-	if ds("US").ScriptPath() != DiscoverScriptRel || ds("US").remote() != RemoteDiscover || ds("US").done() != discoverDone {
+	if script := ds("US").script(); ds("US").ScriptPath() != DiscoverScriptRel || script == nil || script.remote != RemoteDiscover || script.marker != discoverDone {
 		t.Fatal("script path / marker")
 	}
 }
@@ -86,6 +87,9 @@ func TestDiscoverReadsValidatesAndCachesWithDeployPAT(t *testing.T) {
 	}
 	if len(dp.reads) != 1 || dp.reads[0] != DiscoveredPath {
 		t.Fatalf("reads %v", dp.reads)
+	}
+	if !slices.Equal(dp.longs, []bool{false, false, false, true, false}) {
+		t.Fatalf("unexpected long calls %v", dp.longs)
 	}
 	d := out.Data
 	if d["exported"] != 2 || d["skipped"] != 2 {

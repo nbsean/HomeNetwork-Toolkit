@@ -74,6 +74,22 @@ sample
             )
             return list(map(int, result.stdout.split()))
 
+    def test_overlapping_first_failures(self):
+        # Only the second completed slow worker can cover the one-second
+        # wait. A fourth transition still backs off even if the pair flaps.
+        self.assertEqual(self.ticks("30 33 30 30 30", slow=True), [0, 4, 8, 12, 20, 27])
+        self.assertEqual(self.ticks("30 33 30 30"), [0, 0, 1, 4, 7])
+        self.assertEqual(self.ticks("31 33 30", slow=True), [0, 4, 9, 13])
+        self.assertEqual(self.ticks("32 30 33", slow=True), [0, 4, 8, 13])
+        self.assertEqual(self.ticks("33 33 33 33", slow=True), [0, 4, 9, 13, 20])
+
+    def test_slow_serial_overruns_keep_a_real_backoff(self):
+        self.assertEqual(self.ticks("32 32 32 32", slow=True), [0, 4, 11, 15, 22])
+        self.assertEqual(self.ticks("32 32 32 32"), [0, 0, 3, 3, 6])
+        self.assertEqual(self.ticks("30 33 30 30 32 32", slow=True), [0, 4, 8, 12, 20, 24, 29])
+        self.assertEqual(self.ticks("30 33 30 30 32 32 32 32", slow=True), [0, 4, 8, 12, 20, 24, 29, 33, 40])
+        self.assertEqual(self.ticks("30 33 30 30 10 32 32", slow=True), [0, 4, 8, 12, 20, 27, 31, 38])
+
     def test_only_opted_in_healthy_front_can_wake(self):
         self.assertEqual(self.ticks("20"), [0, 4])
         self.assertEqual(self.ticks("0"), [0, 15])
@@ -164,6 +180,16 @@ sample
         self.assertEqual(self.ticks("21 21 20", sequence="1 2 3 4 5 6 7"), [0, 2, 10, 12])
         self.assertEqual(self.ticks("21 20", header="Other"), [0, 8, 23])
 
+    def test_event_wakeup_and_missing_counter_keep_timer(self):
+        # Test the production wait loop with a synthetic TCP counter. A
+        # missing hint, reset counter or lost sample must keep the timer.
+        for seq in ("4 4 4", "9 1 1", "0 0 0"):
+            self.assertEqual(self.ticks("20", sequence=seq), [0, 15])
+        self.assertEqual(self.ticks("20", sequence="1 2"), [0, 2])
+        self.assertEqual(self.ticks("20", header="Unknown", sequence="1 2"), [0, 15])
+        # A new observation must never grant a network probe by itself.
+        self.assertEqual(self.ticks("0 0", sequence="1 2 3 4"), [0, 15, 30])
+
     def test_noise_cannot_trigger_back_to_back_wakes(self):
         self.assertEqual(self.ticks("20 20 20", sequence="1 2 3 4 5"), [0, 2, 17, 19])
 
@@ -179,6 +205,12 @@ sample
         self.assertEqual(self.ticks("30 30 30 31 31", slow=True), [0, 4, 9, 13, 17, 21])
         self.assertEqual(self.ticks("31 30 31", slow=True), [0, 4, 9, 13])
         self.assertEqual(self.ticks("31 31 23 0", sequence="3", slow=True), [0, 4, 8, 16, 31])
+
+    def test_paired_overdue_after_verified_slow_recovery(self):
+        self.assertEqual(self.ticks("32 31 32 32 32", slow=True), [0, 4, 8, 13, 17, 24])
+        self.assertEqual(self.ticks("32 31 32 32 32"), [0, 0, 0, 3, 3, 6])
+        self.assertEqual(self.ticks("32 30 32", slow=True), [0, 4, 8, 15])
+        self.assertEqual(self.ticks("32 31 10", slow=True), [0, 4, 8, 15])
 
     def test_slow_handoff_only_credited_once(self):
         self.assertEqual(self.ticks("30 30 30 30 30", slow=True), [0, 4, 9, 13, 20, 27])

@@ -37,28 +37,22 @@ type dnsModel struct {
 // setRules installs the checked rule list and derives the declared
 // rule-sets and the dns section from it.
 func (m *model) setRules(rules []taggedRule, orderedDNS bool) {
-	for _, r := range rules {
-		m.rules = append(m.rules, r.text)
-	}
 	m.ruleSets = map[string]string{}
-	for _, r := range m.rules {
-		if f := strings.Split(r, ","); f[0] == "RULE-SET" && len(f) >= 3 {
-			if b, ok := m.customSets[f[1]]; ok { // v1.6.0 PR C
-				m.ruleSets[f[1]] = b
-				continue
+	m.rules = make([]string, len(rules))
+	compact := false
+	for i, r := range rules {
+		m.rules[i] = r.text
+		compact = compact || r.seg == segProtect
+		if name, _, ok := ruleSetRef(r.text); ok {
+			if custom, ok := m.customSets[name]; ok {
+				m.ruleSets[name] = custom.behavior
+			} else {
+				src, _ := providerSource(name)
+				m.ruleSets[name] = src[0]
 			}
-			src, _ := providerSource(f[1])
-			m.ruleSets[f[1]] = src[0]
 		}
 	}
 	if len(rules) > 0 && rules[0].seg == segSystem {
-		compact := false
-		for _, r := range rules {
-			if r.seg == segProtect {
-				compact = true
-				break
-			}
-		}
 		m.dns, m.inlineDNS = layerDNS(m, compact)
 		for key := range m.inlineDNS {
 			m.ruleSets[key] = "domain"
@@ -76,16 +70,31 @@ func suffixed(ups []string, group string) []string {
 	return out
 }
 
-// deriveDNS builds the dns section: system keys, one key per landing
-// target in rule order (domain rule-sets only; direct-first targets get the
-// domestic DoH, R5), then the domestic key (R4), each rule-set declared in
-// this compile. The default nameserver follows Proxies with no fallback.
-func deriveDNS(m *model, ordered bool) dnsModel {
+// Both DNS modes start with the same local resolvers and system exclusions.
+// Grouping and precedence remain specific to the selected mode.
+func baseDNS() dnsModel {
 	d := dnsModel{present: true, respect: dnsRespectRules, defaultNS: dnsDomestic, proxyServer: dnsDomestic,
 		direct: dnsDomestic, nameserver: suffixed(dnsRemote, dnsDefaultGroup)}
 	for _, k := range dnsSystemKeys {
 		d.policy = append(d.policy, dnsPolicy{k, []string{"system"}})
 	}
+	return d
+}
+
+func (d *dnsModel) addSet(name, target string) {
+	vals := dnsDomestic
+	if !dnsDirectFirst(target) {
+		vals = suffixed(dnsRemote, target)
+	}
+	d.policy = append(d.policy, dnsPolicy{"rule-set:" + name, vals})
+}
+
+// deriveDNS builds the dns section: system keys, one key per landing
+// target in rule order (domain rule-sets only; direct-first targets get the
+// domestic DoH, R5), then the domestic key (R4), each rule-set declared in
+// this compile. The default nameserver follows Proxies with no fallback.
+func deriveDNS(m *model, ordered bool) dnsModel {
+	d := baseDNS()
 	inDirect := map[string]bool{}
 	for _, s := range dnsDirectSets {
 		inDirect[s] = true
@@ -95,28 +104,28 @@ func deriveDNS(m *model, ordered bool) dnsModel {
 	var order []string
 	var sets [][]string
 	index := map[string]int{}
-	for _, t := range ruleSetTargets(m.rules) {
-		if inDirect[t[0]] && t[1] != "DIRECT" && t[0] == "bilibili_domain" {
-			delete(inDirect, t[0])
-		}
-		if inDirect[t[0]] || m.ruleSets[t[0]] != "domain" || t[1] == "REJECT" {
+	for _, line := range m.rules {
+		name, target, ok := ruleSetRef(line)
+		if !ok {
 			continue
 		}
-		i, seen := index[t[1]]
+		if inDirect[name] && target != "DIRECT" && name == "bilibili_domain" {
+			delete(inDirect, name)
+		}
+		if inDirect[name] || m.ruleSets[name] != "domain" || target == "REJECT" {
+			continue
+		}
+		i, seen := index[target]
 		if !seen || ordered && i != len(order)-1 {
 			i = len(order)
-			index[t[1]] = i
-			order = append(order, t[1])
+			index[target] = i
+			order = append(order, target)
 			sets = append(sets, nil)
 		}
-		sets[i] = append(sets[i], t[0])
+		sets[i] = append(sets[i], name)
 	}
 	for i, g := range order {
-		vals := suffixed(dnsRemote, g)
-		if dnsDirectFirst[g] {
-			vals = dnsDomestic
-		}
-		d.policy = append(d.policy, dnsPolicy{"rule-set:" + strings.Join(sets[i], ","), vals})
+		d.addSet(strings.Join(sets[i], ","), g)
 	}
 	var direct []string
 	for _, s := range dnsDirectSets {
@@ -128,17 +137,6 @@ func deriveDNS(m *model, ordered bool) dnsModel {
 		d.policy = append(d.policy, dnsPolicy{"rule-set:" + strings.Join(direct, ","), dnsDomestic})
 	}
 	return d
-}
-
-// ruleSetTargets lists [set, target] of every RULE-SET rule in order.
-func ruleSetTargets(rules []string) [][2]string {
-	var out [][2]string
-	for _, r := range rules {
-		if f := strings.Split(r, ","); f[0] == "RULE-SET" && len(f) >= 3 {
-			out = append(out, [2]string{f[1], f[2]})
-		}
-	}
-	return out
 }
 
 // dnsBlock renders the compiler-owned dns keys at the marker indentation.
@@ -259,9 +257,11 @@ func (c *checker) dnsChecks() {
 		}
 	}
 	targets := map[string]string{}
-	for _, t := range ruleSetTargets(c.m.rules) {
-		if _, seen := targets[t[0]]; !seen { // first match wins
-			targets[t[0]] = t[1]
+	for _, line := range c.m.rules {
+		if name, target, ok := ruleSetRef(line); ok {
+			if _, seen := targets[name]; !seen { // first match wins
+				targets[name] = target
+			}
 		}
 	}
 	if len(c.m.inlineDNS) > 0 {
@@ -330,7 +330,7 @@ func (c *checker) dnsPolicyEntry(p dnsPolicy, targets map[string]string) {
 			continue
 		}
 		switch t := targets[s]; {
-		case dnsDirectFirst[t]:
+		case dnsDirectFirst(t):
 			direct++
 		case t == "" || t == "REJECT":
 			c.add("dns_ruleset", sevFail, path)

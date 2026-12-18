@@ -2,8 +2,6 @@ package nezha
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"net/netip"
 	"net/url"
@@ -14,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/intent"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/vault"
 )
 
@@ -98,8 +97,7 @@ func ParseExport(raw []byte, vpsID int) (Export, string) {
 	if reason != "" {
 		return Export{}, reason
 	}
-	got := sha256.Sum256(canon)
-	if hex.EncodeToString(got[:]) != sum {
+	if platform.SHA256Hex(canon) != sum {
 		return Export{}, RejectChecksum
 	}
 	return Export{VPSID: id, GeneratedAt: gen, Nodes: nodes, SHA256: sum}, ""

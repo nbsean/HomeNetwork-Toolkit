@@ -40,8 +40,8 @@
     const f = S.lastFailure;
     if (!f) return '';
     return '<section class="card" style="border-color:var(--red-border);">' +
-      '<div class="card-head"><div><div class="card-title-row"><h2 class="card-title">上次应用失败 · 已自动恢复</h2><span class="pill red">已自动回滚</span></div>' +
-      '<div class="card-sub">现网已回到 <span class="mono">' + esc(f.restored_generation) + '</span>，草稿保留未丢失</div></div>' +
+      '<div class="card-head"><div><div class="card-title-row"><h2 class="card-title">上次应用失败 · 已退回上次配置</h2><span class="pill red">已自动回滚</span></div>' +
+      '<div class="card-sub">'+(f.network_state==='verified'?'日常出口和 DNS 已验证。':f.network_state==='restricted'?'专用组仍拒绝或未确认，已保留断联策略':'尚未确认网络恢复，请检查出口和 DNS。')+' <span class="mono">' + esc(f.restored_generation) + '</span>，草稿保留未丢失</div></div>' +
       '<div class="item-actions"><button type="button" class="btn sm" id="btnShowAttr">查看归因</button><button type="button" class="btn ghost sm" id="btnDismissAttr">忽略</button></div></div>' +
       '</section>';
   }

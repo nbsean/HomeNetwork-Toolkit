@@ -10,7 +10,10 @@ import json
 import re
 import struct
 import subprocess
+import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zlib
 from pathlib import Path
@@ -24,14 +27,34 @@ ROOT = Path(__file__).resolve().parents[1]
 NUMBER = r"\d+\.\d+\.\d+"
 PACKAGES = ("packaging/homenet", "homenet-web", "luci-app-homenet")
 FAMILIES = "internal/intent/service_families.txt"
+CATALOG = "internal/intent/service_catalog.gz"
 LOCK = "scripts/service-families.lock.json"
 UPSTREAM = "MetaCubeX/meta-rules-dat"
 
 
 def fetch(url):
     request = urllib.request.Request(url, headers={"User-Agent": "HomeNetwork-Toolkit-release"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        data = response.read(16 * 1024 * 1024 + 1)
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                data = response.read(16 * 1024 * 1024 + 1)
+            break
+        except urllib.error.HTTPError as exc:
+            with exc:
+                limited = exc.code == 429 or exc.code == 403 and (
+                    exc.headers.get("X-RateLimit-Remaining") == "0" or "Retry-After" in exc.headers)
+                if not limited and exc.code not in (502, 503, 504):
+                    raise
+                retry = exc.headers.get("Retry-After")
+                reset = exc.headers.get("X-RateLimit-Reset")
+                delay = 2 ** (attempt + 1)
+                if retry is not None:
+                    delay = max(delay, int(retry)) if retry.isdecimal() else 31
+                elif limited and reset and reset.isdecimal():
+                    delay = max(delay, int(reset) - int(time.time()) + 1)
+                if attempt == 2 or delay > 30:
+                    raise SystemExit(f"Upstream HTTP {exc.code}. Retry later. No rule update applied.") from None
+            time.sleep(delay)
     if not data or len(data) > 16 * 1024 * 1024:
         raise SystemExit("Empty or oversized service input")
     return data
@@ -198,7 +221,18 @@ def web_literals(binary):
     if bits:
         out.extend((alphabet[value % 91], alphabet[value // 91]))
     blob = ''.join(out)
-    return "+\n".join('"' + blob[i:i+500] + '"' for i in range(0, len(blob), 500))
+    return "+\n".join('"' + blob[i:i+2000] + '"' for i in range(0, len(blob), 2000))
+
+
+def pack_catalog(names, families):
+    """Bounded, deterministic gzip resource for the router. Text remains authoritative."""
+    raw = names + b"\0" + families
+    if not names or raw.count(b"\0") != 1 or len(raw) > 65536:
+        raise ValueError("Invalid or oversized service catalog")
+    encoder = zlib.compressobj(9, wbits=31)
+    data = encoder.compress(raw) + encoder.flush()
+    # Normalize the OS byte so the artifact is portable across build hosts.
+    return data[:9] + b"\xff" + data[10:]
 
 
 def pack_web(groups):
@@ -206,8 +240,9 @@ def pack_web(groups):
     assets = ROOT / "homenet-web/assets"
     messages = json.loads((assets / "messages.json").read_bytes())
     en = json.loads((assets / "en.json").read_bytes())
-    # Keep Chinese labels together inside the DEFLATE window.
-    keys = sorted(en)
+    # Related actions often share suffixes. The order is internal to the
+    # two tables and page references are remapped below.
+    keys = sorted(en, key=lambda label: label[::-1])
     # Reuse existing dictionary strings in page fragments. The page hash
     # still covers the literal strings and is independent of key numbering.
     indices = {k: i for i, k in enumerate(keys)}
@@ -224,7 +259,9 @@ def pack_web(groups):
         encoder = zlib.compressobj(9, wbits=-15, memLevel=mem)
         return encoder.compress(buf) + encoder.flush()
 
-    translations = dump([en[k] for k in keys]).encode()
+    if not en or any(not isinstance(v, str) or not v or "\0" in v for v in en.values()):
+        raise ValueError("Invalid Web translation")
+    translations = "\0".join(en[k] for k in keys).encode()
     assets_json = dump([json.loads(groups),
                         json.loads((assets / "brands.json").read_bytes()), style_rules()]).encode()
     labels, end, length, split = compact_labels(dump([messages, keys, fragments]))
@@ -237,7 +274,7 @@ def pack_web(groups):
               "DATA_EN": web_literals(english)}
     license_text, decoder = (assets / "inflate.min.js").read_text(encoding="utf-8").split("*/", 1)
     notice = " ".join(license_text[2:].split())
-    loader = (assets / "loader.js").read_text(encoding="utf-8")
+    loader = (assets / "loader.min.js").read_text(encoding="utf-8")
     # A generated string can itself contain a placeholder. Substitute once.
     loader = re.sub(r"\bDATA_\w+\b", lambda m: tokens[m[0]], loader)
     return (f"// SPDX-License-Identifier: GPL-3.0-or-later AND MIT | {notice}\n"
@@ -250,10 +287,19 @@ def verify_business_sources():
     """Check public provider formats without bundling the downloaded lists."""
     source = (ROOT / "internal/compiler/business.go").read_text(encoding="utf-8")
     base = "https://ruleset.skk.moe/Clash/"
-    rows = re.findall(r'"(sk_[a-z_]+)":\s+\{"(domain|classical)", "([a-z_/]+)"\}', source)
+    # Read only the compiler's providerTable. Reject unfamiliar entries before
+    # fetching anything, even if the five expected rows are also present.
+    tables = re.findall(r"^var sukka = providerTable\{\n(.*?)^\}$", source, re.M | re.S)
+    if len(tables) != 1 or source.splitlines().count(f'const sukkaBase = "{base}"') != 1:
+        raise SystemExit("Review business provider catalog")
+    rows = []
+    for line in tables[0].splitlines():
+        row = re.fullmatch(r'\{"(sk_[a-z_]+)", "(domain|classical)", "([a-z_]+/[a-z_]+)"\},', line.strip())
+        if not row:
+            raise SystemExit("Review business provider catalog")
+        rows.append(row.groups())
     required = {"sk_download", "sk_download_extra", "sk_apple", "sk_microsoft", "sk_reject"}
-    if (len(rows) != len(required) or {k for k, _, _ in rows} != required
-            or f'const sukkaBase = "{base}"' not in source):
+    if len(rows) != len(required) or {k for k, _, _ in rows} != required:
         raise SystemExit("Review business provider catalog")
     for name, behavior, path in rows:
         raw = fetch(base + path + ".txt").decode("utf-8-sig")
@@ -339,8 +385,22 @@ def targets():
     yield "scripts/install-openwrt.sh", rf"(?<=latest\|v){NUMBER}|(?<=latest or v){NUMBER}"
 
 
+def verify_browser(root):
+    ui = root / "homenet-web/tests/ui"
+    version = json.loads((ui / "package.json").read_bytes())["devDependencies"]["@playwright/test"]
+    packages = json.loads((ui / "package-lock.json").read_bytes())["packages"]
+    image = (root / "scripts/doc-screenshots.Dockerfile").read_text(encoding="utf-8")
+    versions = re.findall(r"^FROM mcr\.microsoft\.com/playwright:v([0-9.]+)-noble@sha256:[0-9a-f]{64}$", image, re.M)
+    if (not re.fullmatch(NUMBER, version) or versions != [version] or
+            packages[""]["devDependencies"]["@playwright/test"] != version or
+            any(packages.get("node_modules/" + p, {}).get("version") != version
+                for p in ("@playwright/test", "playwright", "playwright-core"))):
+        raise SystemExit("Playwright version mismatch. Update package.json, package-lock.json and the pinned screenshot image together.")
+
+
 def screenshots(bundle=None, css=None):
     """Return a complete set before modifying the checkout. Pin fonts, browser and architecture."""
+    verify_browser(ROOT)
     image = subprocess.check_output([
         "docker", "build", "--platform", "linux/amd64", "--quiet", "-f",
         str(ROOT / "scripts/doc-screenshots.Dockerfile"), str(ROOT / "homenet-web/tests/ui"),
@@ -392,7 +452,13 @@ def main():
     parser.add_argument("--write-web", action="store_true", help="rebuild only offline Web assets")
     parser.add_argument("--screenshot-diff-dir", type=Path, help="Save changed mock screenshots when verification fails")
     parser.add_argument("--rule-impact", type=Path, help="write a service delta before changing files, or use with --write")
+    parser.add_argument("--check-browser", action="store_true", help="verify Playwright lock and image before building")
     args = parser.parse_args()
+    if args.check_browser:
+        if len(sys.argv) != 2:
+            parser.error("--check-browser must be used alone")
+        verify_browser(ROOT)
+        return
     if args.rule_impact and (args.write_web or args.write_docs or args.check_services or args.check_screenshots):
         parser.error("use --rule-impact alone or with --write")
     if args.rule_impact and not args.write:
@@ -441,6 +507,9 @@ def main():
                 or web_catalog(names) != (ROOT / ROUTES).read_bytes()
                 or (ROOT / REVISION).read_bytes() != (revision(lock["meta_commit"]) + "\n").encode()):
             raise SystemExit("Service snapshot mismatch")
+    assets[CATALOG] = pack_catalog(
+        assets[NAMES] if NAMES in assets else (ROOT / NAMES).read_bytes(),
+        assets[FAMILIES] if FAMILIES in assets else (ROOT / FAMILIES).read_bytes())
     assets[CSS] = pack_css()
     assets[BUNDLE] = pack_web(assets.get(ROUTES) or (ROOT / ROUTES).read_bytes())
     if args.write or args.check_screenshots:

@@ -94,9 +94,9 @@ func (e *Engine) corePrecheck(ctx context.Context, cfg string) bool {
 		dir = tmp
 	}
 	env := append(os.Environ(),
-		"GOGC="+envOr("CORE_PRECHECK_GOGC", "10"),
-		"GOMEMLIMIT="+envOr("CORE_PRECHECK_GOMEMLIMIT", "24MiB"),
-		"GOMAXPROCS="+envOr("CORE_PRECHECK_GOMAXPROCS", "1"))
+		"GOGC="+platform.EnvOr("CORE_PRECHECK_GOGC", "10"),
+		"GOMEMLIMIT="+platform.EnvOr("CORE_PRECHECK_GOMEMLIMIT", "24MiB"),
+		"GOMAXPROCS="+platform.EnvOr("CORE_PRECHECK_GOMAXPROCS", "1"))
 	child := ctx
 	if raw != nil {
 		var stop context.CancelFunc
@@ -127,13 +127,6 @@ func (e *Engine) corePrecheck(ctx context.Context, cfg string) bool {
 		_ = platform.WritePrivateFile(filepath.Join(compiler.PendingDir(e.v4Staging()), "precheck.sha256"), []byte(key))
 	}
 	return true
-}
-
-func envOr(k, def string) string {
-	if v := os.Getenv(k); v != "" {
-		return v
-	}
-	return def
 }
 
 // precheckDir creates the homenet-precheck.* dir through the engine temp

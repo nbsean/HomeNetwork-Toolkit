@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"io"
 	"os"
 	"path/filepath"
@@ -16,8 +17,7 @@ import (
 
 // SHA256Bytes identifies in-memory data using the same encoding as SHA256File.
 func SHA256Bytes(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+	return platform.SHA256Hex(data)
 }
 
 func randHex(n int) string {

@@ -63,45 +63,6 @@ func renewCommand(r DeployRequest) string {
 	return c
 }
 
-// remote / scriptRel / done select the script of the request's mode.
-func (r DeployRequest) remote() string {
-	switch r.Mode {
-	case RenewMode:
-		return RemoteAcme
-	case DiscoverMode: // v2.2.0
-		return RemoteDiscover
-	case NodesMode: // v2.3.0
-		return RemoteNodes
-	}
-	return ""
-}
-
-// ScriptPath is the packaged script (below the share directory) of the
-// request's mode.
-func (r DeployRequest) ScriptPath() string {
-	switch r.Mode {
-	case RenewMode:
-		return AcmeScriptRel
-	case DiscoverMode: // v2.2.0
-		return DiscoverScriptRel
-	case NodesMode: // v2.3.0
-		return NodesScriptRel
-	}
-	return ""
-}
-
-func (r DeployRequest) done() string {
-	switch r.Mode {
-	case RenewMode:
-		return acmeDone
-	case DiscoverMode: // v2.2.0
-		return discoverDone
-	case NodesMode: // v2.3.0
-		return nodesDone
-	}
-	return ""
-}
-
 // renewDone parses the script's single result line; only closed tokens,
 // a UTC stamp, a validated host and 64-hex certificate hashes survive.
 func renewDone(out string) DeployOutcome {

@@ -96,19 +96,19 @@ func (q *RouteReview) lookup(ctx context.Context, doc map[string]any, rows []ins
 			return
 		}
 		r := &rows[i]
-		f := strings.Split(r.text, ",")
-		if len(f) < 2 {
+		kind, payload, _, _ := ruleFields(r.text)
+		if len(kind) == len(r.text) {
 			q.Partial = true
 			continue
 		}
 		found := false
-		switch f[0] {
+		switch kind {
 		case "DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD":
 			if ip {
 				continue
 			}
-			d := strings.ToLower(f[1])
-			found = q.query == d || f[0] == "DOMAIN-SUFFIX" && strings.HasSuffix(q.query, "."+d) || f[0] == "DOMAIN-KEYWORD" && strings.Contains(q.query, d)
+			d := strings.ToLower(payload)
+			found = q.query == d || kind == "DOMAIN-SUFFIX" && strings.HasSuffix(q.query, "."+d) || kind == "DOMAIN-KEYWORD" && strings.Contains(q.query, d)
 		case "IP-CIDR", "IP-CIDR6":
 			if !ip {
 				if !strings.HasSuffix(r.text, ",no-resolve") {
@@ -116,25 +116,25 @@ func (q *RouteReview) lookup(ctx context.Context, doc map[string]any, rows []ins
 				}
 				continue
 			}
-			prefix, e := netip.ParsePrefix(f[1])
+			prefix, e := netip.ParsePrefix(payload)
 			found = e == nil && prefix.Contains(addr)
 		case "GEOSITE", "RULE-SET":
 			if ip {
-				if f[0] == "RULE-SET" {
-					if spec, ok := providerSource(f[1]); !ok || spec[0] != "domain" {
+				if kind == "RULE-SET" {
+					if spec, ok := providerSource(payload); !ok || spec[0] != "domain" {
 						q.Partial = true
 					}
 				}
 				continue
 			}
-			if h, ok := q.hints[f[0]+","+f[1]]; ok || load == nil {
+			if h, ok := q.hints[kind+","+payload]; ok || load == nil {
 				q.Partial = q.Partial || !ok || h.partial
 				found = h.hit
 				r.service = h.service
 				break
 			}
-			if f[0] == "RULE-SET" {
-				if spec, ok := providerSource(f[1]); ok && spec[0] != "domain" && strings.HasSuffix(r.text, ",no-resolve") {
+			if kind == "RULE-SET" {
+				if spec, ok := providerSource(payload); ok && spec[0] != "domain" && strings.HasSuffix(r.text, ",no-resolve") {
 					continue
 				}
 			}
@@ -149,7 +149,7 @@ func (q *RouteReview) lookup(ctx context.Context, doc map[string]any, rows []ins
 				}
 			}
 			if q.hints != nil {
-				q.hints[f[0]+","+f[1]] = hint{found, r.opaque || len(r.domains) == 0, r.service}
+				q.hints[kind+","+payload] = hint{found, r.opaque || len(r.domains) == 0, r.service}
 			}
 			r.domains = nil
 		case "MATCH":
@@ -161,7 +161,7 @@ func (q *RouteReview) lookup(ctx context.Context, doc map[string]any, rows []ins
 		if !found {
 			continue
 		}
-		q.Kind = f[0]
+		q.Kind = kind
 		q.Index = r.id
 		q.Target = inspectTarget(r.target)
 		if r.target == gNoMatch {
@@ -170,19 +170,19 @@ func (q *RouteReview) lookup(ctx context.Context, doc map[string]any, rows []ins
 		if intent.KnownService(r.service) {
 			q.Service = r.service
 		}
-		if doc != nil && !ip && (f[0] == "DOMAIN" || f[0] == "DOMAIN-SUFFIX") && asMap(doc["general"])["layered_rules"] == true && r.target != "REJECT" {
+		if doc != nil && !ip && (kind == "DOMAIN" || kind == "DOMAIN-SUFFIX") && asMap(doc["general"])["layered_rules"] == true && r.target != "REJECT" {
 			q.DNS = q.Target
 			if via := customDNS(doc)[r.text]; via != "" {
 				q.DNS = inspectTarget(via)
-			} else if dnsDirectFirst[r.target] {
+			} else if dnsDirectFirst(r.target) {
 				q.DNS = "DIRECT"
 			}
 		}
-		if doc != nil && !ip && f[0] == "RULE-SET" {
-			m := model{dnsVia: customDNS(doc), customSets: customSetBehaviors(doc)}
+		if doc != nil && !ip && kind == "RULE-SET" {
+			m := model{dnsVia: customDNS(doc), customSets: customSetSpecs(doc)}
 			m.setRules(newPlan(doc).rules(doc, ""), len(activeRoutes(doc)) > 0)
 			for _, d := range m.dns.policy {
-				if !strings.HasPrefix(d.key, "rule-set:") || !strings.Contains(","+strings.TrimPrefix(d.key, "rule-set:")+",", ","+f[1]+",") || len(d.vals) == 0 {
+				if !strings.HasPrefix(d.key, "rule-set:") || !strings.Contains(","+strings.TrimPrefix(d.key, "rule-set:")+",", ","+payload+",") || len(d.vals) == 0 {
 					continue
 				}
 				if _, via, ok := strings.Cut(d.vals[0], "#"); ok {
@@ -214,7 +214,10 @@ type ReviewIndex struct {
 	FastFronts, FrontPools map[string][]string
 	// Dependency evidence for confirmed service outages only. This map
 	// never arms front monitoring or changes the core's probe schedule.
-	RecoveryFronts                map[string][]string
+	RecoveryFronts map[string][]string
+	// Ordered fallback parents of a shared landing. The live chain, never
+	// a domain list, identifies the route. No selector or front is a parent.
+	FlowParents                   map[string][]string
 	Weak                          bool
 	Paths                         map[string]map[string]string
 	Nodes, Fronts, Pools, Targets map[string]string
@@ -271,14 +274,16 @@ func IndexForReview(doc map[string]any) ReviewIndex {
 			}
 		}
 	}
-	for _, key := range []string{"ai", "hq_ip"} {
-		if asMap(p.sensitive[key])["fast_recovery"] == true {
-			x.RecoveryFronts = map[string][]string{}
-			if len(p.subs) > 0 {
-				std, _ := p.baseFronts()
-				x.RecoveryFronts[std.name] = std.proxies
-			}
-			break
+	if asMap(p.sensitive["ai"])["fast_recovery"] == true || asMap(p.sensitive["hq_ip"])["fast_recovery"] == true ||
+		len(asMap(p.general["media_exits"])) != 0 {
+		x.RecoveryFronts = map[string][]string{}
+		if len(p.subs) > 0 {
+			std, _ := p.baseFronts()
+			x.RecoveryFronts[std.name] = std.proxies
+		}
+		if len(x.Pools) > 0 {
+			daily, cost := p.landingGroups()
+			x.FlowParents = map[string][]string{daily.name: daily.proxies, cost.name: cost.proxies}
 		}
 	}
 	for _, g := range p.extra {
@@ -321,10 +326,13 @@ func IndexForReview(doc map[string]any) ReviewIndex {
 		x.Paths[g.name] = refs
 		if id, ok := strings.CutPrefix(g.name, exitPrefix); ok {
 			x.Targets[g.name] = "exit:" + id
+			if x.FlowParents != nil && g.typ == "fallback" {
+				x.FlowParents[g.name] = g.proxies
+			}
 		}
 	}
-	for k, v := range customTargets {
-		x.Targets[v] = k
+	for _, t := range customTargets {
+		x.Targets[t.group] = t.key
 	}
 	return x
 }
