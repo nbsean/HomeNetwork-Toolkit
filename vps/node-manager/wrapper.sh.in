@@ -1,0 +1,63 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# HomeNetwork Toolkit VPS node manager. See docs/vps-nodes.md.
+# node-manager.sh <action> --vps-id ID [--<option> VALUE ...]
+# Managed nodes run pinned Docker images or verified systemd binaries.
+# Third-party nodes share their owner's lifecycle: disable, never delete.
+# Only HomeNet firewall rules are managed. Never log node secrets.
+# Tests use HOMENET_DEPLOY_ROOT and HOMENET_NODES_FAKE=1.
+
+set -eu
+umask 077
+export LC_ALL=C
+
+R="${HOMENET_DEPLOY_ROOT:-}"
+FAKE="${HOMENET_NODES_FAKE:-}"
+
+# ---- dependencies: install on Debian / Ubuntu, otherwise list and exit 10
+need_cmds="python3 ip ss openssl"
+# A fixture must never install packages on the host. Socket ownership is
+# simulated only in the explicitly isolated node-manager test mode.
+if [ "$FAKE" = 1 ] && [ -n "$R" ]; then need_cmds="python3 ip openssl"; fi
+missing=""
+for c in $need_cmds; do command -v "$c" >/dev/null 2>&1 || missing="$missing $c"; done
+py_ok() { python3 -c 'import sys, base64, fcntl, hashlib, json, os, re, secrets, shutil, signal, subprocess, time, uuid; sys.exit(sys.version_info < (3, 7))' 2>/dev/null; }
+if command -v python3 >/dev/null 2>&1 && ! py_ok; then missing="$missing python3>=3.7"; fi
+if [ -n "$missing" ]; then
+	[ "$FAKE" != 1 ] || { echo "homenet-nodes: missing_dependency$missing" >&2; exit 10; }
+	os_id=$(sed -n 's/^ID="\{0,1\}\([a-z]*\)"\{0,1\}$/\1/p' "${HOMENET_OS_RELEASE:-/etc/os-release}" 2>/dev/null)
+	case "$os_id" in
+	debian|ubuntu)
+		[ "$(id -u)" = 0 ] || { echo "homenet-nodes: missing_dependency$missing" >&2; exit 10; }
+		pkgs=""
+		for m in $missing; do
+			case "$m" in python3|python3\>=3.7) pkgs="$pkgs python3" ;; ip|ss) pkgs="$pkgs iproute2" ;; openssl) pkgs="$pkgs openssl" ;; esac
+		done
+		echo "homenet-nodes: installing$missing"
+		if [ -n "$pkgs" ]; then
+			DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+			# shellcheck disable=SC2086
+			DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $pkgs >/dev/null 2>&1 \
+				|| { echo "homenet-nodes: missing_dependency$missing" >&2; exit 10; }
+		fi
+		;;
+	*)
+		echo "homenet-nodes: missing_dependency$missing" >&2
+		exit 10
+		;;
+	esac
+fi
+# Docker is installed on demand (Docker nodes, takeovers), never for the host method
+INSTALL_DOCKER=""
+if [ "$FAKE" != 1 ] && ! command -v docker >/dev/null 2>&1 && [ "$(id -u)" = 0 ]; then
+	case "$(sed -n 's/^ID="\{0,1\}\([a-z]*\)"\{0,1\}$/\1/p' "${HOMENET_OS_RELEASE:-/etc/os-release}" 2>/dev/null)" in
+	debian|ubuntu) INSTALL_DOCKER=1 ;;
+	esac
+fi
+export INSTALL_DOCKER
+for c in $need_cmds; do command -v "$c" >/dev/null 2>&1 || { echo "homenet-nodes: missing_dependency $c" >&2; exit 10; }; done
+py_ok || { echo "homenet-nodes: missing_dependency python3>=3.7" >&2; exit 10; }
+
+exec python3 - "$R" "$@" <<'PY'
+#@NODE_MANAGER_BODY@
+PY

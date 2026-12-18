@@ -700,6 +700,8 @@ def main():
     assets[CATALOG] = pack_catalog(
         assets[NAMES] if NAMES in assets else (ROOT / NAMES).read_bytes(),
         assets[FAMILIES] if FAMILIES in assets else (ROOT / FAMILIES).read_bytes())
+    assets["vps/node-manager.sh"] = subprocess.check_output(
+        [sys.executable, str(ROOT / "vps/node-manager/build.py"), "--stdout"])
     assets[CSS] = pack_css()
     assets[BUNDLE] = pack_web(assets.get(ROUTES) or (ROOT / ROUTES).read_bytes())
     if args.write or args.check_screenshots:

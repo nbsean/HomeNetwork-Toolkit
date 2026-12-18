@@ -276,9 +276,10 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		var st struct {
 			OK    bool   `json:"ok"`
 			State string `json:"state"`
+			Stale bool   `json:"stale"`
 		}
 		json.Unmarshal(b, &st)
-		if !st.OK || terminal[st.State] {
+		if !st.OK || st.Stale || terminal[st.State] {
 			return
 		}
 		select {

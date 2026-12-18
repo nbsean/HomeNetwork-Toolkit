@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -206,6 +207,44 @@ func cacheDiffers(src *os.File, dst string, before os.FileInfo) (bool, error) {
 		left -= n
 	}
 	return false, nil
+}
+
+// DiscardDuplicatePark only ever removes the disposable .park file. Its
+// independently verified backup stays private and is copied on restoration,
+// never linked to a writable live cache. Called under the transaction lock.
+func DiscardDuplicatePark(park string, info os.FileInfo, cutoff time.Time) bool {
+	backup, ok := strings.CutSuffix(park, ".park")
+	if !ok || !oldPrivateCache(info, cutoff) {
+		return false
+	}
+	dir := filepath.Dir(park)
+	parent, err := os.Lstat(dir)
+	if err != nil || !PrivateCacheDirectory(parent) {
+		return false
+	}
+	verified, err := os.Lstat(backup)
+	if err != nil || verified.Size() != info.Size() || !oldPrivateCache(verified, cutoff) {
+		return false
+	}
+	f, current := openCacheSource(park)
+	if f == nil {
+		return false
+	}
+	defer f.Close()
+	if !SameRevision(info, current) {
+		return false
+	}
+	if differs, err := cacheDiffers(f, backup, verified); err != nil || differs {
+		return false
+	}
+	stable := func(path string, before os.FileInfo) bool {
+		after, err := os.Lstat(path)
+		return err == nil && SameRevision(before, after)
+	}
+	if !stable(dir, parent) || !stable(backup, verified) || !stable(park, info) {
+		return false
+	}
+	return os.Remove(park) == nil
 }
 
 func copyCheckedCache(path, dst string, limit int, replace bool) CacheResult {

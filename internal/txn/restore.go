@@ -41,6 +41,10 @@ func (e *Engine) restoreSnapshot(ctx context.Context, snap string) bool {
 	if isExecutable(e.Env.OpenClashInit) && !e.runInit(ctx, e.Env.OpenClashInit, "stop") {
 		e.Warn("恢复前停止 OpenClash 返回非零，继续执行安全文件恢复")
 	}
+	previous := e.oldSubs
+	if previous == nil {
+		previous = e.activeSources()
+	}
 	res := policySafeRestore(e.Env.BackupDir, snap, e.Env.RestoreRoot, false)
 	out, errText, code := res.OutText, res.ErrText, res.Code
 	e.stderrRaw(errText)
@@ -61,6 +65,12 @@ func (e *Engine) restoreSnapshot(ctx context.Context, snap string) bool {
 	if isFile(e.Env.CacheDB) && os.Remove(e.Env.CacheDB) != nil {
 		return false
 	}
+	sources := e.activeSources()
+	if !e.alignSubscriptions(previous, sources) {
+		e.Warn("无法安全恢复原订阅缓存，请检查存储状态")
+		return false
+	}
+	e.restoreLKGIfBroken(sources)
 	if !e.checkRestoredConfig(ctx) {
 		return false
 	}

@@ -13,7 +13,8 @@
                    ubus_rpc_session, kept ONLY in the closure variable `sid`
                    (never storage, never a URL). -32002 with a dead session
                    => E_AUTH => apiClient asks the view to log in again and
-                   retries the original call exactly once; -32002 with a live
+                   retries reads once. Never resubmit a save or accepted task.
+                   -32002 with a live
                    session (ACL refusal) => E_DENIED, no login prompt.
                    logout => session.destroy.
                    Route B (future): an in-memory bearer token and a fetch()
@@ -161,7 +162,8 @@
           let buf = '';
           for (;;) {
             const { value, done } = await rd.read();
-            if (done || stopped) break;
+            if (stopped) break;
+            if (done) throw new ApiError('E_TRANSPORT', 'stream ended early');
             buf += dec.decode(value, { stream: true });
             let i;
             while ((i = buf.indexOf('\n\n')) >= 0) {
@@ -545,7 +547,10 @@
       result_code: t.result_code || null, reason: t.reason || null, generation_id: t.generation_id || null,
       wire_result: t.result || null
     };
-    if (!running) {
+    if (running && t.stale === true) {
+      s.state = 'failed'; s.wire_state = 'failed'; s.stale = true;
+      s.phase = '执行进程已退出，结果待核对';
+    } else if (!running) {
       if (t.action === 'apply' && t.state === 'recovered') {
         const at = (t.result && t.result.attribution) || t.attribution || {};
         const info = t.result || {};
@@ -625,7 +630,7 @@
     let rawDoc = null, revision = 0, origView = null, secretsCache = [];
     let lastDraftCounts = null;
 
-    async function withAuth(fn) {
+    async function withAuth(fn, retry = true) {
       try {
         return await fn();
       } catch (e) {
@@ -634,10 +639,12 @@
           reloginInFlight = Promise.resolve(hooks.onAuthRequired()).finally(() => { reloginInFlight = null; });
         }
         await reloginInFlight;
-        return fn();                   // retry exactly once
+        if (!retry) throw e;
+        return fn();                   // retry a read exactly once
       }
     }
-    const invoke = (m, p) => withAuth(() => transport.invoke(m, p || {}));
+    const invoke = (m, p) => withAuth(() => transport.invoke(m, p || {}),
+      m === 'task_start_probe' || !/^(task_start_|intent_set$|secret_(set|batch|delete)$|inbound_rotate$|nezha_import$|web_config_set$)/.test(m));
 
     let readSeq = 0;
     async function getIntent() {
@@ -717,7 +724,7 @@
     return {
       transportKind: transport.kind,
       login: (username, password) => {statusRead=null;return transport.login(username || 'root', password);},
-      logout: () => {statusRead=null;return transport.logout();},
+      logout: () => {++readSeq; statusRead=null;rawDoc=null;return transport.logout();},
       isAuthed: () => transport.isAuthed(),
       getStatus,
       getIntent: getIntent,
@@ -750,15 +757,23 @@
         origView = viewIntent(rawDoc, secretsCache);
         return r;
       },
-      setIntent: async (view) => {
+      setIntent: async (view, checkOnly = false) => {
         if (!rawDoc) throw new ApiError('E_CONFLICT', 'intent not loaded');
-        const doc = wireIntent(view, rawDoc, origView);
+        const doc = checkOnly ? rawDoc : wireIntent(view, rawDoc, origView);
         lastDraftCounts = {
           subs: (doc[SUB_KEY] || []).length, self_nodes: (doc.self_nodes || []).length,
           self_pools: (doc.self_pools || []).length, listeners: ((doc.inbound && doc.inbound.listeners) || []).length
         };
+        if (checkOnly) {
+          const base = revision;
+          const fresh = await invoke('intent_get');
+          if (!fresh.present || !fresh.valid || fresh.revision !== base) throw new ApiError('E_CONFLICT','saved intent changed');
+          return;
+        }
+        const seq = readSeq;
         statusRead=null;
         const r = await invoke('intent_set', { base_revision: revision, intent: doc });
+        if (seq !== readSeq) return r;
         if (typeof r.revision === 'number') revision = r.revision;
         rawDoc = doc;
         origView = viewIntent(rawDoc, secretsCache);
@@ -786,18 +801,20 @@
         statusRead=null;
         let wire;
         try { wire = wireMutation(method, params || {}); } catch (e) { return Promise.reject(e); }
+        if (method === 'secret_set' && wire.type === 'url' && (wire.fields?.add || wire.fields?.replace))
+          wire = {...wire, fields:{...wire.fields,base:String(revision)}};
         return invoke(method, wire).then(r => viewMutation(method, r));
       },
       subscribeTask(taskId, onUpdate, opts) {
-        if (!opts?.poll && typeof transport.subscribe === 'function') return transport.subscribe(taskId, onUpdate);
         const every = (opts && opts.interval_ms) || 1000;
         const t0 = Date.now();
         let stopped = false;
         let timer = null;
         const page = typeof document === 'undefined' ? null : document;
-        let pending = false;
+        let pending = false, stream, failures = 0;
         function stop() {
           stopped = true;
+          if (stream) stream();
           clearTimeout(timer);
           if (page) page.removeEventListener('visibilitychange', visibilityChanged);
         }
@@ -810,26 +827,43 @@
           if (page.hidden) schedule();
           else tick();
         }
+        function receive(s, e) {
+          if (stopped) return;
+          if (!e && s.task_id !== taskId) e = new ApiError('E_MALFORMED','wrong task');
+          if (e) {
+            if (e.code !== 'E_TRANSPORT') stop();
+            else if (++failures >= 12) {
+              stop(); e = new ApiError('E_UNAVAILABLE', 'task status unavailable');
+            }
+          } else {
+            failures = 0;
+            if (s.state !== 'running') stop();
+          }
+          onUpdate(e ? null : s, e);
+        }
         async function tick() {
           if (stopped || pending) return;
           pending = true;
           try {
             const s = viewTask(await invoke('task_status', { task_id: taskId }), t0);
-            if (stopped) return;
-            if (s.state !== 'running') stop();
-            onUpdate(s, null);
-            if (stopped) return;
+            receive(s, null);
           } catch (e) {
-            if (stopped) return;
-            onUpdate(null, e);
-            if (e.code !== 'E_TRANSPORT') stop();
+            receive(null, e);
           } finally {
             pending = false;
             schedule();
           }
         }
-        if (page) page.addEventListener('visibilitychange', visibilityChanged);
-        tick();
+        function poll() {
+          if (page) page.addEventListener('visibilitychange', visibilityChanged);
+          tick();
+        }
+        if (!opts?.poll && typeof transport.subscribe === 'function') {
+          stream = transport.subscribe(taskId, (s,e) => {
+            receive(s,e);
+            if (!stopped && e) poll();
+          });
+        } else poll();
         return stop;
       }
     };

@@ -2,10 +2,21 @@
 (function(H){
   'use strict';
   const {S,$,esc,openModal,showError,copyText}=H;
+  const observationLabels={__proto__:null,memory:'内存保护已跳过连接观察',table:'连接表超过观察上限',unavailable:'未读取到连接记录',generation:'生效版本未确认',no_match:'未捕获本次连接'};
+  H.observationText=key=>observationLabels[key];
   const row=(k,v)=>'<div class="item-row"><div class="item-main">'+esc(k)+'</div><strong>'+esc(v)+'</strong></div>';
   const health=x=>x===true?'正常':x===false?'异常':'未知';
   const title=(items,id)=>items.find(n=>n.id===id)?.label||id||'—';
   const target=(d,t)=>t?H.ruleTargetText(d,t):'未知';
+  function namedDNS(d,x){
+    const key=x.stale_group;
+    if(typeof key!=='string'||x.path?.group!==key||!key.startsWith('exit:'))return '';
+    const g=d.exit_groups?.find(g=>'exit:'+g.id===key),from=x.observed_member,to=x.current_member;
+    const known=ref=>g?.members?.includes(ref)||ref===(g?.fail_closed===false?'PROXY':'REJECT');
+    if(!g||!from||!to||from===to||!known(from)||!known(to)||from==='REJECT')return '';
+    return row('观察到的解析出口',H.exitName(d,from))+row('当前选择',H.exitName(d,to))+
+      '<p class="field-hint">自建出口组仅提示旧解析路径，不会断开已有连接。</p>';
+  }
   const changed=(a,b)=>JSON.stringify(a)!==JSON.stringify(b);
   function changes(old,d){
     const out=[];
@@ -107,7 +118,7 @@
     '<h3>快照与回滚</h3>'+S.snapshots.map(x=>row(x.at,H.fmtBytes(x.size))).join(''),
     '<button class="btn" data-close>返回</button>');
   function routeResult(d,r){
-    const p=r.preview,m=r.live?.match;
+    const p=r.preview,verified=r.state==='applied',m=verified&&r.live?.match;
     const lines=[['匹配规则',p.kind?(p.index?'#'+p.index+' · ':'')+p.kind:'未知'],['服务分流',p.service||'—'],['预计出口',target(d,p.target)],['DNS 策略',target(d,p.dns)]];
     if(p.index){
       const rule=d.custom_rules[p.index-1];
@@ -126,8 +137,8 @@
     const state=({applied:'已核对上次应用',pending:'有待应用',drift:'发布文件有变化'})[r.state]||'未知';
     const staged=({ready:'已生成待应用',stale:'生成结果已过期'})[r.stage];
     lines.push(['已保存配置',staged?state+' · '+staged:state],
-      ['内核规则预计出口',r.active?.kind?target(S.saved,r.active.target)+(r.active.partial?' · 结果仅供参考':''):'未知']);
-    const live=m?[m.rule,m.service,m.target&&target(S.saved,m.target),m.pool&&title(S.saved.self_pools,m.pool),m.node&&title(S.saved.self_nodes,m.node),m.exit==='direct'?'直连':'策略节点'].filter(Boolean).join(' → '):
+      ['内核规则预计出口',verified&&r.active?.kind?target(S.saved,r.active.target)+(r.active.partial?' · 结果仅供参考':''):'未知']);
+    const live=!verified?'生效版本未确认':m?[m.rule,m.service,m.target&&target(S.saved,m.target),m.pool&&title(S.saved.self_pools,m.pool),m.node&&title(S.saved.self_nodes,m.node),m.exit==='direct'?'直连':'策略节点'].filter(Boolean).join(' → '):
       !r.live?'未知':r.live.mixed?'多条路径':'暂无活跃回包';
     return (p.partial?'<div class="notice amber">仅部分规则可判定，结果仅供参考</div>':'')+renderRows(lines)+row('实际回包路径',live);
   }
@@ -148,16 +159,18 @@
       ipv6.disabled=btn.disabled=true;
       out.textContent='正在检查环境…';
       try{
+        const d=S.saved;
         const {dns:x}=await H.api.query('network_review',{query:v6?'aaaa:'+q:q,dns_probe:true},{silent:true});
         if(!out.isConnected)return;
-        const p=x.path,d=S.saved;
+        if(d!==S.saved){out.textContent='路由器上的配置已变化';return;}
+        const p=x.path;
         const via=p?[p.group&&target(d,p.group),p.fallback&&'回落代理',p.pool&&title(d.self_pools,p.pool),p.node&&title(d.self_nodes,p.node),p.exit==='direct'?'直连':'策略节点'].filter(Boolean).join(' → '):
           x.mixed?'多条路径':x.result==='resolved'?'可能命中缓存或连接已结束':'未观察到新增回包';
         out.innerHTML=(v6?'IPv6':'IPv4')+row('解析结果',x.result==='resolved'?'已解析':x.result==='no_answer'?'未返回地址':'未知')+
           row('预计 DNS',target(d,expected))+
           row('同期 DNS 回包',x.incomplete?'连接记录不完整':via)+
           (p&&typeof x.reused==='boolean'?row('连接记录',x.reused?'已有连接继续收发':'新增连接有回包'):'')+
-          (x.stale_group?row('复查建议','旧解析路径仍有流量'):'')+'<p>只统计本次查询期间的加密 DNS 流量。缓存和并发查询会影响判断。</p>';
+          (x.stale_group?row('复查建议','旧解析路径仍有流量')+namedDNS(d,x):'')+'<p>只统计本次查询期间的加密 DNS 流量。缓存和并发查询会影响判断。</p>';
         if(['AI','HQ_IP','YOUTUBE','NETFLIX','STREAM'].includes(x.stale_group)){
           const reset=document.createElement('button');
           reset.className='btn sm';reset.textContent='重建此组 DNS 连接';
@@ -194,8 +207,9 @@
       input.disabled=basis.disabled=go.disabled=true;
       box.textContent='正在核对规则顺序和本地缓存…';
       try{
-        const d=draft?S.draft:S.saved;
+        const saved=S.saved,d=draft?S.draft:saved;
         const r=await H.api.review(q,draft?d:null);
+        if(saved!==S.saved){box.textContent='路由器上的配置已变化';return;}
         if(box.isConnected){box.innerHTML=routeResult(d,r);if(!draft)addDNSCheck(box,q,r.preview?.dns);}
       }catch(e){box.textContent=e.code==='E_BUSY'?window.HomeNetMessages.ERR_ZH.E_BUSY:'查询失败，请检查配置和目标';}
       finally{go.disabled=input.disabled=basis.disabled=false;}
@@ -209,6 +223,14 @@
     timeout_retry:signals.timeout,front_timeout_retry:signals.front_timeout,landing:signals.failed};
   const traffic={__proto__:null,both:'旧连接仍在接收，新连接已有收发',old:'旧连接仍在接收',new:'切换后新连接已有收发'};
   const count=n=>Number.isSafeInteger(n)&&n>=0;
+  function historyCache(c){
+    if(!c)return '';
+    const fields=[['已验证备份','verified_bytes'],['保留供回退','parked_bytes'],['旧版备份','legacy_bytes'],['其他','other_bytes']];
+    const partial=c.partial||!count(c.total_bytes)||fields.some(([,k])=>!count(c[k]));
+    return '<details><summary>订阅历史缓存 · '+(partial?'统计未完成':H.fmtBytes(c.total_bytes))+'</summary>'+
+      fields.map(([name,k])=>row(name,count(c[k])?H.fmtBytes(c[k]):'未知')).join('')+
+      '<p class="field-hint">仅统计私有备份目录，不含运行副本。</p></details>';
+  }
   H.subOnline=s=>!count(s.alive)?'未知':s.unknown?s.alive?s.alive+'+':'未知':s.alive;
   H.healthHint=h=>!h?.recovery_state||h.recovery_state==='applied'?'':h.recovery_state==='pending'?'有待应用':h.recovery_state==='drift'?'发布文件有变化':'未知';
   H.poolView=(h,p)=>{
@@ -227,6 +249,7 @@
     if(!h?.recovery_state)return '';
     if(H.healthHint(h))return row('快速恢复','暂停复核 · '+H.healthHint(h));
     const items=[];
+    let timing=false;
     const limit=({__proto__:null,memory:'内存保护中，暂不采样连接',table:'连接表超出后台断流采样上限',unavailable:'未取得完整连接记录'})[h.observation_limit];
     if(limit)items.push(row('连接观察',limit));
     // A switch, its budget and live traffic can describe the same group.
@@ -264,11 +287,26 @@
       if(current&&!front&&!fixed&&!waiting&&!b&&!limit&&ev?.from&&live&&live!=='REJECT'&&h.traffic&&!flow&&!udp)
         parts.push('出口已切换，等待业务回包');
       if(b&&!count(b.wait)&&b.attempts>=4&&!ev?.retry&&!front)parts.push('等待内核新记录');
+      if(current&&live&&!fixed&&!waiting&&!rejected&&ev?.from&&ev.to===live&&ev.from!==live&&count(ev.at)&&ev.at>0&&ev.at<8640000000000){
+        const at=new Date(ev.at*1000);
+        parts.push('观察到切换 '+H.fmtAt(at.toISOString()).slice(5)+':'+String(at.getSeconds()).padStart(2,'0'));
+        const age=(key,label)=>{
+          if(count(key)&&key>0){parts.push(label+' +'+key+' s');timing=true;}
+        };
+        const stage=h.observed_after?.[id];
+        age(stage?.dns,'加密 DNS');
+        age(stage?.tcp,front?'前置连接':'业务连接');
+        if(front){
+          const landed=h.observed_after?.['landing:'+id];
+          age(landed?.dns,'落地 DNS');
+          age(landed?.tcp,'落地连接');
+        }
+      }
       const text=parts.filter(Boolean).join(' · ');
       if(text)items.push(row(front?title(d.front_groups,id.slice(6)):target(d,id),text));
     }
     return items.length?'<details><summary>快速恢复 · '+items.length+'</summary>'+items.join('')+
-      '<p class="field-hint">时间以本次读取为准。切回后仍需核对实际访问。</p></details>':'';
+      '<p class="field-hint">'+(timing?'间隔按仍可见且已有收发的最早连接建立时间计算，无法确认首个请求成功时间。':'时间以本次读取为准。切回后仍需核对实际访问。')+'</p></details>':'';
   }
   // This explicit check is separate from opening, refreshing or copying the panel.
   // Use the actual socket match for attribution, never the saved service owner.
@@ -305,13 +343,14 @@
         compare('paths',x?.front);
         compare('selected',x?.pool);
         const moved=before.length?changed(before,after):null;
-        const path=x?[x.exit==='direct'?'直连':target(d,x.target),x.pool&&title(d.self_pools,x.pool),x.node&&title(d.self_nodes,x.node)].filter(Boolean).join(' → '):'实际路径未确认';
+        const evidence=H.observationText(r.observation);
+        const path=x?[x.exit==='direct'?'直连':target(d,x.target),x.pool&&title(d.self_pools,x.pool),x.node&&title(d.self_nodes,x.node)].filter(Boolean).join(' → '):'实际路径未确认'+(evidence?' · '+evidence:'');
         const times=(k,v)=>count(v)?k+' '+v+' ms':'';
         const note=[r.dns==='resolved'?'DNS 有应答':r.dns==='no_answer'?'DNS 无有效应答':'',times('DNS',r.dns_ms),times('TCP',r.tcp_ms),count(r.connect)&&r.connect?'CONNECT '+r.connect:'',times('TLS',r.tls_ms),times('合计',r.ms)].filter(Boolean);
         rows.push(row(label,status)+'<p class="field-hint">'+esc([path,moved?'检测期间选择有变化':'',...note].filter(Boolean).join(' · '))+'</p>');
         dest.innerHTML=rows.join('');
         // No names, identifiers, raw controller responses, URLs or headers.
-        report.checks.push({key,phase,http:count(r.http)?r.http:0,connect:count(r.connect)?r.connect:0,ms:count(r.ms)?r.ms:null,matched:!!x,moved,
+        report.checks.push({key,phase,http:count(r.http)?r.http:0,connect:count(r.connect)?r.connect:0,ms:count(r.ms)?r.ms:null,matched:!!x,moved,observation:evidence?r.observation:undefined,
           path:x?[ref(x.target&&'group:'+x.target),ref(x.pool&&'pool:'+x.pool),ref(x.node&&'node:'+x.node)]:[],
           before,after,dns:r.dns==='resolved'||r.dns==='no_answer'?r.dns:'unknown',
           dns_ms:count(r.dns_ms)?r.dns_ms:null,tcp_ms:count(r.tcp_ms)?r.tcp_ms:null,tls_ms:count(r.tls_ms)?r.tls_ms:null});
@@ -347,7 +386,7 @@
       const online=subs&&H.subOnline({alive:subs.reduce((a,s)=>a+s.alive,0),unknown:subs.some(s=>s.unknown)});
       const lines=[['运行状态',health(st.running)],['路由器内存',st.mem_free_mib==null?'未知':st.mem_free_mib+' MiB'],['安全审计',health(audit)],['服务器在线',S.nezha?.vps?.length?S.nezha.vps.filter(v=>v.status==='online').length+' / '+S.nezha.vps.length:'—'],['上游订阅',subs?online+' / '+subs.reduce((a,s)=>a+s.nodes,0):'未知'],['回连接管接口',access]];
       const report={running:st.running,freeMiB:st.mem_free_mib,audit,subscriptions:subs?.length,pools:d.self_pools.length,nodes:d.self_nodes.length,down:h?.nodes&&!H.healthHint(h)?Object.values(h.nodes).filter(x=>x.alive===false&&x.failures>1).length:null};
-      let html=renderRows(lines)+(info.busy?row('快速恢复','任务忙，请稍后复查'):recovery(h,d));
+      let html=renderRows(lines)+historyCache(info.sub_cache)+(info.busy?row('快速恢复','任务忙，请稍后复查'):recovery(h,d));
       if(!h?.recovery_state||h.recovery_state==='applied')html+=H.switchHistory(h);
       if(st.mem_free_mib!=null&&st.mem_free_mib<48)html+='<p class="notice amber">可用内存较低</p>';
       if(!st.running||audit===false)html+='<p class="notice amber">请先检查内核状态和安全审计明细</p>';

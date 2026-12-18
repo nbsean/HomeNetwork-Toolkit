@@ -236,10 +236,11 @@ func nodesView(id int, s *nezha.NodesStatus, have map[string]bool, export, disc 
 		nodeID := nezha.NodeID(id, n.Name)
 		list = append(list, map[string]any{"name": n.Name, "protocol": n.Protocol, "port": n.Port, "transport": n.Transport,
 			"shared": n.Shared, "source": n.Source, "engine": n.Engine, "version": n.Version, "state": n.State, "group": n.Group,
+			"verify_pending": n.VerifyPending, "export_limited": n.ExportLimited,
 			"actions": n.Actions, "blocked": n.Blocked, "cert_expires": n.CertExpires, "renew_result": n.RenewResult, "node_id": nodeID, "imported": have[nodeID], "import_from": from})
 	}
 	return map[string]any{"version": s.Version, "generated_at": s.GeneratedAt, "front_port": s.FrontPort, "firewall": s.Firewall,
-		"nodes": list, "groups": s.Groups, "forms": s.Forms}
+		"nodes": list, "groups": s.Groups, "forms": s.Forms, "export_limit": nezha.MaxExportNodes}
 }
 
 // exportView (v2.3.2) is the cached export metadata with, per node, whether

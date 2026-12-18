@@ -91,6 +91,7 @@ function reset(over) {
   extraSecrets = {}; deleted = {};
   // audit: live (saved vs applied revision) | pass | fail | failwarn | compile | livefail | error | malformed | v3
   scn = Object.assign({ contract: 4, contract_max: 4, caps: true, taskPolls: 2, renewReason: 'action_busy', audit: 'live', applied: true, pendingTx: false, pins: false }, over || {});
+  scn.changedFP = {};
   sessions = new Set();
   webCfg = {}; lastAdoptConfirm = ''; lastApplyParams = null;
   /* v1.5.0 PR L: a LuCI 2 host page session (the embedded console uses it, no login) */
@@ -135,7 +136,7 @@ function statusBody() {
 }
 
 function secrets() {
-  const m = (ref, type, host) => ({ ref: ref, type: type, configured: true, host_masked: host, fingerprint: ref==='sub_spare'&&!scn.duplicateSource?'0f1e2d3c':'1a2b3c4d5e6f7a8b', updated_at: NOW, in_use_by: [] });
+  const m = (ref, type, host) => ({ ref: ref, type: type, configured: true, host_masked: host, fingerprint: scn.changedFP[ref] || (ref==='sub_spare'&&!scn.duplicateSource?'0f1e2d3c':'1a2b3c4d5e6f7a8b'), updated_at: NOW, in_use_by: [] });
   return [m('sub_main', 'url', 'q***.invalid'), m('sub_spare', 'url', 'r***.invalid'), m('node_n1', 'node', null), m('node_n2', 'node', null),
     m('nz_panel', 'url', 'p***.invalid'), m('nz_pat', 'token', null), m('in_l1', 'inbound_cred', null), m('old_unused', 'token', null)]
     .concat((scn.pins||scn.unusedNode) ? [m('node_n3', 'node', null)] : []).concat(Object.keys(extraSecrets).map(r => m(r, extraSecrets[r], null)))
@@ -260,12 +261,16 @@ function taskStatus(p) {
   t.polls++;
   const done = t.polls >= scn.taskPolls;
   const base = { task_id: p.task_id, action: t.action, stale: false, accepted_at: NOW, deadline_seconds: 120, log_tail: ['[homenet] qa step ' + t.polls] };
+  if (scn.staleAction===t.action) return env('task_status',{...base,stale:true,state:'running'});
+  if (t.action==='adopt' && scn.adoptFailed) return env('task_status',{...base,...scn.adoptFailed});
   if (t.action === 'sync' && scn.checkTiming) {
     base.log_tail = ['[homenet] compile', '[homenet] warning', '[homenet][WARN] [precheck:wait]'];
     if (t.polls >= 2) base.log_tail.push('[homenet] precheck_wait_ms=12100', '[homenet] [precheck:core]');
     if (done) base.log_tail.push('[homenet] precheck_core_ms=4250');
   }
   if (!done) return env('task_status', Object.assign(base, { state: 'running', result_code: null, reason: null }));
+  if (t.action === 'vps_renew' && scn.renewResult)
+    return env('task_status',Object.assign(base,{state:'succeeded',exit_code:0,result_code:'VPS_RENEW_OK',result:scn.renewResult}));
   if (t.action === 'vps_renew' && scn.renewReason)
     return env('task_status', Object.assign(base, { state: 'failed', exit_code: 1, result_code: 'VPS_RENEW_FAILED', reason: scn.renewReason }));
   if (t.action === 'sync' && Array.isArray(scn.syncFailLog)) /* a failed v4 compile as logged on a real router (v1.4.2 finding) */
@@ -410,6 +415,13 @@ function homenet(method, p) {
     case 'secret_set':
       if (scn.rejectSecretOnce) { scn.rejectSecretOnce = false; return biz(method, 'E_INVALID_PARAM'); }
       if (!p.ref || !p.type) return biz(method, 'E_INVALID_PARAM');
+      if (p.type==='url' && p.fields) {
+        const {base,add,replace,match}=p.fields;
+        const old=secrets().find(x=>x.ref===p.ref);
+        if (String(rev)!==base || (add && (old || intentDoc?.[SUB]?.some(x=>x.id===add))) ||
+            (replace && match!==(scn.changedFP[p.ref] || old?.fingerprint.slice(0,8) || ''))) return biz(method,'E_CONFLICT');
+        scn.changedFP[p.ref]='9f8e7d6c';
+      }
       if (scn.trackURL && p.type==='url') scn.linkPending=true;
       extraSecrets[p.ref] = p.type;
       return env(method, { secret: { ref: p.ref, type: p.type, configured: true, host_masked: null, fingerprint: '9f8e7d6c5b4a3921', updated_at: NOW, in_use_by: [] } });
@@ -457,7 +469,7 @@ function homenet(method, p) {
         return env(method,result||{http:204,ms:126});
       }
       if(p.dns_probe){const group=p.query==='video.example.org'?'YOUTUBE':'AI';return env(method,{dns:{result:'resolved',stale_group:group,reused:true,path:{group,exit:'policy'}}});}
-      return env(method,p.query&&p.query!=='recovery:'?{state:'pending',stage:'ready',active:{kind:'DOMAIN',target:'DIRECT'},preview:{kind:'DOMAIN',index:1,target:'AI',dns:'AI',partial:true},live:{hits:0}}:{health:{recovery_state:scn.pendingHealth?'pending':'applied',traffic:scn.streamSwitch&&p.query==='recovery:'?{YOUTUBE:'both'}:{},datagrams:scn.streamSwitch&&p.query==='recovery:'?{YOUTUBE:{v6:true,reply:true}}:{},switches:scn.streamSwitch?{YOUTUBE:{to:'pool:p2',from:'sub:s1:JP',at:1796622000,previous:1796621914,recheck:'site'}}:{},media:{YOUTUBE:scn.streamSwitch?['pool:p2','node:n2']:['PROXY','pool:p1','node:n1'],NETFLIX:['PROXY','sub:s1','SMART'],STREAM:['LOW_COST','pool:p2','node:n2']},groups:{p1:'fixture-pool'},nodes:{n1:{alive:true,delay:62},n2:{alive:false,failures:3,front:true}},selected:{p1:'n1'}}});
+      return env(method,p.query&&p.query!=='recovery:'?{state:'pending',stage:'ready',active:{kind:'DOMAIN',target:'DIRECT'},preview:{kind:'DOMAIN',index:1,target:'AI',dns:'AI',partial:true},live:{hits:0}}:{sub_cache:scn.historyCache,health:{recovery_state:scn.pendingHealth?'pending':'applied',traffic:scn.streamSwitch&&p.query==='recovery:'?{YOUTUBE:'both'}:{},datagrams:scn.streamSwitch&&p.query==='recovery:'?{YOUTUBE:{v6:true,reply:true}}:{},switches:scn.streamSwitch?{YOUTUBE:{to:'pool:p2',from:'sub:s1:JP',at:1796622000,previous:1796621914,recheck:'site'}}:{},media:{YOUTUBE:scn.streamSwitch?['pool:p2','node:n2']:['PROXY','pool:p1','node:n1'],NETFLIX:['PROXY','sub:s1','SMART'],STREAM:['LOW_COST','pool:p2','node:n2']},groups:{p1:'fixture-pool'},nodes:{n1:{alive:true,delay:62},n2:{alive:false,failures:3,front:true}},selected:{p1:'n1'}}});
     case 'access_manage': {
       const q=p.request;
       if (!scn.wgDemo) return biz(method,'E_VALIDATION');
@@ -512,6 +524,7 @@ function homenet(method, p) {
       if (!scn.caps) return null;
       counts.adopt = (counts.adopt || 0) + 1;
       if (!/^[0-9a-f]{12}$/.test(String(p.confirm))) return biz(method, 'E_INVALID_PARAM');
+      if (scn.expectWindow && p.confirm_window !== '1') return biz(method,'E_INVALID_PARAM');
       lastAdoptConfirm = p.confirm;
       return newTask('adopt');
     case 'web_config': /* v1.5.0 PR L */

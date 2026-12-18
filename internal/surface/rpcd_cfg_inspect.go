@@ -322,21 +322,40 @@ func runNetworkReview(p map[string]any) map[string]any {
 					if len(packets) > 0 {
 						health["datagrams"] = packets
 					}
+					if reads > 0 && reviewGeneration(paths, md) != m.GenerationID {
+						health = map[string]any{"recovery_state": "unknown"}
+					}
 				}
 			}
 		}
 		result := map[string]any{"health": health}
+		if traffic {
+			result["sub_cache"] = runtime.SubscriptionCacheUsage(platform.LoadCLIEnv().SecDir)
+		}
 		if _, err := os.Stat("/usr/bin/homenet-access"); os.IsNotExist(err) {
 			result["access_missing"] = true
 		}
 		return result
 	}
 	state, stage := compiler.GenerationState(paths, md)
-	data, rules := reviewPair(get("pair"))
-	live := runtime.ReviewLive(idx, q, data)
-	observed := runtime.ReviewRules(rules)
+	var live, applied map[string]any
+	var observed []compiler.ObservedRule
+	var gen string
+	if state == "applied" {
+		if m, err := compiler.Applied(paths.Staging); err == nil {
+			gen = m.GenerationID
+			applied = saved.Doc
+			data, rules := reviewPair(get("pair"))
+			live = runtime.ReviewLive(idx, q, data)
+			observed = runtime.ReviewRules(rules)
+		}
+	}
 	low, read, sites := inspectionReader(ctx)
-	preview, active := compiler.CompareRoutes(ctx, doc, q, low, read, sites, observed, idx)
+	preview, active := compiler.CompareRoutes(ctx, doc, q, low, compiler.ReviewCache(doc, applied, read), sites, observed, idx)
+	if state == "applied" && (gen == "" || reviewGeneration(paths, md) != gen) {
+		state, active, live = "unknown", nil, nil
+		preview = compiler.RouteReview{Partial: true}
+	}
 	return map[string]any{"preview": preview, "active": active, "live": live, "low_memory": low, "state": state, "stage": stage}
 }
 
@@ -371,7 +390,7 @@ func checkDNS(paths compiler.Paths, md compiler.Mode, q string, v6 bool, get fun
 	if gen == "" {
 		return map[string]any{"result": runtime.DNSAnswer(q, v6, get), "incomplete": true}
 	}
-	r := runtime.ProbeDNSFamily(compiler.IndexForReview(md.Intent.Doc), q, v6, get)
+	r := runtime.ProbeDNSFamily(compiler.IndexForDNSReview(md.Intent.Doc), q, v6, get)
 	if (r["path"] != nil || r["mixed"] != nil) && reviewGeneration(paths, md) != gen {
 		return map[string]any{"result": r["result"], "incomplete": true}
 	}
@@ -424,6 +443,9 @@ func controllerAction(ctx context.Context, unpin bool, dest *policy.Endpoints, c
 				return controllerRequest(ctx, &ep, "/connections", true, false)
 			}
 			raw := controllerRequest(ctx, &ep, path, false, false)
+			if path == "service-sample" && raw != nil && len(raw) == 0 {
+				return raw // size limit, distinct from a missing response
+			}
 			if strings.HasPrefix(path, "/proxies/") && strings.Contains(path, "/delay?timeout=3500&") {
 				return recoveryBody(raw)
 			}

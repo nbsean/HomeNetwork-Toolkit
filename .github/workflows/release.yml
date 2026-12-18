@@ -156,7 +156,11 @@ jobs:
           cat A/out/sha256sums
           (cd A/out && sha256sum -c sha256sums)
           if [ -f s/packaging/homenet-access/build-ipk.sh ]; then
-            python3 s/scripts/audit-release.py --local A/out | tee -a "$GITHUB_STEP_SUMMARY"
+            detail=()
+            if grep -q -- '--package-details' s/scripts/audit-release.py; then
+              detail=(--package-details "$RUNNER_TEMP/package-details.json")
+            fi
+            python3 s/scripts/audit-release.py --local A/out "${detail[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
             if [ -f s/scripts/release_notes.py ]; then
               python3 s/scripts/release_notes.py "$GITHUB_REPOSITORY" A/out/sha256sums > A/out/changes.txt
             elif [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
@@ -179,7 +183,9 @@ jobs:
         if: github.event_name == 'push'
         with:
           name: build-proof-${{ steps.ref.outputs.tag }}
-          path: ${{ runner.temp }}/build-proof.txt
+          path: |
+            ${{ runner.temp }}/build-proof.txt
+            ${{ runner.temp }}/package-details.json
           if-no-files-found: error
           retention-days: 90
 

@@ -22,20 +22,22 @@ import (
 
 // NodeStatus is one node of the VPS.
 type NodeStatus struct {
-	CertExpires int64             `json:"cert_expires,omitempty"`
-	RenewResult string            `json:"renew_result,omitempty"`
-	Name        string            `json:"name"`
-	Protocol    string            `json:"protocol"`
-	Port        int               `json:"port"`
-	Transport   string            `json:"transport"`
-	Shared      bool              `json:"shared"`
-	Source      string            `json:"source"`
-	Engine      string            `json:"engine"`
-	Version     string            `json:"version"`
-	State       string            `json:"state"`
-	Group       string            `json:"group"`
-	Actions     []string          `json:"actions"`
-	Blocked     map[string]string `json:"blocked"`
+	VerifyPending bool              `json:"verify_pending,omitempty"`
+	ExportLimited bool              `json:"export_limited,omitempty"`
+	CertExpires   int64             `json:"cert_expires,omitempty"`
+	RenewResult   string            `json:"renew_result,omitempty"`
+	Name          string            `json:"name"`
+	Protocol      string            `json:"protocol"`
+	Port          int               `json:"port"`
+	Transport     string            `json:"transport"`
+	Shared        bool              `json:"shared"`
+	Source        string            `json:"source"`
+	Engine        string            `json:"engine"`
+	Version       string            `json:"version"`
+	State         string            `json:"state"`
+	Group         string            `json:"group"`
+	Actions       []string          `json:"actions"`
+	Blocked       map[string]string `json:"blocked"`
 }
 
 // GroupStatus is the owner of third-party nodes (a service, a container or

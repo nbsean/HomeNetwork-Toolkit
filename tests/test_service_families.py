@@ -156,6 +156,7 @@ class ServiceRelease(unittest.TestCase):
         self.snapshots = {}
         self.names = ["google", "google-gemini"]
         self.mismatch = False
+        shutil.copytree(ROOT / "vps/node-manager", self.root / "vps/node-manager")
         web = self.root / release.ROUTES
         shutil.copytree(ROOT / "homenet-web/assets", web.parent, ignore=shutil.ignore_patterns("node_modules"))
         (self.root / release.BUNDLE).parent.mkdir(parents=True)
@@ -192,6 +193,20 @@ class ServiceRelease(unittest.TestCase):
     def invoke(self, *flags):
         with patch.object(sys, "argv", ["release-version.py", *map(str, flags)]):
             release.main()
+
+    def test_manager_rebuild_changes_only_when_needed(self):
+        self.invoke("--write")
+        script = self.root / "vps/node-manager.sh"
+        os.utime(script, (1700000000, 1700000000))
+        self.invoke("--write")
+        self.assertEqual(script.stat().st_mtime, 1700000000)
+        section = self.root / "vps/node-manager/exports.py"
+        with section.open("ab") as f:
+            f.write(b"# test assembly\n")
+        with self.assertRaisesRegex(SystemExit, "vps/node-manager.sh"):
+            self.invoke()
+        self.invoke("--write")
+        self.assertIn(b"# test assembly", script.read_bytes())
 
     def test_public_preview_is_local_and_keeps_previous_report_on_error(self):
         self.invoke("--write")

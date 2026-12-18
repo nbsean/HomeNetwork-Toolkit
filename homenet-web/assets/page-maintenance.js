@@ -97,7 +97,12 @@
     const r = S.lastRenew;
     let state = '未检查', cls = '';
     if (r) {
-      if (r.state === 'ok') { state = '上次续期成功'; cls = 'green'; }
+      if (r.state === 'ok') {
+        if(r.verification==='rolled_back'){state='已恢复原证书';cls='amber';}
+        else if(r.verification==='pending'){state='证书待核验';cls='amber';}
+        else if(r.verification==='verified'){state='证书握手已通过';cls='green';}
+        else state=r.result==='not_due'?'暂未到续期时间':r.result==='unchanged'?'证书未更换':r.result==='renewed'?'已换证，握手未确认':'检查已结束';
+      }
       else { state = '上次续期失败' + (r.reason ? ' · ' + reasonText(r.reason) : ''); cls = 'amber'; }
     }
     return { hosts: hosts, state: state, cls: cls, last: r };
@@ -208,7 +213,7 @@
       '</details>' +
       (signs.length ? '<div class="card-sub" style="margin-bottom:6px;">逐项确认（' + signs.length + '）</div>' + signs.map((s, i) =>
         '<label class="check-pill block adopt-sign" style="margin-bottom:6px;"><input type="checkbox" data-k="' + esc(s.key) + '" id="adoptSign' + i + '"><span>' + esc(s.text) + '</span></label>').join('') : '') +
-      '<label class="check-pill block danger-sel" id="adoptWinWrap" style="margin:10px 0 0;"><input type="checkbox" id="adoptWin"><span>我确认现在是维护窗口：接管会重启代理插件，全屋 DNS 与网络会中断约 10–40 秒；失败会自动恢复原配置</span></label>';
+      '<label class="check-pill block danger-sel" id="adoptWinWrap" style="margin:10px 0 0;"><input type="checkbox" id="adoptWin"><span>我确认现在是维护窗口：接管会重启代理插件，全屋 DNS 与网络会中断约 10–40 秒；切换失败时将尝试恢复原配置</span></label>';
     openModal('接管现有配置 · 预览', body,
       '<button type="button" class="btn ghost" data-close>取消</button><button type="button" class="btn primary" id="adoptGo" disabled>确认接管</button>',
       () => {
@@ -224,8 +229,8 @@
         go.addEventListener('click', () => {
           go.disabled = true;
           closeModal();
-          runTask('接管现有配置', 'task_start_adopt', { confirm: rep.confirm }, {
-            onDone: (snap) => { if (snap.state === 'ok') toast(S.activeTask?.caution ? S.activeTask.phase : '已接管：现在由本工具管理'); else toast('接管未完成，已恢复原配置：' + (snap.reason ? reasonText(snap.reason) : (snap.result_code || snap.state))); }
+          runTask('接管现有配置', 'task_start_adopt', { confirm: rep.confirm, confirm_window: '1' }, {
+            onDone: (snap) => { if (snap.state === 'ok') toast(S.activeTask?.caution ? S.activeTask.phase : '已接管：现在由本工具管理'); else toast(S.activeTask.phase); }
           }).catch(showError);
         });
       });

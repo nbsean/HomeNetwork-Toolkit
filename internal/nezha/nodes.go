@@ -300,6 +300,8 @@ func (n *NodeStatus) check(now int64) (process, cert string) {
 	switch {
 	case n.RenewResult == "rolled_back" || n.RenewResult == "client_failed" || n.CertExpires > 0 && n.CertExpires <= now:
 		cert = "certificate"
+	case n.VerifyPending:
+		cert = "pending"
 	case n.CertExpires > now:
 		cert = "unexpired"
 	case n.Protocol == "vless-ws-tls" || n.Protocol == "anytls" || n.Protocol == "hysteria2":
@@ -318,6 +320,35 @@ func (v VPS) nodeCheck(name string, now int64) string {
 		return cert
 	}
 	return state
+}
+
+// VMess is exported in the router's client format. The managed service
+// identifies the transport as well. All other names must match exactly.
+func matchProtocol(export, managed string) bool {
+	return export == managed || export == "vmess" && managed == "vmess-ws"
+}
+
+// Process status and availability in this exact export are independent.
+func (v VPS) nodeImport(name string) string {
+	n := v.pairedNode(name)
+	if n == nil || n.Source != "docker" && n.Source != "host" || n.State == "cleanup_failed" {
+		return "unknown"
+	}
+	if n.Protocol == "ss2022" {
+		return "display"
+	}
+	for _, meta := range v.Export.Nodes {
+		if meta.Name == name {
+			if !n.ExportLimited && matchProtocol(meta.Protocol, n.Protocol) {
+				return "ready"
+			}
+			return "unknown"
+		}
+	}
+	if n.ExportLimited && len(v.Export.Nodes) == MaxExportNodes {
+		return "limited"
+	}
+	return "unknown"
 }
 
 // Only report nodes actually changed by this run. The paired status also
@@ -344,7 +375,7 @@ func (v VPS) upgradeChecks(events []string, now int64) []map[string]string {
 		row := map[string]string{"name": f[1], "action": f[2], "process": "unknown"}
 		if n := v.pairedNode(f[1]); n != nil && (n.Source == "docker" || n.Source == "host") && n.Version == want {
 			for _, meta := range v.Export.Nodes {
-				if meta.Name == n.Name && meta.Protocol == n.Protocol {
+				if meta.Name == n.Name && matchProtocol(meta.Protocol, n.Protocol) {
 					row["process"], row["cert"] = n.check(now)
 					break
 				}
@@ -382,8 +413,10 @@ func (s DeploySpec) nodesFinish(ctx context.Context, d *deployer) DeployOutcome 
 			refreshed = v
 			out.Stage = 5
 			out.Data["router_synced"] = true
-			if s.Req.NodeAction == "add" || s.Req.NodeAction == "edit" {
-				out.Data["node_check"] = v.nodeCheck(s.Req.Opts()["name"], time.Now().Unix())
+			if s.Req.NodeAction == "add" || s.Req.NodeAction == "edit" || s.Req.NodeAction == "takeover" {
+				name := s.Req.Opts()["name"]
+				out.Data["node_check"] = v.nodeCheck(name, time.Now().Unix())
+				out.Data["node_import"] = v.nodeImport(name)
 			}
 			s.logf("stage 5: export pulled and validated (read-only token)")
 		}

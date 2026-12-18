@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/runtime"
@@ -84,6 +85,9 @@ type Engine struct {
 
 	// v1.6.0 PR D: adoption state (adopting: the apply writes the D5 switches).
 	adopting    bool
+	adoptRef    string
+	adoptInput  *compiler.AdoptInput
+	adoptSeeds  map[string]string
 	adoptReason string
 	Stale       bool
 	// WarnCodes (B4, Contract v2) are the warn finding codes of the
@@ -99,6 +103,8 @@ type Engine struct {
 	// nil in production, never read from the environment).
 	commitHook func()
 	subNodes   map[string]int // v2.4.0: sub_* node counts of the passing probe (LKG copy)
+	oldSubs    subSources
+	newSubs    subSources
 	tx         txState
 	temps      tempRegistry // private temp dirs, removed by CleanupTemps
 }

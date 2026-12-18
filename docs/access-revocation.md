@@ -31,3 +31,11 @@ python3 -B access-revoke-openwrt.py --isolated-vm ./homenet-access
 ```
 
 脚本通过本机管道协调两个独立的 WireGuard 客户端和一个内网服务端。先建立双向 TCP 和 UDP 通信，再调用与界面相同的单客户端授权操作，核对原套接字、新连接和另一客户端。WireGuard 和 fw4 使用真实内核转发，TUN 设备和标记使用测试替代。此项不验证公网出口、硬件卸载、fw3 实机或其他接入协议。
+
+在同样的隔离环境内，也可以使用支持 TUN 的全新副本运行以下变体。它要求可用的 /dev/net/tun 和软件流表支持。
+
+~~~sh
+python3 -B access-revoke-openwrt.py --isolated-vm-tun ./homenet-access
+~~~
+
+此变体使用真实 TUN 收发 UDP 测试报文，以本地回显程序模拟代理内核的另一端。软件流表存在不能说明流量实际命中硬件加速。该测试仍不涉及公网业务或真实远程代理。

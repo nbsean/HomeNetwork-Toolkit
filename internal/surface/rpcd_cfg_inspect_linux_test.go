@@ -401,7 +401,7 @@ func TestServiceUnconfirmedRoute(t *testing.T) {
 		md.IntentSHA256 = key
 		get := func(path string) []byte {
 			switch path {
-			case "front-burst-end":
+			case "service-sample":
 				return nil
 			case "/proxies":
 				return []byte(fmt.Sprintf(`{"proxies":{%q:{"type":"Fallback","all":["REJECT","pool"],"now":"REJECT"}}}`, youtube))
@@ -412,6 +412,9 @@ func TestServiceUnconfirmedRoute(t *testing.T) {
 			return nil
 		}
 		result := checkService(context.Background(), ep, "stream", paths, md, get)
+		if key == "pending" && result["observation"] != "generation" || key == "saved" && result["observation"] != "no_match" {
+			t.Fatalf("wrong observation %s: %v", key, result)
+		}
 		if result["phase"] != "tls" || result["group_state"] != nil || result["match"] != nil || result["dns"] != "resolved" {
 			t.Errorf("%s: stale rejection masked TLS failure: %v", key, result)
 		}
@@ -789,6 +792,36 @@ func TestSerializedRecoveryDeadline(t *testing.T) {
 		got := mediaDelay(idx, st, mode == "parallel", mode != "too-low" && mode != "parallel", mode == "handoff", now, end)
 		if got != want {
 			t.Errorf("%s: got %d, want %d", mode, got, want)
+		}
+	}
+}
+
+func TestServiceObservationLimits(t *testing.T) {
+	paths, md := diagnosticFixture(t)
+	if err := os.WriteFile(filepath.Join(paths.ConfigDir, "curl"), []byte("#!/bin/sh\n/bin/sleep 0.18\nprintf '204|200|0.012|0.02|127.0.0.1|2222'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", paths.ConfigDir)
+	ep := policy.Endpoints{MixedConnectHost: "127.0.0.1", MixedPort: 1}
+	for _, limit := range []string{"table", "no_match", "unavailable", "memory"} {
+		if limit == "memory" {
+			if err := os.WriteFile(filepath.Join(paths.ConfigDir, "meminfo"), []byte("MemTotal: 131072 kB\nMemAvailable: 39936 kB\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reads := 0
+		r := checkService(context.Background(), ep, "youtube", paths, md, func(path string) []byte {
+			reads++
+			switch limit {
+			case "table":
+				return []byte{}
+			case "no_match":
+				return []byte(`{"connections":[]}`)
+			}
+			return nil
+		})
+		if r["http"] != 204 || r["match"] != nil || r["observation"] != limit || reads > 2 || limit == "memory" && reads > 0 {
+			t.Fatal(limit, reads, r)
 		}
 	}
 }

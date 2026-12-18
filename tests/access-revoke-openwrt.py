@@ -11,6 +11,7 @@ revocation cannot disable the test's control path.
 from __future__ import annotations
 
 import json
+import time
 import os
 from pathlib import Path
 import re
@@ -48,7 +49,19 @@ def endpoint(role, slot):
     print("ready", flush=True)
     for raw in sys.stdin:
         cmd = raw.strip()
-        if cmd == "connect":
+        if cmd == "tunnel":
+            # Separate from the LAN grant. This destination is synthetic and
+            # reachable only through this guest's private test TUN.
+            probe = socket.socket(type=socket.SOCK_DGRAM)
+            probe.settimeout(3)
+            probe.connect(("198.18.0.7", PORT + slot))
+            probe.send(b"tunnel")
+            result = "sent"
+        elif cmd == "echo":
+            require(probe.recv(16) == b"tunnel", "TUN echo")
+            probe.close()
+            result = "received"
+        elif cmd == "connect":
             if server:
                 tcp, _ = tcp.accept()
                 tcp.settimeout(3)
@@ -119,13 +132,15 @@ dns:
 EOF
 ip netns add sandbox
 ip link add hnlan type veth peer name netlan
-ip link add hntun type veth peer name nettun
 ip link set netlan netns sandbox
-ip link set nettun netns sandbox
 ip link set hnlan up
+if [ "$1" = veth ]; then
+    ip link add hntun type veth peer name nettun
+    ip link set nettun netns sandbox
+    ip -n sandbox link set nettun up
+fi
 ip link set hntun up
 ip -n sandbox link set netlan up
-ip -n sandbox link set nettun up
 ip addr add 172.29.217.1/29 dev hnlan
 ip -n sandbox addr add 172.29.217.2/29 dev netlan
 ip -n sandbox route add 10.211.243.0/24 via 172.29.217.1
@@ -154,7 +169,34 @@ nft add rule inet fw4 openclash meta mark set 0x162
 """
 
 
-def test(binary):
+def open_tun():
+    import fcntl
+    import struct
+    dev = open("/dev/net/tun", "r+b", buffering=0)
+    # TUNSETIFF on the x86_64 guest, IFF_TUN | IFF_NO_PI.
+    fcntl.ioctl(dev, 0x400454ca, struct.pack("16sH22x", b"hntun", 0x1001))
+    return dev
+
+
+def echo_tun(dev, slot):
+    end = time.monotonic() + 3
+    while time.monotonic() < end:
+        if not select.select([dev], [], [], max(0, end - time.monotonic()))[0]:
+            break
+        pkt = dev.read(2048)
+        if len(pkt) != 34 or pkt[0] != 0x45 or pkt[9] != 17 or pkt[28:] != b"tunnel":
+            continue
+        require(pkt[12:16] == socket.inet_aton(PEERS[slot]) and
+                pkt[16:20] == socket.inet_aton("198.18.0.7") and
+                int.from_bytes(pkt[22:24], "big") == PORT + slot, "unexpected tunnel path")
+        # Swap each pair. Both the IP and UDP checksum sums are unchanged.
+        reply = pkt[:12] + pkt[16:20] + pkt[12:16] + pkt[22:24] + pkt[20:22] + pkt[24:]
+        require(dev.write(reply) == len(reply), "TUN return path")
+        return
+    raise RuntimeError("no WireGuard packet reached the test TUN")
+
+
+def test(binary, real_tun):
     children = []
 
     def launch(ns, role, slot):
@@ -203,9 +245,17 @@ def test(binary):
         check(c, "fresh", "connected" if allowed else "blocked")
         check(s, "fresh", expected)
 
+    def tunnel():
+        if tun:
+            for i, (client, _) in enumerate(channels):
+                check(client, "tunnel", "sent")
+                echo_tun(tun, i)
+                check(client, "echo", "received")
+
+    tun = open_tun() if real_tun else None
     try:
         with tempfile.TemporaryDirectory() as work:
-            subprocess.run(["sh", "-c", SETUP], cwd=work, check=True, timeout=25)
+            subprocess.run(["sh", "-c", SETUP, "sh", "tun" if real_tun else "veth"], cwd=work, check=True, timeout=25)
             acl = Path(work) / "acl.json"
             acl.write_text(json.dumps({k: [LAN + "/32"] for k in PEERS}))
             run("enable", "wgqa", "hnlan", str(acl))
@@ -218,22 +268,28 @@ def test(binary):
                 check(s, "connect", "connected")
                 channels.append((c, s))
                 flow(i, True)
+            tunnel()
             grant([])
             offload = diagnose(0, False)
             diagnose(1, True)
+            tunnel()
             flow(0, False)
             flow(1, True)
             grant([LAN + "/32"])
             diagnose(0, True)
             flow(0, True, fresh_only=True)
             flow(1, True)
+            tunnel()
             run("disable", "wgqa")
             print(json.dumps(dict(authorized="TCP/UDP both peers",
                                   diagnostics="none / active / active, handshake, unknown traffic, policy intact",
                                   offload=offload,
+                                  tunnel="6 UDP echoes via real TUN" if real_tun else "veth placeholder",
                                   revoked="established both directions and fresh blocked",
                                   other="established and fresh unaffected", restored="fresh passed")))
     finally:
+        if tun:
+            tun.close()
         for p in children:
             p.stdin.close()
             p.wait(timeout=5)
@@ -242,10 +298,10 @@ def test(binary):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] in ("server", "client"):
         endpoint(sys.argv[1], int(sys.argv[2]))
-    elif len(sys.argv) == 3 and sys.argv[1] == "--isolated-vm":
+    elif len(sys.argv) == 3 and sys.argv[1] in ("--isolated-vm", "--isolated-vm-tun"):
         require(Path("/etc/openwrt_release").is_file() and
                 re.fullmatch(r"isolated-[a-f0-9]{16}", Path("/sys/class/dmi/id/product_serial").read_text().strip()) and
                 not os.path.lexists("/etc/homenet/access.json"), "disposable test VM required")
-        test(str(Path(sys.argv[2]).resolve()))
+        test(str(Path(sys.argv[2]).resolve()), sys.argv[1] == "--isolated-vm-tun")
     else:
-        raise SystemExit("usage: access-revoke-openwrt.py --isolated-vm /path/to/homenet-access")
+        raise SystemExit("usage: access-revoke-openwrt.py --isolated-vm[-tun] /path/to/homenet-access")

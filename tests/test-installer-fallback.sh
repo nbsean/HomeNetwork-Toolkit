@@ -11,7 +11,8 @@ export TMPDIR="$work/tmp" FIXTURE="$work"
 # Simulate interruption only in the child installer. Invoke the disk stub
 # explicitly because some BusyBox shells prefer built-in applets over PATH.
 # shellcheck disable=SC2016
-sed -e 's|"${member#.}"|"$FIXTURE/root${member#.}"|' \
+sed -e 's|/etc/init.d/homenet-media|"$FIXTURE/root/etc/init.d/homenet-media"|g' \
+    -e 's|"${member#.}"|"$FIXTURE/root${member#.}"|' \
     -e 's|^cfg_dir=/etc/homenet$|cfg_dir="$FIXTURE/root/etc/homenet"|' \
     -e 's|installed="/usr/lib/opkg/|installed="$FIXTURE/root/usr/lib/opkg/|' \
     -e 's|"/\$f"|"$FIXTURE/root/$f"|g' \
@@ -487,7 +488,12 @@ done
 echo '{"schema_version":1}' > "$cfg/intent.json"
 cat > "$work/bin/jsonfilter" <<'EOF'
 #!/bin/sh
-if [ "$1" = -i ]; then grep -q schema_version "$2" && echo 1; else echo 9.8.7-1; fi
+if [ "$1" = -i ]; then grep -q schema_version "$2" && echo 1; exit; fi
+case "$2" in
+  '@.runtime.state') echo "${TEST_STATE:-stopped}" ;;
+  '@.config.loaded_state') echo "${TEST_LOAD:-not_loaded}" ;;
+  *) echo 9.8.7-1 ;;
+esac
 EOF
 (
   # Older routers lack the flock applet. Exercise the identity fence by
@@ -540,6 +546,14 @@ refuse_offline "$@" --prepare-only
 refuse_offline --offline "$work/assets" "$targetpin"
 refuse_offline --version v9.8.7 --offline "$work/assets" "$oldpin"
 echo 'pinned standalone backup and option guards passed'
+mkdir -p "$work/root/etc/init.d"
+cat > "$work/root/etc/init.d/homenet-media" <<'MEDIA'
+#!/bin/sh
+[ "$1" = running ] || exit 42
+[ "$TEST_MEDIA" = running ]
+MEDIA
+chmod +x "$work/root/etc/init.d/homenet-media"
+export TEST_MEDIA=running TEST_STATE=running TEST_LOAD=loaded
 
 MODE=offline_old
 sh "$installer" "$@" --protect "$work/prepare" --previous "$backup" "$backup_pin" --prepare-only > "$work/log" 2>&1
@@ -590,6 +604,28 @@ grep -qx verified "$dir/phase"
 sh "$installer" "$@" > "$work/log" 2>&1
 [ "$(grep -c '^installed$' "$work/events")" = 1 ]
 grep -q 'already installed' "$work/log"
+# A stopped or not-yet-loaded runtime cannot silently relax a pinned
+# prerequisite on resume. No reinstallation on retry or local web probes.
+grep -qx 'Runtime before: 111' "$dir/RECOVER.txt"
+for failure in running-core loaded-configuration; do
+  if [ "$failure" = running-core ]; then TEST_STATE=stopped; else TEST_STATE=running; fi
+  TEST_LOAD=not_loaded
+  if resume --offline "$work/assets" "$targetpin"; then exit 1; fi
+  grep -q "failed at $failure" "$work/log"
+  grep -qx checking-services "$dir/phase"
+done
+TEST_STATE=running TEST_LOAD=loaded TEST_MEDIA=stopped
+if resume --offline "$work/assets" "$targetpin"; then exit 1; fi
+grep -q 'failed at homenet-media' "$work/log"
+grep -qx checking-services "$dir/phase"
+TEST_MEDIA=running
+resume --offline "$work/assets" "$targetpin"
+grep -qx verified "$dir/phase"
+[ "$(grep -c '^installed$' "$work/events")" = 1 ]
+TEST_STATE=stopped TEST_LOAD=not_loaded TEST_MEDIA=stopped
+sh "$installer" "$@" > "$work/log" 2>&1
+grep -q 'Core: stopped' "$work/log"
+echo 'pre-upgrade running and loaded state survives interruption and resume'
 # Same-version target and resume must check absent hooks as well as files.
 hook="$work/root/usr/lib/opkg/info/homenet.postinst"
 echo unexpected > "$hook"

@@ -338,7 +338,80 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0)
         self.assertEqual((self._read(CRT_REL), self._read(KEY_REL)), old)
 
+    def _pending(self) -> Path:
+        return Path(self.root, "var/lib/homenet-deploy", "verify-" + WSTLS_HOST)
+
+    def _clock(self, seconds: int) -> None:
+        self._exe(os.path.join(self.bin, "date"),
+                  '#!/bin/sh\nif [ "$1" = +%%s ]; then echo %d; else exec /bin/date "$@"; fi\n' % seconds)
+
+    def test_missed_check_resumes_without_issuing_or_resetting_the_deadline(self):
+        self.assertEqual(self._issue("a", 10).returncode, 0)
+        self._sticky()
+        self._pair("b", 80)
+        self._next("b")
+        self._clock(2000000000)
+        self.assertEqual(self._acme("renew").returncode, 0)
+        pending = self._pending().read_bytes()
+        self.assertEqual(self._pending().stat().st_mode & 0o777, 0o600)
+        self.assertIn("verification: pending", self._acme("status").stdout)
+        self._clear("systemctl")
+        self._clear("acme")
+        self._clock(2000003600)
+        timer = Path(self.root, "etc/systemd/system/homenet-acme-verify.timer")
+        timer.unlink()
+        self.assertEqual(self._acme("renew", "--force").returncode, 0)
+        self.assertIn("OnActiveSec=600s", timer.read_text())
+        self.assertEqual(self._pending().read_bytes(), pending)
+        self.assertNotIn("restart " + WS_UNIT, self._log("systemctl"))
+        self._clock(2000004201)
+        self._exe(os.path.join(self.bin, "flock"), "#!/bin/sh\nexit 1\n")
+        res = self._acme("verify")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("busy", res.stderr)
+        self.assertEqual(self._pending().read_bytes(), pending)
+        os.unlink(os.path.join(self.bin, "flock"))
+        res = self._acme("renew")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("verification: pending", self._acme("status").stdout)
+        self.assertFalse(self._pending().exists())
+        self.assertEqual(self._acme("renew").returncode, 0)
+        self.assertEqual(self._log("systemctl").count("restart " + WS_UNIT), 1)
+        self.assertEqual(self._log("acme"), "")
+        self._no_secret(res)
+
+    def test_killed_after_pair_change_resumes_when_stopped(self):
+        self.assertEqual(self._issue("a", 10).returncode, 0)
+        self._pair("b", 80)
+        self._next("b")
+        self._clock(2000000000)
+        fixture = Path(self.root, "interrupted.sh")
+        hook = '\tmv -f "$NEW_CRT" "$DST_CRT"'
+        text = Path(ACME).read_text()
+        self.assertEqual(text.count(hook + "\n"), 1)
+        fixture.write_text(text.replace(hook + "\n", hook + "\n\tkill -9 $$\n"))
+        p = subprocess.run(["sh", fixture, "renew"], env=self._env(), capture_output=True, timeout=20)
+        self.assertEqual(p.returncode, -9)
+        self.assertTrue(self._pending().exists())
+        self.assertEqual(self._state()["last_result"], "issued")
+        self._clear("systemctl")
+        self._clear("acme")
+        os.remove(os.path.join(self.log, "active"))
+        self._clock(2000004201)
+        res = self._acme("renew")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self._state()["last_result"], "renewed")
+        self.assertNotIn("restart " + WS_UNIT, self._log("systemctl"))
+        self.assertFalse(self._pending().exists())
+        self.assertEqual(self._log("acme"), "")
+
     def test_real_loopback_handshake_after_renewal(self) -> None:
+        self._loopback_renewal(stale=False)
+
+    def test_real_loopback_stale_leaf_requires_one_restart(self) -> None:
+        self._loopback_renewal(stale=True)
+
+    def _loopback_renewal(self, *, stale: bool) -> None:
         import socket
         import ssl
         from concurrent.futures import ThreadPoolExecutor
@@ -346,14 +419,21 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertEqual(self._issue("a", 10).returncode, 0)
         self._pair("b", 80)
         self._next("b")
+        self._clock(2000000000)
         self.assertEqual(self._acme("renew").returncode, 0)
+        self._clock(2000004201)
+        self._clear("acme")
         # Leave the ACME client and service manager simulated. Use the actual
-        # openssl client with a loopback listener holding the newly issued pair.
+        # openssl client and both old and new leaves on a loopback listener.
         os.unlink(os.path.join(self.bin, "openssl"))
         self._clear("systemctl")
         seen = []
         server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        server.load_cert_chain(os.path.join(self.root, CRT_REL), os.path.join(self.root, KEY_REL))
+        installed = (os.path.join(self.root, CRT_REL), os.path.join(self.root, KEY_REL))
+        if stale:
+            server.load_cert_chain(Path(self.pairs, "a", "crt"), Path(self.pairs, "a", "key"))
+        else:
+            server.load_cert_chain(*installed)
         server.set_servername_callback(lambda _sock, name, _ctx: seen.append(name))
         with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as pool:
             listener.bind(("127.0.0.1", 0))
@@ -367,9 +447,11 @@ class TestAcmeRenew(unittest.TestCase):
             with open(path, "w") as f:
                 json.dump(state, f)
 
-            def serve():
+            def handshake():
                 with listener.accept()[0] as conn:
                     conn.settimeout(5)
+                    if stale and "restart " + WS_UNIT in self._log("systemctl"):
+                        server.load_cert_chain(*installed)
                     with server.wrap_socket(conn, server_side=True) as secured:
                         secured.recv(1)
                         # Return close_notify even for clients closing on stdin EOF.
@@ -378,14 +460,24 @@ class TestAcmeRenew(unittest.TestCase):
                         except (ssl.SSLError, OSError):
                             pass
 
+            def serve():
+                handshake()
+                if stale:
+                    # Only the simulated unit restart makes the next connection
+                    # see the new leaf. The fingerprint comparison is real.
+                    handshake()
+
             done = pool.submit(serve)
             env = dict(self._env(), FAKE_PORT=str(port))
-            res = subprocess.run(["sh", ACME, "verify"], env=env, capture_output=True, text=True, timeout=20)
+            res = subprocess.run(["sh", ACME, "renew"], env=env, capture_output=True, text=True, timeout=20)
             done.result()
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(seen, [WSTLS_HOST])
-        self.assertIn("no restart was needed", res.stdout)
-        self.assertNotIn("restart " + WS_UNIT, self._log("systemctl"))
+        self.assertEqual(seen, [WSTLS_HOST] * (2 if stale else 1))
+        self.assertFalse(self._pending().exists())
+        self.assertEqual(self._log("acme"), "")
+        self.assertIn("new certificate served" if stale else "no restart was needed", res.stdout)
+        self.assertEqual(self._log("systemctl").count("restart " + WS_UNIT), int(stale))
+        self.assertEqual(self._read(CRT_REL), Path(self.pairs, "b", "crt").read_bytes())
         self._no_secret(res)
 
     def test_verify_rechecks_disk_pair_even_if_running_service_loaded_new_leaf(self) -> None:
@@ -456,6 +548,41 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, "etc/homenet-xray/tls"))),
                          [WSTLS_HOST + ".crt", WSTLS_HOST + ".key"])
 
+    def test_interrupted_rollback_retries_without_issuing(self):
+        self.assertEqual(self._issue("a", 10).returncode, 0)
+        old = self._read(CRT_REL), self._read(KEY_REL)
+        self._sticky()
+        self._pair("b", 80)
+        self._next("b")
+        self.assertEqual(self._acme("renew").returncode, 0)
+        Path(self.log, "fail-restart-once").touch()
+        self._clear("acme")
+        fixture = Path(self.root, "rollback.sh")
+        hook = 'mv -f "$NEW_KEY" "$DST_KEY" || die "cannot restore private key"'
+        text = Path(ACME).read_text()
+        self.assertIn(hook, text)
+        fixture.write_text(text.replace(hook + "\n", hook + "\n\tkill -9 $$\n"))
+        p = subprocess.run(["sh", fixture, "verify"], env=self._env(), capture_output=True, timeout=20)
+        self.assertEqual(p.returncode, -9)
+        self.assertTrue(self._pending().exists())
+        self._clear("systemctl")
+        os.remove(os.path.join(self.log, "active"))
+        # Interrupt recovery a second time, immediately after the other rename.
+        hook = 'mv -f "$NEW_CRT" "$DST_CRT" || die "cannot restore certificate"'
+        self.assertIn(hook, text)
+        fixture.write_text(text.replace(hook + "\n", hook + "\n\tkill -9 $$\n"))
+        p = subprocess.run(["sh", fixture, "renew"], env=self._env(), capture_output=True, timeout=20)
+        self.assertEqual(p.returncode, -9)
+        self.assertTrue(self._pending().exists())
+        final = self._acme("renew")
+        self.assertEqual(final.returncode, 0)
+        self.assertIn("verification=rolled_back", final.stdout)
+        self.assertEqual((self._read(CRT_REL), self._read(KEY_REL)), old)
+        self.assertEqual(self._state()["last_result"], "rolled_back")
+        self.assertNotIn("restart " + WS_UNIT, self._log("systemctl"))
+        self.assertFalse(self._pending().exists())
+        self.assertEqual(self._log("acme"), "")
+
     def test_renew_leaves_stopped_service_stopped(self) -> None:
         self.assertEqual(self._issue("a", 10).returncode, 0)
         self._pair("b", 80)
@@ -525,6 +652,7 @@ class TestAcmeRenew(unittest.TestCase):
         lego_dir = os.path.join(self.home, ".lego")
         self.assertEqual(self._log("lego"), "--path %s --accept-tos --domains %s --dns cloudflare run\n" % (lego_dir, WSTLS_HOST))
         self.assertEqual(self._state()["client"], "lego")
+        self.assertEqual(self._acme("verify").returncode, 0)
         self.assertEqual(self._read(CRT_REL), Path(self.pairs, "a", "crt").read_bytes())
         self._pair("b", 80)
         self._next("b")
