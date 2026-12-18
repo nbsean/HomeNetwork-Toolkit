@@ -107,7 +107,7 @@ func (e *Engine) failReason() string {
 
 // runRecovery ports _tx_run_recovery (homenet:1766-1793). It runs exactly
 // once, on a fresh context so a cancelled phase never aborts the restore.
-// Exit 2 = restored (pending/tx-state removed); 3 = restore failed (pending
+// Exit 2 = restored (report any marker cleanup issue); 3 = restore failed (pending
 // and tx-state kept with RECOVERY_FAILED).
 func (e *Engine) runRecovery(reason string) int {
 	e.tx.mu.Lock()
@@ -121,8 +121,7 @@ func (e *Engine) runRecovery(reason string) int {
 	ctx := context.Background()
 	e.writeState("RECOVERING", reason)
 	if e.restoreSnapshot(ctx, e.tx.snap) {
-		_ = os.Remove(e.backup("pending"))
-		_ = os.Remove(e.backup("tx-state.json"))
+		e.finishMarkers("")
 		e.finish()
 		e.Warn("APPLY_FAILED_RESTORED: 上线失败（" + reason + "），已自动恢复快照 " + e.tx.snapBase + " 并核验配置与服务健康（退出码 2）")
 		return ExitRestored

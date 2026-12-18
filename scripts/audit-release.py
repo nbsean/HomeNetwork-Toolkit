@@ -58,13 +58,41 @@ def safe_archive(archive, package):
         require(not PRIVATE.search(data), "Credential marker in " + package)
 
 
-def verify(repo, tag, folder):
+def verify_proof(folder, tag, commit, proof):
+    """The authenticated manifest binds every payload, including both licenses."""
+    manifest = (folder / "sha256sums").read_bytes()
+    digest = hashlib.sha256(manifest).hexdigest()
+    expected = f"{tag}\n{commit}\n{digest}  sha256sums\n".encode("ascii") + manifest
+    require(proof == expected, "Tag, commit or attachments differ from the verified build")
+
+
+def match_build(repo, tag, commit, folder):
+    require(re.fullmatch("[0-9a-f]{40}", commit), "Invalid commit")
+    require(output("git", "rev-parse", f"refs/tags/{tag}^{{commit}}").decode().strip() == commit,
+            "Published tag moved")
+    runs = json.loads(output("gh", "run", "list", "-R", repo, "--workflow", "release.yml",
+                             "--event", "push", "--commit", commit, "--limit", "50",
+                             "--json", "databaseId,headSha,headBranch,conclusion,event"))
+    ids = [r["databaseId"] for r in runs if r["headSha"] == commit and r["headBranch"] == tag
+           and r["event"] == "push" and r["conclusion"] == "success"]
+    require(len(ids) == 1 and type(ids[0]) is int, "Expected one successful build of the exact tag")
+    with tempfile.TemporaryDirectory() as dest:
+        subprocess.run(["gh", "run", "download", str(ids[0]), "-R", repo,
+                        "-n", "build-proof-" + tag, "-D", dest], check=True)
+        verify_proof(folder, tag, commit, (Path(dest) / "build-proof.txt").read_bytes())
+
+
+def verify(repo, tag, folder, commit=None):
     release = json.loads(output("gh", "release", "view", tag, "-R", repo,
                                 "--json", "tagName,isDraft,isPrerelease,assets"))
     require(release["tagName"] == tag and not release["isDraft"] and not release["isPrerelease"],
             "Expected a published stable release")
     subprocess.run(["gh", "release", "download", tag, "-R", repo, "-D", str(folder)], check=True)
-    return verify_files(folder, tag, release["assets"])
+    count = verify_files(folder, tag, release["assets"])
+    if commit:
+        match_build(repo, tag, commit, folder)
+        print(f"{tag}: all {count} attachments match the offline builds at {commit}.")
+    return count
 
 
 def verify_files(folder, tag, published=None):
@@ -155,6 +183,7 @@ def main():
     parser.add_argument("repo", nargs="?")
     parser.add_argument("tag", nargs="?")
     parser.add_argument("--local", type=Path, help="Audit an offline release build against VERSION")
+    parser.add_argument("--match-build", help="Also require the tag build proof for this commit")
     args = parser.parse_args()
     if args.local:
         tag = "v" + (Path(__file__).resolve().parents[1] / "VERSION").read_text().strip()
@@ -165,7 +194,7 @@ def main():
         parser.error("expected REPO TAG or --local DIRECTORY")
     require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", args.tag), "Expected a stable version tag")
     with tempfile.TemporaryDirectory() as work:
-        count = verify(args.repo, args.tag, Path(work))
+        count = verify(args.repo, args.tag, Path(work), args.match_build)
     print(f"{args.tag}: {count} attachments verified, including checksums and licenses.")
 
 

@@ -12,8 +12,8 @@ import (
 // reHTML spots an HTML error page served instead of a subscription.
 var reHTML = regexp.MustCompile(`(?i)<!doctype[[:space:]]+html|<html`)
 
-// Provider cache validation shared by the adoption seed (adopt.go) and the
-// LKG restore: a cache is usable when it is a regular file, not an HTML
+// Adoption seed validation (adopt.go). LKG also supports base64 and uses
+// the running core's node counts instead. A seed must be regular, not an HTML
 // error page, one bounded YAML mapping with a proxies sequence holding at
 // least one named entry. Nothing is ever logged from the cache body.
 

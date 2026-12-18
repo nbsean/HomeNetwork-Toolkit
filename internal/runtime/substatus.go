@@ -50,20 +50,24 @@ var membershipSeed = maphash.MakeSeed()
 
 // SubMembership contains only ephemeral digests, never provider payloads.
 type SubMembership struct {
-	counts map[uint64]int
-	valid  bool
+	counts  map[uint64]int
+	present bool
 }
 
+// Present distinguishes a present provider from a trustworthy list. A bad
+// old list may still be refreshed once, but cannot prove a change or retention.
+func (m SubMembership) Present() bool { return m.present }
+
 func SubSnapshot(body, sub string) (*SubStatus, SubMembership) {
-	members := SubMembership{map[uint64]int{}, true}
+	var members SubMembership
 	list, ok := parseSubs(body, sub, &members, nil)
 	if !ok || len(list) != 1 {
-		return nil, SubMembership{}
+		return nil, members
 	}
 	return &list[0], members
 }
 func (m SubMembership) Changes(next SubMembership) (added, removed int, ok bool) {
-	if !m.valid || !next.valid {
+	if m.counts == nil || next.counts == nil {
 		return 0, 0, false
 	}
 	for k, n := range m.counts {
@@ -97,16 +101,14 @@ func parseSubs(body, sub string, members *SubMembership, incomplete *[]string) (
 		if incomplete != nil && !intent.ValidID(s.ID) {
 			continue // unrelated provider, never expose a raw controller name
 		}
-		ps, validList := m["proxies"].([]any)
-		if !validList {
-			if incomplete == nil {
-				return nil, false
-			}
-			*incomplete = append(*incomplete, s.ID)
-			continue
+		ps, listed := m["proxies"].([]any)
+		if members != nil && listed {
+			members.present = true
+			members.counts = map[uint64]int{}
 		}
 		s.Nodes = len(ps)
-		if incomplete != nil && len(ps) <= 20000 {
+		complete := listed && len(ps) <= 20000
+		if incomplete != nil && complete {
 			s.Regions = map[string][2]int{}
 			for code := range filters {
 				s.Regions[code] = [2]int{}
@@ -114,21 +116,20 @@ func parseSubs(body, sub string, members *SubMembership, incomplete *[]string) (
 		}
 		for _, p := range ps {
 			pm, _ := p.(map[string]any)
+			name, _ := pm["name"].(string)
+			if !complete || len(name) > 1024 || strings.TrimSpace(name) == "" {
+				complete = false
+				break
+			}
 			if members != nil {
-				name, _ := pm["name"].(string)
-				if name == "" || len(name) > 1024 || len(ps) > 20000 {
-					members.valid = false
-				} else if members.valid {
-					members.counts[maphash.String(membershipSeed, name)]++
-				}
+				members.counts[maphash.String(membershipSeed, name)]++
 			}
 			a, hasAlive := pm["alive"].(bool)
 			if !hasAlive {
 				s.Unknown++
 			}
 			if s.Regions != nil {
-				name, _ := pm["name"].(string)
-				if name == "" || len(name) > 1024 || !hasAlive {
+				if !hasAlive {
 					s.Regions = nil
 				} else {
 					for code, pattern := range filters {
@@ -146,6 +147,16 @@ func parseSubs(body, sub string, members *SubMembership, incomplete *[]string) (
 			if a {
 				s.Alive++
 			}
+		}
+		if !complete {
+			if incomplete != nil {
+				*incomplete = append(*incomplete, s.ID)
+				continue
+			}
+			if members != nil {
+				members.counts = nil
+			}
+			return nil, false // never authorize a backup on partial evidence
 		}
 		if u, _ := m["updatedAt"].(string); u != "" && !strings.HasPrefix(u, "0001-") {
 			s.UpdatedAt = u

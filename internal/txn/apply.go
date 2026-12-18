@@ -165,15 +165,17 @@ func (e *Engine) commit() int {
 		e.commitHook()
 	}
 	e.writeState("COMMITTING", "")
-	_ = writeMarker(e.backup("last"), e.tx.snapBase)
-	_ = os.Remove(e.backup("pending"))
-	_ = os.Remove(e.backup("tx-state.json"))
+	e.finishMarkers(e.tx.snapBase)
 	e.tx.mu.Lock()
 	e.tx.active = false
 	e.tx.mu.Unlock()
 	e.v4Commit()
-	e.prune(e.Env.KeepSnapshots)
-	e.Log("APPLIED: 事务上线与真实双路探活全部通过！")
+	if e.RollbackIssue == "" {
+		e.prune(e.Env.KeepSnapshots)
+	}
+	if e.PersistenceIssue == "" && e.RollbackIssue == "" {
+		e.Log("APPLIED: 事务上线与真实双路探活全部通过！")
+	}
 	return e.commitExit()
 }
 

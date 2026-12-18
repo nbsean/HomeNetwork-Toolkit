@@ -270,16 +270,10 @@ func runNetworkReview(p map[string]any) map[string]any {
 	if service {
 		return checkService(ctx, ep, key, paths, md, get)
 	}
-	idx := compiler.IndexForReview(saved.Doc)
 	if probe {
-		result := runtime.ProbeDNSFamily(idx, q, v6, get)
-		if _, ok := result["stale_group"]; ok {
-			if state, _ := compiler.GenerationState(paths, md); state != "applied" {
-				delete(result, "stale_group")
-			}
-		}
-		return map[string]any{"dns": result}
+		return map[string]any{"dns": checkDNS(paths, md, q, v6, get)}
 	}
+	idx := compiler.IndexForReview(saved.Doc)
 
 	if q == "" {
 		health := runtime.ReviewHealth(idx, get("/proxies"))
@@ -360,6 +354,28 @@ func observationLimit(kb int, ok bool, body []byte) string {
 		return "table"
 	}
 	return ""
+}
+
+// A configuration saved but not yet applied must never label live paths.
+// Only inspect the active manifest, without reading an unrelated draft.
+func reviewGeneration(paths compiler.Paths, md compiler.Mode) string {
+	m, err := compiler.Applied(paths.Staging)
+	if err == nil && compiler.AppliedState(paths, md, m) == "applied" {
+		return m.GenerationID
+	}
+	return ""
+}
+
+func checkDNS(paths compiler.Paths, md compiler.Mode, q string, v6 bool, get func(string) []byte) map[string]any {
+	gen := reviewGeneration(paths, md)
+	if gen == "" {
+		return map[string]any{"result": runtime.DNSAnswer(q, v6, get), "incomplete": true}
+	}
+	r := runtime.ProbeDNSFamily(compiler.IndexForReview(md.Intent.Doc), q, v6, get)
+	if (r["path"] != nil || r["mixed"] != nil) && reviewGeneration(paths, md) != gen {
+		return map[string]any{"result": r["result"], "incomplete": true}
+	}
+	return r
 }
 
 func reviewMemory(paths platform.Config) bool {
@@ -470,8 +486,8 @@ func mediaAction(p map[string]any, unpin bool) map[string]any {
 	if !md.V4() {
 		return cfgErr(codeValidation)
 	}
-	state, _ := compiler.GenerationState(paths, md)
-	if state != "applied" {
+	gen := reviewGeneration(paths, md)
+	if gen == "" {
 		return cfgErr(codeConflict)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -480,17 +496,29 @@ func mediaAction(p map[string]any, unpin bool) map[string]any {
 	if closeOne == nil {
 		return cfgErr(codeConflict)
 	}
+	// Revalidate after collecting live evidence, before the first action.
+	// A batch is bounded to four local IDs under the same heavy lock.
+	verified := false
+	closeVerified := func(id string) bool {
+		if !verified {
+			verified = reviewGeneration(paths, md) == gen
+		}
+		return verified && closeOne(id)
+	}
 	idx := compiler.IndexForReview(md.Intent.Doc)
-	if unpin {
+	m, _ := md.Intent.Doc["sensitive"].(map[string]any)
+	if runtime.MediaTarget(group) {
 		g, _ := md.Intent.Doc["general"].(map[string]any)
-		m, _ := g["media_exits"].(map[string]any)
-		cfg, _ := m[strings.ToLower(group)].(map[string]any)
-		if !runtime.ReleaseMediaPin(idx, group, cfg, get, closeOne) {
+		m, _ = g["media_exits"].(map[string]any)
+	}
+	cfg, _ := m[strings.ToLower(group)].(map[string]any)
+	if unpin {
+		if !runtime.ReleaseMediaPin(idx, group, cfg, get, closeVerified) {
 			return cfgErr(codeConflict)
 		}
 		return map[string]any{"complete": true}
 	}
-	count, ok := runtime.ReconnectDNS(idx, group, get, closeOne)
+	count, ok := runtime.ReconnectDNS(idx, group, cfg, get, closeVerified)
 	if !ok && count == 0 {
 		return cfgErr(codeConflict)
 	}

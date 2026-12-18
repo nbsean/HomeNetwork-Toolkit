@@ -2,13 +2,18 @@
 package surface
 
 import (
+	"context"
+	"crypto/sha256"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/runtime"
 )
 
@@ -312,6 +317,104 @@ func TestServiceGroup(t *testing.T) {
 	off["spotify"] = true
 	if serviceGroup(doc, "stream") != "" {
 		t.Fatal("disabled rule")
+	}
+}
+
+func diagnosticFixture(t *testing.T) (compiler.Paths, compiler.Mode) {
+	t.Helper()
+	root := t.TempDir()
+	paths := compiler.Paths{Staging: root, ConfigDir: root}
+	put := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("meminfo", "MemTotal: 131072 kB\nMemAvailable: 51200 kB\n")
+	t.Setenv("HOMENET_PROC_MEMINFO", filepath.Join(root, "meminfo"))
+	put(compiler.ConfigName, "checked")
+	put("applied.json", js(t, compiler.Manifest{
+		SchemaVersion: 1, GenerationID: "g4-20260701T010203Z-1234abcd",
+		IntentSHA256: "saved", ConfigSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("checked"))),
+	}))
+	md := compiler.Mode{Kind: compiler.ModeV4, IntentSHA256: "saved"}
+	md.Intent.Doc = map[string]any{"service_routes": map[string]any{"spotify": "YOUTUBE"}}
+	return paths, md
+}
+
+func TestDNSReviewGeneration(t *testing.T) {
+	for _, mode := range []string{"applied", "pending", "changed", "unknown"} {
+		t.Run(mode, func(t *testing.T) {
+			paths, md := diagnosticFixture(t)
+			switch mode {
+			case "pending":
+				md.SecretsSHA256 = "new"
+			case "unknown":
+				paths.Staging = t.TempDir()
+			}
+			queries, snapshots := 0, 0
+			r := checkDNS(paths, md, "example.org", true, func(path string) []byte {
+				switch path {
+				case "/dns/query?name=example.org&type=AAAA":
+					queries++
+					if mode == "changed" {
+						if err := os.WriteFile(compiler.ConfigPath(paths.ConfigDir), []byte("changed"), 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return []byte(`{"Status":0,"Answer":[{"Type":28,"Data":"2001:db8::1"}]}`)
+				case "/connections":
+					snapshots++
+					return []byte(fmt.Sprintf(`{"connections":[{"id":"private","metadata":{"network":"tcp","type":"Inner","destinationIP":"1.1.1.1","destinationPort":"443"},"chains":["DIRECT"],"upload":%d,"download":%d}]}`, snapshots, snapshots))
+				}
+				t.Fatal(path)
+				return nil
+			})
+			if queries != 1 || r["result"] != "resolved" || (r["path"] != nil) != (mode == "applied") ||
+				(r["incomplete"] == true) != (mode != "applied") || r["stale_group"] != nil ||
+				(mode == "pending" || mode == "unknown") && snapshots != 0 || strings.Contains(js(t, r), "private") {
+				t.Fatal(r, queries, snapshots)
+			}
+		})
+	}
+}
+
+// A saved assignment is not proof that a failed request used the
+// guarded group, even if the controller has a group with the same name.
+func TestServiceUnconfirmedRoute(t *testing.T) {
+	paths, md := diagnosticFixture(t)
+	if err := os.WriteFile(filepath.Join(paths.ConfigDir, "curl"), []byte("#!/bin/sh\nprintf '000|200|0.012|0|127.0.0.1|2222'\nexit 35\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", paths.ConfigDir)
+	var youtube string
+	for name, key := range compiler.IndexForReview(md.Intent.Doc).Targets {
+		if key == "YOUTUBE" {
+			youtube = name
+		}
+	}
+	if youtube == "" {
+		t.Fatal("missing fixture target")
+	}
+	ep := policy.Endpoints{MixedConnectHost: "127.0.0.1", MixedPort: 1}
+	for _, key := range []string{"pending", "saved"} {
+		md.IntentSHA256 = key
+		get := func(path string) []byte {
+			switch path {
+			case "front-burst-end":
+				return nil
+			case "/proxies":
+				return []byte(fmt.Sprintf(`{"proxies":{%q:{"type":"Fallback","all":["REJECT","pool"],"now":"REJECT"}}}`, youtube))
+			case "/dns/query?name=open.spotify.com&type=A":
+				return []byte(`{"Status":0,"Answer":[{"Type":1,"Data":"192.0.2.1"}]}`)
+			}
+			t.Fatal(path)
+			return nil
+		}
+		result := checkService(context.Background(), ep, "stream", paths, md, get)
+		if result["phase"] != "tls" || result["group_state"] != nil || result["match"] != nil || result["dns"] != "resolved" {
+			t.Errorf("%s: stale rejection masked TLS failure: %v", key, result)
+		}
 	}
 }
 

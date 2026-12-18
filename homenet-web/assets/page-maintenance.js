@@ -225,7 +225,7 @@
           go.disabled = true;
           closeModal();
           runTask('接管现有配置', 'task_start_adopt', { confirm: rep.confirm }, {
-            onDone: (snap) => { if (snap.state === 'ok') toast('已接管：现在由本工具管理'); else toast('接管未完成，已恢复原配置：' + (snap.reason ? reasonText(snap.reason) : (snap.result_code || snap.state))); }
+            onDone: (snap) => { if (snap.state === 'ok') toast(S.activeTask?.caution ? S.activeTask.phase : '已接管：现在由本工具管理'); else toast('接管未完成，已恢复原配置：' + (snap.reason ? reasonText(snap.reason) : (snap.result_code || snap.state))); }
           }).catch(showError);
         });
       });

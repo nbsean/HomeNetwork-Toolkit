@@ -100,3 +100,38 @@ func TestTaskKeepsSourceIssueWithoutNetworkDetails(t *testing.T) {
 		t.Fatal("lost source issue")
 	}
 }
+
+func TestAppliedWithWarning(t *testing.T) {
+	for _, issue := range []string{"write", "marker", "cleanup"} {
+		action := engineAction(func(_ context.Context, e *txn.Engine) int {
+			e.PersistenceIssue = issue
+			return txn.ExitOK
+		})
+		got := action(context.Background(), io.Discard)
+		if got.Data["persistence_issue"] != issue || got.ResultCode != "APPLIED_WITH_WARNING" {
+			t.Fatalf("missing %s result", issue)
+		}
+	}
+}
+
+func TestTaskRollbackWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		gen, issue, persistence string
+		code                    int
+		want                    string
+	}{
+		{"gen", "snapshot", "", txn.ExitOK, "APPLIED_WITH_WARNING"},
+		{"gen", "cleanup", "marker", txn.ExitOK, "APPLIED_WITH_WARNING"},
+		{"gen", "cleanup", "", txn.ExitRestored, "APPLY_FAILED_RESTORED"},
+		{"", "cleanup", "", txn.ExitOK, "ROLLBACK_WITH_WARNING"},
+	} {
+		got := engineAction(func(_ context.Context, e *txn.Engine) int {
+			e.GenerationOut, e.RollbackIssue, e.PersistenceIssue = tc.gen, tc.issue, tc.persistence
+			return tc.code
+		})(context.Background(), io.Discard)
+		if got.Data["rollback_issue"] != tc.issue || got.ResultCode != tc.want || got.ExitCode != tc.code ||
+			tc.persistence != "" && got.Data["persistence_issue"] != tc.persistence {
+			t.Fatalf("%+v: %+v", tc, got)
+		}
+	}
+}

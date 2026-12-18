@@ -37,6 +37,8 @@ python3 scripts/prepare-mihomo-core.py ./clash_meta ./mihomo.unpacked --sha256 "
 
 版本准备会自动核对 Telegram、OpenAI、Anthropic、Gemini、YouTube、Netflix、Spotify、GitHub、Google、Apple、Microsoft 和 Steam。运行 `--write` 时，有变化的服务会列出新增和移除的完整域名及后缀数量。若上游只改域名、锁定快照未更新，表格会标明“上游预览”。加上 `--service-summary /tmp/homenet-services.md` 可在本地保存最近一次差异。没有差异或内容相同时不改写文件。
 
+需要在「更新影响」核对个人规则时，可运行 `python3 scripts/release-version.py --service-preview changes.json --services telegram openai youtube netflix`。该命令只比较公开快照，校验锁定数据的 SHA-256，输出最多 32 个服务、每个方向至多 10 个域名示例。省略 `--services` 默认比较上面的 12 个服务。文件相同则不改写，生成失败保留旧文件。报告可在浏览器中与当前草稿对照，详见[更新影响](../docs/homenet-web.md)。
+
 面向 `dev` 的准备 PR 在 `Verify release screenshots` 的 `services` 任务摘要中对照基线与提议的锁定快照。只展示服务名和数量，不上传域名样本或报告附件。脚本不读取路由器或个人规则。需要本地重现时，可用 `--check-services --service-base <基线目录>`。目录中保留同一基线的 `scripts/service-families.lock.json` 和 `internal/intent/service_names.txt`，脚本按校验值核对公开数据。
 
 服务目录及包含关系同时打包到 `internal/intent/service_catalog.gz`，供主程序编译时嵌入。请将生成文件和对应源码一起提交。运行 `python3 scripts/release-version.py --check-services` 可联网复核锁定的服务关系、编译器声明的五个 Sukka 规则源和 Steam 中国规则集。离线回归可用 `python3 -m unittest discover -s tests -p 'test_service_families.py'`。

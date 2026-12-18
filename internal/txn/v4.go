@@ -147,7 +147,7 @@ func (e *Engine) syncV4(ctx context.Context, md compiler.Mode) int {
 // secrets digests it was compiled from.
 func (e *Engine) applyV4Preflight(md compiler.Mode) bool {
 	e.Log("[preflight] v4 代际双检（持锁后、副作用前）...")
-	if isFile(e.backup("pending")) || isFile(e.backup("tx-state.json")) {
+	if e.hasMarker("pending") || e.hasMarker("tx-state.json") {
 		e.Err("preflight 失败：检测到未完成事务标记 (" + e.backup("pending") + ")，请先执行 ./homenet rollback 完成恢复！")
 		return false
 	}
@@ -174,7 +174,7 @@ func (e *Engine) applyV4Preflight(md compiler.Mode) bool {
 // promoteV4 installs the staged config (PROMOTING phase).
 func (e *Engine) promoteV4() bool {
 	if err := compiler.Promote(e.v4.staged, e.v4.target); err != nil {
-		e.Warn("代际 " + e.tx.genID + " 原子发布失败，触发回滚")
+		e.Warn("代际 " + e.tx.genID + " 原子发布失败")
 		return false
 	}
 	e.Log("已从代际 " + e.tx.genID + " 原子发布配置至现网路径")
@@ -213,8 +213,15 @@ func (e *Engine) smartUCI() [][2]string {
 
 // v4Commit records the applied generation (commit tail).
 func (e *Engine) v4Commit() {
-	if compiler.MarkApplied(e.v4Staging(), e.v4.staged) == nil {
+	switch compiler.MarkApplied(e.v4Staging(), e.v4.staged) {
+	case nil:
 		e.retainRules(time.Now())
+	case compiler.ErrAppliedCleanup:
+		e.PersistenceIssue = "cleanup"
+		e.Warn("生效版本已记录，暂存文件清理未完成")
+	default:
+		e.PersistenceIssue = "marker"
+		e.Warn("配置已加载，但生效记录写入失败，请检查存储空间后重新检查并生效")
 	}
 }
 

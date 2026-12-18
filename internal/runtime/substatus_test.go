@@ -112,13 +112,41 @@ func TestUnknownSubscriptionHealth(t *testing.T) {
 		records        string
 		alive, unknown int
 	}{
-		{`{},{"alive":null},{"alive":"true"}`, 0, 3},
-		{`{"alive":false},{"alive":false}`, 0, 0},
-		{`{"alive":true},{"alive":false},{}`, 1, 1},
+		{`{"name":"a"},{"name":"b","alive":null},{"name":"c","alive":"true"}`, 0, 3},
+		{`{"name":"a","alive":false},{"name":"b","alive":false}`, 0, 0},
+		{`{"name":"a","alive":true},{"name":"b","alive":false},{"name":"c"}`, 1, 1},
 	} {
 		rows, incomplete, ok := RegionalStatus(`{"providers":{"sub_a":{"proxies":[` + tc.records + `]}}}`)
 		if !ok || len(incomplete) != 0 || len(rows) != 1 || rows[0].Alive != tc.alive || rows[0].Unknown != tc.unknown {
 			t.Fatal(tc, rows)
 		}
+	}
+}
+
+func TestInvalidSubscriptionEntries(t *testing.T) {
+	for _, items := range []string{
+		`null`, `{}`, `"label"`, `{"name":42}`, `{"name":"  "}`,
+		`{"name":"x"},{"alive":true}`, `{"name":"` + strings.Repeat("x", 1025) + `"}`,
+		strings.Repeat(`{"name":"x"},`, 20000) + `{"name":"z"}`,
+	} {
+		body := `{"providers":{"sub_a":{"proxies":[` + items + `]},"sub_b":{"proxies":[{"name":"legacy"}]}}}`
+		if SubNodeCounts(body) != nil {
+			t.Fatal("malformed entries authorized a backup")
+		}
+		rows, incomplete, ok := RegionalStatus(body)
+		if !ok || len(incomplete) != 1 || incomplete[0] != "a" || len(rows) != 1 || rows[0].ID != "b" || rows[0].Unknown != 1 {
+			t.Fatal("bad provider not isolated from older core data", rows, incomplete)
+		}
+		row, old := SubSnapshot(body, "a")
+		if row != nil || !old.Present() {
+			t.Fatal("unverified nodes must be refreshable but not counted")
+		}
+		_, next := SubSnapshot(body, "b")
+		if _, _, compared := old.Changes(next); compared {
+			t.Fatal("compared partial membership")
+		}
+	}
+	if SubNodeCounts(`{"providers":{"sub_a":{"proxies":[{"name":"legacy"}]}}}`)["sub_a"] != 1 {
+		t.Fatal("missing latency or alive should not prevent a verified backup")
 	}
 }

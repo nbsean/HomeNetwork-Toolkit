@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 import unittest
+from pathlib import Path
 
 from helpers.acme_fixture import FAKES, WSTLS_HOST, install_fake_openssl
 
@@ -126,7 +127,7 @@ class TestAcmeRenew(unittest.TestCase):
 
     def _log(self, name: str) -> str:
         p = os.path.join(self.log, name)
-        return open(p, encoding="utf-8").read() if os.path.exists(p) else ""
+        return Path(p).read_text(encoding="utf-8") if os.path.exists(p) else ""
 
     def _clear(self, name: str) -> None:
         p = os.path.join(self.log, name)
@@ -134,7 +135,7 @@ class TestAcmeRenew(unittest.TestCase):
             os.truncate(p, 0)
 
     def _read(self, rel: str) -> bytes:
-        return open(os.path.join(self.root, rel), "rb").read()
+        return Path(self.root, rel).read_bytes()
 
     def _exists(self, rel: str) -> bool:
         return os.path.exists(os.path.join(self.root, rel))
@@ -145,7 +146,7 @@ class TestAcmeRenew(unittest.TestCase):
             for f in files:
                 p = os.path.join(d, f)
                 st = os.stat(p)
-                out[os.path.relpath(p, self.root)] = (open(p, "rb").read(), st.st_mtime_ns, stat.S_IMODE(st.st_mode))
+                out[os.path.relpath(p, self.root)] = (Path(p).read_bytes(), st.st_mtime_ns, stat.S_IMODE(st.st_mode))
         return out
 
     def _pair(self, tag: str, days: int) -> tuple:
@@ -156,7 +157,7 @@ class TestAcmeRenew(unittest.TestCase):
         subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
                         "-days", str(days), "-subj", "/CN=" + WSTLS_HOST, "-keyout", key, "-out", crt],
                        check=True, capture_output=True, timeout=60)
-        return open(crt, "rb").read(), open(key, "rb").read()
+        return Path(crt).read_bytes(), Path(key).read_bytes()
 
     def _next(self, tag: str) -> None:
         nd = os.path.join(self.log, "next")
@@ -185,8 +186,8 @@ class TestAcmeRenew(unittest.TestCase):
         crt, key = self._pair("op", 60)
         tls = os.path.join(self.root, "etc/homenet-xray/tls")
         os.makedirs(tls, exist_ok=True)
-        open(os.path.join(tls, WSTLS_HOST + ".crt"), "wb").write(crt)
-        open(os.path.join(tls, WSTLS_HOST + ".key"), "wb").write(key)
+        Path(tls, WSTLS_HOST + ".crt").write_bytes(crt)
+        Path(tls, WSTLS_HOST + ".key").write_bytes(key)
 
     def _issue(self, tag="a", days=80) -> subprocess.CompletedProcess:
         self._deploy_wstls()
@@ -223,9 +224,9 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self._no_secret(res)
         self.assertIn("--issue -d %s --dns dns_example" % WSTLS_HOST, self._log("acme"))
-        new_crt = open(os.path.join(self.pairs, "a", "crt"), "rb").read()
+        new_crt = Path(self.pairs, "a", "crt").read_bytes()
         self.assertEqual(self._read(CRT_REL), new_crt)
-        self.assertEqual(self._read(KEY_REL), open(os.path.join(self.pairs, "a", "key"), "rb").read())
+        self.assertEqual(self._read(KEY_REL), Path(self.pairs, "a", "key").read_bytes())
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.root, KEY_REL)).st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.root, STATE_REL)).st_mode), 0o600)
         self.assertNotIn("restart " + WS_UNIT, self._log("systemctl"))
@@ -244,7 +245,7 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertIn("Persistent=true", self._read(TMR_REL).decode())
         self.assertIn("RandomizedDelaySec=", self._read(TMR_REL).decode())
         self.assertIn("ExecStart=/bin/sh /var/lib/homenet-deploy/acme-renew-v4.sh renew", self._read(SVC_REL).decode())
-        self.assertEqual(self._read("var/lib/homenet-deploy/acme-renew-v4.sh"), open(ACME, "rb").read())
+        self.assertEqual(self._read("var/lib/homenet-deploy/acme-renew-v4.sh"), Path(ACME).read_bytes())
         self.assertIn("enable --now homenet-acme-renew.timer", self._log("systemctl"))
         # no leftovers; the firewall tools were never called
         tls = os.listdir(os.path.join(self.root, "etc/homenet-xray/tls"))
@@ -316,7 +317,7 @@ class TestAcmeRenew(unittest.TestCase):
         res = self._acme("renew")
         self.assertEqual(res.returncode, 0, res.stderr)
         self._no_secret(res)
-        self.assertEqual(self._read(CRT_REL), open(os.path.join(self.pairs, "b", "crt"), "rb").read())
+        self.assertEqual(self._read(CRT_REL), Path(self.pairs, "b", "crt").read_bytes())
         sc = self._log("systemctl")
         self.assertNotIn("restart " + WS_UNIT, sc)
         self.assertIn("restart homenet-acme-verify.timer", sc)
@@ -434,7 +435,7 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertEqual(self._log("systemctl").count("restart " + WS_UNIT), 1)
         self.assertIn("new certificate served", res.stdout)
         self.assertFalse(self._exists("etc/homenet-xray/tls/." + WSTLS_HOST + ".crt.prev"))
-        self.assertEqual(self._read(CRT_REL), open(os.path.join(self.pairs, "b", "crt"), "rb").read())
+        self.assertEqual(self._read(CRT_REL), Path(self.pairs, "b", "crt").read_bytes())
 
     def test_verify_restores_the_previous_pair_when_the_restart_fails(self) -> None:
         self.assertEqual(self._issue("a", 10).returncode, 0)
@@ -491,7 +492,7 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("client not called", res.stdout)
         self.assertEqual(self._log("acme"), "", "no client invocation")
-        self.assertEqual(self._read(CRT_REL), open(os.path.join(self.pairs, "b", "crt"), "rb").read())
+        self.assertEqual(self._read(CRT_REL), Path(self.pairs, "b", "crt").read_bytes())
         self.assertNotIn("restart " + WS_UNIT, self._log("systemctl"))
         self.assertEqual(self._state()["last_result"], "renewed")
         again = self._acme("renew")
@@ -524,14 +525,14 @@ class TestAcmeRenew(unittest.TestCase):
         lego_dir = os.path.join(self.home, ".lego")
         self.assertEqual(self._log("lego"), "--path %s --accept-tos --domains %s --dns cloudflare run\n" % (lego_dir, WSTLS_HOST))
         self.assertEqual(self._state()["client"], "lego")
-        self.assertEqual(self._read(CRT_REL), open(os.path.join(self.pairs, "a", "crt"), "rb").read())
+        self.assertEqual(self._read(CRT_REL), Path(self.pairs, "a", "crt").read_bytes())
         self._pair("b", 80)
         self._next("b")
         self._clear("lego")
         res = self._acme("renew")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self._log("lego"), "--path %s --accept-tos --domains %s --dns cloudflare renew --days 30\n" % (lego_dir, WSTLS_HOST))
-        self.assertEqual(self._read(CRT_REL), open(os.path.join(self.pairs, "b", "crt"), "rb").read())
+        self.assertEqual(self._read(CRT_REL), Path(self.pairs, "b", "crt").read_bytes())
         self._clear("lego")
         self.assertEqual(self._acme("renew").returncode, 0)
         self.assertEqual(self._log("lego"), "", "not due: lego not called")
@@ -644,7 +645,7 @@ class TestAcmeRenew(unittest.TestCase):
         if form == "traditional":
             args.insert(2, "-traditional")
         subprocess.run(args, check=True, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
-        self.assertIn("ENCRYPTED", open(enc, encoding="utf-8").read())
+        self.assertIn("ENCRYPTED", Path(enc).read_text(encoding="utf-8"))
         return enc
 
     def _refused_no_prompt(self, *cmd: str) -> None:
@@ -774,7 +775,7 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertEqual(self._state()["last_result"], "rolled_back")
 
     def test_need_tools_requires_openssl_and_timeout(self) -> None:
-        text = open(ACME, encoding="utf-8").read()
+        text = Path(ACME).read_text(encoding="utf-8")
         self.assertIn("for t in openssl timeout cmp sed date systemctl ss awk grep sha256sum; do", text)
         self.assertIn("timeout 5 openssl s_client -connect \"127.0.0.1:$1\" -servername \"$2\" </dev/null", text)
         self.assertIn('pair_ok() {\n\tenc_key "$2" && return 1', text)

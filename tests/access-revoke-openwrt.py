@@ -179,6 +179,19 @@ def test(binary):
         run("grant", payload=dict(device="wgqa", peer=PEERS[0], revision=version, lan=nets))
         run("check")
 
+    def diagnose(slot, granted):
+        policy = Path("/etc/homenet/access.json")
+        before = policy.read_bytes()
+        data = json.loads(run("manage", payload=dict(action="diagnose", device="wgqa", peer=PEERS[slot])))
+        require(data["verified"] and data["handshake"] >= 0, "live handshake and installed rules")
+        require(data["authorization"] == ("active" if granted else "none") and
+                data["grants"] == int(granted) and data["paused"] == 0, "verified peer permissions")
+        # The isolated fixture has real WG traffic but no Mihomo controller.
+        require(data["traffic"] == data["exit"] == "unknown", "no inferred controller evidence")
+        require(data["offload"] in ("unknown", "hardware", "software", "off"), "offload setting")
+        require(policy.read_bytes() == before, "diagnostics must not change permissions")
+        return data["offload"]
+
     def flow(slot, allowed, fresh_only=False):
         c, s = channels[slot]
         expected = "received" if allowed else "blocked"
@@ -206,13 +219,18 @@ def test(binary):
                 channels.append((c, s))
                 flow(i, True)
             grant([])
+            offload = diagnose(0, False)
+            diagnose(1, True)
             flow(0, False)
             flow(1, True)
             grant([LAN + "/32"])
+            diagnose(0, True)
             flow(0, True, fresh_only=True)
             flow(1, True)
             run("disable", "wgqa")
             print(json.dumps(dict(authorized="TCP/UDP both peers",
+                                  diagnostics="none / active / active, handshake, unknown traffic, policy intact",
+                                  offload=offload,
                                   revoked="established both directions and fresh blocked",
                                   other="established and fresh unaffected", restored="fresh passed")))
     finally:

@@ -136,11 +136,14 @@ func TestSensitiveDNSRevalidation(t *testing.T) {
 		return nil
 	}
 	after = selected
+	cfg := map[string]any{"pools": []any{"a", "b"}, "fail_closed": false}
 	res := ProbeDNS(idx, "example.org", get)
 	if res["reused"] != true || res["stale_group"] != "HQ_IP" {
 		t.Fatal("reused old pool not diagnosed")
 	}
 	for _, after = range []string{
+		strings.Replace(selected, `"First","Second"`, `"Second","First"`, 1),
+		strings.Replace(selected, `"First","Second","daily"`, `"REJECT","First","Second"`, 1),
 		strings.Replace(selected, "Fallback", "Selector", 1),
 		strings.Replace(selected, `"alive":true`, `"fixed":"Second","alive":true`, 1),
 		strings.Replace(selected, `"now":"Second"`, `"now":"First"`, 1),
@@ -151,9 +154,17 @@ func TestSensitiveDNSRevalidation(t *testing.T) {
 		"{}",
 	} {
 		reads = 0
-		if n, ok := ReconnectDNS(idx, "HQ_IP", get, func(string) bool { t.Fatal("unverified handoff"); return false }); ok || n != 0 {
+		if n, ok := ReconnectDNS(idx, "HQ_IP", cfg, get, func(string) bool { t.Fatal("unverified handoff"); return false }); ok || n != 0 {
 			t.Fatal("changed selector passed validation")
 		}
+	}
+	reads, after = 0, selected
+	drift := map[string]any{"pools": []any{"b", "a"}, "fail_closed": false}
+	if n, ok := ReconnectDNS(idx, "HQ_IP", drift, get, func(string) bool { t.Fatal("drifted group"); return false }); n != 0 || ok || reads != 0 {
+		t.Fatal("mismatch should stop before reading connections")
+	}
+	if n, ok := ReconnectDNS(idx, "HQ_IP", cfg, get, func(s string) bool { return s == testConnectionID(1) }); !ok || n != 1 || reads != 1 {
+		t.Fatal("ordered handoff failed", n, ok, reads)
 	}
 }
 
@@ -193,7 +204,7 @@ func TestNamedExitDNSAutomaticOnly(t *testing.T) {
 	order = `["REJECT","First","Second"]`
 	tick()
 	tick()
-	if n, ok := ReconnectDNS(idx, key, get, closeOne); n > 0 || ok || closed != 1 || reads != 1 || events[key].Retry {
+	if n, ok := ReconnectDNS(idx, key, cfg, get, closeOne); n > 0 || ok || closed != 1 || reads != 1 || events[key].Retry {
 		t.Fatal("automatic scope or repeated cleanup", reads, closed)
 	}
 }

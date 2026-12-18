@@ -256,16 +256,29 @@ func Promote(s Staged, target string) error {
 	return platform.WritePrivateIfChanged(target, b)
 }
 
+// ErrAppliedCleanup means the record is durable. Retiring the staged copy
+// failed, so repeating the apply just to clean up would be misleading.
+var ErrAppliedCleanup = errors.New("applied, staging cleanup incomplete")
+
 // MarkApplied records the generation as applied and retires its staging.
 func MarkApplied(dir string, s Staged) error {
 	if err := writeManifest(filepath.Join(dir, appliedName), s.Manifest); err != nil {
 		return err
 	}
 	dir = PendingDir(dir)
-	if cur, err := Active(dir); err == nil && cur.GenerationID == s.Manifest.GenerationID {
-		_ = os.Remove(filepath.Join(dir, activeName))
+	if cur, err := Active(dir); err != nil {
+		if _, statErr := os.Lstat(filepath.Join(dir, activeName)); !os.IsNotExist(statErr) {
+			return ErrAppliedCleanup
+		}
+	} else if cur.GenerationID == s.Manifest.GenerationID {
+		if err := os.Remove(filepath.Join(dir, activeName)); err != nil && !os.IsNotExist(err) {
+			return ErrAppliedCleanup
+		}
 	}
-	return os.RemoveAll(filepath.Join(dir, "generations", s.Manifest.GenerationID))
+	if err := os.RemoveAll(filepath.Join(dir, "generations", s.Manifest.GenerationID)); err != nil {
+		return ErrAppliedCleanup
+	}
+	return nil
 }
 
 // TaskGeneration reads generation_id from a task record (read-only), so

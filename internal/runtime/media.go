@@ -135,6 +135,9 @@ func ReleaseMediaPin(idx compiler.ReviewIndex, key string, cfg map[string]any, g
 func ObserveMedia(idx compiler.ReviewIndex, watch *FlowWatch, deferProbe bool, exits map[string]any, events map[string]MediaEvent, budgets map[string]MediaBudget, now int64, get func(string) []byte, closeOne func(string) bool) bool {
 	changed := false
 	var dns dnsSnapshot
+	if watch != nil && !deferProbe {
+		dns.ready = watch.Ready
+	}
 	var candidate mediaCandidate
 	var due, active []mediaCandidate
 	var samples map[string]landingSignal
@@ -231,7 +234,7 @@ func ObserveMedia(idx compiler.ReviewIndex, watch *FlowWatch, deferProbe bool, e
 			}
 		}
 		if closeOne != nil {
-			_, ok := reconnect(idx, key, p.Now, get, closeOne, &dns, p.All...)
+			_, ok := reconnect(idx, key, p.Now, get, closeOne, &dns, nil, p.All...)
 			next.Retry = !ok
 		}
 		if next != old {
@@ -239,10 +242,13 @@ func ObserveMedia(idx compiler.ReviewIndex, watch *FlowWatch, deferProbe bool, e
 			changed = true
 		}
 	}
-	if candidate.key != "" || deferProbe || changed {
+	// active contains only stable, unpinned primary selections. A different
+	// group changing its guard must not discard those consecutive samples.
+	// A due probe or front handoff still owns the worker exclusively.
+	if candidate.key != "" || deferProbe || changed && !dns.loaded {
 		active = nil
 	}
-	changed = watch.observe(&idx, active, events, now, get) || changed
+	changed = watch.observe(&idx, active, events, now, get, &dns) || changed
 	if candidate.key != "" {
 		c := candidate
 		// A stale child may only request its own pool, never a front
