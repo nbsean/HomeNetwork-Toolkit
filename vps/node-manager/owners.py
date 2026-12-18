@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+from __future__ import annotations
 # --- third-party groups
 def owners():
     o = read_json(OWNERS, {}) or {}

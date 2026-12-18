@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+from __future__ import annotations
 def edit_files(n, snapshot=False):
     # Only fixed node-local paths. Never copy or overwrite shared ACME files.
     d = node_dir(n)

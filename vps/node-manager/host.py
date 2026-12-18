@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+from __future__ import annotations
 # --- host runtime (v2.4.0): systemd services, pinned binaries
 def unit_name(n):
     return "homenet-node-%s.service" % n["name"]

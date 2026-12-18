@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The deployed VPS helper must stay reproducible without any runtime modules."""
+from __future__ import annotations
 from pathlib import Path
 import os
 import shutil
@@ -50,6 +51,9 @@ class TestNodeManagerBundle(unittest.TestCase):
         expected = self.script.read_bytes()
         target = self.src / "actions.py"
         valid = target.read_bytes()
+        target.write_bytes(valid.replace(b"from __future__ import annotations\n", b"", 1))
+        self.build("--write", success=False)
+        self.assertEqual(self.script.read_bytes(), expected)
         for invalid in (b"PY\n", b"if True:\n", b"#\x7f\n", b"#" + b"x" * (128 << 10) + b"\n"):
             target.write_bytes(valid + invalid)
             self.build("--write", success=False)

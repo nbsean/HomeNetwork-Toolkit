@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+from __future__ import annotations
 def act_list(st, o, vps_id, recovered=False):
     reconcile_disabled(st)
     fw_retry(ports_in_use(st))

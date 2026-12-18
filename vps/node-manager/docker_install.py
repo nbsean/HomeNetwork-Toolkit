@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+from __future__ import annotations
 # --- Docker (installed on demand: Debian / Ubuntu)
 # Docker's apt signing key (https://download.docker.com/linux/{debian,ubuntu}/gpg, the same key):
 # the primary key fingerprint, checked before the key goes into /etc/apt/keyrings

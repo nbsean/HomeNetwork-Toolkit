@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+from __future__ import annotations
 # --- Reality target behind a CDN (hint only)
 # common CDNs by response header: (cdn, header, substring of its lowercase value or "" = present)
 CDN_MARKS = (("cloudflare", "cf-ray", ""), ("cloudflare", "server", "cloudflare"),

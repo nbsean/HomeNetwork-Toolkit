@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Assemble the single offline VPS script. Only --write changes the tree."""
+from __future__ import annotations
 import argparse
 from pathlib import Path
 import re
@@ -13,7 +14,9 @@ PARTS = (
     "base", "state", "containers", "host", "front", "firewall", "docker_install",
     "owners", "exports", "changes", "transactions", "actions", "upgrade", "main",
 )
-LICENSE = "# SPDX-License-Identifier: GPL-3.0-or-later\n"
+# Strip the per-module preamble before joining sections. Future imports
+# cannot occur in the middle of the deployed, annotation-free script.
+HEADER = "# SPDX-License-Identifier: GPL-3.0-or-later\nfrom __future__ import annotations\n"
 MARKER = "#@NODE_MANAGER_BODY@\n"
 
 
@@ -30,9 +33,9 @@ def assemble():
     for name in PARTS:
         path = SOURCE / (name + ".py")
         text = path.read_text(encoding="ascii")
-        if not text.startswith(LICENSE) or not text.endswith("\n"):
-            raise SystemExit(f"Missing license or final newline in {path.name}")
-        sections.append(text[len(LICENSE):])
+        if not text.startswith(HEADER) or not text.endswith("\n"):
+            raise SystemExit(f"Missing module header or final newline in {path.name}")
+        sections.append(text[len(HEADER):])
     body = "\n\n".join(sections)
     if "PY" in body.splitlines():
         raise SystemExit("Unexpected end of Python block")

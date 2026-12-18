@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+from __future__ import annotations
 # --- container configs
 def node_dir(n):
     return STATE_DIR + "/" + n["name"]

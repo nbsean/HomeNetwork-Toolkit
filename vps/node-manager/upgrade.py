@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+from __future__ import annotations
 def upgrade_ready(n):
     host = is_host(n)
     state = unit_state(unit_name(n)) if host else docker_state(n)

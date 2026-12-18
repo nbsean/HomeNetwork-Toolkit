@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+from __future__ import annotations
 # --- firewall (homenet-tagged rules only)
 def fw_kind():
     if FAKE:
