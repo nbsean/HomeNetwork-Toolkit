@@ -5110,8 +5110,13 @@ test('v4.11 rollback warning survives first adoption',async({page})=>{
   await reset(page,{caps:true,unmanaged:true,rollbackIssue:'snapshot'});
   await login(page);
   await page.click('#btnOnbAdopt');
-  for(const input of await page.locator('.adopt-sign input').all())await input.check();
+  // The preview arrives asynchronously. Wait for every fixture sign-off
+  // before enumerating the inputs, even when the response is slow.
+  const signs=page.locator('.adopt-sign input');
+  await expect(signs).toHaveCount(5);
+  for(const input of await signs.all())await input.check();
   await page.check('#adoptWin');
+  await expect(page.locator('#adoptGo')).toBeEnabled();
   await page.click('#adoptGo');
   await expect(page.locator('.task-banner.warn')).toContainText('回滚点登记失败');
 });
