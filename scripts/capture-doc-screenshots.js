@@ -58,6 +58,12 @@ async function capture() {
     await expect(page.locator('#auditBadge')).toHaveText('通过');
     await expect(page.locator('#selProbeScope')).toHaveValue('active');
     await page.waitForLoadState('networkidle');
+    // Give the native select a fixed text box for the two overview captures.
+    // Its automatic line box can round by one CSS pixel across Linux hosts.
+    // Keep the real label, font, arrow and the console's 36px control height.
+    await page.addStyleTag({ content:
+      '#selProbeScope { height: 36px; padding-block: 0; line-height: 34px; }'
+    });
 
     for (const [name, route, theme] of [
       ['overview', 'overview', 'light'], ['overview-dark', 'overview', 'dark'],
