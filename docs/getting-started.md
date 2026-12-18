@@ -29,7 +29,7 @@ curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetw
 # 1. 预演：确认解析出的版本、架构与下载清单
 sh install-openwrt.sh --dry-run
 
-# 2. 正式安装（可选：--version v4.7.0 / --proxy openclash / --no-luci）
+# 2. 正式安装（可选：--version v4.8.0 / --proxy openclash / --no-luci）
 # 若路由器直连 GitHub 不通且本机已运行 OpenClash，脚本会自动回退走本机代理端口（支持 UCI 认证）
 sh install-openwrt.sh
 ```
@@ -44,15 +44,51 @@ sh install-openwrt.sh
 
 受保护升级被中断时，恢复目录中的 phase 提示最后尝试的步骤。安装、文件核对、服务核对和完成检查分别标记为 installing、checking-files、checking-services、verified。记录可能缺失或滞后，不能证明当前网络已连通。请先按 RECOVER.txt 核对校验和、软件版本和设备配置。
 
-首次使用受保护升级时，请在设备外单独保存安装器打印的 `Release tag`、组件选项、恢复目录路径和 `Resume SHA256`。续装时用 `--version vX.Y.Z` 明确指定首次记录的目标版本，不能使用 `latest`。保留原来的组件选项，把 `--protect` 和 `--previous` 换成 `--resume <恢复目录绝对路径> <首次保存的摘要>`。续装仍需下载目标版本的安装包。安装器会核对备份、下载清单、配置及已安装文件。已完成安装时会跳过重复安装，再核对文件和服务。无法确认原摘要时请停止操作，切勿在出错后从设备重新生成摘要。
+首次使用受保护升级时，请在设备外单独保存安装器打印的 `Release tag`、组件选项、恢复目录路径和 `Resume SHA256`。续装时用 `--version vX.Y.Z` 明确指定首次记录的目标版本，不能使用 `latest`。保留原来的组件选项，把 `--protect` 和 `--previous` 换成 `--resume <恢复目录绝对路径> <首次保存的摘要>`。在线续装会重新下载目标版本，离线续装需再次提供目标目录和原清单摘要。安装器会核对备份、目标清单、配置及已安装文件。已完成安装时会跳过重复安装，再核对文件和服务。无法确认原摘要时请停止操作，切勿在出错后从设备重新生成摘要。
 
 如果版本已登记但程序文件损坏，同版本续装会停止。取得更高正式版本及其完整 `sha256sums` 文件的可信 SHA-256 后，可保留原 `--resume` 参数、指定新的 `--version` 并加 `--forward <新清单摘要>`。组件和架构必须与第一次升级相同。不要强制重装、清空配置或执行未经核实的降级。若系统本身不能启动、包管理器损坏或没有可信新版本，请保留备份并走设备救援流程。
 
-如果当前安装的是没有线上附件的本地验收包，可同时指定 `--protect /mnt/private --previous /mnt/verified-old <清单的SHA256>`。旧包目录中应有原始 `sha256sums` 和全部已装组件对应的原始 IPK。最后一个参数填写可信构建记录中事先留存的清单摘要（64 位小写十六进制）。不要仅根据待安装机器上收到的文件推断可信摘要。安装器会核对清单、软件包摘要、包名、版本、架构、已安装文件、链接和安装脚本。任何一项不符时停止，不会改用未核实的旧包。此选项只指定恢复材料，新包仍按目标版本下载校验。
+如果当前安装的是没有线上附件的本地验收包，可同时指定 `--protect /mnt/private --previous /mnt/verified-old <清单的SHA256>`。旧包目录中应有原始 `sha256sums` 和全部已装组件对应的原始 IPK。最后一个参数填写可信构建记录中事先留存的清单摘要（64 位小写十六进制）。不要仅根据待安装机器上收到的文件推断可信摘要。安装器会核对清单、软件包摘要、包名、版本、架构、已安装文件、链接和安装脚本。任何一项不符时停止，不会改用未核实的旧包。此选项只指定恢复材料。目标包默认从发布页下载，也可用 `--offline` 指定。
 
 安装脚本会在写入前检查包版本。若设备上已有更高的修订号，或相同版本的程序文件与下载包不同，脚本会停止并保留原安装。使用过候选包时，请核对完整版本号（含末尾修订号）并使用更高修订号的配套包。不要强制覆盖。
 
 安装后脚本会逐项核对程序文件的 SHA-256 和 LuCI 链接目标。用户可编辑的 Web 配置不与出厂默认值比较。使用受保护升级时，还会核对备份记录中的配置摘要。应用配置失败时的自动恢复只涉及运行配置。若要退回旧程序，先确认已有旧版能读取的配置和凭据备份。
+
+#### 独立备份和离线续装
+
+需要离线操作时，先把安装脚本、目标版本的 `sha256sums` 原件和所需 IPK 复制到设备。升级还需要旧包及对应清单。提前从可信发布记录核实两份清单的 SHA-256，使用绝对路径，勿在传输过程中转换换行符。平台依赖须已装好。缺件或核验失败就停止，离线模式不会转到公网补包。
+
+以下示例中的变量需按实际记录填写。`TAG` 为明确的目标标签，`OLD_SUM` 和 `NEW_SUM` 为各自完整清单的摘要。目录 `/mnt/private` 需事先建好并仅允许管理员访问。
+
+1. **只备份**。自动选取已装的 HomeNet 组件，核对旧包并保存已有的 Web 配置、分流意图、凭据和接入配置。整机和 OpenClash 的其他配置需另行备份。仅在线备份时可省略 `--previous`，此时只取回已装版本。
+
+   ```sh
+   sh install-openwrt.sh --backup-only /mnt/private --previous /mnt/old "$OLD_SUM"
+   ```
+
+2. **准备升级**。将上一步输出的目录和 `Backup SHA256` 分别填入 `BACKUP` 和 `BACKUP_SUM`。下方命令核实新包、执行依赖预演并为本次目标创建新的恢复目录，暂不写入软件包。想立即升级时可省去 `--prepare-only`。
+
+   ```sh
+   sh install-openwrt.sh --version "$TAG" --offline /mnt/new "$NEW_SUM" \
+     --protect /mnt/private --previous "$BACKUP" "$BACKUP_SUM" --prepare-only
+   ```
+
+3. **继续安装或中断后重试**。使用第二步输出的恢复目录和 `Resume SHA256`，与独立备份的摘要分开保管。再次提供相同目标、架构和组件选项。如果首次包含接管包，中断后系统可能未将它标为已安装，此时请显式加上 `--with-access`。准备后新增、删除或更改个人配置会中止续装。安装器仅在 Web 包版本匹配且新生成的默认配置与已核验包内原件一致时接受该默认文件。所有选定组件都已完成安装且文件一致时会跳过重复写包，继续核验文件和服务。
+
+   ```sh
+   sh install-openwrt.sh --version "$TAG" --offline /mnt/new "$NEW_SUM" \
+     --resume "$RECOVERY" "$RESUME_SUM"
+   ```
+
+首次安装只需 `sh install-openwrt.sh --version "$TAG" --offline /mnt/new "$NEW_SUM"`。已有配置的设备建议保留受保护升级流程。恢复集包含私密信息，请勿上传。
+
+如果启用过自定义出口组的快速恢复，旧版程序可能无法读取带有新字段的配置。回退时请一并恢复升级前相互匹配的程序、配置和凭据，另行保留升级后新增或修改的内容。不要直接用旧程序覆盖正在使用的新配置。
+
+#### 安装后分项复核
+
+`sh install-openwrt.sh --check-only` 只检查已装主包和 RPC 的版本、内核运行、配置加载以及已开启的控制台页面。安装完成与业务网络可用分别报告。内核未运行或未确认加载时，单独复核会返回非零状态。
+
+需要公网验证时，单独运行 `sh install-openwrt.sh --check-only --check-network`。它按当前策略查询一次 www.youtube.com 的 IPv4 地址，并经现有代理尝试一次 HTTPS 请求，分别报告 DNS 和 HTTP 204。缓存可能影响 DNS 观察，一次成功只代表这条测试请求可用。失败或内存保护触发时不会更改策略、自动降级或持续重试。
 
 ### 方式 B：手动下载 IPK 安装
 
@@ -64,7 +100,7 @@ sh install-openwrt.sh
 (
   set -eu
   ARCH=aarch64_cortex-a53
-  set -- "homenet_4.7.0-1_${ARCH}.ipk" homenet-web_4.7.0-1_all.ipk luci-app-homenet_4.7.0-1_all.ipk
+  set -- "homenet_4.8.0-1_${ARCH}.ipk" homenet-web_4.8.0-1_all.ipk luci-app-homenet_4.8.0-1_all.ipk
   for pkg do
     hash=$(awk -v name="$pkg" '$2 == name { n++; h=$1 } END { if (n != 1) exit 1; print h }' sha256sums)
     printf '%s  %s\n' "$hash" "$pkg" | sha256sum -c -

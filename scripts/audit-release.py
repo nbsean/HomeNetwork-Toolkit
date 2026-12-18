@@ -145,6 +145,8 @@ def verify_files(folder, tag, published=None):
             limit = caps["WWW_SHIPPED_CAP" if name == "www" else "GO_BIN_HARD"]
             require(0 < value <= limit, "Size limit: " + name)
             print(f"SIZE {name}: {value} bytes ({limit-value} bytes free)")
+            if name in ("www", "x86_64") and limit - value < caps["WARN_FREE_BYTES"]:
+                print(f"::warning::{name} has only {limit-value} bytes of size headroom")
     return len(assets)
 
 

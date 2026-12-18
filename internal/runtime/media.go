@@ -25,7 +25,7 @@ func mediaRef(idx *compiler.ReviewIndex, name string) string {
 	if name == "REJECT" {
 		return name
 	}
-	if idx.Targets[name] == "PROXY" {
+	if dailyTarget(idx, name) {
 		return "PROXY"
 	}
 	if id := idx.Pools[name]; id != "" {
@@ -59,6 +59,7 @@ type mediaCandidate struct {
 	group, key, member string
 	selected           string
 	all                []string
+	fast               bool // explicit fast_recovery on a sensitive or named group
 	site               bool
 	wake               string // verified child of a failed landing, this pass only
 	budget             MediaBudget
@@ -86,7 +87,7 @@ func mediaOrder(idx *compiler.ReviewIndex, p *proxyStats, cfg map[string]any, se
 		}
 		order = order[1:]
 	} else {
-		if idx.Targets[order[len(order)-1]] != "PROXY" {
+		if !dailyTarget(idx, order[len(order)-1]) {
 			return nil
 		}
 		order = order[:len(order)-1]
@@ -139,15 +140,17 @@ func ObserveMedia(idx compiler.ReviewIndex, watch *FlowWatch, deferProbe bool, e
 	var samples map[string]landingSignal
 	for name, key := range idx.Targets {
 		sensitive := sensitiveTarget(key)
-		if !sensitive && !MediaTarget(key) {
+		custom := !sensitive && !MediaTarget(key)
+		if custom && !slices.Contains(idx.FastExits, key) {
 			continue
 		}
+		fast := sensitive || custom
 		cfg, _ := exits[strings.ToLower(key)].(map[string]any)
-		if sensitive && cfg["fast_recovery"] != true || len(mediaMembers(cfg, sensitive)) == 0 {
+		if fast && cfg["fast_recovery"] != true || len(mediaMembers(cfg, sensitive)) == 0 {
 			continue
 		}
 		var p recoveryGroup
-		site := !sensitive && cfg["service_probe"] == true
+		site := !fast && cfg["service_probe"] == true
 		if readProxy(get, name, &p) != nil || p.Fixed != "" || !p.matches(name, site) {
 			continue
 		}
@@ -155,7 +158,7 @@ func ObserveMedia(idx compiler.ReviewIndex, watch *FlowWatch, deferProbe bool, e
 			continue
 		}
 		order := mediaOrder(&idx, &p.proxyStats, cfg, sensitive)
-		if order == nil {
+		if order == nil || custom && !slices.Equal(idx.FlowParents[name], p.All) {
 			continue
 		}
 		old := events[key]
@@ -183,12 +186,12 @@ func ObserveMedia(idx compiler.ReviewIndex, watch *FlowWatch, deferProbe bool, e
 				changed = true
 			} else if !deferProbe && b.Tried >= 0 && b.Tried <= 4 {
 				member := order[b.Tried%n]
-				ready := b.Due <= now && (b.Tried < 4 || sensitive && (b.Pending == 1 || old.Recheck == "timeout_retry" || old.Recheck == "front_timeout_retry"))
+				ready := b.Due <= now && (b.Tried < 4 || fast && (b.Pending == 1 || old.Recheck == "timeout_retry" || old.Recheck == "front_timeout_retry"))
 				// Reuse one local observation for a shared pool. A normal
 				// first retry always waits six seconds. Only a newer child
 				// result may spend a subsequent slot during backoff.
 				var wake string
-				if !ready && sensitive && b.Tried > 0 && b.Seen > 0 && b.Pending == 0 {
+				if !ready && fast && b.Tried > 0 && b.Seen > 0 && b.Pending == 0 && idx.Pools[order[0]] != "" {
 					member = order[0]
 					sample, found := samples[member]
 					if !found {
@@ -203,9 +206,12 @@ func ObserveMedia(idx compiler.ReviewIndex, watch *FlowWatch, deferProbe bool, e
 					}
 				}
 				if ready {
-					c := mediaCandidate{wake: wake, group: name, key: key, member: member, selected: p.Now, all: p.All, site: site, budget: b}
+					c := mediaCandidate{wake: wake, group: name, key: key, member: member, selected: p.Now, all: p.All, fast: fast, site: site, budget: b}
 					due = append(due, c)
-					if candidate.key == "" || b.Due < candidate.budget.Due || b.Due == candidate.budget.Due && key < candidate.key {
+					// Keep a same-tick generic media check from consuming a
+					// named exit's retry before its front has been verified.
+					first := fast && !candidate.fast || fast == candidate.fast && key < candidate.key
+					if candidate.key == "" || b.Due < candidate.budget.Due || b.Due == candidate.budget.Due && first {
 						candidate = c
 					}
 				}
@@ -224,12 +230,8 @@ func ObserveMedia(idx compiler.ReviewIndex, watch *FlowWatch, deferProbe bool, e
 				}
 			}
 		}
-		expected := p.Now
-		if sensitive {
-			expected = idx.Pools[p.Now]
-		}
-		if expected != "" {
-			_, ok := reconnect(idx, key, expected, get, closeOne, &dns)
+		if closeOne != nil {
+			_, ok := reconnect(idx, key, p.Now, get, closeOne, &dns, p.All...)
 			next.Retry = !ok
 		}
 		if next != old {
@@ -260,22 +262,21 @@ func ObserveMedia(idx compiler.ReviewIndex, watch *FlowWatch, deferProbe bool, e
 			return changed
 		}
 		result, front := "", false
-		if c.wake == "" && sensitiveTarget(c.key) {
+		if c.wake == "" && c.fast {
 			result, front = checkDependency(&idx, c, get)
 		}
 		if result == "" {
 			result = checkMember(c, get)
 		}
 		for _, peer := range append(shared, c) {
-			sensitive := sensitiveTarget(peer.key)
-			if front && (!sensitive || peer.wake != "") {
+			if front && (!peer.fast || peer.wake != "") {
 				continue
 			}
 			b := peer.budget
 			e := events[peer.key]
 			last := e.Recheck
 			e.Recheck = result
-			if sensitive {
+			if peer.fast {
 				b.Seen = now
 			}
 			if result == "front_ok" {
@@ -286,7 +287,7 @@ func ObserveMedia(idx compiler.ReviewIndex, watch *FlowWatch, deferProbe bool, e
 				b.Pending = 0
 				b.Tried++
 				b.Due = now + int64(6<<(b.Tried-1))
-				if sensitive && b.Tried == 4 && result == last && (result == "timeout" || result == "front_timeout") {
+				if peer.fast && b.Tried == 4 && result == last && (result == "timeout" || result == "front_timeout") {
 					b.Due, e.Recheck = now+12, result+"_retry"
 				}
 			}
@@ -301,7 +302,7 @@ func ObserveMedia(idx compiler.ReviewIndex, watch *FlowWatch, deferProbe bool, e
 // Only ask the core to update latency, never force a selector or unblock
 // traffic. The next observation sees the core's decision and cleans old DNS.
 func checkMember(c mediaCandidate, get func(string) []byte) string {
-	if sensitiveTarget(c.key) {
+	if c.fast {
 		return recoveryCheck(c.member, get)
 	}
 	test := func(site bool) bool {

@@ -203,7 +203,7 @@ func mediaDelay(idx compiler.ReviewIndex, st mediaState, responsive, light, rech
 		result := st.Events[key].Recheck
 		// A successful probe is not a switch. Re-read the selection in
 		// a fresh worker, even after the last permitted attempt.
-		if (key == "AI" || key == "HQ_IP") && b.Seen == now && (result == "checked" || result == "front_ok") {
+		if runtime.RecoveryTarget(key) && b.Seen == now && (result == "checked" || result == "front_ok") {
 			return 30
 		}
 		front := strings.HasPrefix(key, "front:")
@@ -345,7 +345,7 @@ func recoverySummary(st mediaState, now int64) map[string]any {
 		out[k] = item
 	}
 	for key, e := range st.Events {
-		if (key == "AI" || key == "HQ_IP" || runtime.MediaTarget(key)) && e.Retry && e.To != "" && e.At <= now && out[key] == nil {
+		if runtime.RecoveryTarget(key) && e.Retry && e.To != "" && e.At <= now && out[key] == nil {
 			out[key] = map[string]any{"signal": "dns"}
 		}
 	}
@@ -354,12 +354,12 @@ func recoverySummary(st mediaState, now int64) map[string]any {
 		if strings.HasPrefix(key, "pool:") {
 			e = runtime.MediaEvent{}
 			for owner, ev := range st.Events {
-				if (owner == "AI" || owner == "HQ_IP" || runtime.MediaTarget(owner)) && ev.To == key && !ev.Retry && ev.At <= s.At {
+				if runtime.RecoveryTarget(owner) && ev.To == key && !ev.Retry && ev.At <= s.At {
 					e = ev
 					break
 				}
 			}
-		} else if key != "AI" && key != "HQ_IP" && !runtime.MediaTarget(key) {
+		} else if !runtime.RecoveryTarget(key) {
 			continue
 		}
 		if e.Retry || !strings.HasPrefix(e.To, "pool:") || e.At > s.At || now < s.At || now-s.At > 45 || out[key] != nil {
@@ -388,6 +388,17 @@ func saveMedia(p compiler.Paths, st mediaState) bool {
 		}
 		b, err = json.Marshal(st)
 	}
+	if len(b) > 4096 {
+		// Many simultaneous outages. Keep the current routes, timestamps,
+		// DNS retry flags and all probe budgets ahead of display history.
+		for _, entries := range []map[string]runtime.MediaEvent{st.Events, st.Fronts} {
+			for key, v := range entries {
+				v.Previous, v.From = 0, ""
+				entries[key] = v
+			}
+		}
+		b, err = json.Marshal(st)
+	}
 	return err == nil && len(b) <= 4096 && platform.WriteFileAtomic(mediaFile(p), b, 0600) == nil
 }
 
@@ -396,6 +407,14 @@ func recoveryTargets(g, doc map[string]any) map[string]any {
 	media, _ := g["media_exits"].(map[string]any)
 	for k, v := range media {
 		out[k] = v
+	}
+	groups, _ := doc["exit_groups"].([]any)
+	for _, raw := range groups {
+		cfg, _ := raw.(map[string]any)
+		if cfg["fast_recovery"] == true {
+			id, _ := cfg["id"].(string)
+			out["exit:"+id] = cfg
+		}
 	}
 	s, _ := doc["sensitive"].(map[string]any)
 	for _, k := range []string{"ai", "hq_ip"} {
@@ -413,6 +432,11 @@ func mediaSample(idx compiler.ReviewIndex, exits map[string]any, get func(string
 	for name, key := range idx.Targets {
 		if exits[strings.ToLower(key)] != nil {
 			paths = append(paths, "/proxies/"+policy.URLQuote(name))
+			// Retain at most the original five first reads. Additional
+			// groups go through the same bounded controller on demand.
+			if len(paths) == 5 {
+				break
+			}
 		}
 	}
 	if len(paths) < 2 {

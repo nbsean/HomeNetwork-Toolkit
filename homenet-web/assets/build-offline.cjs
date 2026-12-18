@@ -44,12 +44,14 @@ async function pool(name, code) {
   visit(tree);
   const list = [], edits = [], locals = [];
   if (code.includes('$hn')) throw Error('Reserved identifier in '+name);
-  const ranked = [...entries].sort(([,a],[,b])=>b.length-a.length);
+  // Keep frequent references short and group equal-frequency phrases by
+  // prefix for the shared compressed table. Avoid locale-dependent ordering.
+  const ranked = [...entries].sort(([a,x],[b,y])=>y.length-x.length || (a<b?-1:a>b?1:0));
   for (const [value, refs] of ranked) {
     const bytes = Buffer.byteLength(value);
     const known = Object.hasOwn(dictionary,value);
     const savings = refs.reduce((sum,r)=>sum+bytes+(r.member?-1:2),0);
-    const cost = (name==='api.js'?bytes+3:known?4:bytes*0.52+2) + refs.length*2.1+3;
+    const cost = (name==='api.js'?bytes+3:known?4:bytes/3+2) + refs.length*2.1+3;
     if (savings <= cost) continue;
     const id = '$hn'+list.length;
     list.push(value);

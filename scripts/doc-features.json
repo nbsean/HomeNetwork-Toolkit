@@ -10,5 +10,10 @@
   {"name": "断流提示与切换后收发核对", "method": "network_review", "since": "4.7.0"},
   {"name": "IPv6 DNS 查询", "method": "network_review", "since": "4.7.0"},
   {"name": "VPS 节点变更后的进程与证书核对", "method": "task_start_vps_nodes", "since": "4.7.0"},
-  {"name": "接管设备的有效和暂停授权计数", "method": "access_manage", "since": "4.7.0"}
+  {"name": "接管设备的有效和暂停授权计数", "method": "access_manage", "since": "4.7.0"},
+  {"name": "自定义出口组按需快速恢复", "method": "intent_set", "since": "4.8.0"},
+  {"name": "切换后加密 DNS 复核与恢复诊断", "method": "network_review", "since": "4.8.0"},
+  {"name": "订阅状态分项提示", "method": "sub_status", "since": "4.8.0"},
+  {"name": "节点变更后仅复核目标服务器", "method": "task_start_vps_nodes", "since": "4.8.0"},
+  {"name": "WireGuard 接管预检原因细分", "method": "access_manage", "since": "4.8.0"}
 ]

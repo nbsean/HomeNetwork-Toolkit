@@ -72,11 +72,27 @@ func poolFront(idx *compiler.ReviewIndex, name string, get func(string) []byte) 
 	return group, true
 }
 
+// Subscription paths may be first hops or direct members of a named exit.
+// A region with no members (including a synthetic REJECT) is not probeable.
+func (sub *proxyStats) probeable() bool {
+	return sub.Fixed == "" && len(sub.All) > 0 &&
+		(strings.EqualFold(sub.Type, "smart") || strings.EqualFold(sub.Type, "urltest")) &&
+		(slices.Contains(sub.All, sub.Now) || strings.EqualFold(sub.Type, "smart") && smartMarker(sub)) &&
+		!slices.Contains(sub.All, "REJECT") && !slices.Contains(sub.All, "DIRECT")
+}
+
 // An explicitly rejected custom front cannot carry even a pool health
 // check. Repair the declared candidate first. Standard fallback can still
 // dial through a Smart subscription with stale health, so try the pool
 // first and only revisit that subscription after a failed pool attempt.
 func checkDependency(idx *compiler.ReviewIndex, c mediaCandidate, get func(string) []byte) (string, bool) {
+	if idx.Subscriptions[c.member] != "" {
+		var sub recoveryGroup
+		if readProxy(get, c.member, &sub) != nil || !sub.probeable() || !sub.ordinary() || !currentCandidate(c, get) {
+			return "unconfirmed", false
+		}
+		return "", false
+	}
 	group, ok := poolFront(idx, c.member, get)
 	if !ok {
 		return "unconfirmed", true
@@ -115,10 +131,7 @@ func checkDependency(idx *compiler.ReviewIndex, c mediaCandidate, get func(strin
 	}
 	if idx.Subscriptions[target] != "" {
 		var sub proxyStats
-		if readProxy(get, target, &sub) != nil || sub.Fixed != "" || len(sub.All) == 0 ||
-			(!strings.EqualFold(sub.Type, "smart") && !strings.EqualFold(sub.Type, "urltest")) ||
-			(!slices.Contains(sub.All, sub.Now) && !(strings.EqualFold(sub.Type, "smart") && smartMarker(&sub))) ||
-			slices.Contains(sub.All, "REJECT") || slices.Contains(sub.All, "DIRECT") {
+		if readProxy(get, target, &sub) != nil || !sub.probeable() {
 			return "unconfirmed", true
 		}
 		if !blocked && (sub.Alive == nil || *sub.Alive) {

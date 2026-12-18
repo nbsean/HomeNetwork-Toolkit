@@ -271,6 +271,7 @@ func TestFlowRoutes(t *testing.T) {
 		{"netflix", "NETFLIX", "A", "NETFLIX"},
 		{"stream", "STREAM", "A", "STREAM"},
 		{"media-only-shared", "STREAM", "future", "pool:pool"},
+		{"named", "exit:music", "A", "exit:music"},
 		{"media-site-mismatch", "YOUTUBE", "A", ""},
 		{"bypassed", "AI", "unknown", ""},
 		{"foreign-pool", "AI", "daily", ""},
@@ -293,6 +294,11 @@ func TestFlowRoutes(t *testing.T) {
 			cfg := map[string]any{"fast_recovery": true, "pools": []any{"pool"}}
 			if MediaTarget(tc.owner) {
 				cfg = map[string]any{"members": []any{"pool:pool"}, "fail_closed": true}
+			}
+			if tc.name == "named" {
+				idx.FastExits = []string{tc.owner}
+				idx.FlowParents["A"] = []string{"REJECT", "P"}
+				cfg = map[string]any{"members": []any{"pool:pool"}, "fail_closed": true, "fast_recovery": true}
 			}
 			if tc.name == "owner-disabled" {
 				cfg["fast_recovery"] = false

@@ -51,6 +51,20 @@ func nzBox(t *testing.T) *cfgBox {
 	return b
 }
 
+func TestVPSInventoryAndCachedManagement(t *testing.T) {
+	newCfgBox(t)
+	v := nezha.VPS{VPSID: 8, LastOKAt: "verified", Nodes: &nezha.NodesStatus{Version: 2}}
+	for _, status := range []string{nezha.StatusOffline, nezha.StatusUnknown, nezha.StatusOnline} {
+		v.Status = status
+		out := vpsStatus(nezha.State{VPS: []nezha.VPS{v}}, 8, nil)
+		view := out["nodes"].(map[string]any)
+		if out["status"] != status || out["last_ok_at"] != "verified" || out["export_fresh"] != false ||
+			(view != nil) != (status == nezha.StatusOnline) {
+			t.Fatal("unconfirmed management view or stale data marked fresh", status)
+		}
+	}
+}
+
 func writeCachedExport(t *testing.T, etc string, id int, raw []byte) {
 	os.MkdirAll(nezha.CacheDir(etc), 0o700)
 	os.Chmod(filepath.Join(etc, "cache"), 0o700)

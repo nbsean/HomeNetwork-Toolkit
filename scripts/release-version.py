@@ -19,13 +19,12 @@ import zlib
 from pathlib import Path
 
 if __name__ == "__main__":
-    from release_docs import documentation
+    from release_docs import PACKAGES, documentation
 else:
-    from scripts.release_docs import documentation
+    from scripts.release_docs import PACKAGES, documentation
 
 ROOT = Path(__file__).resolve().parents[1]
 NUMBER = r"\d+\.\d+\.\d+"
-PACKAGES = ("packaging/homenet", "homenet-web", "luci-app-homenet")
 FAMILIES = "internal/intent/service_families.txt"
 CATALOG = "internal/intent/service_catalog.gz"
 LOCK = "scripts/service-families.lock.json"
@@ -176,11 +175,44 @@ def style_rules():
     return rules
 
 
+def web_labels(messages, fragments, en):
+    """Share static phrases with the dictionary, including those inside markup.
+
+    Replace substrings in serialized JSON and restore them before parsing. The
+    first occurrences of single-use keys need no index if we store them in
+    reading order. Only repeated keys consume a numbered marker. The page
+    hashes still cover the original strings, independently of this encoding.
+    """
+    raw = json.dumps([messages, fragments], ensure_ascii=False, separators=(",", ":"))
+    # JSON already escapes control characters. Escape literal private-use
+    # markers too, so every original character round-trips unambiguously.
+    raw = re.sub(r"[\ue000-\uf8ff]", lambda m: "\\u%04x" % ord(m[0]), raw)
+    phrases = re.compile("|".join(map(re.escape, sorted(en, key=len, reverse=True))))
+    counts = Counter(phrases.findall(raw))
+    repeats = [key for key, n in counts.most_common() if n > 1]
+    if len(repeats) > 0xf8ff - 0xe000:
+        raise ValueError("Too many repeated Web phrases")
+    markers = {key: chr(0xe001 + i) for i, key in enumerate(repeats)}
+    keys = repeats.copy()
+
+    def substitute(match):
+        key = match[0]
+        if key in markers:
+            return markers[key]
+        keys.append(key)
+        return "\ue000"
+
+    text = phrases.sub(substitute, raw).replace('","', "\x01").replace('\\"', "\x02")
+    keys.extend(sorted(en.keys() - counts.keys(), key=lambda key: key[::-1]))
+    return text + "\0" + "\0".join(keys), keys, len(repeats)
+
+
 def compact_labels(raw: str):
-    """Encode JSON in UTF-16 code units, including both halves of astral characters.
+    """Encode text in UTF-16 code units, including both halves of astral characters.
 
     ASCII is literal. Give frequent non-ASCII units one byte and the rest
-    two. Append the little-endian lookup table after the encoded data.
+    two. Store differences between adjacent table entries as little-endian
+    words. Sorting each range keeps the differences small for DEFLATE.
     """
     units = [v for v, in struct.iter_unpack("<H", raw.encode("utf-16le"))]
     freq = Counter(v for v in units if v >= 128)
@@ -190,7 +222,7 @@ def compact_labels(raw: str):
     if split < 128:
         raise ValueError("Too many distinct characters in the Web label table")
     common = [v for v, _ in freq.most_common(split - 128)]
-    alphabet = common + sorted(freq.keys() - set(common))
+    alphabet = sorted(common) + sorted(freq.keys() - set(common))
     index = {v: i for i, v in enumerate(alphabet)}
     buf = bytearray()
     for v in units:
@@ -201,7 +233,10 @@ def compact_labels(raw: str):
         else:
             buf.extend((split + (index[v] >> 8), index[v] & 255))
     length = len(buf)
-    buf.extend(struct.pack(f"<{len(alphabet)}H", *alphabet))
+    previous = 0
+    for unit in alphabet:
+        buf.extend(struct.pack("<H", (unit - previous) & 0xffff))
+        previous = unit
     return buf, length, len(units) * 2, split
 
 
@@ -240,15 +275,7 @@ def pack_web(groups):
     assets = ROOT / "homenet-web/assets"
     messages = json.loads((assets / "messages.json").read_bytes())
     en = json.loads((assets / "en.json").read_bytes())
-    # Related actions often share suffixes. The order is internal to the
-    # two tables and page references are remapped below.
-    keys = sorted(en, key=lambda label: label[::-1])
-    # Reuse existing dictionary strings in page fragments. The page hash
-    # still covers the literal strings and is independent of key numbering.
-    indices = {k: i for i, k in enumerate(keys)}
     fragments = json.loads((assets / "markup.json").read_bytes())
-    for name, entries in fragments.items():
-        fragments[name] = [indices.get(value, value) for value in entries]
 
     # The two startup streams share one decode buffer. Keep translations
     # separate for the first English lookup, without a second HTTP request.
@@ -259,17 +286,19 @@ def pack_web(groups):
         encoder = zlib.compressobj(9, wbits=-15, memLevel=mem)
         return encoder.compress(buf) + encoder.flush()
 
-    if not en or any(not isinstance(v, str) or not v or "\0" in v for v in en.values()):
+    if not en or any(not isinstance(v, str) or not v or "\0" in v
+                     for pair in en.items() for v in pair):
         raise ValueError("Invalid Web translation")
+    text, keys, repeats = web_labels(messages, fragments, en)
     translations = "\0".join(en[k] for k in keys).encode()
     assets_json = dump([json.loads(groups),
                         json.loads((assets / "brands.json").read_bytes()), style_rules()]).encode()
-    labels, end, length, split = compact_labels(dump([messages, keys, fragments]))
+    labels, end, length, split = compact_labels(text)
     first = compress(assets_json, 6)
     binary = first + compress(labels, 6)
     english = compress(translations, 6)
     params = [len(binary), len(first), len(assets_json), len(labels), end, length, split,
-              len(english), len(translations)]
+              len(english), len(translations), repeats]
     tokens = {"DATA_PARAMS": json.dumps(params), "DATA_B91": web_literals(binary),
               "DATA_EN": web_literals(english)}
     license_text, decoder = (assets / "inflate.min.js").read_text(encoding="utf-8").split("*/", 1)
@@ -322,7 +351,7 @@ def verify_business_sources():
         raise SystemExit("Invalid Steam China MRS header")
 
 
-def service_files(refresh):
+def service_files(refresh, *, preview=False):
     """Refresh from a single revision, or reproduce the reviewed revision."""
     lock = json.loads((ROOT / LOCK).read_bytes())
     if not isinstance(lock, dict) or not all(
@@ -343,9 +372,10 @@ def service_files(refresh):
     names = catalog(meta)
     if meta == lock["meta_commit"] and digest(names) != lock["catalog_sha256"]:
         raise SystemExit("Service directory SHA-256 mismatch")
-    if set((ROOT / NAMES).read_bytes().split()) - set(names.split()):
+    if not preview and set((ROOT / NAMES).read_bytes().split()) - set(names.split()):
         raise SystemExit("Removed service, review saved routes before migration")
-    web = web_catalog(names)
+    if not preview:
+        web = web_catalog(names)
     data = fetch(f"https://raw.githubusercontent.com/{UPSTREAM}/{commit}/geosite.dat")
     source = digest(data)
     if commit == lock["commit"] and source != lock["source_sha256"]:
@@ -359,6 +389,10 @@ def service_files(refresh):
             ["node", "scripts/service-families.cjs", str(path), "--stdout", str(proposed)],
             cwd=ROOT, timeout=90,
         )
+    # A read-only comparison needs the complete, validated source even when
+    # membership shrinks. Never offer a writable Web catalog or lock here.
+    if preview:
+        return {FAMILIES: output, NAMES: names}
     result = {FAMILIES: output, NAMES: names, ROUTES: web}
     if digest(output) != lock["output_sha256"] or digest(names) != lock["catalog_sha256"]:
         if not refresh:
@@ -462,7 +496,7 @@ def main():
     if args.rule_impact and (args.write_web or args.write_docs or args.check_services or args.check_screenshots):
         parser.error("use --rule-impact alone or with --write")
     if args.rule_impact and not args.write:
-        write_impact(args.rule_impact, service_files(True))
+        write_impact(args.rule_impact, service_files(True, preview=True))
         return
     if args.write_docs and (args.write_web or args.write or args.check_services or args.check_screenshots):
         parser.error("--write-docs must be used alone")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 
+PACKAGES = ("packaging/homenet", "homenet-web", "luci-app-homenet")
 FEATURES = "scripts/doc-features.json"
 INSTALL = ("README.md", "README.en.md", "docs/getting-started.md")
 CONSOLE = "docs/homenet-web.md"

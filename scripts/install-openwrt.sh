@@ -6,7 +6,8 @@
 # - Downloads release IPKs + sha256sums and verifies every checksum before install
 # - Never passes --force-* flags to opkg
 # Usage:
-#   sh install-openwrt.sh [--version latest|v4.7.0] [--proxy URL] [--no-luci] [--with-access] [--protect DIR] [--previous DIR SHA256] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
+#   sh install-openwrt.sh [--version latest|v4.8.0] [--proxy URL | --offline DIR SHA256] [--no-luci] [--with-access] [--protect DIR [--previous DIR SHA256] [--prepare-only]] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
+#   sh install-openwrt.sh --backup-only DIR [--previous DIR SHA256]
 set -eu
 
 REPO="nbsean/HomeNetwork-Toolkit"
@@ -21,11 +22,18 @@ PIN=""
 FORWARD=""
 PREVIOUS=""
 PREVIOUS_SUM=""
+BACKUP_ONLY=0
+PREPARE_ONLY=0
+OFFLINE=""
+OFFLINE_SUM=""
+VERSION_SET=0
 recovery="not requested"
 
 usage() {
   cat <<'EOF'
-Usage: sh install-openwrt.sh [--version latest|vX.Y.Z] [--proxy URL] [--no-luci] [--with-access] [--protect DIR] [--previous DIR SHA256] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
+Usage: sh install-openwrt.sh [--version latest|vX.Y.Z] [--proxy URL | --offline DIR SHA256] [--no-luci] [--with-access] [--protect DIR [--previous DIR SHA256] [--prepare-only]] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
+       sh install-openwrt.sh --backup-only DIR [--previous DIR SHA256]
+       sh install-openwrt.sh --check-only [--check-network]
 
 Options:
   --version TAG   Release tag to install (default: latest)
@@ -33,20 +41,103 @@ Options:
                   If omitted and direct GitHub fails, auto-retries via local OpenClash
   --no-luci       Skip luci-app-homenet
   --with-access   Also install optional homenet-access (auto-upgrade if already installed)
+  --backup-only DIR  Back up installed components and settings without selecting a target
+  --offline DIR SHA256  Stage local IPKs from a pinned manifest (explicit --version, dependencies installed)
   --protect DIR   Keep verified old packages and private config under DIR before upgrade
-  --previous DIR SHA256  Use local old packages with independently pinned sha256sums digest (requires --protect)
+  --previous DIR SHA256  Use local old IPKs for --protect or --backup-only (required for offline backup)
+  --prepare-only  Stop after protected preflight and backup, before the first package change
   --resume DIR SHA256  Resume the same protected upgrade using its original printed digest
   --forward SHA256  With --resume only, pin a strictly newer release manifest for repair
+  --check-only    Report installed core/RPC, runtime and LAN Web without changing packages
+  --check-network With --check-only, also test YouTube DNS and HTTPS via the active policy once
   --dry-run       Print resolved tag, architecture, URLs, and opkg command only
   -h, --help      Show this help message
+
+Use absolute directories. Verify SHA256 of the complete sha256sums independently.
+Keep private backups and the printed digests separately. Use a standalone backup
+as --previous, never as --resume. Offline mode still checks local RPC and LAN Web.
 EOF
 }
+
+# Same criterion for an idempotent resume, the final gate and local checks.
+# opkg can already report the new version while post-installation is pending.
+installed_version() {
+  package_status=$(opkg status "$1" 2>/dev/null) || return 1
+  printf '%s\n' "$package_status" | awk '
+    /^Version:/ {versions++; if ($0=="Version: " $2) version=$2}
+    /^Status:/ {states++; ready=($0 ~ /^Status: .* installed$/)}
+    END {if (versions!=1 || states!=1 || !ready || version=="") exit 1; print version}'
+}
+
+# Standalone diagnostics never enter tag resolution or the installer. Never
+# echo RPC payloads, endpoint addresses, node names or transport errors.
+read_status() {
+  ubus call homenet status '{}' >"$TMPDIR/status" 2>/dev/null || return 1
+  ok=$(jsonfilter -e '@.homenet_version' <"$TMPDIR/status" 2>/dev/null) || return 1
+  [ -n "$ok" ]
+}
+check_web() {
+  port="$(uci -q get homenet_web.main.port 2>/dev/null || :)"
+  case "$port" in ''|*[!0-9]*|??????*) port=8090 ;; esac
+  if [ "$port" -lt 1024 ] || [ "$port" -gt 65535 ]; then port=8090; fi
+  web_result=disabled
+  if [ "$(uci -q get homenet_web.main.enabled 2>/dev/null || :)" != 0 ];then
+    addr=$(ubus call network.interface.lan status | jsonfilter -e '@["ipv4-address"][0].address') || return 1
+    case "$addr" in ''|*[!0-9.]*) return 1;; esac
+    curl -q -fs --noproxy '*' --max-time 4 -o "$TMPDIR/web.check" "http://$addr:$port/" || return 1
+    cmp -s "$TMPDIR/web.check" /usr/share/homenet/www/index.html || return 1
+    web_result=verified
+  fi
+}
+report_local() {
+  runtime=$(jsonfilter -e '@.runtime.state' <"$TMPDIR/status" 2>/dev/null || :)
+  loaded=$(jsonfilter -e '@.config.loaded_state' <"$TMPDIR/status" 2>/dev/null || :)
+  case "$runtime" in running|failed|stopped) ;; *) runtime=unknown ;; esac
+  case "$loaded" in loaded|not_loaded) ;; *) loaded=unknown ;; esac
+  echo "Core: $runtime. Loaded configuration: $loaded. LAN Web: $web_result."
+}
+review() {
+  ubus call homenet network_review "$1" >"$TMPDIR/review" 2>/dev/null &&
+    [ "$(jsonfilter -e '@.ok' <"$TMPDIR/review" 2>/dev/null)" = true ] &&
+    [ "$(jsonfilter -e "$2" <"$TMPDIR/review" 2>/dev/null)" = "$3" ]
+}
+check_only() {
+  result=0
+  version=$(installed_version homenet) || version=
+  read_status || { echo 'RPC status unavailable. Network checks skipped.' >&2; return 1; }
+  if [ "$version" = "$ok" ]; then echo 'Installed core and RPC version match.'
+  else echo 'Installed core and RPC version mismatch.'; result=1; fi
+  check_web || { web_result=failed; result=1; }
+  report_local
+  if [ "$runtime/$loaded" != running/loaded ]; then
+    echo 'Active configuration not confirmed. Network checks skipped.'
+    return 1
+  fi
+  if [ "$1" = --check-network ]; then
+    if review '{"query":"www.youtube.com","dns_probe":true}' '@.dns.result' resolved; then
+      echo 'DNS: resolved.'
+    else echo 'DNS: not confirmed.'; result=1; fi
+    if review '{"query":"service:youtube"}' '@.http' 204; then
+      echo 'HTTPS via active policy: HTTP 204.'
+    else echo 'HTTPS via active policy: not confirmed.'; result=1; fi
+  else echo 'DNS and HTTPS: not requested.'; fi
+  return "$result"
+}
+
+if [ "${1:-}" = --check-only ]; then
+  [ "$#" = 1 ] || { [ "$#" = 2 ] && [ "$2" = --check-network ]; } || exit 2
+  TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/homenet-check.XXXXXX")"
+  trap 'rm -rf "$TMPDIR"' EXIT
+  check_only "${2:-}"
+  exit $?
+fi
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.7.0)" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.8.0)" >&2; exit 2; }
       TAG="$2"
+      VERSION_SET=1
       shift 2
       ;;
     --proxy)
@@ -66,8 +157,14 @@ while [ "$#" -gt 0 ]; do
     --resume)
       [ "$#" -ge 3 ] && [ -n "$2" ] && [ -z "$RESUME" ] || exit 2
       RESUME="$2"; PIN="$3"; shift 3 ;;
-    --protect)
-      [ "$#" -ge 2 ] && [ -n "$2" ] || exit 2
+    --offline)
+      [ "$#" -ge 3 ] && [ -n "$2" ] && [ -z "$OFFLINE" ] || exit 2
+      OFFLINE="$2"; OFFLINE_SUM="$3"; shift 3 ;;
+    --prepare-only)
+      PREPARE_ONLY=1; shift ;;
+    --protect|--backup-only)
+      [ "$#" -ge 2 ] && [ -n "$2" ] && [ -z "$PROTECT" ] || exit 2
+      if [ "$1" = --backup-only ]; then BACKUP_ONLY=1; fi
       PROTECT="$2"; shift 2 ;;
     --with-access)
       WITH_ACCESS=1
@@ -105,11 +202,28 @@ if [ -n "$RESUME" ]; then
   case "$PIN" in *[!0-9a-f]*) exit 2;; esac
   [ "${#PIN}" -eq 64 ] || exit 2
 fi
+local_source() {
+  case "$1" in /*) ;; *) return 1;; esac
+  case "$2" in *[!0-9a-f]*) return 1;; esac
+  [ "${#2}" -eq 64 ] && [ -d "$1" ] && [ ! -L "${1%/}" ]
+}
+if [ "$BACKUP_ONLY" = 1 ] && { [ "$VERSION_SET" = 1 ] || [ "$WITH_LUCI" = 0 ] ||
+     [ "$WITH_ACCESS" = 1 ] || [ "$PREPARE_ONLY" = 1 ] || [ -n "$OFFLINE" ]; }; then
+  echo 'ERROR: --backup-only selects installed components automatically. Omit target and package options.' >&2; exit 2
+fi
+if [ "$PREPARE_ONLY" = 1 ] && [ -z "$PROTECT" ]; then
+  echo 'ERROR: --prepare-only requires --protect' >&2; exit 2
+fi
 if [ -n "$PREVIOUS" ]; then
-  [ -n "$PROTECT" ] && [ -d "$PREVIOUS" ] && [ ! -L "$PREVIOUS" ] || exit 2
-  case "$PREVIOUS" in /*) ;; *) exit 2;; esac
-  case "$PREVIOUS_SUM" in *[!0-9a-f]*) exit 2;; esac
-  [ "${#PREVIOUS_SUM}" -eq 64 ] || exit 2
+  [ -n "$PROTECT" ] && local_source "$PREVIOUS" "$PREVIOUS_SUM" || exit 2
+fi
+if [ -n "$OFFLINE" ]; then
+  [ -z "$PROXY" ] && [ "$TAG" != latest ] && local_source "$OFFLINE" "$OFFLINE_SUM" || {
+    echo 'ERROR: --offline needs an absolute directory, manifest digest and explicit --version without --proxy' >&2; exit 2
+  }
+  if [ -n "$PROTECT" ] && [ -z "$PREVIOUS" ]; then
+    echo 'ERROR: offline --protect also requires --previous DIR SHA256' >&2; exit 2
+  fi
 fi
 TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/homenet-install.XXXXXX")"
 chmod 700 "$TMPDIR"
@@ -276,12 +390,11 @@ resolve_latest_tag() {
   TAG="$resolved"
 }
 
-if [ "$TAG" = "latest" ]; then
-  resolve_latest_tag
-fi
-
-if ! printf "%s" "$TAG" | grep -Eq "^v[0-9]+[.][0-9]+[.][0-9]+$" || [ "$(printf "%s" "$TAG" | wc -l)" -ne 0 ]; then
-  echo "ERROR: expected a stable vX.Y.Z tag" >&2; exit 2
+if [ "$BACKUP_ONLY" = 0 ]; then
+  if [ "$TAG" = "latest" ]; then resolve_latest_tag; fi
+  if ! printf "%s" "$TAG" | grep -Eq "^v[0-9]+[.][0-9]+[.][0-9]+$" || [ "$(printf "%s" "$TAG" | wc -l)" -ne 0 ]; then
+    echo "ERROR: expected a stable vX.Y.Z tag" >&2; exit 2
+  fi
 fi
 VER="${TAG#v}"
 
@@ -311,26 +424,33 @@ PKG_WEB="homenet-web_${VER}-1_all.ipk"
 PKG_LUCI="luci-app-homenet_${VER}-1_all.ipk"
 
 PKG_ACCESS="homenet-access_${VER}-1_${ARCH}.ipk"
-if opkg status homenet-access 2>/dev/null | grep -q '^Status: .* installed$'; then
-  WITH_ACCESS=1
-fi
-set -- "$PKG_CORE" "$PKG_WEB"
-if [ "$WITH_LUCI" -eq 1 ]; then set -- "$@" "$PKG_LUCI"; fi
-if [ "$WITH_ACCESS" -eq 1 ]; then set -- "$@" "$PKG_ACCESS"; fi
 echo "Detected architecture : ${ARCH}"
-echo "Release tag           : ${TAG}"
-echo "Packages              : $*"
+if [ "$BACKUP_ONLY" = 1 ]; then
+  set -- homenet homenet-web luci-app-homenet homenet-access
+  if [ "$DRY_RUN" = 1 ]; then echo '[dry-run] Would back up installed components and private configuration only.'; exit 0; fi
+else
+  if opkg status homenet-access 2>/dev/null | grep -q '^Status: .* installed$'; then
+    WITH_ACCESS=1
+  fi
+  set -- "$PKG_CORE" "$PKG_WEB"
+  if [ "$WITH_LUCI" -eq 1 ]; then set -- "$@" "$PKG_LUCI"; fi
+  if [ "$WITH_ACCESS" -eq 1 ]; then set -- "$@" "$PKG_ACCESS"; fi
+  echo "Release tag           : ${TAG}"
+  echo "Packages              : $*"
+fi
 if [ "$DRY_RUN" -eq 1 ]; then
-  echo "[dry-run] Would download from ${BASE_URL}:"
+  if [ -n "$OFFLINE" ]; then echo '[dry-run] Would verify local assets:'
+  else echo "[dry-run] Would download from ${BASE_URL}:"; fi
   printf '  - %s\n' sha256sums "$@"
+  if [ "$PREPARE_ONLY" = 1 ]; then echo '[dry-run] Would preflight and back up only.'; exit 0; fi
   printf '[dry-run] Would verify SHA-256 and run:\n  opkg install'
   printf ' ./%s' "$@"
   printf '\n'
   exit 0
 fi
 
-if ! command -v curl >/dev/null 2>&1; then
-  echo "ERROR: curl is required to download release assets" >&2
+if { [ "$BACKUP_ONLY" = 0 ] || [ -z "$PREVIOUS" ]; } && ! command -v curl >/dev/null 2>&1; then
+  echo "ERROR: curl is required for asset downloads or LAN Web verification" >&2
   exit 1
 fi
 if ! command -v sha256sum >/dev/null 2>&1; then
@@ -338,7 +458,25 @@ if ! command -v sha256sum >/dev/null 2>&1; then
   exit 1
 fi
 
-download() {
+copy_local() {
+  if [ ! -f "$1" ] || [ -L "$1" ]; then echo "ERROR: missing or unsafe local ${1##*/}" >&2; return 1; fi
+  # Never install from a mutable source. Reserve memory before copying
+  # into the private work area or a recovery directory on tmpfs.
+  bytes=$(wc -c < "$1") || return 1
+  resources 2048 "$bytes" || return 1
+  cp "$1" "$2"
+}
+select_checksum() {
+  # One canonical line for the literal filename. Never evaluate user-supplied paths.
+  awk -v f="$1" 'length($1)==64 && $1 ~ /^[0-9a-f]+$/ && $0==$1 "  " f { print; n++ } END { exit n!=1 }' "$2" || {
+    echo "ERROR: missing or duplicate checksum for $1" >&2; return 1
+  }
+}
+stage_asset() {
+  if [ -n "$OFFLINE" ]; then
+    copy_local "$OFFLINE/$1" "$TMPDIR/$1"
+    return
+  fi
   echo "Downloading $1 ..."
   if ! curl_github "${TMPDIR}/$1" -fsSL "${BASE_URL}/$1"; then
     echo "ERROR: failed to download $1 from ${BASE_URL}/$1" >&2
@@ -353,19 +491,49 @@ resources() {
   available=$(awk '$1=="MemAvailable:"{print $2; exit}' /proc/meminfo)
   case "$available" in ''|*[!0-9]*) echo 'ERROR: memory status unavailable' >&2; return 1;; esac
   [ "$available" -ge 24576 ] || { echo 'ERROR: less than 24 MiB available memory' >&2; return 1; }
+  if [ "$#" -gt 1 ]; then
+    case "$2" in ''|*[!0-9]*|??????????*) return 1;; esac
+    [ "$available" -ge $((24576 + ($2 + 1023) / 1024)) ] || { echo 'ERROR: insufficient memory to stage local file' >&2; return 1; }
+  fi
   mount=/
   [ ! -d /overlay ] || mount=/overlay
   free=$(df -k "$mount" | awk 'END {print $(NF-2)}')
   case "$free" in ''|*[!0-9]*) echo 'ERROR: flash status unavailable' >&2; return 1;; esac
   [ "$free" -ge "$1" ] || { echo "ERROR: need $1 KiB writable, $free KiB available" >&2; return 1; }
 }
+# Check the actual control fields, not just pinned filenames. Accept only
+# dependency expressions used by the official IPKs. Never ask opkg to
+# obtain a missing platform package in offline mode.
+offline_control() {
+  arch=${1#*_*_}
+  for field in "Package: ${1%%_*}" "Version: $VER-1" "Architecture: ${arch%.ipk}"; do
+    [ "$(grep "^${field%%:*}:" "$TMPDIR/control")" = "$field" ] || return 1
+  done
+  sed -n 's/^Depends:[[:space:]]*//p' "$TMPDIR/control" | tr ',' '\n' > "$TMPDIR/deps"
+  while read -r dep constraint; do
+    case "$dep" in
+      homenet)
+        # The core is always included. opkg checks its version constraint.
+        [ -z "$constraint" ] || [ "$constraint" = '(>= 4.0.0)' ] || return 1 ;;
+      ''|-*|*[!a-zA-Z0-9+_.-]*) return 1 ;;
+      *)
+        if [ -n "$constraint" ] || ! opkg status "$dep" | grep -q '^Status: .* installed$'; then
+          echo "ERROR: offline install requires a compatible preinstalled $dep" >&2
+          return 1
+        fi ;;
+    esac
+  done < "$TMPDIR/deps"
+}
 space_for_packages() {
   # Use the verified package metadata, never assume a fixed compression
   # ratio or credit files that may live on a read-only lower filesystem.
   required=2048
   for file do
-    bytes=$(tar -xzOf "$TMPDIR/$file" ./control.tar.gz | tar -xzO ./control |
-      awk '$1=="Installed-Size:"{print $2}')
+    tar -xzOf "$TMPDIR/$file" ./control.tar.gz | tar -xzO ./control > "$TMPDIR/control" || return 1
+    if [ -n "$OFFLINE" ]; then
+      offline_control "$file" || { echo "ERROR: offline metadata or dependency mismatch for $file" >&2; return 1; }
+    fi
+    bytes=$(awk '$1=="Installed-Size:"{print $2}' "$TMPDIR/control")
     case "$bytes" in ''|*[!0-9]*|?????????*) echo "ERROR: invalid Installed-Size for $file" >&2; return 1;; esac
     required=$((required + (bytes + 1023) / 1024))
   done
@@ -375,12 +543,17 @@ space_for_packages() {
 # large executables rather than unpacking a second copy into router RAM.
 payload_digests() {
   ipk="$TMPDIR/$1"
-  tar -xzOf "$ipk" ./data.tar.gz | tar -tz > "$TMPDIR/members" || return 1
+  source_ipk="${2:-$TMPDIR}/$1"
+  tar -xzOf "$source_ipk" ./data.tar.gz | tar -tz > "$TMPDIR/members" || return 1
   : > "$ipk.check"
   : > "$ipk.links"
   while IFS= read -r member; do
     case "$member" in
-      */|./etc/config/homenet_web) continue ;;
+      */) continue ;;
+      ./etc/config/homenet_web)
+        # User configuration is normally mutable. Keep the default digest
+        # separately to recognize a fresh Web install after an interruption.
+        [ "$1" = "$PKG_WEB" ] && [ -n "$PROTECT$RESUME" ] || continue ;;
       ./usr/libexec/rpcd/homenet|./www/luci-static/resources/homenet-web)
         # LuCI links point outside its package. Check their destinations
         # separately, never hash the dereferenced backend or directory.
@@ -397,9 +570,13 @@ payload_digests() {
     # POSIX sh only reports the last pipeline exit code. Check the inner
     # tar separately so a missing member cannot look like an empty file.
     : > "$TMPDIR/read-ok"
-    digest=$(tar -xzOf "$ipk" ./data.tar.gz |
+    digest=$(tar -xzOf "$source_ipk" ./data.tar.gz |
       (tar -xzO "$member" && echo ok > "$TMPDIR/read-ok") | sha256sum) || return 1
     [ -s "$TMPDIR/read-ok" ] || return 1
+    if [ "$member" = ./etc/config/homenet_web ]; then
+      printf '%s\n' "${digest%% *}" > "$TMPDIR/web-default.sha256" || return 1
+      continue
+    fi
     printf '%s  %s\n' "${digest%% *}" "${member#.}" >> "$ipk.check" || return 1
   done < "$TMPDIR/members"
   [ -s "$ipk.check" ]
@@ -430,9 +607,11 @@ preflight_versions() {
 # A local recovery set is opt-in. Trust only an independently pinned
 # manifest, then match package metadata, installed payload and lifecycle hooks.
 check_previous() (
-  cd "$recovery" || exit 1
+  # Keep transient metadata off the backup volume. Isolate it from the
+  # target payload checks, even if both sets use identical filenames.
+  mkdir -p "$TMPDIR/old" && cd "$TMPDIR/old" || exit 1
   TMPDIR=$PWD
-  tar -xzOf "$prior" ./control.tar.gz > control.tmp || exit 1
+  tar -xzOf "$recovery/$prior" ./control.tar.gz > control.tmp || exit 1
   tar -xzOf control.tmp ./control > fields.tmp || exit 1
   for field in "Package: $name" "Version: $old" "Architecture: $1"; do
     grep -Fxq "$field" fields.tmp || exit 1
@@ -446,8 +625,41 @@ check_previous() (
       cmp -s hook.tmp "$installed" || exit 1
     elif [ -e "$installed" ] || [ -L "$installed" ]; then exit 1; fi
   done
-  payload_digests "$prior" && check_payload "$prior" || exit 1
-  rm -f control.tmp fields.tmp hooks.tmp hook.tmp members read-ok "$prior.check" "$prior.links"
+  payload_digests "$prior" "$recovery" && check_payload "$prior" || exit 1
+)
+# v4.7 and current backups use the same complete whitelist. An omitted
+# entry (including an absent config.sha256) pins the absence of that file.
+CONFIG_FILES='etc/config/homenet_web etc/homenet/intent.json etc/homenet/secrets.yaml etc/homenet/access.json'
+check_config() (
+  [ -n "$PROTECT$RESUME" ] || exit 0
+  original=$TMPDIR/original.sha256
+  stage=$1
+  set --
+  for f in $CONFIG_FILES; do
+    [ ! -L "/$f" ] || exit 1
+    [ -e "/$f" ] || continue
+    [ -f "/$f" ] || exit 1
+    if [ "$f" = etc/config/homenet_web ] && ! grep -q '  etc/config/homenet_web$' "$original"; then
+      # Only opkg may legitimately introduce a new file. Require the
+      # target version and its exact packaged default, never just a phase.
+      [ "$stage" != snapshot ] || exit 1
+      [ -n "$RESUME" ] || [ "$stage" = installed ] || exit 1
+      if grep -Fq "  $PKG_WEB" "$recovery/sha256sums"; then exit 1; fi
+      web_state=$(opkg status homenet-web) || exit 1
+      printf '%s\n' "$web_state" | grep -Fqx "Version: ${VER}-1" || exit 1
+      # Before downloading there is no verified target yet. Recheck below
+      # after staging and before opkg can write anything.
+      if [ "$stage" != early ]; then
+        hash=$(sha256sum "/$f") || exit 1
+        grep -Fqx "${hash%% *}" "$TMPDIR/web-default.sha256" || exit 1
+      fi
+      continue
+    fi
+    set -- "$@" "$f"
+  done
+  if [ "$#" -eq 0 ]; then [ ! -s "$original" ]; exit $?; fi
+  (cd / && sha256sum "$@") > "$TMPDIR/live.sha256" || exit 1
+  cmp -s "$original" "$TMPDIR/live.sha256"
 )
 record_previous() {
   [ -n "$PROTECT" ] || return 0
@@ -462,50 +674,65 @@ record_previous() {
   chmod 700 "$recovery"
   echo "Recovery directory: $recovery"
   if [ -n "$PREVIOUS" ]; then
-    [ -f "$PREVIOUS/sha256sums" ] && [ ! -L "$PREVIOUS/sha256sums" ] || return 1
-    cp "$PREVIOUS/sha256sums" "$recovery/local.sha256" || return 1
-    digest=$(sha256sum "$recovery/local.sha256") || return 1
+    copy_local "$PREVIOUS/sha256sums" "$TMPDIR/local.sha256" || return 1
+    digest=$(sha256sum "$TMPDIR/local.sha256") || return 1
     [ "${digest%% *}" = "$PREVIOUS_SUM" ] || { echo 'ERROR: local recovery manifest mismatch' >&2; return 1; }
   fi
   for pkg do
     name=${pkg%%_*}
-    arch=${pkg#*_*_}
-    old=$(opkg status "$name" | awk '$1=="Version:"{print $2;exit}')
-    [ -n "$old" ] || continue
+    case "$name" in homenet|homenet-access) arch="$ARCH.ipk" ;; *) arch=all.ipk ;; esac
+    status=$(opkg status "$name" 2>/dev/null || :)
+    if [ "$BACKUP_ONLY" = 1 ] && ! printf '%s\n' "$status" | grep -q '^Status: .* installed$'; then continue; fi
+    old=$(printf '%s\n' "$status" | awk '$1=="Version:"{print $2;exit}')
+    if [ -z "$old" ] && [ "$BACKUP_ONLY" = 0 ]; then continue; fi
     printf '%s\n' "$old" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$' || { echo 'ERROR: unsupported installed version' >&2; return 1; }
     prior="${name}_${old}_${arch}"
     url="https://github.com/${REPO}/releases/download/v${old%-*}"
-    sums="$recovery/v${old%-*}.sha256"
+    sums="$TMPDIR/v${old%-*}.sha256"
     if [ -n "$PREVIOUS" ]; then
-      sums="$recovery/local.sha256"
+      sums="$TMPDIR/local.sha256"
     elif [ ! -s "$sums" ]; then curl_github "$sums" -fsSL "$url/sha256sums" || return 1; fi
-    awk -v f="$prior" 'length($1)==64 && $1 ~ /^[0-9a-f]+$/ && $0==$1 "  " f {print;n++} END {exit n!=1}' "$sums" >> "$recovery/sha256sums" || return 1
+    line=$(select_checksum "$prior" "$sums") || return 1
+    printf '%s\n' "$line" >> "$recovery/sha256sums" || return 1
     if [ -n "$PREVIOUS" ]; then
-      [ -f "$PREVIOUS/$prior" ] && [ ! -L "$PREVIOUS/$prior" ] || return 1
-      cp "$PREVIOUS/$prior" "$recovery/$prior" || return 1
-      (cd "$recovery" && sha256sum -c sha256sums >/dev/null) || return 1
-      check_previous "${arch%.ipk}" || { echo "ERROR: local recovery package does not match installed $name" >&2; return 1; }
+      copy_local "$PREVIOUS/$prior" "$recovery/$prior" || return 1
     else
       curl_github "$recovery/$prior" -fsSL "$url/$prior" || return 1
+    fi
+    if [ -n "$PREVIOUS" ] || [ "$BACKUP_ONLY" = 1 ]; then
+      # Check this IPK before inspecting it. The full set is checked below.
+      digest=$(sha256sum "$recovery/$prior") || return 1
+      [ "${digest%% *}" = "${line%% *}" ] || { echo "ERROR: corrupt recovery package $prior" >&2; return 1; }
+      check_previous "${arch%.ipk}" || { echo "ERROR: recovery package does not match installed $name" >&2; return 1; }
     fi
   done
   [ -s "$recovery/sha256sums" ] || { echo 'ERROR: protected upgrade requires an existing installation' >&2; return 1; }
   (cd "$recovery" && sha256sum -c sha256sums) || return 1
   set --
-  for f in etc/config/homenet_web etc/homenet/intent.json etc/homenet/secrets.yaml etc/homenet/access.json;do
+  for f in $CONFIG_FILES; do
     [ ! -L "/$f" ] || return 1
-    if [ -f "/$f" ]; then set -- "$@" "$f"; fi
+    if [ -e "/$f" ]; then [ -f "/$f" ] || return 1; set -- "$@" "$f"; fi
   done
+  : > "$TMPDIR/original.sha256"
   if [ "$#" -gt 0 ]; then
-    (cd / && sha256sum "$@") >"$recovery/config.sha256" || return 1
+    (cd / && sha256sum "$@") >"$TMPDIR/original.sha256" || return 1
+    cp "$TMPDIR/original.sha256" "$recovery/config.sha256" || return 1
     tar -czf "$recovery/config.tgz" -C / "$@" || return 1
     tar -tzf "$recovery/config.tgz" >/dev/null || return 1
-    (cd / && sha256sum -c "$recovery/config.sha256") >/dev/null || return 1
   fi
-  cat >"$recovery/RECOVER.txt" <<'EOF'
+  check_config snapshot || return 1
+  if [ "$BACKUP_ONLY" = 1 ]; then
+    cat >"$recovery/RECOVER.txt" <<'EOF'
+Keep this directory private. Never send config.tgz to another person.
+Standalone backup. No upgrade target was selected. Keep the original
+Backup SHA256 separately for --previous DIR SHA256, not --resume.
+EOF
+  else
+    cat >"$recovery/RECOVER.txt" <<'EOF'
 Keep this directory private. Never send config.tgz to another person.
 To continue, repeat the original --version and package options using
---resume DIR PIN instead of --protect and --previous. Use only the digest
+--resume DIR PIN instead of --protect, --previous and --prepare-only.
+For an offline resume, also repeat --offline DIR SHA256. Use only the digest
 saved independently at the first run. Never derive a new PIN after a failure.
 Resume requires the original downloads and unchanged settings.
 If opkg reports the target version but files are damaged, do not force
@@ -515,6 +742,9 @@ Keep the original recovery PIN and package options for this repair.
 After an interruption, the phase file shows the last attempted step only.
 If it is missing or incomplete, verify the recovery files before any repair.
 A completed package check does not confirm external connectivity.
+EOF
+  fi
+  cat >>"$recovery/RECOVER.txt" <<'EOF'
 Use a trusted management channel. From this directory verify sha256sum -c sha256sums.
 Check installed versions with opkg list-installed and compare with the verified
 IPK names here. Check remaining storage and resolve any failed dependency first.
@@ -524,14 +754,20 @@ Compare config.sha256 from / before deciding whether settings need restoring.
 Do not extract over live configuration or remove VPN interfaces automatically.
 After recovery verify RPC, Web, routing, access isolation and original settings.
 EOF
-  (cd "$recovery" && if [ -f config.tgz ]; then sha256sum config.tgz config.sha256 >>sha256sums; fi
-    cp "$TMPDIR/selected.sha256" target.sha256 &&
-    sha256sum RECOVER.txt target.sha256 >>sha256sums &&
+  (cd "$recovery" || exit 1
+    set -- RECOVER.txt
+    if [ -f config.tgz ]; then set -- "$@" config.tgz config.sha256; fi
+    if [ "$BACKUP_ONLY" = 0 ]; then
+      cp "$TMPDIR/selected.sha256" target.sha256 || exit 1
+      set -- "$@" target.sha256
+    fi
+    sha256sum "$@" >>sha256sums &&
     sha256sum -c sha256sums >/dev/null) || return 1
   digest=$(sha256sum "$recovery/sha256sums") || return 1
   # Flush the complete recovery set before the first package write.
   sync || return 1
-  echo "Resume SHA256: ${digest%% *}"
+  if [ "$BACKUP_ONLY" = 1 ]; then echo "Backup SHA256: ${digest%% *}"
+  else echo "Resume SHA256: ${digest%% *}"; fi
   echo 'Recovery set verified. Contains private configuration. Keep offline and do not share.'
 }
 # An independently saved digest anchors both package sets. Do not
@@ -547,7 +783,7 @@ resume_previous() (
   [ -f sha256sums ] && [ ! -L sha256sums ] || exit 1
   digest=$(sha256sum sha256sums) || exit 1
   [ "${digest%% *}" = "$PIN" ] || exit 1
-  while read -r sum file; do
+  while read -r _ file; do
     case "$file" in ''|*/*|*[!a-zA-Z0-9_.-]*) exit 1 ;; esac
     [ -f "$file" ] && [ ! -L "$file" ] || exit 1
   done <sha256sums
@@ -564,11 +800,12 @@ resume_previous() (
     awk -F'  ' '{split($2,f,"_");print f[1],substr($2,length(f[1])+length(f[2])+3)}' "$TMPDIR/selected.sha256" > "$TMPDIR/new.set" || exit 1
     cmp -s "$TMPDIR/old.set" "$TMPDIR/new.set" || exit 1
   fi
+  : > "$TMPDIR/original.sha256"
   if grep -q '  config[.]sha256$' sha256sums; then
-    while read -r sum file; do [ ! -L "/$file" ] || exit 1; done <config.sha256
-    (cd / && sha256sum -c "$recovery/config.sha256" >/dev/null) || exit 1
+    cp config.sha256 "$TMPDIR/original.sha256" || exit 1
   elif [ -e config.sha256 ] || [ -L config.sha256 ]; then exit 1
   fi
+  check_config early
 )
 # Advisory only. Never authorize a restore based on a progress marker.
 record_phase() {
@@ -580,32 +817,38 @@ record_phase() {
 }
 check_live() {
   checking=configuration
-  if [ -f "$recovery/config.sha256" ]; then
-    (cd / && sha256sum -c "$recovery/config.sha256" >/dev/null) || return 1
-  fi
+  check_config installed || return 1
   checking=package-versions
   for pkg do
     name=${pkg%%_*}
-    opkg status "$name" | grep -Fqx "Version: ${VER}-1" || return 1
+    [ "$(installed_version "$name")" = "${VER}-1" ] || return 1
   done
   checking=rpc
-  ok=$(ubus call homenet status '{}' 2>/dev/null | jsonfilter -e '@.homenet_version' 2>/dev/null) || return 1
+  read_status || return 1
   [ "$ok" = "${VER}-1" ] || return 1
   checking=access
   if [ -s /etc/homenet/access.json ]; then /usr/bin/homenet-access check >/dev/null 2>&1 || return 1; fi
   checking=web
-  if [ "$(uci -q get homenet_web.main.enabled 2>/dev/null || :)" != 0 ];then
-    addr=$(ubus call network.interface.lan status | jsonfilter -e '@["ipv4-address"][0].address') || return 1
-    case "$addr" in ''|*[!0-9.]*) return 1;; esac
-    curl -q -fs --noproxy '*' --max-time 4 -o "$TMPDIR/web.check" "http://$addr:$port/" || return 1
-    cmp -s "$TMPDIR/web.check" /usr/share/homenet/www/index.html || return 1
-  fi
+  check_web
 }
 resources 2048
+if [ "$BACKUP_ONLY" = 1 ]; then
+  record_previous "$@"
+  echo 'Backup completed. No packages changed.'
+  exit 0
+fi
 command -v ubus >/dev/null && command -v jsonfilter >/dev/null || { echo "ERROR: missing ubus or jsonfilter" >&2;exit 1; }
-download "sha256sums"
-if [ -n "$FORWARD" ]; then
+stage_asset "sha256sums"
+if [ -n "$OFFLINE$FORWARD" ]; then
   manifest_digest=$(sha256sum "$TMPDIR/sha256sums")
+fi
+if [ -n "$OFFLINE" ]; then
+  [ "${manifest_digest%% *}" = "$OFFLINE_SUM" ] || {
+    echo 'ERROR: offline release manifest mismatch. No packages changed.' >&2
+    exit 1
+  }
+fi
+if [ -n "$FORWARD" ]; then
   [ "${manifest_digest%% *}" = "$FORWARD" ] || {
     echo 'ERROR: forward release manifest mismatch. No packages changed.' >&2
     exit 1
@@ -613,11 +856,7 @@ if [ -n "$FORWARD" ]; then
 fi
 # Require exactly one digest for each literal filename, before any install.
 for pkg in "$@"; do
-  if ! awk -v f="$pkg" 'length($1)==64 && $1 ~ /^[0-9a-f]+$/ && $0==$1 "  " f { print; n++ } END { exit n!=1 }' \
-      "$TMPDIR/sha256sums" >> "$TMPDIR/selected.sha256"; then
-    echo "ERROR: missing or duplicate checksum for $pkg" >&2
-    exit 1
-  fi
+  select_checksum "$pkg" "$TMPDIR/sha256sums" >> "$TMPDIR/selected.sha256"
 done
 if [ -n "$RESUME" ]; then
   recovery="$RESUME"
@@ -626,7 +865,7 @@ if [ -n "$RESUME" ]; then
     exit 1
   }
 fi
-for pkg in "$@"; do download "$pkg"; done
+for pkg in "$@"; do stage_asset "$pkg"; done
 echo "Verifying SHA-256 checksums ..."
 (
   cd "$TMPDIR"
@@ -636,28 +875,28 @@ space_for_packages "$@"
 preflight_versions "$@"
 (cd "$TMPDIR" && opkg --noaction install "$@")
 install=1
-if [ -n "$RESUME" ]; then
-  # Recheck the config after the download, before any installation.
-  if [ -f "$recovery/config.sha256" ]; then
-    (cd / && sha256sum -c "$recovery/config.sha256" >/dev/null) || {
-      echo "ERROR: live settings changed during download. No packages changed." >&2
-      exit 1
-    }
-  fi
+if [ -z "$RESUME" ]; then
+  record_previous "$@"
+fi
+resources "$required"
+if [ "$PREPARE_ONLY" = 1 ]; then
+  record_phase prepared
+  echo 'Prepared. No packages changed. Keep the recovery directory and Resume SHA256 separately.'
+  exit 0
+fi
+if [ -n "$RESUME$OFFLINE" ]; then
   # A phase marker alone cannot skip or authorize installation.
   install=0
   for pkg do
     name=${pkg%%_*}
-    status=$(opkg status "$name") || { install=1; continue; }
-    if ! printf '%s\n' "$status" | grep -Fqx "Version: ${VER}-1" ||
-        ! printf '%s\n' "$status" | grep -q '^Status: .* installed$'; then
-      install=1
-    fi
+    [ "$(installed_version "$name")" = "${VER}-1" ] || install=1
   done
-else
-  record_previous "$@"
 fi
-resources "$required"
+# Detect changes during download or preflight before any package write.
+check_config ready || {
+  echo "ERROR: live settings changed during upgrade preparation. No packages changed." >&2
+  exit 1
+}
 if [ "$install" = 1 ]; then
   echo "Installing packages via opkg (no --force-* flags) ..."
   record_phase installing
@@ -677,9 +916,6 @@ for pkg do
     exit 1
   }
 done
-port="$(uci -q get homenet_web.main.port 2>/dev/null || :)"
-case "$port" in ''|*[!0-9]*|??????*) port=8090 ;; esac
-if [ "$port" -lt 1024 ] || [ "$port" -gt 65535 ]; then port=8090; fi
 retries=0
 record_phase checking-services
 until check_live "$@"; do
@@ -692,6 +928,8 @@ until check_live "$@"; do
 done
 record_phase verified
 echo 'Installed versions and running services verified.'
+report_local
+echo 'DNS and HTTPS: not requested. Optional separate check: --check-only --check-network'
 if [ "$(uci -q get homenet_web.main.enabled 2>/dev/null || :)" = 0 ]; then
   echo "Done. The HomeNet console remains disabled."
 else

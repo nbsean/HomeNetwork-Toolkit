@@ -25,6 +25,7 @@ func TestContractScalarAndCapabilities(t *testing.T) {
 	want["recovery_traffic"] = true
 	want["media_exits"] = true
 	want["path_groups"] = true
+	want["exit_recovery"] = true
 	want["business_rules"] = true
 	want["rule_switches"] = true
 	want["layered_rules"] = true

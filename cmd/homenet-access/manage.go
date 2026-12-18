@@ -38,6 +38,26 @@ func summary(ps profiles) map[string]any {
 	return map[string]any{"managed": active, "available": available, "waiting": waiting}
 }
 
+// Keep the legacy stage for older consoles. Never expose command output or
+// device identifiers from a failed preflight over RPC.
+func accessDetail(out map[string]any, failure any) {
+	s, _ := failure.(string)
+	switch s {
+	case "dedicated zone required":
+		out["detail"] = "dedicated"
+	case "zone has exceptions":
+		out["detail"] = "exceptions"
+	case "inactive firewall zone":
+		out["detail"] = "inactive"
+	case "missing WG identity":
+		out["detail"] = "identity"
+	case "no active peers":
+		out["detail"] = "no_peers"
+	case "LAN overlap":
+		out["detail"] = "overlap"
+	}
+}
+
 func preview(ps profiles, d string, fw4 bool) (profile, map[string]any) {
 	out := map[string]any{"ready": false, "fw4": fw4}
 	var selected profile
@@ -88,6 +108,7 @@ func preview(ps profiles, d string, fw4 bool) (profile, map[string]any) {
 	})
 	if err != nil {
 		out["reason"] = stage
+		accessDetail(out, err)
 	}
 	return selected, out
 }
@@ -116,7 +137,9 @@ func diagnostics(ps profiles, d, h string, fw4 bool) map[string]any {
 			out["paused"] = len(v.Suspended[h])
 		}
 	}
-	out["isolated"] = attempt(func() { isolated(d, fw4) }) == nil
+	err := attempt(func() { isolated(d, fw4) })
+	out["isolated"] = err == nil
+	accessDetail(out, err)
 	return out
 }
 func staleSummary(p profile, l link, gone []string, token string) map[string]any {

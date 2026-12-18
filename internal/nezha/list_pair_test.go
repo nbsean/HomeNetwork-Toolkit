@@ -81,6 +81,70 @@ func TestListSingleTarget(t *testing.T) {
 	}
 }
 
+func TestOtherVPSInventoryOnly(t *testing.T) {
+	dir, panel := t.TempDir(), goodPanel(t)
+	seed := pull(t, dir, panel, 7, 8).State
+	old, _ := seed.Find(8)
+	if old.Export == nil {
+		t.Fatal("missing baseline export")
+	}
+	for i := range seed.VPS {
+		if seed.VPS[i].VPSID == 8 {
+			seed.VPS[i].Nodes = &NodesStatus{Version: 2, GeneratedAt: "old"}
+			seed.VPS[i].LastPullAt, seed.VPS[i].LastOKAt = "last-read", "last-verified"
+		}
+	}
+	if err := saveState(dir, seed); err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range []string{"offline", "online", "denied", "hidden", "online"} {
+		panel = goodPanel(t)
+		want := StatusOnline
+		switch phase {
+		case "offline":
+			panel.servers[1]["online"] = false
+			want = StatusOffline
+		case "denied":
+			panel.fail = map[string]func(int) platform.RPCReply{"server.list": toolErr}
+			want = StatusUnknown
+		case "hidden":
+			panel.servers = panel.servers[:1]
+			want = StatusUnknown
+		}
+		var mu sync.Mutex
+		reads := 0
+		call := func(ctx context.Context, url, tok string, body []byte) (platform.RPCReply, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			var req pairTestRequest
+			if err := json.Unmarshal(body, &req); err != nil {
+				return platform.RPCReply{}, err
+			}
+			if req.Params.Name == "fs.read" {
+				reads++
+				if !bytes.Contains(body, []byte(`"server_id":7`)) {
+					t.Error("non-target VPS read")
+				}
+				if req.Params.Args.Path == StatusPath {
+					return pairTestFile(req.ID, goodStatus, ""), nil
+				}
+			}
+			return panel.call(ctx, url, tok, body)
+		}
+		Pull(context.Background(), PullSpec{Etc: dir, URL: testURL, Token: testTok, Whitelist: []int{7, 8}, Call: call, listTarget: 7})
+		got, err := LoadState(dir)
+		v, ok := got.Find(8)
+		if err != nil || !ok || v.Status != want || (want != StatusUnknown && v.Reason != "") ||
+			v.ExportFresh || v.LastPullAt != "last-read" || v.LastOKAt != "last-verified" ||
+			v.Export == nil || v.Export.Digest != old.Export.Digest || v.Nodes == nil || v.Nodes.GeneratedAt != "old" {
+			t.Fatalf("%s: inventory or cache inconsistent", phase)
+		}
+		if phase == "denied" && reads != 0 || phase != "denied" && reads != 2 {
+			t.Fatalf("%s: unexpected reads %d", phase, reads)
+		}
+	}
+}
+
 type pairTestRequest struct {
 	ID     int
 	Params struct {
@@ -234,5 +298,53 @@ func TestRemotePairMismatch(t *testing.T) {
 	v, _ := o.State.Find(7)
 	if v.Reason != "cache_mismatch" || v.ExportFresh || v.Export == nil || old != ExportFile(dir, 7) {
 		t.Fatalf("unexpected cache state %s", v.Reason)
+	}
+}
+
+func TestNodeChangeOnlyReadsAffectedServer(t *testing.T) {
+	for _, action := range []string{"add", "edit", "remove", "restore", "upgrade"} {
+		t.Run(action, func(t *testing.T) {
+			dir, panel := t.TempDir(), goodPanel(t)
+			initial := pull(t, dir, panel, 7, 8)
+			other, _ := initial.State.Find(8)
+			var mu sync.Mutex
+			count := map[string]int{}
+			call := func(ctx context.Context, url, tok string, body []byte) (platform.RPCReply, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				var req pairTestRequest
+				if err := json.Unmarshal(body, &req); err != nil {
+					t.Error(err)
+					return platform.RPCReply{}, err
+				}
+				count[req.Params.Name]++
+				if req.Params.Name == "fs.read" {
+					if !bytes.Contains(body, []byte(`"server_id":7`)) {
+						t.Error("unrelated export read")
+					}
+					if action == "remove" {
+						if req.Params.Args.Path == ExportPath {
+							return notFound(req.ID), nil
+						}
+						return pairTestFile(req.ID, `{"export_sha256":"empty",`+goodStatus[1:], ""), nil
+					}
+					if req.Params.Args.Path == StatusPath {
+						return pairTestFile(req.ID, goodStatus, ""), nil
+					}
+				}
+				return panel.call(ctx, url, tok, body)
+			}
+			s := DeploySpec{Req: nr(action, "name", "a1"), Pull: PullSpec{Etc: dir, URL: testURL, Token: testTok, Whitelist: []int{7, 8}, Call: call}}
+			result := s.nodesFinish(context.Background(), &deployer{})
+			after, err := LoadState(dir)
+			if err != nil || result.Data["router_synced"] != true || count["fs.read"] != 2 || count["meta.whoami"] != 1 || count["server.list"] != 1 {
+				t.Fatal("missing check or unexpected result", count, err)
+			}
+			v, _ := after.Find(7)
+			u, _ := after.Find(8)
+			if u.ExportFresh || u.LastOKAt != other.LastOKAt || u.LastPullAt != other.LastPullAt || u.Export == nil || !v.ExportFresh || (v.Export == nil) != (action == "remove") {
+				t.Fatal("cache freshness or deletion mismatch")
+			}
+		})
 	}
 }

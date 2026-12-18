@@ -57,7 +57,22 @@
   function T(l) { return l ? (window.HomeNetI18n && window.HomeNetI18n.lang() === 'en' ? l.en : l.zh) : ''; }
   function nodeView(v) { return v.nodes && v.nodes.version === 2 ? v.nodes : null; }
   function usingPools(n){
-    return (S.saved?.self_pools||[]).filter(p=>p.nodes.includes(n.node_id)).map(p=>p.label);
+    const labels=S.saved.self_pools.filter(p=>p.nodes.includes(n.node_id)).map(p=>p.label);
+    for(const g of S.saved.front_groups||[])if(g.members.includes('node:'+n.node_id))labels.push('前置组 · '+(g.label||g.id));
+    return labels;
+  }
+  // Local references only. A shared third-party process can affect multiple
+  // nodes, including a front which is never listed as a landing member.
+  function impact(nodes){
+    const ids=nodes.map(n=>n.node_id).filter(Boolean);
+    if(!ids.length)return '';
+    const saved=H.nodeImpact(S.saved,ids);
+    const draft=H.nodeImpact(H.api.routeView(S.draft,S.saved),ids);
+    if(!saved.length&&!draft.length)return '';
+    const group=(name,lines)=>'<div class="field-hint"><b>'+name+'</b><br>'+(lines.map(esc).join('<br>')||'—')+'</div>';
+    return '<details id="nodeImpact" class="field" open><summary>可能影响</summary>'+
+      group('已保存配置',saved)+(H.diffCount(saved,draft)?group('当前草稿',draft):'')+
+      '<p class="field-hint">DNS 跟随对应出口，单独指定的 DNS 保持原设置。</p></details>';
   }
   function batchImport(v,from){
     const nodes=v.nodes.nodes.filter(n=>!n.imported&&n.import_from===from);
@@ -126,7 +141,7 @@
       const imp = n.imported ? '<span class="pill green">已导入</span>'
         : (n.import_from ? '<button type="button" class="btn ghost sm btn-mn-imp" data-id="' + esc(v.id) + '" data-name="' + esc(n.name) + '" data-from="' + esc(n.import_from) + '">导入</button>' : '');
       /* v2.4.x: meta on the left, actions on the right (below on narrow screens) */
-      return '<div class="item-meta mn-row" data-name="' + esc(n.name) + '"><div class="mn-meta"><span class="pill ' + (ok ? 'green' : (STATE_RED[n.state] ? 'red' : 'amber')) + '">' + esc(STATE_ZH[n.state] || n.state) + '</span> ' +
+      return '<div class="item-meta mn-row" data-name="' + esc(n.name) + '"><div class="mn-meta"><span class="pill ' + (v.fresh===false?'amber':ok?'green':STATE_RED[n.state]?'red':'amber') + '">' + (v.fresh===false?'上次缓存 · ':'') + esc(STATE_ZH[n.state] || n.state) + '</span> ' +
         '<span class="pill">' + esc(SRC_ZH[n.source] || n.source) + '</span> <span class="mono">' + esc(n.name) + '</span> · ' + esc(NODE_PROTO_ZH[n.protocol] || n.protocol) +
         ' · ' + esc(n.port) + '/' + esc(n.transport) + (n.shared ? ' · 共享' : '') +
         (n.version ? ' · ' + esc(n.engine) + ' ' + esc(n.version === 'outdated' ? '待升级' : n.version) : '') +
@@ -333,12 +348,13 @@
     const n = s && s.nodes.find(x => x.name === name);
     if (!n) return;
     const title = actLabel(n, act) + ' ' + name;
+    const links=impact(s.nodes.filter(x=>x===n||n.group&&x.group===n.group&&!(n.state==='disabled'&&act==='remove')));
     if (act === 'edit') {
       const fields = (s.forms && s.forms.edit && s.forms.edit[n.protocol]) || [];
       const intro = n.source === 'third' ? groupWarning(s, n, '编辑前会先把它接管进 Docker（沿用原端口、原凭据）再修改。')
         : (n.source === 'host' && n.actions.indexOf('takeover') >= 0 ? '这是旧版一键部署的宿主机节点，编辑前会先接管进 Docker（沿用原端口、原凭据），之后可随时还原。'
           : (n.source === 'host' ? '直接修改宿主机上的服务；新设置起不来时自动恢复原设置。' : ''));
-      patModal(title, intro+(usingPools(n).length?'<br>受影响的落地池 · '+esc(usingPools(n).join(' / ')):''), fieldsHtml(fields, 'mnE_', true), () => {
+      patModal(title, intro, links+fieldsHtml(fields, 'mnE_', true), () => {
         const r = readFields(fields, 'mnE_', true);
         if (!r.ok) return r;
         if (!Object.keys(r.options).length) return { ok: false, err: '没有要修改的内容' };
@@ -355,13 +371,12 @@
         : '先停止原服务，再用原端口、原凭据在 Docker 里重建，期间节点会短暂中断；新容器起不来时会自动恢复原服务。之后可随时还原。',
       restore: '删除托管容器（如有），重新启用并启动原来的服务、容器或进程。'
     }[act];
-    const affected=[...new Set(s.nodes.filter(x=>x===n||n.group&&x.group===n.group).flatMap(usingPools))];
-    patModal(title, intro+(affected.length?'<br>受影响的落地池 · '+esc(affected.join(' / ')):''), '', null, (o, pat) => runNodes(vpsId, title, act, { name: name }, pat), { warn: act !== 'restore' && n.source !== 'docker' });
+    patModal(title, intro, links, null, (o, pat) => runNodes(vpsId, title, act, { name: name }, pat), { warn: act !== 'restore' && n.source !== 'docker' });
   }
   function openNodeUpgrade(vpsId) {
     const s=nodeView((S.nezha.vps||[]).find(v=>v.id===vpsId)||{});
-    const pools=[...new Set((s?.nodes||[]).filter(n=>['host','docker'].includes(n.source)).flatMap(usingPools))];
-    patModal('升级内核 · 服务器 ' + '#' + vpsId, '逐个以本版本固定的镜像重建容器、换上固定版本的宿主机内核，并检查端口；失败的节点回到原版本。'+(pools.length?'<br>受影响的落地池 · '+esc(pools.join(' / ')):''), '', null,
+    const links=impact((s?.nodes||[]).filter(n=>['host','docker'].includes(n.source)));
+    patModal('升级内核 · 服务器 ' + '#' + vpsId, '逐个以本版本固定的镜像重建容器、换上固定版本的宿主机内核，并检查端口；失败的节点回到原版本。', links, null,
       (o, pat) => runNodes(vpsId, '升级内核', 'upgrade', {}, pat));
   }
   async function importNode(vpsId, name, from) {

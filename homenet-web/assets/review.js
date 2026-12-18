@@ -187,9 +187,11 @@
     if(h.recovery_state!=='applied')return row('快速恢复','暂停复核 · '+
       (h.recovery_state==='pending'?'有待应用':h.recovery_state==='drift'?'发布文件有变化':'未知'));
     const items=[];
+    const limit=({__proto__:null,memory:'内存保护中，暂不采样连接',table:'连接表超出后台断流采样上限',unavailable:'未取得完整连接记录'})[h.observation_limit];
+    if(limit)items.push(row('连接观察',limit));
     // A switch, its budget and live traffic can describe the same group.
     // Drop obsolete evidence if the core has already changed its selection.
-    for(const id of ['AI','HQ_IP','YOUTUBE','NETFLIX','STREAM',...(d.front_groups||[]).map(g=>'front:'+g.id),...(d.self_pools||[]).map(p=>'pool:'+p.id).filter(k=>h.recovery?.[k])]){
+    for(const id of ['AI','HQ_IP','YOUTUBE','NETFLIX','STREAM',...(d.front_groups||[]).map(g=>'front:'+g.id),...(d.exit_groups||[]).filter(g=>g.fast_recovery).map(g=>'exit:'+g.id),...(d.self_pools||[]).map(p=>'pool:'+p.id).filter(k=>h.recovery?.[k])]){
       const front=id.startsWith('front:'),live=front?h.paths?.[id]:h.media?.[id]?.[0];
       const ev=(front?h.front_checks:h.switches)?.[id];
       const current=!ev?.to||!live||live===ev.to;
@@ -209,7 +211,11 @@
         if(count(b.attempts)&&b.attempts)parts.push('已复核 '+b.attempts+' 次');
         if(count(b.wait))parts.push('下次复核最早 '+b.wait+' s');
       }
-      if(current&&typeof h.traffic?.[id]==='string')parts.push(traffic[h.traffic[id]]);
+      const flow=current&&traffic[h.traffic?.[id]];
+      if(flow)parts.push(flow);
+      if(current&&!front&&!fixed&&!waiting&&!b&&!limit&&ev?.from&&live&&live!=='REJECT'&&h.traffic&&!flow)
+        parts.push('出口已切换，等待业务回包');
+      if(b&&!count(b.wait)&&b.attempts>=4&&!ev?.retry&&!front)parts.push('等待内核新记录');
       const text=parts.filter(Boolean).join(' · ');
       if(text)items.push(row(front?title(d.front_groups,id.slice(6)):target(d,id),text));
     }
@@ -223,9 +229,11 @@
     try{
       const st=await H.api.getStatus();
       if(!root.isConnected)return;
+      await H.loadVPS?.();
+      if(!root.isConnected)return;
       const fetchPart=k=>H.api.query(k,k==='access_manage'?{request:{action:'list'}}:{},{silent:true}).catch(()=>null);
       const low=st.mem_free_mib==null||st.mem_free_mib<80;
-      const info=await H.api.review(H.hasCap('recovery_traffic')?'recovery:':'').catch(()=>({}));
+      const info=await H.api.review(H.hasCap('recovery_traffic')?'recovery:':'').catch(e=>({busy:e?.code==='E_BUSY'}));
       if(!root.isConnected)return;
       const parts=[];
       if(low){
@@ -236,11 +244,11 @@
       }else parts.push(...await Promise.all(['audit_v4','sub_status','access_manage'].map(fetchPart)));
       const [au,sub,wg]=parts;
       if(!root.isConnected)return;
-      const h=info.health,d=S.saved,subs=sub?.available?sub.subs:null;
+      const h=info.health,d=S.saved,subs=sub?.available&&!sub.incomplete?.length?sub.subs:null;
       const audit=!au||au.error?null:au.pass;
       const lines=[['运行状态',health(st.running)],['路由器内存',st.mem_free_mib==null?'未知':st.mem_free_mib+' MiB'],['安全审计',health(audit)],['服务器在线',S.nezha?.vps?.length?S.nezha.vps.filter(v=>v.status==='online').length+' / '+S.nezha.vps.length:'—'],['上游订阅',subs?subs.reduce((a,s)=>a+s.alive,0)+' / '+subs.reduce((a,s)=>a+s.nodes,0):'未知'],['接管接口',wg?String(Object.keys(wg.managed||{}).length):'未知']];
       const report={running:st.running,freeMiB:st.mem_free_mib,audit,subscriptions:subs?.length,pools:d.self_pools.length,nodes:d.self_nodes.length,down:h?.nodes?Object.values(h.nodes).filter(x=>x.alive===false).length:null};
-      let html=renderRows(lines)+recovery(h,d);
+      let html=renderRows(lines)+(info.busy?row('快速恢复','任务忙，请稍后复查'):recovery(h,d));
       if(!h?.recovery_state||h.recovery_state==='applied')html+=H.switchHistory(h);
       if(st.mem_free_mib!=null&&st.mem_free_mib<48)html+='<p class="notice amber">可用内存较低</p>';
       if(!st.running||audit===false)html+='<p class="notice amber">请先检查内核状态和安全审计明细</p>';

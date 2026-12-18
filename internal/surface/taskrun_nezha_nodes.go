@@ -38,7 +38,7 @@ func removeRouterNode(vpsID int, name string) string {
 		pools, _ := cur.Doc["self_pools"].([]any)
 		for _, p := range pools {
 			pm, _ := p.(map[string]any)
-			members, _ := pm["members"].([]any)
+			members := intent.PoolMembers(pm, nodes)
 			for _, mem := range members {
 				if s, _ := mem.(string); s == id {
 					return map[string]any{"r": "in_pool"}

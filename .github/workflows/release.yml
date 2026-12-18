@@ -15,6 +15,9 @@ on:
     paths:
       - '.github/workflows/release.yml'
       - 'scripts/release-build.sh'
+      - 'scripts/release_docs.py'
+      - 'scripts/release_notes.py'
+      - 'scripts/size-limits.conf'
       - 'scripts/build-core.sh'
       - 'scripts/audit-release.py'
       - 'scripts/release-metrics.py'
@@ -103,25 +106,40 @@ jobs:
           git rev-parse HEAD > "$RUNNER_TEMP/commit"
           git log -1 --format=%ct HEAD > "$RUNNER_TEMP/sde"
           git archive --format=tar -o "$RUNNER_TEMP/src.tar" HEAD
-          cp scripts/release-build.sh "$RUNNER_TEMP/release-build.sh"
           echo "commit $(cat "$RUNNER_TEMP/commit") sde $(cat "$RUNNER_TEMP/sde")"
 
       - name: Fill the module cache (only network step)
         run: |
-          set -eu
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/gomod" "$RUNNER_TEMP/s"
           tar -xf "$RUNNER_TEMP/src.tar" -C "$RUNNER_TEMP/s"
           docker run --rm -v "$RUNNER_TEMP/s:/src:ro" -v "$RUNNER_TEMP/gomod:/gomod" -e GOMODCACHE=/gomod -e GOFLAGS=-mod=readonly \
             -w /src "$IMAGE" go mod download -x 2>&1 | tail -n 3
 
       - name: Build A and B offline
+        shell: bash
         run: |
-          set -eu
+          set -euo pipefail
+          # Separate writable layers, caches and outputs. No access to the other build.
+          t=$RUNNER_TEMP
+          sde=$(cat "$t/sde")
+          pids=()
           for n in A B; do
-            mkdir -p "$RUNNER_TEMP/$n/out"
-            docker run --rm --network none -v "$RUNNER_TEMP:/w" -v "$RUNNER_TEMP/gomod:/gomod:ro" -e GOMODCACHE=/gomod "$IMAGE" \
-              sh -c "mkdir -p /build/src && tar -xf /w/src.tar -C /build/src && sh /w/release-build.sh /build/src /w/$n/out $(cat "$RUNNER_TEMP/sde")"
+            mkdir -p "$t/$n/out"
+            docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+              --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/go-build \
+              -v "$t/src.tar:/src.tar:ro" -v "$t/gomod:/gomod:ro" -v "$t/$n/out:/out" \
+              -e GOMODCACHE=/gomod -e "SDE=$sde" "$IMAGE" sh -ec '
+                mkdir /tmp/src; cd /tmp/src; tar xf /src.tar
+                sh scripts/release-build.sh /tmp/src /out "$SDE"' > "$t/$n/build.log" 2>&1 &
+            pids+=("$!")
           done
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          cat "$t/A/build.log" "$t/B/build.log"
+          exit "$status"
 
       - name: A == B
         run: |
@@ -138,9 +156,12 @@ jobs:
           (cd A/out && sha256sum -c sha256sums)
           if [ -f s/packaging/homenet-access/build-ipk.sh ]; then
             python3 s/scripts/audit-release.py --local A/out | tee -a "$GITHUB_STEP_SUMMARY"
-            version=$(cat s/VERSION)
-            awk -v v="$version" '/^## / { if (show) exit; show=($2==v); next } show' s/CHANGELOG.md > A/out/changes.txt
-            grep -q '^-' A/out/changes.txt || { echo "Missing release notes for $version"; exit 1; }
+            if [ -f s/scripts/release_notes.py ]; then
+              python3 s/scripts/release_notes.py "$GITHUB_REPOSITORY" A/out/sha256sums > A/out/changes.txt
+            elif [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+              echo "Missing release notes generator" >&2
+              exit 1
+            fi
           fi
           grep -q 'all modules verified' A/out/mod-verify.txt
 
@@ -246,52 +267,8 @@ jobs:
             echo "release $TAG already exists; leaving it untouched" >&2
             exit 0
           fi
-          VER="${TAG#v}"
-          cat <<EOF > "$RUNNER_TEMP/release-notes.md"
-          ## HomeNetwork-Toolkit ${TAG}
-
-          包版本：\`homenet\` ${VER}-1，\`homenet-web\` ${VER}-1，\`luci-app-homenet\` ${VER}-1（\`homenet-web\` 依赖 \`homenet (>= 4.0.0)\`，\`luci-app-homenet\` 依赖 \`homenet (>= 4.0.0)\`）。请使用同一条 \`opkg install\` 命令同步升级三件套。
-
-          ### 本版更新
-
-          $(cat changes.txt)
-
-          ---
-
-          ### 安装
-
-          先在路由器执行 \`opkg print-architecture\` 确认架构，再下载对应的 \`homenet\` 包与两个 \`all\` 包。请先核对校验和，再将下方 ARCH 改为设备对应的架构。
-
-          | 架构后缀 | 适用设备参考 |
-          |---|---|
-          | \`aarch64_cortex-a53\` | 常见 Cortex-A53 ARM64 路由器（MT7981 / MT7986 / 树莓派 3 等） |
-          | \`aarch64_cortex-a53_neon-vfpv4\` | OpenWrt 23.05 的 IPQ53xx 机型（部分 GL.iNet 型号） |
-          | \`aarch64_generic\` | 通用 ARM64 OpenWrt 固件（含树莓派 4 等非 A53 ARM64 设备） |
-          | \`x86_64\` | x86 软路由 / 虚拟机 |
-
-          \`\`\`sh
-          ARCH=aarch64_cortex-a53
-          opkg install "./homenet_${VER}-1_\${ARCH}.ipk" \\
-            ./homenet-web_${VER}-1_all.ipk \\
-            ./luci-app-homenet_${VER}-1_all.ipk
-          \`\`\`
-
-          不要加任何 \`--force-*\` 参数。也可以用 \`scripts/install-openwrt.sh\` 自动选包并校验。
-
-          已有专用 WireGuard 接口的用户可按需安装同架构的 \`homenet-access_${VER}-1_<arch>.ipk\`，或给安装脚本加 \`--with-access\`。已安装的接管包会随脚本升级。首次安装不会自动接管接口。请在独立管理通道下确认预检结果，启用后仅维护授权接口的防火墙规则。
-
-          ### 校验与可复现构建
-
-          \`\`\`sh
-          sha256sum -c sha256sums
-          \`\`\`
-
-          两次独立离线构建的附件逐字节一致。上方命令用于校验全部附件。只安装部分软件包时，可按[手动安装指南](https://github.com/nbsean/HomeNetwork-Toolkit/blob/${TAG}/docs/getting-started.md)逐包核对。
-
-          ### 许可与源码
-
-          以 GPL-3.0-or-later 授权（见附件 \`LICENSE\`，亦随 \`homenet\` 包安装至 \`/usr/share/doc/homenet/\`）；静态链接的第三方组件许可与声明见附件 \`THIRD_PARTY_NOTICES.md\`；对应源码及构建脚本（\`scripts/release-build.sh\`）即本页的 Source code 压缩包与标签 \`${TAG}\`。
-          EOF
+          test -s changes.txt
+          grep -Fx "## HomeNetwork-Toolkit $TAG" changes.txt >/dev/null
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" \
-            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            --notes-file changes.txt \
             *.ipk homenet-serve_linux_* LICENSE THIRD_PARTY_NOTICES.md sha256sums

@@ -323,10 +323,14 @@ func runNetworkReview(p map[string]any) map[string]any {
 						reads++
 						_, free, ok := platform.LoadPaths().Meminfo()
 						kb, _ := strconv.Atoi(free)
-						if !ok || kb < 40*1024 || ctx.Err() != nil {
-							return nil
+						var body []byte
+						if ok && kb >= 40*1024 && ctx.Err() == nil {
+							body = get("front-streams")
 						}
-						return get("front-streams")
+						if note := observationLimit(kb, ok, body); note != "" {
+							health["observation_limit"] = note
+						}
+						return body
 					})
 				}
 				if len(st.Fronts) > 0 {
@@ -343,6 +347,22 @@ func runNetworkReview(p map[string]any) map[string]any {
 	low, read, sites := inspectionReader(ctx)
 	preview, active := compiler.CompareRoutes(ctx, doc, q, low, read, sites, observed, idx)
 	return map[string]any{"preview": preview, "active": active, "live": live, "low_memory": low, "state": state, "stage": stage}
+}
+
+// Describe this on-demand observation only. The larger diagnostic read
+// can succeed even when the background flow sampler cannot use the table.
+func observationLimit(kb int, ok bool, body []byte) string {
+	switch {
+	case !ok:
+		return "unavailable"
+	case kb < 40*1024:
+		return "memory"
+	case len(body) == 0:
+		return "unavailable"
+	case len(body) > 32<<10:
+		return "table"
+	}
+	return ""
 }
 
 func reviewMemory(paths platform.Config) bool {

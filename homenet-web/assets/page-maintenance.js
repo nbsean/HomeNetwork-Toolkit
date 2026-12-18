@@ -276,7 +276,7 @@
                 (v.status === 'unknown' && v.reason ? '<span class="item-meta">' + esc(reasonText(v.reason)) + '</span>' : '') +
                   /* v2.4.x: the discover action at the end of the title line, so the node rows take the full width */
                   (hasCap('vps_discover') ? '<button type="button" class="btn ghost sm btn-disc vps-disc" data-id="' + esc(v.id) + '">识别已有节点</button>' : '') + '</div>' +
-              '<div class="item-meta">' + esc(v.load ? '最近成功 ' + fmtAt(v.load) : '—') + ' · 受管服务：' + esc(v.managed.length ? v.managed.map(p => PROTO_ZH[p] || p).join('、') : '无') + '</div>' +
+              '<div class="item-meta">' + esc(v.load ? (v.fresh===false?'上次缓存 ':'最近成功 ') + fmtAt(v.load) : '—') + ' · 受管服务：' + esc(v.managed.length ? v.managed.map(p => PROTO_ZH[p] || p).join('、') : '无') + '</div>' +
               H.nodesBlock(v) + '</div>' +
               '</div>').join('') + '</div>' +
         '</section>' +

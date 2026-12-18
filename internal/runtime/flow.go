@@ -69,6 +69,11 @@ func flowParent(idx *compiler.ReviewIndex, pool string, chain []string) (string,
 		return "", len(chain) == 2
 	}
 	parent := chain[2]
+	if slices.Contains(idx.FastExits, idx.Targets[parent]) {
+		// This exit already owns its samples. Do not count them a second
+		// time via a shared pool or bypass its own handoff and pin checks.
+		return "", false
+	}
 	order := idx.FlowParents[parent]
 	if len(order) > 0 && order[0] == "REJECT" {
 		order = order[1:]

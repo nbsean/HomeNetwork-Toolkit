@@ -30,6 +30,13 @@ func TestRemoveRouterNode(t *testing.T) {
 	// put jp2 into a pool: kept and reported
 	g := b.ok("intent_get", map[string]any{})
 	doc, _ := g["intent"].(map[string]any)
+	doc["self_pools"] = []any{map[string]any{"id": "main", "members": []any{}, "auto": map[string]any{}}, map[string]any{"id": "ai", "members": []any{id2}}}
+	b.ok("intent_set", map[string]any{"base_revision": g["revision"], "intent": doc})
+	if got := removeRouterNode(7, "jp1"); got != "in_pool" {
+		t.Fatalf("automatic pool member: %s", got)
+	}
+	g = b.ok("intent_get", map[string]any{})
+	doc = g["intent"].(map[string]any)
 	doc["self_pools"] = []any{map[string]any{"id": "main", "members": []any{id2}}, map[string]any{"id": "ai", "members": []any{id2}}}
 	b.ok("intent_set", map[string]any{"base_revision": g["revision"], "intent": doc})
 	if got := removeRouterNode(7, "jp2"); got != "in_pool" {

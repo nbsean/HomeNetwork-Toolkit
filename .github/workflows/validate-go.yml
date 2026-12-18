@@ -159,6 +159,7 @@ jobs:
             echo "$arch stripped binary size: $sz bytes"
             [ "$sz" -le "$GO_BIN_HARD" ] || { echo "$arch stripped binary exceeds the hard limit $GO_BIN_HARD B"; exit 1; }
             [ "$arch" != arm64 ] || [ "$sz" -le "$GO_BIN_WARN_ARM64" ] || echo "::warning::WARN: arm64 stripped $sz B exceeds the warning line $GO_BIN_WARN_ARM64 B"
+            [ "$arch" != amd64 ] || [ "$((GO_BIN_HARD - sz))" -ge "$WARN_FREE_BYTES" ] || echo "::warning::x86_64 size headroom $((GO_BIN_HARD - sz)) bytes"
             echo "$arch sha256: $(sha256sum "./homenet-$arch" | awk '{print $1}')"
           done
 
@@ -179,6 +180,7 @@ jobs:
             bsz=$(stat -c%s "./homenet-$arch"); isz=$(stat -c%s "$ipk")
             [ "$bsz" -le "$GO_BIN_HARD" ] || { echo "FAIL: $arch binary $bsz > hard limit $GO_BIN_HARD B"; exit 1; }
             [ "$arch" != arm64 ] || [ "$bsz" -le "$GO_BIN_WARN_ARM64" ] || echo "::warning::WARN: arm64 stripped $bsz B exceeds the warning line $GO_BIN_WARN_ARM64 B"
+            [ "$arch" != amd64 ] || [ "$((GO_BIN_HARD - bsz))" -ge "$WARN_FREE_BYTES" ] || echo "::warning::x86_64 size headroom $((GO_BIN_HARD - bsz)) bytes"
             [ "$isz" -le "$HOMENET_IPK_MAX" ] || { echo "FAIL: $pkgarch IPK $isz > $HOMENET_IPK_MAX B"; exit 1; }
             # notices (LICENSE, THIRD_PARTY_NOTICES.md) ship byte-identical under /usr/share/doc/homenet
             nd="$RUNNER_TEMP/notices-$pkgarch"; mkdir -p "$nd/o" "$nd/d"
