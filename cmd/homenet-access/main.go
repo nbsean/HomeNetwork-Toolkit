@@ -30,8 +30,8 @@ func exists(path string) bool {
 	need(e == nil, "unsafe path")
 	return v
 }
-func bind(dev, lan, file string) profile {
-	l := driver(defaultKind).discover(dev)
+func bind(dev, lan, file string) (profile, link) {
+	l := observe(nil, false).device(dev, profile{Kind: defaultKind})
 	need(len(l.Peers) > 0, "no active peers")
 	p := profile{defaultKind, l.Server, iface(lan), map[string]grant{}}
 	var acl map[string][]string
@@ -44,10 +44,10 @@ func bind(dev, lan, file string) profile {
 		}
 		p.Clients[host] = grant{Identity: l.Peers[host], LAN: nets}
 	}
-	return p
+	return p, l
 }
 func access(p profile, l link, strict bool) view {
-	need(p.Server == l.Server, "interface changed")
+	need(p.Server != "" && p.Server == l.Server, "interface changed")
 	v := view{Labels: map[string]string{}, Gateway: l.Gateway, Clients: map[string][]string{}}
 	for h, key := range l.Peers {
 		v.Clients[h] = []string{}
@@ -77,6 +77,7 @@ type observation struct {
 	core     core
 	err      any
 	links    map[string]link
+	owners   map[string]string
 	verified map[string]view // only after matching the live rule signature
 }
 
@@ -89,12 +90,52 @@ func observe(ps profiles, fw4 bool) *observation {
 }
 
 func (o *observation) device(dev string, pr profile) link {
+	// The only shipping adapter already verifies ownership via wg show.
+	// Multiple drivers require a unique claim, also on restore after hotplug.
+	if len(adapters) > 1 {
+		if o.owners == nil {
+			o.owners = candidates()
+		}
+		need(pr.Kind != "" && o.owners[dev] == pr.Kind, "interface changed")
+	}
 	if l, ok := o.links[dev]; ok {
 		return l
 	}
-	l := driver(pr.Kind).discover(dev)
+	l := driver(pr.Kind).discover(iface(dev))
+	l.validate()
 	o.links[dev] = l
 	return l
+}
+
+// During a reload there is no safe winner for a duplicate address or server.
+// Reserve all identities from one observation before emitting any rule so
+// that both links are isolated, independent of their names or map order.
+func (o *observation) conflicts(ps profiles) map[string]any {
+	if len(ps) < 2 || o.err != nil {
+		return nil
+	}
+	faults := map[string]any{}
+	used := map[string]string{}
+	claim := func(key, dev string) {
+		if prev := used[key]; prev != "" {
+			faults[dev], faults[prev] = "interface overlap", "interface overlap"
+			return
+		}
+		used[key] = dev
+	}
+	for dev, pr := range ps {
+		if err := attempt(func() {
+			l := o.device(dev, pr)
+			claim(l.Gateway, dev)
+			claim(l.Server, dev)
+			for h := range l.Peers {
+				claim(h, dev)
+			}
+		}); err != nil {
+			faults[dev] = err
+		}
+	}
+	return faults
 }
 
 func (o *observation) compile(ps profiles, strict bool) (plan, map[string]view, any) {
@@ -105,7 +146,7 @@ func (o *observation) compile(ps profiles, strict bool) (plan, map[string]view, 
 		return p, views, nil
 	}
 	c := o.core
-	used := map[string]bool{}
+	conflicts := o.conflicts(ps)
 	directories := map[string]map[string]string{}
 	for _, dev := range keys(ps) {
 		iface(dev)
@@ -113,6 +154,9 @@ func (o *observation) compile(ps profiles, strict bool) (plan, map[string]view, 
 		err := attempt(func() {
 			if o.err != nil {
 				panic(o.err)
+			}
+			if conflicts[dev] != nil {
+				panic(conflicts[dev])
 			}
 			need(dev != iface(pr.LAN) && dev != c.Tun && pr.LAN != c.Tun && ps[pr.LAN].Kind == "", "interface conflict")
 			l := o.device(dev, pr)
@@ -125,15 +169,8 @@ func (o *observation) compile(ps profiles, strict bool) (plan, map[string]view, 
 				}
 				filterBindings(&v, pr, l, directories[pr.LAN])
 			}
-			need(!used[l.Gateway] && !used[l.Server], "interface overlap")
 			for _, h := range keys(l.Peers) {
-				need(!used[h], "peer overlap")
 				verifyRoute(dev, h, c)
-			}
-			used[l.Gateway] = true
-			used[l.Server] = true
-			for h := range l.Peers {
-				used[h] = true
 			}
 			p.attach(dev, pr.LAN, c, v, l.Outer)
 			v.Device = dev
@@ -346,7 +383,7 @@ func execute(a []string) string {
 		need(json.Unmarshal(raw, &u) == nil, "invalid grant")
 		dev = iface(u.Device)
 		pr := ps[dev]
-		live := driver(pr.Kind).discover(dev)
+		live := observe(nil, false).device(dev, pr)
 		expected = live
 		need(len(u.LAN) <= 16, "invalid grant")
 		var pins map[string]string
@@ -361,7 +398,7 @@ func execute(a []string) string {
 	case "enable", "plan":
 		need(len(a) == 4, "expected WG device, LAN device and explicit access JSON")
 		driver(defaultKind).checkAttach(dev)
-		ps[dev] = bind(dev, a[2], a[3])
+		ps[dev], expected = bind(dev, a[2], a[3])
 		need(len(ps) <= 16, "interface limit")
 	case "disable":
 		need(len(a) == 2 && ps[dev].Kind != "", "unknown interface")
@@ -381,7 +418,7 @@ func execute(a []string) string {
 	fw4 := platform.LookPath("fw4") != ""
 	var result string
 	if err := attempt(func() {
-		if action == "grant" {
+		if action == "grant" || action == "enable" {
 			result = syncEdit(ps, action, dev, fw4, expected)
 		} else {
 			result = syncRules(ps, action, dev, fw4)

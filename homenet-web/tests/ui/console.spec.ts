@@ -874,6 +874,35 @@ test('Static device selection binds a checked address; pruning requires confirma
   expect(calls.find(x=>x.p?.request?.action==='prune')?.p.request.confirm).toBe(true);
 });
 
+for (const mode of ['all', 'changedPeer', 'legacyPage']) {
+  test('WG paged pruning checks the full revision before confirmation · '+mode, async ({page})=>{
+    await reset(page,{wgDemo:true,guard:true,manyStale:true,[mode]:true});
+    await login(page,{hash:'#/inbound'});
+    const calls=homenetCalls(page);
+    await page.click('#btnWG');
+    await page.click('#wgSetup');
+    await expect(page.locator('#morePeers')).toContainText('16 / 17');
+    await expect(page.locator('#staleBox')).not.toContainText('Old #17');
+    await expect(page.locator('#prunePeers')).toHaveCount(0);
+    await page.click('#morePeers');
+    const prunes=()=>calls.filter(c=>c.p?.request?.action==='prune');
+    if(mode==='all'){
+      await expect(page.locator('#staleBox')).toContainText('Old #1');
+      await expect(page.locator('#staleBox')).toContainText('Old #17');
+      await page.click('#prunePeers');
+      expect(prunes()).toHaveLength(0);
+      await page.click('#prunePeers');
+      await expect(page.locator('#wgFile')).toBeVisible();
+      expect(prunes()).toHaveLength(1);
+      expect(prunes()[0].p.request).toMatchObject({confirm:true,revision:'v1',device:'wg_home'});
+    }else{
+      await expect(page.locator('#staleBox')).toContainText('失效授权读取失败');
+      await expect(page.locator('#prunePeers')).toHaveCount(0);
+      expect(prunes()).toHaveLength(0);
+    }
+  });
+}
+
 test('Batch import is explicit, single-source, and never submits a deployment token',async({page})=>{
   await login(page,{hash:'#/maintenance'});
   const calls=homenetCalls(page);
@@ -891,6 +920,8 @@ test('Network recovery separates earlier streams from new traffic without a prob
   const calls=homenetCalls(page);
   await page.click('#networkHealth');
   await expect(page.locator('#networkReview')).toContainText('旧连接仍在接收，新连接已有收发');
+  await expect(page.locator('#networkReview')).toContainText('UDP · IPv6 · 已有双向流量');
+  await expect(page.locator('#networkReview')).toContainText('默认拒绝客户端 UDP/443');
   expect(calls.filter(x=>x.m==='network_review').map(x=>x.p.query)).toEqual(['recovery:']);
   expect(calls.some(x=>x.p?.dns_probe||x.m==='task_start_probe')).toBe(false);
 });
@@ -2240,6 +2271,34 @@ test('partial subscription snapshots keep healthy counts and label the cached ro
   expect(calls.some(x=>/^task_start|intent_set|secret_set/.test(x.m)||x.p.dns_probe)).toBe(false);
 });
 
+test('lost controller labels cached counts and clears region evidence on the first failure', async ({page})=>{
+  await page.clock.install();
+  await reset(page,{caps:true});
+  await login(page,{hash:'#/routes'});
+  const calls=homenetCalls(page);
+  await page.click('#mediaGroup summary');
+  await page.click('[data-media=youtube]');
+  await page.selectOption('#exitAdd','sub:s1');
+  const jp=page.locator('#exitRegion option[value=JP]'), de=page.locator('#exitRegion option[value=DE]');
+  const row=page.locator('#subSt_s1');
+  await expect(jp).toContainText('9/10');
+  await expect(de).toBeDisabled();
+  for(const mode of ['down','error','ok']){
+    await page.request.post('/__ctl/substatus',{data:{mode}});
+    await page.clock.runFor(46000);
+    if(mode!=='ok'){
+      await expect(row).toContainText(/内核状态读取失败 · 上次缓存 \d\d:\d\d/);
+      await expect(jp).not.toContainText('9/10');
+      await expect(de).toBeEnabled();
+    }else{
+      await expect(row).not.toContainText('上次缓存');
+      await expect(jp).toContainText('9/10');
+      await expect(de).toBeDisabled();
+    }
+  }
+  expect(calls.some(x=>/^task_start|intent_set|secret_set/.test(x.m)||x.p.dns_probe)).toBe(false);
+});
+
 test('invalid subscription response is distinct from an unreachable controller', async ({page}) => {
   await reset(page, {caps:true, subStatus:'invalid'});
   await login(page, {hash:'#/routes'});
@@ -2697,6 +2756,20 @@ test('v2.4.0 a VPS without a node list: new node reads the forms first (list wit
   expect([t.p.vps_id, t.p.action, JSON.stringify(t.p.options)]).toEqual([9, 'list', '{}']);
   await expect(page.locator('#mnMethod')).toBeVisible({ timeout: 15000 });
   await expect(page.locator('#mnMethod option')).toHaveCount(2);
+});
+
+test('upgrade checks distinguish process, certificate, incomplete results and router sync',async({page})=>{
+  await reset(page,{caps:true,checkUpgrade:true});
+  await login(page,{hash:'#/maintenance'});
+  await page.locator('.btn-mn-up').first().click();
+  await page.fill('#mnPat','nzp_'+'a'.repeat(24));
+  await page.click('#mnGo');
+  const note=page.locator('#taskNote');
+  await expect(note).toContainText('r1 · 已升级 · 节点进程运行中 · 证书未过期',{timeout:15000});
+  await expect(note).toContainText('h1 · 已回滚 · 节点未正常运行 · 请核对证书有效期及续期结果');
+  await expect(note).toContainText('s1 · 已升级 · 节点状态未确认');
+  await expect(note).toContainText('路由器已同步 · 公网连通性待实测');
+  await expect(note).toHaveClass(/amber/);
 });
 
 test('v2.4.0 an upgrade whose rollback failed is a failure that names the node', async ({ page }) => {
@@ -4500,6 +4573,34 @@ test('Local diagnostics: preview services and coverage without transmitting the 
   await expect(page.locator('#previewChanges')).toHaveCount(0);
 });
 
+test('Domain delta shows local service and independent DNS on overlapping samples only',async({page})=>{
+  await reset(page,{routeExperience:true});
+  await login(page,{hash:'#/routes'});
+  await page.setViewportSize({width:390,height:844});
+  const calls=homenetCalls(page);
+  await page.click('#serviceDetails > summary');
+  await page.click('#sourceImpact');
+  const box=page.locator('#sourceResult');
+  const row={id:'openai',added:{count:13,examples:['.example.invalid']},removed:{count:1,examples:['=old.example.invalid']}};
+  const other={...row,id:'youtube',added:{count:2,examples:['=example.invalid','.ample.invalid']}};
+  const read=(changes:any[])=>page.setInputFiles('#sourceFile',{name:'delta.json',mimeType:'application/json',
+    buffer:Buffer.from(JSON.stringify({version:2,before:'0'.repeat(64),after:'1'.repeat(64),changes}))});
+  await read([row,other]);
+  await expect(box.locator('summary').first()).toContainText('AI 专用 · DNS AI 专用 · +13 −1');
+  await expect(box.locator('details[open]')).toContainText('#1 → 落地池 QA 中转池 · DNS 国内解析');
+  await expect(box.locator('details').last()).not.toContainText('#1');
+  await expect(box.locator('details[open]')).toContainText('=old.example.invalid');
+  for(const bad of [[row,row],[{...row,added:{count:0,examples:['.x']}}],
+    [{...row,added:{count:1,examples:['=<img src=x>']}}],[{...row,id:'constructor'}]]) {
+    await read(bad);
+    await expect(box).toContainText('清单无效');
+  }
+  await expect(box.locator('img')).toHaveCount(0);
+  expect(calls.some(x=>JSON.stringify(x).includes('old.example.invalid')||x.m==='intent_set')).toBe(false);
+  await page.click('#modalCloseBtn');
+  await expect(page.locator('#previewChanges')).toHaveCount(0);
+});
+
 test('WG suspended address stays suspended on rename and needs an explicit new selection',async({page})=>{
   await reset(page,{wgDemo:true,guard:true,manyHosts:true,suspended:true,wgFault:true});
   await page.setViewportSize({width:390,height:844});
@@ -4748,4 +4849,31 @@ test('A delayed audit cannot save an old draft with the revision of a new intent
   await page.click('#btnValidateApply');
   await expect(page.locator('#stDrop')).toBeVisible();
   expect(sent.filter(x=>x.m==='intent_set')).toHaveLength(0);
+});
+
+test('Manual TLS review separates single failures, optional access and a Smart socket', async ({page})=>{
+  await reset(page,{guard:true});
+  await login(page);
+  const calls=homenetCalls(page);
+  await page.route('**/ubus',async route=>{
+    const data=route.request().postDataJSON();
+    if(data.params?.[2]!=='network_review')return route.continue();
+    const q=data.params[3]?.query;
+    const r=q==='recovery:'?{access_missing:true,health:{recovery_state:'applied',nodes:{n1:{alive:false,failures:1,front:true,at:1767225600},n2:{alive:true,delay:12}},smart_pools:{p1:true,p2:true},incident:{age:4,result:'stalled'}}}:
+     q==='service:connectivity'?{http:0,phase:'tls',connect:200,ms:80,dns:'resolved',match:{exit:'policy',pool:'p1',node:'n1'}}:{http:302,connect:200,ms:123};
+    await route.fulfill({json:{jsonrpc:'2.0',id:data.id,result:[0,{ok:true,method:'network_review',envelope:{v:1,ok:true,code:'ok'},...r}]}});
+  });
+  await page.click('#networkHealth');
+  const box=page.locator('#networkReview');
+  await expect(box).toContainText('单次失败，待复核');
+  await expect(box).toContainText('未安装接管组件');
+  await expect(box).toContainText('Smart');
+  await expect(box).toContainText('最近断流记录');
+  expect(calls.some(x=>x.p?.query?.startsWith('service:'))).toBe(false);
+  await page.click('#checkTLS');
+  await expect(box).toContainText('站点握手失败');
+  await expect(box).toContainText('CONNECT 200');
+  await expect(box).toContainText('HTTP 302');
+  await expect(box).toContainText('实际路径未确认');
+  expect(calls.some(x=>x.m==='task_start_probe')).toBe(false);
 });

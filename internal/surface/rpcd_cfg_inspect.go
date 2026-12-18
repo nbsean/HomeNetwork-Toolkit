@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -230,7 +231,7 @@ func runNetworkReview(p map[string]any) map[string]any {
 	}
 	key, service := strings.CutPrefix(q, "service:")
 	if service {
-		if probe || p["draft"] != nil || !runtime.MediaTarget(strings.ToUpper(key)) {
+		if probe || p["draft"] != nil || serviceTarget(key) == "" {
 			return cfgErr(codeInvalidParam)
 		}
 	} else if q != "" && !intent.PublicDomain(q) {
@@ -261,31 +262,11 @@ func runNetworkReview(p map[string]any) map[string]any {
 		}
 		doc = v.Doc
 	}
-	get, _ := reviewController(ctx)
+	var ep policy.Endpoints
+	var core string
+	get, _ := controllerAction(ctx, false, &ep, &core)
 	if service {
-		start := time.Now()
-		raw := get(q)
-		status, _ := strconv.Atoi(string(raw))
-		r := map[string]any{"http": status, "ms": time.Since(start).Milliseconds()}
-		if status == 0 {
-			r["phase"] = "unavailable"
-			if len(raw) > 0 {
-				r["phase"] = string(raw)
-				idx := compiler.IndexForReview(saved.Doc)
-				h := runtime.ReviewHealth(idx, get("/proxies"))
-				blocked, _ := h["blocked"].(map[string]string)
-				if reason := blocked[serviceGroup(saved.Doc, key)]; reason != "" {
-					r["group_state"] = reason
-				} else if ctx.Err() == nil && time.Since(start) < 3*time.Second {
-					// A TLS failure through a proxy is not proof of a DNS failure.
-					host := map[string]string{"stream": "open.spotify.com", "netflix": "www.netflix.com", "youtube": "www.youtube.com"}[key]
-					if answer := runtime.DNSAnswer(host, false, get); answer != "unknown" {
-						r["dns"] = answer
-					}
-				}
-			}
-		}
-		return r
+		return checkService(ctx, ep, key, paths, md, get)
 	}
 	idx := compiler.IndexForReview(saved.Doc)
 	if probe {
@@ -301,9 +282,9 @@ func runNetworkReview(p map[string]any) map[string]any {
 	if q == "" {
 		health := runtime.ReviewHealth(idx, get("/proxies"))
 		if health == nil && !reviewMemory(platform.LoadPaths()) {
-			return map[string]any{"health": map[string]any{"low_memory": true}}
+			health = map[string]any{"low_memory": true}
 		}
-		if health != nil {
+		if health != nil && health["low_memory"] != true {
 			state := "unknown"
 			m, err := compiler.Applied(paths.Staging)
 			if err == nil {
@@ -311,11 +292,18 @@ func runNetworkReview(p map[string]any) map[string]any {
 			}
 			health["recovery_state"] = state
 			if state == "applied" {
-				st := loadMedia(paths, m.GenerationID)
+				st := loadMedia(paths, m.GenerationID, core)
 				health["recovery"] = recoverySummary(st, time.Now().Unix())
 				health["switches"] = st.Events
+				if age := time.Now().Unix() - st.Watch.IncidentAt; age >= 0 && age <= 300 {
+					switch st.Watch.Incident {
+					case "stalled", "checked", "failed", "timeout", "unconfirmed":
+						health["incident"] = map[string]any{"age": age, "result": st.Watch.Incident}
+					}
+				}
 				if traffic && len(st.Events) > 0 {
 					reads := 0
+					packets := map[string]runtime.DatagramActivity{}
 					health["traffic"] = runtime.RecoveryTraffic(&idx, st.Events, time.Now().Unix(), func() []byte {
 						if reads > 0 {
 							time.Sleep(200 * time.Millisecond)
@@ -331,14 +319,21 @@ func runNetworkReview(p map[string]any) map[string]any {
 							health["observation_limit"] = note
 						}
 						return body
-					})
+					}, packets)
+					if len(packets) > 0 {
+						health["datagrams"] = packets
+					}
 				}
 				if len(st.Fronts) > 0 {
 					health["front_checks"] = st.Fronts
 				}
 			}
 		}
-		return map[string]any{"health": health}
+		result := map[string]any{"health": health}
+		if _, err := os.Stat("/usr/bin/homenet-access"); os.IsNotExist(err) {
+			result["access_missing"] = true
+		}
+		return result
 	}
 	state, stage := compiler.GenerationState(paths, md)
 	data, rules := reviewPair(get("pair"))
@@ -373,11 +368,7 @@ func reviewMemory(paths platform.Config) bool {
 
 // Resolve the running controller once, independent of the saved or staged
 // config. Never use a draft, a user-provided endpoint or a CLI shell seam.
-func reviewController(ctx context.Context) (func(string) []byte, func(string) bool) {
-	return controllerAction(ctx, false)
-}
-
-func controllerAction(ctx context.Context, unpin bool) (func(string) []byte, func(string) bool) {
+func controllerAction(ctx context.Context, unpin bool, dest *policy.Endpoints, core *string) (func(string) []byte, func(string) bool) {
 	unavailable := func(string) []byte { return nil }
 	paths := platform.LoadPaths()
 	enough := func() bool {
@@ -396,15 +387,20 @@ func controllerAction(ctx context.Context, unpin bool) (func(string) []byte, fun
 	if !ok {
 		return unavailable, nil
 	}
+	// A core can restart under the same applied configuration. Do not
+	// interpret its selection against a previous process's counters.
+	if core != nil {
+		*core = rt.PID + ":" + rt.Ticks
+	}
+	if dest != nil {
+		*dest = ep
+	}
 	return func(path string) []byte {
 			if !enough() {
 				return nil
 			}
 			if strings.HasPrefix(path, "/proxies/") && strings.Contains(path, "\x1e") {
 				return controllerRequest(ctx, &ep, path, false, false)
-			}
-			if key, ok := strings.CutPrefix(path, "service:"); ok {
-				return checkService(ctx, ep, key)
 			}
 			if path == "pair" {
 				return controllerRequest(ctx, &ep, "/connections", true, false)
@@ -478,7 +474,7 @@ func mediaAction(p map[string]any, unpin bool) map[string]any {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	get, closeOne := controllerAction(ctx, unpin)
+	get, closeOne := controllerAction(ctx, unpin, nil, nil)
 	if closeOne == nil {
 		return cfgErr(codeConflict)
 	}

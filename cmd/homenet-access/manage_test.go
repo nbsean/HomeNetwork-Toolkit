@@ -3,6 +3,7 @@ package main
 
 import (
 	"net/netip"
+	"strconv"
 	"testing"
 )
 
@@ -88,10 +89,51 @@ func TestStalePreviewIsRedacted(t *testing.T) {
 		"10.2.3.6": {Identity: "valid-key"},
 	}}
 	l := link{Server: "server", Peers: map[string]string{"10.2.3.5": "new-key", "10.2.3.6": "valid-key"}}
-	out := staleSummary(p, l, staleGrants(p, l), "test")
+	out := request{}.staleSummary(p, l, staleGrants(p, l), "test")
 	peers := out["peers"].([]map[string]string)
 	if len(peers) != 2 || peers[0]["reason"] != "missing" || peers[1]["reason"] != "replaced" ||
 		len(peers[0]) != 3 || len(peers[1]) != 3 || peers[0]["label"] != "Phone" {
 		t.Fatal("expected address, label and reason only")
+	}
+}
+
+func TestStalePagesRequireUnchangedIdentity(t *testing.T) {
+	p := profile{Server: "s", Clients: map[string]grant{}}
+	l := link{Server: "s", Peers: map[string]string{"10.2.3.18": "ok"}}
+	for i := 1; i <= 18; i++ {
+		p.Clients["10.2.3."+strconv.Itoa(i)] = grant{Identity: "ok"}
+	}
+	u := request{Device: "wg1"}
+	read := func() map[string]any {
+		return u.staleSummary(p, l, staleGrants(p, l), revision(u.Device, p, l))
+	}
+	first := read()
+	if first["count"] != 17 || len(first["peers"].([]map[string]string)) != 16 {
+		t.Fatal("first page must be bounded")
+	}
+	u.Offset = 16
+	if attempt(func() { read() }) == nil {
+		t.Fatal("missing revision")
+	}
+	u.Revision = first["revision"].(string)
+	last := read()
+	all := append(first["peers"].([]map[string]string), last["peers"].([]map[string]string)...)
+	seen := map[string]bool{}
+	for _, row := range all {
+		seen[row["peer"]] = true
+	}
+	if last["offset"] != 16 || len(all) != 17 || len(seen) != 17 || seen["10.2.3.18"] {
+		t.Fatal("wrong grant set")
+	}
+	for _, offset := range []int{-1, 1, 17, 32} {
+		u.Offset = offset
+		if attempt(func() { read() }) == nil {
+			t.Fatal("invalid page accepted", offset)
+		}
+	}
+	u.Offset = 16
+	l.Peers["10.2.3.1"] = "replacement"
+	if attempt(func() { read() }) == nil {
+		t.Fatal("peer changed without changing stale count")
 	}
 }

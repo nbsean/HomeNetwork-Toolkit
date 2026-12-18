@@ -142,6 +142,7 @@ func readProviders(m *model, n *policy.BoundedNode) bool {
 
 func readGroups(m *model, n *policy.BoundedNode) bool {
 	items, ok := seqOrEmpty(n)
+	m.groups = make([]group, 0, min(len(items), maxGroups))
 	for _, it := range items {
 		g := group{name: scalar(get(it, "name")), typ: scalar(get(it, "type"))}
 		var pok, uok bool

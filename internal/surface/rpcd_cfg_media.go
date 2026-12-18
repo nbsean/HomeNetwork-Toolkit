@@ -19,6 +19,7 @@ import (
 
 type mediaState struct {
 	Watch      runtime.FlowWatch `json:"w,omitzero"`
+	Core       string            `json:"c,omitempty"`
 	Generation string
 	Events     map[string]runtime.MediaEvent
 	Budgets    map[string]runtime.MediaBudget
@@ -27,16 +28,25 @@ type mediaState struct {
 
 func mediaFile(p compiler.Paths) string { return filepath.Join(p.RunDir, "media.json") }
 
-func loadMedia(p compiler.Paths, gen string) mediaState {
+func loadMedia(p compiler.Paths, gen, core string) mediaState {
 	var st mediaState
 	b, err := platform.ReadRegularFile(mediaFile(p), 4096)
 	if err == nil && json.Unmarshal(b, &st) == nil && st.Generation == gen && st.Events != nil {
+		if st.Core != core {
+			// The same PID may now belong to a new core. Drop stale
+			// paths, samples and due tasks, never waive the quiet period.
+			until := st.Watch.Cooldown
+			st = mediaState{Generation: gen, Core: core, Events: map[string]runtime.MediaEvent{}}
+			if until > 0 && until <= time.Now().Unix()+90 {
+				st.Watch.Cooldown = until
+			}
+		}
 		if st.Budgets == nil {
 			st.Budgets = map[string]runtime.MediaBudget{}
 		}
 		return st
 	}
-	return mediaState{Generation: gen, Events: map[string]runtime.MediaEvent{}, Budgets: map[string]runtime.MediaBudget{}}
+	return mediaState{Generation: gen, Core: core, Events: map[string]runtime.MediaEvent{}, Budgets: map[string]runtime.MediaBudget{}}
 }
 
 // Local one-shot worker. Observe only applied policies, independently of the
@@ -53,7 +63,8 @@ func checkMedia(op string) (code int) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	get, closeOne := reviewController(ctx)
+	var core string
+	get, closeOne := controllerAction(ctx, false, nil, &core)
 	if closeOne == nil {
 		return
 	}
@@ -82,7 +93,7 @@ func checkMedia(op string) (code int) {
 	if platform.EnsurePrivateDir(p.RunDir) != nil {
 		return
 	}
-	st := loadMedia(p, m.GenerationID)
+	st := loadMedia(p, m.GenerationID, core)
 	idx := compiler.IndexForReview(md.Intent.Doc)
 	now := time.Now().Unix()
 
@@ -193,6 +204,11 @@ func idleFrontDelay(code int, idleWait bool, available func() int) int {
 func mediaDelay(idx compiler.ReviewIndex, st mediaState, responsive, light, recheck bool, now, finished int64) int {
 	busy, streaming := false, false
 	next := 4
+	// A long backoff can end inside the next normal 15 s sleep. Use
+	// only a verified pair's remaining delay. The fresh worker always
+	// rechecks the saved deadline, live selection and memory budget.
+	wake := int64(15)
+	align := light && !responsive && !idx.Weak && len(idx.FastFronts) == 2 && finished >= now && finished-now <= 6
 	for key, b := range st.Budgets {
 		if b.Water != 0 && b.Tried == 0 && !idx.Weak {
 			streaming = true
@@ -207,6 +223,11 @@ func mediaDelay(idx compiler.ReviewIndex, st mediaState, responsive, light, rech
 			return 30
 		}
 		front := strings.HasPrefix(key, "front:")
+		if align && front && b.Due > now+12 && b.Due < finished+wake && b.Pending == 0 && b.Suspect == "" && b.Tried > 0 {
+			if e := st.Fronts[key]; (e.To == "DIRECT" || e.To == "REJECT") && e.At > 0 && e.At <= now {
+				wake = b.Due - finished
+			}
+		}
 		if b.Pending > 0 || b.Due > 0 && b.Due <= now+12 && (b.Tried < 4 || front || result == "timeout_retry" || result == "front_timeout_retry") {
 			next = min(next, 3)
 			// Do not add a full tick when a different group's work
@@ -237,6 +258,9 @@ func mediaDelay(idx compiler.ReviewIndex, st mediaState, responsive, light, rech
 	}
 	if next == 3 {
 		return 10
+	}
+	if wake < 15 {
+		return 40 + int(wake)
 	}
 	// Only arm the local TCP hint after observing an opted-in front.
 	if len(idx.FastFronts) > 0 && len(st.Fronts) > 0 && !busy {
@@ -376,6 +400,10 @@ func recoverySummary(st mediaState, now int64) map[string]any {
 func saveMedia(p compiler.Paths, st mediaState) bool {
 	st.Watch.Ready = nil
 	b, err := json.Marshal(st)
+	if len(b) > 4096 && st.Watch.Incident != "" {
+		st.Watch.Incident, st.Watch.IncidentAt = "", 0
+		b, err = json.Marshal(st)
+	}
 	if len(b) > 4096 && len(st.Watch.Paths) > 0 {
 		st.Watch.Paths = nil
 		b, err = json.Marshal(st)
@@ -492,38 +520,6 @@ func sampleOnce(paths []string, get func(string) []byte) func(string) []byte {
 	}
 }
 
-// Use the live mixed listener, including any explicit route overrides. A
-// successful HTTPS response does not prove a subscription or playback right.
-func checkService(ctx context.Context, ep policy.Endpoints, key string) []byte {
-	url := map[string]string{"youtube": "www.youtube.com/generate_204", "netflix": "www.netflix.com/", "stream": "open.spotify.com/"}[key]
-	if url == "" || ep.MixedPort < 1 || ep.MixedPort > 65535 || ep.MixedConnectHost == "" {
-		return nil
-	}
-	proxy := "http://" + ep.MixedConnectHost + ":" + strconv.Itoa(ep.MixedPort)
-	var auth []byte
-	if ep.ProxyAuth != "" {
-		auth = []byte(policy.CurlProxyUserLine(ep.ProxyAuth) + "\n")
-	}
-	args := []string{"-q", "-s", "-K", "-", "--noproxy", "", "--proxy", proxy, "--connect-timeout", "3", "--max-time", "5", "-o", "/dev/null", "-w", "%{http_code}"}
-	// Netflix rejects HEAD with 405. Use a bounded GET without redirects.
-	if key == "netflix" {
-		args = append(args, "--max-filesize", "524288")
-	} else {
-		args = append(args, "--head")
-	}
-	out, _, rc, err := platform.ExecRunner{}.Run(ctx, "curl", append(args, "--", "https://"+url), auth)
-	if err != nil {
-		return nil
-	}
-	if rc != 0 {
-		return []byte(serviceError(rc))
-	}
-	if len(out) != 3 {
-		return nil
-	}
-	return out
-}
-
 // The manual request follows active routing. A dormant media group must
 // not suppress retries for a service that was moved to another exit.
 func serviceGroup(doc map[string]any, key string) string {
@@ -544,19 +540,4 @@ func serviceGroup(doc map[string]any, key string) string {
 		return ""
 	}
 	return strings.ToUpper(key)
-}
-
-// Do not expose curl diagnostics, proxy details or addresses over RPC.
-func serviceError(rc int) string {
-	switch rc {
-	case 5, 6:
-		return "dns"
-	case 28:
-		return "timeout"
-	case 35:
-		return "tls"
-	case 51, 60, 77, 90:
-		return "certificate"
-	}
-	return "connect"
 }

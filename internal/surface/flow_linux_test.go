@@ -55,11 +55,11 @@ func TestFlowStorageBound(t *testing.T) {
 	if !saveMedia(p, st) {
 		t.Fatal("lost recovery state")
 	}
-	restored := loadMedia(p, st.Generation)
+	restored := loadMedia(p, st.Generation, st.Core)
 	if restored.Budgets["AI"].Due != 106 || len(restored.Watch.Paths) != 0 || restored.Watch.Cooldown != 123 {
 		t.Fatal("optional evidence displaced normal recovery")
 	}
-	if s := loadMedia(p, "next"); s.Watch.Cooldown != 0 || len(s.Budgets) != 0 {
+	if s := loadMedia(p, "next", st.Core); s.Watch.Cooldown != 0 || len(s.Budgets) != 0 {
 		t.Fatal("generation bleed")
 	}
 }
@@ -92,7 +92,7 @@ func TestDiagnosticLimitsAndFullRecoverySnapshot(t *testing.T) {
 		}
 	}
 	p := compiler.Paths{RunDir: t.TempDir()}
-	st := loadMedia(p, "g4-20261218T015900Z-aaaaaaaa")
+	st := loadMedia(p, "g4-20261218T015900Z-aaaaaaaa", "10:100")
 	st.Fronts = map[string]runtime.MediaEvent{}
 	names := []string{"YOUTUBE", "NETFLIX", "STREAM", "AI", "HQ_IP"}
 	var cfg []any
@@ -116,7 +116,7 @@ func TestDiagnosticLimitsAndFullRecoverySnapshot(t *testing.T) {
 	if !saveMedia(p, st) {
 		t.Fatal("full snapshot exceeded budget")
 	}
-	got := loadMedia(p, st.Generation)
+	got := loadMedia(p, st.Generation, st.Core)
 	if len(recoverySummary(got, 1700000001)) != len(names) {
 		t.Fatal("incomplete recovery summary")
 	}

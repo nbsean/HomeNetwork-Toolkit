@@ -56,6 +56,29 @@ func TestI5RecheckRejectsAliasBombAndDuplicateKeys(t *testing.T) {
 	mustFind(t, recheck([]byte("- 1\n"), e, rules), "i5_reparse")
 }
 
+func TestAuditKeepsRuleBoundaries(t *testing.T) {
+	text, e, rules := compiledText(t)
+	joined := append([]string{rules[0] + "\n" + rules[1]}, rules[2:]...)
+	mustFind(t, recheck([]byte(text), e, joined), "i5_rules_drift")
+	if subRulesEqual(map[string][]string{"a": rules}, map[string][]string{"a": joined}) ||
+		subRulesEqual(map[string][]string{"a": nil}, map[string][]string{"b": nil}) ||
+		tailOK([]string{"a", "b\nc"}, []string{"a\nb", "c"}) {
+		t.Fatal("rule or sub-rule boundaries were lost")
+	}
+}
+
+func TestAuditWalkPreservesBorrowedEdges(t *testing.T) {
+	m := newModel()
+	m.addGroup(group{name: "root", proxies: []string{"DIRECT", "sub"}})
+	m.addGroup(group{name: "sub", proxies: []string{"REJECT"}})
+	for range 2 {
+		seen := m.reach("root")
+		if !seen["DIRECT"] || !seen["REJECT"] || !sameList(m.groups[0].proxies, []string{"DIRECT", "sub"}) {
+			t.Fatal("walking the graph changed an original edge")
+		}
+	}
+}
+
 func TestCompileRefusesIncludeAllInSkeleton(t *testing.T) {
 	md := mustV4(t, fixtureDoc())
 	sk := strings.Replace(string(skeleton(t)), "mode: rule\n", "mode: rule\ninclude-all: true\n", 1)

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/runtime"
 )
 
@@ -386,7 +387,8 @@ func TestHotRecoveryNeverClaimsUnverifiedEgress(t *testing.T) {
 func TestHotCacheRecoveryNoOverwriteOrLink(t *testing.T) {
 	root := t.TempDir()
 	tmp := t.TempDir()
-	e := Engine{Warn: func(string) {}}
+	var warnings []string
+	e := Engine{Warn: func(s string) { warnings = append(warnings, s) }}
 	e.Env.RuleDir = root
 	b := ruleBackup{dir: tmp, files: []string{"lost.txt", "empty.txt", "good.txt", "link.txt"}}
 	for _, f := range b.files {
@@ -405,6 +407,33 @@ func TestHotCacheRecoveryNoOverwriteOrLink(t *testing.T) {
 	}
 	if _, err := os.Readlink(filepath.Join(root, "link.txt")); err != nil {
 		t.Fatal(err)
+	}
+	if len(warnings) != 2 || warnings[0] != "[provider] 规则缓存已补回（缺失 1，空文件 1），等待内核复验" ||
+		e.SourceIssue != "规则缓存补回未确认（读写或校验失败）" || warnings[1] != "[provider] "+e.SourceIssue {
+		t.Fatal(warnings)
+	}
+	e.SourceIssue = ""
+	warnings = nil
+	b.files = b.files[:3]
+	e.recoverRules(b)
+	if len(warnings) != 0 || e.SourceIssue != "" {
+		t.Fatal("unnecessary recovery reported", warnings)
+	}
+}
+
+func TestHotCacheSummary(t *testing.T) {
+	var warnings []string
+	e := Engine{Warn: func(s string) { warnings = append(warnings, s) }}
+	b := ruleBackup{state: cacheSummary{pressure: true}}
+	for range 50 {
+		for _, r := range []platform.CacheResult{platform.CacheNoSpace, platform.CacheNoLink, platform.CacheChanged, platform.CacheFailed} {
+			b.state.record(r)
+		}
+	}
+	e.recoverRules(b)
+	want := "规则缓存补回未确认（内存保护、存储空间不足、无法创建硬链接、目标已变化、读写或校验失败）"
+	if len(warnings) != 1 || warnings[0] != "[provider] "+want || e.SourceIssue != want || len(e.SourceIssue) > 180 {
+		t.Fatal(warnings)
 	}
 }
 func TestHotProviderWarningRedacted(t *testing.T) {

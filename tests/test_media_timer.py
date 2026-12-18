@@ -96,6 +96,21 @@ sample
         self.assertEqual(self.ticks("10"), [0, 3])
         self.assertEqual(self.ticks("20", configured=False), [30])
 
+    def test_late_reset_hint_and_fallback(self):
+        # A second reset arriving just after the 8-second sample was lost.
+        self.assertEqual(self.ticks("20 20", sequence="3:0 3:0 3:1 3:1 3:1 3:2"), [0, 10, 25])
+        self.assertEqual(self.ticks("20", sequence="3:0 3:1 3:1 3:1 3:1 3:1 3:2"), [0, 12])
+        # Counter reset, malformed read, duplicate or missing event.
+        for seq in ("3:1 3:1 3:0 3:8", "3:0 3:1 3:0 3:2", "3:0 3:x 3:2", "3:0 3:1 3:1", "3:0"):
+            self.assertEqual(self.ticks("20", sequence=seq), [0, 15])
+        self.assertEqual(self.ticks("21", sequence="3:0 3:4 3:4"), [0, 8])
+
+    def test_serial_deadline_sleep_only(self):
+        for seconds in range(7, 15):
+            self.assertEqual(self.ticks(str(40+seconds), slow=True), [0, 4+seconds])
+        for other in (46, 55):
+            self.assertEqual(self.ticks(str(other)), [0, 15])
+
     def test_established_resets(self):
         self.assertEqual(self.ticks("20", sequence="3:1 3:2 3:3"), [0, 8])
         self.assertEqual(self.ticks("20 20", sequence="3:1 3:7 3:9"), [0, 8, 23])

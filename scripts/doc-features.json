@@ -15,5 +15,9 @@
   {"name": "切换后加密 DNS 复核与恢复诊断", "method": "network_review", "since": "4.8.0"},
   {"name": "订阅状态分项提示", "method": "sub_status", "since": "4.8.0"},
   {"name": "节点变更后仅复核目标服务器", "method": "task_start_vps_nodes", "since": "4.8.0"},
-  {"name": "WireGuard 接管预检原因细分", "method": "access_manage", "since": "4.8.0"}
+  {"name": "WireGuard 接管预检原因细分", "method": "access_manage", "since": "4.8.0"},
+  {"name": "按需握手检查与切换后 UDP 收发提示", "method": "network_review", "since": "4.9.0"},
+  {"name": "选中落地池单独探活与 Smart 选择识别", "method": "task_start_probe", "since": "4.9.0"},
+  {"name": "WireGuard 失效授权分页核对", "method": "access_manage", "since": "4.9.0"},
+  {"name": "第三方节点接管与还原保护", "method": "task_start_vps_nodes", "since": "4.9.0"}
 ]

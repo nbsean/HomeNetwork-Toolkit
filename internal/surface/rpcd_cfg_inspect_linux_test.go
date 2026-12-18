@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/compiler"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
@@ -288,7 +289,7 @@ func TestFrontSampleOnce(t *testing.T) {
 
 func TestServiceErrors(t *testing.T) {
 	for rc, want := range map[int]string{6: "dns", 7: "connect", 28: "timeout", 35: "tls", 60: "certificate"} {
-		if serviceError(rc) != want {
+		if runtime.ServiceError(rc) != want {
 			t.Fatal(rc)
 		}
 	}
@@ -456,7 +457,7 @@ func TestFrontWaitReady(t *testing.T) {
 
 func TestMediaSnapshotBounded(t *testing.T) {
 	p := compiler.Paths{RunDir: t.TempDir()}
-	st := loadMedia(p, "one")
+	st := loadMedia(p, "one", "")
 	st.Budgets["front:a"] = runtime.MediaBudget{Quiet: 5, Seen: 80, Due: 83, Water: 20, Other: 11}
 	if !saveMedia(p, st) {
 		t.Fatal("failed to store short observation")
@@ -465,14 +466,14 @@ func TestMediaSnapshotBounded(t *testing.T) {
 	if err != nil || fi.Mode().Perm() != 0600 {
 		t.Fatal("snapshot is not private")
 	}
-	if len(loadMedia(p, "two").Budgets) != 0 {
+	if len(loadMedia(p, "two", "").Budgets) != 0 {
 		t.Fatal("stale observation survived a configuration change")
 	}
 	st.Generation = strings.Repeat("X", 4096)
 	if saveMedia(p, st) {
 		t.Fatal("accepted oversize snapshot")
 	}
-	if loadMedia(p, "one").Budgets["front:a"] != st.Budgets["front:a"] {
+	if loadMedia(p, "one", "").Budgets["front:a"] != st.Budgets["front:a"] {
 		t.Fatal("failed write replaced valid snapshot")
 	}
 }
@@ -620,5 +621,69 @@ func TestRecoverySummaryAndRemainingTime(t *testing.T) {
 	st.Budgets["front:a"] = runtime.MediaBudget{Quiet: 1, Seen: 93, Due: 101}
 	if mediaDelay(compiler.ReviewIndex{}, st, true, false, false, 100, 100) != 11 {
 		t.Fatal("late first byte")
+	}
+}
+
+func TestMediaCoreRestart(t *testing.T) {
+	p := compiler.Paths{RunDir: t.TempDir()}
+	st := loadMedia(p, "gen", "32:777")
+	st.Budgets["front:a"] = runtime.MediaBudget{Due: 42, Switch: "REJECT"}
+	st.Watch.Incident = "stalled"
+	st.Watch.Cooldown = time.Now().Unix() + 80
+	st.Events["AI"] = runtime.MediaEvent{To: "REJECT"}
+	if !saveMedia(p, st) {
+		t.Fatal("cannot save snapshot")
+	}
+	if len(loadMedia(p, "gen", "32:777").Budgets) != 1 {
+		t.Fatal("same process lost budget")
+	}
+	for _, identity := range []string{"32:999", "33:777", ""} {
+		got := loadMedia(p, "gen", identity)
+		if len(got.Budgets) != 0 || len(got.Events) != 0 || got.Watch.Incident != "" || got.Watch.Cooldown != st.Watch.Cooldown {
+			t.Fatal("restart reused evidence or waived cooldown")
+		}
+	}
+}
+
+func TestSerializedRecoveryDeadline(t *testing.T) {
+	for _, mode := range []string{"serial", "serial2", "parallel", "healthy", "too-low", "weak", "early", "clock", "normal", "only-one", "first", "handoff", "pending"} {
+		idx := compiler.ReviewIndex{FastFronts: map[string][]string{"A": {"REJECT", "a"}, "B": {"b", "DIRECT"}}}
+		e := runtime.MediaEvent{To: "REJECT", At: 65}
+		b := runtime.MediaBudget{Due: 113, Tried: 4}
+		now, end := int64(100), int64(104)
+		want := 0
+		switch mode {
+		case "serial":
+			want = 49
+		case "serial2":
+			e.To = "DIRECT"
+			b.Due = 117
+			want = 53
+		case "healthy":
+			e.To = "node:a"
+		case "weak":
+			idx.Weak = true
+		case "early":
+			b.Due = 120
+		case "clock":
+			end = 99
+		case "normal":
+			b.Due = 108
+			want = 10
+		case "only-one":
+			delete(idx.FastFronts, "B")
+		case "first":
+			b.Tried = 0
+		case "handoff":
+			want = 30
+		case "pending":
+			b.Pending = 1
+			want = 10
+		}
+		st := mediaState{Fronts: map[string]runtime.MediaEvent{"front:a": e}, Budgets: map[string]runtime.MediaBudget{"front:a": b}}
+		got := mediaDelay(idx, st, mode == "parallel", mode != "too-low" && mode != "parallel", mode == "handoff", now, end)
+		if got != want {
+			t.Errorf("%s: got %d, want %d", mode, got, want)
+		}
 	}
 }

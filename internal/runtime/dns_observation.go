@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -302,15 +303,26 @@ func closeDNS(ids []string, closeOne func(string) bool) (int, bool) {
 	return count, count == len(ids)
 }
 
+// DatagramActivity is positive traffic evidence or an unanswered retry.
+// Destination port 443 alone cannot identify QUIC. Never export endpoints.
+type DatagramActivity struct {
+	Reply bool `json:"reply"`
+	V4    bool `json:"v4,omitempty"`
+	V6    bool `json:"v6,omitempty"`
+}
+
 // RecoveryTraffic runs only on an explicit diagnosis. Connection IDs,
 // endpoints, timestamps and counters never leave this call. Counters from
 // before a switch cannot demonstrate that an older connection recovered.
-func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, now int64, read func() []byte) map[string]string {
+func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, now int64, read func() []byte, packets map[string]DatagramActivity) map[string]string {
 	type sample struct {
 		group, start string
-		down         uint64
+		bytes        uint64
 	}
 	old := map[string]sample{}
+	// A second, already bounded observation can confirm a retry. Neither
+	// silence nor a single request is an outage or a reason to send probes.
+	var sent map[string]sample
 	result := map[string]string{}
 	for pass := 0; pass < 2; pass++ {
 		var table connectionTable
@@ -320,7 +332,8 @@ func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, no
 		}
 		for _, c := range table.Connections {
 			last := len(c.Chains) - 1
-			if last < 1 || c.ID == "" || c.Upload == 0 || !clientTCP(c.Metadata.Network, c.Metadata.Type) {
+			udp := packets != nil && c.Metadata.Network == "udp" && c.Metadata.Type != "" && !strings.EqualFold(c.Metadata.Type, "Inner")
+			if last < 1 || c.ID == "" || c.Upload == 0 || !udp && !clientTCP(c.Metadata.Network, c.Metadata.Type) {
 				continue
 			}
 			key := idx.Targets[c.Chains[last]]
@@ -330,6 +343,37 @@ func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, no
 			}
 			t, err := time.Parse(time.RFC3339Nano, c.Start)
 			if err != nil || t.Unix() > now+1 {
+				continue
+			}
+			if udp {
+				// Rule zero rejects client UDP/443. It cannot be
+				// evidence of an outage on the user's intended exit.
+				port, err := strconv.ParseUint(c.Metadata.DestinationPort, 10, 16)
+				if err != nil || port == 0 || port == 443 || t.Unix() <= e.At || mediaRef(idx, c.Chains[last-1]) != e.To {
+					continue
+				}
+				h := packets[key]
+				if c.Download == 0 {
+					if pass == 0 {
+						if sent == nil {
+							sent = map[string]sample{}
+						}
+						sent[c.ID] = sample{key, c.Start, c.Upload}
+						continue
+					}
+					b := sent[c.ID]
+					if h.Reply || b.group != key || b.start != c.Start || c.Upload <= b.bytes {
+						continue
+					}
+				} else if !h.Reply {
+					h = DatagramActivity{Reply: true}
+				}
+				if ip, err := netip.ParseAddr(c.Metadata.DestinationIP); err == nil && !ip.IsUnspecified() {
+					h.V4 = h.V4 || ip.Unmap().Is4()
+					h.V6 = h.V6 || ip.Unmap().Is6()
+				}
+
+				packets[key] = h
 				continue
 			}
 			// Transitions are recorded in whole seconds. Ignore the
@@ -346,7 +390,7 @@ func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, no
 			} else if t.Unix() < e.At && mediaRef(idx, c.Chains[last-1]) == e.From {
 				if pass == 0 {
 					old[c.ID] = sample{key, c.Start, c.Download}
-				} else if before := old[c.ID]; before.group == key && before.start == c.Start && c.Download > before.down {
+				} else if before := old[c.ID]; before.group == key && before.start == c.Start && c.Download > before.bytes {
 					if result[key] == "new" || result[key] == "both" {
 						result[key] = "both"
 					} else {
@@ -355,7 +399,7 @@ func RecoveryTraffic(idx *compiler.ReviewIndex, events map[string]MediaEvent, no
 				}
 			}
 		}
-		if len(old) == 0 {
+		if len(old) == 0 && len(sent) == 0 {
 			break
 		}
 	}

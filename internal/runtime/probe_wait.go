@@ -84,6 +84,6 @@ func (r *probeRun) readyOnce(explicitCfg string) bool {
 	if code != "200" {
 		return false
 	}
-	ok, _, _ := subSummary(body) // providers are sub_<id>
+	ok, _, _ := subSummary(body, false) // providers are sub_<id>
 	return ok || r.p.NoSubs
 }

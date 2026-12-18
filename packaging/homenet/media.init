@@ -37,11 +37,19 @@ wait_front() {
 		while [ "$remaining" -gt 2 ]; do
 			sleep 2
 			remaining=$((remaining - 2))
+			prev_fail=$attempts
+			prev_reset=$reset
+			prev_open=$opened
 			read_attempts || break
+			# Ignore a reset or out-of-order read. Time already slept counts
+			# towards the regular deadline even if every hint is lost.
+			if [ "$attempts" -lt "$prev_fail" ] || [ "$reset" -lt "$prev_reset" ] || [ "$opened" -lt "$prev_open" ]; then
+				break
+			fi
 			# A burst of resets can occur after a successful handshake.
 			# Allow the core time to update health before that extra read.
 			if [ "$attempts" -gt "$baseline" ] 2>/dev/null ||
-				{ [ "$remaining" -eq 7 ] && [ "$reset" -ge "$((resets + 2))" ] 2>/dev/null; }; then
+				{ [ "$remaining" -le 7 ] && [ "$1" -eq 15 ] && [ "$reset" -ge "$((resets + 2))" ] 2>/dev/null; }; then
 				early=1
 				return
 			fi
@@ -211,6 +219,9 @@ if [ "$1" = monitor ]; then
 					fi
 					paired=0 ;;
 				11|12) early=0; sleep "$((rc - 10))" ;;
+				# A serialized recovery has a verified deadline before the
+				# next normal tick. This changes sleep only, never probe authority.
+				4[7-9]|5[0-4]) early=0; sleep "$((rc - 40))" ;;
 				20|21|22|23)
 					# Only status 22 permits a burst of full checks.
 					interval=15

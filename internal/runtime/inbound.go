@@ -64,17 +64,14 @@ func coreVersionDetails(ctx context.Context, run platform.Runner, bin string) (s
 	if err != nil || code != 0 || len(out) == 0 {
 		return "", "", ""
 	}
-	_, flavor := ParseCoreVersion(out)
+	version, flavor := ParseCoreVersion(out)
 	s := strings.ToLower(string(out))
 	smart := "no"
 	if strings.Contains(s, "smart") || strings.Contains(s, "oix") {
 		smart = "yes"
 	}
-	m := reCoreVersion.FindStringSubmatch(string(out))
-	if m == nil {
-		return "", smart, flavor
-	}
-	return "v" + m[1] + "." + m[2] + "." + m[3], smart, flavor
+	// Share the exact canonical release check with the environment report.
+	return version, smart, flavor
 }
 
 // uciSmart reads (never writes) whether OpenClash enables Smart.

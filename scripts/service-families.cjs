@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // node scripts/service-families.cjs path/to/geosite.dat [--stdout|--write]
 // Compare selected public domains locally without changing ownership:
-// node scripts/service-families.cjs old.dat --domain-diff catalog.txt new.dat telegram openai
+// node scripts/service-families.cjs old.dat --domain-diff catalog.txt new.dat [--out delta.json] telegram openai
 // MetaCubeX/meta-rules-dat release/geosite.dat (protobuf GeoSiteList).
 // The release input is pinned in scripts/service-families.lock.json.
 // Domain MRS contains full names and suffixes. Never transfer ownership
@@ -76,9 +76,11 @@ const { services, ads } = parseCatalog(b);
 // Offline comparison of two public GeoSite snapshots. Only selected services
 // and bounded examples are exported. Never change the ownership tables here.
 if (process.argv[3] === '--domain-diff') {
-  const ids = [...new Set(process.argv.slice(6))].sort();
-  if (!ids.length || ids.length > 32 || ids.some(id => !names.has(id)))
-    throw Error('choose 1 to 32 catalog services');
+  const file = process.argv[6] === '--out' ? process.argv[7] : null;
+  const ids = process.argv.slice(file ? 8 : 6).sort();
+  if (!ids.length || ids.length > 32 || ids.some(id => !names.has(id) || id.length > 96) ||
+      ids.length !== new Set(ids).size)
+    throw Error('choose 1 to 32 distinct catalog services');
   const next = source(process.argv[5]);
   const other = parseCatalog(next).services;
   function diff(a, b) {
@@ -95,7 +97,22 @@ if (process.argv[3] === '--domain-diff') {
   const changes = ids.map(id => ({
     id, added: diff(other.get(id), services.get(id)), removed: diff(services.get(id), other.get(id)),
   }));
-  process.stdout.write(JSON.stringify({ before: digest(b), after: digest(next), changes })+'\n');
+  const report = JSON.stringify({ version: 2, before: digest(b), after: digest(next), changes }) + '\n';
+  if (!file) process.stdout.write(report);
+  else {
+    // Only replace a previous domain report. A bad input must never clobber
+    // an unrelated JSON file, the catalog, or the last reviewed output.
+    if (!/\.json$/i.test(file)) throw Error('expected a .json report');
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat) {
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 262144) throw Error('invalid report path');
+      const old = fs.readFileSync(file, 'utf8');
+      if (old === report) return;
+      const prior = JSON.parse(old);
+      if (prior.version !== 2 || !Array.isArray(prior.changes)) throw Error('not a domain report');
+    }
+    fs.writeFileSync(file, report, { flag: stat ? 'w' : 'wx' });
+  }
   return;
 }
 function covers(domains, x) {

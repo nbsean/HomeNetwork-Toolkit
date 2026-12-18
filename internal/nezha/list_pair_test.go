@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -307,6 +308,7 @@ func TestNodeChangeOnlyReadsAffectedServer(t *testing.T) {
 			dir, panel := t.TempDir(), goodPanel(t)
 			initial := pull(t, dir, panel, 7, 8)
 			other, _ := initial.State.Find(8)
+			before, _ := initial.State.Find(7)
 			var mu sync.Mutex
 			count := map[string]int{}
 			call := func(ctx context.Context, url, tok string, body []byte) (platform.RPCReply, error) {
@@ -329,13 +331,21 @@ func TestNodeChangeOnlyReadsAffectedServer(t *testing.T) {
 						return pairTestFile(req.ID, `{"export_sha256":"empty",`+goodStatus[1:], ""), nil
 					}
 					if req.Params.Args.Path == StatusPath {
+						if action == "upgrade" {
+							status := `{"export_sha256":"` + before.Export.Digest + `",` + strings.Replace(goodStatus[1:], `"r1"`, `"jp1"`, 1)
+							return pairTestFile(req.ID, status, ""), nil
+						}
 						return pairTestFile(req.ID, goodStatus, ""), nil
 					}
 				}
 				return panel.call(ctx, url, tok, body)
 			}
 			s := DeploySpec{Req: nr(action, "name", "a1"), Pull: PullSpec{Etc: dir, URL: testURL, Token: testTok, Whitelist: []int{7, 8}, Call: call}}
-			result := s.nodesFinish(context.Background(), &deployer{})
+			d := &deployer{}
+			if action == "upgrade" {
+				d.out = "homenet-nodes: node jp1 upgraded 26.11.9\nhomenet-nodes: upgrade_summary upgraded=1 rolled_back=0 failed=0\n"
+			}
+			result := s.nodesFinish(context.Background(), d)
 			after, err := LoadState(dir)
 			if err != nil || result.Data["router_synced"] != true || count["fs.read"] != 2 || count["meta.whoami"] != 1 || count["server.list"] != 1 {
 				t.Fatal("missing check or unexpected result", count, err)
@@ -344,6 +354,14 @@ func TestNodeChangeOnlyReadsAffectedServer(t *testing.T) {
 			u, _ := after.Find(8)
 			if u.ExportFresh || u.LastOKAt != other.LastOKAt || u.LastPullAt != other.LastPullAt || u.Export == nil || !v.ExportFresh || (v.Export == nil) != (action == "remove") {
 				t.Fatal("cache freshness or deletion mismatch")
+			}
+			if action == "upgrade" {
+				checks := result.Data["upgrade_checks"].([]map[string]string)
+				if len(checks) != 1 || checks[0]["name"] != "jp1" || checks[0]["process"] != "running" {
+					t.Fatal("upgrade did not use the paired status")
+				}
+			} else if _, exists := result.Data["upgrade_checks"]; exists {
+				t.Fatal("unexpected upgrade verification")
 			}
 		})
 	}

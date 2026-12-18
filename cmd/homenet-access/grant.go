@@ -18,7 +18,8 @@ func revision(dev string, p profile, l link) string {
 	return sum(encode([]any{dev, p, l.Server, l.Gateway, l.Peers}))
 }
 func (u update) apply(p profile, l link) profile {
-	need(adapters[p.Kind] != nil && l.Server == p.Server && l.Peers[u.Peer] != "", "unknown peer")
+	driver(p.Kind)
+	need(l.Server != "" && l.Server == p.Server && l.Peers[u.Peer] != "", "unknown peer")
 	need(revision(u.Device, p, l) == u.Revision, "stale grant")
 	need(u.LAN != nil && len(u.LAN) <= 16, "invalid grant")
 	seen := map[string]bool{}

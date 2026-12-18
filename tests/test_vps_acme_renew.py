@@ -337,6 +337,75 @@ class TestAcmeRenew(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0)
         self.assertEqual((self._read(CRT_REL), self._read(KEY_REL)), old)
 
+    def test_real_loopback_handshake_after_renewal(self) -> None:
+        import socket
+        import ssl
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.assertEqual(self._issue("a", 10).returncode, 0)
+        self._pair("b", 80)
+        self._next("b")
+        self.assertEqual(self._acme("renew").returncode, 0)
+        # Leave the ACME client and service manager simulated. Use the actual
+        # openssl client with a loopback listener holding the newly issued pair.
+        os.unlink(os.path.join(self.bin, "openssl"))
+        self._clear("systemctl")
+        seen = []
+        server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server.load_cert_chain(os.path.join(self.root, CRT_REL), os.path.join(self.root, KEY_REL))
+        server.set_servername_callback(lambda _sock, name, _ctx: seen.append(name))
+        with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as pool:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(8)
+            port = listener.getsockname()[1]
+            path = os.path.join(self.root, "etc/homenet-nodes/nodes.json")
+            with open(path) as f:
+                state = json.load(f)
+            state["nodes"][0]["port"] = port
+            with open(path, "w") as f:
+                json.dump(state, f)
+
+            def serve():
+                with listener.accept()[0] as conn:
+                    conn.settimeout(5)
+                    with server.wrap_socket(conn, server_side=True) as secured:
+                        secured.recv(1)
+                        # Return close_notify even for clients closing on stdin EOF.
+                        try:
+                            secured.unwrap().close()
+                        except (ssl.SSLError, OSError):
+                            pass
+
+            done = pool.submit(serve)
+            env = dict(self._env(), FAKE_PORT=str(port))
+            res = subprocess.run(["sh", ACME, "verify"], env=env, capture_output=True, text=True, timeout=20)
+            done.result()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(seen, [WSTLS_HOST])
+        self.assertIn("no restart was needed", res.stdout)
+        self.assertNotIn("restart " + WS_UNIT, self._log("systemctl"))
+        self._no_secret(res)
+
+    def test_verify_rechecks_disk_pair_even_if_running_service_loaded_new_leaf(self) -> None:
+        self.assertEqual(self._issue("a", 10).returncode, 0)
+        old = (self._read(CRT_REL), self._read(KEY_REL))
+        self._sticky()
+        self._pair("b", 80)
+        self._next("b")
+        self.assertEqual(self._acme("renew").returncode, 0)
+        self._reread()
+        self._clear("systemctl")
+        with open(os.path.join(self.root, KEY_REL), "wb") as f:
+            f.write(old[1])
+        res = self._acme("verify")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual((self._read(CRT_REL), self._read(KEY_REL)), old)
+        self.assertEqual(self._state()["last_result"], "rolled_back")
+        self.assertEqual(self._log("systemctl").count("restart " + WS_UNIT), 1)
+        self.assertIn("previous pair restored", res.stderr)
+        self._no_secret(res)
+
     def test_verify_after_reload_passes_without_restart(self) -> None:
         self.assertEqual(self._issue("a", 10).returncode, 0)
         self._sticky()

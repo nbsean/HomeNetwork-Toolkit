@@ -29,7 +29,7 @@ curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetw
 # 1. 预演：确认解析出的版本、架构与下载清单
 sh install-openwrt.sh --dry-run
 
-# 2. 正式安装（可选：--version v4.8.0 / --proxy openclash / --no-luci）
+# 2. 正式安装（可选：--version v4.9.0 / --proxy openclash / --no-luci）
 # 若路由器直连 GitHub 不通且本机已运行 OpenClash，脚本会自动回退走本机代理端口（支持 UCI 认证）
 sh install-openwrt.sh
 ```
@@ -82,7 +82,20 @@ sh install-openwrt.sh
 
 首次安装只需 `sh install-openwrt.sh --version "$TAG" --offline /mnt/new "$NEW_SUM"`。已有配置的设备建议保留受保护升级流程。恢复集包含私密信息，请勿上传。
 
-如果启用过自定义出口组的快速恢复，旧版程序可能无法读取带有新字段的配置。回退时请一并恢复升级前相互匹配的程序、配置和凭据，另行保留升级后新增或修改的内容。不要直接用旧程序覆盖正在使用的新配置。
+备份和续装都会检查配置事务。系统已有配置锁且提供 `flock` 时，安装器仅在读取配置期间短暂持有与保存操作相同的锁。缺少该命令的设备仍会检查未完成的事务、文件身份、内容摘要及归档内的实际数据。若提示正在保存，请等保存完成后重试。若提示事务未完成，先通过 HomeNet 重新读取配置，确认自动恢复完成。不要手工删除锁或事务目录。
+
+#### 回退前只读检查
+
+用恢复目录的绝对路径和首次保存在设备外的摘要。独立备份使用 `Backup SHA256`，受保护升级使用 `Resume SHA256`。以下命令任选一条。
+
+```sh
+sh install-openwrt.sh --check-rollback "$BACKUP" "$BACKUP_SUM"
+sh install-openwrt.sh --check-rollback "$RECOVERY" "$RESUME_SUM"
+```
+
+检查全程离线，仅在临时目录写入核验数据。它会核对目录权限、清单、旧包及其架构、配置归档与当前设置，逐项显示程序版本是否一致。缺包、摘要不符、配置或凭据变化、事务未完成均会返回非零状态。成功只表示恢复材料通过这些检查，仍需人工核对依赖及版本兼容性。检查不会安装、降级、恢复文件或改变续装进度。
+
+旧版程序可能无法读取带有新字段的配置。例如，v4.7.0 不能读取自定义出口组的 `fast_recovery` 字段，即使值为 `false` 也会提示风险。回退前另外保存升级后新增或修改的内容，确保使用相互匹配的程序、配置和凭据。不要直接用旧程序覆盖正在使用的新配置。
 
 #### 安装后分项复核
 
@@ -100,7 +113,7 @@ sh install-openwrt.sh
 (
   set -eu
   ARCH=aarch64_cortex-a53
-  set -- "homenet_4.8.0-1_${ARCH}.ipk" homenet-web_4.8.0-1_all.ipk luci-app-homenet_4.8.0-1_all.ipk
+  set -- "homenet_4.9.0-1_${ARCH}.ipk" homenet-web_4.9.0-1_all.ipk luci-app-homenet_4.9.0-1_all.ipk
   for pkg do
     hash=$(awk -v name="$pkg" '$2 == name { n++; h=$1 } END { if (n != 1) exit 1; print h }' sha256sums)
     printf '%s  %s\n' "$hash" "$pkg" | sha256sum -c -

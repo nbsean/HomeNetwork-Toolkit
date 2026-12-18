@@ -22,7 +22,7 @@ type proxyStats struct {
 	Now     string
 	All     []string
 	History []struct {
-		Delay int
+		Delay *int
 		Time  string
 	}
 }
@@ -62,6 +62,7 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 	byName := map[string]health{}
 	groups := map[string]string{}
 	pools := map[string]bool{}
+	smart := map[string]bool{}
 	poolAt := map[string]int64{}
 	selected := map[string]string{}
 	for name, id := range idx.Nodes {
@@ -84,8 +85,10 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 			}
 		}
 		if count := len(a.History); count > 0 {
-			x.Delay = a.History[count-1].Delay
-			for j := count - 1; j >= 0 && a.History[j].Delay == 0; j-- {
+			if d := a.History[count-1].Delay; d != nil && *d > 0 && *d <= 65535 {
+				x.Delay = *d
+			}
+			for j := count - 1; j >= 0 && a.History[j].Delay != nil && *a.History[j].Delay == 0; j-- {
 				x.Failures++
 			}
 		}
@@ -100,7 +103,11 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 			continue
 		}
 		groups[id] = group
-		if a.Alive != nil && poolMatches(&idx, group, &a) {
+		matched := poolMatches(&idx, group, &a)
+		if matched && strings.EqualFold(a.Type, "smart") {
+			smart[id] = true
+		}
+		if a.Alive != nil && matched {
 			pools[id] = *a.Alive
 			if at := a.checkedAt(); at > 0 {
 				poolAt[id] = at
@@ -119,7 +126,7 @@ func ReviewHealth(idx compiler.ReviewIndex, b []byte) map[string]any {
 		}
 	}
 	pins, blocked, media := reviewTargets(&idx, body.Proxies)
-	return map[string]any{"pins": pins, "pool_health": pools, "pool_at": poolAt, "paths": pathSelections(idx, body.Proxies), "blocked": blocked, "per_pool": variants, "nodes": nodes, "selected": selected, "groups": groups, "media": media}
+	return map[string]any{"pins": pins, "smart_pools": smart, "pool_health": pools, "pool_at": poolAt, "paths": pathSelections(idx, body.Proxies), "blocked": blocked, "per_pool": variants, "nodes": nodes, "selected": selected, "groups": groups, "media": media}
 }
 
 // Only return the selected member if it is in both the declared path
@@ -268,12 +275,32 @@ func reviewTargets(idx *compiler.ReviewIndex, proxies map[string]proxyStats) (ma
 }
 
 func ReviewLive(idx compiler.ReviewIndex, q string, b []byte) map[string]any {
+	return reviewLive(&idx, q, b, time.Time{}, "", "")
+}
+
+// ServicePath never uses a previous request to the same host. The local
+// source socket and start instant must agree even on a failed handshake.
+func ServicePath(idx *compiler.ReviewIndex, b []byte, start time.Time, q, addr, port string) map[string]string {
+	if len(b) > 32<<10 || addr == "" || port == "" || port == "0" || start.IsZero() {
+		return nil
+	}
+	r := reviewLive(idx, q, b, start, addr, port)
+	if r["hits"] != 1 {
+		return nil
+	}
+	m, _ := r["match"].(map[string]string)
+	return m
+}
+func reviewLive(idx *compiler.ReviewIndex, q string, b []byte, start time.Time, addr, port string) map[string]any {
 	var body struct {
 		Connections []struct {
-			Metadata          struct{ Host, DestinationIP string }
-			Rule, RulePayload string
-			Chains            []string
-			Download          uint64
+			Metadata struct {
+				Host, DestinationIP, SourceIP, Network string
+				SourcePort                             json.RawMessage
+			}
+			Rule, RulePayload, Start string
+			Chains                   []string
+			Download                 uint64
 		}
 	}
 	if len(b) > 2<<20 || json.Unmarshal(b, &body) != nil || body.Connections == nil {
@@ -289,14 +316,23 @@ func ReviewLive(idx compiler.ReviewIndex, q string, b []byte) map[string]any {
 	var chosen match
 	mixed := false
 	for _, c := range body.Connections {
-		if c.Download == 0 || len(c.Chains) == 0 || (!strings.EqualFold(strings.TrimSuffix(c.Metadata.Host, "."), q) && c.Metadata.DestinationIP != q) {
+		if len(c.Chains) == 0 {
+			continue
+		}
+		if !start.IsZero() {
+			at, err := time.Parse(time.RFC3339Nano, c.Start)
+			if err != nil || at.Before(start) || at.After(time.Now()) || c.Metadata.Network != "tcp" ||
+				c.Metadata.SourceIP != addr || (string(c.Metadata.SourcePort) != port && string(c.Metadata.SourcePort) != strconv.Quote(port)) || !strings.EqualFold(c.Metadata.Host, q) {
+				continue
+			}
+		} else if c.Download == 0 || (!strings.EqualFold(strings.TrimSuffix(c.Metadata.Host, "."), q) && c.Metadata.DestinationIP != q) {
 			continue
 		}
 		count++
 		if mixed {
 			continue
 		}
-		m := match{path: redactedPath(&idx, c.Chains)}
+		m := match{path: redactedPath(idx, c.Chains)}
 		switch c.Rule {
 		case "Domain", "DomainSuffix", "DomainKeyword", "IPCIDR", "IPCIDR6", "RuleSet", "GeoIP", "GeoSite", "Match":
 			m.rule = c.Rule
