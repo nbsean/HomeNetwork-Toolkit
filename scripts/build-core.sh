@@ -44,4 +44,7 @@ case "$(go env GOVERSION)" in
   *) set -- -gcflags=all=-l -gcflags=runtime= ;;
 esac
 if [ -n "$version" ]; then ldflags="$ldflags -X main.version=$version"; fi
+if [ -n "${ACCESS_PACKAGE_PINS:-}" ]; then
+    ldflags="$ldflags -X github.com/nbsean/HomeNetwork-Toolkit/internal/surface.accessPins=$ACCESS_PACKAGE_PINS"
+fi
 exec go build -trimpath -buildvcs=false "$@" -ldflags="$ldflags" -o "$out" ./cmd/homenet

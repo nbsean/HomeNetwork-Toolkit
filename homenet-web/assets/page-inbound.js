@@ -467,9 +467,43 @@
           refresh.disabled = false;
           box.innerHTML = '<div class="notice amber">操作未确认，请刷新状态后再试。</div>';
         }
+        function missing(v) {
+          const errors = {
+            tailscale:'请先在路由器上安装系统 Tailscale。',
+            unsupported:'请使用匹配的正式版，或手动安装同版组件。',
+            existing:'存在旧组件或未完成的出口操作，请先检查安装状态。',
+            memory:'可用内存不足，请稍后重试。', space:'存储空间不足，请清理后重试。',
+            download:'无法下载安装包，请检查网络或稍后重试。',
+            checksum:'安装包校验失败，已停止安装。',
+            preflight:'安装预检未通过，请检查依赖和软件包管理器。',
+            package:'安装失败，请检查软件包状态。', verify:'安装结果未确认，请刷新状态。'
+          };
+          if (!v.install_version || !v.revision) {
+            box.textContent = v.install_error ? 'homenet-access · '+(errors[v.install_error]||tsState.unknown) : tsState.missing;
+            return;
+          }
+          box.innerHTML='<strong>未安装管理接口</strong><p>homenet-access '+esc(v.install_version)+' · '+esc(v.install_arch)+'</p>'+
+            '<p class="field-hint">从 GitHub 下载并校验同版组件。仅远程管理无需安装。不会发布出口或更改防火墙。</p>'+
+            '<button class="btn primary sm" id="tsInstall">一键安装管理接口</button>';
+          const install=$('tsInstall');
+          install.onclick=async()=>{
+            if(install.disabled || refresh.disabled) return;
+            install.disabled=refresh.disabled=true;
+            install.textContent='正在校验并安装…';
+            try {
+              const r=await H.api.mutate('access_manage',{request:{action:'install',confirm:true,revision:v.revision}});
+              if(!box.isConnected)return;
+              if(r.state==='installed'){
+                toast('管理接口已安装');
+                read();
+              }else draw(r);
+            } catch (_) {failed();}
+          };
+        }
         function draw(v) {
           if (!box.isConnected) return;
           refresh.disabled = false;
+          if (v.state === 'missing') return missing(v);
           if (v.state !== 'running') {
             box.textContent = tsState[v.state] || tsState.unknown;
             return;
