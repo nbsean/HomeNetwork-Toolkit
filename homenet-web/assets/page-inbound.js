@@ -456,9 +456,11 @@
       '<button class="btn" data-close>关闭</button><button class="btn" id="tsRefresh">刷新状态</button>',
       () => {
         const box = $('tsBody'), refresh = $('tsRefresh');
+        let watching=false;
         const read = (inspect=false) => {
           refresh.disabled = true;
-          box.textContent = '正在读取本机状态…';
+          if (!box.isConnected) return;
+          if (!watching) box.textContent = '正在读取本机状态…';
           H.api.query('access_manage', {request:{action:inspect===true?'inspect':'status'}}, {silent:true})
             .then(draw).catch(failed);
         };
@@ -471,9 +473,11 @@
           const errors = {
             tailscale:'请先在路由器上安装系统 Tailscale。',
             unsupported:'请使用匹配的正式版，或手动安装同版组件。',
+            version:'管理接口版本不匹配，请使用安装脚本加 --with-access 同步升级。',
             existing:'存在旧组件或未完成的出口操作，请先检查安装状态。',
             memory:'可用内存不足，请稍后重试。', space:'存储空间不足，请清理后重试。',
             download:'无法下载安装包，请检查网络或稍后重试。',
+            interrupted:'上次安装中断，请核对后重试。', busy:'设备忙，请稍后刷新。', conflict:'版本有变化，请刷新后重试。',
             checksum:'安装包校验失败，已停止安装。',
             preflight:'安装预检未通过，请检查依赖和软件包管理器。',
             package:'安装失败，请检查软件包状态。', verify:'安装结果未确认，请刷新状态。'
@@ -484,6 +488,7 @@
           }
           box.innerHTML='<strong>未安装管理接口</strong><p>homenet-access '+esc(v.install_version)+' · '+esc(v.install_arch)+'</p>'+
             '<p class="field-hint">从 GitHub 下载并校验同版组件。仅远程管理无需安装。不会发布出口或更改防火墙。</p>'+
+            (v.install_error?'<p class="notice amber">'+esc(errors[v.install_error]||tsState.unknown)+'</p>':'')+
             '<button class="btn primary sm" id="tsInstall">一键安装管理接口</button>';
           const install=$('tsInstall');
           install.onclick=async()=>{
@@ -502,10 +507,18 @@
         }
         function draw(v) {
           if (!box.isConnected) return;
-          refresh.disabled = false;
+          if(v.state==='installing'){
+            watching=refresh.disabled=true;
+            const stage={direct:'正在下载',proxy:'正在通过本机代理 下载',check:'正在校验',install:'正在安装',verify:'正在核对安装结果'};
+            box.textContent=(stage[v.stage]||'正在准备安装')+'… 关闭窗口后仍会继续。';
+            setTimeout(read,2000);
+            return;
+          }
+          if(watching && ['running','waiting','stopped','login','offline'].includes(v.state))toast('管理接口已安装');
+          watching=refresh.disabled=false;
           if (v.state === 'missing') return missing(v);
           if (v.state !== 'running') {
-            box.textContent = tsState[v.state] || tsState.unknown;
+            box.textContent = v.state === 'unknown' ? '管理接口已响应。' + tsState.unknown : (tsState[v.state] || tsState.unknown);
             return;
           }
           const on = v.advertised, warn = v.result === 'restored' ? '操作失败，已恢复原设置。' :

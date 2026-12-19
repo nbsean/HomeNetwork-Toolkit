@@ -4,7 +4,6 @@ package txn
 import (
 	"os"
 	"path/filepath"
-	"strconv"
 	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
@@ -33,8 +32,7 @@ func (e *Engine) trimOldParks(cutoff time.Time) {
 			return
 		}
 		remaining--
-		_, avail, ok := platform.LoadPaths().Meminfo()
-		if kb, err := strconv.Atoi(avail); !ok || err != nil || kb < 40*1024 {
+		if kb, ok := platform.AvailableKB(platform.MeminfoPath()); !ok || kb < 40*1024 {
 			budget = 0
 			return
 		}

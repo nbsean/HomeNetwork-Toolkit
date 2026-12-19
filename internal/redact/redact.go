@@ -8,35 +8,45 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 const Redacted = "[REDACTED]"
 
+// Short-lived RPCs that never emit a log or parse a sensitive field
+// need no redaction automata. Both entry points share one initialization.
 var (
+	rePrivateKey, reR2, reR3, reR4                         *regexp.Regexp
+	reR5gh, reR5pat, reR5auth, reUUID                      *regexp.Regexp
+	reNZP, reBearer, reScheme, reNZPAny, reBegin, reBearSp *regexp.Regexp
+)
+
+var prepareRules = sync.OnceFunc(func() {
 	rePrivateKey = regexp.MustCompile(`(?i)PRIVATE KEY`)
-	reR2         = regexp.MustCompile(`(?i)https?://[^\s"<>]+`)
-	reR3         = regexp.MustCompile(`(?i)(vless|vmess|trojan|ssr|ss|hysteria2|hysteria|tuic|anytls)://[^\s"<>]+`)
-	reR4         = regexp.MustCompile(`(?i)("?(?:secret|password|passwd|token|uuid|private[_-]key|controller_secret|short[_-]id|public[_-]key|psk|auth[_-]str|obfs[_-]password)"?\s*[:=]\s*)[^\s",}]*`)
-	reR5gh       = regexp.MustCompile(`(?i)gh[pousr]_[A-Za-z0-9]{20,}`)
-	reR5pat      = regexp.MustCompile(`(?i)github_pat_[A-Za-z0-9_]{20,}`)
-	reR5auth     = regexp.MustCompile(`(?i)authorization:\s*\S+.*`)
-	reUUID       = regexp.MustCompile(`[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}`)
+	reR2 = regexp.MustCompile(`(?i)https?://[^\s"<>]+`)
+	reR3 = regexp.MustCompile(`(?i)(vless|vmess|trojan|ssr|ss|hysteria2|hysteria|tuic|anytls)://[^\s"<>]+`)
+	reR4 = regexp.MustCompile(`(?i)("?(?:secret|password|passwd|token|uuid|private[_-]key|controller_secret|short[_-]id|public[_-]key|psk|auth[_-]str|obfs[_-]password)"?\s*[:=]\s*)[^\s",}]*`)
+	reR5gh = regexp.MustCompile(`(?i)gh[pousr]_[A-Za-z0-9]{20,}`)
+	reR5pat = regexp.MustCompile(`(?i)github_pat_[A-Za-z0-9_]{20,}`)
+	reR5auth = regexp.MustCompile(`(?i)authorization:\s*\S+.*`)
+	reUUID = regexp.MustCompile(`[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}`)
 	// v4 additions: panel access tokens and bare bearer credentials.
-	reNZP    = regexp.MustCompile(`nzp_[A-Za-z0-9_-]{8,}`)
+	reNZP = regexp.MustCompile(`nzp_[A-Za-z0-9_-]{8,}`)
 	reBearer = regexp.MustCompile(`(?i)bearer\s+\S+`)
 	// reScheme is the zero-sensitive gate: any URL or proxy URI scheme.
 	reScheme = regexp.MustCompile(`(?i)(https?|vless|vmess|trojan|ssr|ss|hysteria2|hysteria|tuic|anytls)://`)
 	// Bracket the final literal so the ELF string pool cannot join this
 	// expression to an adjacent word and resemble an actual token.
 	reNZPAny = regexp.MustCompile(`(?i)nzp[_]`)
-	reBegin  = regexp.MustCompile(`(?i)-----BEGIN`)
+	reBegin = regexp.MustCompile(`(?i)-----BEGIN`)
 	reBearSp = regexp.MustCompile(`(?i)bearer\s`)
-)
+})
 
 // Sensitive reports whether s carries anything that must never be stored in
 // a plain configuration document: a URL or proxy URI (R2/R3), a UUID (R6),
 // a panel token prefix, a PEM block or a bearer credential.
 func Sensitive(s string) bool {
+	prepareRules()
 	return reScheme.MatchString(s) || reR2.MatchString(s) || reR3.MatchString(s) ||
 		reUUID.MatchString(s) || reNZPAny.MatchString(s) || reBegin.MatchString(s) || reBearSp.MatchString(s)
 }
@@ -47,6 +57,7 @@ func Redact(s string) string {
 	if s == "" {
 		return s
 	}
+	prepareRules()
 	// R1: a private key block redacts the whole value.
 	if rePrivateKey.MatchString(s) {
 		return Redacted

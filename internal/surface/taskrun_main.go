@@ -62,6 +62,8 @@ func taskRunMain(args []string) int {
 // resolveTaskAction maps a task file's action label to its closure.
 func resolveTaskAction(action string, params map[string]string) (task.Action, bool) {
 	switch action {
+	case "access_install":
+		return accessInstallAction(params["revision"]), true
 	case "probe":
 		groups := probeGroups(params)
 		_, explicit := params["groups"]

@@ -33,9 +33,8 @@ func serviceTarget(key string) string {
 func traceMemory() bool { return traceLimit() == "" }
 
 func traceLimit() string {
-	_, free, ok := platform.LoadPaths().Meminfo()
-	kb, err := strconv.Atoi(free)
-	if !ok || err != nil {
+	kb, ok := platform.AvailableKB(platform.MeminfoPath())
+	if !ok {
 		return "unavailable"
 	}
 	if kb < 40*1024 {
@@ -50,14 +49,12 @@ func traceLimit() string {
 func serviceRequest(ctx context.Context, ep policy.Endpoints, key string, sample func() []byte, idx *compiler.ReviewIndex) map[string]any {
 	r := map[string]any{"http": 0, "phase": "unavailable"}
 	target := serviceTarget(key)
-	if target == "" || ep.MixedPort < 1 || ep.MixedPort > 65535 || ep.MixedConnectHost == "" {
+	if target == "" || !ep.HasMixed() {
 		return r
 	}
 	proxy := "http://" + ep.MixedConnectHost + ":" + strconv.Itoa(ep.MixedPort)
-	var auth []byte
-	if ep.ProxyAuth != "" {
-		auth = []byte(policy.CurlProxyUserLine(ep.ProxyAuth) + "\n")
-	}
+	auth := ep.ProxyConfig()
+	defer clear(auth)
 	args := []string{"-q", "-s", "-K", "-", "--noproxy", "", "--proxy", proxy, "--connect-timeout", "3", "--max-time", "5", "-o", "/dev/null", "-w", "%{http_code}|%{http_connect}|%{time_connect}|%{time_appconnect}|%{local_ip}|%{local_port}"}
 	if key == "netflix" {
 		args = append(args, "--max-filesize", "524288")

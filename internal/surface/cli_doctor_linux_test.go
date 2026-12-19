@@ -31,6 +31,8 @@ func assertDoctorNameservers(t *testing.T, out, label string) {
 		t.Fatalf("%s: read /etc/resolv.conf: %v", label, err)
 	}
 	var want []string
+	// Independent reference for the original POSIX whitespace policy.
+	nameserverRe := regexp.MustCompile("^[[:space:]]*nameserver")
 	for _, l := range textLines(string(raw)) {
 		if nameserverRe.MatchString(l) {
 			want = append(want, "  "+l)
@@ -209,8 +211,55 @@ func TestDoctorFirewallBranchesNoTools(t *testing.T) {
 	d := t.TempDir()
 	stub(t, d, "iptables", "printf -- '-P INPUT DROP\\n-A INPUT -p tcp --dport 7890 -j ACCEPT\\n-A X --dport 78901 -j ACCEPT\\n'\n")
 	o, e = run(d) // the stub is #!/bin/sh with builtins only
-	wantO := "[homenet] [防火墙] 检测到 fw3 / iptables，执行深度只读 WAN 侧端口 (9090|7890) 检测：\n  [policy] -P INPUT DROP\n    -A INPUT -p tcp --dport 7890 -j ACCEPT\n"
-	if o != wantO || e != "[homenet][WARN]   [WARN] 发现放行敏感端口 (9090|7890) 的 iptables 规则，请核实未对 WAN 放行：\n" {
+	if !strings.Contains(o, "-P INPUT DROP") || strings.Contains(o, "-A INPUT") || !strings.Contains(e, "WAN 链 0，LAN 链 0，其他 1") || !strings.Contains(o, "ip6tables 不可用") {
 		t.Fatalf("iptables: out=%q err=%q", o, e)
+	}
+}
+
+func TestDoctorListenEvidence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tcp")
+	if listenScope(path, 9090) != "未知" {
+		t.Fatal("unreadable")
+	}
+	for _, tc := range []struct{ row, want string }{
+		{"0: 00000000:2382 x 01", "未见监听"}, {"1: 0100007F:2382 x 0A", "回环"},
+		{"1: 00000000000000000000000000000000:2382 x 0A", "通配"},
+		{"1: 0200000A:2382 x 0A", "指定地址"},
+	} {
+		if e := os.WriteFile(path, []byte(tc.row), 0600); e != nil {
+			t.Fatal(e)
+		}
+		if got := listenScope(path, 9090); got != tc.want {
+			t.Fatal(got, tc)
+		}
+	}
+	for _, nft := range []bool{true, false} {
+		lines := []string{"-A zone_lan_input --dport 9090 -j ACCEPT", "-A zone_wan_input --dport 90901 -j ACCEPT", "-A zone_wan_input --dports 22,7880:7900 -j ACCEPT", `-A zone_wan_input --comment "dport 9090" -j ACCEPT`, "-A zone_wan_input ! --dport 9090 -j ACCEPT", "-A custom --dport 9090 -s PRIVATE_COMMENT -j ACCEPT"}
+		if nft {
+			lines = []string{"chain input_lan {", "tcp dport 9090 accept", "}", "chain input_wan {", "tcp dport 90901 accept", "tcp dport { 22, 7880-7900 } accept", `tcp dport 22 accept comment "dport 9090"`, "}", "tcp dport 9090 accept comment PRIVATE_COMMENT"}
+		}
+		var b bytes.Buffer
+		firewallEvidence(&cli{outW: &b, errW: &b}, "test", lines, "9090|7890", nft)
+		if !strings.Contains(b.String(), "WAN 链 1，LAN 链 1，其他 1") || strings.Contains(b.String(), "PRIVATE_COMMENT") {
+			t.Fatal(b.String())
+		}
+	}
+}
+
+func TestSocketTableDoesNotSuggestOccupiedPort(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "table")
+	if listenScope(path, 24443) != "未知" {
+		t.Fatal("missing table must stay unknown")
+	}
+	rows := "0: 00000000:5F7B 00000000:0000 01\n1: 0100007F:5F7C 00000000:0000 0A\n"
+	if err := os.WriteFile(path, []byte(rows), 0600); err != nil {
+		t.Fatal(err)
+	}
+	used := map[int]bool{}
+	if _, err := socketTable(path, 0, used); err != nil || !used[24443] || !used[24444] || len(used) != 2 {
+		t.Fatalf("used=%v err=%v", used, err)
+	}
+	if listenScope(path, 24443) != "未见监听" || listenScope(path, 24444) != "回环" {
+		t.Fatal("only TCP LISTEN rows count for doctor")
 	}
 }

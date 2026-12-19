@@ -59,10 +59,7 @@ func controllerEndpoints(cfg string) (policy.Endpoints, bool) {
 // Only the fixed connections/rules pair shares a curl process and one local
 // connection. Keep credentials on stdin and request status per response.
 func controllerRequest(ctx context.Context, ep *policy.Endpoints, path string, pair, unpin bool) []byte {
-	head := "\n"
-	if ep.Secret != "" {
-		head = "Authorization: Bearer " + ep.Secret + "\n"
-	}
+	head := ep.ControllerHeader()
 	host := ep.CtrlConnectHost
 	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
 		host = "[" + host + "]"

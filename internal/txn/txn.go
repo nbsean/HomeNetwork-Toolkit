@@ -184,6 +184,11 @@ func (e *Engine) acquireLock() bool {
 		e.Err("无法获取统一事务锁，已拒绝执行变更（锁文件: " + lockFile + "）")
 		return false
 	}
+	if platform.Upgrading() {
+		rel()
+		e.Err("系统升级中，请稍后重试")
+		return false
+	}
 	e.release = rel
 	e.tx.mu.Lock()
 	e.tx.lockHeld = true

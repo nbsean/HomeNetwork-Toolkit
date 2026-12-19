@@ -110,7 +110,7 @@ func extractF(toks []string) string {
 	return ""
 }
 
-func (e LocateEnv) abs(p string) string {
+func (e *LocateEnv) abs(p string) string {
 	if filepath.IsAbs(p) {
 		return p
 	}
@@ -137,7 +137,7 @@ func Locate(ctx context.Context, e LocateEnv, inApply bool, explicitCfg string) 
 }
 
 // fallbackExplicit ports try_fallback_explicit; ok=false means "no fallback".
-func (e LocateEnv) fallbackExplicit(inApply bool, explicitCfg string) (CoreIdentity, string, bool) {
+func (e *LocateEnv) fallbackExplicit(inApply bool, explicitCfg string) (CoreIdentity, string, bool) {
 	if inApply || !e.ProbeServiceSet || explicitCfg == "" {
 		return CoreIdentity{}, "", false
 	}
@@ -148,14 +148,14 @@ func (e LocateEnv) fallbackExplicit(inApply bool, explicitCfg string) (CoreIdent
 	return CoreIdentity{"mock_svc", "mock_svc", v}, "", true
 }
 
-func (e LocateEnv) withFallback(inApply bool, explicitCfg, errTok string) (CoreIdentity, string) {
+func (e *LocateEnv) withFallback(inApply bool, explicitCfg, errTok string) (CoreIdentity, string) {
 	if id, fe, ok := e.fallbackExplicit(inApply, explicitCfg); ok {
 		return id, fe
 	}
 	return CoreIdentity{}, errTok
 }
 
-func (e LocateEnv) locateFromProcCmd(ctx context.Context, inApply bool, explicitCfg string) (CoreIdentity, string) {
+func (e *LocateEnv) locateFromProcCmd(ctx context.Context, inApply bool, explicitCfg string) (CoreIdentity, string) {
 	out, _ := platform.RunShell(ctx, e.RuntimeProcCmd)
 	var cands []string
 	for _, raw := range strings.Split(string(out), "\n") {

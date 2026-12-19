@@ -6,7 +6,7 @@
 # - Downloads release IPKs + sha256sums and verifies every checksum before install
 # - Never passes --force-* flags to opkg
 # Usage:
-#   sh install-openwrt.sh [--version latest|v4.13.1] [--proxy URL | --offline DIR SHA256] [--no-luci] [--with-access] [--protect DIR [--previous DIR SHA256] [--prepare-only]] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
+#   sh install-openwrt.sh [--version latest|v4.14.0] [--proxy URL | --offline DIR SHA256] [--no-luci] [--with-access] [--protect DIR [--previous DIR SHA256] [--prepare-only]] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
 #   sh install-openwrt.sh --backup-only DIR [--previous DIR SHA256]
 #   sh install-openwrt.sh --check-rollback DIR SHA256
 set -eu
@@ -169,7 +169,7 @@ fi
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.13.1)" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.14.0)" >&2; exit 2; }
       TAG="$2"
       VERSION_SET=1
       shift 2
@@ -262,8 +262,13 @@ fi
 TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/homenet-install.XXXXXX")"
 chmod 700 "$TMPDIR"
 CURL_CFG=""
-cleanup() { rm -rf "$TMPDIR"; }
-trap cleanup EXIT INT TERM
+gate_owned=0
+cleanup() {
+  if [ "$gate_owned" = 1 ]; then rmdir "$run_dir/upgrade.guard" || :; fi
+  rm -rf "$TMPDIR"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 has_env_proxy() {
   [ -n "${https_proxy:-}${HTTPS_PROXY:-}${all_proxy:-}${ALL_PROXY:-}" ]
@@ -750,6 +755,33 @@ check_previous() (
 # entry (including an absent config.sha256) pins the absence of that file.
 CONFIG_FILES='etc/config/homenet_web etc/homenet/intent.json etc/homenet/secrets.yaml'
 cfg_dir=/etc/homenet
+run_dir=/var/run/homenet
+tx_dir=/root/openclash_backups
+
+# Publish the gate first. New tasks check it after acquiring their flock.
+# On older systems use the kernel's lock table if flock is unavailable.
+idle_file() (
+  [ ! -L "$1" ] || exit 1
+  [ -e "$1" ] || exit 0
+  [ -f "$1" ] || exit 1
+  if command -v flock >/dev/null 2>&1; then
+    exec 8<"$1"
+    flock -n 8
+  else
+    inode=$(ls -di "$1" | awk '{print $1}')
+    [ -n "$inode" ] && awk -v i="$inode" '$2=="FLOCK" && $6 ~ (":" i "$") {exit 1}' /proc/locks
+  fi
+)
+upgrade_gate() {
+  [ ! -L "$run_dir" ] || return 1
+   if [ ! -d "$run_dir" ]; then mkdir -m 700 "$run_dir" || return 1; fi
+   mkdir -m 700 "$run_dir/upgrade.guard" || return 1
+  gate_owned=1
+  idle_file "$run_dir/task.lock" && idle_file "$tx_dir/.homenet.lock" || return 1
+  for item in "$tx_dir/pending" "$tx_dir/tx-state.json"; do
+    [ ! -e "$item" ] && [ ! -L "$item" ] || return 1
+  done
+}
 
 # An inactive installation needs no login. An already managed exit must
 # retain its identity, forwarding plan and boot ownership across a resume.
@@ -1252,6 +1284,7 @@ if [ -n "$RESUME$OFFLINE" ]; then
     [ "$(installed_version "$name")" = "${VER}-1" ] || install=1
   done
 fi
+upgrade_gate || { echo 'ERROR: upgrade, task or transaction busy. No packages changed.' >&2; exit 1; }
 # Detect changes during download or preflight before any package write.
 check_access || { echo 'ERROR: Tailscale dependency or exit state changed. No packages changed.' >&2; exit 1; }
 with_config check_config ready || {
