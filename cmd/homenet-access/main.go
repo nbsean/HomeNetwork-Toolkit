@@ -1,449 +1,414 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Optional HomeNet interface control. No daemon and no protocol credentials.
+// Optional Tailscale exit node management. Go runs only on demand.
 package main
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 )
 
-var active = "/etc/homenet/access.json"
-var ram = "/var/run/homenet-access"
-var stamp = ram + "/signature"
-
-func load(path string, to any) {
-	b, e := platform.ReadRegularFile(path, 262144)
-	need(e == nil && len(b) < 262144 && json.Unmarshal(b, to) == nil, "invalid access policy")
+type request struct {
+	Action   string `json:"action"`
+	Revision string `json:"revision"`
+	Confirm  bool   `json:"confirm"`
 }
-func save(path, data string) {
-	need(platform.WritePrivateIfChanged(path, []byte(data)) == nil, "write failed")
-}
-func exists(path string) bool {
-	v, e := platform.RegularFileExists(path)
-	need(e == nil, "unsafe path")
-	return v
-}
-func bind(dev, lan, file string) (profile, link) {
-	l := observe(nil, false).device(dev, profile{Kind: defaultKind})
-	need(len(l.Peers) > 0, "no active peers")
-	p := profile{defaultKind, l.Server, iface(lan), map[string]grant{}}
-	var acl map[string][]string
-	load(file, &acl)
-	need(acl != nil, "invalid grants")
-	for host, nets := range acl {
-		need(l.Peers[host] != "" && len(nets) <= 16, "unknown peer or too many grants")
-		for _, n := range nets {
-			network(n)
-		}
-		p.Clients[host] = grant{Identity: l.Peers[host], LAN: nets}
-	}
-	return p, l
-}
-func access(p profile, l link, strict bool) view {
-	need(p.Server != "" && p.Server == l.Server, "interface changed")
-	v := view{Labels: map[string]string{}, Gateway: l.Gateway, Clients: map[string][]string{}}
-	for h, key := range l.Peers {
-		v.Clients[h] = []string{}
-		if g, ok := p.Clients[h]; ok && g.Identity == key {
-			if g.Label != "" {
-				v.Labels[h] = label(g.Label)
-			}
-			need(len(g.LAN) <= 16, "grant limit")
-			for _, n := range g.LAN {
-				network(n)
-				v.Clients[h] = append(v.Clients[h], n)
-			}
-		}
-	}
-	if strict {
-		for h, g := range p.Clients {
-			need(l.Peers[h] != "" && g.Identity == l.Peers[h], "identity changed")
-		}
-	}
-	return v
-}
-func attempt(fn func()) (err any) { defer func() { err = recover() }(); fn(); return nil }
-
-// One observation per call. A subsequent commit or recovery always collects
-// fresh state, including any changes since a preview.
-type observation struct {
-	core     core
-	err      any
-	links    map[string]link
-	owners   map[string]string
-	verified map[string]view // only after matching the live rule signature
+type view struct {
+	Pending    string            `json:"pending,omitempty"`
+	Protected  string            `json:"protection,omitempty"`
+	Checks     map[string]string `json:"checks,omitempty"`
+	active     int
+	id         string
+	Clients    []client `json:"clients,omitempty"`
+	Quality    *quality `json:"quality,omitempty"`
+	Recovery   string   `json:"recovery,omitempty"`
+	Incident   *event   `json:"incident,omitempty"`
+	Roam       *event   `json:"roam,omitempty"`
+	Guard      string   `json:"guard,omitempty"`
+	State      string   `json:"state"`
+	Reason     string   `json:"reason,omitempty"`
+	Advertised bool     `json:"advertised"`
+	Approved   bool     `json:"approved"`
+	Forward    bool     `json:"forward"`
+	Change     string   `json:"change,omitempty"`
+	path       route
+	Online     int    `json:"online"`
+	Direct     int    `json:"direct"`
+	Relay      int    `json:"relay"`
+	Revision   string `json:"revision,omitempty"`
+	Result     string `json:"result,omitempty"`
 }
 
-func observe(ps profiles, fw4 bool) *observation {
-	o := &observation{links: make(map[string]link)}
-	if len(ps) > 0 {
-		o.err = attempt(func() { o.core = inspect(fw4) })
+// Only decode fields needed locally. Never send peer details, preferences,
+// addresses, account identifiers or tool output to the browser.
+type status struct {
+	BackendState string
+	TailscaleIPs []string
+	Self         *struct {
+		ID             string
+		Relay          string
+		Online         bool
+		ExitNodeOption bool
 	}
-	return o
+	Peer map[string]peer
+}
+type peer struct {
+	Online, Active            bool
+	CurAddr, Relay, PeerRelay string
+	OS                        string
+	TailscaleIPs              []string
+	RxBytes, TxBytes          uint64
+}
+type preferences struct {
+	AdvertiseRoutes        []string
+	ExitNodeID, ExitNodeIP string
+}
+type host struct {
+	journal     string
+	run         func(...string) (string, bool)
+	file        func(string) string
+	connections func(string, string) []byte
 }
 
-func (o *observation) device(dev string, pr profile) link {
-	// The only shipping adapter already verifies ownership via wg show.
-	// Multiple drivers require a unique claim, also on restore after hotplug.
-	if len(adapters) > 1 {
-		if o.owners == nil {
-			o.owners = candidates()
-		}
-		need(pr.Kind != "" && o.owners[dev] == pr.Kind, "interface changed")
+const bootService = "/etc/init.d/homenet-access"
+
+func (h host) guard() string {
+	g, ok := h.run(bootService, "guard_state")
+	if ok && (g == "armed" || g == "available" || g == "conflict") {
+		return g
 	}
-	if l, ok := o.links[dev]; ok {
-		return l
-	}
-	l := driver(pr.Kind).discover(iface(dev))
-	l.validate()
-	o.links[dev] = l
-	return l
+	return "unsupported"
 }
 
-// During a reload there is no safe winner for a duplicate address or server.
-// Reserve all identities from one observation before emitting any rule so
-// that both links are isolated, independent of their names or map order.
-func (o *observation) conflicts(ps profiles) map[string]any {
-	if len(ps) < 2 || o.err != nil {
-		return nil
+func (h host) setGuard(on bool) bool {
+	action, want := "release", "available"
+	if on {
+		action, want = "arm", "armed"
 	}
-	faults := map[string]any{}
-	used := map[string]string{}
-	claim := func(key, dev string) {
-		if prev := used[key]; prev != "" {
-			faults[dev], faults[prev] = "interface overlap", "interface overlap"
-			return
-		}
-		used[key] = dev
-	}
-	for dev, pr := range ps {
-		if err := attempt(func() {
-			l := o.device(dev, pr)
-			claim(l.Gateway, dev)
-			claim(l.Server, dev)
-			for h := range l.Peers {
-				claim(h, dev)
-			}
-		}); err != nil {
-			faults[dev] = err
-		}
-	}
-	return faults
+	_, ok := h.run(bootService, action)
+	return ok && h.guard() == want
 }
 
-func (o *observation) compile(ps profiles, strict bool) (plan, map[string]view, any) {
-	p := plan{}
-	views := map[string]view{}
-	var fault any
-	if len(ps) == 0 {
-		return p, views, nil
+func local() host {
+	return host{
+		journal: "/etc/homenet/ts-exit-pending",
+		connections: func(port, secret string) []byte {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			b, _, code, err := platform.ExecRunner{}.Run(ctx, "curl", []string{
+				"-q", "-fsS", "--noproxy", "*", "--max-time", "2", "--max-filesize", "524288", "-H", "@-",
+				"http://127.0.0.1:" + port + "/connections",
+			}, []byte("Authorization: Bearer "+secret+"\n"))
+			if err != nil || code != 0 || len(b) > 524288 {
+				return nil
+			}
+			return b
+		},
+
+		file: func(path string) string { b, _ := os.ReadFile(path); return strings.TrimSpace(string(b)) },
+		run: func(args ...string) (string, bool) {
+			limit := 5 * time.Second
+			// A reload also runs firewall includes (notably OpenClash).
+			// Leave time for a second reload on rollback within the 45s RPC.
+			if len(args) == 2 && args[0] == "/etc/init.d/firewall" && args[1] == "reload" {
+				limit = 15 * time.Second
+			} else if len(args) == 2 && args[0] == bootService && args[1] == "verify" {
+				limit = 8 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), limit)
+			defer cancel()
+			b, stderr, rc, e := platform.ExecRunner{}.Run(ctx, args[0], args[1:], nil)
+			if len(args) > 1 && args[0] == "tailscale" && args[1] == "ping" && rc != 0 &&
+				(bytes.Contains(stderr, []byte("timed out")) || bytes.Contains(stderr, []byte("timeout waiting"))) {
+				return "timeout", false
+			}
+			return strings.TrimSpace(string(b)), e == nil && rc == 0
+		},
 	}
-	c := o.core
-	conflicts := o.conflicts(ps)
-	directories := map[string]map[string]string{}
-	for _, dev := range keys(ps) {
-		iface(dev)
-		pr := ps[dev]
-		err := attempt(func() {
-			if o.err != nil {
-				panic(o.err)
-			}
-			if conflicts[dev] != nil {
-				panic(conflicts[dev])
-			}
-			need(dev != iface(pr.LAN) && dev != c.Tun && pr.LAN != c.Tun && ps[pr.LAN].Kind == "", "interface conflict")
-			l := o.device(dev, pr)
-			v := access(pr, l, strict)
-			if hasPins(pr) {
-				if _, ok := directories[pr.LAN]; !ok {
-					var pins map[string]string
-					attempt(func() { pins = liveBindings(pr.LAN, savedPins(ps, pr.LAN)).Pins })
-					directories[pr.LAN] = pins
-				}
-				filterBindings(&v, pr, l, directories[pr.LAN])
-			}
-			for _, h := range keys(l.Peers) {
-				verifyRoute(dev, h, c)
-			}
-			p.attach(dev, pr.LAN, c, v, l.Outer)
-			v.Device = dev
-			v.Revision = revision(dev, pr, l)
-			views[dev] = v
-		})
-		if err != nil {
-			fault = err
-			p.block(dev)
-			views[dev] = view{Device: dev, Clients: map[string][]string{}}
-		}
-	}
-	return p, views, fault
 }
-func barrier(ps profiles) {
-	for _, chain := range []string{"input", "forward"} {
-		path := "/usr/share/nftables.d/chain-pre/" + chain
-		file := path + "/00-homenet-access.nft"
-		const header = "# homenet-access v1\n"
-		if exists(file) {
-			b, e := os.ReadFile(file)
-			need(e == nil && strings.HasPrefix(string(b), header), "foreign include")
+
+func (h host) clean() bool {
+	for _, pkg := range []string{"network", "firewall"} {
+		if out, ok := h.run("uci", "-q", "changes", pkg); !ok || out != "" {
+			return false
 		}
-		if len(ps) == 0 {
-			if exists(file) {
-				need(os.Remove(file) == nil, "remove include")
-			}
+	}
+	return true
+}
+
+func (h host) snapshot() view {
+	v := view{State: "unknown", Guard: h.guard()}
+	raw, ok := h.run("tailscale", "status", "--json")
+	var st status
+	if !ok || json.Unmarshal([]byte(raw), &st) != nil {
+		if v.Guard == "armed" {
+			v.State = "waiting"
+		}
+		return v
+	}
+	switch st.BackendState {
+	case "NeedsLogin", "NeedsMachineAuth":
+		v.State = "login"
+		return v
+	case "Stopped", "Starting":
+		v.State = "stopped"
+		return v
+	case "Running":
+	default:
+		return v
+	}
+	if st.Self == nil || st.Self.ID == "" {
+		return v
+	}
+	for _, p := range st.Peer {
+		if !p.Online {
 			continue
 		}
-		need(os.MkdirAll(path, 0755) == nil, "include directory")
-		text := header
-		for _, dev := range keys(ps) {
-			text += "iifname " + encode(iface(dev)) + " drop comment \"hnaccess:boot\"\n"
-			if chain == "forward" {
-				text += "oifname " + encode(dev) + " drop comment \"hnaccess:boot\"\n"
-			}
+		v.Online++
+		if !p.Active {
+			continue
 		}
-		save(file, text)
-	}
-}
-
-// The last fsynced access.json is authoritative, never a pending Web grant.
-// Keep a small durable marker only at the first/last interface boundary:
-// normal edits already have a boot policy and need only a RAM marker.
-func dirty() bool { return exists(active+".pending") || exists(ram+"/pending") }
-
-func unmark() {
-	for _, path := range []string{ram + "/pending", active + ".pending"} {
-		if exists(path) {
-			need(os.Remove(path) == nil, "recovery required")
+		v.active++
+		if _, e := netip.ParseAddrPort(p.CurAddr); e == nil && p.PeerRelay == "" {
+			v.Direct++
+		} else if p.PeerRelay != "" || p.Relay != "" {
+			v.Relay++
 		}
 	}
-}
-
-func beginChange(empty bool) {
-	path := ram + "/pending"
-	if empty || !exists(active) {
-		path = active + ".pending"
+	v.id = st.Self.ID
+	v.Clients = clients(st, h.file("/proc/sys/kernel/random/boot_id"))
+	v.Approved = st.Self.ExitNodeOption
+	raw, ok = h.run("tailscale", "debug", "prefs")
+	var pref preferences
+	if !ok || json.Unmarshal([]byte(raw), &pref) != nil || !strings.Contains(raw, `"AdvertiseRoutes"`) {
+		return v
 	}
-	save(path, "1\n")
-	// Wake the already enrolled supervisor *before* changing rules. Its
-	// restore command waits on our lock. A killed writer releases the lock,
-	// so rollback need not wait for the next 90-second periodic check.
-	if exists(ram + "/watching") {
-		run("/etc/init.d/homenet-access", "reload")
+	var v4, v6 bool
+	for _, r := range pref.AdvertiseRoutes {
+		v4 = v4 || r == "0.0.0.0/0"
+		v6 = v6 || r == "::/0"
 	}
-}
-
-func syncEdit(ps profiles, action, dev string, fw4 bool, expected link) string {
-	o := observe(ps, fw4)
-	live := o.device(dev, ps[dev])
-	need(revision(dev, ps[dev], expected) == revision(dev, ps[dev], live), "stale grant")
-	return o.sync(ps, action, dev, fw4)
-}
-
-func syncRules(ps profiles, action, target string, fw4 bool) string {
-	return observe(ps, fw4).sync(ps, action, target, fw4)
-}
-
-func (o *observation) sync(ps profiles, action, target string, fw4 bool) string {
-	change := action == "enable" || action == "disable" || action == "purge" || action == "grant" || action == "prune"
-	p, v, fault := o.compile(ps, action == "enable" || action == "plan")
-	if fault != nil && action != "restore" && action != "disable" && !(action == "gateway" && o.err == nil) && !((action == "grant" || action == "prune") && v[target].Gateway != "") {
-		panic(fault)
+	v.Advertised = v4 && v6
+	v.State = "running"
+	if !st.Self.Online {
+		v.State = "offline"
+		return v
 	}
+	v.Forward = h.forwarding()
+	if v4 != v6 {
+		v.Reason = "partial"
+		return v
+	}
+	v.path = h.inspect(st.TailscaleIPs, st.Self.ID)
+	if !h.clean() {
+		v.Reason = "config"
+		return v
+	}
+	switch {
+	case v.path.busy:
+		v.Reason = "config"
+		return v
+	case v.Advertised && v.path.owned:
+		v.Change = "remove"
+	case !v.Advertised && v.path.canAdd():
+		v.Change = "add"
+	}
+	switch {
+	case !v.Advertised && (pref.ExitNodeID != "" || pref.ExitNodeIP != ""):
+		v.Reason = "conflict"
+	case !v.Forward:
+		v.Reason = "forward"
+	case !v.path.live && v.Change != "add":
+		v.Reason = "firewall"
+	case !v.Advertised && v.Guard != "available" || v.Advertised && v.Guard != "armed":
+		v.Reason = "guard"
+	}
+	// A peer changing network does not invalidate the user's confirmation.
+	// Changes to the local identity, routes or forwarding plan do.
+	b, _ := json.Marshal([]any{st.Self.ID, pref, v.path.from, v.path.to, v.path.live, v.Change, v.Forward, v.Reason, v.Guard})
+	v.Revision = fmt.Sprintf("%x", sha256.Sum256(b))
+	return v
+}
 
-	if action == "plan" {
-		n := 0
-		for _, rs := range p {
-			n += len(rs)
+func (h host) forwarding() bool {
+	return h.file("/proc/sys/net/ipv4/ip_forward") == "1" && h.file("/proc/sys/net/ipv6/conf/all/forwarding") == "1"
+}
+
+func (h host) advertise(on bool) bool {
+	_, ok := h.run("tailscale", "set", fmt.Sprintf("--advertise-exit-node=%t", on))
+	return ok
+}
+
+func (h host) handle(q request, dir string) (view, string) {
+	if h.journal != "" {
+		return h.managed(q, dir)
+	}
+	return h.transition(q, dir, h.snapshot())
+}
+
+func (h host) transition(q request, dir string, v view) (view, string) {
+	if q.Action == "diagnose" {
+		return h.diagnose(q)
+	}
+	if q.Action == "status" {
+		if v.Guard == "armed" && v.Advertised {
+			history := readHistory()
+			v.Recovery, v.Incident, v.Roam = history.Last, history.Incident, history.Roam
 		}
-		return fmt.Sprintf("interfaces=%d rules=%d", len(ps), n)
+		return v, ""
 	}
-	if change {
-		need(len(encode(ps)) < 262144, "policy too large")
-		beginChange(len(ps) == 0)
+	if !q.Confirm || q.Revision == "" || (q.Action != "enable_exit" && q.Action != "disable_exit") {
+		return view{}, "invalid request"
 	}
-	s := readRules(fw4)
-	sig := s.signature(p)
-	fingerprint := func(h string) string { return sum(encode(ps) + encode(v) + h) }
-	prev, _ := os.ReadFile(stamp)
-	if sig == "" || fingerprint(sig) != string(prev) {
-		need(change || action == "restore", "access not verified")
-		// fw3 serializes one table at a time. A concurrent firewall
-		// reload can replace a table after iptables-restore succeeds.
-		// Retry from fresh snapshots, never reuse a stale deletion list.
-		for n := 0; ; n++ {
-			err := attempt(func() {
-				if n > 0 {
-					s = readRules(fw4)
+	if v.Revision != q.Revision {
+		return view{}, "stale view"
+	}
+	on := q.Action == "enable_exit"
+	if v.Advertised == on || on && v.Reason != "" {
+		return view{}, "not ready"
+	}
+	if h.journal != "" && !h.begin(v, on) {
+		return view{}, "journal"
+	}
+	// Only edit the single forwarding included in this preview. Never
+	// select an upstream exit, change login state or advertise subnets.
+	ok := true
+	changed := v.Change != ""
+	managed := v.Guard == "armed" || v.Guard == "conflict"
+	if on {
+		ok = h.setGuard(true)
+	}
+	if ok && on && changed {
+		ok = h.forward(v.path, true, dir)
+	}
+	if ok && on {
+		_, ok = h.run(bootService, "verify")
+	}
+	if ok && on {
+		_, ok = h.run(bootService, "start", "observe")
+		if ok {
+			_, ok = h.run(bootService, "confirm_observer")
+		}
+	}
+	sent := ok
+	if sent {
+		ok = h.advertise(on)
+	}
+	if ok && !on && changed {
+		ok = h.forward(v.path, false, dir)
+	}
+	if ok {
+		after := h.snapshot()
+		if after.id == v.id && after.Revision != "" && after.Advertised == on && (!on || after.Reason == "") && (!changed || after.path.owned == on) {
+			if !on && managed {
+				// Never restore automatic startup before the exit is withdrawn.
+				if !h.setGuard(false) {
+					after.Result = "check"
+					return after, ""
 				}
-				s.replace(p, fw4)
-				sig = readRules(fw4).signature(p)
-				if sig != "" && !fw4 && action == "restore" {
-					// A competing fw3 writer waiting for xtables can wake
-					// one second later. Only settle after an actual repair.
-					delay := 120 * time.Millisecond
-					if n == 0 {
-						delay = 1250 * time.Millisecond
-					}
-					time.Sleep(delay)
-					need(readRules(false).signature(p) == sig, "concurrent firewall reload")
+				after = h.snapshot()
+				if after.id != v.id || after.Advertised || after.Guard != "available" {
+					after.Result = "check"
+					return after, ""
 				}
-				need(sig != "", "rule verification failed")
-			})
-			if err == nil {
-				break
 			}
-			if fw4 || n >= 2 || action != "restore" {
-				panic(err)
-			}
-			time.Sleep(80 * time.Millisecond)
-		}
-		save(stamp, fingerprint(sig))
-	}
-	if fw4 && (change || action == "restore") {
-		barrier(ps)
-	}
-	if change {
-		if len(ps) == 0 {
-			if exists(active) {
-				need(os.Remove(active) == nil, "remove policy")
-				dir, err := os.Open(filepath.Dir(active))
-				need(err == nil, "policy directory")
-				err = dir.Sync()
-				need(dir.Close() == nil && err == nil, "policy sync")
-			}
-			os.Remove(stamp)
-		} else {
-			save(active, encode(ps))
+			after.Result = "applied"
+			return after, ""
 		}
 	}
-	if fault != nil && action == "restore" {
-		save(ram+"/waiting", "dependencies")
-		panic(fault)
+	current := h.snapshot()
+	if current.id != v.id {
+		return view{State: "unknown", Result: "check"}, ""
 	}
-	if action == "restore" || change {
-		if fault == nil {
-			unmark()
-			_ = os.Remove(ram + "/waiting")
-		}
+	restored := true
+	if on && sent {
+		restored = h.advertise(false)
 	}
-	if action == "check" {
-		o.verified = v
+	if changed && current.path.owned != v.path.owned {
+		restored = h.forward(v.path, !on, dir) && restored
 	}
-	if action == "gateway" {
-		if target != "" {
-			need(v[target].Gateway != "", "not managed")
-			return encode(v[target])
-		}
-		return encode(v)
+	if on && restored && (current.Guard == "armed" || current.Guard == "conflict") && v.Guard == "available" {
+		restored = h.setGuard(false)
 	}
-	return "OK"
+	if !on && restored && sent && (!managed || h.guard() == "armed") {
+		restored = h.advertise(true)
+	}
+	after := h.snapshot()
+	after.Result = "check"
+	if restored && after.Revision == v.Revision {
+		after.Result = "restored"
+	}
+	return after, ""
 }
-func execute(a []string) string {
-	need(len(a) > 0, "expected plan, enable, check, restore, gateway, disable or purge")
-	need(platform.EnsurePrivateDir(ram) == nil, "runtime directory")
+
+func execute() (view, string) {
+	if len(os.Args) != 2 || os.Args[1] != "manage" {
+		return view{}, "invalid request"
+	}
+	b, e := io.ReadAll(io.LimitReader(os.Stdin, 1025))
+	var q request
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if e != nil || len(b) > 1024 || d.Decode(&q) != nil || d.Decode(new(any)) != io.EOF {
+		return view{}, "invalid request"
+	}
+	const ram = accessRAM
+	if platform.EnsurePrivateDir(ram) != nil {
+		return view{}, "runtime directory"
+	}
+	// Manual inspection never changes routes. Don't hold the management
+	// lock for a sequence of network probes or starve recovery.
+	if q.Action == "diagnose" {
+		d, err := platform.TryLockFileNoFollow(ram + "/diagnose.lock")
+		if err != nil {
+			return view{}, "busy"
+		}
+		defer d.Close()
+		return local().diagnose(q)
+	}
 	lock, e := platform.TryLockFileNoFollow(ram + "/lock")
-	for i := 0; e == platform.ErrLocked && i < 40; i++ {
-		time.Sleep(50 * time.Millisecond)
-		lock, e = platform.TryLockFileNoFollow(ram + "/lock")
+	if e != nil {
+		return view{}, "busy"
 	}
-	need(e == nil, "access busy")
 	defer lock.Close()
-	ps := profiles{}
-	if exists(active) {
-		load(active, &ps)
-		need(ps != nil && len(ps) <= 16, "invalid policy")
+	dir, e := os.MkdirTemp(ram, "uci-")
+	if e != nil {
+		return view{}, "runtime directory"
 	}
-	action := a[0]
-	if dirty() && action != "restore" && action != "purge" {
-		need(action == "enable" || action == "disable" || action == "grant", "recovery required")
-		syncRules(ps, "restore", "", platform.LookPath("fw4") != "")
+	defer os.RemoveAll(dir)
+	v, reason := local().handle(q, dir)
+	if reason == "" && v.Result == "applied" {
+		// Do not carry a volatile result into another publication.
+		_ = os.Remove(accessRAM + "/last")
+		_ = os.Remove(accessRAM + "/mobile")
 	}
-	old := copyProfiles(ps)
-	var expected link
-	dev := ""
-	if len(a) > 1 {
-		dev = iface(a[1])
-	}
-	switch action {
-	case "manage":
-		need(len(a) == 1, "invalid operation")
-		return manage(ps, platform.LookPath("fw4") != "")
-	case "grant":
-		need(len(a) == 1, "invalid grant")
-		raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4097))
-		need(err == nil && len(raw) <= 4096, "invalid grant")
-		var u update
-		need(json.Unmarshal(raw, &u) == nil, "invalid grant")
-		dev = iface(u.Device)
-		pr := ps[dev]
-		live := observe(nil, false).device(dev, pr)
-		expected = live
-		need(len(u.LAN) <= 16, "invalid grant")
-		var pins map[string]string
-		if len(u.Pins) > 0 || len(pr.Clients[u.Peer].Pins) > 0 && len(u.LAN) > 0 {
-			wanted := map[string]bool{}
-			for _, n := range u.LAN {
-				wanted[n] = true
-			}
-			pins = liveBindings(pr.LAN, wanted).Pins
-		}
-		ps[dev] = pinUpdate(u, pr, live, pins)
-	case "enable", "plan":
-		need(len(a) == 4, "expected WG device, LAN device and explicit access JSON")
-		driver(defaultKind).checkAttach(dev)
-		ps[dev], expected = bind(dev, a[2], a[3])
-		need(len(ps) <= 16, "interface limit")
-	case "disable":
-		need(len(a) == 2 && ps[dev].Kind != "", "unknown interface")
-		delete(ps, dev)
-	case "purge":
-		need(len(a) == 1, "unexpected arguments")
-		ps = profiles{}
-	case "restore", "check", "gateway":
-		need(len(a) == 1 || (action == "gateway" && len(a) == 2), "unexpected arguments")
-		if len(ps) == 0 && !dirty() {
-			need(action == "restore", "no active policy")
-			return "inactive"
-		}
-	default:
-		panic("invalid command")
-	}
-	fw4 := platform.LookPath("fw4") != ""
-	var result string
-	if err := attempt(func() {
-		if action == "grant" || action == "enable" {
-			result = syncEdit(ps, action, dev, fw4, expected)
-		} else {
-			result = syncRules(ps, action, dev, fw4)
-		}
-	}); err != nil {
-		if action == "grant" || action == "enable" || action == "disable" || action == "purge" {
-			// Restore from the last committed policy. Never read a Web draft.
-			if e := attempt(func() { syncRules(old, "restore", "", fw4) }); e != nil {
-				panic("recovery required")
-			}
-		}
-		panic(err)
-	}
-	return result
+	return v, reason
 }
 func main() {
-	defer func() {
-		if e := recover(); e != nil {
-			reason, ok := e.(string)
-			if !ok {
-				reason = "internal failure"
-			}
-			fmt.Fprintln(os.Stderr, "access:", reason)
+	if len(os.Args) == 2 && os.Args[1] == "roam" {
+		observeRoam(local())
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "recover" {
+		if !recoverTraffic(local()) {
 			os.Exit(1)
 		}
-	}()
-	fmt.Println(execute(os.Args[1:]))
+		return
+	}
+	v, reason := execute()
+	if reason != "" {
+		fmt.Fprintln(os.Stderr, "access:", reason)
+		os.Exit(1)
+	}
+	b, _ := json.Marshal(v)
+	fmt.Println(string(b))
 }

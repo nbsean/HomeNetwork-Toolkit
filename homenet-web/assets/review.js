@@ -294,10 +294,14 @@
           if(count(key)&&key>0){parts.push(label+' +'+key+' s');timing=true;}
         };
         const stage=h.observed_after?.[id];
+        if(h.traffic && !limit && !ev.retry && !stage?.dns)parts.push('切换后 DNS 未确认');
+        if(h.traffic && !limit && h.traffic[id]==='old')parts.push('仍待新连接回包');
+        if(ev.retry&&!b)parts.push(signals.dns);
         age(stage?.dns,'加密 DNS');
         age(stage?.tcp,front?'前置连接':'业务连接');
         if(front){
           const landed=h.observed_after?.['landing:'+id];
+          if(!limit&&flow&&traffic[h.traffic?.['landing:'+id]])parts.push('落地 · '+traffic[h.traffic['landing:'+id]]);
           age(landed?.dns,'落地 DNS');
           age(landed?.tcp,'落地连接');
         }
@@ -367,7 +371,7 @@
       if(!root.isConnected)return;
       await H.loadVPS?.();
       if(!root.isConnected)return;
-      const fetchPart=k=>k==='access_manage'&&info.access_missing?null:H.api.query(k,k==='access_manage'?{request:{action:'list'}}:{},{silent:true}).catch(e=>k==='access_manage'&&e?.code==='E_BUSY'?{busy:true}:null);
+      const fetchPart=k=>k==='access_manage'&&info.access_missing?null:H.api.query(k,k==='access_manage'?{request:{action:'status'}}:{},{silent:true}).catch(e=>k==='access_manage'&&e?.code==='E_BUSY'?{busy:true}:null);
       const low=st.mem_free_mib==null||st.mem_free_mib<80;
       const info=await H.api.review(H.hasCap('recovery_traffic')?'recovery:':'').catch(e=>({busy:e?.code==='E_BUSY'}));
       if(!root.isConnected)return;
@@ -378,13 +382,14 @@
           parts.push(await fetchPart(k));
         }
       }else parts.push(...await Promise.all(['audit_v4','sub_status','access_manage'].map(fetchPart)));
-      const [au,sub,wg]=parts;
+      const [au,sub,ts]=parts;
       if(!root.isConnected)return;
       const h=info.health,d=S.saved,subs=sub?.available&&!sub.incomplete?.length?sub.subs:null;
       const audit=!au||au.error?null:au.pass;
-      const access=info.access_missing?'未安装接管组件':wg?.busy?'路由器忙':!wg?.managed?'读取失败':wg.waiting?'等待接管':String(Object.keys(wg.managed).length||'未接管');
+      const access=info.access_missing || ts?.state==='missing' ? '未安装接入组件' : ts?.busy ? '路由器忙' :
+        ts?.state!=='running' ? '未确认在线' : ts.reason ? '需核对' : !ts.advertised ? '在线' : ts.approved ? '出口已获批准' : '已发布，待批准';
       const online=subs&&H.subOnline({alive:subs.reduce((a,s)=>a+s.alive,0),unknown:subs.some(s=>s.unknown)});
-      const lines=[['运行状态',health(st.running)],['路由器内存',st.mem_free_mib==null?'未知':st.mem_free_mib+' MiB'],['安全审计',health(audit)],['服务器在线',S.nezha?.vps?.length?S.nezha.vps.filter(v=>v.status==='online').length+' / '+S.nezha.vps.length:'—'],['上游订阅',subs?online+' / '+subs.reduce((a,s)=>a+s.nodes,0):'未知'],['回连接管接口',access]];
+      const lines=[['运行状态',health(st.running)],['路由器内存',st.mem_free_mib==null?'未知':st.mem_free_mib+' MiB'],['安全审计',health(audit)],['服务器在线',S.nezha?.vps?.length?S.nezha.vps.filter(v=>v.status==='online').length+' / '+S.nezha.vps.length:'—'],['上游订阅',subs?online+' / '+subs.reduce((a,s)=>a+s.nodes,0):'未知'],['Tailscale',access]];
       const report={running:st.running,freeMiB:st.mem_free_mib,audit,subscriptions:subs?.length,pools:d.self_pools.length,nodes:d.self_nodes.length,down:h?.nodes&&!H.healthHint(h)?Object.values(h.nodes).filter(x=>x.alive===false&&x.failures>1).length:null};
       let html=renderRows(lines)+historyCache(info.sub_cache)+(info.busy?row('快速恢复','任务忙，请稍后复查'):recovery(h,d));
       if(!h?.recovery_state||h.recovery_state==='applied')html+=H.switchHistory(h);

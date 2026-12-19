@@ -19,7 +19,7 @@ sed -e 's|/etc/init.d/homenet-media|"$FIXTURE/root/etc/init.d/homenet-media"|g' 
     -e 's|"/\$file"|"$FIXTURE/root/$file"|g' \
     -e 's|(cd / && sha256sum|(cd "$FIXTURE/root" \&\& sha256sum|g' \
     -e 's|-C / "\$@"|-C "$FIXTURE/root" "$@"|' \
-    -e 's|-s /etc/homenet/access.json|-s "$FIXTURE/root/etc/homenet/access.json"|' \
+    -e 's|/usr/bin/homenet-access manage|"$FIXTURE/mock-access" manage|' \
     -e 's|/proc/meminfo|"$FIXTURE/meminfo"|' \
     -e 's|^  sleep 2$|  :|' \
     -e '/^record_phase checking-files$/a\
@@ -35,6 +35,8 @@ ln -s /usr/bin/homenet "$work/data/usr/libexec/rpcd/homenet"
 echo default > "$work/data/etc/config/homenet_web"
 unset https_proxy HTTPS_PROXY all_proxy ALL_PROXY http_proxy HTTP_PROXY
 export PATH="$work/bin:$PATH"
+printf '#!/bin/sh\nexit 1\n' > "$work/bin/tailscale"
+chmod 755 "$work/bin/tailscale"
 if [ -n "${BUSYBOX:-}" ]; then
   for app in sh tr sed awk grep sha256sum; do ln -s "$BUSYBOX" "$work/bin/$app"; done
 fi
@@ -44,7 +46,7 @@ for name in homenet_9.8.7-1_x86_64 homenet-web_9.8.7-1_all luci-app-homenet_9.8.
   case "$file" in
     homenet-web) echo 'Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 4.0.0)' >> "$work/control" ;;
     luci-app-homenet) echo 'Depends: luci-base, rpcd, homenet (>= 4.0.0)' >> "$work/control" ;;
-    homenet-access) echo 'Depends: wireguard-tools, ip-full' >> "$work/control" ;;
+    homenet-access) echo 'Depends: tailscale' >> "$work/control" ;;
   esac
   tar -czf "$work/control.tar.gz" -C "$work" ./control
   echo "$name" > "$work/data/usr/$file"
@@ -92,7 +94,8 @@ case "$1" in
     [ "$MODE" != blocked ] ;;
   status)
     case "$2" in
-      luci-base|uhttpd|uhttpd-mod-ubus|rpcd|wireguard-tools|ip-full)
+      luci-base|uhttpd|uhttpd-mod-ubus|rpcd|tailscale)
+        if [ "$MODE:$2" = missing_ts:tailscale ]; then exit 0; fi
         if [ "$MODE:$2" != offline_dep:rpcd ]; then echo 'Status: install user installed'; fi
         exit 0 ;;
     esac
@@ -104,6 +107,10 @@ case "$1" in
       exit 0
     fi
     case "$MODE" in
+      legacy_access) if [ "$2" = homenet-access ]; then echo 'Version: 4.12.0-1';echo 'Status: install user installed';echo 'Depends: wireguard-tools, ip-full';fi ;;
+      duplicate_versions) echo 'Version: 9.8.6-1'; echo 'Version: 9.8.5-1' ;;
+      missing_version) echo 'Status: install user installed' ;;
+      malformed_version) echo 'Version: 9.8.6-1 truncated' ;;
       core_only) if [ "$2" = homenet ]; then echo 'Version: 9.8.6-1'; echo 'Status: install user installed'; fi ;;
       newer) echo 'Version: 9.8.7-2' ;;
       upgrade) echo 'Version: 9.8.6-1'; echo 'Status: install user installed' ;;
@@ -183,7 +190,7 @@ if [ "$MODE" = oldbad ];then case "$out" in */homenet-recovery.*/*.ipk) echo bro
 if [ "$MODE" = corrupt ] && [ "$name" = homenet-web_9.8.7-1_all.ipk ]; then echo broken >> "$out"; fi
 EOF
 chmod +x "$work/bin/"curl "$work/bin/"uci "$work/bin/"opkg
-for MODE in direct direct_retry fallback unavailable corrupt partial partial_timeout partial_fallback partial_offline manual environment access upgrade minimal blocked duplicate missing damaged local_ok local_hash local_bytes protected oldbad installfail same stale newer skipped badlink tight after_backup stop_files stop_services; do
+for MODE in missing_ts legacy_access duplicate_versions missing_version malformed_version pending_exit direct direct_retry fallback unavailable corrupt partial partial_timeout partial_fallback partial_offline manual environment access upgrade minimal blocked duplicate missing damaged local_ok local_hash local_bytes protected oldbad installfail same stale newer skipped badlink tight after_backup stop_files stop_services; do
   export MODE
   cp "$work"/data/usr/homenet* "$work/data/usr/luci-app-homenet" "$work/root/usr/"
   target=/usr/bin/homenet
@@ -201,7 +208,8 @@ for MODE in direct direct_retry fallback unavailable corrupt partial partial_tim
       if [ "$MODE" = local_bytes ];then echo changed >>"$work/$MODE/local/homenet_9.8.7-1_x86_64.ipk";fi
       sh "$installer" --protect "$work/$MODE" --previous "$work/$MODE/local" "${pin%% *}" ;;
     protected|oldbad|installfail|after_backup|stop_files|stop_services) mkdir "$work/$MODE"; sh "$installer" --protect "$work/$MODE" ;;
-    access|duplicate|missing|damaged) sh "$installer" --with-access ;;
+    pending_exit) touch "$work/root/etc/homenet/ts-exit-pending"; sh "$installer" --with-access ;;
+    missing_ts|access|duplicate|missing|damaged) sh "$installer" --with-access ;;
     minimal) sh "$installer" --no-luci --with-access ;;
     manual) sh "$installer" --proxy openclash ;;
     environment) HTTPS_PROXY=http://127.0.0.1:7890 sh "$installer" ;;
@@ -222,8 +230,13 @@ for MODE in direct direct_retry fallback unavailable corrupt partial partial_tim
         (cd "$work/$MODE"/homenet-recovery.* && sha256sum -c sha256sums >/dev/null)
       fi ;;
     same) [ "$status" = 0 ]; grep -qx installed "$work/events" ;;
-    stale|newer|badlink)
+    missing_ts|legacy_access|duplicate_versions|missing_version|malformed_version|pending_exit|stale|newer|badlink)
+      rm -f "$work/root/etc/homenet/ts-exit-pending"
       [ "$status" != 0 ]; if grep -qx installed "$work/events"; then exit 1; fi
+      case "$MODE" in
+        duplicate_versions|missing_version|malformed_version) grep -q 'ambiguous installed version' "$work/log" ;;
+        newer) grep -q 'version comparison failed .*opkg rc=' "$work/log" ;;
+      esac
       grep -q "No packages changed" "$work/log" ;;
     skipped)
       [ "$status" != 0 ]; grep -qx installed "$work/events"
@@ -584,7 +597,7 @@ ln -s "$work/absent" "$work/root/etc/config/homenet_web"
 refuse_offline "$@" --resume "$dir" "$pin"
 rm "$work/root/etc/config/homenet_web"
 echo customized > "$work/root/etc/config/homenet_web"
-for added in intent.json access.json secrets.yaml; do
+for added in intent.json secrets.yaml; do
   echo added > "$work/root/etc/homenet/$added"
   refuse_offline "$@" --resume "$dir" "$pin"
   grep -q 'configuration mismatch' "$work/log"
@@ -663,6 +676,44 @@ echo 'empty snapshot and interrupted Web package default checks passed'
 # finish the upgrade. Each selected component must actually be installed.
 : > "$work/events"
 MODE=offline_full
+(
+  # Only the opaque revision may be pinned. A withdrawn or changed exit
+  # must not silently become the new baseline when resuming installation.
+  : > "$cfg/ts-exit-boot"
+  cat >"$work/mock-access" <<'EOF'
+#!/bin/sh
+[ "$1" = manage ] || exit 1
+cat >/dev/null
+echo fixture
+EOF
+  chmod 700 "$work/mock-access"
+  mv "$work/bin/jsonfilter" "$work/bin/jsonfilter.saved"
+  cat > "$work/bin/jsonfilter" <<'EOF'
+#!/bin/sh
+case "$2" in
+  */access-status)
+    case "$4" in
+      '@.guard') echo armed ;;
+      '@.advertised') echo true ;;
+      '@.state') echo running ;;
+      '@.revision') printf '%064d\n' "$EXIT_INDEX" ;;
+    esac ;;
+  *) exec "$FIXTURE/bin/jsonfilter.saved" "$@" ;;
+esac
+EOF
+  chmod 700 "$work/bin/jsonfilter"
+  export EXIT_INDEX=1
+  sh "$installer" "$@" --protect "$work/prepare" --previous "$backup" "$backup_pin" --prepare-only > "$work/log" 2>&1
+  dir=$(sed -n 's/^Recovery directory: //p' "$work/log")
+  pin=$(sed -n 's/^Resume SHA256: //p' "$work/log")
+  export EXIT_INDEX=2
+  refuse_offline "$@" --resume "$dir" "$pin"
+  grep -q 'original exit state' "$work/log"
+  rm "$cfg/ts-exit-boot"
+  refuse_offline "$@" --resume "$dir" "$pin"
+  grep -q 'original exit state' "$work/log"
+  mv "$work/bin/jsonfilter.saved" "$work/bin/jsonfilter"
+)
 sh "$installer" "$@" --protect "$work/prepare" --previous "$backup" "$backup_pin" --prepare-only > "$work/log" 2>&1
 dir=$(sed -n 's/^Recovery directory: //p' "$work/log")
 pin=$(sed -n 's/^Resume SHA256: //p' "$work/log")

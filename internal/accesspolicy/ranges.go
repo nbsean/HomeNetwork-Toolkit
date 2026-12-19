@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Package accesspolicy defines the address boundaries shared by listener
-// validation, isolation rules and the optional interface manager.
+// validation and isolation rules.
 package accesspolicy
 
 import "net/netip"

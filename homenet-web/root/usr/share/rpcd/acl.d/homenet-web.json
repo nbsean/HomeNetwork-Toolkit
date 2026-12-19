@@ -52,7 +52,6 @@
 					"inbound_rotate",
 					"inbound_export",
 					"inbound_network",
-					"access_grant",
 					"access_manage",
 					"network_review",
 					"dns_reconnect",

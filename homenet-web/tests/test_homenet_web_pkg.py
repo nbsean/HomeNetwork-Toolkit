@@ -139,7 +139,7 @@ class TestHomenetWebPackage(unittest.TestCase):
     def test_makefile_contract(self) -> None:
         mk = _read(MAKEFILE)
         self.assertIn("PKG_NAME:=homenet-web", mk)
-        self.assertIn("PKG_VERSION:=4.12.0", mk)
+        self.assertIn("PKG_VERSION:=4.13.0", mk)
         self.assertIn("PKG_RELEASE:=1", mk)
         self.assertIn("PKG_LICENSE:=GPL-3.0-or-later", mk)
         self.assertIn("DEPENDS:=+uhttpd +uhttpd-mod-ubus +rpcd +homenet", mk)
@@ -251,8 +251,10 @@ class TestHomenetWebPackage(unittest.TestCase):
             self.assertEqual(set(entry[mode]) - {"ubus"}, set(extras.get(group, {})) - {"ubus"}, group)
         self.assertEqual(acl["homenet-web"]["read"]["ubus"]["session"], ["access", "destroy"])
         methods = [m for rule in spec["groups"].values() for m in rule["methods"]]
-        self.assertEqual(len(methods), 38)
-        self.assertEqual(len(set(methods)), 38)
+        self.assertNotIn("access_grant", methods)
+        self.assertIn("access_manage", methods)
+        self.assertEqual(len(methods), 37)
+        self.assertEqual(len(set(methods)), 37)
 
     # ---------------------------------------------------------------- UCI / init vs contracts/uci-homenet_web.json
     def test_uci_and_init_match_config_contract(self) -> None:
@@ -427,7 +429,7 @@ class TestHomenetWebPackage(unittest.TestCase):
                 out = os.path.join(base, sub)
                 proc = subprocess.run([sh, BUILD, out], capture_output=True, text=True, timeout=120, env=env)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                ipk = os.path.join(out, "homenet-web_4.12.0-1_all.ipk")
+                ipk = os.path.join(out, "homenet-web_4.13.0-1_all.ipk")
                 with open(ipk, "rb") as payload:
                     digests.append(payload.read())
             self.assertEqual(digests[0], digests[1], "IPK build is not reproducible")
@@ -442,7 +444,7 @@ class TestHomenetWebPackage(unittest.TestCase):
                 self.assertEqual(control.getmember("./postinst").mode & 0o777, 0o755)
                 self.assertEqual(control.getmember("./prerm").mode & 0o777, 0o755)
             self.assertIn("Package: homenet-web\n", ctl)
-            self.assertIn("Version: 4.12.0-1\n", ctl)
+            self.assertIn("Version: 4.13.0-1\n", ctl)
             self.assertIn("Depends: uhttpd, uhttpd-mod-ubus, rpcd, homenet (>= 4.0.0)\n", ctl)
             self.assertIn("Architecture: all\n", ctl)
             self.assertIn("License: GPL-3.0-or-later\n", ctl)

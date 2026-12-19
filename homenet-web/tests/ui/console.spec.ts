@@ -821,85 +821,134 @@ async function noSecretInPage(page: Page, needles: string[]) {
   }
 }
 
-test('Native WireGuard imports only the local single peer and never posts the profile', async ({page}) => {
-  await reset(page,{wgDemo:true});
-  const calls = homenetCalls(page);
-  await login(page,{hash:'#/inbound'});
-  await page.click('#btnWG');
-  const key = (v: number) => Buffer.alloc(32,v).toString('base64');
-  const raw = '[Interface]\nAddress = 10.2.3.2/32, fd00::2/128\nPrivateKey = '+key(6)+'\nMTU = 1360\nDNS = 10.2.3.1\n[Peer]\nPublicKey = '+key(9)+'\nPresharedKey = '+key(5)+'\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = [2001:db8::3]:51820\nPersistentKeepalive = 25';
-  const upload = (s: string) => page.locator('#wgFile').setInputFiles({name:'client.conf',mimeType:'text/plain',buffer:Buffer.from(s)});
-  for(const bad of [raw.replace(key(9),key(1)),raw.replace('0.0.0.0/0','10.2.3.0/24'),raw+'\n[Peer]',raw+'\nPostUp = false',raw.replace(':51820',':70000')]) {
-    await upload(bad);
-    await expect(page.locator('#wgError')).not.toBeEmpty();
-    await expect(page.locator('#wgFile')).toBeEnabled();
-  }
-  await upload(raw);
-  await expect(page.locator('#clientMode')).toHaveValue('smart');
-  await expect(page.locator('#clientFail')).toHaveValue('reject');
-  await page.selectOption('#clientMode','pick');
-  await page.locator('#clientServices [data-service="openai"]').first().check();
-  await expect(page.locator('#clientText')).toContainText('GEOSITE,openai,HomeNet-WG');
-  await noSecretInPage(page,[key(6),key(5)]);
-  const dl = page.waitForEvent('download');
-  await page.click('#btnDlYaml');
-  const data = require('node:fs').readFileSync(await (await dl).path(),'utf8');
-  const node = JSON.parse(data.split('\nproxies: ')[1])[0];
-  expect(node.type).toBe('wireguard');
-  expect(node.server).toBe('2001:db8::3');
-  expect(node['private-key']===key(6) && node['pre-shared-key']===key(5)).toBeTruthy();
-  expect(node['allowed-ips']).toEqual(['0.0.0.0/0','::/0']);
-  expect(node.dns).toEqual(['10.2.3.1']);
-  expect(node['persistent-keepalive']).toBe(25);
-  await page.click('#btnCloseExp');
-  await noSecretInPage(page,[key(6),key(5)]);
-  expect(calls.some(c=>JSON.stringify(c).includes(key(6)) || JSON.stringify(c).includes(key(5)))).toBe(false);
-  expect(calls.some(c=>['secret_batch','secret_set','intent_set','inbound_rotate','inbound_export'].includes(c.m))).toBe(false);
-});
-test('Static device selection binds a checked address; pruning requires confirmation',async ({page})=>{
-  await reset(page,{wgDemo:true,guard:true,pinDemo:true,stalePeers:true});
+test('Tailscale publishes and withdraws only after a fresh confirmation',async({page})=>{
+  await reset(page);
   await login(page,{hash:'#/inbound'});
   const calls=homenetCalls(page);
-  await page.click('#btnWG');
-  await page.click('#wgAccess');
-  await page.selectOption('#wgPeer','1');
-  await page.getByRole('checkbox',{name:/NAS/}).check();
-  await page.click('#wgSave');
-  await page.click('#wgSetup');
-  expect(calls.find(x=>x.m==='access_grant')?.p.pins).toEqual({'192.168.50.10/32':'pin-fixture'});
-  await page.click('#prunePeers');
-  expect(calls.filter(x=>x.p?.request?.action==='prune')).toHaveLength(0);
-  await page.click('#prunePeers');
-  await expect(page.locator('#wgFile')).toBeVisible();
-  expect(calls.find(x=>x.p?.request?.action==='prune')?.p.request.confirm).toBe(true);
+  await page.click('#btnTS');
+  await expect(page.locator('#tsBody')).toContainText('1 / 1');
+  await expect(page.locator('#tsBody')).toContainText('新增一条');
+  await expect(page.locator('#tsBody')).toContainText('远程管理也需等待');
+  await expect(page.locator('#tsApply')).toBeDisabled();
+  await page.check('#tsSure');
+  await page.click('#tsApply');
+  await expect(page.locator('#tsBody')).toContainText('已发布，待批准');
+  await expect(page.locator('#tsSure')).not.toBeChecked();
+  await page.check('#tsSure');
+  await page.click('#tsApply');
+  await expect(page.locator('#tsBody')).toContainText('未发布');
+  expect(calls.filter(c=>c.m==='access_manage'&&c.p.request.confirm).map(c=>c.p.request)).toEqual([
+    {action:'enable_exit',revision:'ts0',confirm:true},{action:'disable_exit',revision:'ts1',confirm:true}
+  ]);
+  expect(calls.some(c=>c.m==='intent_set'||c.m==='task_start_apply')).toBe(false);
 });
 
-for (const mode of ['all', 'changedPeer', 'legacyPage']) {
-  test('WG paged pruning checks the full revision before confirmation · '+mode, async ({page})=>{
-    await reset(page,{wgDemo:true,guard:true,manyStale:true,[mode]:true});
+test('Tailscale readiness uses local evidence only and withdraw can be finished',async({page})=>{
+  await reset(page,{tsPending:'withdraw',tsProtected:'dns'});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnTS');
+  await expect(page.locator('#tsBody')).toContainText('已暂停出口转发');
+  await page.click('#tsPrep summary');
+  await expect(page.locator('#tsPrep')).toContainText('本机 DNS');
+  await expect(page.locator('#tsPrep')).toContainText('需检查');
+  await expect(page.locator('#tsApply')).toBeDisabled();
+  await page.check('#tsSure');
+  await page.click('#tsApply');
+  await expect(page.locator('#tsApply')).toHaveText('发布为出口');
+  expect(calls.filter(x=>x.m==='access_manage').map(x=>x.p.request.action)).toEqual(['status','inspect','finish_exit']);
+});
+test('Tailscale quality is explicit and never changes the exit',async({page})=>{
+  await page.setViewportSize({width:375,height:730});
+  await reset(page,{tsOn:true,tsApproved:true});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnTS');
+  await page.click('#tsQuality summary');
+  expect(calls.some(c=>c.p?.request?.action==='diagnose')).toBe(false);
+  await page.click('#tsTest');
+  await expect(page.locator('#tsQuality')).toContainText('750 ms / 超时');
+  await expect(page.locator('#tsQuality')).toContainText('中继连接经代理');
+  await expect(page.locator('#tsQuality')).toContainText('6 / 0');
+  await expect(page.locator('#tsApply')).toBeDisabled();
+  await expect(page.locator('#tsTest')).toBeEnabled();
+  expect(await page.locator('#tsBody').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+  expect(calls.filter(c=>c.m==='access_manage'&&c.p.request.confirm).map(c=>c.p.request.action)).toEqual(['diagnose']);
+});
+
+test('Tailscale shows automatic recovery without re-testing on read',async({page})=>{
+  await reset(page,{tsOn:true,tsApproved:true,tsRecovery:'reconnected'});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnTS');
+  await expect(page.locator('#tsQuality')).toContainText('上次自动检查 · 重建中继后隧道复测通过');
+  await page.click('#tsRefresh');
+  await expect(page.locator('#tsQuality')).toContainText('重建中继后隧道复测通过');
+  expect(calls.filter(c=>c.m==='access_manage').every(c=>c.p.request.action==='status')).toBeTruthy();
+});
+
+test('Tailscale keeps the last incident and mobile path evidence separate',async({page})=>{
+  await page.setViewportSize({width:375,height:730});
+  await reset(page,{tsOn:true,tsApproved:true,tsRecovery:'answered',
+    tsIncident:{at:1797555200,elapsed_ms:22157,action:'rebuild',result:'reconnected',before:'relay',after:'relay'},
+    tsRoam:{at:1797555800,elapsed_ms:5911,action:'discover',result:'direct',before:'relay',after:'direct'}});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnTS');
+  await page.click('#tsRecent summary');
+  for (const s of ['连接持续重传','重建中继','22.2 s','手机网络变化','中继 → 直连','已确认双向直连','5.9 s']) {
+    await expect(page.locator('#tsRecent')).toContainText(s);
+  }
+  expect(calls.filter(c=>c.m==='access_manage').every(c=>c.p.request.action==='status')).toBeTruthy();
+  expect(await page.locator('#tsBody').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+});
+
+test('Tailscale shows the initial failure separately from a successful retry',async({page})=>{
+  await reset(page,{tsResumed:true});
+  await login(page,{hash:'#/inbound'});
+  await page.click('#btnTS');
+  await page.click('#tsQuality summary');
+  await page.click('#tsTest');
+  for (const text of ['超时 / 超时','未确认 → 中继','780 ms · 中继','隧道复测 · 384 ms','全机中继数据只发未收']) {
+    await expect(page.locator('#tsQuality')).toContainText(text);
+  }
+});
+
+test('Tailscale stale device selection restores controls without changing exit',async({page})=>{
+  await reset(page,{tsOn:true,tsApproved:true,tsQualityStale:true});
+  await login(page,{hash:'#/inbound'});
+  await page.click('#btnTS');
+  await page.click('#tsQuality summary');
+  await page.click('#tsTest');
+  await expect(page.locator('#tsQuality')).toContainText('请刷新设备状态');
+  for (const id of ['tsPeer','tsTest','tsRefresh','tsSure']) await expect(page.locator('#'+id)).toBeEnabled();
+  await expect(page.locator('#tsApply')).toBeDisabled();
+  await page.click('#tsRefresh');
+  await expect(page.locator('#tsBody')).toContainText('已获批准');
+});
+
+test('Tailscale stale confirmation can refresh and retry on mobile',async({page})=>{
+  await page.setViewportSize({width:375,height:730});
+  await reset(page,{tsStale:true});
+  await login(page,{hash:'#/inbound'});
+  await page.click('#btnTS');
+  await page.check('#tsSure');
+  await page.click('#tsApply');
+  await expect(page.locator('#tsBody')).toContainText('操作未确认');
+  await page.click('#tsRefresh');
+  await expect(page.locator('#tsApply')).toBeDisabled();
+  expect(await page.locator('#tsBody').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+});
+
+for(const [scenario,text] of [
+  [{tsReason:'firewall'},'隧道单独分区'],[{tsMissing:true},'homenet-access'],
+  [{tsOn:true,tsApproved:true},'已获批准']] as const){
+  test('Tailscale status '+text,async({page})=>{
+    await reset(page,scenario);
     await login(page,{hash:'#/inbound'});
-    const calls=homenetCalls(page);
-    await page.click('#btnWG');
-    await page.click('#wgSetup');
-    await expect(page.locator('#morePeers')).toContainText('16 / 17');
-    await expect(page.locator('#staleBox')).not.toContainText('Old #17');
-    await expect(page.locator('#prunePeers')).toHaveCount(0);
-    await page.click('#morePeers');
-    const prunes=()=>calls.filter(c=>c.p?.request?.action==='prune');
-    if(mode==='all'){
-      await expect(page.locator('#staleBox')).toContainText('Old #1');
-      await expect(page.locator('#staleBox')).toContainText('Old #17');
-      await page.click('#prunePeers');
-      expect(prunes()).toHaveLength(0);
-      await page.click('#prunePeers');
-      await expect(page.locator('#wgFile')).toBeVisible();
-      expect(prunes()).toHaveLength(1);
-      expect(prunes()[0].p.request).toMatchObject({confirm:true,revision:'v1',device:'wg_home'});
-    }else{
-      await expect(page.locator('#staleBox')).toContainText('失效授权读取失败');
-      await expect(page.locator('#prunePeers')).toHaveCount(0);
-      expect(prunes()).toHaveLength(0);
-    }
+    await page.click('#btnTS');
+    await expect(page.locator('#tsBody')).toContainText(text);
+    if(text!=='已获批准')await expect(page.locator('#tsApply')).toHaveCount(0);
   });
 }
 
@@ -922,6 +971,7 @@ test('Network recovery separates earlier streams from new traffic without a prob
   const calls=homenetCalls(page);
   await page.click('#networkHealth');
   await expect(page.locator('#networkReview')).toContainText('旧连接仍在接收，新连接已有收发');
+  await expect(page.locator('#networkReview')).toContainText('切换后 DNS 未确认');
   await expect(page.locator('#networkReview')).toContainText('UDP · IPv6 · 已有双向流量');
   await expect(page.locator('#networkReview')).toContainText('默认拒绝客户端 UDP/443');
   expect(calls.filter(x=>x.m==='network_review').map(x=>x.p.query)).toEqual(['recovery:']);
@@ -929,7 +979,7 @@ test('Network recovery separates earlier streams from new traffic without a prob
 });
 
 test('Network review separates saved policy, draft and returning connections without saving', async ({page})=>{
-  await reset(page, {wgDemo:true,guard:true,pendingHealth:true});
+  await reset(page, {pendingHealth:true});
   await login(page);
   const calls=homenetCalls(page);
   await page.click('#networkHealth');
@@ -976,156 +1026,6 @@ test('Preview lists unsaved changes and VPS naming uses local form data only',as
   await page.click('#suggestNode');
   await expect(page.locator('#mnF_name')).toHaveValue(/^[a-z]{2}_[a-z0-9]+_1$/);
   expect(calls.some(x=>x.m==='intent_set'||x.m==='task_start_vps_nodes')).toBe(false);
-});
-
-test('WG wizard needs confirmation and supports withdrawal without touching the router draft',async ({page})=>{
-  await reset(page,{wgDemo:true});
-  await login(page,{hash:'#/inbound'});
-  const calls=homenetCalls(page);
-  await page.click('#btnWG');
-  await page.click('#wgSetup');
-  await expect(page.locator('#wgPlan')).toContainText('预检通过');
-  await expect(page.locator('#wgDo')).toBeDisabled();
-  await page.check('#wgSure');
-  await page.click('#wgDo');
-  await expect(page.locator('#wgAccess')).toBeVisible();
-  await page.click('#wgSetup');
-  await expect(page.locator('#wgDo')).toHaveText('撤销接管');
-  await expect(page.locator('#wgDo')).toBeDisabled();
-  await page.check('#wgSure');
-  await page.click('#wgDo');
-  await expect(page.locator('#wgFile')).toBeVisible();
-  await expect(page.locator('#wgAccess')).toHaveCount(0);
-  expect(calls.filter(x=>x.m==='access_manage' && x.p.request.confirm).map(x=>x.p.request.action)).toEqual(['activate','withdraw']);
-  expect(calls.some(x=>x.m==='intent_set')).toBe(false);
-});
-test('WG wizard blocks shared firewall zones',async ({page})=>{
-  await reset(page,{wgDemo:true,zoneError:true});
-  await login(page,{hash:'#/inbound'});
-  await page.click('#btnWG');
-  await page.click('#wgSetup');
-  await expect(page.locator('#wgPlan')).toContainText('防火墙区域');
-  await expect(page.locator('#wgDo')).toBeDisabled();
-  await expect(page.locator('#wgSure')).toBeHidden();
-});
-for (const [key,fields,expectations] of [
-  ['hardware',{offload:'hardware',traffic:'bidirectional',authorization:'active',grants:1,paused:2},
-    ['硬件卸载','撤权后请复核已有连接','同一连接有收发','已核验 1 · 已暂停 2']],
-  ['software',{offload:'software',traffic:'sent',authorization:'none',grants:0,paused:0},
-    ['软件卸载','仅观察到发送','仅上网']],
-  ['replaced',{offload:'off',traffic:'unknown',exit:'unknown',authorization:'replaced'},
-    ['转发配置 · 已关闭','设备身份已变更','连接收发 · 未知']],
-  ['legacy',{},['转发配置 · 未知','内网授权 · 未知','连接收发 · 未知']],
-] as const) test('WG on-demand diagnostics '+key,async ({page})=>{
-  await page.setViewportSize({width:390,height:844});
-  await reset(page,{wgDemo:true,guard:true,wgDiagnostics:fields});
-  await login(page,{hash:'#/inbound'});
-  const calls=homenetCalls(page);
-  await page.click('#btnWG');
-  await page.click('#wgAccess');
-  const checks=()=>calls.filter(x=>x.m==='access_manage'&&x.p.request.action==='diagnose');
-  expect(checks()).toHaveLength(0);
-  await page.click('#wgProbe');
-  for (const label of expectations) await expect(page.locator('#wgHealth')).toContainText(label);
-  await expect(page.locator('#wgHealth')).toContainText('规则核验不代表端到端连通');
-  expect(await page.locator('#modalBody').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
-  await page.selectOption('#wgPeer','1');
-  await expect(page.locator('#wgHealth')).toBeEmpty();
-  expect(checks()).toHaveLength(1);
-  expect(calls.some(x=>x.m==='access_grant'||x.p?.request?.confirm)).toBe(false);
-});
-
-test('WG names, reservations and exit diagnostics remain scoped to a single device',async ({page})=>{
-  await page.setViewportSize({width:390,height:844});
-  await reset(page,{wgDemo:true,guard:true});
-  await login(page,{hash:'#/inbound'});
-  const calls=homenetCalls(page);
-  await page.click('#btnWG');
-  await page.click('#wgAccess');
-  await page.selectOption('#wgPeer','1');
-  await page.fill('#wgName','My Phone');
-  await page.click('#wgProbe');
-  await expect(page.locator('#wgHealth')).toContainText('直连');
-  await page.getByRole('checkbox',{name:/NAS/}).check();
-  await expect(page.locator('#wgNets')).toHaveValue('192.168.50.10/32');
-  await page.getByRole('checkbox',{name:/PC/}).check();
-  await page.getByRole('checkbox',{name:/PC/}).uncheck();
-  expect(await page.locator('#modalBody').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
-  await page.click('#wgSave');
-  await expect(page.locator('#wgFile')).toBeVisible();
-  expect(calls.find(x=>x.m==='access_grant')?.p).toEqual({device:'wg_home',peer:'10.2.3.3',revision:'v1',lan:['192.168.50.10/32'],label:'My Phone'});
-});
-test('Managed WG access edits exactly one peer and supports revocation', async ({page}) => {
-  await reset(page,{wgDemo:true,guard:true});
-  await login(page,{hash:'#/inbound'});
-  const calls=homenetCalls(page);
-  await page.click('#btnWG');
-  await page.click('#wgAccess');
-  await expect(page.locator('#wgSave')).toBeDisabled();
-  await page.selectOption('#wgPeer','1');
-  await expect(page.locator('#wgNets')).toHaveValue('');
-  await page.fill('#wgNets','bad');
-  await page.click('#wgSave');
-  await expect(page.locator('#grantMsg')).not.toBeEmpty();
-  await page.fill('#wgNets','192.168.2.10/32');
-  await page.click('#wgSave');
-  await page.click('#wgAccess');
-  await page.fill('#wgNets','');
-  await page.click('#wgSave');
-  await expect(page.locator('#wgAccess')).toBeVisible();
-  expect(calls.filter(x=>x.m==='access_grant').map(x=>x.p)).toEqual([
-    {device:'wg_home',peer:'10.2.3.3',revision:'v1',lan:['192.168.2.10/32']},
-    {device:'wg_home',peer:'10.2.3.2',revision:'v1',lan:[]}
-  ]);
-});
-test('A stale WG access editor cannot overwrite newer grants',async ({page})=>{
-  await reset(page,{wgDemo:true,guard:true,grantStale:true});
-  await login(page,{hash:'#/inbound'});
-  await page.click('#btnWG');
-  await page.click('#wgAccess');
-  await page.fill('#wgNets','');
-  await page.click('#wgSave');
-  await expect(page.locator('#grantMsg')).toContainText('已变化');
-  await expect(page.locator('#wgSave')).toBeDisabled();
-});
-test('Native WireGuard guarded peer uses only home DNS and preserves permitted LAN routes', async ({page}) => {
-  await reset(page, {wgDemo:true, guard:true});
-  await login(page,{hash:'#/inbound'});
-  await page.click('#btnWG');
-  const upload = (ip: string) => page.locator('#wgFile').setInputFiles({name:'client.conf', mimeType:'text/plain',
-    buffer: Buffer.from('[Interface]\nAddress = '+ip+'/32\nPrivateKey = '+Buffer.alloc(32,6).toString('base64')+
-      '\nDNS = 192.0.2.5\n[Peer]\nPublicKey = '+Buffer.alloc(32,9).toString('base64')+'\nAllowedIPs = 0.0.0.0/0\nEndpoint = home.example.invalid:51820')});
-  await upload('10.2.3.7');
-  await expect(page.locator('#wgError')).not.toBeEmpty();
-  await upload('10.2.3.3');
-  await page.selectOption('#clientMode','pick');
-  await expect(page.locator('#clientLan')).toHaveCount(0);
-  await page.click('#btnCloseExp');
-  await page.click('#btnWG');
-  await upload('10.2.3.2');
-  await expect(page.locator('#modalBody')).toContainText('DNS 跟随');
-  await page.selectOption('#clientMode','pick');
-  await page.check('#clientLan');
-  await page.selectOption('#clientFail','direct');
-  for(const mode of ['smart','all','pick']){
-    await page.selectOption('#clientMode',mode);
-    await expect(page.locator('#clientText')).toContainText('IP-CIDR,192.0.2.0/24,HomeNet-WG,no-resolve');
-  }
-  const download=page.waitForEvent('download');
-  await page.click('#btnDlYaml');
-  const text=require('node:fs').readFileSync(await (await download).path(),'utf8');
-  expect(text.includes('IP-CIDR,192.0.2.0/24,HomeNet-WG,no-resolve')).toBe(true);
-  const node=JSON.parse(text.split('\nproxies: ')[1])[0];
-  expect(node.dns).toEqual(['10.2.3.1','tcp://10.2.3.1:53']);
-  expect(node['remote-dns-resolve']).toBe(true);
-});
-test('Native WireGuard does not enable a missing server', async ({page}) => {
-  await reset(page);
-  await login(page,{hash:'#/inbound'});
-  await page.click('#btnWG');
-  await expect(page.locator('#wgStatus')).toContainText('未检测到已启用');
-  await expect(page.locator('#wgFile')).toHaveCount(0);
-  await expect(page.locator('#dirtyBarHost')).toBeEmpty();
 });
 
 test('Client export modes isolate service choices and fail closed by default', async ({page}) => {
@@ -3366,7 +3266,7 @@ test('v2.4.x inbound: empty listener list shows onboarding card with quick add b
     await page.click('#lnDelGo');
   }
   await expect(page.locator('#inboundEmpty')).toBeVisible();
-  await expect(page.locator('#inboundEmpty')).toContainText('尚无外部回连入口');
+  await expect(page.locator('#inboundEmpty')).toContainText('尚无协议入口');
   await expect(page.locator('#inboundEmpty')).toContainText('导出 / 扫码');
   await page.click('#btnAddLnEmpty');
   await expect(page.locator('#modalHost .modal-card')).toBeVisible();
@@ -3560,22 +3460,6 @@ test('service membership transfers between groups without changing failover', as
   const doc = await saveAndCapture(page);
   expect(doc.service_routes).toEqual({openai: 'pool:' + id});
   expect(doc.sensitive.ai.fail_closed).toBe(false);
-});
-
-test('Retry after a failed grant keeps the selected reservation pin',async ({page})=>{
-  await reset(page,{wgDemo:true,guard:true,pinDemo:true,retryGrant:true});
-  await login(page,{hash:'#/inbound'});
-  const calls=homenetCalls(page);
-  await page.click('#btnWG');
-  await page.click('#wgAccess');
-  await page.selectOption('#wgPeer','1');
-  await page.getByRole('checkbox',{name:/NAS/}).check();
-  await page.click('#wgSave');
-  await expect(page.locator('#grantMsg')).toContainText('未能确认授权');
-  await page.fill('#wgName','Tablet');
-  await page.click('#wgSave');
-  await expect.poll(()=>calls.filter(c=>c.m==='access_grant').length).toBe(2);
-  for(const c of calls.filter(c=>c.m==='access_grant'))expect(c.p.pins).toEqual({'192.168.50.10/32':'pin-fixture'});
 });
 
 test('Layered routing previews changes before opt-in and offers conflict choices',async ({page})=>{
@@ -4749,80 +4633,6 @@ test('Rule impact separates removed service references and both directions of do
   expect(await page.evaluate(()=>JSON.stringify((window as any).HomeNetUI.S.draft))).toBe(before);
 });
 
-test('WG suspended address stays suspended on rename and needs an explicit new selection',async({page})=>{
-  await reset(page,{wgDemo:true,guard:true,manyHosts:true,suspended:true,wgFault:true});
-  await page.setViewportSize({width:390,height:844});
-  await login(page,{hash:'#/inbound'});
-  const calls=homenetCalls(page);
-  await page.click('#btnWG');
-  await page.click('#wgAccess');
-  await page.selectOption('#wgPeer','1');
-  await expect(page.locator('#wgAlert')).toContainText('已暂停');
-  await page.fill('#wgFind','NAS');
-  await expect(page.locator('#wgHosts label:visible')).toHaveCount(1);
-  await page.click('#wgProbe');
-  await expect(page.locator('#wgHealth')).toContainText('请检查专用防火墙区域');
-  await page.fill('#wgName','My phone');
-  await expect(page.locator('#wgChange')).toContainText('更新名称');
-  expect(await page.locator('#modalBody').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
-  await page.click('#wgSave');
-  await page.click('#wgAccess');
-  expect(calls.filter(c=>c.m==='access_grant')[0].p.pins).toEqual({'192.168.50.10/32':'keep'});
-  await page.selectOption('#wgPeer','1');
-  await page.fill('#wgNets','192.168.50.10/32');
-  await page.click('#wgSave');
-  await expect(page.locator('#grantMsg')).toContainText('重新勾选');
-  await page.fill('#wgNets','');
-  await page.getByRole('checkbox',{name:/NAS/}).check();
-  await expect(page.locator('#wgChange')).toContainText('当前绑定');
-  await page.click('#wgSave');
-  await expect(page.locator('#wgFile')).toBeVisible();
-  expect(calls.filter(c=>c.m==='access_grant')[1].p.pins).toEqual({'192.168.50.10/32':'demo-pin'});
-});
-
-test('WG conflicts are local and stale clean-up failures return to a usable dialog',async({page})=>{
-  await reset(page,{wgDemo:true,guard:true,pinDemo:true,failHosts:true,stalePeers:true,failPrune:true});
-  await login(page,{hash:'#/inbound'});
-  const calls=homenetCalls(page);
-  await page.click('#btnWG');
-  await page.click('#wgAccess');
-  await page.click('#wgHosts button');
-  await page.selectOption('#wgPeer','1');
-  for(const [lan,part] of [['1.1.1.1/32','私网'],['192.168.50.10/24','私网'],['192.168.50.10/32\n192.168.50.10/32','重复'],['192.168.50.10/32\n192.168.50.0/24','覆盖']]){
-    await page.fill('#wgNets',lan);
-    await page.click('#wgSave');
-    await expect(page.locator('#grantMsg')).toContainText(part);
-    await expect(page.locator('#wgSave')).toBeEnabled();
-  }
-  expect(calls.filter(c=>c.m==='access_grant')).toHaveLength(0);
-  await page.click('#wgBack');
-  await page.click('#wgSetup');
-  await expect(page.locator('#staleBox')).toContainText('Old tablet');
-  await expect(page.locator('#staleBox')).toContainText('设备身份已更换');
-  await page.click('#prunePeers');
-  await page.click('#prunePeers');
-  await expect(page.locator('#staleBox')).toContainText('清理未确认');
-  await page.click('#wgReturn');
-  await expect(page.locator('#wgFile')).toBeVisible();
-});
-
-test('WG clearing suspended grants is a staged change and sending it is explicit', async ({page})=>{
-  await reset(page,{wgDemo:true,guard:true,manyHosts:true,suspended:true});
-  await login(page,{hash:'#/inbound'});
-  const calls=homenetCalls(page);
-  await page.click('#btnWG');
-  await page.click('#wgAccess');
-  await page.selectOption('#wgPeer','1');
-  await page.click('#wgClear');
-  await expect(page.locator('#wgChange')).toContainText('删除暂停记录');
-  await expect(page.locator('#wgSave')).toHaveText('撤销内网权限');
-  expect(calls.some(c=>c.m==='access_grant')).toBe(false);
-  await page.click('#wgSave');
-  await expect(page.locator('#wgFile')).toBeVisible();
-  expect(calls.find(c=>c.m==='access_grant')?.p).toEqual({device:'wg_home',peer:'10.2.3.3',revision:'v1',lan:[]});
-});
-
-// Independent lazy reads, stale responses and local-only relationship checks.
 test('Staged loading shows overview before optional reads and discards a delayed VPS result', async ({page})=>{
   await reset(page,{caps:true});
   const calls=homenetCalls(page);
@@ -4955,16 +4765,6 @@ test('Optional exit recovery preserves explicit fallback and reject choices', as
   const doc=await saveAndCapture(page);
   expect(doc.exit_groups[0]).toMatchObject({fast_recovery:true,fail_closed:false,members:['pool:p1']});
 });
-test('WG preflight shows an actionable reason without enabling apply',async ({page})=>{
-  await reset(page,{wgDemo:true,zoneError:true,zoneDetail:'inactive'});
-  await login(page,{hash:'#/inbound'});
-  await page.click('#btnWG');
-  await page.click('#wgSetup');
-  await expect(page.locator('#wgPlan')).toContainText('防火墙区域尚未生效');
-  await expect(page.locator('#wgDo')).toBeDisabled();
-  await expect(page.locator('#wgSure')).toBeHidden();
-});
-
 test('A delayed audit cannot save an old draft with the revision of a new intent', async ({page})=>{
   await reset(page,{pins:true});
   const sent=homenetCalls(page);
@@ -5014,7 +4814,7 @@ test('Manual TLS review separates single failures, optional access and a Smart s
   await page.click('#networkHealth');
   const box=page.locator('#networkReview');
   await expect(box).toContainText('单次失败，待复核');
-  await expect(box).toContainText('未安装接管组件');
+  await expect(box).toContainText('未安装接入组件');
   await expect(box).toContainText('Smart');
   await expect(box).toContainText('最近断流记录');
   expect(calls.some(x=>x.p?.query?.startsWith('service:'))).toBe(false);

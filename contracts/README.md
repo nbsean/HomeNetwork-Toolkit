@@ -25,8 +25,7 @@ This directory is the one place the clients (`luci-app-homenet`, `homenet-web`) 
 | `network_review` (admin) | On a recovery query, `health.observation_limit` may report `memory`, `table` or `unavailable`. It describes the current sample only. With `recovery_traffic`, the explicit `recovery:` query may include per-group `health.traffic` values `old`, `new` or `both`. The same optional response can include `health.observed_after` with `dns` and `tcp` seconds from an observed switch to the earliest visible bidirectional connection start. This does not measure application success. `sub_cache` reports logical `verified_bytes`, `parked_bytes`, `legacy_bytes`, `other_bytes`, `total_bytes` and `partial` without file or source names. A manual DNS check may identify `observed_member` and `current_member` on an independently verified named exit. That hint does not authorize reconnecting. Missing evidence is inconclusive. No traffic identifiers are returned. Local inspection by default. Empty query reports pool health and, with `media_exits`, redacted streaming group paths and the last detected exit changes in `health.switches` for the applied generation. The optional `sub_status` field `subs[].regions` maps each compiler region code to [online, total] counts from the current provider snapshot. Explicit dns_probe=true accepts a public domain only, sends an A lookup to the running core (use the query prefix `aaaa:` for an explicit AAAA lookup when `dns_aaaa` is advertised) and compares encrypted resolver counters. A cache hit or simultaneous activity may preclude attribution. A snapshot: prefix accepts a validated rollback snapshot basename for a read-only comparison. A domain or IP returns a bounded local prediction (preview), the estimate from the running controller's ordered rules (active), and returning connections (live). Missing data stays unknown. Partial estimates can differ from observed traffic. state (applied, pending, drift, unknown) checks saved inputs and the published file against the last applied manifest. stage (ready, stale, none) checks the pending generation. Neither flag implies that a running connection uses that generation. The health response includes recovery_state and, for applied inputs, a limited summary of retry eligibility and observed rejection times. These values do not prove client connectivity. No controller payloads or destinations returned. |
 | `media_unpin` (admin) | Requires confirm=true and one media group. Only removes a stale pin absent from the verified active candidates. Rechecks the controller before and after removal. |
 | `dns_reconnect` (admin) | Requires confirm=true. AI and HQ_IP allow closing fallback DoH transports after a verified return to a known landing pool. With `media_exits`, YOUTUBE, NETFLIX and STREAM also allow closing stale DoH transports when their fallback group has switched to another known exit or REJECT. The backend checks the selection twice and limits each operation to four connections. The local media monitor also checks configured streaming fallback groups independently of this RPC. It never automates AI or HQ_IP reconnection. No arbitrary connection IDs, application sessions, persistent changes or global cache flush. |
-| `access_manage` (admin) | On a failed check, optional `detail` values are `dedicated`, `exceptions`, `inactive`, `identity`, `overlap` and `no_peers`. Bounded request object. Supports list, preview, activate, withdraw, hosts, stale, prune and diagnose. Activation and withdrawal require confirmation and a fresh revision. The read-only diagnose response can include `offload` (hardware, software, off, unknown), `authorization` (active, paused, none, replaced, unknown) and `traffic` (bidirectional, sent, return, idle, unknown). Missing fields mean unknown. Traffic describes counters on visible connections. Offload describes configuration only. |
-| `access_grant` (admin) | Optional pins map selected /32 entries to opaque static reservation tokens. Optional label bound to peer identity. Updates one existing managed peer. Requires device, peer, revision from the verified inbound_network view and lan (up to 16 private IPv4 prefixes, empty to revoke). A stale view fails with E_CONFLICT. |
+| `access_manage` (admin) | Optional Tailscale control. Actions are status, diagnose, enable_exit and disable_exit. Writes require confirm=true and the current revision. Approval is separate from advertisement. Diagnostics use an opaque device selection and return redacted results. |
 | `secret_batch` (admin) | Validate 1–64 items in one request. Optional `initial` and `rotate` are mutually exclusive. Enforce the 64 KiB request limit. On recovery failure, stop with `E_RECOVERY_REQUIRED`. |
 | `acl-groups.json` | the allowed `homenet` methods in the read / diag / admin groups, per-package group names and package extras (homenet-web: `session` `access` / `destroy` in read; luci: `uci get` on `homenet_web` and `session.access`) |
 | `uci-homenet_web.json` | `/etc/config/homenet_web` `main`: `port` (default 8090, 1024–65535, reserved 80 / 443 / 9090) and `enabled` (default 1). The file is not called `config.json` because the repository's sensitive-filename guard refuses that name. |
@@ -39,21 +38,64 @@ The existing read-only `service_rules` inspection plan accepts `layered` and `co
 
 ## Optional access helper
 
-The core uses the local `homenet-access` executable. Management requests
-use `manage` with at most 1024 bytes of JSON on stdin. Per-client updates
-use `grant` with at most 4096 bytes. The helper verifies identity and
-revision under its lock. An interface grant takes effect independently
-of a routing draft or rollback. Browser-generated client profiles keep
-their own disconnect choice. Landing-pool fallback remains a separate
-router policy.
+The optional `homenet-access` executable accepts `manage` with up to 1024 bytes of
+JSON on stdin. The `tailscale_exit` capability indicates support for this RPC.
+The helper checks the current node, advertised routes, forwarding and firewall
+plan under a local lock. Exit advertisement is independent of listener drafts,
+client profiles and landing-pool policy. The router uses its existing Tailscale
+service. No authentication materials are accepted or returned by this API.
+The `guard` field reports `available`, `armed`, `conflict` or `unsupported`.
+While boot protection is armed and the daemon is unavailable, status reports
+`waiting`. A successful withdrawal restores the original Tailscale startup.
+Startup and publication require two consecutive OpenClash and DNS checks.
+Use `action=inspect` to request the additional local-only readiness checks.
+The optional `protection` field records a local routing or DNS pause or an
+incomplete guard. A confirmed change writes a private recovery intent before
+editing startup or forwarding. When `pending` is `cancel` or `withdraw`,
+submit `finish_exit` with explicit confirmation and the current revision
+to finish withdrawing. A blocked operation requires local review. No
+recovery action automatically re-advertises a withdrawn exit.
+For one-off diagnostics, select an online entry from `clients` in a fresh
+status reply. Send `action=diagnose`, `confirm=true` and that entry's
+boot-scoped token as `revision`. Arbitrary network targets are not accepted.
+The `quality` reply contains only observations and fixed result codes.
+`data_path` reports `direct`, `relay` or `unconfirmed` based on bidirectional
+traffic, independent of the discovery response. The diagnostic lock is
+separate from the lock for changes and recovery.
+Timing values are milliseconds, with -1 for a timeout and -2 for unavailable.
+`retry_ms` is present only after two tunnel timeouts and a discovery reply.
+`new_relay` and `relay_send_only` describe router-wide relay activity during
+the initial two probes, before discovery can change the path.
+DNS and DERP deltas cover the router, not a single peer. A missing delta
+means unavailable or reset. This action never advertises or withdraws an exit.
 
-The helper can be built and tested separately with
-`go test ./cmd/homenet-access` and
+While a managed exit is published, a procd shell worker observes local TCP
+retransmissions. The local-only `recover` subcommand accepts no network
+target. It rechecks the socket after six seconds, allows up to twelve more
+seconds for local retransmission backoff, then validates the active peer
+under the management lock. The daemon-wide DERP reconnect is reserved
+for a single active peer, a single relay and confirmed silent traffic.
+Status may include the most recent volatile `recovery` code (`answered`,
+`resumed`, `reconnected`, or `unconfirmed`). A successful tunnel retry
+does not prove that the original application request completed.
+
+The same worker checks a local TUN receive counter. New traffic permits a
+local-only `roam` inspection at most once per 12 seconds. It checks recent
+address replacements on up to four active mobile peers. A relayed peer may
+receive one discovery ping and one TSMP check per detected change. An
+already direct peer is observed passively. Missing or ambiguous counters
+cannot confirm direct traffic. Roaming never resets the relay.
+
+Optional status fields `incident` and `roam` hold the latest abnormal
+retransmission check and the latest mobile change separately in RAM. Each
+contains `at` (Unix seconds), `elapsed_ms` since detection, `before`,
+optional `after` (paths at observation time), `action` and `result`.
+Incident results use the recovery codes above. Roaming results are
+`direct`, `relay` or `unconfirmed`. Successful routine checks preserve
+the last incident. Neither entry contains identity or endpoint data.
+
+Run `go test ./cmd/homenet-access` and `sh tests/test-access-boot.sh`. Build with
 `sh packaging/homenet-access/build-ipk.sh aarch64_generic /tmp/packages`.
-The package still uses the repository VERSION. The adapter owns discovery,
-identity and handshake reporting. Authorization and fw3/fw4 rendering are
-shared. Only WireGuard is registered. Changes to the JSON contract or
-shared address ranges require integration checks in the core and Web.
 
 ## Schema dialect
 

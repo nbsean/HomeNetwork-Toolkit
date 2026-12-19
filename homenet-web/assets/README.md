@@ -39,8 +39,8 @@ before the first .topbar rule and regenerate both files together.
 The English dictionary, decoded SVGs and grouped catalog are compared against
 their source files by `node --test homenet-web/tests/lang.test.js`.
 
-The offline QR encoder, WireGuard client importer and portable YAML generator
-are maintained in qr.js, wireguard.js and client-profile.js here. lang.js
+The offline QR encoder and portable YAML generator
+are maintained in qr.js and client-profile.js here. lang.js
 is the source of the translation runtime. Edit api.js, app.js, review.js
 and page-*.js in this directory. The SDK uses generated copies in www.
 The offline build collects static markup and labels from the app and pages
