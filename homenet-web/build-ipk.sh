@@ -19,7 +19,7 @@
 set -eu
 
 PKG_NAME=homenet-web
-PKG_VERSION=4.13.0
+PKG_VERSION=4.13.1
 PKG_RELEASE=1
 PKG_ARCH=all
 

@@ -29,9 +29,11 @@ python3 scripts/prepare-mihomo-core.py ./clash_meta ./mihomo.unpacked --sha256 "
 
 ## 版本准备
 
-先运行 `python3 scripts/release-version.py --check-browser`，核对发布脚本的 Python 3.9 语法和延迟类型注解，以及 Playwright 依赖、锁文件和截图镜像声明。截图前还会核实实际载入的 Playwright 依赖链和 Chromium 版本。在已安装控制台测试依赖及配套浏览器的环境中，单独运行 `node scripts/capture-doc-screenshots.js --check-runtime` 可验证运行环境，无需生成图片。修改过控制台源码时，先运行 `node homenet-web/assets/build-offline.cjs`，再执行版本准备。该命令使用 `homenet-web/assets` 中的锁定依赖，生成离线脚本、`loader.min.js` 和 `markup.json`。
+先运行 `python3 scripts/release-version.py --check-browser`，核对发布脚本的 Python 3.9 语法和延迟类型注解，以及两套 Playwright 依赖、锁文件和截图镜像声明。Dependabot 将两套 UI 测试依赖和截图镜像放在同一更新组，目标为 `dev`。更新时核对两套锁文件、镜像版本和固定摘要，任何一处版本不匹配都会阻止截图构建。截图前还会核实实际载入的 Playwright 依赖链和 Chromium 版本。在已安装控制台测试依赖及配套浏览器的环境中，单独运行 `node scripts/capture-doc-screenshots.js --check-runtime` 可验证运行环境，无需生成图片。修改过控制台源码时，先运行 `node homenet-web/assets/build-offline.cjs`，再执行版本准备。该命令使用 `homenet-web/assets` 中的锁定依赖，生成离线脚本、`loader.min.js` 和 `markup.json`。
 
 修改仓库根目录的 `VERSION` 后，运行 `python3 scripts/release-version.py --write`。准备环境需要 Python 3.9 或更高版本、Node.js 22 和 Docker。脚本同步版本引用，刷新服务关系，并通过 Docker 中固定版本的 Chromium 打开本地模拟控制台，生成总览（浅色和深色）、线路、入站和维护五张截图。首次运行需要下载镜像和锁定的测试依赖，截图阶段仅使用容器内的回环网络。
+
+版本准备还会从本地标签选择上一正式版，按该版 ARM64 主程序大小加 32 KiB 更新 `scripts/size-limits.conf` 的预警线，硬上限不变。请先确保本地标签和主线历史完整。切换基线时默认只读取上版通用 ARM64 安装包和校验清单。已有核验产物可用 `python3 scripts/release-version.py --write --previous-build /path/to/previous`，避免重复下载。校验失败时停止更新。缺少版本历史时保留原基线。
 
 版本准备会核对 MetaCubeX/meta-rules-dat 的 `release` 和 `meta` 发布标记，再按两个固定提交读取 geosite.dat 和实际可下载的 MRS 目录。新增服务进入“新增服务”分类。移除已支持的服务、目录截断、发布标记不一致或输入校验失败时，停止更新并保留已有文件。仅当目录或服务关系有变化时更新锁定版本。完整包含关系只记录一次，部分重叠另行记录。
 

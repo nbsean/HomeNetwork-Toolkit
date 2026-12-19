@@ -203,6 +203,39 @@ test('contract 3: a reply without a valid envelope is E_MALFORMED (no legacy fal
   await assert.rejects(api.query('intent_get'), (e) => e.code === 'E_MALFORMED');
 });
 
+test('quick VPN IDs share the backend namespace and survive repeat saves', () => {
+  const api = load(), a = api._adapter;
+  const raw = {
+    airports: [{id: 'vpn1'}], self_nodes: [{id: 'vpn2', mode: 'direct'}],
+    self_pools: [{id: 'vpn3', members: ['vpn2']}],
+    exit_groups: [{id: 'vpn4'}], front_groups: [{id: 'vpn5'}],
+    tunnels: [{id: 'vpn6', cidrs: ['192.0.2.1/32']}],
+    inbound: {enabled: true, lan_allow: [], listeners: []}
+  };
+  const view = a.viewIntent(raw, []);
+  for (const cidr of ['100.100.100.5/32', 'fd00::1/128', '100.100.100.5/32']) {
+    const id = api.freeID(api.intentIDs(view), 'vpn');
+    const l = api.listenerView({id, mode: 'local', listen: cidr.split('/')[0]});
+    l.quickCIDR = cidr;
+    view.inbound.listeners.push(l);
+  }
+  const doc = a.wireIntent(view, raw, a.viewIntent(raw, []));
+  assert.strictEqual(doc.inbound.listeners[0].id, 'vpn7');
+  assert.strictEqual(doc.tunnels.length, 3);
+  assert.strictEqual(doc.tunnels[1].id, 'vpn10');
+  assert.strictEqual(doc.tunnels[2].id, 'vpn11');
+  assert.strictEqual(doc.tunnels[2].cidrs[0], 'fd00::1/128');
+  assert.strictEqual(api.intentIDs(a.viewIntent(doc, [])).size, 11);
+  assert.strictEqual(JSON.stringify(a.wireIntent(view, doc, view).tunnels), JSON.stringify(doc.tunnels));
+  const saved = a.viewIntent(doc, []);
+  const id = api.freeID(api.intentIDs(view, saved.tunnelIDs), 'vpn');
+  assert.strictEqual(id, 'vpn12');
+  const extra = api.listenerView({id, mode: 'local', listen: 'fd00::2'});
+  extra.quickCIDR = 'fd00::2/128';
+  view.inbound.listeners.push(extra);
+  assert.strictEqual(a.wireIntent(view, doc, saved).tunnels[3].id, 'vpn13');
+});
+
 test('adapter: capabilities and the intent round trip', () => {
   const Api = load();
   const A = Api._adapter;

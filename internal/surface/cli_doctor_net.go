@@ -168,6 +168,6 @@ func doctorSecurity(c *cli) int {
 			c.stdout("  [PASS] SSH 未显式开启密码登录\n")
 		}
 	}
-	c.log("[安全] 发现 " + strconv.Itoa(issues) + " 项安全告警。")
+	c.log("[安全] 发现 " + strconv.Itoa(issues) + " 项安全告警（仅文件权限和 SSH，监听与防火墙见上文）。")
 	return issues
 }

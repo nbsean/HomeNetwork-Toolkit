@@ -172,10 +172,7 @@
           const m = mode(), host = $('qHost').value;
           const register = m.local && !net.registered?.[host];
           if (!host || (register && !$('qConsent').checked) || draft !== S.draft || ib.listeners.length >= 4) return;
-          let n = 1;
-          const prefix = m.local ? 'vpn' : m.name.toLowerCase();
-          while (ib.listeners.some(l => l.id === prefix + n)) n++;
-          const id = prefix + n;
+          const id = Api.freeID(Api.intentIDs(draft, S.saved.tunnelIDs), m.local ? 'vpn' : m.name.toLowerCase());
           const rule = { id, protocol: 'ss2022', mode: m.local ? 'local' : 'public', listen: m.local ? host : m.bind, port, route_mode: $('qRoute').value };
           const enable = $('qEnable')?.checked;
           const cidr = host + (host.includes(':') ? '/128' : '/32');
@@ -269,7 +266,7 @@
     if (!v) return;
     const errAt = (i, msg) => { const el = $('ln' + i + 'E'); el.style.display = ''; el.textContent = msg; return null; };
     if (!/^[a-z][a-z0-9_]{0,15}$/.test(v.id)) return errAt(0, '小写字母开头，只含小写字母、数字、下划线，最多 16 位');
-    if (ib.listeners.some((l, i) => i !== idx && l.id === v.id)) return errAt(0, '入口 ID 已存在');
+    if ((isNew || raw.id !== v.id) && Api.intentIDs(S.draft, S.saved.tunnelIDs).has(v.id)) return errAt(0, '这个 ID 已被占用，请换一个');
     if (v.mode === 'public' && LN_PUBLIC.indexOf(v.protocol) < 0) return errAt(2, '公网直连只支持 ' + LN_PUBLIC.map(p => LN_PROTO_ZH[p]).join(' / '));
     if (v.mode === 'public' && v.listen !== '0.0.0.0' && v.listen !== '::') return errAt(3, '公网直连须监听 0.0.0.0 或 ::');
     if (LN_RESERVED.indexOf(v.port) >= 0) return errAt(4, '保留端口，不可使用');
