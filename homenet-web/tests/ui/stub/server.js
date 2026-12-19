@@ -472,6 +472,15 @@ function homenet(method, p) {
       return env(method,p.query&&p.query!=='recovery:'?{state:'pending',stage:'ready',active:{kind:'DOMAIN',target:'DIRECT'},preview:{kind:'DOMAIN',index:1,target:'AI',dns:'AI',partial:true},live:{hits:0}}:{sub_cache:scn.historyCache,health:{recovery_state:scn.pendingHealth?'pending':'applied',traffic:scn.streamSwitch&&p.query==='recovery:'?{YOUTUBE:'both'}:{},datagrams:scn.streamSwitch&&p.query==='recovery:'?{YOUTUBE:{v6:true,reply:true}}:{},switches:scn.streamSwitch?{YOUTUBE:{to:'pool:p2',from:'sub:s1:JP',at:1796622000,previous:1796621914,recheck:'site'}}:{},media:{YOUTUBE:scn.streamSwitch?['pool:p2','node:n2']:['PROXY','pool:p1','node:n1'],NETFLIX:['PROXY','sub:s1','SMART'],STREAM:['LOW_COST','pool:p2','node:n2']},groups:{p1:'fixture-pool'},nodes:{n1:{alive:true,delay:62},n2:{alive:false,failures:3,front:true}},selected:{p1:'n1'}}});
     case 'access_manage': {
       const q=p.request;
+      if(scn.tsMissing && scn.tsInstall){
+        if(q.action==='install'){
+          if(!q.confirm || q.revision!=='package-pin')return biz(method,'E_CONFLICT');
+          if(scn.tsBadFile) return env(method,{state:'missing',install_error:'checksum'});
+          scn.tsMissing=false;
+          return env(method,{state:'installed'});
+        }
+        return env(method,{state:'missing',revision:'package-pin',install_version:'4.13.1-1',install_arch:'aarch64_generic'});
+      }
       if (scn.tsMissing) return env(method,{state:'missing'});
       if(q.action==='diagnose'){
         if (!q.confirm || q.revision!=='anonymous-selection' || scn.tsQualityStale) return biz(method,'E_CONFLICT');

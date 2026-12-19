@@ -190,8 +190,14 @@ func observedEntry(raw string, l inbound.Listener) map[string]any {
 // The optional component serializes changes and rechecks the local node
 // and current routes before applying an explicit confirmation.
 func runAccessManage(p map[string]any) map[string]any {
-	if _, err := os.Stat("/usr/bin/homenet-access"); os.IsNotExist(err) {
-		return map[string]any{"state": "missing"}
+	q, _ := p["request"].(map[string]any)
+	const bin = "/usr/bin/homenet-access"
+	if _, err := os.Lstat(bin); os.IsNotExist(err) {
+		host := accessHost{platform.ExecRunner{}, cfgDir(), bin, "/etc/init.d/homenet-access", "/tmp", accessResources}
+		return host.manage(q)
+	}
+	if q["action"] == "install" {
+		return cfgErr(codeConflict)
 	}
 	b, _ := json.Marshal(p["request"])
 	if len(b) > 1024 {
