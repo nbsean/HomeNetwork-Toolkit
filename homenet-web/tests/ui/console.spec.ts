@@ -65,6 +65,17 @@ async function subPolls(page: Page): Promise<number> {
   return st.counts.sub_status || 0;
 }
 
+async function pollSubscriptionOnce(page: Page) {
+  // The mock clock advances timers, not /ubus responses. A second tick while
+  // the first read is still in flight is deliberately skipped by the console.
+  const readAt = () => page.evaluate(() => (window as any).HomeNetUI.S.subReadAt as number);
+  const previous = await readAt();
+  const count = await subPolls(page);
+  await page.clock.runFor(45000);
+  await expect.poll(readAt, { message: 'console processed the subscription result' }).toBeGreaterThan(previous);
+  expect(await subPolls(page), 'one subscription request per tick').toBe(count + 1);
+}
+
 async function login(page: Page, opts: { theme?: string; hash?: string } = {}) {
   await page.goto('/' + (opts.hash || '#/overview'));
   await expect(page.locator('#inpUser')).toHaveValue('root');
@@ -2255,7 +2266,7 @@ test('partial subscription snapshots keep healthy counts and label the cached ro
   const first = page.locator('#subSt_s1'), second = page.locator('#subSt_s2');
   const tick = async (mode: string) => {
     await page.request.post('/__ctl/substatus', { data: {mode} });
-    await page.clock.runFor(46000);
+    await pollSubscriptionOnce(page);
   };
   await expect(first).toContainText('节点 90（在线 80）');
   await expect(second).toContainText('状态不完整');
@@ -2290,7 +2301,7 @@ test('lost controller labels cached counts and clears region evidence on the fir
   await expect(de).toBeDisabled();
   for(const mode of ['down','error','ok']){
     await page.request.post('/__ctl/substatus',{data:{mode}});
-    await page.clock.runFor(46000);
+    await pollSubscriptionOnce(page);
     if(mode!=='ok'){
       await expect(row).toContainText(/内核状态读取失败 · 上次缓存 \d\d:\d\d/);
       await expect(jp).not.toContainText('9/10');
@@ -2318,13 +2329,10 @@ test('one unreadable poll answer does not stop the refresh', async ({ page }) =>
   await page.clock.runFor(10);
   const line = page.locator('#subSt_s1');
   await expect(line).toContainText('状态暂不可读');
-  const first = await subPolls(page);
-  await page.clock.runFor(46000);                     // one tick answered "unreadable"
-  await expect.poll(() => subPolls(page)).toBeGreaterThan(first);
-  await page.request.post('/__ctl/substatus', { data: { mode: 'ok' } });   // the controller answers again
-  const second = await subPolls(page);
-  await page.clock.runFor(46000);                     // and the next tick must still run
-  await expect.poll(() => subPolls(page)).toBeGreaterThan(second);
+  await pollSubscriptionOnce(page);
+  await expect(line).toContainText('状态暂不可读');
+  await page.request.post('/__ctl/substatus', { data: { mode: 'ok' } });
+  await pollSubscriptionOnce(page);
   await expect(line).toContainText('节点 92（在线 85）');
 });
 
@@ -2694,12 +2702,15 @@ test('v3.0.x subscription status keeps the last numbers and says when they were 
   await page.clock.runFor(10);
   await expect(page.locator('#subSt_s1')).toContainText('节点 90（在线 80）');
   await page.request.post('/__ctl/substatus', { data: { mode: 'down' } });
-  await page.clock.runFor(46000);                     // first failed read
-  await page.clock.runFor(45000);                     // second failed read
+  await pollSubscriptionOnce(page);
+  await expect(page.locator('#subSt_s1')).toContainText('上次缓存');
+  await expect(page.locator('#subStale')).toBeHidden();
+  await pollSubscriptionOnce(page);
   await expect(page.locator('#subSt_s1')).toContainText('节点 90（在线 80）');
   await expect(page.locator('#subStale')).toBeVisible();
   await expect(page.locator('#subStale')).toContainText('读取的状态');
   await page.evaluate(() => { location.hash = '#/overview'; });
+  await expect(page.locator('#subStale')).toHaveCount(0);
   await page.evaluate(() => { location.hash = '#/routes'; });
   await expect(page.locator('#subStale'), 'stale hint survives a routes re-render').toBeVisible();
   await expect(page.locator('#subStale')).toContainText('读取的状态');
@@ -2708,8 +2719,9 @@ test('v3.0.x subscription status keeps the last numbers and says when they were 
   await expect(page.locator('#subSt_s1')).toContainText('节点 90（在线 80）');
   await expect(page.locator('#subStale')).toBeVisible();
   await page.request.post('/__ctl/substatus', { data: { mode: 'ok' } });
-  await page.clock.runFor(45000);                     // a good read again
+  await pollSubscriptionOnce(page);
   await expect(page.locator('#subStale')).toBeHidden();
+  await expect(page.locator('#subSt_s1')).not.toContainText('上次缓存');
   await expect(page.locator('#subSt_s1')).toContainText('节点 92（在线 85）');
 });
 
@@ -2719,8 +2731,10 @@ test('v3.0.x initial unavailable subscription status never shows a fake last-rea
   await login(page, { hash: '#/routes' });
   await page.clock.runFor(10);
   await expect(page.locator('#subSt_s1')).toContainText('状态暂不可读');
-  await page.clock.runFor(46000);
-  await page.clock.runFor(45000);
+  await pollSubscriptionOnce(page);
+  await expect(page.locator('#subStale')).toBeHidden();
+  await pollSubscriptionOnce(page);
+  await expect(page.locator('#subSt_s1')).toContainText('状态暂不可读');
   await expect(page.locator('#subStale')).toBeHidden();
 });
 
