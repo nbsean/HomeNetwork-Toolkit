@@ -4,7 +4,7 @@
 本指南带你从零完成 **HomeNetwork-Toolkit** 在 OpenWrt 路由器上的安装、接管现有配置（或全新创建）以及日常运维。
 
 ::: warning 安全边界说明
-HomeNetwork-Toolkit 依赖 OpenClash 和 Mihomo。常规安装不改路由器防火墙。可选的 [homenet-access](./homenet-web.md#dedicated-access) 只在你明确启用后维护专用接口的规则。VPS 节点管理只维护自己创建的端口规则。
+HomeNetwork-Toolkit 依赖 OpenClash 和 Mihomo。常规安装不改路由器防火墙。可选的 [homenet-access](./homenet-web.md#dedicated-access) 仅在确认后管理 Tailscale 出口转发。VPS 节点管理只维护自己创建的端口规则。
 :::
 
 ## 1. 运行环境要求
@@ -29,12 +29,21 @@ curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetw
 # 1. 预演：确认解析出的版本、架构与下载清单
 sh install-openwrt.sh --dry-run
 
-# 2. 正式安装（可选：--version v4.12.0 / --proxy openclash / --no-luci）
+# 2. 正式安装（可选：--version v4.13.0 / --proxy openclash / --no-luci）
 # 若路由器直连 GitHub 不通且本机已运行 OpenClash，脚本会自动回退走本机代理端口（支持 UCI 认证）
 sh install-openwrt.sh
 ```
 
-可选的 `--with-access` 用于在支持该组件的版本中额外安装专用接口接管包。脚本自动升级已安装的接管包，默认不会新增接管组件。首次使用请先阅读[接口隔离与授权说明](./homenet-web.md#dedicated-access)。
+| 设备当前状态 | 升级步骤 |
+| --- | --- |
+| 没有接入包 | 直接升级基础组件。需要出口管理时先安装系统 Tailscale，再加 `--with-access`。 |
+| 有旧 WireGuard 接入包 | 安装器会在写包前停止。先确认有独立管理通道并备份。用原版停止接管，确认不再使用旧入口后卸载旧 `homenet-access`，再升级。不要强制覆盖或删除其他隧道。 |
+| 有新版接入包，未发布出口 | 安装器会同步升级。需要系统 Tailscale，无需为安装单独登录。 |
+| 已发布出口 | 先核对下方保护状态，保留本地管理通道，再执行受保护升级。 |
+
+首次使用请阅读[出口与访问权限说明](./homenet-web.md#dedicated-access)。登录并发布后仍需后台批准，最后由客户端选择出口。
+
+已发布出口的设备请先在「外部回连」核对启动保护和转发，完成中断的操作。受保护升级会记录原出口状态的校验值。续装时若出口已改变或保护未恢复，请核对原设置。恢复包不包含 Tailscale 登录信息。回退预检会检查可选组件及其依赖，预检本身不会替换软件包。
 
 #### 受保护升级
 
@@ -73,7 +82,7 @@ sh install-openwrt.sh
      --protect /mnt/private --previous "$BACKUP" "$BACKUP_SUM" --prepare-only
    ```
 
-3. **继续安装或中断后重试**。使用第二步输出的恢复目录和 `Resume SHA256`，与独立备份的摘要分开保管。再次提供相同目标、架构和组件选项。如果首次包含接管包，中断后系统可能未将它标为已安装，此时请显式加上 `--with-access`。准备后新增、删除或更改个人配置会中止续装。安装器仅在 Web 包版本匹配且新生成的默认配置与已核验包内原件一致时接受该默认文件。所有选定组件都已完成安装且文件一致时会跳过重复写包，继续核验文件和服务。
+3. **继续安装或中断后重试**。使用第二步输出的恢复目录和 `Resume SHA256`，与独立备份的摘要分开保管。再次提供相同目标、架构和组件选项。如果首次包含接入组件，中断后系统可能未将它标为已安装，此时请显式加上 `--with-access`。准备后新增、删除或更改个人配置会中止续装。安装器仅在 Web 包版本匹配且新生成的默认配置与已核验包内原件一致时接受该默认文件。所有选定组件都已完成安装且文件一致时会跳过重复写包，继续核验文件和服务。
 
    ```sh
    sh install-openwrt.sh --version "$TAG" --offline /mnt/new "$NEW_SUM" \
@@ -117,7 +126,7 @@ sh install-openwrt.sh --check-rollback "$RECOVERY" "$RESUME_SUM"
 (
   set -eu
   ARCH=aarch64_cortex-a53
-  set -- "homenet_4.12.0-1_${ARCH}.ipk" homenet-web_4.12.0-1_all.ipk luci-app-homenet_4.12.0-1_all.ipk
+  set -- "homenet_4.13.0-1_${ARCH}.ipk" homenet-web_4.13.0-1_all.ipk luci-app-homenet_4.13.0-1_all.ipk
   for pkg do
     hash=$(awk -v name="$pkg" '$2 == name { n++; h=$1 } END { if (n != 1) exit 1; print h }' sha256sums)
     printf '%s  %s\n' "$hash" "$pkg" | sha256sum -c -
@@ -169,7 +178,7 @@ homenet tidy --json         # 只预览规则整理，检查 drop_rules、drop_s
 :::
 
 - **弱网预设**下，升级到 v4.6.0 后，高质量 IP 和 AI 专用组中已勾选的「快速恢复」会开始生效。未勾选或没有该字段的组仍关闭。两组分别保留原来的回落或拒绝策略。
-- 安装前备份意图和凭据，已安装接管包时一并升级。升级后刷新控制台，重新同步并检查预览和断联策略，再确认生效。
+- 安装前备份意图和凭据，已安装接入组件时一并升级。升级后刷新控制台，重新同步并检查预览和断联策略，再确认生效。
 - 迁移早期部署、降级或处理无清单备份时，请先阅读[旧版迁移与恢复](./legacy-migration.md)。
 - **sysupgrade**：`homenet` 安装了 `/lib/upgrade/keep.d/homenet`，选择保留配置升级时会保留 `/etc/homenet/` 中的意图与凭据库。
 - 遇到异常或需要深度排查，请参阅 [故障排查与诊断](./troubleshooting.md)。

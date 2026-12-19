@@ -147,7 +147,7 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	var m map[string]map[string]any // T-C V2-1: values may be int / table
-	if err := json.Unmarshal(out, &m); err != nil || len(m) != 38 {
+	if err := json.Unmarshal(out, &m); err != nil || len(m) != 37 {
 		t.Fatalf("list: %s", out)
 	}
 	if m["task_start_rollback"]["snapshot"] != "string" || m["task_status"]["task_id"] != "string" || len(m["task_start_rollback"]) != 1 || len(m["task_status"]) != 1 {
@@ -183,7 +183,6 @@ func TestListEightMethodsAndSignatures(t *testing.T) {
 		"task_start_apply": {"generation_id": isStr, "confirm_window": isStr}, // T-C V2-2
 
 		"inbound_rotate":  {"ref": isStr, "protocol": isStr, "ss_cipher": isStr}, // T-C V2-3
-		"access_grant":    {"pins": isTable, "label": isStr, "device": isStr, "peer": isStr, "revision": isStr, "lan": isArr},
 		"access_manage":   {"request": isTable},
 		"network_review":  {"query": isStr, "draft": isTable, "dns_probe": func(v any) bool { return v == true }},
 		"dns_reconnect":   {"group": isStr, "confirm": func(v any) bool { return v == true }},

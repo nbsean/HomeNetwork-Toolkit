@@ -1,6 +1,5 @@
 [
   {"name": "按服务选择出口", "since": "4.1.0", "method": "service_rules"},
-  {"name": "专用 WireGuard 接口接管", "since": "4.2.0", "method": "access_grant"},
   {"name": "分层匹配与网络诊断", "since": "4.3.0", "method": "network_review"},
   {"name": "按用途分层与本池前置", "since": "4.4.0", "method": "intent_set"},
   {"name": "批量保存与中断恢复", "method": "secret_batch", "since": "4.4.1"},
@@ -10,15 +9,12 @@
   {"name": "断流提示与切换后收发核对", "method": "network_review", "since": "4.7.0"},
   {"name": "IPv6 DNS 查询", "method": "network_review", "since": "4.7.0"},
   {"name": "VPS 节点变更后的进程与证书核对", "method": "task_start_vps_nodes", "since": "4.7.0"},
-  {"name": "接管设备的有效和暂停授权计数", "method": "access_manage", "since": "4.7.0"},
   {"name": "自定义出口组按需快速恢复", "method": "intent_set", "since": "4.8.0"},
   {"name": "切换后加密 DNS 复核与恢复诊断", "method": "network_review", "since": "4.8.0"},
   {"name": "订阅状态分项提示", "method": "sub_status", "since": "4.8.0"},
   {"name": "节点变更后仅复核目标服务器", "method": "task_start_vps_nodes", "since": "4.8.0"},
-  {"name": "WireGuard 接管预检原因细分", "method": "access_manage", "since": "4.8.0"},
   {"name": "按需握手检查与切换后 UDP 收发提示", "method": "network_review", "since": "4.9.0"},
   {"name": "选中落地池单独探活与 Smart 选择识别", "method": "task_start_probe", "since": "4.9.0"},
-  {"name": "WireGuard 失效授权分页核对", "method": "access_manage", "since": "4.9.0"},
   {"name": "第三方节点接管与还原保护", "method": "task_start_vps_nodes", "since": "4.9.0"},
   {"name": "规则出口与 DNS 冲突分别提示", "method": "service_rules", "since": "4.10.0"},
   {"name": "前置切回后新旧连接收发核对", "method": "network_review", "since": "4.10.0"},
@@ -27,12 +23,12 @@
   {"name": "配置写回与回滚点异常提示", "method": "task_status", "since": "4.11.0"},
   {"name": "订阅更新后节点核对", "method": "task_status", "since": "4.11.0"},
   {"name": "规则更新与个人草稿对照", "method": "service_rules", "since": "4.11.0"},
-  {"name": "WireGuard 授权与连接收发诊断", "method": "access_manage", "since": "4.11.0"},
   {"name": "VPS 节点新增、删除及升级中断恢复", "method": "task_start_vps_nodes", "since": "4.11.0"},
   {"name": "订阅换链核对与同源缓存保护", "method": "secret_set", "since": "4.12.0"},
   {"name": "接管前缓存隔离与维护窗口确认", "method": "task_start_adopt", "since": "4.12.0"},
   {"name": "任务断线找回与回滚目标核对", "method": "task_status", "since": "4.12.0"},
   {"name": "订阅历史占用与双前置分段观察", "method": "network_review", "since": "4.12.0"},
   {"name": "VPS 导入容量与停机保护", "method": "task_start_vps_nodes", "since": "4.12.0"},
-  {"name": "证书续期补验与回滚续做", "method": "task_start_acme_renew", "since": "4.12.0"}
+  {"name": "证书续期补验与回滚续做", "method": "task_start_acme_renew", "since": "4.12.0"},
+  {"name": "Tailscale 连接诊断与可选出口", "method": "access_manage", "since": "4.13.0"}
 ]

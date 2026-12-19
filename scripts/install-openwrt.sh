@@ -6,7 +6,7 @@
 # - Downloads release IPKs + sha256sums and verifies every checksum before install
 # - Never passes --force-* flags to opkg
 # Usage:
-#   sh install-openwrt.sh [--version latest|v4.12.0] [--proxy URL | --offline DIR SHA256] [--no-luci] [--with-access] [--protect DIR [--previous DIR SHA256] [--prepare-only]] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
+#   sh install-openwrt.sh [--version latest|v4.13.0] [--proxy URL | --offline DIR SHA256] [--no-luci] [--with-access] [--protect DIR [--previous DIR SHA256] [--prepare-only]] [--resume DIR SHA256 [--forward SHA256]] [--dry-run]
 #   sh install-openwrt.sh --backup-only DIR [--previous DIR SHA256]
 #   sh install-openwrt.sh --check-rollback DIR SHA256
 set -eu
@@ -43,7 +43,7 @@ Options:
   --proxy URL     Use proxy for GitHub requests (e.g. openclash or http://127.0.0.1:7893)
                   If omitted and direct GitHub fails, auto-retries via local OpenClash
   --no-luci       Skip luci-app-homenet
-  --with-access   Also install optional homenet-access (auto-upgrade if already installed)
+  --with-access   Also install optional homenet-access for Tailscale (auto-upgrade if already installed)
   --backup-only DIR  Back up installed components and settings without selecting a target
   --check-rollback DIR SHA256  Offline comparison with a pinned backup or recovery set. No restore
   --offline DIR SHA256  Stage local IPKs from a pinned manifest (explicit --version, dependencies installed)
@@ -169,7 +169,7 @@ fi
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.12.0)" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "ERROR: --version requires a tag (e.g. latest or v4.13.0)" >&2; exit 2; }
       TAG="$2"
       VERSION_SET=1
       shift 2
@@ -699,10 +699,24 @@ check_target() {
 preflight_versions() {
   for file do
     name=${file%%_*}
-    old=$(opkg status "$name" | awk '$1=="Version:"{print $2;exit}')
+    meta=$(opkg status "$name" 2>/dev/null) || {
+      echo "ERROR: cannot read installed package state for $name. No packages changed." >&2; return 1
+    }
+    # Only an empty result means absent. A truncated status record must
+    # never bypass the same-version file check or the downgrade check.
+    old=$(printf '%s\n' "$meta" | awk '
+      NF {present=1}
+      /^Version:/ {n++; if ($0=="Version: " $2) v=$2}
+      END {if (present && (n!=1 || v !~ /^[a-zA-Z0-9.+_~-]+$/)) exit 1; print v}') || {
+      echo "ERROR: ambiguous installed version for $name. No packages changed." >&2; return 1
+    }
+    if [ "$name" = homenet-access ] && printf '%s\n' "$meta" | grep -Eq '^Depends:.*wireguard-tools'; then
+      echo 'ERROR: previous access package uses a different interface. Review it separately. No packages changed.' >&2; return 1
+    fi
     if [ -n "$old" ] && [ "$old" != "${VER}-1" ]; then
-      opkg compare-versions "$old" '<' "${VER}-1" || {
-        echo "ERROR: $name $old cannot be upgraded to ${VER}-1. No packages changed." >&2
+      opkg compare-versions "$old" '<' "${VER}-1" 2>/dev/null || {
+        rc=$?
+        echo "ERROR: $name version comparison failed ($old -> ${VER}-1, opkg rc=$rc). No packages changed." >&2
         return 1
       }
     fi
@@ -732,10 +746,35 @@ check_previous() (
   check_hooks "$name" "$control" || exit 1
   payload_digests "$prior" "$recovery" && check_payload "$prior" || exit 1
 )
-# v4.7 and current backups use the same complete whitelist. An omitted
+# Only snapshot HomeNet settings, never the system VPN or its keys. An omitted
 # entry (including an absent config.sha256) pins the absence of that file.
-CONFIG_FILES='etc/config/homenet_web etc/homenet/intent.json etc/homenet/secrets.yaml etc/homenet/access.json'
+CONFIG_FILES='etc/config/homenet_web etc/homenet/intent.json etc/homenet/secrets.yaml'
 cfg_dir=/etc/homenet
+
+# An inactive installation needs no login. An already managed exit must
+# retain its identity, forwarding plan and boot ownership across a resume.
+# Persist only the opaque revision, never VPN preferences or login state.
+access_state() {
+  [ ! -e "$cfg_dir/ts-exit-pending" ] && [ ! -L "$cfg_dir/ts-exit-pending" ] || return 1
+  if [ ! -e "$cfg_dir/ts-exit-boot" ] && [ ! -L "$cfg_dir/ts-exit-boot" ]; then echo inactive; return; fi
+  [ "$WITH_ACCESS" = 1 ] && [ -f "$cfg_dir/ts-exit-boot" ] && [ ! -L "$cfg_dir/ts-exit-boot" ] || return 1
+  printf '%s\n' '{"action":"status"}' | /usr/bin/homenet-access manage >"$TMPDIR/access-status" 2>/dev/null || return 1
+  [ "$(jsonfilter -i "$TMPDIR/access-status" -e '@.guard')" = armed ] &&
+    [ "$(jsonfilter -i "$TMPDIR/access-status" -e '@.advertised')" = true ] &&
+    [ "$(jsonfilter -i "$TMPDIR/access-status" -e '@.state')" = running ] &&
+    [ -z "$(jsonfilter -i "$TMPDIR/access-status" -e '@.reason')" ] &&
+    [ -z "$(jsonfilter -i "$TMPDIR/access-status" -e '@.protection')" ] || return 1
+  rev=$(jsonfilter -i "$TMPDIR/access-status" -e '@.revision') || return 1
+  [ "${#rev}" = 64 ] || return 1
+  case "$rev" in *[!a-f0-9]*) return 1 ;; esac
+  echo "$rev"
+}
+check_access() {
+  if [ "$WITH_ACCESS" = 1 ]; then
+    command -v tailscale >/dev/null 2>&1 && opkg status tailscale 2>/dev/null | grep -q '^Status: .* installed$' || return 1
+  fi
+  actual_exit=$(access_state) && [ "$actual_exit" = "$need_exit" ]
+}
 
 # Keep the kernel lock local to the snapshot/check, never across network
 # transfers, opkg or service restarts. Match intent.Lock and PairPending.
@@ -780,7 +819,7 @@ with_config() (
   after=$(cfg_mark) && [ "$before" = "$after" ] || exit 1
 )
 
-# Compare archived bytes to the four-file whitelist without extracting
+# Compare archived bytes to the HomeNet whitelist without extracting
 # over the router. A successful listing alone cannot prove a coherent tar.
 verify_config_archive() (
   archive=$recovery/config.tgz
@@ -936,6 +975,7 @@ EOF
     if [ "$BACKUP_ONLY" = 0 ]; then
       cp "$TMPDIR/selected.sha256" target.sha256 || exit 1
       printf 'Runtime before: %s%s%s\n' "$need_core" "$need_config" "$need_media" >> RECOVER.txt || exit 1
+      printf 'Exit before: %s\n' "$need_exit" >> RECOVER.txt || exit 1
       set -- "$@" target.sha256
     fi
     sha256sum "$@" >>sha256sums &&
@@ -978,6 +1018,9 @@ resume_previous() (
   verify_previous
   grep -q '  target[.]sha256$' sha256sums || exit 1
   grep -q '  RECOVER[.]txt$' sha256sums || exit 1
+  if grep -q '^Exit before:' RECOVER.txt; then
+    awk '/^Exit before:/ {if (++n>1 || NF!=3 || ($3!="inactive" && (length($3)!=64 || $3 !~ /^[0-9a-f]+$/))) exit 1; print $3}' RECOVER.txt >"$TMPDIR/required.exit" || exit 1
+  fi
   if grep -q '^Runtime before:' RECOVER.txt; then
     awk '/^Runtime before:/ {if (++n>1 || $0 !~ /^Runtime before: [01][01][01]$/) exit 1; print $3}' RECOVER.txt >"$TMPDIR/required.runtime" || exit 1
     [ -s "$TMPDIR/required.runtime" ] || exit 1
@@ -1028,6 +1071,10 @@ rollback_config() {
 check_rollback() (
   verify_previous
   grep -q '  RECOVER[.]txt$' sha256sums || exit 1
+  if [ -e "$cfg_dir/ts-exit-pending" ] || [ -L "$cfg_dir/ts-exit-pending" ]; then
+    echo 'ERROR: complete the pending exit operation before rollback.' >&2
+    exit 1
+  fi
   old_core=
   mismatch=0
   release=
@@ -1053,6 +1100,15 @@ check_rollback() (
       [ "$(grep "^${field%%:*}:" "$TMPDIR/control")" = "$field" ] || exit 1
     done
     if [ "$name" = homenet ]; then old_core=$old; fi
+    if [ "$name" = homenet-access ]; then
+      if grep -Eq '^Depends:.*wireguard-tools' "$TMPDIR/control"; then
+        echo 'ERROR: recovery set contains the previous access interface. Do not replace a managed Tailscale exit.' >&2
+        exit 1
+      fi
+      if ! opkg status tailscale 2>/dev/null | grep -q '^Status: .* installed$' || ! command -v tailscale >/dev/null 2>&1; then
+        echo 'ERROR: required Tailscale installation not confirmed.' >&2; exit 1
+      fi
+    fi
     if [ -z "$release" ]; then release=$old
     elif [ "$release" != "$old" ]; then
       echo "ERROR: $name belongs to a different recovery release." >&2
@@ -1111,7 +1167,7 @@ check_live() {
   checking=homenet-media
   [ "$need_media" = 0 ] || media_running || return 1
   checking=access
-  if [ -s /etc/homenet/access.json ]; then /usr/bin/homenet-access check >/dev/null 2>&1 || return 1; fi
+  check_access || return 1
   checking=web
   check_web
 }
@@ -1154,6 +1210,10 @@ if [ -n "$RESUME" ]; then
     exit 1
   }
 fi
+if [ "$WITH_ACCESS" = 1 ] && opkg status homenet-access 2>/dev/null | grep -Eq '^Depends:.*wireguard-tools'; then
+  echo 'ERROR: previous access package uses a different interface. Review it separately. No packages changed.' >&2
+  exit 1
+fi
 for pkg in "$@"; do stage_asset "$pkg"; done
 echo "Verifying SHA-256 checksums ..."
 (
@@ -1162,6 +1222,9 @@ echo "Verifying SHA-256 checksums ..."
 )
 space_for_packages "$@"
 preflight_versions "$@"
+need_exit=$(access_state) || { echo 'ERROR: finish the pending exit change or check boot protection. No packages changed.' >&2; exit 1; }
+if [ -f "$TMPDIR/required.exit" ]; then need_exit=$(cat "$TMPDIR/required.exit"); fi
+check_access || { echo 'ERROR: verify installed Tailscale and the original exit state. No packages changed.' >&2; exit 1; }
 (cd "$TMPDIR" && opkg --noaction install "$@")
 install=1
 need_core=0 need_config=0 need_media=0
@@ -1190,6 +1253,7 @@ if [ -n "$RESUME$OFFLINE" ]; then
   done
 fi
 # Detect changes during download or preflight before any package write.
+check_access || { echo 'ERROR: Tailscale dependency or exit state changed. No packages changed.' >&2; exit 1; }
 with_config check_config ready || {
   echo "ERROR: live settings changed during upgrade preparation. No packages changed." >&2
   exit 1

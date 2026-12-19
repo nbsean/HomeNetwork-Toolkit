@@ -28,9 +28,6 @@ var cfgInboundMethods = []cfgMethod{
 	{name: "network_review", run: runNetworkReview, params: []paramSpec{
 		{"dns_probe", kindBool, false}, {"query", kindString, true}, {"draft", kindObject, false}}},
 	{name: "access_manage", write: true, run: runAccessManage, params: []paramSpec{{"request", kindObject, true}}},
-	{name: "access_grant", write: true, run: runAccessGrant, params: []paramSpec{
-		{"pins", kindObject, false}, {"label", kindString, false}, {"device", kindString, true},
-		{"peer", kindString, true}, {"revision", kindString, true}, {"lan", kindArray, true}}},
 	{name: "inbound_network", run: runInboundNetwork, params: []paramSpec{{"listener_id", kindString, false}}},
 	{name: "inbound_rotate", write: true, run: runInboundRotate, params: rotateParams},
 	{name: "inbound_export", run: runInboundExport, params: []paramSpec{

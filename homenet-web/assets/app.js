@@ -1090,7 +1090,7 @@
     });
     const current=()=>S.route==='inbound' && api.isAuthed();
     return loadingInbound = Promise.allSettled([
-      load('qr.js',()=>window.OfflineQR && window.wgClient && window.portableProfile),
+      load('qr.js',()=>window.OfflineQR && window.portableProfile),
       load('page-inbound.js',()=>H.renderInbound)
     ]).then(results=>{
       loadingInbound=null;
@@ -1141,7 +1141,7 @@
     }
     if (!S.draft) S.draft = clone(S.saved);
     if (H.unmanaged()) { H.renderOnboarding(); renderDirtyBar(); renderBrand(); return; }
-    if (S.route === 'inbound' && (!H.renderInbound || !window.OfflineQR || !window.wgClient || !window.portableProfile)) {
+    if (S.route === 'inbound' && (!H.renderInbound || !window.OfflineQR || !window.portableProfile)) {
       renderDirtyBar(); renderBrand();
       return loadInbound();
     }

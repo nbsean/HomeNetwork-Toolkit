@@ -103,29 +103,6 @@ func runInboundNetwork(p map[string]any) map[string]any {
 	}
 	raw := run("ip", "-o", "addr", "show", "up")
 	pub, vpn := accessHosts(raw)
-	// Only public interface identities. Never request dump, private-key,
-	// preshared-keys or peer endpoints, even for an administrator.
-	var wg []string
-	managed := map[string]string{}
-	var access map[string]json.RawMessage
-	_, active := os.Lstat("/etc/homenet/access.json")
-	ready := os.IsNotExist(active) || (json.Unmarshal([]byte(run("/usr/bin/homenet-access", "gateway")), &access) == nil && len(access) > 0)
-	for _, name := range strings.Fields(run("wg", "show", "interfaces")) {
-		if name == "all" || strings.HasPrefix(name, "-") || len(wg) >= 16 {
-			continue
-		}
-		if key := run("wg", "show", name, "public-key"); len(key) == 44 {
-			if !ready {
-				continue
-			}
-			if data, ok := access[name]; ok {
-				managed[key] = string(data)
-			} else if _, err := os.Lstat("/etc/homenet/wg-guard/" + name + ".json"); !os.IsNotExist(err) {
-				continue
-			}
-			wg = append(wg, key)
-		}
-	}
 	known := map[string]bool{}
 	tunnels, _ := readCfgView().Loaded.Doc["tunnels"].([]any)
 	for _, t := range tunnels {
@@ -174,8 +151,7 @@ func runInboundNetwork(p map[string]any) map[string]any {
 			ports = append(ports, n)
 		}
 	}
-	return map[string]any{"available": raw != "", "addresses": pub, "vpn": vpn, "registered": known, "ddns": domains, "ports": ports,
-		"wg": wg, "managed": managed, "probeHost": "www.baidu.com"}
+	return map[string]any{"available": raw != "", "addresses": pub, "vpn": vpn, "registered": known, "ddns": domains, "ports": ports}
 }
 
 type accessConnection struct {
@@ -211,25 +187,22 @@ func observedEntry(raw string, l inbound.Listener) map[string]any {
 	return map[string]any{"available": ok, "observed": hit}
 }
 
-// The component validates the current peer and revision under its own lock.
-func runAccessGrant(p map[string]any) map[string]any {
-	return accessCall("grant", p, 4096)
-}
+// The optional component serializes changes and rechecks the local node
+// and current routes before applying an explicit confirmation.
 func runAccessManage(p map[string]any) map[string]any {
-	return accessCall("manage", p["request"], 1024)
-}
-func accessCall(mode string, p any, limit int) map[string]any {
-	b, _ := json.Marshal(p)
-	if len(b) > limit {
+	if _, err := os.Stat("/usr/bin/homenet-access"); os.IsNotExist(err) {
+		return map[string]any{"state": "missing"}
+	}
+	b, _ := json.Marshal(p["request"])
+	if len(b) > 1024 {
 		return cfgErr(codeInvalidParam)
 	}
-	out, errb, rc, e := platform.ExecRunner{}.Run(context.Background(), "/usr/bin/homenet-access", []string{mode}, b)
-	if mode == "grant" && rc == 0 && e == nil && string(out) == "OK\n" {
-		return map[string]any{}
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	out, errb, rc, e := platform.ExecRunner{}.Run(ctx, "/usr/bin/homenet-access", []string{"manage"}, b)
 	var result map[string]any
 	if e != nil || rc != 0 || json.Unmarshal(out, &result) != nil || result == nil {
-		if string(errb) == "access: stale grant\n" {
+		if string(errb) == "access: stale view\n" {
 			return cfgErr(codeConflict)
 		}
 		return cfgErr(codeValidation)

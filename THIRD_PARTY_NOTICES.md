@@ -2,11 +2,15 @@
 
 HomeNetwork-Toolkit itself is licensed under GPL-3.0-or-later (see `LICENSE`).
 The `homenet`, `homenet-access` and `homenet-serve` binaries include the Go standard
-library. The first two also include the YAML module listed below. The license and
+library. Only `homenet` also includes the YAML module listed below. The license and
 notice texts are reproduced here for binary redistribution.
 
 `homenet`、`homenet-access` 和 `homenet-serve` 均包含 Go 标准库。
-其中前两者还包含下列 YAML 模块。这里保留许可与声明原文，供二进制再分发使用。
+其中仅 `homenet` 包含下列 YAML 模块。这里保留许可与声明原文，供二进制再分发使用。
+
+The optional access component calls the system Tailscale CLI. HomeNet packages do not distribute Tailscale or Headscale.
+
+可选接入组件调用系统 Tailscale 命令。HomeNet 安装包不包含 Tailscale 或 Headscale。
 
 | Module | Version | License |
 |---|---|---|

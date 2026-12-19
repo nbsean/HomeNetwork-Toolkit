@@ -106,7 +106,7 @@ async function build(name, inputs) {
   } else fs.writeFileSync(file, text);
 }
 const pages = ['overview', 'routes', 'maintenance', 'inbound', 'vps'].map(id => 'page-' + id + '.js');
-Promise.all([build('api.js',['api.js']),build('app.js',['app.js']), build('qr.js', ['qr.js', 'wireguard.js', 'client-profile.js']), build('lang.js', ['lang.js']),
+Promise.all([build('api.js',['api.js']),build('app.js',['app.js']), build('qr.js', ['qr.js', 'client-profile.js']), build('lang.js', ['lang.js']),
   ...pages.map(page => build(page,page==='page-overview.js'?['review.js',page]:[page]))])
   .then(async()=>{
     // Keep the loader source readable. Minify before embedding the binary
