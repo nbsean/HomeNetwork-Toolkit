@@ -16,7 +16,7 @@
 
 <!-- release:version -->
 
-**v4.12.0** · [功能版本](docs/homenet-web.md#feature-versions)
+**v4.13.0** · [功能版本](docs/homenet-web.md#feature-versions)
 
 <!-- /release:version -->
 
@@ -27,7 +27,7 @@
 **HomeNetwork-Toolkit** 让你用**声明式意图**管理 OpenWrt 上的 OpenClash（Mihomo 内核）：只需描述想要的策略与分流，由 `homenet` 编译校验，并以**带快照、探活与自动回滚的事务方式**安全发布到路由器。
 
 > [!IMPORTANT]
-> 本项目适合在低内存 OpenWrt 路由器上自维护 OpenClash 的个人用户。它**不是**代理内核、订阅服务或通用防火墙管理器：既不替代 OpenClash / Mihomo，也**默认不修改路由器防火墙规则**。[可选接管组件](docs/homenet-web.md#dedicated-access)仅在明确授权后维护专用接口规则（VPS 节点管理只增删自己添加的节点端口规则，包括 Docker 和宿主机节点，不碰 SSH 及其他规则）。
+> 本项目适合在低内存 OpenWrt 路由器上自维护 OpenClash 的个人用户。它**不是**代理内核、订阅服务或通用防火墙管理器：既不替代 OpenClash / Mihomo，也**默认不修改路由器防火墙规则**。[可选接入组件](docs/homenet-web.md#dedicated-access)在确认后管理 Tailscale 出口转发（VPS 节点管理只增删自己添加的节点端口规则，包括 Docker 和宿主机节点，不碰 SSH 及其他规则）。
 
 ## ✨ 核心亮点
 
@@ -95,9 +95,9 @@
 ```sh
 # 先在路由器确认架构
 opkg print-architecture
-opkg install ./homenet_4.12.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.12.0-1_all.ipk \
-  ./luci-app-homenet_4.12.0-1_all.ipk
+opkg install ./homenet_4.13.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.13.0-1_all.ipk \
+  ./luci-app-homenet_4.13.0-1_all.ipk
 ```
 
 <!-- /release:install -->
@@ -108,10 +108,10 @@ opkg install ./homenet_4.12.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # 预演：查看识别出的版本、架构与下载清单
-> sh install-openwrt.sh             # 正式安装（可选：--version v4.12.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
+> sh install-openwrt.sh             # 正式安装（可选：--version v4.13.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
 > ```
 
-如需接管专用 WireGuard 接口，可在支持该组件的版本中添加 `--with-access`。已安装的接管包随脚本升级。普通安装不自动接管接口。详见[接管与撤销](docs/homenet-web.md#dedicated-access)。
+可选的 [Tailscale 出口管理](docs/homenet-web.md#dedicated-access)需要系统 Tailscale 和配套的 `homenet-access`。安装不会自动发布出口。已有旧 WireGuard 接入包的设备请先按[升级说明](docs/getting-started.md)处理，其他设备可直接升级基础组件。
 
 - **`homenet`**（必需）：Go 静态单二进制后端（CLI + rpcd ubus 插件），无额外 IPK 依赖。
 - **`homenet-web`**（推荐）：独立完整控制台，安装后浏览器打开 `http://<路由器 LAN 地址>:8090/`（配置见 [docs/homenet-web.md](docs/homenet-web.md)）。
@@ -131,7 +131,7 @@ sh packaging/homenet/build-ipk.sh aarch64_cortex-a53 ./homenet-arm64 ./ipk
 sh luci-app-homenet/build-ipk.sh ./ipk
 sh homenet-web/build-ipk.sh ./ipk
 
-# 可选的专用接管包，按目标设备架构构建
+# 可选的 Tailscale 接入组件，本地构建默认修订号为 0，正式发布为 1
 sh packaging/homenet-access/build-ipk.sh aarch64_cortex-a53 ./ipk
 ```
 
@@ -226,7 +226,7 @@ flowchart TD
 
 | 路径 | 内容 |
 |---|---|
-| [cmd/](cmd) | 主程序、独立服务和可选接管组件的入口 |
+| [cmd/](cmd) | 主程序、独立服务和可选接入组件的入口 |
 | [internal/](internal) | `surface`、`txn`、`policy`、`compiler`、`intent`、`vault`、`inbound`、`nezha`、`runtime`、`task`、`platform`、`redact`、`serve` |
 | [contracts/](contracts/README.md) | 契约 4 JSON Schema、ubus 方法清单与 ACL 组定义 |
 | [homenet-web/](homenet-web/NOTICE.md) | 独立离线控制台源码、打包脚本与 UI 测试 |
@@ -258,7 +258,7 @@ flowchart TD
 - 弱网预设下，原先已为高质量 IP 或 AI 专用组勾选的快速恢复会在升级后生效。未开启的组仍关闭，回落或拒绝策略不变。
 
 - **sysupgrade 保留配置**：`homenet` 安装了 `/lib/upgrade/keep.d/homenet`，选择保留配置升级时会保留 `/etc/homenet/`（意图、凭据库与 Nezha 缓存）。
-- 先备份意图和凭据，一并升级已安装的接管包。升级后重新同步并核对预览。详见[升级指南](docs/getting-started.md#受保护升级)。
+- 先备份意图和凭据，一并升级已安装的接入组件。升级后重新同步并核对预览。详见[升级指南](docs/getting-started.md#受保护升级)。
 - 推荐使用安装脚本。它会拒绝降级，并在包版本相同但程序文件不同的情况下停止。安装后还会核对程序文件和 LuCI 链接。手动安装时，`opkg` 提示已是最新并不能证明候选版已被替换。
 - **配置回滚**：执行 `homenet rollback [快照文件名]` 原子恢复；若上次 `apply` 残留未完成事务（`pending` / `tx-state.json`），须先回滚后才可再次发布。
 
@@ -272,7 +272,7 @@ flowchart TD
 |---|---|
 | 快照与回滚 | 存放在 `/root/openclash_backups/openclash-backup-<时间>-<pid>-<8hex>.tar.gz`（附 `.sha256`，权限 `0600`，默认保留 2 份），不写 `/tmp`；失败或收到 `SIGINT/SIGTERM` 自动回滚 |
 | 凭据与脱敏 | `/etc/homenet`、`sec_providers`、Nezha 缓存为 `0700`，凭据文件 `0600` 原子写入并拒绝软链；秘密绝不经命令行参数传递，读接口与 CLI 输出强制经脱敏校验 |
-| 网络边界 | `public` 入站仅允许加密协议并强制三段隔离；`homenet doctor` 检查管理 API 绑定与密钥强度；核心包不修改路由器防火墙，可选接管包仅维护授权接口规则（VPS 节点管理仅维护带 `homenet:` 标记的端口规则） |
+| 网络边界 | `public` 入站仅允许加密协议并强制三段隔离；`homenet doctor` 检查管理 API 绑定与密钥强度；核心包不修改路由器防火墙，可选接入组件只在确认后管理出口转发（VPS 节点管理仅维护带 `homenet:` 标记的端口规则） |
 | 仓库红线 | 严禁提交真实 IP、UUID、私钥、订阅链接、面板密码或 PAT；[.gitignore](.gitignore) 与 [validate.yml](.github/workflows/validate.yml) 仅辅助检查，请在提交前人工复核。详见 [SECURITY.md](SECURITY.md) |
 
 ---
@@ -288,7 +288,7 @@ flowchart TD
 ## 📄 许可证与第三方声明
 
 - 本项目源码按 **GPL-3.0-or-later** 许可发布，全文见 [LICENSE](LICENSE)。
-- 预编译二进制静态链接的 Go 标准库（BSD-3-Clause）与 `go.yaml.in/yaml/v3`（MIT AND Apache-2.0）许可与声明全文见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)（随 `homenet` 包安装至 `/usr/share/doc/homenet/`，并随 Release 附带）；`homenet-web` 许可说明见 [homenet-web/NOTICE.md](homenet-web/NOTICE.md)。
+- 预编译主程序 `homenet` 静态链接的 Go 标准库（BSD-3-Clause）与 `go.yaml.in/yaml/v3`（MIT AND Apache-2.0）许可与声明全文见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)（随 `homenet` 包安装至 `/usr/share/doc/homenet/`，并随 Release 附带）；`homenet-web` 许可说明见 [homenet-web/NOTICE.md](homenet-web/NOTICE.md)。
 
 ## 🙏 致谢
 

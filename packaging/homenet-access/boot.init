@@ -1,0 +1,419 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-3.0-or-later
+# This one-shot delay also covers peer DNS, which tailscaled can resolve
+# locally without a packet ever crossing the firewall FORWARD hook.
+START=99
+STOP=09
+# OpenWrt sources procd.sh and takes its service lock for the entire
+# invocation. The long-running workers must never own that lock. Release
+# calls the ordinary stop action, which takes the lock itself.
+case "${action:-}" in
+	observe|wait_ready|release|guard_state|observed|confirm_observer|capable|ready|routing_ready|dns_ready|dns_local|verify) USE_PROCD= ;;
+	*) USE_PROCD=1 ;;
+esac
+ts=/etc/init.d/tailscale
+marker=/etc/homenet/ts-exit-boot
+pending=/etc/homenet/ts-exit-pending
+self=/etc/init.d/homenet-access
+ram=/var/run/homenet-access
+
+extra_command "guard_state" "Show exit boot ownership"
+extra_command "capable" "Check tunnel and policy rule slots"
+extra_command "observed" "Confirm local guard is running"
+extra_command "confirm_observer" "Wait briefly for the local guard"
+extra_command "arm" "Reserve the standard boot entry"
+extra_command "release" "Restore the original boot entry"
+extra_command "ready" "Check OpenClash and DNS"
+extra_command "routing_ready" "Check OpenClash routing without changing it"
+extra_command "dns_ready" "Check local DNS without changing it"
+extra_command "dns_local" "Check local DNS ownership and rules without a query"
+extra_command "verify" "Recheck after firewall reload"
+extra_command "wait_ready" "Start Tailscale after checks pass"
+extra_command "observe" "Watch local TCP retransmissions while the exit is published"
+
+saved_device() {
+	local kind name extra
+	[ -f "$marker" ] && [ ! -L "$marker" ] && read -r kind name extra < "$marker" || return 1
+	[ "$kind" = tailscale-v2 ] && [ -z "$extra" ] && [ "${#name}" -le 15 ] || return 1
+	case "$name" in ''|lo|*[!a-zA-Z0-9_.-]*) return 1 ;; esac
+	echo "$name"
+}
+
+owned() { saved_device >/dev/null; }
+unfinished() { [ -e "$pending" ] || [ -L "$pending" ]; }
+
+capable() {
+	local name af
+	name=$(mobile_device) && [ -n "$name" ] && [ "$name" != lo ] && [ "${#name}" -le 15 ] || return 1
+	if owned; then [ "$name" = "$(saved_device)" ] || return 1; fi
+	for af in -4 -6; do
+		case "$(rule_state "$af" "$name")" in
+			free) ;;
+			held) [ -f "$ram/hold$af" ] && [ "$(cat "$ram/hold$af")" = "$name" ] || return 1 ;;
+			*) return 1 ;;
+		esac
+	done
+	echo "$name"
+}
+
+observed() {
+	local pid
+	[ -s "$ram/observer" ] && read -r pid < "$ram/observer" || return 1
+	case "$pid" in ''|0|*[!0-9]*) return 1 ;; esac
+	kill -0 "$pid" 2>/dev/null && tr '\000' '\n' < "/proc/$pid/cmdline" | grep -Fxq "$self"
+}
+
+confirm_observer() {
+	observed || { sleep 1; observed; }
+}
+
+guard_state() {
+	[ -x "$ts" ] || { echo unsupported; return; }
+	set -- /etc/rc.d/S[0-9][0-9]tailscale
+	if [ "$#" = 1 ] && [ -L "$1" ] && [ "$(readlink -f "$1")" = "$ts" ] && "$ts" enabled; then
+		if owned; then echo conflict
+		elif [ ! -e "$marker" ] && [ ! -L "$marker" ]; then echo available
+		else echo unsupported
+		fi
+	elif [ "$#" = 1 ] && [ ! -e "$1" ] && [ ! -L "$1" ] && owned && enabled; then
+		echo armed
+	else
+		echo unsupported
+	fi
+}
+
+arm() {
+	# rc.common enable/ enabled assign "name" in the caller's shell.
+	local arm_dev
+	[ "$(guard_state)" = available ] || return 1
+	arm_dev=$(capable) || return 1
+	enabled || enable || return 1
+	enabled || return 1
+	(umask 077; set -C; echo "tailscale-v2 $arm_dev" > "$marker") || return 1
+	# Do not stop the running daemon or alter its login or routing preferences.
+	"$ts" disable && [ "$(guard_state)" = armed ] && return 0
+	release
+	return 1
+}
+
+release() {
+	owned || return 1
+	# Stop our writer after withdrawal, before removing its own temporary rules.
+	if [ -x "$self" ] && observed; then "$self" stop >/dev/null 2>&1 || return 1; fi
+	resume_forward || return 1
+	case "$(guard_state)" in
+		armed) "$ts" enable || return 1 ;;
+		conflict) : ;;
+		*) return 1 ;;
+	esac
+	[ "$(guard_state)" = conflict ] && rm -f "$marker" || return 1
+	rm -f "$ram/observer"
+}
+
+controller() {
+	# Keep the API credential out of arguments and logs.
+	printf 'Authorization: Bearer %s\n' "$key" |
+		curl -q -fsS --noproxy '*' --max-time 2 --max-filesize 524288 -H @- "http://127.0.0.1:$port/$1" 2>/dev/null
+}
+
+routing_ready() {
+	local port key providers count
+	[ "$(uci -q get openclash.config.enable)" = 1 ] && pidof clash >/dev/null || return 1
+	port=$(uci -q get openclash.config.cn_port)
+	case "$port" in ''|*[!0-9]*) return 1 ;; esac
+	key=$(uci -q get openclash.config.dashboard_password)
+	[ "$(controller configs | jsonfilter -e '@.mode' 2>/dev/null)" = rule ] || return 1
+	providers=$(controller providers/rules | jsonfilter -e '@.providers[*].ruleCount' 2>/dev/null)
+	[ -n "$providers" ] || return 1
+	for count in $providers; do
+		case "$count" in ''|*[!0-9]*|0) return 1 ;; esac
+	done
+	intercept
+}
+
+intercept() {
+	# A listening control port can precede installation of transparent rules.
+	if nft list chain inet fw4 mangle_prerouting >/dev/null 2>&1; then
+		{ nft list chain inet fw4 mangle_prerouting; nft list chain inet fw4 dstnat; } 2>/dev/null |
+			grep -Eq 'jump openclash([[:space:]]|$)' || return 1
+		nft list chain inet fw4 openclash 2>/dev/null | grep -Eq 'mark set|redirect to|tproxy' || return 1
+	else
+		{ iptables -t mangle -S PREROUTING; iptables -t nat -S PREROUTING; } 2>/dev/null |
+			grep -Eq ' -j openclash$' || return 1
+		{ iptables -t mangle -S openclash; iptables -t nat -S openclash; } 2>/dev/null |
+			grep -Eq ' -j (MARK|REDIRECT|TPROXY) ' || return 1
+	fi
+}
+
+dns_local() { dns_ready local; }
+
+dns_ready() {
+	local dns mode ns names result owner tool
+	dns=$(uci -q get openclash.config.dns_port)
+	case "$dns" in ''|*[!0-9]*) return 1 ;; esac
+	# Ensure the configured socket belongs to this core, not a fallback resolver.
+	owner=$(netstat -lnup 2>/dev/null | awk -v p=":$dns" '$4 ~ p"$" && $NF ~ /\/clash$/ {split($NF,a,"/"); print a[1]; exit}')
+	[ -n "$owner" ] && [ "$owner" = "$(pidof clash)" ] || return 1
+	mode=$(uci -q get openclash.config.en_mode)
+	names=$(awk '$1=="nameserver" {print $2}' /etc/resolv.conf)
+	[ -n "$names" ] || return 1
+	for ns in $names; do
+		case "$ns" in 127.0.0.1|::1) ;; *) return 1 ;; esac
+		# Check the exit's real local lookup path, not only the control API.
+		if [ "$(uci -q get openclash.config.enable_redirect_dns)" = 2 ]; then
+			tool=iptables
+			[ "$ns" = ::1 ] && tool=ip6tables
+			if nft list chain inet fw4 mangle_prerouting >/dev/null 2>&1; then
+				{ nft list chain inet fw4 nat_output; nft list chain inet fw4 output_nat; } 2>/dev/null |
+					grep -Eq "dport (53|domain).*redirect to :$dns([[:space:]]|$)" || return 1
+			else
+				"$tool" -t nat -S OUTPUT 2>/dev/null |
+					grep -Eq " -p udp .*--dst-type LOCAL .*--dport 53 .* -j REDIRECT --to-ports $dns$" || return 1
+			fi
+		elif [ "$(uci -q get openclash.config.enable_redirect_dns)" != 1 ] || [ "${mode#fake-ip}" = "$mode" ]; then
+			return 1
+		fi
+		case "$mode" in fake-ip*|redir-host*) ;; *) return 1 ;; esac
+		[ "${1:-}" != local ] || continue
+		result=$(nslookup example.org "$ns" 2>/dev/null | awk '/^Name:/ {answer=1} answer && /^Address/ {print $NF}')
+		case "$mode" in
+			fake-ip*) echo "$result" | grep -Eq '^198\.(18|19)\.' || return 1 ;;
+			redir-host*) echo "$result" | grep -Eq '^[0-9]+\.' || return 1 ;;
+			*) return 1 ;;
+		esac
+	done
+}
+
+ready() {
+	routing_ready || return 1
+	dns_ready || return 1
+}
+
+verify() {
+	local left=5 name
+	name=$(capable) && [ "$name" = "$(saved_device)" ] || return 1
+	# Exercise both actual kernel operations before advertising.
+	hold_forward "$name" || return 1
+	while [ "$left" -gt 0 ]; do
+		if ready && sleep 1 && ready && [ "$(guard_state)" = armed ]; then
+			return 0
+		fi
+		left=$((left - 1))
+		sleep 1
+	done
+	return 1
+}
+
+wait_ready() {
+	local delay=1 name
+	while owned; do
+		[ "$(guard_state)" = armed ] || return 1
+		# Persisted preferences may advertise as soon as the daemon starts.
+		# Block forwarding first, even on a detached TUN.
+		if name=$(saved_device) && observed && hold_forward "$name" &&
+		   ready && sleep 1 && ready && [ "$(guard_state)" = armed ] && observed; then
+			"$ts" start && return 0
+		fi
+		sleep "$delay"
+		[ "$delay" -ge 16 ] || delay=$((delay * 2))
+	done
+}
+
+start_service() {
+	owned || return 0
+	[ ! -L "$ram" ] && mkdir -p "$ram" && chmod 700 "$ram" || return 1
+	if [ "${1:-}" != observe ]; then
+		procd_open_instance boot
+		procd_set_param command "$self" wait_ready
+		procd_close_instance
+	fi
+	procd_open_instance link
+	procd_set_param command "$self" observe
+	procd_set_param env GOMAXPROCS=1 GOMEMLIMIT=16MiB
+	procd_set_param respawn 3600 5 5
+	procd_close_instance
+}
+
+# A transient input-interface policy rule runs after the kernel's local
+# table. It never changes LAN clients, OUTPUT, the Tailscale login or
+# the user's existing firewall rules. Do not take an occupied priority.
+rule_state() {
+	ip "$1" rule show 2>/dev/null | awk -v d="$2" '
+		$1=="0:" && $4=="lookup" && $5=="local" {base=1}
+		$1=="9:" {n++; if($2=="from" && $3=="all" && $4=="iif" && $5==d && $NF=="prohibit" && (NF==6 || (NF==7 && $6=="[detached]"))) hit=1}
+		END {if(!base || n>1 || (n && !hit)) print "busy"; else print n?"held":"free"}'
+}
+hold_forward() {
+	local af state saved bad
+	[ -n "$1" ] && [ -d "$ram" ] && [ ! -L "$ram" ] || return 1
+	bad=0
+	for af in -4 -6; do
+		state=$(rule_state "$af" "$1")
+		if [ -f "$ram/hold$af" ]; then
+			read -r saved < "$ram/hold$af" || return 1
+			[ "$saved" = "$1" ] || return 1
+			[ "$state" != held ] || continue
+		fi
+		if [ "$state" != free ]; then bad=1; continue; fi
+		printf '%s\n' "$1" >"$ram/hold$af" || return 1
+		ip "$af" rule add pref 9 iif "$1" prohibit >/dev/null 2>&1 &&
+			[ "$(rule_state "$af" "$1")" = held ] || bad=1
+	done
+	[ "$bad" = 0 ]
+}
+resume_forward() {
+	local af saved
+	for af in -4 -6; do
+		[ -f "$ram/hold$af" ] || continue
+		read -r saved < "$ram/hold$af" || return 1
+		case "$saved" in ''|*[!a-zA-Z0-9_.-]*) return 1 ;; esac
+		case "$(rule_state "$af" "$saved")" in
+			held) ip "$af" rule del pref 9 iif "$saved" prohibit >/dev/null 2>&1 || return 1 ;;
+			free) ;;
+			*) return 1 ;;
+		esac
+		rm -f "$ram/hold$af" || return 1
+	done
+	rm -f "$ram/paused"
+}
+
+# Check only local state on the ordinary tick. A successful normal tick
+# never calls nslookup, the controller, or a network probe. Only perform
+# the full two-pass startup check on the transition back to health.
+guard_tick() {
+	local why
+	[ -n "${dev:-}" ] && owned || return 0
+	why=
+	if unfinished || [ ! -r "$rxfile" ]; then why=waiting
+	elif ! pidof clash >/dev/null || ! intercept; then why=routing
+	elif ! dns_local; then why=dns
+	fi
+	if [ -n "$why" ]; then
+		hold_forward "$dev" || why=error
+		[ -e "$ram/paused" ] && [ "$(cat "$ram/paused")" = "$why" ] || echo "$why" > "$ram/paused"
+		return 1
+	fi
+	if [ -e "$ram/paused" ] || [ -e "$ram/hold-4" ] || [ -e "$ram/hold-6" ]; then
+		room_for_access && [ "$(capable)" = "$dev" ] && ready && sleep 1 && ready &&
+			owned && ! unfinished && [ -r "$rxfile" ] && resume_forward || return 1
+	fi
+}
+
+# A host-wide retransmission only wakes a local inspection. It is never
+# sufficient to send even one probe. No timers call the CLI on a healthy link.
+tcp_retries() {
+	local label a b c d e f g h i j k value rest header
+	header=
+	while read -r label a b c d e f g h i j k value rest; do
+		[ "$label" = Tcp: ] || continue
+		if [ -z "$header" ]; then
+			[ "$value" = RetransSegs ] || return 1
+			header=1
+		else
+			case "$value" in ''|*[!0-9]*) return 1 ;; esac
+			total=$value
+			return 0
+		fi
+	done < /proc/net/snmp
+	return 1
+}
+
+suspect_socket() {
+	# OpenWrt targets here are little-endian. Accept IPv4, v4-mapped
+	# and native v6 candidates. Go rechecks the exact peer and socket.
+	awk '$4=="01" && $7!="00000000" && $5 !~ /^00000000:/ &&
+		($3 ~ /^[0-9A-F][0-9A-F][0-9A-F][0-9A-F][4-7][0-9A-F]64:/ ||
+		 $3 ~ /^0000000000000000FFFF0000....[4-7].64:/ || $3 ~ /^5C117AFD/) { found=1; exit }
+		END {exit !found}' /proc/net/tcp /proc/net/tcp6 2>/dev/null
+}
+
+room_for_access() {
+	local key available rest
+	while read -r key available rest; do
+		if [ "$key" = MemAvailable: ]; then
+			[ "$available" -ge 24576 ] && owned
+			return
+		fi
+	done < /proc/meminfo
+	return 1
+}
+
+# Discover the local TUN once, including custom interface names. This only
+# asks the running daemon for its local address. No STUN or network probes.
+mobile_device() {
+	local addr
+	addr=$(tailscale ip -4 2>/dev/null) || return 1
+	case "$addr" in ''|*[!0-9.]*) return 1 ;; esac
+	ip -o -4 addr show 2>/dev/null | awk -v a="$addr/32" '
+		$4==a && $2 ~ /^[a-zA-Z0-9_.-]+$/ { dev=$2; n++ }
+		END { if(n==1) print dev }'
+}
+
+# Sample only a local counter on the ordinary tick. A burst of traffic
+# allows one local peer-event read. Traffic itself does not permit a ping.
+mobile_tick() {
+	local packets
+	if [ -z "$rxfile" ] || [ ! -r "$rxfile" ]; then
+		[ "$retry" -le 0 ] || { retry=$((retry - 1)); return 0; }
+		retry=5
+		room_for_access || return 0
+		dev=$(mobile_device) || return 0
+		[ -n "$dev" ] || return 0
+		rxfile=/sys/class/net/$dev/statistics/rx_packets
+		previous=
+	fi
+	read -r packets < "$rxfile" 2>/dev/null || { rxfile=; return 0; }
+	case "$packets" in ''|*[!0-9]*) return 0 ;; esac
+	if [ "$quiet" -gt 0 ]; then
+		quiet=$((quiet - 1))
+		return 0
+	fi
+	if [ -n "$previous" ] && [ "$packets" -gt "$previous" ] && room_for_access; then
+		start_work roam
+		quiet=3
+	fi
+	previous=$packets
+}
+
+start_work() {
+	# One helper at a time. A slow path discovery or the retransmission
+	# cooldown must never stop the local routing guard.
+	if [ -n "${worker:-}" ] && kill -0 "$worker" 2>/dev/null; then return 0; fi
+	if [ "$1" = recover ]; then
+		( /usr/bin/homenet-access recover && touch "$ram/cooldown" ) &
+	else
+		/usr/bin/homenet-access roam &
+	fi
+	worker=$!
+}
+
+observe() {
+	local last total dev previous rxfile retry quiet cooldown worker
+	dev=$(saved_device) || return 1
+	previous='' retry=0 quiet=0 cooldown=0 worker=''
+	rxfile=/sys/class/net/$dev/statistics/rx_packets
+	echo "$$" > "$ram/observer" || return 1
+	last=
+	while [ -f "$marker" ] && [ ! -L "$marker" ]; do
+		sleep 3
+		owned || return 0
+		if [ -e "$ram/cooldown" ]; then
+			rm -f "$ram/cooldown"
+			cooldown=20
+		fi
+		guard_tick || continue
+		tcp_retries || { last=; continue; }
+		if [ "$cooldown" -gt 0 ]; then
+			cooldown=$((cooldown - 1))
+		elif [ -n "$last" ] && [ "$total" -gt "$last" ] && suspect_socket; then
+			if room_for_access; then start_work recover; fi
+		fi
+		last=$total
+		mobile_tick
+	done
+}
+
+shutdown() {
+	owned && "$ts" stop
+	return 0
+}

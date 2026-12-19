@@ -100,7 +100,9 @@ class TestReleaseWorkflow(unittest.TestCase):
             self.assertIn("build-ipk.sh " + arch, self.sh)
         self.assertIn("homenet-web && sh build-ipk.sh", self.sh)
         self.assertIn("luci-app-homenet && sh build-ipk.sh", self.sh)
-        self.assertIn('sh packaging/homenet-access/build-ipk.sh "$arch"', self.sh)
+        self.assertIn('PKG_RELEASE=1 sh packaging/homenet-access/build-ipk.sh "$arch"', self.sh)
+        access_build = Path(__file__).resolve().parents[1] / "packaging/homenet-access/build-ipk.sh"
+        self.assertIn('rel=${PKG_RELEASE:-0}', access_build.read_text(encoding="utf-8"))
         self.assertIn("audit-release.py --local A/out", self.wf)
 
 

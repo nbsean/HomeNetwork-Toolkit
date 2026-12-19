@@ -23,7 +23,7 @@ def archive(files):
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for name, data in files.items():
             entry = tarfile.TarInfo("./" + name)
-            entry.mode = 0o755 if name.startswith(("usr/bin/", "etc/init.d/", "usr/libexec/")) else 0o644
+            entry.mode = 0o755 if name.startswith(("usr/bin/", "etc/init.d/", "usr/libexec/")) or name in ("prerm", "postinst") else 0o644
             entry.size = len(data)
             tar.addfile(entry, io.BytesIO(data))
     return buf.getvalue()
@@ -33,14 +33,18 @@ class TestPublishedAudit(unittest.TestCase):
     def setUp(self):
         self.licenses = {"LICENSE": b"test license", "THIRD_PARTY_NOTICES.md": b"test notices"}
         def package(name, arch):
-            ctl = archive({"control": (f"Package: {name}\nArchitecture: {arch}\n"
-                                       "Version: 9.8.7-1\nLicense: GPL-3.0-or-later\n").encode()})
+            control = {"control": (f"Package: {name}\nArchitecture: {arch}\n"
+                                   "Version: 9.8.7-1\nLicense: GPL-3.0-or-later\n").encode()}
+            if name == "homenet-access":
+                control["control"] += b"Depends: tailscale\n"
+                control.update(prerm=b"#!/bin/sh\nexit 0", postinst=b"#!/bin/sh\nexit 0")
+            ctl = archive(control)
             payload = {f"usr/share/doc/{name}/" + k: v for k, v in self.licenses.items()}
             if name == "homenet-web":
                 payload["usr/share/doc/homenet-web/NOTICE.md"]=b"web notice"
             if name == "homenet-access":
-                for path in ("usr/bin/homenet-access", "etc/init.d/homenet-access", "usr/libexec/homenet-access-watch"):
-                    payload[path] = b"binary"
+                payload["usr/bin/homenet-access"] = b"binary"
+                payload["etc/init.d/homenet-access"] = b"boot protection"
             data = archive(payload)
             return archive({"control.tar.gz": ctl, "data.tar.gz": data})
         files = dict(self.licenses)
@@ -150,6 +154,22 @@ class TestPublishedAudit(unittest.TestCase):
         del self.files["LICENSE"]
         with self.assertRaisesRegex(ValueError, "inventory"):
             self.audit()
+
+    def test_access_dependencies_and_hooks(self):
+        verify = runpy.run_path(str(SCRIPT))["access_control"]
+        hooks = dict(prerm=b"#!/bin/sh\nexit 0", postinst=b"#!/bin/sh\nexit 0")
+        for bad in ("prerm", "postinst", "permission", "dependency", "empty"):
+            values = dict(hooks)
+            if bad in values:
+                del values[bad]
+            if bad == "empty":
+                values["prerm"] = b""
+            with tarfile.open(fileobj=io.BytesIO(archive(values))) as ctl:
+                if bad == "permission":
+                    ctl.getmember("./postinst").mode = 0o644
+                dep = "wireguard-tools" if bad == "dependency" else "tailscale"
+                with self.subTest(case=bad), self.assertRaises(ValueError):
+                    verify(ctl, ["Depends: " + dep], "test")
 
     def test_missing_access_architecture(self):
         del self.files["homenet-access_9.8.7-1_x86_64.ipk"]

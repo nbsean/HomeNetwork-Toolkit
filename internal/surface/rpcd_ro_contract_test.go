@@ -32,7 +32,7 @@ func TestContractScalarAndCapabilities(t *testing.T) {
 	want["network_review"] = true
 	want["service_routes"], want["rule_inspection"] = true, true
 	want["rule_sets_inline"], want["via_auto"] = true, true // v2.1.0
-	want["inbound_quick"], want["wg_native"] = true, true
+	want["inbound_quick"], want["tailscale_exit"] = true, true
 	want["sub_update"] = true   // v2.1.3
 	want["vps_discover"] = true // v2.2.0
 	want["vps_nodes"] = true    // v2.3.0

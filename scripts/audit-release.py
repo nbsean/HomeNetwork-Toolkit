@@ -138,8 +138,20 @@ def verify(repo, tag, folder, commit=None):
     return count
 
 
+def access_control(ctl, fields, package):
+    deps = [line for line in fields if line.startswith("Depends:")]
+    require(deps == ["Depends: tailscale"], "Unexpected dependency: " + package)
+    for hook in ("prerm", "postinst"):
+        path = "./" + hook
+        require(path in ctl.getnames(), "Missing " + hook)
+        item = ctl.getmember(path)
+        require(item.isfile() and item.size and item.mode == 0o755 and
+                member(ctl, hook).startswith(b"#!/bin/sh\n"), "Invalid " + hook)
+
+
 def verify_files(folder, tag, published=None, details=None):
     local = published is None
+    tailscale = local or tuple(map(int, tag[1:].split("."))) >= (4, 13, 0)
     version = tag[1:] + "-1"
     arches = ["aarch64_cortex-a53", "aarch64_cortex-a53_neon-vfpv4", "aarch64_generic", "x86_64"]
     core = [f"homenet_{version}_{a}.ipk" for a in arches]
@@ -188,6 +200,8 @@ def verify_files(folder, tag, published=None, details=None):
                 fields = member(ctl, "control").decode().splitlines()
                 require(f"Version: {version}" in fields and "License: GPL-3.0-or-later" in fields, package)
                 require(f"Package: {pkg}" in fields and f"Architecture: {arch}" in fields, package)
+                if package in access and tailscale:
+                    access_control(ctl, fields, package)
             with tarfile.open(fileobj=io.BytesIO(member(outer, "data.tar.gz"))) as payload:
                 safe_archive(payload, package, record.get("data"))
                 if local:
@@ -203,8 +217,10 @@ def verify_files(folder, tag, published=None, details=None):
                     require(member(payload,"usr/share/doc/homenet-web/NOTICE.md")==original,"Web notice mismatch")
                 if package in core or package in access:
                     if package in access:
-                        for path in ("usr/bin/homenet-access", "etc/init.d/homenet-access",
-                                     "usr/libexec/homenet-access-watch"):
+                        programs = ["usr/bin/homenet-access", "etc/init.d/homenet-access"]
+                        if not tailscale:
+                            programs.append("usr/libexec/homenet-access-watch")
+                        for path in programs:
                             entry = payload.getmember("./" + path)
                             require(entry.isfile() and entry.size and entry.mode == 0o755, path)
                     for name in licenses:

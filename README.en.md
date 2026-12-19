@@ -16,7 +16,7 @@
 
 <!-- release:version -->
 
-**v4.12.0** · [Feature availability](docs/homenet-web.md#feature-versions)
+**v4.13.0** · [Feature availability](docs/homenet-web.md#feature-versions)
 
 <!-- /release:version -->
 
@@ -27,7 +27,7 @@
 **HomeNetwork-Toolkit** brings **declarative intent management** to OpenClash (Mihomo core) on OpenWrt routers. Describe the policy you want; `homenet` compiles and verifies it, then publishes it to your router inside a **snapshot-backed, probed, auto-rolling-back transaction**.
 
 > [!IMPORTANT]
-> Built for individuals running OpenClash on low-memory OpenWrt routers. It is **not** a proxy core, subscription service, or general firewall manager: it never replaces OpenClash or Mihomo, and **leaves the router firewall unchanged by default**. The optional [`homenet-access` package](docs/homenet-web.md#dedicated-access) manages firewall rules for explicitly authorized dedicated interfaces (VPS node management only adds/removes the port rules it created for its Docker and host nodes, leaving SSH and all other rules untouched).
+> Built for individuals running OpenClash on low-memory OpenWrt routers. It is **not** a proxy core, subscription service, or general firewall manager: it never replaces OpenClash or Mihomo, and **leaves the router firewall unchanged by default**. The optional [`homenet-access` package](docs/homenet-web.md#dedicated-access) manages Tailscale exit forwarding after confirmation (VPS node management only adds/removes the port rules it created for its Docker and host nodes, leaving SSH and all other rules untouched).
 
 ## ✨ Highlights
 
@@ -95,9 +95,9 @@ Download the prebuilt IPKs (with `sha256sums`) for your architecture from [GitHu
 ```sh
 # Check your router architecture first
 opkg print-architecture
-opkg install ./homenet_4.12.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.12.0-1_all.ipk \
-  ./luci-app-homenet_4.12.0-1_all.ipk
+opkg install ./homenet_4.13.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.13.0-1_all.ipk \
+  ./luci-app-homenet_4.13.0-1_all.ipk
 ```
 
 <!-- /release:install -->
@@ -108,10 +108,10 @@ opkg install ./homenet_4.12.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # preview resolved version, arch, and package URLs
-> sh install-openwrt.sh             # install (optional: --version v4.12.0 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
+> sh install-openwrt.sh             # install (optional: --version v4.13.0 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
 > ```
 
-For releases that include the optional dedicated WireGuard component, add `--with-access`. The installer upgrades an existing access package automatically. Installation alone does not take over any interface.
+Optional [Tailscale exit node management](docs/homenet-web.md#dedicated-access) requires system Tailscale and the matching `homenet-access` package. Installation does not advertise an exit node. If the old WireGuard package is present, keep a separate management connection, back up the device, stop takeover with the previous version and uninstall the old package before upgrading.
 
 - **`homenet`** (required): static Go single binary (CLI + rpcd ubus backend), zero extra IPK dependencies.
 - **`homenet-web`** (recommended): standalone full console at `http://<router LAN IP>:8090/` (see [docs/homenet-web.md](docs/homenet-web.md)).
@@ -131,7 +131,7 @@ sh packaging/homenet/build-ipk.sh aarch64_cortex-a53 ./homenet-arm64 ./ipk
 sh luci-app-homenet/build-ipk.sh ./ipk
 sh homenet-web/build-ipk.sh ./ipk
 
-# Optional dedicated access package for the target architecture
+# Optional Tailscale exit node controls (local revision 0, release revision 1)
 sh packaging/homenet-access/build-ipk.sh aarch64_cortex-a53 ./ipk
 ```
 
@@ -272,7 +272,7 @@ flowchart TD
 |---|---|
 | Snapshots & Rollback | Stored under `/root/openclash_backups/openclash-backup-<time>-<pid>-<8hex>.tar.gz` (`.sha256`, mode `0600`, keeps 2 by default), never in `/tmp`; automatic rollback on error or `SIGINT/SIGTERM` |
 | Credentials & Redaction | `/etc/homenet`, `sec_providers`, and Nezha cache are `0700`; credential files `0600` written atomically with symlink rejection. Secrets are never passed via CLI arguments; read/CLI outputs are redaction-checked |
-| Network Boundaries | `public` inbound requires encrypted protocols with 3-stage isolation; `homenet doctor` checks management API bind/secret strength; only the optional access package manages rules for explicitly authorized router interfaces (VPS node management only manages port rules tagged `homenet:`) |
+| Network Boundaries | `public` inbound requires encrypted protocols with 3-stage isolation; `homenet doctor` checks management API bind/secret strength; the optional access package manages Tailscale exit forwarding after confirmation (VPS node management only manages port rules tagged `homenet:`) |
 | Repository Hygiene | Real IPs, UUIDs, private keys, subscription URLs, passwords, and PATs are prohibited. Review the diff manually in addition to the checks in [.gitignore](.gitignore) and [validate.yml](.github/workflows/validate.yml). See [SECURITY.md](SECURITY.md) |
 
 ---
@@ -288,7 +288,7 @@ flowchart TD
 ## 📄 License & Third-Party Notices
 
 - Licensed under **GPL-3.0-or-later** — see [LICENSE](LICENSE).
-- Prebuilt binaries statically link the Go standard library (BSD-3-Clause) and `go.yaml.in/yaml/v3` (MIT AND Apache-2.0); full license and notice texts are provided in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (installed to `/usr/share/doc/homenet/` by `homenet` and attached to every Release). See [homenet-web/NOTICE.md](homenet-web/NOTICE.md) for `homenet-web` licensing notes.
+- The prebuilt `homenet` binary statically links the Go standard library (BSD-3-Clause) and `go.yaml.in/yaml/v3` (MIT AND Apache-2.0); full license and notice texts are provided in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (installed to `/usr/share/doc/homenet/` by `homenet` and attached to every Release). See [homenet-web/NOTICE.md](homenet-web/NOTICE.md) for `homenet-web` licensing notes.
 
 ## 🙏 Acknowledgements
 

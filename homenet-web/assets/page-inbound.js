@@ -12,15 +12,15 @@
     const ib = S.draft.inbound;
     $('viewHost').innerHTML =
       '<div class="stack">' +
-        '<div class="notice amber"><span><strong>防火墙安全边界：</strong>默认不更改防火墙，专用接口接管仅维护授权规则；公网直连入口请手动在「网络 → 防火墙」放行对应端口。</span></div>' +
+        (H.hasCap('tailscale_exit') ? '<section class="card"><div class="item-row" style="padding:0;border:none"><div class="item-main"><div class="item-title">Tailscale</div>' +
+          '<div class="item-meta">远程访问或将本机设为可选上网出口，无需公网端口。</div></div><button type="button" class="btn primary sm" id="btnTS">连接与出口</button></div></section>' : '') +
         '<section class="card"><div class="item-row" style="padding:0;border:none;"><div class="item-main">' +
-          '<div class="item-title">' + H.mark('entry') + '<span>启用外部回连</span><span class="pill ' + (ib.enabled ? 'green' : '') + '">' + (ib.enabled ? '已启用' : '已停用') + '</span></div>' +
-          '<div class="item-meta">允许回连访问内网段：<span class="mono">' + esc(ib.lan_allow.join(', ') || '—') + '</span> · 路由器管理口与回环地址全端口封禁</div></div>' +
+          '<div class="item-title">' + H.mark('entry') + '<span>启用协议入口</span><span class="pill ' + (ib.enabled ? 'green' : '') + '">' + (ib.enabled ? '已启用' : '已停用') + '</span></div>' +
+          '<div class="item-meta">允许回连访问内网段：<span class="mono">' + esc(ib.lan_allow.join(', ') || '—') + '</span> · 协议入口禁止访问管理口和回环地址</div></div>' +
           '<div class="item-actions"><button type="button" class="btn sm" id="btnLanAllow">编辑网段</button>' +
-            (H.hasCap('wg_native') ? '<button class="btn sm" id="btnWG">原生 WireGuard</button>' : '') +
             (H.hasCap('inbound_quick') ? '<button class="btn primary sm" id="btnQuick"' + (ib.listeners.length >= 4 ? ' disabled' : '') + '>快速配置</button>' : '') +
             '<button type="button" class="btn sm" id="btnAddLn"' + (ib.listeners.length >= 4 ? ' disabled' : '') + '>+ 添加入口</button>' +
-            '<label class="switch"><input type="checkbox" id="chkInbound" aria-label="启用外部回连"' + (ib.enabled ? ' checked' : '') + '><span class="switch-track"></span></label></div></div>' +
+            '<label class="switch"><input type="checkbox" id="chkInbound" aria-label="启用协议入口"' + (ib.enabled ? ' checked' : '') + '><span class="switch-track"></span></label></div></div>' +
         '</section>' +
         (ib.listeners.length
           ? '<section class="listener-grid' + (ib.enabled ? '' : ' dimmed') + '">' +
@@ -48,13 +48,13 @@
               }).join('') +
             '</section>'
           : '<section class="card empty-card" id="inboundEmpty">' +
-              '<div class="empty-title">尚无外部回连入口</div>' +
+              '<div class="empty-title">尚无协议入口</div>' +
               '<div class="card-sub">点击下方或右上角「+ 添加入口」创建入站协议并「检查并生效」后，每个入口卡片上都会显示「导出 / 扫码」与「轮换密钥」按钮。</div>' +
               '<div class="btn-row" style="justify-content:center;margin-top:12px;"><button type="button" class="btn primary sm" id="btnAddLnEmpty">+ 添加第一个入口</button></div>' +
             '</section>') +
       '</div>';
     $('chkInbound').addEventListener('change', (e) => { ib.enabled = e.target.checked; render(); });
-    if ($('btnWG')) H.onClick('btnWG', openWG);
+    if ($('btnTS')) H.onClick('btnTS', openTS);
     if ($('btnQuick')) H.onClick('btnQuick', quickEntry);
     H.all('.verify-entry').forEach(btn => btn.onclick = () => verifyEntry(ib.listeners[Number(btn.dataset.idx)]));
     H.onClick('btnLanAllow', openLanAllow);
@@ -143,7 +143,7 @@
       '<label class="check-pill block" id="qRegister"><input type="checkbox" id="qConsent"><span>同时登记此 VPN 地址的单机直连规则，不扩大内网白名单</span></label>' +
       H.fieldLabel('qRoute', '回连用途') + '<select class="select" id="qRoute"><option value="split_isolated">完整分流并隔离管理口</option><option value="home_direct">仅回家直连</option></select></div>' +
       '<div class="notice"><span>Shadowsocks 2022 · ' + esc(port) + '<br>自动生成凭据。检查并生效后，在入口卡片导出配置或扫码。</span></div>' +
-      (ib.enabled ? '' : '<label class="check-pill block"><input type="checkbox" id="qEnable"' + (ib.listeners.length ? '' : ' checked') + '><span>同时启用外部回连（包括其他已有入口）</span></label>') +
+      (ib.enabled ? '' : '<label class="check-pill block"><input type="checkbox" id="qEnable"' + (ib.listeners.length ? '' : ' checked') + '><span>同时启用协议入口（包括其他已有入口）</span></label>') +
       '<div class="field-hint" role="status" id="qError"></div>',
       cancel + '<button class="btn" id="qRetry">重新检测</button><button class="btn primary" id="qSave">保存到草稿</button>', () => {
         const mode = () => methods[Number($('qMode').value)];
@@ -324,7 +324,7 @@
   }
 
   function clientOptions(b, state) {
-    const nets = b.lan || (b.uri || b.guarded ? S.saved.inbound.lan_allow : []);
+    const nets = b.lan || S.saved.inbound.lan_allow;
     const box = $('clientOptions');
     box.innerHTML =
       H.fieldLabel('clientMode', '客户端分流') + '<select class="select" id="clientMode">' +
@@ -348,7 +348,7 @@
         state.mode === 'smart' ? '国内域名和国内 IP 本机直连，其余回家。' : '客户端接管的全部流量回家。';
       $('failHint').textContent = direct ? '每 30 秒探测一次百度，探测失败可能暴露本机 IP。' : '回家入口不可用时不会自动改走本机。';
       state.yaml = window.portableProfile(b, state.mode, direct, state.ids, !pick || state.lan ? nets : []);
-      $('clientText').textContent = (b.uri ? state.yaml : state.yaml.split('\nproxies:')[0]) || '请至少选择一项';
+      $('clientText').textContent = state.yaml || '请至少选择一项';
       $('btnCopyYaml').disabled = $('btnDlYaml').disabled = !state.yaml;
     };
     mode.onchange = fail.onchange = () => {
@@ -360,350 +360,185 @@
     mode.onchange();
   }
 
-  const manage = (action, device, args = {}) =>
-    H.api.query('access_manage', {request: {action, device, ...args}}, {silent:true});
-
-  const accessHints={__proto__:null,
-    dedicated:'请为此接口单独设置入站和转发均拒绝的防火墙区域。',
-    exceptions:'请核对专用区域的额外放行、转发和端口映射。',
-    inactive:'防火墙区域尚未生效，请检查接口绑定和已加载的规则。',
-    identity:'无法确认接口身份，请检查 WireGuard 配置。',
-    no_peers:'请先配置 WireGuard 对端。',
-    overlap:'隧道地址与内网网段重叠，请检查地址分配。'};
-  function openSetup(info) {
-    const managed = info.managed || {}, all = [...(info.available || []), ...Object.keys(managed)];
-    if (!all.length) return;
-    openModal('接口接管',
-      '<div class="field"><label class="field-label" for="wgDev">专用 WireGuard 接口</label>' +
-      '<select class="select" id="wgDev">' + all.map(d => '<option>' + esc(d) + '</option>').join('') + '</select></div>' +
-      '<div id="wgPlan" role="status"></div><div id="staleBox"></div>' +
-      '<div id="wgConsent" hidden><label class="check-pill"><input type="checkbox" id="wgSure">已确认范围，并有独立管理通道</label></div>',
-      '<button class="btn" id="wgReturn">返回</button><button class="btn primary" id="wgDo" disabled>确认接管</button>');
-    const dev = $('wgDev'), plan = $('wgPlan'), go = $('wgDo'), ack = $('wgSure'), back = $('wgReturn');
-    let version = 0, revision;
-    back.onclick = openWG;
-    ack.onchange = () => { go.disabled = !revision || !ack.checked; };
-    dev.onchange = async () => {
-      const ticket = ++version, device = dev.value;
-      $('staleBox').replaceChildren();
-      revision = ''; go.disabled = true; ack.checked = false; $('wgConsent').hidden = true;
-      const removing = Object.hasOwn(managed, device);
-      go.textContent = removing ? '撤销接管' : '确认接管';
-      go.className = 'btn ' + (removing ? 'danger' : 'primary');
-      plan.textContent = '正在检查环境…';
-      if (removing) {
-        revision = managed[device];
-        const rows=[], box=$('staleBox');
-        const load=(rev,count)=>manage('stale',device,{revision:rev,offset:rows.length}).then(r=>{
-          if(!plan.isConnected||ticket!==version||dev.disabled)return;
-          // Old helpers ignore offset. Never offer bulk removal for a
-          // repeated first page or for a list that changed between reads.
-          if(!r.count&&!rev)return;
-          if(!r.revision||!r.peers?.length||rev&&(r.revision!==rev||r.offset!==rows.length||r.count!==count))throw Error();
-          for(const x of r.peers)rows.push(esc([x.label,x.peer,x.reason==='replaced'?'设备身份已更换':'对端已移除'].filter(Boolean).join(' · ')));
-          box.innerHTML='<div class="field-hint">'+rows.join('<br>')+'</div>';
-          if(rows.length<r.count){
-            box.insertAdjacentHTML('beforeend','<button class="btn sm" id="morePeers">查看更多（'+rows.length+' / '+Number(r.count)+'）</button>');
-            $('morePeers').onclick=e=>{e.currentTarget.disabled=true;load(r.revision,r.count);};
-            return;
-          }
-          if(rows.length!==r.count)throw Error();
-          box.insertAdjacentHTML('beforeend','<button class="btn sm" id="prunePeers">清理失效对端（'+rows.length+'）</button>');
-          $('prunePeers').onclick=async()=>{
-            const b=$('prunePeers');
-            if(!b.dataset.sure){b.dataset.sure='1';b.textContent='确认删除失效授权';return;}
-            dev.disabled=b.disabled=go.disabled=ack.disabled=back.disabled=true;
-            try{
-              const result=await H.api.mutate('access_manage',{request:{device,action:'prune',revision:r.revision,confirm:true}});
-              if(result.removed!==r.count)throw Error();
-              if(b.isConnected)openWG();
-            }catch(_){
-              if(!b.isConnected)return;
-              back.disabled=dev.disabled=false;
-              $('wgConsent').hidden=true;
-              revision='';
-              $('staleBox').textContent='清理未确认，请返回后重新核对设备。';
-            }
-          };
-        }).catch(()=>{if(plan.isConnected&&ticket===version)$('staleBox').textContent='失效授权读取失败，请返回重试。';});
-        load();
-        plan.innerHTML = '<p class="notice amber">将移除此接口的授权、设备名称和接管规则。原有隧道及密钥保留，访问权限交回基础防火墙。</p>';
-      } else {
-        try {
-          const p = await manage('preview', device);
-          if (!plan.isConnected || version !== ticket) return;
-          if (!p.ready) {
-            plan.textContent = accessHints[p.detail] || ({zone:'请先配置独立且默认拒绝入站和转发的防火墙区域，并确认没有额外放行。',
-              lan:'请检查 LAN 接口和地址。', peers:'仅支持独立的 IPv4 对端，每台设备使用唯一的 /32 地址。',
-              route:'请检查 TUN、Fake-IP 和路由是否就绪。',tools:'请检查防火墙工具和接管服务。'})[p.reason] || '未通过预检';
-            return;
-          }
-          revision = p.revision;
-          plan.innerHTML = '<p class="item-title"><span class="pill green">预检通过</span> ' + (p.fw4 ? 'fw4' : 'fw3') + ' · ' + esc(p.zone) + ' → ' + esc(p.lan) + '</p>' +
-            '<p>对端数量 ' + esc(p.peers) + ' · 接管规则总数 ' + esc(p.rules) + '</p>' +
-            '<p class="notice amber">将启用分流、DNS 接管、管理口隔离及自动恢复。默认仅上网，不开放公网端口。</p>';
-        } catch (_) { if (ticket === version) plan.textContent = '未通过预检'; return; }
-      }
-      $('wgConsent').hidden = false;
-    };
-    go.onclick = async () => {
-      if (!ack.checked || !revision) return;
-      const device = dev.value, action = Object.hasOwn(managed, device) ? 'withdraw' : 'activate';
-      go.disabled = dev.disabled = ack.disabled = back.disabled = true;
-      $('staleBox').replaceChildren();
-      try {
-        const r = await H.api.mutate('access_manage',{request:{action,device,revision,confirm:true}});
-        if (!r.applied) throw Error();
-        if (go.isConnected) { toast('接管状态已更新'); openWG(); }
-      } catch (_) {
-        plan.textContent = '未能确认生效，请返回后重新检查接口与防火墙区域。';
-        back.disabled = false;
-      }
-    };
-    dev.onchange();
+  const tsState = {
+    waiting:'正在等待内核和 DNS 就绪，Tailscale 暂未启动。',
+    missing:'请安装配套的 homenet-access 和 Tailscale，再从路由器后台登录。',
+    stopped:'请在路由器上启动 Tailscale。',
+    login:'请在路由器后台登录并完成设备授权。',
+    offline:'设备离线，请检查路由器与 Tailscale 的连接。',
+    unknown:'无法确认 Tailscale 状态，请检查服务和组件版本。'
+  };
+  const tsReason = {
+    guard:'请检查 Tailscale 标准自启动和启动保护状态。',
+    partial:'默认路由只发布了一部分，请先在 Tailscale 核对。',
+    conflict:'路由器正在使用其他出口，请先取消选择。',
+    forward:'请先启用 IPv4 和 IPv6 转发。',
+    firewall:'请将隧道单独分区，并核对默认上网线路和防火墙转发。',
+    config:'请核对网络和防火墙的待保存设置或同名冲突。'
+  };
+  const tsPaths = {direct:'直连',relay:'中继',peer:'设备中继',unknown:'未确认'};
+  const tsFindings = {
+    cold:'首包慢，检测期间新建了中继连接',
+    stalled:'隧道和路径探测均超时，请核对设备和中继',
+    resumed:'路径探测后隧道复测通过',
+    ok:'本次检查正常', link:'回连延迟高或有超时', tunnel:'路径探测有响应，隧道未响应',
+    relay_signal:'中继出现错误，回连也有异常', dns_signal:'检测期间出现 DNS 转发错误',
+    core:'内核接管未就绪', dns:'DNS 检查未通过',
+    overseas:'国内可达，海外请求未通过', local:'国内请求未通过，请核对路由器网络',
+    changed:'检测期间路径发生变化', offline:'设备已离线或暂不可用', memory:'内存余量不足，已停止检查'
+  };
+  function qualityText(q) {
+    const ms = n => n === -1 ? '超时' : n >= 0 ? n + ' ms' : '未确认';
+    const state = s => ({ok:'正常',failed:'未通过',dns:'解析失败',http:'网站返回错误',connect:'连接失败',
+      timeout:'超时',tls:'握手失败'})[s] || '未确认';
+    const lines = [tsFindings[q.verdict] || '证据不足'];
+    if (q.path) lines.push((tsPaths[q.path] || '未确认') +
+      (q.after && q.path !== q.after ? ' → '+(tsPaths[q.after] || '未确认') : '') +
+      (q.same_region === false ? ' · 两端中继地区不同' : '') +
+      (q.relay_route === 'proxy' ? ' · 发现中继连接经代理' : ''));
+    if (q.tunnel_ms) lines.push('隧道 · '+q.tunnel_ms.map(ms).join(' / '), '路径探测 · '+ms(q.discovery_ms)+(tsPaths[q.via]?' · '+tsPaths[q.via]:''));
+    if (q.retry_ms != null) lines.push('隧道复测 · '+ms(q.retry_ms));
+    if(q.data_path)lines.push('实际数据路径 · '+({direct:'已确认双向直连',relay:'中继仍可用'}[q.data_path]||'未确认'));
+    if (q.new_relay && q.verdict !== 'cold') lines.push('检测期间新建了中继连接');
+    if (q.relay_send_only) lines.push('前两次测量期间全机中继数据只发未收');
+    if (q.core) lines.push('内核 · '+state(q.core)+'　DNS · '+state(q.dns));
+    if (q.domestic) lines.push('百度 · '+state(q.domestic)+'　YouTube · '+state(q.overseas));
+    if (q.dns_queries != null) lines.push('全机 DNS 查询 / 错误 · '+q.dns_queries+' / '+(q.dns_errors ?? '—'));
+    if (q.relay_errors != null) lines.push('全机中继错误 · '+q.relay_errors);
+    return lines.join('\n');
   }
-
-  async function diagnose(p, target) {
-    target.textContent = '正在检查环境…';
-    try {
-      const v = await manage('diagnose', p.device, {peer:p.peer});
-      const kind = ({__proto__:null,direct:'直连',proxy:'策略节点',mixed:'直连和策略节点',idle:'暂无活跃回包'})[v.exit] || '未知';
-      const offload=({__proto__:null,hardware:'硬件卸载',software:'软件卸载',off:'已关闭'})[v.offload];
-      const traffic=({__proto__:null,bidirectional:'同一连接有收发',sent:'仅观察到发送',return:'观察到回包',idle:'暂无活动记录'})[v.traffic];
-      const counts=Number.isInteger(v.grants)&&Number.isInteger(v.paused);
-      const auth=v.authorization==='replaced'?'设备身份已变更':!counts?'未知':
-        !v.grants&&!v.paused?'仅上网':'已核验 '+v.grants+' · 已暂停 '+v.paused;
-      const risk=v.offload==='hardware'||v.offload==='software';
-      const hint=!v.isolated?accessHints[v.detail]||'请检查专用防火墙区域。':!v.verified?'接管规则待复核，请检查接口及分流服务。':
-        !v.dns?'请检查 DNS 的 TCP 和 UDP 监听。':v.handshake<0?'客户端尚未握手，请检查隧道连接。':'';
-      target.innerHTML = (hint?'<p class="notice amber">'+hint+'</p>':'')+'<div class="item-meta">最近握手 · ' + (v.handshake >= 0 ? Math.round(v.handshake) + ' s' : '暂无记录') +
-        '<br>DNS 双协议监听 · ' + (v.dns ? '已核验' : '待检查') + '<br>DNS 接管与管理口隔离 · ' + (v.verified ? '规则已核验' : '待检查') +
-        '<br>基础隔离区域 · ' + (v.isolated ? '已核验' : '待检查') +
-        '<br>当前回包出口 · ' + kind+
-        '<br>连接收发 · '+(traffic||'未知')+
-        '<br>内网授权 · '+auth+
-        '<br>转发配置 · '+(offload||'未知')+'</div><div class="field-hint">'+
-        (risk?'已配置转发卸载，撤权后请复核已有连接。':'')+
-        '仅显示当前活动连接。规则核验不代表端到端连通。</div>';
-    } catch (_) { target.textContent = '读取失败，请刷新重试'; }
-  }
-
-  async function pickHosts(p, root, box) {
-    root.busy=true;
-    root.textContent='正在读取固定设备…';
-    try {
-      const r=await manage('hosts',p.device);
-      if (!root.isConnected) return;
-      root.pins=r.pins||{};
-      const list=Object.entries(r.hosts||{}).sort(([a],[b])=>a.localeCompare(b,'en',{numeric:true}));
-      if (!list.length) { root.textContent='暂无可选静态绑定，可手动填写网段。'; return; }
-      root.innerHTML=(list.length>6?'<input type="search" class="input" id="wgFind" placeholder="搜索名称或地址" aria-label="搜索名称或地址">':'')+
-        '<div style="display:flex;gap:5px;flex-wrap:wrap;max-height:9rem;overflow:auto;margin-top:6px">'+list.map(([ip,name])=>'<label class="check-pill"><input type="checkbox" value="'+
-          esc(ip)+'/32">'+(name?esc(name)+' · ':'')+esc(ip)+'</label>').join(' ')+'</div>'+
-        '<div class="field-hint">'+(r.omitted?'仅显示前 64 台固定设备。':'')+'按固定地址授权。取消勾选不会移除包含它的手动网段。</div>';
-      const find=root.querySelector('#wgFind');
-      if(find)find.oninput=()=>{
-        const q=find.value.trim().toLowerCase();
-        for(const l of root.querySelectorAll('label'))l.style.display=l.textContent.toLowerCase().includes(q)?'':'none';
+  function bindQuality(box, refresh, {clients, recovery, incident, roam}) {
+    const slot=box.querySelector('#tsQuality');
+    if (!slot) return;
+    const outcomes={answered:'隧道有响应',resumed:'路径探测后隧道复测通过',reconnected:'重建中继后隧道复测通过',unconfirmed:'未能确认隧道恢复'};
+    const last=outcomes[recovery];
+    if(last)slot.innerHTML='<p class="field-hint">上次自动检查 · '+esc(last)+'</p>';
+    if(incident || roam){
+      const record=(title,e,move)=>{
+        if(!e)return '';
+        const result=move?({direct:'已确认双向直连',relay:'中继仍可用'})[e.result]:outcomes[e.result];
+        const action=({discover:'路径探测',check:'隧道复测',observe:'观察实际流量',rebuild:'重建中继'})[e.action];
+        const lines=[title+' · '+new Date(e.at*1000).toLocaleString(),
+          (tsPaths[e.before]||'未确认')+' → '+(tsPaths[e.after]||'未确认')+' · '+(action||'未确认')+' · '+(e.elapsed_ms/1000).toFixed(1)+' s',
+          result||'复测结果未确认'];
+        return '<p class="field-hint">'+lines.map(esc).join('<br>')+'</p>';
       };
-      for (const c of root.querySelectorAll('[type=checkbox]')) {
-        c.onchange=()=>{
-          const next=new Set(box.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean));
-          if(c.checked)next.add(c.value);else next.delete(c.value);
-          c.explicit=c.checked;
-          box.value=[...next].join('\n');box.oninput();
-        };
-      }
-    } catch (_) {
-      if(!root.isConnected)return;
-      root.innerHTML='固定设备读取失败 <button class="btn sm" type="button">重试</button>';
-      root.querySelector('button').onclick=()=>{pickHosts(p,root,box);box.oninput();};
-    } finally {
-      root.busy=false;
-      if(root.isConnected)box.oninput();
+      slot.insertAdjacentHTML('beforeend','<details id="tsRecent"><summary>最近记录</summary>'+
+        record('连接持续重传',incident,false)+record('手机网络变化',roam,true)+'</details>');
     }
+    if (!clients || !clients.length) return;
+    slot.insertAdjacentHTML('beforeend','<details><summary>连接质量</summary><p class="field-hint">仅本次检查所选设备和路由器出口。路径探测可能唤醒直连。</p>'+
+      '<div class="btn-row"><select aria-label="回连设备" id="tsPeer"></select><button class="btn sm" id="tsTest">检查连接</button></div>'+
+      '<div class="field-hint" style="white-space:pre-line" role="status"></div></details>');
+    const pick=$('tsPeer'), test=$('tsTest'), out=slot.querySelector('[role=status]');
+    clients.forEach((p,i)=>{
+      const name=({ios:'iOS',android:'Android',macos:'macOS',windows:'Windows',linux:'Linux'})[p.kind] || '设备';
+      pick.add(new Option(name+' '+(i+1)+' · '+(p.active?tsPaths[p.path]||'未确认':'空闲'),String(i)));
+    });
+    const first=clients.findIndex(p=>p.active);
+    if(first>=0)pick.selectedIndex=first;
+    pick.onchange=()=>{out.textContent='';};
+    test.onclick=async()=>{
+      const sure=$('tsSure'), apply=$('tsApply');
+      if(test.disabled || refresh.disabled)return;
+      test.disabled=refresh.disabled=pick.disabled=true;
+      if(sure){sure.disabled=true;apply.disabled=true;}
+      out.textContent='正在检查回连、DNS 和出口…';
+      try {
+        const r=await H.api.mutate('access_manage',{request:{action:'diagnose',revision:clients[pick.selectedIndex].token,confirm:true}});
+        out.textContent=qualityText(r.quality||{});
+      } catch (_) {out.textContent='检查未完成，请刷新设备状态。';}
+      finally {
+        test.disabled=pick.disabled=refresh.disabled=false;
+        if(sure){sure.disabled=false;apply.disabled=!sure.checked;}
+      }
+    };
   }
-
-  // Mirror the component's IPv4 checks for feedback. The server still
-  // verifies every grant, the current peer and each selected binding.
-  function homeRange(s){
-    if(!CIDR_RE.test(s)||s.includes(':'))return;
-    const [ip,bits]=s.split('/'),oct=ip.split('.').map(Number),[a,b]=oct;
-    const min=a===10?8:a===172&&b>=16&&b<32?12:a===192&&b===168?16:a===100&&b>=64&&b<128?10:33;
-    const start=oct.reduce((v,n)=>v*256+n,0),size=2**(32-Number(bits));
-    if(oct.join('.')===ip&&+bits>=min&&!(start%size))return [start,start+size];
-  }
-
-  function openAccess(links) {
-    const peers=links.flatMap(l=>Object.keys(l.clients).map(peer=>({...l,peer})));
-    const paused=p=>p.suspended?.[p.peer]||[];
-    const summary=p=>(p.clients[p.peer].length?'内网授权 '+p.clients[p.peer].length:'仅上网')+
-      (paused(p).length?' · 已暂停 '+paused(p).length:'');
-    openModal('设备授权',
-      '<div class="field"><label class="field-label" for="wgPeer">已接管设备</label><select class="select" id="wgPeer">'+
-      peers.map((p,i)=>'<option value="'+i+'">'+esc([p.labels?.[p.peer],p.device,p.peer,summary(p)].filter(Boolean).join(' · '))+'</option>').join('')+
-      '</select></div>'+
-      '<div class="field"><label class="field-label" for="wgName">设备名称</label><input class="input" id="wgName" maxlength="24" placeholder="iPhone"></div>'+
-      '<div class="field"><button type="button" class="btn sm" id="wgProbe">连接诊断</button> <button type="button" class="btn sm" id="wgClear">清空授权</button><div class="field-hint" id="wgHealth" role="status"></div></div>'+
-      '<div class="field"><div class="field-label">固定内网设备</div><div id="wgAlert"></div><div id="wgHosts"></div></div>'+
-      '<label class="field-label" for="wgNets">允许访问的家庭网段</label>'+
-      '<textarea class="input mono" rows="2" id="wgNets" placeholder="192.168.50.10/32"></textarea>'+
-      '<div class="field-hint">每行一个 IPv4 私网 CIDR，最多 16 条。留空仅允许上网。</div>'+
-      '<div id="wgChange" class="field-hint" role="status"></div><p class="notice amber">仅对当前设备生效，管理口保持隔离。</p>'+
-      '<div role="status" id="grantMsg"></div>',
-      '<button class="btn" id="wgBack">返回</button><button class="btn primary" id="wgSave" disabled>应用授权</button>');
-    const sel=$('wgPeer'), box=$('wgNets'), save=$('wgSave'), back=$('wgBack'), msg=$('grantMsg');
-    const current=()=>peers[Number(sel.value)],name=$('wgName'),alert=$('wgAlert'),wrap=$('wgHosts');
-    const nets=()=>box.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
-    const picked=()=>[...wrap.querySelectorAll('[type=checkbox]')];
-    const forgotten=()=>[...alert.querySelectorAll('input:checked')].map(c=>c.value);
-    back.onclick=openWG;
-    $('wgProbe').onclick=()=>{
-      $('wgHealth').replaceChildren(document.createElement('div'));
-      diagnose(current(),$('wgHealth').firstChild);
-    };
-    const clear=$('wgClear');
-    clear.onclick=()=>{
-      box.value='';
-      for(const c of alert.querySelectorAll('input'))c.checked=true;
-      box.oninput();
-    };
-    name.oninput=()=>box.oninput();
-    box.oninput=()=>{
-      const p=current(),rows=nets(),saved=p.clients[p.peer];
-      for(const c of picked()){
-        c.checked=rows.includes(c.value);
-        if(!c.checked)c.explicit=false;
-      }
-      for(const c of alert.querySelectorAll('input')){
-        c.disabled=rows.includes(c.value);
-        if(c.disabled)c.checked=false;
-      }
-      const drops=forgotten(),added=rows.filter(n=>!saved.includes(n)), removed=saved.filter(n=>!rows.includes(n));
-      const reselect=picked().some(c=>c.explicit&&c.checked&&saved.includes(c.value)&&wrap.firstChild.pins?.[c.value]);
-      const changed=name.value.trim()!==(p.labels?.[p.peer]||'');
-      const diff=[reselect?'更新固定绑定':'',changed?'更新名称':'',added.length?'新增 '+added.join('、'):'',removed.length?'撤销 '+removed.join('、'):'',
-        drops.length?'删除暂停记录 '+drops.join('、'):'',paused(p).some(n=>rows.includes(n))?'将授权给当前绑定的设备':''].filter(Boolean);
-      $('wgChange').textContent=diff.join(' · ');
-      save.disabled=wrap.firstChild.busy||!diff.length;
-      const remaining=paused(p).filter(n=>!drops.includes(n)&&!rows.includes(n)).length;
-      clear.disabled=!rows.length&&!remaining;
-      save.textContent=!rows.length&&!remaining&&(saved.length||drops.length)?'撤销内网权限':'应用授权';
-      msg.textContent='';
-    };
-    alert.onchange=()=>box.oninput();
-    sel.onchange=()=>{
-      const p=current();
-      name.value=p.labels?.[p.peer]||'';
-      alert.innerHTML=paused(p).length?'<div class="notice amber">固定地址绑定变化，相关授权已暂停。原绑定恢复后授权会恢复。重新勾选可授权给当前设备。</div>'+
-        paused(p).map(n=>'<label class="check-pill"><input type="checkbox" value="'+esc(n)+'">删除暂停记录 · '+esc(n)+'</label>').join(' '):'';
-      $('wgHealth').replaceChildren();
-      wrap.replaceChildren(document.createElement('div'));
-      box.value=p.clients[p.peer].join('\n');
-      pickHosts(p,wrap.firstChild,box);
-      box.oninput();
-    };
-    sel.onchange();
-    save.onclick=async()=>{
-      if(save.disabled)return;
-      const p=current(),{device,peer,revision}=p,lan=nets(),hosts=wrap.firstChild,pins=hosts.pins||{};
-      const keep=paused(p).filter(n=>!lan.includes(n)&&!forgotten().includes(n));
-      const fail=s=>{msg.textContent=s;};
-      if(lan.length+keep.length>16)return fail('含暂停记录最多 16 条，请先移除不需要的授权。');
-      if(!/^[\p{L}\p{N} _().-]{0,24}$/u.test(name.value.trim()))return fail('名称仅支持文字、数字、空格和 _().-');
-      const chosen={};
-      for(const n of lan){
-        if(!homeRange(n))return fail('请检查网段格式和数量。请使用私网地址，单台设备填 /32。');
-        if(lan.indexOf(n)!==lan.lastIndexOf(n))return fail('重复网段，请删除重复项。');
-        const explicit=picked().some(c=>c.value===n&&c.explicit);
-        if(paused(p).includes(n)&&(!explicit||!pins[n]))return fail('请在固定设备中重新勾选以确认当前绑定。');
-        if(pins[n]&&(explicit||!p.clients[peer].includes(n)))chosen[n]=pins[n];
-      }
-      for(const n of keep)chosen[n]='keep';
-      for(const n of [...lan.filter(n=>pins[n]),...keep]){
-        const ip=homeRange(n)?.[0];
-        if(lan.some(m=>{const [a,b]=homeRange(m);return n!==m&&a<=ip&&ip<b;}))
-          return fail('固定设备已被手动网段覆盖，请只保留一种授权。');
-      }
-      save.disabled=sel.disabled=box.disabled=name.disabled=back.disabled=clear.disabled=true;
-      hosts.inert=alert.inert=true;
-      try{
-        const update={device,peer,revision,lan:[...lan,...keep]};
-        if(Object.keys(chosen).length)update.pins=chosen;
-        if(name.value.trim()!==(p.labels?.[peer]||''))update.label=name.value.trim();
-        await H.api.mutate('access_grant',update);
-        if(save.isConnected){toast('授权已更新，请重新导出客户端配置');openWG();}
-      } catch(e){
-        if(!save.isConnected)return;
-        back.disabled=false;
-        if(e.code==='E_CONFLICT'){
-          msg.textContent='设备或权限已变化，请返回后重新选择';
-        }else{
-          hosts.inert=alert.inert=false;
-          name.disabled=sel.disabled=box.disabled=save.disabled=false;box.oninput();
-          msg.textContent='未能确认授权，请返回核对状态和网段';
+  function openTS() {
+    openModal('Tailscale', '<div id="tsBody" role="status"></div>',
+      '<button class="btn" data-close>关闭</button><button class="btn" id="tsRefresh">刷新状态</button>',
+      () => {
+        const box = $('tsBody'), refresh = $('tsRefresh');
+        const read = (inspect=false) => {
+          refresh.disabled = true;
+          box.textContent = '正在读取本机状态…';
+          H.api.query('access_manage', {request:{action:inspect===true?'inspect':'status'}}, {silent:true})
+            .then(draw).catch(failed);
+        };
+        function failed() {
+          if (!box.isConnected) return;
+          refresh.disabled = false;
+          box.innerHTML = '<div class="notice amber">操作未确认，请刷新状态后再试。</div>';
         }
-      }
-    };
-  }
-
-  async function openWG() {
-    openModal('原生 WireGuard', '<p id="wgStatus">正在读取本机接口…</p>',
-      '<button class="btn" data-close>取消</button>');
-    const status = $('wgStatus');
-    try {
-      const info = await H.api.query('inbound_network', {}, { silent: true });
-      if (!status.isConnected) return;
-      manage('list').then(data => {
-        if (!status.isConnected || (!data.available?.length && !Object.keys(data.managed||{}).length)) return;
-        $('modalFoot').insertAdjacentHTML('afterbegin','<button class="btn sm" id="wgSetup">接口接管</button>');
-        $('wgSetup').onclick = () => openSetup(data);
-        if (data.waiting) status.textContent='接管依赖未就绪，正在等待路由或分流服务恢复。';
-        else if (!info.wg?.length && Object.keys(data.managed||{}).length) status.textContent='接管尚未就绪，请检查接口和分流服务。';
-      }).catch(()=>{});
-      if (!info.wg?.length) {
-        status.textContent = '未检测到已启用的 WireGuard。请先在路由器启用服务端并为此设备添加客户端。';
-        return;
-      }
-      status.textContent = '请选择本机服务端导出的单设备客户端配置。私钥仅在浏览器内处理。';
-      status.insertAdjacentHTML('afterend',
-        '<p class="notice amber">原生隧道不经过回连监听器。请在路由器核对防火墙、管理口隔离和分流策略。</p>' +
-        '<input class="input" id="wgFile" type="file" accept=".conf" aria-label="客户端配置文件">' +
-        '<div class="field-hint" role="status" id="wgError"></div>');
-      const links = Object.values(info.managed || {}).filter(s => s.startsWith('{')).map(s=>JSON.parse(s)).filter(p=>p.revision && p.device && Object.keys(p.clients).length);
-      if (links.length) {
-        $('modalFoot').insertAdjacentHTML('beforeend','<button class="btn primary" id="wgAccess">设备授权</button>');
-        $('wgAccess').onclick = () => openAccess(links);
-      }
-      const input = $('wgFile');
-      input.onchange = async () => {
-        const file = input.files[0];
-        input.value = '';
-        if (!file) return;
-        input.disabled = true;
-        try {
-          if (file.size > 16384) throw Error();
-          const node = window.wgClient(await file.text(), info.wg, info.managed);
-          if (input.isConnected) openExport({ id: 'wg', label: 'WireGuard' },
-            { guarded: !!info.managed?.[node['public-key']], lan: node.lan, node: 'proxies: ' + JSON.stringify([node]) + '\n', name: node.name, probe: 'https://' + info.probeHost + '/' });
-        } catch (_) {
-          input.disabled = false;
-          if (input.isConnected) $('wgError').textContent = '请检查服务端公钥、客户端地址、端口与默认路由。仅支持标准单对端配置。';
+        function draw(v) {
+          if (!box.isConnected) return;
+          refresh.disabled = false;
+          if (v.state !== 'running') {
+            box.textContent = tsState[v.state] || tsState.unknown;
+            return;
+          }
+          const on = v.advertised, warn = v.result === 'restored' ? '操作失败，已恢复原设置。' :
+            v.result === 'check' ? '恢复未确认，请核对路由器后台。' : '';
+          const pending=v.pending==='cancel'||v.pending==='withdraw';
+          const ready = v.revision && (pending || !v.pending && (on || !v.reason));
+          const labels={service:'系统服务',login:'设备登录',startup:'启动保护',forward:'系统转发',zone:'隧道分区',approved:'出口批准',routing_ready:'内核',dns_local:'本机 DNS',metrics:'诊断计数',memory:'内存余量'};
+          const checks=v.checks||{};
+          const first=Object.keys(labels).find(k=>checks[k]==='check');
+          const rows=Object.keys(labels).filter(k=>checks[k]).map(k=>'<div class="item-row"><span>'+labels[k]+'</span><strong>'+
+            (checks[k]==='ok'?'正常':checks[k]==='later'?'发布后确认':'需检查')+'</strong></div>').join('');
+          const protection=({routing:'分流尚未就绪',dns:'本机 DNS 尚未就绪',error:'转发保护未能完整生效'})[v.protection];
+          box.innerHTML =
+            (warn ? '<div class="notice amber">' + warn + '</div>' : '') +
+            '<div class="item-row"><strong>本机在线</strong><span class="pill">OpenWrt</span></div>' +
+            '<div class="item-row"><span>其他设备在线</span><strong>' + esc(v.online) + '</strong></div>' +
+            '<div class="item-row"><span>活跃直连 / 中继</span><strong>' + esc(v.direct) + ' / ' + esc(v.relay) + '</strong></div>' +
+            (protection?'<div class="notice amber">'+protection+' · '+(v.protection==='error'?'请检查策略路由':'已暂停出口转发，等待自动恢复')+'</div>':'')+
+            '<details id="tsPrep"'+(v.checks?' open':'')+'><summary>接入准备检查'+(first?' · '+labels[first]:'')+'</summary>'+rows+
+            '<p class="field-hint">仅核对本机状态，实际连通性请用连接质量检查。</p></details>'+
+            '<div id="tsQuality"></div>' +
+            '<div class="item-row"><strong>本机作为出口</strong><span class="pill' + (on && v.approved && !v.reason ? ' green' : '') + '">' +
+            (!on ? '未发布' : v.approved ? '已获批准' : '已发布，待批准') + '</span></div>' +
+            (v.pending?'<div class="notice amber">'+(pending?'上次操作未完成。继续将撤销出口并还原自启动。':'无法核对上次操作，请检查设备和防火墙设置。')+'</div>':
+            v.reason ? '<div class="notice amber">' + (tsReason[v.reason] || tsState.unknown) + '</div>' : '') +
+            '<p class="field-hint">' + (!on ? '只远程访问时无需发布出口。发布不会自动切换手机网络。' :
+              v.approved ? '在手机的 Tailscale 出口节点中选择这台路由器。选择无即可恢复本机上网。' :
+              '在 Tailscale 管理后台打开设备的路由设置，允许用作出口节点，再刷新状态。') + '</p>' +
+            '<p class="field-hint">设备权限由 Tailscale 和路由器防火墙管理，不沿用下方协议入口的网段限制。</p>' +
+            (v.guard === 'armed' || (!on && ready) ? '<p class="field-hint">发布后，重启时要等内核和 DNS 就绪才启动 Tailscale，远程管理也需等待。</p>' : '') +
+            (pending?'':v.change === 'add' && ready ? '<p class="notice amber">将新增一条从隧道专用区到上网区的转发并重载防火墙。</p>' :
+              v.change === 'remove' ? '<p class="notice amber">同时移除本组件添加的转发并重载防火墙。</p>' : '') +
+            (ready ? '<label class="check-pill block"><input type="checkbox" id="tsSure">' +
+              (on||pending ? '确认停用，正在使用此出口的设备可能断网' : '允许获授权的设备经本机上网，确认立即生效') +
+              '</label><div class="btn-row"><button class="btn primary sm" id="tsApply" disabled>' + (pending?'继续恢复':on ? '停止发布' : '发布为出口') + '</button></div>' : '');
+          const prep=box.querySelector('#tsPrep');
+          if(!v.checks)prep.ontoggle=()=>{if(prep.open&&prep.isConnected&&!refresh.disabled)read(true);};
+          bindQuality(box,refresh,v);
+          if (!ready) return;
+          const sure = $('tsSure'), apply = $('tsApply');
+          sure.onchange = () => { apply.disabled = !sure.checked; };
+          apply.onclick = async () => {
+            if (!sure.checked || apply.disabled) return;
+            refresh.disabled = sure.disabled = apply.disabled = true;
+            try {
+              const r = await H.api.mutate('access_manage', {request:{action:pending?'finish_exit':on?'disable_exit':'enable_exit',confirm:true,revision:v.revision}});
+              draw(r);
+            } catch (_) { failed(); }
+          };
         }
-      };
-    } catch (_) { if (status.isConnected) status.textContent = '读取失败，请检查管理权限或使用手动添加。'; }
+        refresh.onclick = read;
+        read();
+      });
   }
 
-  function openExport(ln, wg) {
+  function openExport(ln) {
     const state = { mode: 'smart', fail: 'reject', ids: new Set() };
-    let bundle = wg, tab = wg ? 'yaml' : 'qr';
+    let bundle, tab = 'qr';
     function draw() {
       const body = $('modalBody'); if (!body || !bundle) return;
       const custom = bundle.node && bundle.name && bundle.probe;
-      body.innerHTML = (wg?.guarded ? '<p class="pill green">已接管 · DNS 跟随 · 管理口隔离</p>' : '') +
-        (wg ? '<p class="field-hint">已匹配本机公钥。导出文件含私钥，请妥善保管。</p>' :
+      body.innerHTML =
         '<div class="tab-strip"><button type="button" class="' + (tab === 'qr' ? 'active' : '') + '" data-t="qr">手机扫码（本地离线）</button>' +
-          '<button type="button" class="' + (tab === 'yaml' ? 'active' : '') + '" data-t="yaml">客户端 YAML</button></div>') +
+          '<button type="button" class="' + (tab === 'yaml' ? 'active' : '') + '" data-t="yaml">客户端 YAML</button></div>' +
         (tab === 'qr'
           ? '<div class="qr-stage"><div class="qr-white-frame">' + window.OfflineQR.renderSVG(bundle.uri) + '</div>' +
               '<div class="field-hint">二维码由浏览器本地生成，白底 + 4 模块静区，零外链请求。扫码仅导入节点，分流请使用客户端 YAML</div>' +
@@ -731,12 +566,11 @@
       '<button type="button" class="btn primary" id="btnCloseExp">关闭并清除屏幕凭据</button>',
       () => {
         H.onClick('btnCloseExp', closeModal);
-        if (wg) return draw();
         const body = $('modalBody');
         H.api.mutate('inbound_export', { listener: ln.id }).then(b => {
           if (body.isConnected) { bundle = b; draw(); }
         }).catch(e => { if (body.isConnected) body.innerHTML = errNotice(e); });
-      }, () => { wg = bundle = null; state.yaml = ''; state.ids.clear(); });
+      }, () => { bundle = null; state.yaml = ''; state.ids.clear(); });
   }
 
   function openRotate(ln) {
