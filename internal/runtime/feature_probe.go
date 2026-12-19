@@ -62,8 +62,8 @@ type featureProbe struct {
 }
 
 func probeMemoryOK() bool {
-	_, available, ok := (platform.Config{MeminfoPath: "/proc/meminfo"}).Meminfo()
-	return ok && atoi(available) >= envProbeMinKiB
+	available, ok := platform.AvailableKB("/proc/meminfo")
+	return ok && available >= envProbeMinKiB
 }
 
 func (p *featureProbe) Test(ctx context.Context, cfg []byte) (int, bool) {

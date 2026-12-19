@@ -28,6 +28,12 @@ for arch in aarch64_cortex-a53 aarch64_generic aarch64_cortex-a53_neon-vfpv4 x86
   installed=$(sed -n 's/^Installed-Size: //p' "$b/control")
   case "$installed" in ''|*[!0-9]*) exit 1;; esac
   hash=$(sha256sum "$file")
+  tar -xzOf "$file" ./data.tar.gz > "$b/data.tar.gz"
+  for entry in usr/bin/homenet-access etc/init.d/homenet-access; do
+    tar -xzOf "$b/data.tar.gz" "./$entry" > "$b/payload"
+    sum=$(sha256sum "$b/payload")
+    hash="${hash%% *},${sum%% *}"
+  done
   access_pins="$access_pins$version,$arch,$(stat -c %s "$file"),$installed,${hash%% *};"
 done
 for a in arm64 amd64; do

@@ -11,6 +11,7 @@ func TestActionLimits(t *testing.T) {
 		"probe": {60, 0}, "sync": {180, 90}, "apply": {300, 90}, "rollback": {240, 90},
 		"nezha_pull": {90, 0}, "vps_renew": {300, 0}, "vps_discover": {300, 0}, "vps_nodes": {300, 0},
 		"adopt": {540, 90}, "adopt_restore": {240, 90}, "data_refresh": {330, 0}, "sub_update": {150, 0},
+		"access_install": {300, 90},
 	}
 	for _, row := range actionLimits {
 		expected, ok := want[row.action]

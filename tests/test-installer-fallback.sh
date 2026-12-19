@@ -13,6 +13,8 @@ export TMPDIR="$work/tmp" FIXTURE="$work"
 # shellcheck disable=SC2016
 sed -e 's|/etc/init.d/homenet-media|"$FIXTURE/root/etc/init.d/homenet-media"|g' \
     -e 's|"${member#.}"|"$FIXTURE/root${member#.}"|' \
+    -e 's|^run_dir=/var/run/homenet$|run_dir="$FIXTURE/run"|' \
+    -e 's|^tx_dir=/root/openclash_backups$|tx_dir="$FIXTURE/tx"|' \
     -e 's|^cfg_dir=/etc/homenet$|cfg_dir="$FIXTURE/root/etc/homenet"|' \
     -e 's|installed="/usr/lib/opkg/|installed="$FIXTURE/root/usr/lib/opkg/|' \
     -e 's|"/\$f"|"$FIXTURE/root/$f"|g' \
@@ -190,7 +192,7 @@ if [ "$MODE" = oldbad ];then case "$out" in */homenet-recovery.*/*.ipk) echo bro
 if [ "$MODE" = corrupt ] && [ "$name" = homenet-web_9.8.7-1_all.ipk ]; then echo broken >> "$out"; fi
 EOF
 chmod +x "$work/bin/"curl "$work/bin/"uci "$work/bin/"opkg
-for MODE in missing_ts legacy_access duplicate_versions missing_version malformed_version pending_exit direct direct_retry fallback unavailable corrupt partial partial_timeout partial_fallback partial_offline manual environment access upgrade minimal blocked duplicate missing damaged local_ok local_hash local_bytes protected oldbad installfail same stale newer skipped badlink tight after_backup stop_files stop_services; do
+for MODE in missing_ts legacy_access duplicate_versions missing_version malformed_version pending_exit task_busy tx_busy gate_busy direct direct_retry fallback unavailable corrupt partial partial_timeout partial_fallback partial_offline manual environment access upgrade minimal blocked duplicate missing damaged local_ok local_hash local_bytes protected oldbad installfail same stale newer skipped badlink tight after_backup stop_files stop_services; do
   export MODE
   cp "$work"/data/usr/homenet* "$work/data/usr/luci-app-homenet" "$work/root/usr/"
   target=/usr/bin/homenet
@@ -208,6 +210,16 @@ for MODE in missing_ts legacy_access duplicate_versions missing_version malforme
       if [ "$MODE" = local_bytes ];then echo changed >>"$work/$MODE/local/homenet_9.8.7-1_x86_64.ipk";fi
       sh "$installer" --protect "$work/$MODE" --previous "$work/$MODE/local" "${pin%% *}" ;;
     protected|oldbad|installfail|after_backup|stop_files|stop_services) mkdir "$work/$MODE"; sh "$installer" --protect "$work/$MODE" ;;
+    task_busy|tx_busy|gate_busy)
+      mkdir -p "$work/run" "$work/tx"
+      (
+        case "$MODE" in
+          task_busy) exec 7>"$work/run/task.lock"; flock -n 7 ;;
+          tx_busy) exec 7>"$work/tx/.homenet.lock"; flock -n 7 ;;
+          gate_busy) mkdir "$work/run/upgrade.guard" ;;
+        esac
+        sh "$installer"
+      ) ;;
     pending_exit) touch "$work/root/etc/homenet/ts-exit-pending"; sh "$installer" --with-access ;;
     missing_ts|access|duplicate|missing|damaged) sh "$installer" --with-access ;;
     minimal) sh "$installer" --no-luci --with-access ;;
@@ -229,6 +241,11 @@ for MODE in missing_ts legacy_access duplicate_versions missing_version malforme
       if [ "$MODE" = after_backup ]; then
         (cd "$work/$MODE"/homenet-recovery.* && sha256sum -c sha256sums >/dev/null)
       fi ;;
+    task_busy|tx_busy|gate_busy)
+      [ "$status" != 0 ] && grep -q 'transaction busy' "$work/log" || exit 1
+      if grep -qx installed "$work/events"; then exit 1; fi
+      if [ "$MODE" = gate_busy ]; then rmdir "$work/run/upgrade.guard"; fi
+      [ ! -e "$work/run/upgrade.guard" ] ;;
     same) [ "$status" = 0 ]; grep -qx installed "$work/events" ;;
     missing_ts|legacy_access|duplicate_versions|missing_version|malformed_version|pending_exit|stale|newer|badlink)
       rm -f "$work/root/etc/homenet/ts-exit-pending"

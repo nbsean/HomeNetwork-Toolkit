@@ -14,22 +14,20 @@ case "$(go env GOVERSION)" in
   go1.26.*)
     # Pack x86 instructions without inter-function padding. Keep v1, the
     # default ELF page alignment and runtime inlining on both targets.
-    # Preserve the x86 runtime budget for short-lived commands. On arm64
-    # a tighter budget saves a 64 KiB page without reducing ELF alignment.
+    # Keep a small runtime inline budget on both platforms. A wider
+    # budget duplicates code and stack metadata on short-lived RPCs.
     if [ "$arch" = amd64 ]; then
         ldflags="$ldflags -funcalign=1"
-        budget=-32
-    else
-        budget=-68
     fi
     export GOEXPERIMENT=newinliner
     shape=-d=maxshapelen=42,variablemakethreshold=0
     set -- "-gcflags=all=-l $shape" \
-        "-gcflags=runtime=$shape,inlfuncswithclosures=0,inlbudgetslack=$budget"
+        "-gcflags=runtime=$shape,inlfuncswithclosures=0,inlbudgetslack=-68" \
+        "-gcflags=regexp/syntax=$shape,inlbudgetslack=-68"
     # Keep selected library fast paths while limiting duplicated call sites.
     for pkg in compress/... archive/tar bytes errors internal/reflectlite net/netip internal/strconv \
-        encoding/binary sync path/filepath regexp regexp/syntax internal/poll sort \
-        encoding/base64 encoding/hex slices unicode math/bits unique internal/oserror internal/abi \
+        encoding/binary sync path/filepath regexp internal/poll sort \
+        encoding/base64 encoding/hex slices unicode math/bits unique internal/oserror internal/abi reflect \
         internal/byteorder internal/fmtsort sync/atomic os/... internal/bytealg internal/cpu \
         internal/runtime/syscall/... math/rand/v2 math/rand math io \
         internal/filepathlite internal/syscall/... io/fs internal/godebug internal/bisect net/url math/big; do

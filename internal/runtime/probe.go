@@ -35,17 +35,13 @@ func (p ProbeEnv) ProbeOnce(ctx context.Context, explicitCfg string) (CoreIdenti
 	if !r.locateAndService(explicitCfg) || !r.endpoints() {
 		return CoreIdentity{}, false
 	}
-	if !p.CheckCoreListeners(ctx, r.id.PID, r.ep.CtrlConnectHost, strconv.Itoa(r.ep.CtrlPort), r.ep.MixedConnectHost, strconv.Itoa(r.ep.MixedPort)) {
+	if !p.checkEndpoints(ctx, r.id.PID, &r.ep) {
 		return CoreIdentity{}, false
 	}
 	if !r.curlAvailable() {
 		return CoreIdentity{}, false
 	}
-	if r.ep.Secret != "" {
-		r.auth = []byte("Authorization: Bearer " + r.ep.Secret + "\n")
-	} else {
-		r.auth = []byte("\n")
-	}
+	r.auth = []byte(r.ep.ControllerHeader())
 	ctrlOK := r.controller()
 	var apBody string
 	if p.Groups != nil {
@@ -110,7 +106,7 @@ func (p ProbeEnv) ProbeConnectivity(ctx context.Context, cfg string) (CoreIdenti
 }
 
 func (r *probeRun) locateAndService(explicitCfg string) bool {
-	p := r.p
+	p := &r.p
 	id, e := Locate(r.ctx, p.Locate, false, explicitCfg)
 	if e != "" {
 		p.Warn("FAIL config/service: 无法定位已确认核心与活动配置 (" + e + ")")
@@ -140,14 +136,13 @@ func (r *probeRun) locateAndService(explicitCfg string) bool {
 }
 
 func (r *probeRun) endpoints() bool {
-	p := r.p
+	p := &r.p
 	ep, e := p.ResolveEndpoints(r.ctx, r.cfg)
 	if e != "" {
 		p.Warn("FAIL endpoints: 活动配置监听端点非法 (" + e + ")")
 		return false
 	}
-	if ep.CtrlConnectHost == "" || ep.MixedConnectHost == "" ||
-		ep.CtrlPort < 1 || ep.CtrlPort > 65535 || ep.MixedPort < 1 || ep.MixedPort > 65535 {
+	if ep.CtrlConnectHost == "" || ep.CtrlPort < 1 || ep.CtrlPort > 65535 || !ep.HasMixed() {
 		p.Warn("FAIL endpoints: 端点或端口校验失败")
 		return false
 	}
@@ -221,13 +216,13 @@ func (r *probeRun) controller() bool {
 func (r *probeRun) egress() {
 	proxy := "http://" + r.ep.MixedConnectHost + ":" + strconv.Itoa(r.ep.MixedPort)
 	args := []string{"-q", "-s", "--connect-timeout", "3", "--max-time", "9", "--noproxy", "", "--proxy", proxy}
-	var stdin []byte
-	if r.ep.ProxyAuth != "" {
-		stdin = []byte(policy.CurlProxyUserLine(r.ep.ProxyAuth) + "\n")
+	stdin := r.ep.ProxyConfig()
+	if stdin != nil {
 		args = append(args, "-K", "-")
 	}
 	args = append(args, "--write-out", "\n%{http_code}", "--", r.p.ProbeURL)
 	code, _ := r.curlCall(stdin, args...)
+	clear(stdin)
 	if r.curlRC == 0 && code == "204" {
 		r.p.Log("PASS mixed-port/egress")
 		return
@@ -244,7 +239,7 @@ func (r *probeRun) egress() {
 // listener. It deliberately does not require a direct or relay role to exist.
 func (p ProbeEnv) CheckNetwork(ctx context.Context, cfg, pid string) bool {
 	r := probeRun{p: p, ctx: ctx, cfg: cfg, allOK: true}
-	if !r.endpoints() || !p.CheckCoreListeners(ctx, pid, r.ep.CtrlConnectHost, strconv.Itoa(r.ep.CtrlPort), r.ep.MixedConnectHost, strconv.Itoa(r.ep.MixedPort)) || !r.curlAvailable() {
+	if !r.endpoints() || !p.checkEndpoints(ctx, pid, &r.ep) || !r.curlAvailable() {
 		return false
 	}
 	r.dns()

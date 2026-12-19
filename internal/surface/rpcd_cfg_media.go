@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"runtime/debug"
-	"strconv"
 	"strings"
 	"time"
 
@@ -108,13 +107,9 @@ func checkMedia(op string) (code int) {
 			st.Fronts = map[string]runtime.MediaEvent{}
 		}
 		var initial func(string) []byte
-		mem := platform.LoadPaths()
+		path := platform.MeminfoPath()
 		available = func() int {
-			_, free, ok := mem.Meminfo()
-			kb, err := strconv.Atoi(free)
-			if !ok || err != nil {
-				return 0
-			}
+			kb, _ := platform.AvailableKB(path)
 			return kb
 		}
 		responsive, light, idleWait = frontCapacity(idx, available, func() {
@@ -159,9 +154,8 @@ func checkMedia(op string) (code int) {
 		if frontChanged || ctx.Err() != nil {
 			return false
 		}
-		_, free, ok := platform.LoadPaths().Meminfo()
-		kb, err := strconv.Atoi(free)
-		return ok && err == nil && kb >= 40*1024
+		kb, ok := platform.AvailableKB(platform.MeminfoPath())
+		return ok && kb >= 40*1024
 	}
 	changed := runtime.ObserveMedia(idx, &st.Watch, recheck, exits, st.Events, st.Budgets, now, mediaSample(idx, exits, get), closeOne)
 	if changed || frontChanged {

@@ -69,7 +69,7 @@ func LoadPaths() Config {
 		Pending:       EnvOr("HOMENET_PENDING", filepath.Join(bk, "pending")),
 		SnapshotDir:   EnvOr("HOMENET_SNAPSHOT_DIR", bk),
 		LoadedConfig:  EnvOr("HOMENET_LOADED_CONFIG", filepath.Join(oc, "OpenClash-v3.1.2-Final.yaml")),
-		MeminfoPath:   EnvOr("HOMENET_PROC_MEMINFO", "/proc/meminfo"),
+		MeminfoPath:   MeminfoPath(),
 		ProcDir:       EnvOr("HOMENET_PROC_DIR", "/proc"),
 		MaxSnapshots:  max,
 		EnvCheckCache: EnvOr("HOMENET_ENVCHECK_CACHE", DefaultEnvCheckCache),
@@ -109,14 +109,14 @@ func CommandExists(name string) bool {
 
 // UCIGet returns a cached openclash.config.<key> value (loaded once per
 // request). Empty result means unavailable.
-func (c Config) UCIGet(key string) string {
+func (c *Config) UCIGet(key string) string {
 	return c.uciVals[key]
 }
 
 // resolveAuditConfig implements the reference handler: UCI config_path when
 // present-and-confined, else the known LOADED_CONFIG; any `..`, symlink or
 // escape outside OPENCLASH_DIR rejects the candidate (empty result).
-func (c Config) ResolveAuditConfig() string {
+func (c *Config) ResolveAuditConfig() string {
 	cand := ""
 	cfg := c.UCIGet("config_path")
 	if cfg != "" {
@@ -172,7 +172,7 @@ func isWithin(root, p string) bool {
 
 // RunningCore takes the PID and configuration evidence from the same argv.
 // Never treat a shell mentioning the core or a transient config test as a daemon.
-func (c Config) RunningCore(audit string) (pid, loaded string) {
+func (c *Config) RunningCore(audit string) (pid, loaded string) {
 	entries, err := os.ReadDir(c.ProcDir)
 	if err != nil {
 		return "", ""
@@ -228,7 +228,7 @@ func isDigits(s string) bool {
 
 // OpenClash renders config/<name> to <name> before startup. The two files
 // may differ. Only accept this exact mapping for the validated UCI source.
-func (c Config) matchLoadedConfig(audit string, args []string) string {
+func (c *Config) matchLoadedConfig(audit string, args []string) string {
 	if audit == "" {
 		return ""
 	}
@@ -270,7 +270,7 @@ func (c Config) matchLoadedConfig(audit string, args []string) string {
 
 // ProcessAge returns the core uptime in seconds from /proc/<pid>/stat and
 // /proc/uptime, or false when unavailable.
-func (c Config) ProcessAge(pid string) (string, bool) {
+func (c *Config) ProcessAge(pid string) (string, bool) {
 	statB, err := os.ReadFile(filepath.Join(c.ProcDir, pid, "stat"))
 	if err != nil {
 		return "", false
@@ -304,14 +304,35 @@ func (c Config) ProcessAge(pid string) (string, bool) {
 	return strconv.Itoa(int(age)), true
 }
 
+// MeminfoPath resolves just the memory source without building all the
+// unrelated config paths on each admission check.
+func MeminfoPath() string { return EnvOr("HOMENET_PROC_MEMINFO", "/proc/meminfo") }
+
+// AvailableKB always takes a fresh sample. Do not treat malformed or
+// overflowing values as usable memory. Zero is a valid, low sample.
+func AvailableKB(path string) (int, bool) {
+	_, free, ok := readMemory(path)
+	n, err := strconv.Atoi(free)
+	if !ok || err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
 // Meminfo returns total_kb and available_kb (falling back to MemFree), or false.
-func (c Config) Meminfo() (total, avail string, ok bool) {
-	b, err := os.ReadFile(c.MeminfoPath)
+func (c *Config) Meminfo() (total, avail string, ok bool) {
+	return readMemory(c.MeminfoPath)
+}
+
+func readMemory(path string) (total, avail string, ok bool) {
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return "", "", false
 	}
 	var totalKB, availKB, freeKB string
-	for _, line := range strings.Split(string(b), "\n") {
+	for rest := string(b); rest != ""; {
+		var line string
+		line, rest, _ = strings.Cut(rest, "\n")
 		switch {
 		case strings.HasPrefix(line, "MemTotal:"):
 			totalKB = secondField(line)
@@ -340,7 +361,7 @@ func secondField(line string) string {
 
 // OOMCount returns the case-insensitive count of "oom" lines from dmesg, or
 // false when dmesg is unavailable/failed.
-func (c Config) OOMCount() (string, bool) {
+func (c *Config) OOMCount() (string, bool) {
 	out, err := exec.Command("dmesg").Output()
 	if err != nil {
 		return "", false
@@ -355,7 +376,7 @@ func (c Config) OOMCount() (string, bool) {
 }
 
 // TXField extracts the first `"field": "value"` (string) from tx-state.json.
-func (c Config) TXField(field string) string {
+func (c *Config) TXField(field string) string {
 	b, err := os.ReadFile(c.TXState)
 	if err != nil {
 		return ""
@@ -400,7 +421,7 @@ type Snapshot struct {
 // Snapshots enumerates valid snapshots in the directory. It skips symlinks and
 // names not matching the engine naming, never reads archive content, and stops
 // collecting after max (truncated=true).
-func (c Config) Snapshots(max int) (items []Snapshot, total int, truncated bool, latestEpoch int64, latestMtime string) {
+func (c *Config) Snapshots(max int) (items []Snapshot, total int, truncated bool, latestEpoch int64, latestMtime string) {
 	entries, err := os.ReadDir(c.SnapshotDir)
 	if err != nil {
 		return nil, 0, false, 0, ""

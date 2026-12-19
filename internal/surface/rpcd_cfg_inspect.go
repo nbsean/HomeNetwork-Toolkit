@@ -156,10 +156,9 @@ func inspectPlan(plan map[string]any) map[string]any {
 func inspectionReader(ctx context.Context) (bool, compiler.CacheReader, compiler.GeoStream) {
 	env := platform.LoadCLIEnv()
 	remaining := 16 << 20
-	mem := platform.LoadPaths()
+	path := platform.MeminfoPath()
 	free := func() int {
-		_, avail, _ := mem.Meminfo()
-		kb, _ := strconv.Atoi(avail)
+		kb, _ := platform.AvailableKB(path)
 		return kb
 	}
 	low := free() < 80*1024
@@ -308,8 +307,7 @@ func runNetworkReview(p map[string]any) map[string]any {
 							time.Sleep(200 * time.Millisecond)
 						}
 						reads++
-						_, free, ok := platform.LoadPaths().Meminfo()
-						kb, _ := strconv.Atoi(free)
+						kb, ok := platform.AvailableKB(platform.MeminfoPath())
 						var body []byte
 						if ok && kb >= 40*1024 && ctx.Err() == nil {
 							body = get("front-streams")
@@ -398,8 +396,7 @@ func checkDNS(paths compiler.Paths, md compiler.Mode, q string, v6 bool, get fun
 }
 
 func reviewMemory(paths platform.Config) bool {
-	_, avail, _ := paths.Meminfo()
-	kb, _ := strconv.Atoi(avail)
+	kb, _ := platform.AvailableKB(paths.MeminfoPath)
 	return kb >= 24*1024
 }
 

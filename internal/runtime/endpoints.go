@@ -43,14 +43,14 @@ type ProbeEnv struct {
 	quietAttrib bool // B3: not the last attempt, no B2 attribution
 }
 
-func (p ProbeEnv) look(name string) string {
+func (p *ProbeEnv) look(name string) string {
 	if p.Look != nil {
 		return p.Look(name)
 	}
 	return platform.LookPath(name)
 }
 
-func (p ProbeEnv) sleep(sec int) {
+func (p *ProbeEnv) sleep(sec int) {
 	if p.Sleep != nil {
 		p.Sleep(sec)
 		return
@@ -77,7 +77,7 @@ func (p ProbeEnv) ResolveEndpoints(ctx context.Context, cfg string) (policy.Endp
 	return ep, ""
 }
 
-func (p ProbeEnv) uciGet(ctx context.Context, key string) (string, bool) {
+func (p *ProbeEnv) uciGet(ctx context.Context, key string) (string, bool) {
 	if p.look("uci") == "" {
 		return "", false
 	}
@@ -88,7 +88,7 @@ func (p ProbeEnv) uciGet(ctx context.Context, key string) (string, bool) {
 	return strings.TrimSpace(string(out)), true
 }
 
-func (p ProbeEnv) uciProxyAuth(ctx context.Context) string {
+func (p *ProbeEnv) uciProxyAuth(ctx context.Context) string {
 	if p.look("uci") == "" {
 		return ""
 	}
@@ -138,7 +138,7 @@ var (
 	reFibIP = regexp.MustCompile(`\|--\s+([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)\s*$`)
 )
 
-func (p ProbeEnv) collectLocal(ctx context.Context) localAddrs {
+func (p *ProbeEnv) collectLocal(ctx context.Context) localAddrs {
 	l := localAddrs{ips: map[string]bool{}, iface: map[[2]string]bool{}}
 	if out, _, code, err := p.Run.Run(ctx, "ip", []string{"-o", "addr", "show"}, nil); err == nil && code == 0 && strings.TrimSpace(string(out)) != "" {
 		l.usable = true
@@ -161,7 +161,7 @@ func (p ProbeEnv) collectLocal(ctx context.Context) localAddrs {
 	return l
 }
 
-func (p ProbeEnv) collectIfconfig(ctx context.Context, l *localAddrs) {
+func (p *ProbeEnv) collectIfconfig(ctx context.Context, l *localAddrs) {
 	out, _, code, err := p.Run.Run(ctx, "ifconfig", nil, nil)
 	if err != nil || code != 0 || strings.TrimSpace(string(out)) == "" {
 		return
@@ -239,7 +239,7 @@ func (l localAddrs) hostError(raw, code string) string {
 	return ""
 }
 
-func (p ProbeEnv) localityError(ctx context.Context, ep policy.Endpoints) string {
+func (p *ProbeEnv) localityError(ctx context.Context, ep policy.Endpoints) string {
 	l := p.collectLocal(ctx)
 	if !l.usable || len(l.ips) == 0 {
 		return "endpoint_locality_unverifiable"
