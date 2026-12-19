@@ -488,7 +488,7 @@ function homenet(method, p) {
           return env(method,{state:'installing',stage:'proxy'});
         }
         if(scn.tsStarted && !scn.tsInterrupted)scn.tsMissing=false;
-        else return env(method,{state:'missing',revision:'package-pin',install_version:fs.readFileSync(path.resolve(__dirname,'../../../../VERSION'),'utf8').trim()+'-1',install_arch:'aarch64_generic',install_error:scn.tsStarted?'interrupted':''});
+        else return env(method,{state:'missing',revision:'package-pin',install_version:packageVersion,install_arch:'aarch64_generic',install_error:scn.tsStarted?'interrupted':''});
       }
       if (scn.tsMismatch) return env(method,{state:'missing',install_error:'version'});
       if (scn.tsService) return env(method,{state:scn.tsService});

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // homenet-web console QA against the local /ubus stub (stub/server.js).
 import { test as base, expect, Page, Request } from '@playwright/test';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { once } from 'node:events';
 import type { Server } from 'node:http';
 
@@ -898,7 +896,7 @@ test('Tailscale installs only the matching management component after explicit c
   const b=page.locator('#tsInstall');
   await expect(b).toBeEnabled();
   await expect(page.locator('#tsBody')).toContainText('不会发布出口');
-  await expect(page.locator('#tsBody')).toContainText('homenet-access '+readFileSync(resolve(__dirname,'../../../VERSION'),'utf8').trim()+'-1');
+  await expect(page.locator('#tsBody')).toContainText('homenet-access '+require('../paths.js').packageVersion());
   expect(await page.locator('#tsBody').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
   expect(calls.filter(c=>c.m==='access_manage').map(c=>c.p.request.action)).toEqual(['status']);
   await b.evaluate(el=>{(el as HTMLButtonElement).click();(el as HTMLButtonElement).click()});
