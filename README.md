@@ -16,7 +16,7 @@
 
 <!-- release:version -->
 
-**v4.14.0** · [功能版本](docs/homenet-web.md#feature-versions)
+**v4.15.0** · [功能版本](docs/homenet-web.md#feature-versions)
 
 <!-- /release:version -->
 
@@ -97,9 +97,9 @@
 ```sh
 # 先在路由器确认架构
 opkg print-architecture
-opkg install ./homenet_4.14.0-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.14.0-1_all.ipk \
-  ./luci-app-homenet_4.14.0-1_all.ipk
+opkg install ./homenet_4.15.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.15.0-1_all.ipk \
+  ./luci-app-homenet_4.15.0-1_all.ipk
 ```
 
 <!-- /release:install -->
@@ -110,7 +110,7 @@ opkg install ./homenet_4.14.0-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # 预演：查看识别出的版本、架构与下载清单
-> sh install-openwrt.sh             # 正式安装（可选：--version v4.14.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
+> sh install-openwrt.sh             # 正式安装（可选：--version v4.15.0 / --proxy openclash / --no-luci；直连不通自动回退本机 OpenClash）
 > ```
 
 可选的 [Tailscale 出口管理](docs/homenet-web.md#dedicated-access)需要系统 Tailscale 和配套的 `homenet-access`。安装不会自动发布出口。已有旧 WireGuard 接入包的设备请先按[升级说明](docs/getting-started.md)处理，其他设备可直接升级基础组件。

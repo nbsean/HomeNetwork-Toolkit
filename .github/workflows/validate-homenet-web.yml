@@ -66,9 +66,9 @@ jobs:
           free=$((WWW_SHIPPED_CAP - shipped))
           [ "$free" -ge "$WARN_FREE_BYTES" ] || echo "::warning::Shipped Web size headroom $free bytes"
           sh homenet-web/build-ipk.sh "$RUNNER_TEMP/b"
-          cmp "$RUNNER_TEMP/a/homenet-web_4.14.0-1_all.ipk" "$RUNNER_TEMP/b/homenet-web_4.14.0-1_all.ipk"
+          cmp "$RUNNER_TEMP/a/homenet-web_4.15.0-1_all.ipk" "$RUNNER_TEMP/b/homenet-web_4.15.0-1_all.ipk"
           www=$(cat homenet-web/www/* | wc -c)
-          ipk=$(wc -c < "$RUNNER_TEMP/a/homenet-web_4.14.0-1_all.ipk")
+          ipk=$(wc -c < "$RUNNER_TEMP/a/homenet-web_4.15.0-1_all.ipk")
           echo "www/ uncompressed: $www B (shipped cap $WWW_SHIPPED_CAP); IPK: $ipk B"
           test "$www" -le 425984  # Source cap 416 KiB
 

@@ -869,6 +869,77 @@ test('Tailscale readiness uses local evidence only and withdraw can be finished'
   await expect(page.locator('#tsApply')).toHaveText('发布为出口');
   expect(calls.filter(x=>x.m==='access_manage').map(x=>x.p.request.action)).toEqual(['status','inspect','finish_exit']);
 });
+test('Tailscale external publication identifies separate zones without changing them',async({page})=>{
+  await page.setViewportSize({width:375,height:730});
+  await reset(page,{tsOn:true,tsApproved:true,tsExternal:true,tsSplit:true,tsReason:'firewall'});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnTS');
+  await expect(page.locator('#tsBody')).toContainText('系统已发布出口，HomeNet 未接管');
+  await expect(page.locator('#tsApply')).toHaveText('撤销系统发布');
+  await expect(page.locator('#tsBody')).toContainText('IPv4 / IPv6 分开转发');
+  await expect(page.locator('#tsBody')).not.toContainText('在手机的 Tailscale 出口节点中选择');
+  await expect(page.locator('#tsApply')).toBeDisabled();
+  expect(calls.filter(c=>c.m==='access_manage').map(c=>c.p.request.action)).toEqual(['status']);
+});
+test('Tailscale old interfaces keep diagnosis without sending unsupported actions',async({page})=>{
+  await reset(page,{tsLegacy:true,tsOn:true,tsApproved:true});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnTS');
+  await page.click('#tsQuality summary');
+  await expect(page.locator('#tsExit')).toBeHidden();
+  await expect(page.locator('#tsQuality')).toContainText('同步升级管理接口');
+  await expect(page.locator('#tsTest')).toBeEnabled();
+  expect(calls.filter(c=>c.m==='access_manage').map(c=>c.p.request.action)).toEqual(['status']);
+});
+test('Tailscale approval during boot is not a working exit',async({page})=>{
+  await reset(page,{tsOn:true,tsApproved:true,tsProtected:'waiting'});
+  await login(page,{hash:'#/inbound'});
+  await page.click('#btnTS');
+  await expect(page.locator('#tsBody')).toContainText('等待启动或操作完成');
+  await expect(page.locator('#tsBody .pill.green')).toHaveCount(0);
+  await expect(page.locator('#tsBody')).not.toContainText('在手机的 Tailscale 出口节点中选择');
+});
+test('Tailscale short captures show earlier evidence and fold overflow without more requests',async({page})=>{
+  await page.setViewportSize({width:375,height:730});
+  await reset(page,{tsOn:true,tsApproved:true,tsBurst:true});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnTS');
+  await page.click('#tsQuality summary');
+  await page.click('#tsExit');
+  const r=page.locator('#tsQuality [role=status]');
+  await expect(r).toContainText('末次未见');
+  await expect(r).toContainText('仅保留最近 24 项');
+  await expect(r.locator('summary')).toContainText('其余记录 · 18');
+  await expect(r.locator('details')).toHaveJSProperty('open',false);
+  await r.locator('summary').click();
+  await expect(r).toContainText('Tail <b>24</b>');
+  await expect(r.locator('b')).toHaveCount(0);
+  expect(await page.locator('#tsBody').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+  expect(calls.filter(c=>c.m==='access_manage' && c.p.request.confirm).map(c=>c.p.request.action)).toEqual(['exits']);
+});
+test('Tailscale exits show only requested connection evidence and keep old paths separate',async({page})=>{
+  await page.setViewportSize({width:375,height:730});
+  await reset(page,{tsOn:true,tsApproved:true});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnTS');
+  await page.click('#tsQuality summary');
+  const result=page.locator('#tsQuality [role=status]');
+  expect(calls.some(c=>c.p?.request?.action==='exits')).toBe(false);
+  await page.click('#tsExit');
+  await expect(result).toContainText('Tokyo <b>01</b>');
+  await expect(result.locator('b')).toHaveCount(0);
+  await expect(result).toContainText('旧解析');
+  await page.click('#tsExit');
+  await expect(result).toContainText('新连接 · Smart · JP 02');
+  await expect(result).toContainText('已有连接 · Smart · Tokyo');
+  await expect(page.locator('#tsApply')).toBeDisabled();
+  expect(await page.locator('#tsBody').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+  expect(calls.filter(c=>c.m==='access_manage'&&c.p.request.confirm).map(c=>c.p.request.action)).toEqual(['exits','exits']);
+});
 test('Tailscale quality is explicit and never changes the exit',async({page})=>{
   await page.setViewportSize({width:375,height:730});
   await reset(page,{tsOn:true,tsApproved:true});
@@ -881,6 +952,8 @@ test('Tailscale quality is explicit and never changes the exit',async({page})=>{
   await expect(page.locator('#tsQuality')).toContainText('750 ms / 超时');
   await expect(page.locator('#tsQuality')).toContainText('中继连接经代理');
   await expect(page.locator('#tsQuality')).toContainText('6 / 0');
+  await expect(page.locator('#tsQuality')).toContainText('该设备网页握手重传 · 2');
+  await expect(page.locator('#tsQuality')).toContainText('全机隧道收 / 发 · 11 / 29');
   await expect(page.locator('#tsApply')).toBeDisabled();
   await expect(page.locator('#tsTest')).toBeEnabled();
   expect(await page.locator('#tsBody').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
@@ -1069,6 +1142,7 @@ test('Network recovery separates earlier streams from new traffic without a prob
   await page.click('#networkHealth');
   await expect(page.locator('#networkReview')).toContainText('旧连接仍在接收，新连接已有收发');
   await expect(page.locator('#networkReview')).toContainText('切换后 DNS 未确认');
+  await expect(page.locator('#networkReview')).toContainText('已切换，恢复待确认');
   await expect(page.locator('#networkReview')).toContainText('UDP · IPv6 · 已有双向流量');
   await expect(page.locator('#networkReview')).toContainText('默认拒绝客户端 UDP/443');
   expect(calls.filter(x=>x.m==='network_review').map(x=>x.p.query)).toEqual(['recovery:']);

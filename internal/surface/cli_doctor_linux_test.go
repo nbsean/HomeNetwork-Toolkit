@@ -201,7 +201,7 @@ func TestDoctorFirewallBranchesNoTools(t *testing.T) {
 		t.Setenv("PATH", path)
 		var o, e bytes.Buffer
 		c := &cli{outW: &o, errW: &e}
-		doctorFirewall(t.Context(), c, "9090|7890")
+		doctorFirewall(t.Context(), c, "9090|7890", 9090)
 		return o.String(), e.String()
 	}
 	o, e := run(t.TempDir())
@@ -239,8 +239,8 @@ func TestDoctorListenEvidence(t *testing.T) {
 			lines = []string{"chain input_lan {", "tcp dport 9090 accept", "}", "chain input_wan {", "tcp dport 90901 accept", "tcp dport { 22, 7880-7900 } accept", `tcp dport 22 accept comment "dport 9090"`, "}", "tcp dport 9090 accept comment PRIVATE_COMMENT"}
 		}
 		var b bytes.Buffer
-		firewallEvidence(&cli{outW: &b, errW: &b}, "test", lines, "9090|7890", nft)
-		if !strings.Contains(b.String(), "WAN 链 1，LAN 链 1，其他 1") || strings.Contains(b.String(), "PRIVATE_COMMENT") {
+		firewallEvidence(&cli{outW: &b, errW: &b}, "test", lines, "9090|7890", nft, 9090)
+		if !strings.Contains(b.String(), "WAN 链 1，LAN 链 1，其他 1") || !strings.Contains(b.String(), "WAN 0 · LAN 1 · Tailscale 0 · 其他 1") || strings.Contains(b.String(), "PRIVATE_COMMENT") {
 			t.Fatal(b.String())
 		}
 	}
@@ -261,5 +261,19 @@ func TestSocketTableDoesNotSuggestOccupiedPort(t *testing.T) {
 	}
 	if listenScope(path, 24443) != "未见监听" || listenScope(path, 24444) != "回环" {
 		t.Fatal("only TCP LISTEN rows count for doctor")
+	}
+}
+
+func TestControllerScopeSeparateFromProxy(t *testing.T) {
+	for _, nft := range []bool{true, false} {
+		lines := []string{"-A zone_wan_input -p tcp --dport 7890 -j ACCEPT", "-A zone_tailscale_input -p tcp --dports 7890,9080:9100 -j ACCEPT", "-A zone_wan_input -p udp --dport 9090 -j ACCEPT"}
+		if nft {
+			lines = []string{"chain input_wan {", "tcp dport 7890 accept", "udp dport 9090 accept", "}", "chain input_tailscale {", "tcp dport { 7890, 9080-9100 } accept", "}"}
+		}
+		var b bytes.Buffer
+		firewallEvidence(&cli{outW: &b, errW: &b}, "test", lines, "7890|9090", nft, 9090)
+		if !strings.Contains(b.String(), "WAN 0 · LAN 0 · Tailscale 1 · 其他 0") {
+			t.Fatal(b.String())
+		}
 	}
 }
