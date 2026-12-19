@@ -30,6 +30,8 @@ on:
       - 'scripts/capture-doc-screenshots.js'
       - 'scripts/doc-screenshots.Dockerfile'
       - 'homenet-web/tests/ui/package*.json'
+      - 'tests/ui/package*.json'
+      - '.github/dependabot.yml'
       - '.github/workflows/doc-screenshots.yml'
 permissions:
   contents: read

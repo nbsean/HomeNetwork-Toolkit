@@ -45,10 +45,10 @@ def copy_preflight(root):
                    "release-metrics.py", "doc-screenshots.Dockerfile", "capture-doc-screenshots.js"):
         (root / "scripts").mkdir(exist_ok=True)
         shutil.copyfile(ROOT / "scripts" / script, root / "scripts" / script)
-    ui = Path("homenet-web/tests/ui")
-    (root / ui).mkdir(parents=True, exist_ok=True)
-    for name in ("package.json", "package-lock.json"):
-        shutil.copyfile(ROOT / ui / name, root / ui / name)
+    for ui in (Path("homenet-web/tests/ui"), Path("tests/ui")):
+        (root / ui).mkdir(parents=True, exist_ok=True)
+        for name in ("package.json", "package-lock.json"):
+            shutil.copyfile(ROOT / ui / name, root / ui / name)
 
 
 class Preflight(unittest.TestCase):
@@ -60,6 +60,17 @@ class Preflight(unittest.TestCase):
             path = root / "scripts/doc-screenshots.Dockerfile"
             path.write_text("FROM mcr.microsoft.com/playwright:v1.0.0-noble@sha256:" + "0" * 64)
             with self.assertRaisesRegex(SystemExit, "Playwright version mismatch"):
+                release.verify_browser(root)
+
+    def test_second_ui_lock_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            copy_preflight(root)
+            path = root / "tests/ui/package-lock.json"
+            data = json.loads(path.read_bytes())
+            data["packages"]["node_modules/playwright-core"]["version"] = "0.0.1"
+            path.write_text(json.dumps(data))
+            with self.assertRaisesRegex(SystemExit, "version mismatch in tests/ui"):
                 release.verify_browser(root)
 
     def test_release_python_minimum(self):
@@ -193,6 +204,30 @@ class ServiceRelease(unittest.TestCase):
     def invoke(self, *flags):
         with patch.object(sys, "argv", ["release-version.py", *map(str, flags)]):
             release.main()
+
+    def test_arm64_warning_written_with_service_snapshot(self):
+        limits = self.root / release.LIMITS
+        limits.write_text("# v4.0.4 shipped 99 B. Update the baseline only at release.\n"
+                          "WARN_FREE_BYTES=32\nGO_BIN_WARN_ARM64=101\nGO_BIN_HARD=200\n")
+        (self.root / ".git").mkdir()
+        run = subprocess.check_output
+
+        def command(args, **kwargs):
+            if args[-1] == "--base-tag":
+                return "v4.0.4\n"
+            return run(args, **kwargs)
+
+        with patch.object(subprocess, "check_output", side_effect=command):
+            self.invoke("--write")
+            self.assertIn("GO_BIN_WARN_ARM64=131\nGO_BIN_HARD=200", limits.read_text())
+            os.utime(limits, (1700000000, 1700000000))
+            self.invoke("--write")
+            self.assertEqual(limits.stat().st_mtime, 1700000000)
+        with self.assertRaisesRegex(SystemExit, "roll back"):
+            release.arm64_limits(limits.read_text(), "v4.0.2")
+        with patch.object(release, "fetch", return_value=b"bad"):
+            with self.assertRaisesRegex(SystemExit, "checksum"):
+                release.arm64_limits(limits.read_text(), "v4.0.5")
 
     def test_manager_rebuild_changes_only_when_needed(self):
         self.invoke("--write")

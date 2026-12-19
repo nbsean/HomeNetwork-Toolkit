@@ -69,7 +69,7 @@ func TestCLIDoctor(t *testing.T) {
 	stub(t, bin, "nft", "exit 1\n")
 	env := append(append([]string{}, b.env...), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "MEM_WARN_MB=999999")
 	out := doctorRun(t, env, "empty tree, nft unreadable")
-	for _, want := range []string{"[OOM] dmesg 检测到 2 条", "[UNKNOWN] 无法读取 nftables 规则集", "生效配置尚未生成", "尚未由 HomeNet 管理", "可用内存偏低"} {
+	for _, want := range []string{"[OOM] dmesg 检测到 2 条", "[UNKNOWN] 无法读取 nftables 规则集", "未找到所选配置", "尚未由 HomeNet 管理", "可用内存偏低"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("empty tree: missing %q in:\n%s", want, out)
 		}
@@ -97,13 +97,13 @@ EOF
 `)
 	out = doctorRun(t, env, "rendered, nft hits")
 	for _, want := range []string{"[监听边界] external-controller=0.0.0.0:9091 | bind-address=*", "管理 API 绑定了通配地址",
-		"控制面板 secret 未设置或长度不足 16 位", "生效配置已启用 Fake-IP 模式", "非空 .mrs 规则集: 1", "[WARN] 发现放行敏感端口", "代理内核运行中"} {
+		"控制面板 secret 未设置或长度不足 16 位", "所选配置已启用 Fake-IP 模式", "非空 .mrs 规则集: 1", "[WARN] 发现放行敏感端口", "代理内核运行中"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
 	}
 	stub(t, bin, "nft", "printf 'table inet fw4 {\\n chain input { policy drop;\\n tcp dport 22 accept\\n }\\n}\\n'\n")
-	if out := doctorRun(t, env, "nft no hits"); !strings.Contains(out, "[PASS] 已深度检查 nftables") {
+	if out := doctorRun(t, env, "nft no hits"); !strings.Contains(out, "nftables 未匹配到显式放行规则") {
 		t.Errorf("nft no hits:\n%s", out)
 	}
 
@@ -122,6 +122,45 @@ EOF
 	if out := doctorRun(t, noNFT, "iptables unreadable"); !strings.Contains(out, "无法读取 iptables 规则集") {
 		t.Errorf("iptables unreadable:\n%s", out)
 	}
+}
+
+func TestDoctorLoadedConfig(t *testing.T) {
+	b := newCLIBox(t)
+	proc := filepath.Join(b.root, "proc")
+	if err := os.MkdirAll(filepath.Join(proc, "123"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src := filepath.Join(b.cfgDir, "HomeNet-v4.yaml")
+	copyPath := filepath.Join(b.oc, "HomeNet-v4.yaml")
+	write(src, "external-controller: 127.0.0.1:9090\nmixed-port: 7890\n")
+	write(copyPath, "external-controller: 0.0.0.0:9117\nsecret: DO_NOT_PRINT_123456\nmixed-port: 7891\ndns:\n  enhanced-mode: fake-ip\n")
+	stub(t, b.root, "uci", "echo openclash.config.config_path="+src+"\n")
+	stub(t, b.root, "nft", "echo 'tcp dport 9117 accept'\n")
+	env := append(b.env, "PATH="+b.root+":"+os.Getenv("PATH"), "HOMENET_PROC_DIR="+proc)
+	check := func(path, source string, copyActive bool) {
+		t.Helper()
+		write(filepath.Join(proc, "123/cmdline"), filepath.Join(b.oc, "clash")+"\x00-f\x00"+path+"\x00")
+		o, e, rc := cliRun(t, env, "doctor", "--offline")
+		out := o + e
+		if rc != 0 || !strings.Contains(out, source) || strings.Contains(out, "DO_NOT_PRINT") ||
+			strings.Contains(out, "控制面板 secret 未设置") == copyActive {
+			t.Fatalf("unexpected source or secret check for %s", source)
+		}
+		for _, s := range []string{"管理 API 绑定了通配地址", "所选配置已启用 Fake-IP", "发现放行敏感端口", "9117"} {
+			if strings.Contains(out, s) != copyActive {
+				t.Errorf("source %s, wrong result for %q", source, s)
+			}
+		}
+	}
+	check(copyPath, "OpenClash 运行副本", true)
+	check(src, "内核直接加载", false)
+	check(copyPath+".old", "仅检查 HomeNet 生成配置", false)
 }
 
 // lookIn returns the first PATH entry of env (last PATH= wins) that holds

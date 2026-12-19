@@ -35,9 +35,10 @@ func cmdDoctor(c *cli, args []string) int {
 	c.log("=== [doctor] 一键只读体检（内存 / 端口与防火墙 / DNS / 节点 / 规则集 / 网络 / 安全）===")
 	doctorMemory(c, env)
 	doctorOOM(ctx, c)
-	ports := doctorListen(c, env)
+	live := doctorConfig(c, env)
+	ports := doctorListen(c, live)
 	doctorFirewall(ctx, c, ports)
-	doctorDNS(c, env)
+	doctorDNS(c, live)
 	doctorNodes(ctx, c, env)
 	doctorRules(c, env)
 	refreshDoctorLine(c)
@@ -124,18 +125,36 @@ func orUnset(s string) string {
 	return s
 }
 
-// doctorListen: the listen boundary of the live config (controller /
+// Use the same UCI + process evidence as the status page. A file left
+// behind by a previous OpenClash run is not evidence of a running copy.
+func doctorConfig(c *cli, env platform.CLIEnv) string {
+	cfg := platform.Load()
+	cfg.OpenClashDir = env.OpenClashDir
+	source := cfg.ResolveAuditConfig()
+	_, loaded := cfg.RunningCore(source)
+	if loaded == "" {
+		c.log("[配置来源] 未确认内核加载路径，仅检查 HomeNet 生成配置。")
+		return compiler.ConfigPath(env.ConfigDir)
+	}
+	if loaded == source {
+		c.log("[配置来源] 内核直接加载的配置。")
+	} else {
+		c.log("[配置来源] OpenClash 运行副本。")
+	}
+	return loaded
+}
+
+// doctorListen: the listen boundary of the selected config (controller /
 // mixed-port bind, secret strength), returning the port alternation used
 // by the firewall check.
-func doctorListen(c *cli, env platform.CLIEnv) string {
+func doctorListen(c *cli, live string) string {
 	ports := "9090|7890|7892|7895|7874"
-	live := compiler.ConfigPath(env.ConfigDir)
 	if !regularFile(live) {
 		return ports
 	}
 	ep, tok := policy.ResolveEndpoints(live)
 	if tok != "" {
-		c.warn("[监听边界] 无法解析生效配置（" + tok + "）")
+		c.warn("[监听边界] 无法解析所选配置（" + tok + "）")
 		return ports
 	}
 	set := map[int]bool{9090: true, 7890: true, 7892: true, 7895: true, 7874: true}
@@ -155,7 +174,7 @@ func doctorListen(c *cli, env platform.CLIEnv) string {
 	}
 	c.log("[监听边界] external-controller=" + orUnset(ep.CtrlCfg) + " | bind-address=" + orUnset(ep.MixedBindCfg))
 	if ep.CtrlWildcard {
-		c.warn("管理 API 绑定了通配地址（" + ep.CtrlCfg + "），存在暴露风险！请改绑 127.0.0.1 或显式可信 LAN IP。")
+		c.warn("管理 API 绑定了通配地址，请核对防火墙是否仅允许可信设备访问。")
 	}
 	if ep.MixedCls == "wildcard" {
 		c.warn("代理监听绑定了通配地址（" + ep.MixedBindCfg + "），建议绑定本机或显式可信 LAN IP。")
@@ -169,7 +188,7 @@ func doctorListen(c *cli, env platform.CLIEnv) string {
 var nameserverRe = regexp.MustCompile(`^[[:space:]]*nameserver`)
 
 // doctorDNS: resolver lines and the fake-ip mode of the live config.
-func doctorDNS(c *cli, env platform.CLIEnv) {
+func doctorDNS(c *cli, live string) {
 	c.log("[DNS / Fake-IP] 检查本地解析与配置状态：")
 	if b, err := os.ReadFile("/etc/resolv.conf"); err == nil {
 		for _, l := range textLines(string(b)) {
@@ -178,13 +197,12 @@ func doctorDNS(c *cli, env platform.CLIEnv) {
 			}
 		}
 	}
-	live := compiler.ConfigPath(env.ConfigDir)
 	if !regularFile(live) {
-		c.log("  生效配置尚未生成（" + live + "）。")
+		c.log("  未找到所选配置。")
 		return
 	}
 	if b, err := os.ReadFile(live); err == nil && strings.Contains(string(b), "enhanced-mode: fake-ip") {
-		c.log("  生效配置已启用 Fake-IP 模式。")
+		c.log("  所选配置已启用 Fake-IP 模式。")
 	}
 }
 
