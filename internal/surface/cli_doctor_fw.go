@@ -29,7 +29,7 @@ func doctorFirewall(ctx context.Context, c *cli, ports string) {
 			printPrefixed(c, hits, "    ")
 			return
 		}
-		c.log("  [PASS] 已深度检查 nftables，未发现面向 WAN 放行 (" + ports + ") 的规则。")
+		c.log("  [防火墙] nftables 未匹配到显式放行规则，不能据此确认 WAN 隔离。")
 	case platform.CommandExists("iptables"):
 		c.log("[防火墙] 检测到 fw3 / iptables，执行深度只读 WAN 侧端口 (" + ports + ") 检测：")
 		rs, ok := captureTool(ctx, "iptables", "-S")
@@ -45,7 +45,7 @@ func doctorFirewall(ctx context.Context, c *cli, ports string) {
 			printPrefixed(c, hits, "    ")
 			return
 		}
-		c.log("  [PASS] 已深度检查 iptables，未发现面向 WAN 放行 (" + ports + ") 的规则。")
+		c.log("  [防火墙] iptables 未匹配到显式放行规则，不能据此确认 WAN 隔离。")
 	default:
 		c.warn("[防火墙] [UNKNOWN] 未检测到 nft / iptables 命令，无法确认 WAN 侧端口 (" + ports + ") 暴露状态！")
 	}

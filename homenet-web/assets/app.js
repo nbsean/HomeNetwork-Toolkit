@@ -939,15 +939,23 @@
     function showErrIn(e, extra, logs) {
       if (!current()) return;
       const pe = $('pcErr');
-      if (pe) pe.innerHTML = (extra ? extra : errNotice(e)) + (e.code === 'E_VALIDATION' ? '<div class="field-hint">请在「线路与分流」修正字段 <span class="mono">' + esc(e.path) + '</span> 后重试。</div>' : '');
+      const path=e.path||e.errors?.[0]?.path||'';
+      const inbound = /^inbound\b/.test(path);
+      const hint = inbound ? '请在「外部回连」检查对应入口或网段' : '请在「线路与分流」修正字段';
+      if (pe) pe.innerHTML = (extra ? extra : errNotice(e)) + (e.code === 'E_VALIDATION' ? '<div class="field-hint">' + hint + ' <span class="mono">' + esc(path) + '</span> 后重试。</div>' : '');
       const f = $('modalFoot'); if (f) f.innerHTML = '<button type="button" class="btn" id="vaCancel">关闭</button>';
       const c = $('vaCancel'); if (c) c.addEventListener('click', closeModal);
-      const path=e.path||e.errors?.[0]?.path||'';
       if(f&&e.code==='E_VALIDATION'&&path){
         const jump=document.createElement('button');
         jump.className='btn primary';jump.textContent='定位修改';
         jump.onclick=()=>{
           closeModal();
+          if (inbound) {
+            S.entryPath = path;
+            if (S.route === 'inbound') render();
+            else document.querySelector('a[href="#/inbound"]').click();
+            return;
+          }
           if(S.route==='routes')H.locateField(path);
           else if(location.protocol==='about:'){document.querySelector('a[href="#/routes"]').click();H.locateField(path);}
           else {window.addEventListener('hashchange',()=>H.locateField(path),{once:true});location.hash='#/routes';}
@@ -1152,6 +1160,14 @@
     }
     if (S.route === 'routes' && hasCap('sub_update')) side.sub ||= H.subRefresh();
     (ROUTES[S.route] || H.renderOverview)();
+    if (S.route === 'inbound' && S.entryPath) {
+      const path = S.entryPath;
+      delete S.entryPath;
+      const n = /^inbound\.listeners\[(\d+)\]/.exec(path);
+      const target = n ? document.querySelectorAll('.btn-edit-ln')[Number(n[1])] :
+        $(path.startsWith('inbound.lan_allow') ? 'btnLanAllow' : 'chkInbound');
+      (target || $('btnAddLn')).focus();
+    }
     renderDirtyBar();
     renderBrand();
     if (S.route === 'routes') return side.sub;

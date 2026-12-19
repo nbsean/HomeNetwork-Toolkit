@@ -379,6 +379,19 @@
     return v;
   }
 
+  // A retained draft can predate the tunnel recorded by its last save.
+  // Rule sets have a separate namespace in the backend.
+  function intentIDs(d, saved = []) {
+    const groups = ['subs','self_nodes','self_pools','front_groups','exit_groups'];
+    return new Set([...saved, ...(d.tunnelIDs || []), ...groups.flatMap(k => (d[k] || []).map(x => x.id)),
+      ...(d.inbound?.listeners || []).map(l => l.id)]);
+  }
+  function freeID(ids, prefix) {
+    let n = 1;
+    while (ids.has(prefix + n)) n++;
+    return prefix + n;
+  }
+
   /* view -> backend document; only what the views can edit is written back */
   function wireIntent(view, rawDoc, origView) {
     const d = clone(rawDoc) || {};
@@ -469,13 +482,15 @@
       const oi = (origView && origView.inbound) || {};
       if (JSON.stringify(view.inbound.lan_allow) !== JSON.stringify(oi.lan_allow)) d.inbound.lan_allow = view.inbound.lan_allow.slice();
       // Register only a consented VPN host, never the surrounding LAN.
+      let used;
       for (const l of view.inbound.listeners) {
         if (!l.quickCIDR || l.raw.mode !== 'local' || l.quickCIDR.split('/')[0] !== l.raw.listen) continue;
         const tunnels = d.tunnels || (d.tunnels = []);
         if (tunnels.some(t => t.cidrs.includes(l.quickCIDR))) continue;
-        let n = 1;
-        while (tunnels.some(t => t.id === 'vpn' + n)) n++;
-        tunnels.push({ id: 'vpn' + n, cidrs: [l.quickCIDR], fake_ip_filter: [] });
+        if (!used) used = intentIDs(view, tunnels.map(t => t.id));
+        const id = freeID(used, 'vpn');
+        used.add(id);
+        tunnels.push({ id, cidrs: [l.quickCIDR], fake_ip_filter: [] });
       }
       const raws = view.inbound.listeners.map(l => l.raw);
       if (JSON.stringify(raws) !== JSON.stringify((oi.listeners || []).map(l => l.raw))) d.inbound.listeners = clone(raws);
@@ -869,6 +884,6 @@
     };
   }
 
-  g.HomeNetApi = { autoIDs, ApiError, createApiClient, createRpcTransport, createRestTransport, detectRoute, listenerView,
+  g.HomeNetApi = { intentIDs, freeID, autoIDs, ApiError, createApiClient, createRpcTransport, createRestTransport, detectRoute, listenerView,
     _adapter: { viewCaps, viewStatus, viewIntent, wireIntent, viaRisks, viewAudit, viewTask, viewNezha, envelopeOf, checkReply } };
 })(typeof window !== 'undefined' ? window : globalThis);

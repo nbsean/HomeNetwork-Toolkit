@@ -7,11 +7,13 @@ import argparse
 import ast
 from collections import Counter
 import hashlib
+import io
 import json
 import re
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -501,17 +503,62 @@ def targets():
     yield "scripts/install-openwrt.sh", rf"(?<=latest\|v){NUMBER}|(?<=latest or v){NUMBER}"
 
 
+LIMITS = "scripts/size-limits.conf"
+
+
+def arm64_limits(text, tag, previous=None):
+    """Only a published predecessor can move the offline warning, never the candidate."""
+    caps = {k: int(v) for k, v in re.findall(r"^([A-Z0-9_]+)=(\d+)$", text, re.M)}
+    marker = re.compile(r"^# (v[0-9.]+) shipped ([\d,]+) B\. Update the baseline only at release\.$", re.M)
+    history = marker.findall(text)
+    if len(history) != 1 or len(re.findall(r"^GO_BIN_WARN_ARM64=\d+$", text, re.M)) != 1:
+        raise SystemExit("Invalid ARM64 release baseline")
+    if not re.fullmatch("v" + NUMBER, tag):
+        raise SystemExit("Invalid previous release")
+    if tuple(map(int, tag[1:].split("."))) < tuple(map(int, history[0][0][1:].split("."))):
+        raise SystemExit("Stale tag history would roll back the ARM64 baseline")
+    if tag == history[0][0] and previous is None:
+        size = int(history[0][1].replace(",", ""))
+    else:
+        # Read one public IPK and its manifest only on a change of baseline.
+        name = f"homenet_{tag[1:]}-1_aarch64_generic.ipk"
+        def read(file):
+            if previous is None:
+                return fetch(f"https://github.com/nbsean/HomeNetwork-Toolkit/releases/download/{tag}/{file}")
+            path = previous / file
+            if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 16 << 20:
+                raise SystemExit("Invalid previous build input: " + file)
+            return path.read_bytes()
+        manifest = read("sha256sums").decode().splitlines()
+        raw = read(name)
+        if [line for line in manifest if line.endswith("  " + name)] != [digest(raw) + "  " + name]:
+            raise SystemExit("ARM64 baseline package checksum mismatch")
+        with tarfile.open(fileobj=io.BytesIO(raw)) as outer:
+            member, = [m for m in outer if m.name == "./data.tar.gz" and m.isfile()]
+            if not 0 < member.size <= 16 << 20:
+                raise SystemExit("Invalid previous package payload")
+            with tarfile.open(fileobj=io.BytesIO(outer.extractfile(member).read())) as data:
+                binary, = [m for m in data if m.name == "./usr/bin/homenet" and m.isfile()]
+                size = binary.size
+    if not 0 < size <= caps["GO_BIN_HARD"]:
+        raise SystemExit("Invalid previous ARM64 size")
+    updated = marker.sub(f"# {tag} shipped {size:,} B. Update the baseline only at release.", text)
+    warn = size + caps["WARN_FREE_BYTES"]
+    return re.sub(r"^GO_BIN_WARN_ARM64=\d+$", f"GO_BIN_WARN_ARM64={warn}", updated, flags=re.M)
+
+
 def verify_browser(root):
-    ui = root / "homenet-web/tests/ui"
-    version = json.loads((ui / "package.json").read_bytes())["devDependencies"]["@playwright/test"]
-    packages = json.loads((ui / "package-lock.json").read_bytes())["packages"]
     image = (root / "scripts/doc-screenshots.Dockerfile").read_text(encoding="utf-8")
     versions = re.findall(r"^FROM mcr\.microsoft\.com/playwright:v([0-9.]+)-noble@sha256:[0-9a-f]{64}$", image, re.M)
-    if (not re.fullmatch(NUMBER, version) or versions != [version] or
-            packages[""]["devDependencies"]["@playwright/test"] != version or
-            any(packages.get("node_modules/" + p, {}).get("version") != version
-                for p in ("@playwright/test", "playwright", "playwright-core"))):
-        raise SystemExit("Playwright version mismatch. Update package.json, package-lock.json and the pinned screenshot image together.")
+    for directory in ("homenet-web/tests/ui", "tests/ui"):
+        ui = root / directory
+        version = json.loads((ui / "package.json").read_bytes())["devDependencies"]["@playwright/test"]
+        packages = json.loads((ui / "package-lock.json").read_bytes())["packages"]
+        if (not re.fullmatch(NUMBER, version) or versions != [version] or
+                packages[""]["devDependencies"]["@playwright/test"] != version or
+                any(packages.get("node_modules/" + p, {}).get("version") != version
+                    for p in ("@playwright/test", "playwright", "playwright-core"))):
+            raise SystemExit(f"Playwright version mismatch in {directory}. Update both UI manifests, locks and the pinned screenshot image together.")
 
 
 def verify_release_python(root):
@@ -614,6 +661,7 @@ def write_preview(path, selected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true", help="refresh all release inputs")
+    parser.add_argument("--previous-build", type=Path, help="use the previous audited release directory for --write")
     parser.add_argument("--check-screenshots", action="store_true", help="also reproduce and verify screenshots")
     parser.add_argument("--check-services", action="store_true", help="reproduce pinned service relationships")
     parser.add_argument("--service-base", type=Path, help="compare with a base snapshot tree during --check-services")
@@ -626,6 +674,8 @@ def main():
     parser.add_argument("--rule-impact", type=Path, help="write a service delta before changing files, or use with --write")
     parser.add_argument("--check-browser", action="store_true", help="check release Python compatibility, Playwright lock and image")
     args = parser.parse_args()
+    if args.previous_build and not args.write:
+        parser.error("--previous-build requires --write")
     if args.service_preview:
         if any(v for k, v in vars(args).items() if k not in ("service_preview", "services")):
             parser.error("--service-preview only accepts --services")
@@ -684,9 +734,19 @@ def main():
         if updated != source:
             changes[name] = updated.encode()
     assets, summary = {}, ""
+    if args.write and ((ROOT / ".git").exists() or args.previous_build):
+        tag = subprocess.check_output([sys.executable, str(ROOT / "scripts/release-metrics.py"), "--base-tag"],
+                                      cwd=ROOT, text=True).strip()
+        if tag and tag != "v" + version:
+            assets[LIMITS] = arm64_limits((ROOT / LIMITS).read_text(), tag, args.previous_build).encode()
+        elif args.previous_build:
+            raise SystemExit("Need the previous stable tag. Check VERSION and the local tag history.")
+        else:
+            print("No earlier stable tag selected. Keeping the offline ARM64 baseline.")
     if args.write or args.check_services:
         base = ROOT if args.write and (ROOT / FAMILIES).is_file() else args.service_base
-        assets, summary = service_files(args.write, base=base)
+        service_assets, summary = service_files(args.write, base=base)
+        assets.update(service_assets)
         verify_business_sources()
     else:
         # Tag builds stay offline. Full regeneration belongs to the preparation PR.

@@ -1112,7 +1112,44 @@ test('Quick inbound VPN registers only one explicitly approved address', async (
   const doc = await saveAndCapture(page);
   expect(doc.inbound.listeners[2]).toMatchObject({mode:'local', listen:'100.100.100.5'});
   expect(doc.tunnels[0].cidrs).toEqual(['100.100.100.5/32']);
+  expect(doc.tunnels[0].id).not.toBe(doc.inbound.listeners[2].id);
   expect(doc.inbound.lan_allow).toEqual(['192.0.2.0/24']);
+});
+
+test('Inbound validation sends the user to the affected entry, even before lazy load', async ({page}) => {
+  await reset(page, {valFailPath:'inbound.listeners[0].id'});
+  await login(page,{hash:'#/routes'});
+  await openRules(page);
+  await page.click('#btnAddRule');
+  await page.fill('#ruleValue','err.example.invalid');
+  await page.click('#ruleSave');
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#pcErr')).toContainText('外部回连');
+  await page.getByText('定位修改',{exact:true}).click();
+  await expect(page.locator('.btn-edit-ln').first()).toBeFocused();
+});
+
+test('Inbound validation locates LAN ranges on the current page', async ({page}) => {
+  await reset(page, {valFailPath:'inbound.lan_allow[0]'});
+  await login(page, {hash:'#/inbound'});
+  await page.locator('label.switch').filter({has:page.locator('#chkInbound')}).click();
+  await page.click('#btnValidateApply');
+  await expect(page.locator('#pcErr')).toContainText('外部回连');
+  await page.getByText('定位修改',{exact:true}).click();
+  await expect(page.locator('#btnLanAllow')).toBeFocused();
+});
+
+test('Manual inbound blocks cross-section ID reuse before writing credentials', async ({page}) => {
+  await reset(page);
+  const calls = homenetCalls(page);
+  await login(page, {hash:'#/inbound'});
+  await page.click('#btnAddLn');
+  await page.fill('#ln0', 's1');
+  await page.fill('#ln4', '25000');
+  await page.click('#lnSave');
+  await expect(page.locator('#ln0E')).toContainText('ID 已被占用');
+  await expect(page.locator('#lnSave')).toBeEnabled();
+  expect(calls.some(x => ['secret_set','secret_batch','intent_set'].includes(x.m))).toBe(false);
 });
 
 test('Quick inbound no address and no traffic never reports success', async ({page}) => {
