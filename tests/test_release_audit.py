@@ -32,11 +32,12 @@ def archive(files):
 class TestPublishedAudit(unittest.TestCase):
     def setUp(self):
         self.licenses = {"LICENSE": b"test license", "THIRD_PARTY_NOTICES.md": b"test notices"}
+        pins = b""
         def package(name, arch):
             control = {"control": (f"Package: {name}\nArchitecture: {arch}\n"
                                    "Version: 9.8.7-1\nLicense: GPL-3.0-or-later\n").encode()}
             if name == "homenet-access":
-                control["control"] += b"Depends: tailscale\n"
+                control["control"] += b"Depends: tailscale\nInstalled-Size: 256\n"
                 control.update(prerm=b"#!/bin/sh\nexit 0", postinst=b"#!/bin/sh\nexit 0")
             ctl = archive(control)
             payload = {f"usr/share/doc/{name}/" + k: v for k, v in self.licenses.items()}
@@ -45,12 +46,19 @@ class TestPublishedAudit(unittest.TestCase):
             if name == "homenet-access":
                 payload["usr/bin/homenet-access"] = b"binary"
                 payload["etc/init.d/homenet-access"] = b"boot protection"
+            if name == "homenet":
+                payload["usr/bin/homenet"] = pins+b"\x00"
             data = archive(payload)
             return archive({"control.tar.gz": ctl, "data.tar.gz": data})
         files = dict(self.licenses)
-        for arch in ["aarch64_cortex-a53", "aarch64_cortex-a53_neon-vfpv4", "aarch64_generic", "x86_64"]:
-            for name in ("homenet", "homenet-access"):
-                files[f"{name}_9.8.7-1_{arch}.ipk"] = package(name, arch)
+        arches = ["aarch64_cortex-a53", "aarch64_generic", "aarch64_cortex-a53_neon-vfpv4", "x86_64"]
+        for arch in arches:
+            data = package("homenet-access", arch)
+            files[f"homenet-access_9.8.7-1_{arch}.ipk"] = data
+            sums = ",".join(hashlib.sha256(b).hexdigest() for b in (data, b"binary", b"boot protection"))
+            pins += f"9.8.7-1,{arch},{len(data)},256,{sums};".encode()
+        for arch in arches:
+            files[f"homenet_9.8.7-1_{arch}.ipk"] = package("homenet", arch)
         for name in ["homenet-web", "luci-app-homenet"]:
             files[name + "_9.8.7-1_all.ipk"] = package(name, "all")
         for arch in ["amd64", "arm64"]:
@@ -170,6 +178,17 @@ class TestPublishedAudit(unittest.TestCase):
                 dep = "wireguard-tools" if bad == "dependency" else "tailscale"
                 with self.subTest(case=bad), self.assertRaises(ValueError):
                     verify(ctl, ["Depends: " + dep], "test")
+
+    def test_repacked_companion_with_updated_manifest_fails_pin_check(self):
+        name = "homenet-access_9.8.7-1_x86_64.ipk"
+        original = self.files[name]
+        # Different gzip timestamp, identical contents and size.
+        self.files[name] = original[:4] + bytes([original[4] ^ 1]) + original[5:]
+        self.files["sha256sums"] = self.files["sha256sums"].replace(
+            hashlib.sha256(original).hexdigest().encode(), hashlib.sha256(self.files[name]).hexdigest().encode())
+        self.download = dict(self.files)
+        with self.assertRaisesRegex(ValueError, "Companion pins mismatch"):
+            self.audit()
 
     def test_missing_access_architecture(self):
         del self.files["homenet-access_9.8.7-1_x86_64.ipk"]

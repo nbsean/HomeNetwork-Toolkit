@@ -12,7 +12,7 @@
 set -eu
 
 PKG_NAME=luci-app-homenet
-PKG_VERSION=4.13.1
+PKG_VERSION=4.14.0
 PKG_RELEASE=1
 PKG_ARCH=all
 

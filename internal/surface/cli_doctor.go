@@ -97,14 +97,13 @@ func doctorMemory(c *cli, env platform.CLIEnv) {
 	}
 }
 
-var oomRe = regexp.MustCompile(`(?i)out of memory|oom-killer|killed process`)
-
 // doctorOOM ports step 1b (dmesg | grep -ciE ...).
 func doctorOOM(ctx context.Context, c *cli) {
 	if !platform.CommandExists("dmesg") {
 		return
 	}
 	out, _ := toolRun(ctx, "dmesg")
+	oomRe := regexp.MustCompile(`(?i)out of memory|oom-killer|killed process`)
 	n := 0
 	for _, l := range textLines(out) {
 		if oomRe.MatchString(l) {
@@ -173,6 +172,10 @@ func doctorListen(c *cli, live string) string {
 		strs[i] = strconv.Itoa(p)
 	}
 	c.log("[监听边界] external-controller=" + orUnset(ep.CtrlCfg) + " | bind-address=" + orUnset(ep.MixedBindCfg))
+	if ep.CtrlPort > 0 {
+		dir := platform.LoadPaths().ProcDir
+		c.log("[管理口] 本机 TCP " + strconv.Itoa(ep.CtrlPort) + " · IPv4 " + listenScope(dir+"/net/tcp", ep.CtrlPort) + " · IPv6 " + listenScope(dir+"/net/tcp6", ep.CtrlPort) + "。监听范围不代表公网可达。")
+	}
 	if ep.CtrlWildcard {
 		c.warn("管理 API 绑定了通配地址，请核对防火墙是否仅允许可信设备访问。")
 	}
@@ -185,14 +188,12 @@ func doctorListen(c *cli, live string) string {
 	return strings.Join(strs, "|")
 }
 
-var nameserverRe = regexp.MustCompile(`^[[:space:]]*nameserver`)
-
 // doctorDNS: resolver lines and the fake-ip mode of the live config.
 func doctorDNS(c *cli, live string) {
 	c.log("[DNS / Fake-IP] 检查本地解析与配置状态：")
 	if b, err := os.ReadFile("/etc/resolv.conf"); err == nil {
 		for _, l := range textLines(string(b)) {
-			if nameserverRe.MatchString(l) {
+			if strings.HasPrefix(strings.TrimLeft(l, " \t\r\n\v\f"), "nameserver") {
 				c.stdout("  " + l + "\n")
 			}
 		}

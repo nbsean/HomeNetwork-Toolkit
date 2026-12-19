@@ -187,7 +187,11 @@ def verify_files(folder, tag, published=None, details=None):
                     output("git", "show", f"refs/tags/{tag}:{name}"))
         require((folder / name).read_bytes() == original, name)
     sizes = {}
-    for package in packages:
+    # Reconstruct the exact linker input independently from the artifacts.
+    # Releases up to 4.13.1 did not ship the web installer.
+    pinned = tuple(map(int, tag[1:].split("."))) >= (4, 14, 0)
+    pins = {}
+    for package in access + [p for p in packages if p not in access]:
         pkg, arch = package.removesuffix(".ipk").split(f"_{version}_")
         record = {}
         if details is not None:
@@ -202,6 +206,13 @@ def verify_files(folder, tag, published=None, details=None):
                 require(f"Package: {pkg}" in fields and f"Architecture: {arch}" in fields, package)
                 if package in access and tailscale:
                     access_control(ctl, fields, package)
+                    if pinned:
+                        installed = [s[16:] for s in fields if s.startswith("Installed-Size: ")]
+                        require(len(installed) == 1 and installed[0].isdigit() and
+                                0 < int(installed[0]) <= 32 << 20, package)
+                        size = (folder / package).stat().st_size
+                        require(0 < size <= 8 << 20, package)
+                        pins[arch] = f"{version},{arch},{size},{installed[0]},{manifest[package]}"
             with tarfile.open(fileobj=io.BytesIO(member(outer, "data.tar.gz"))) as payload:
                 safe_archive(payload, package, record.get("data"))
                 if local:
@@ -220,9 +231,18 @@ def verify_files(folder, tag, published=None, details=None):
                         programs = ["usr/bin/homenet-access", "etc/init.d/homenet-access"]
                         if not tailscale:
                             programs.append("usr/libexec/homenet-access-watch")
+                        if pinned:
+                            for path in programs:
+                                pins[arch] += "," + hashlib.sha256(member(payload, path)).hexdigest()
                         for path in programs:
                             entry = payload.getmember("./" + path)
                             require(entry.isfile() and entry.size and entry.mode == 0o755, path)
+                    elif pinned:
+                        expected_pins = "".join(pins[a] + ";" for a in
+                            ("aarch64_cortex-a53", "aarch64_generic", "aarch64_cortex-a53_neon-vfpv4", "x86_64"))
+                        binary = member(payload, "usr/bin/homenet")
+                        require(binary.count(expected_pins.encode() + b"\x00") == 1,
+                                "Companion pins mismatch: " + package)
                     for name in licenses:
                         require(member(payload, f"usr/share/doc/{pkg}/" + name) ==
                                 (folder / name).read_bytes(), f"{package}/{name}")

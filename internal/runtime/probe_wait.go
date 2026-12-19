@@ -66,13 +66,10 @@ func (r *probeRun) readyOnce(explicitCfg string) bool {
 		return false
 	}
 	ep, e := quiet.ResolveEndpoints(r.ctx, id.Cfg)
-	if e != "" || !quiet.CheckCoreListeners(r.ctx, id.PID, ep.CtrlConnectHost, strconv.Itoa(ep.CtrlPort), ep.MixedConnectHost, strconv.Itoa(ep.MixedPort)) {
+	if e != "" || !quiet.checkEndpoints(r.ctx, id.PID, &ep) {
 		return false
 	}
-	auth := []byte("\n")
-	if ep.Secret != "" {
-		auth = []byte("Authorization: Bearer " + ep.Secret + "\n")
-	}
+	auth := []byte(ep.ControllerHeader())
 	bind := ep.CtrlConnectHost + ":" + strconv.Itoa(ep.CtrlPort)
 	code, _ := r.curlCall(auth, "-q", "-s", "--connect-timeout", "2", "--max-time", "4", "--noproxy", "*",
 		"--header", "@-", "--write-out", "\n%{http_code}", "--", "http://"+bind+"/version")

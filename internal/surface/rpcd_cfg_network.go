@@ -16,6 +16,53 @@ import (
 	"github.com/nbsean/HomeNetwork-Toolkit/internal/platform"
 )
 
+// Both diagnostics read the same proc rows. Track every local port for
+// suggestions (including UDP and non-LISTEN states), but only report TCP
+// listeners to doctor. An absent protocol table is not a scan failure.
+func socketTable(path string, port int, used map[int]bool) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "未知", nil
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	scope := "未见监听"
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 2 {
+			continue
+		}
+		host, p, _ := strings.Cut(fields[1], ":")
+		n, e := strconv.ParseUint(p, 16, 16)
+		if e != nil {
+			continue
+		}
+		if used != nil {
+			if n >= 24443 && n < 24543 {
+				used[int(n)] = true
+			}
+			continue
+		}
+		if int(n) != port || len(fields) < 4 || fields[3] != "0A" {
+			continue
+		}
+		switch host {
+		case "00000000", "00000000000000000000000000000000":
+			return "通配", nil
+		case "0100007F", "00000000000000000000000001000000", "00000000000000000000000000000001":
+			if scope != "指定地址" {
+				scope = "回环"
+			}
+		default:
+			scope = "指定地址"
+		}
+	}
+	if sc.Err() != nil {
+		return "未知", sc.Err()
+	}
+	return scope, nil
+}
+
 // Only administrator sessions can request this snapshot. Addresses are
 // candidates, not proof of an outside route. No public IP lookup service.
 func publicCandidate(a netip.Addr) bool {
@@ -125,23 +172,7 @@ func runInboundNetwork(p map[string]any) map[string]any {
 	// A suggestion only, never reserve or open a port.
 	used := map[int]bool{}
 	for _, proto := range []string{"tcp", "tcp6", "udp", "udp6"} {
-		b, err := os.Open("/proc/net/" + proto)
-		if err != nil {
-			continue
-		}
-		sc := bufio.NewScanner(b)
-		for sc.Scan() {
-			f := strings.Fields(sc.Text())
-			if len(f) < 2 {
-				continue
-			}
-			_, port, _ := strings.Cut(f[1], ":")
-			if n, err := strconv.ParseUint(port, 16, 16); err == nil && n >= 24443 && n < 24543 {
-				used[int(n)] = true
-			}
-		}
-		b.Close()
-		if sc.Err() != nil {
+		if _, err := socketTable("/proc/net/"+proto, 0, used); err != nil {
 			return cfgErr(codeInternal)
 		}
 	}
@@ -191,13 +222,8 @@ func observedEntry(raw string, l inbound.Listener) map[string]any {
 // and current routes before applying an explicit confirmation.
 func runAccessManage(p map[string]any) map[string]any {
 	q, _ := p["request"].(map[string]any)
-	const bin = "/usr/bin/homenet-access"
-	if _, err := os.Lstat(bin); os.IsNotExist(err) {
-		host := accessHost{platform.ExecRunner{}, cfgDir(), bin, "/etc/init.d/homenet-access", "/tmp", accessResources}
-		return host.manage(q)
-	}
-	if q["action"] == "install" {
-		return cfgErr(codeConflict)
+	if reply := newAccessHost().manage(q); reply != nil {
+		return reply
 	}
 	b, _ := json.Marshal(p["request"])
 	if len(b) > 1024 {

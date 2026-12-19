@@ -5,14 +5,21 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
+
+	"github.com/nbsean/HomeNetwork-Toolkit/internal/policy"
 )
+
+func (p *ProbeEnv) checkEndpoints(ctx context.Context, pid string, ep *policy.Endpoints) bool {
+	return p.CheckCoreListeners(ctx, pid, ep.CtrlConnectHost, strconv.Itoa(ep.CtrlPort), ep.MixedConnectHost, strconv.Itoa(ep.MixedPort))
+}
 
 // CheckCoreListeners ports check_core_listeners (homenet:1282-1398): the
 // confirmed core pid must own a TCP LISTEN socket for both the controller and
 // the mixed endpoint. Missing ss/netstat, empty output or hidden PID ownership
 // are logged and accepted exactly like bash.
-func (p ProbeEnv) CheckCoreListeners(ctx context.Context, pid, cHost, cPort, mHost, mPort string) bool {
+func (p *ProbeEnv) CheckCoreListeners(ctx context.Context, pid, cHost, cPort, mHost, mPort string) bool {
 	if !isDigitStr(pid) {
 		return true
 	}
@@ -45,7 +52,7 @@ func (p ProbeEnv) CheckCoreListeners(ctx context.Context, pid, cHost, cPort, mHo
 	}
 }
 
-func (p ProbeEnv) bindV6Only() string {
+func (p *ProbeEnv) bindV6Only() string {
 	path := p.BindV6OnlyPath
 	if path == "" {
 		path = "/proc/sys/net/ipv6/bindv6only"

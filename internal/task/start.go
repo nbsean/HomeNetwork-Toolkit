@@ -33,6 +33,9 @@ type StartSpec struct {
 	// SecretArg. It never reaches the task file, argv or the environment;
 	// Start overwrites it with clear() before returning.
 	Secret []byte
+	// Queued publishes a private resume handle while the slot is held,
+	// before any child can start work. An error aborts dispatch.
+	Queued func(id string) error
 }
 
 // SecretFD is the runner-side fd of the secret pipe (ExtraFiles[1]).
@@ -66,6 +69,9 @@ func Start(s StartSpec) (Record, error) {
 		return Record{}, err
 	}
 	defer lock.Close()
+	if platform.Upgrading() {
+		return Record{}, ErrBusy
+	}
 	now := time.Now
 	if s.Now != nil {
 		now = s.Now
@@ -77,6 +83,12 @@ func Start(s StartSpec) (Record, error) {
 	}
 	if err := writeRecord(s.Dir, &rec); err != nil {
 		return Record{}, err
+	}
+	if s.Queued != nil {
+		if err := s.Queued(rec.TaskID); err != nil {
+			failSpawn(s.Dir, &rec, now())
+			return Record{}, err
+		}
 	}
 	argv, extra := []string{RunnerArg, rec.TaskID}, []*os.File{lock}
 	if s.Secret != nil {

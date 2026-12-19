@@ -90,6 +90,7 @@ var actionLimits = [...]struct {
 	// The core replaces its own files after two 140 s downloads or one 90 s download.
 	{"data_refresh", 330 * time.Second, 0},
 	{"sub_update", 150 * time.Second, 0},
+	{"access_install", 300 * time.Second, windDownCap},
 }
 
 func lookupLimits(action string) (deadline, windDown time.Duration, ok bool) {

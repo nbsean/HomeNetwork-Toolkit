@@ -13,6 +13,13 @@ const DefaultTaskRunDir = "/var/run/homenet"
 // other environment and touches no file.
 func TaskRunDir() string { return EnvOr("HOMENET_RUN_DIR", DefaultTaskRunDir) }
 
+// Upgrading is checked after acquiring the task or transaction flock.
+// The shell installer creates its temporary gate before probing both locks.
+func Upgrading() bool {
+	_, err := os.Lstat(TaskRunDir() + "/upgrade.guard")
+	return !os.IsNotExist(err)
+}
+
 // SelfStartTicks returns this process's pid and its /proc starttime (field
 // 22), the identity a task runner records so Status can detect a dead runner.
 func SelfStartTicks() (int, string, bool) {

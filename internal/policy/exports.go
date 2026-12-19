@@ -86,6 +86,26 @@ func CurlProxyUserLine(auth string) string {
 	return "proxy-user = " + string(b)
 }
 
+// ControllerHeader and ProxyConfig are passed only over curl's stdin.
+// Preserve the blank header line when the controller has no secret.
+func (e *Endpoints) ControllerHeader() string {
+	if e.Secret == "" {
+		return "\n"
+	}
+	return "Authorization: Bearer " + e.Secret + "\n"
+}
+
+func (e *Endpoints) ProxyConfig() []byte {
+	if e.ProxyAuth == "" {
+		return nil
+	}
+	return []byte(CurlProxyUserLine(e.ProxyAuth) + "\n")
+}
+
+func (e *Endpoints) HasMixed() bool {
+	return e.MixedConnectHost != "" && e.MixedPort > 0 && e.MixedPort <= 65535
+}
+
 // CreateSnapshot archives the managed set (UCI openclash + the live config)
 // and registers it only after a full manifest dry-run restore succeeds.
 func CreateSnapshot(backupDir, snapRoot, ocDir string, minFreeMiB int, liveCfg, restoreRoot string) Result {

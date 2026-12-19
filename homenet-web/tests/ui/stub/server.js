@@ -475,13 +475,25 @@ function homenet(method, p) {
       if(scn.tsMissing && scn.tsInstall){
         if(q.action==='install'){
           if(!q.confirm || q.revision!=='package-pin')return biz(method,'E_CONFLICT');
+          if(scn.tsAsync){
+            scn.tsStarted=true;
+            return env(method,{state:'installing',stage:'direct'});
+          }
           if(scn.tsBadFile) return env(method,{state:'missing',install_error:'checksum'});
           scn.tsMissing=false;
           return env(method,{state:'installed'});
         }
-        return env(method,{state:'missing',revision:'package-pin',install_version:'4.13.1-1',install_arch:'aarch64_generic'});
+        if(scn.tsStarted && !scn.tsChecked){
+          scn.tsChecked=true;
+          return env(method,{state:'installing',stage:'proxy'});
+        }
+        if(scn.tsStarted && !scn.tsInterrupted)scn.tsMissing=false;
+        else return env(method,{state:'missing',revision:'package-pin',install_version:packageVersion,install_arch:'aarch64_generic',install_error:scn.tsStarted?'interrupted':''});
       }
+      if (scn.tsMismatch) return env(method,{state:'missing',install_error:'version'});
+      if (scn.tsService) return env(method,{state:scn.tsService});
       if (scn.tsMissing) return env(method,{state:'missing'});
+      if (scn.tsUnknown) return env(method,{state:'unknown',advertised:false,approved:false});
       if(q.action==='diagnose'){
         if (!q.confirm || q.revision!=='anonymous-selection' || scn.tsQualityStale) return biz(method,'E_CONFLICT');
         if (scn.tsResumed) return env(method,{quality:{verdict:'resumed',path:'unknown',after:'relay',tunnel_ms:[-1,-1],relay_send_only:true,discovery_ms:780,via:'relay',retry_ms:384,core:'ok',dns:'ok',domestic:'ok',overseas:'ok'}});

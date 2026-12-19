@@ -16,7 +16,7 @@
 
 <!-- release:version -->
 
-**v4.13.1** · [Feature availability](docs/homenet-web.md#feature-versions)
+**v4.14.0** · [Feature availability](docs/homenet-web.md#feature-versions)
 
 <!-- /release:version -->
 
@@ -88,6 +88,8 @@
 
 ### 1. Download & Install (Recommended)
 
+To add Tailscale management, install the matching component under Inbound. For upgrades with the component already installed, pass `--with-access`. Installation leaves exit node advertising unchanged.
+
 Download the prebuilt IPKs (with `sha256sums`) for your architecture from [GitHub Releases](https://github.com/nbsean/HomeNetwork-Toolkit/releases/latest), copy them to your router and [verify each package](docs/getting-started.md) before installation. This example uses `aarch64_cortex-a53`.
 
 <!-- release:install -->
@@ -95,9 +97,9 @@ Download the prebuilt IPKs (with `sha256sums`) for your architecture from [GitHu
 ```sh
 # Check your router architecture first
 opkg print-architecture
-opkg install ./homenet_4.13.1-1_aarch64_cortex-a53.ipk \
-  ./homenet-web_4.13.1-1_all.ipk \
-  ./luci-app-homenet_4.13.1-1_all.ipk
+opkg install ./homenet_4.14.0-1_aarch64_cortex-a53.ipk \
+  ./homenet-web_4.14.0-1_all.ipk \
+  ./luci-app-homenet_4.14.0-1_all.ipk
 ```
 
 <!-- /release:install -->
@@ -108,7 +110,7 @@ opkg install ./homenet_4.13.1-1_aarch64_cortex-a53.ipk \
 > curl -fsSL --connect-timeout 8 https://raw.githubusercontent.com/nbsean/HomeNetwork-Toolkit/main/scripts/install-openwrt.sh -o install-openwrt.sh \
 >   || curl -fsSL --connect-timeout 8 https://fastly.jsdelivr.net/gh/nbsean/HomeNetwork-Toolkit@main/scripts/install-openwrt.sh -o install-openwrt.sh
 > sh install-openwrt.sh --dry-run   # preview resolved version, arch, and package URLs
-> sh install-openwrt.sh             # install (optional: --version v4.13.1 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
+> sh install-openwrt.sh             # install (optional: --version v4.14.0 / --proxy openclash / --no-luci; auto-falls back to local OpenClash)
 > ```
 
 Optional [Tailscale exit node management](docs/homenet-web.md#dedicated-access) requires system Tailscale and the matching `homenet-access` package. Installation does not advertise an exit node. If the old WireGuard package is present, keep a separate management connection, back up the device, stop takeover with the previous version and uninstall the old package before upgrading.
