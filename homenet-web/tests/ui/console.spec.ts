@@ -876,6 +876,37 @@ test('Tailscale quality is explicit and never changes the exit',async({page})=>{
   expect(calls.filter(c=>c.m==='access_manage'&&c.p.request.confirm).map(c=>c.p.request.action)).toEqual(['diagnose']);
 });
 
+test('Tailscale installs only the matching management component after explicit confirmation',async({page})=>{
+  await page.setViewportSize({width:375,height:740});
+  await reset(page,{tsMissing:true,tsInstall:true});
+  await login(page,{hash:'#/inbound'});
+  const calls=homenetCalls(page);
+  await page.click('#btnTS');
+  const b=page.locator('#tsInstall');
+  await expect(b).toBeEnabled();
+  await expect(page.locator('#tsBody')).toContainText('不会发布出口');
+  await expect(page.locator('#tsBody')).toContainText('homenet-access 4.13.1-1');
+  expect(await page.locator('#tsBody').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+  expect(calls.filter(c=>c.m==='access_manage').map(c=>c.p.request.action)).toEqual(['status']);
+  await b.evaluate(el=>{(el as HTMLButtonElement).click();(el as HTMLButtonElement).click()});
+  await expect(page.locator('#tsBody')).toContainText('未发布');
+  await expect(page.locator('#tsApply')).toBeDisabled();
+  expect(calls.filter(c=>c.m==='access_manage').map(c=>c.p.request)).toEqual([
+    {action:'status'},{action:'install',confirm:true,revision:'package-pin'},{action:'status'}]);
+});
+
+test('Tailscale blocked install and integrity failure stay local and allow refresh',async({page})=>{
+  await reset(page,{tsMissing:true,tsInstall:true,tsBadFile:true});
+  await login(page,{hash:'#/inbound'});
+  await page.click('#btnTS');
+  await page.click('#tsInstall');
+  await expect(page.locator('#tsBody')).toContainText('校验失败');
+  await expect(page.locator('#tsRefresh')).toBeEnabled();
+  await expect(page.locator('#tsApply')).toHaveCount(0);
+  await page.click('#tsRefresh');
+  await expect(page.locator('#tsInstall')).toBeEnabled();
+});
+
 test('Tailscale shows automatic recovery without re-testing on read',async({page})=>{
   await reset(page,{tsOn:true,tsApproved:true,tsRecovery:'reconnected'});
   await login(page,{hash:'#/inbound'});
