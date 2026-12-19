@@ -44,6 +44,12 @@ The helper checks the current node, advertised routes, forwarding and firewall
 plan under a local lock. Exit advertisement is independent of listener drafts,
 client profiles and landing-pool policy. The router uses its existing Tailscale
 service. No authentication materials are accepted or returned by this API.
+An `external` advertisement has no active HomeNet boot guard. The optional
+`split` flag distinguishes separate IPv4 and IPv6 uplink zones. `edits` counts
+only the forwarding sections in the confirmed plan. Rollback checks the same
+zone pair and leaves existing manual forwarding intact. Quality reports use
+device-specific `web_retries` and system-wide counter deltas (`tunnel_in`,
+`tunnel_out`, `in_drops`, `out_drops`). Missing measurements are omitted.
 The `guard` field reports `available`, `armed`, `conflict` or `unsupported`.
 While boot protection is armed and the daemon is unavailable, status reports
 `waiting`. A successful withdrawal restores the original Tailscale startup.

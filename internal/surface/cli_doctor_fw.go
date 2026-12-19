@@ -12,7 +12,7 @@ import (
 // doctorFirewall ports check_firewall_wan_ports (homenet:2723-2762): nft
 // (fw4) first, then iptables (fw3); both run shell-free, the grep/sed/head
 // pipelines are native.
-func doctorFirewall(ctx context.Context, c *cli, ports string) {
+func doctorFirewall(ctx context.Context, c *cli, ports string, controller int) {
 	switch {
 	case platform.CommandExists("nft"):
 		c.log("[防火墙] 检测到 fw4 / nftables，执行深度只读 WAN 侧端口 (" + ports + ") 检测：")
@@ -31,14 +31,14 @@ func doctorFirewall(ctx context.Context, c *cli, ports string) {
 				until = i + 3
 			}
 			if i <= until && policy.MatchString(l) {
-				c.stdout("  [policy] " + l + "\n")
+				c.stdout("  [policy] " + policy.FindString(l) + "\n")
 				remaining--
 				if remaining == 0 {
 					break
 				}
 			}
 		}
-		firewallEvidence(c, "nftables", lines, ports, true)
+		firewallEvidence(c, "nftables", lines, ports, true, controller)
 	case platform.CommandExists("iptables") || platform.CommandExists("ip6tables"):
 		c.log("[防火墙] 检测到 fw3 / iptables，执行深度只读 WAN 侧端口 (" + ports + ") 检测：")
 		for _, tool := range []string{"iptables", "ip6tables"} {
@@ -57,7 +57,7 @@ func doctorFirewall(ctx context.Context, c *cli, ports string) {
 					c.stdout("  [policy] " + l + "\n")
 				}
 			}
-			firewallEvidence(c, tool, lines, ports, false)
+			firewallEvidence(c, tool, lines, ports, false, controller)
 		}
 	default:
 		c.warn("[防火墙] [UNKNOWN] 未检测到 nft / iptables 命令，无法确认 WAN 侧端口 (" + ports + ") 暴露状态！")
@@ -79,13 +79,14 @@ func listenScope(path string, port int) string {
 
 // Chain names are evidence, not an evaluation of the entire firewall.
 // Keep unmatched/custom chains uncertain. Never copy raw rules into reports.
-func firewallEvidence(c *cli, tool string, lines []string, ports string, nft bool) {
+func firewallEvidence(c *cli, tool string, lines []string, ports string, nft bool, controller int) {
 	field := regexp.MustCompile(`\bdports?\s+(\{[0-9, \t:-]+\}|[0-9,:-]+)(?:\s|$)`)
 	quoted := regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 	accept := regexp.MustCompile(`(?:^|\s)accept(?:\s|$)`)
 	wanted := strings.Split(ports, "|")
 	chain := ""
 	var wan, local, unknown int
+	var api [4]int
 	for _, line := range lines {
 		line = strings.TrimSpace(quoted.ReplaceAllString(line, ""))
 		if nft {
@@ -114,7 +115,7 @@ func firewallEvidence(c *cli, tool string, lines []string, ports string, nft boo
 		if len(match) == 0 {
 			continue
 		}
-		hit := false
+		hit, admin := false, false
 		for _, part := range strings.Split(strings.Trim(match[1], "{}"), ",") {
 			lo, hi, span := strings.Cut(strings.ReplaceAll(strings.TrimSpace(part), ":", "-"), "-")
 			l, e := strconv.Atoi(lo)
@@ -122,8 +123,11 @@ func firewallEvidence(c *cli, tool string, lines []string, ports string, nft boo
 				hi = lo
 			}
 			r, err := strconv.Atoi(hi)
-			if e != nil || err != nil || l < 1 || r > 65535 {
+			if e != nil || err != nil || l < 1 || r < l || r > 65535 {
 				continue
+			}
+			if controller >= l && controller <= r {
+				admin = true
 			}
 			for _, w := range wanted {
 				if p, err := strconv.Atoi(w); err == nil && l <= p && p <= r {
@@ -131,21 +135,33 @@ func firewallEvidence(c *cli, tool string, lines []string, ports string, nft boo
 					break
 				}
 			}
-			if hit {
+			if hit && admin {
 				break
 			}
 		}
 		if !hit {
 			continue
 		}
+		zone := 3
 		switch strings.ToLower(chain) {
 		case "input_wan", "zone_wan_input", "input_wan6", "zone_wan6_input":
 			wan++
+			zone = 0
 		case "input_lan", "zone_lan_input":
 			local++
+			zone = 1
+		case "input_tailscale", "zone_tailscale_input":
+			unknown++
+			zone = 2
 		default:
 			unknown++
 		}
+		if admin && !strings.Contains(line, "udp ") && !strings.Contains(line, "-p udp") {
+			api[zone]++
+		}
+	}
+	if controller > 0 {
+		c.log("  [管理口] " + tool + " 端口候选放行规则计数 · WAN " + strconv.Itoa(api[0]) + " · LAN " + strconv.Itoa(api[1]) + " · Tailscale " + strconv.Itoa(api[2]) + " · 其他 " + strconv.Itoa(api[3]) + "。仅按链名和端口归类，0 也不能证明隔离。")
 	}
 	if wan+local+unknown == 0 {
 		c.log("  [防火墙] " + tool + " 未匹配到显式放行规则，不能据此确认 WAN 隔离。")

@@ -381,7 +381,7 @@
     ok:'本次检查正常', link:'回连延迟高或有超时', tunnel:'路径探测有响应，隧道未响应',
     relay_signal:'中继出现错误，回连也有异常', dns_signal:'检测期间出现 DNS 转发错误',
     core:'内核接管未就绪', dns:'DNS 检查未通过',
-    overseas:'国内可达，海外请求未通过', local:'国内请求未通过，请核对路由器网络',
+    handshake:'隧道有响应，多条网页连接仍在等待手机确认',overseas:'国内可达，海外请求未通过', local:'国内请求未通过，请核对路由器网络',
     changed:'检测期间路径发生变化', offline:'设备已离线或暂不可用', memory:'内存余量不足，已停止检查'
   };
   function qualityText(q) {
@@ -401,13 +401,48 @@
     if (q.core) lines.push('内核 · '+state(q.core)+'　DNS · '+state(q.dns));
     if (q.domestic) lines.push('百度 · '+state(q.domestic)+'　YouTube · '+state(q.overseas));
     if (q.dns_queries != null) lines.push('全机 DNS 查询 / 错误 · '+q.dns_queries+' / '+(q.dns_errors ?? '—'));
+    if (q.web_retries != null) lines.push('该设备网页握手重传 · '+q.web_retries);
+    if (q.tunnel_in != null || q.tunnel_out != null) lines.push('全机隧道收 / 发 · '+(q.tunnel_in ?? '—')+' / '+(q.tunnel_out ?? '—'));
+    if(q.in_drops || q.out_drops)lines.push('全机丢弃无法归因于单台设备。');
+    if (q.in_drops != null || q.out_drops != null) lines.push('全机新增丢弃（收 / 发） · '+(q.in_drops ?? '—')+' / '+(q.out_drops ?? '—'));
     if (q.relay_errors != null) lines.push('全机中继错误 · '+q.relay_errors);
     return lines.join('\n');
   }
-  function bindQuality(box, refresh, {clients, recovery, incident, roam}) {
+  function showExits(out, sample, since) {
+    if(!sample?.rows?.length) {
+      out.textContent=sample?.partial?'采样提前结束，暂未看到双向连接。':({
+        empty:'还没有该设备的双向连接。请打开目标网站后再查看。',
+        memory:'内存余量不足，已停止检查', offline:'设备已离线或暂不可用',
+        incomplete:'连接记录不完整，请稍后重试。'
+      })[sample?.state] || '未能读取实际连接，请检查管理接口与内核。';
+      return;
+    }
+    const modes={domain:'域名',fake:'域名分流',address:'仅 IP',sniff:'IP 连接已识别域名'};
+    const lines=['实际出口 · 最近的双向连接'];
+    const rows=sample.rows.map(x=>{
+      const age=since && x.opened ? (x.opened>since?'新连接':'已有连接') : '';
+      const node=x.node==='DIRECT'?'直连':x.node||'节点名已隐藏';
+      const past=sample.samples && x.seen && !(x.seen & (1<<(sample.samples-1)));
+      return [age,x.group,node,modes[x.mode],past?'末次未见':''].filter(Boolean).join(' · ');
+    });
+    lines.push(...rows.slice(0,6));
+    if(sample.truncated) lines.push('记录较多，仅保留最近 24 项。');
+    if(sample.partial) lines.push('采样提前结束，仅显示已确认记录。');
+    if(new Set(sample.rows.map(x=>x.node).filter(Boolean)).size>1)lines.push('不同规则或 Smart 选点可能使用不同出口。');
+    if(sample.rows.some(x=>x.mode==='address'||x.mode==='sniff')) lines.push('IP 连接可能来自旧解析或直接访问 IP。先选出口，再重新打开网站并复核。');
+    if(since && !sample.rows.some(x=>x.opened>since)) lines.push('暂未看到新连接，已有连接可能沿用原出口。');
+    out.textContent=lines.join('\n');
+    if(rows.length>6){
+      const more=document.createElement('details'), title=document.createElement('summary');
+      title.textContent='其余记录'+' · '+(rows.length-6);
+      more.append(title,document.createTextNode(rows.slice(6).join('\n')));
+      out.append(more);
+    }
+  }
+  function bindQuality(box, refresh, {clients, recovery, incident, roam, exit_capture}) {
     const slot=box.querySelector('#tsQuality');
     if (!slot) return;
-    const outcomes={answered:'隧道有响应',resumed:'路径探测后隧道复测通过',reconnected:'重建中继后隧道复测通过',unconfirmed:'未能确认隧道恢复'};
+    const outcomes={handshake:'隧道有响应，网页握手回包仍需核对',answered:'隧道有响应',resumed:'路径探测后隧道复测通过',reconnected:'重建中继后隧道复测通过',unconfirmed:'未能确认隧道恢复'};
     const last=outcomes[recovery];
     if(last)slot.innerHTML='<p class="field-hint">上次自动检查 · '+esc(last)+'</p>';
     if(incident || roam){
@@ -425,8 +460,8 @@
     }
     if (!clients || !clients.length) return;
     slot.insertAdjacentHTML('beforeend','<details><summary>连接质量</summary><p class="field-hint">仅本次检查所选设备和路由器出口。路径探测可能唤醒直连。</p>'+
-      '<div class="btn-row"><select aria-label="回连设备" id="tsPeer"></select><button class="btn sm" id="tsTest">检查连接</button></div>'+
-      '<div class="field-hint" style="white-space:pre-line" role="status"></div></details>');
+      '<div class="btn-row"><select aria-label="回连设备" id="tsPeer"></select><button class="btn sm" id="tsTest">检查连接</button><button class="btn sm" id="tsExit">查看实际出口</button></div>'+
+      '<div class="field-hint" style="white-space:pre-line;overflow-wrap:anywhere" role="status"></div></details>');
     const pick=$('tsPeer'), test=$('tsTest'), out=slot.querySelector('[role=status]');
     clients.forEach((p,i)=>{
       const name=({ios:'iOS',android:'Android',macos:'macOS',windows:'Windows',linux:'Linux'})[p.kind] || '设备';
@@ -434,19 +469,30 @@
     });
     const first=clients.findIndex(p=>p.active);
     if(first>=0)pick.selectedIndex=first;
-    pick.onchange=()=>{out.textContent='';};
-    test.onclick=async()=>{
+    const exit=$('tsExit');
+    if(!exit_capture) {
+      exit.insertAdjacentHTML('afterend','<small>同步升级管理接口后可查看实际出口。</small>');
+      exit.remove();
+    }
+    let since=0;
+    pick.onchange=()=>{since=0;exit.textContent='查看实际出口';out.textContent='';};
+    if(exit_capture)exit.onclick=()=>run(true);
+    test.onclick=()=>run(false);
+    async function run(passive) {
       const sure=$('tsSure'), apply=$('tsApply');
       if(test.disabled || refresh.disabled)return;
-      test.disabled=refresh.disabled=pick.disabled=true;
+      test.disabled=exit.disabled=refresh.disabled=pick.disabled=true;
       if(sure){sure.disabled=true;apply.disabled=true;}
-      out.textContent='正在检查回连、DNS 和出口…';
+      out.textContent=passive?'正在短时采样，请在手机打开目标网站…':'正在检查回连、DNS 和出口…';
       try {
-        const r=await H.api.mutate('access_manage',{request:{action:'diagnose',revision:clients[pick.selectedIndex].token,confirm:true}});
-        out.textContent=qualityText(r.quality||{});
+        const r=await H.api.mutate('access_manage',{request:{action:passive?'exits':'diagnose',revision:clients[pick.selectedIndex].token,confirm:true}});
+        if(passive){
+          showExits(out,r.exits,since);
+          if(r.exits?.at){since=r.exits.at;exit.textContent='复核新连接';}
+        }else out.textContent=qualityText(r.quality||{});
       } catch (_) {out.textContent='检查未完成，请刷新设备状态。';}
       finally {
-        test.disabled=pick.disabled=refresh.disabled=false;
+        test.disabled=exit.disabled=pick.disabled=refresh.disabled=false;
         if(sure){sure.disabled=false;apply.disabled=!sure.checked;}
       }
     };
@@ -525,12 +571,12 @@
             v.result === 'check' ? '恢复未确认，请核对路由器后台。' : '';
           const pending=v.pending==='cancel'||v.pending==='withdraw';
           const ready = v.revision && (pending || !v.pending && (on || !v.reason));
-          const labels={service:'系统服务',login:'设备登录',startup:'启动保护',forward:'系统转发',zone:'隧道分区',approved:'出口批准',routing_ready:'内核',dns_local:'本机 DNS',metrics:'诊断计数',memory:'内存余量'};
+          const labels={service:'系统服务',login:'设备登录',startup:'启动保护',forward:'系统转发',zone:'隧道分区',approved:'出口批准',routing_ready:'内核',dns_local:'本机 DNS',exit_path:'接管路径',metrics:'诊断计数',memory:'内存余量'};
           const checks=v.checks||{};
           const first=Object.keys(labels).find(k=>checks[k]==='check');
           const rows=Object.keys(labels).filter(k=>checks[k]).map(k=>'<div class="item-row"><span>'+labels[k]+'</span><strong>'+
             (checks[k]==='ok'?'正常':checks[k]==='later'?'发布后确认':'需检查')+'</strong></div>').join('');
-          const protection=({routing:'分流尚未就绪',dns:'本机 DNS 尚未就绪',error:'转发保护未能完整生效'})[v.protection];
+          const protection=({waiting:'等待启动或操作完成',routing:'分流尚未就绪',dns:'本机 DNS 尚未就绪',error:'转发保护未能完整生效'})[v.protection];
           box.innerHTML =
             (warn ? '<div class="notice amber">' + warn + '</div>' : '') +
             '<div class="item-row"><strong>本机在线</strong><span class="pill">OpenWrt</span></div>' +
@@ -540,20 +586,23 @@
             '<details id="tsPrep"'+(v.checks?' open':'')+'><summary>接入准备检查'+(first?' · '+labels[first]:'')+'</summary>'+rows+
             '<p class="field-hint">仅核对本机状态，实际连通性请用连接质量检查。</p></details>'+
             '<div id="tsQuality"></div>' +
-            '<div class="item-row"><strong>本机作为出口</strong><span class="pill' + (on && v.approved && !v.reason ? ' green' : '') + '">' +
+            '<div class="item-row"><strong>本机作为出口</strong><span class="pill' + (on && v.approved && !v.reason && !v.external && !v.pending && !v.protection && !first ? ' green' : '') + '">' +
             (!on ? '未发布' : v.approved ? '已获批准' : '已发布，待批准') + '</span></div>' +
+            (v.split?'<div class="item-row"><span>上网分区</span><strong>IPv4 / IPv6 分开转发</strong></div>':'')+
+            (on&&v.guard==='armed'&&!v.pending&&!v.protection&&!v.reason&&!first?'<div class="field-hint">'+(checks.exit_path==='ok'?'接管路径已核对，业务访问待确认。':'保护已启用，可展开接入准备检查核对路径。')+'</div>':'')+
+            (v.external&&!v.pending?'<div class="notice amber">系统已发布出口，HomeNet 未接管。请先在手机取消使用出口，再撤销发布并从这里重新启用。</div>':'')+
             (v.pending?'<div class="notice amber">'+(pending?'上次操作未完成。继续将撤销出口并还原自启动。':'无法核对上次操作，请检查设备和防火墙设置。')+'</div>':
             v.reason ? '<div class="notice amber">' + (tsReason[v.reason] || tsState.unknown) + '</div>' : '') +
             '<p class="field-hint">' + (!on ? '只远程访问时无需发布出口。发布不会自动切换手机网络。' :
-              v.approved ? '在手机的 Tailscale 出口节点中选择这台路由器。选择无即可恢复本机上网。' :
+              v.external||v.pending||v.protection||v.reason||first ? '请先完成接入准备检查。' : v.approved ? '在手机的 Tailscale 出口节点中选择这台路由器。选择无即可恢复本机上网。' :
               '在 Tailscale 管理后台打开设备的路由设置，允许用作出口节点，再刷新状态。') + '</p>' +
             '<p class="field-hint">设备权限由 Tailscale 和路由器防火墙管理，不沿用下方协议入口的网段限制。</p>' +
             (v.guard === 'armed' || (!on && ready) ? '<p class="field-hint">发布后，重启时要等内核和 DNS 就绪才启动 Tailscale，远程管理也需等待。</p>' : '') +
-            (pending?'':v.change === 'add' && ready ? '<p class="notice amber">将新增一条从隧道专用区到上网区的转发并重载防火墙。</p>' :
+            (pending?'':v.change === 'add' && ready ? '<p class="notice amber">'+(v.edits===2?'将新增两条从隧道专用区到上网区的转发并重载防火墙。':'将新增一条从隧道专用区到上网区的转发并重载防火墙。')+'</p>' :
               v.change === 'remove' ? '<p class="notice amber">同时移除本组件添加的转发并重载防火墙。</p>' : '') +
             (ready ? '<label class="check-pill block"><input type="checkbox" id="tsSure">' +
-              (on||pending ? '确认停用，正在使用此出口的设备可能断网' : '允许获授权的设备经本机上网，确认立即生效') +
-              '</label><div class="btn-row"><button class="btn primary sm" id="tsApply" disabled>' + (pending?'继续恢复':on ? '停止发布' : '发布为出口') + '</button></div>' : '');
+              (v.external&&!pending?'确认先撤销系统发布，不会自动重新发布':on||pending ? '确认停用，正在使用此出口的设备可能断网' : '允许获授权的设备经本机上网，确认立即生效') +
+              '</label><div class="btn-row"><button class="btn primary sm" id="tsApply" disabled>' + (pending?'继续恢复':v.external?'撤销系统发布':on ? '停止发布' : '发布为出口') + '</button></div>' : '');
           const prep=box.querySelector('#tsPrep');
           if(!v.checks)prep.ontoggle=()=>{if(prep.open&&prep.isConnected&&!refresh.disabled)read(true);};
           bindQuality(box,refresh,v);

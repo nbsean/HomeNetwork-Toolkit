@@ -243,3 +243,107 @@ func TestRefuseAndRollback(t *testing.T) {
 		t.Fatal(e, v)
 	}
 }
+
+func TestSplitZones(t *testing.T) {
+	f := &fixture{}
+	h := f.host(t)
+	base := h.run
+	extra := "firewall.v6=zone\nfirewall.v6.name='six'\nfirewall.v6.family='ipv6'\nfirewall.v6.network='work'\n"
+	rules := "jump accept_to_office"
+	accept := ""
+	h.run = func(a ...string) (string, bool) {
+		if strings.Join(a, " ") == "nft list chain inet fw4 accept_to_office" {
+			return accept, accept != ""
+		}
+		x, ok := base(a...)
+		switch strings.Join(a, " ") {
+		case "ubus call network.interface dump":
+			x = strings.Replace(x, `"mask":0}`, `"mask":0},{"target":"::","mask":0}`, 1)
+		case "uci -q show firewall":
+			x += extra
+		case "nft list chain inet fw4 forward_remote":
+			x = rules
+		}
+		return x, ok
+	}
+	plan := func() route { return h.inspect([]string{"100.75.2.7"}, "private-id") }
+	r := plan()
+	if r.second != "six" || r.to != "office" || r.need != 2 || r.present != 1 || !r.canAdd() {
+		t.Fatal(r)
+	}
+	for _, bad := range []string{`oifname "wrong" accept`, `meta nfproto ipv4 oifname "dial0" accept`, `oifname "dial0" tcp dport 443 accept`, "drop\noifname \"dial0\" accept"} {
+		accept = bad
+		if plan().live {
+			t.Fatal(bad)
+		}
+	}
+	accept = `oifname { "dial0", "other" } counter packets 1 bytes 9 accept`
+	if v := plan(); !v.live || v.need != 0 || v.owned {
+		t.Fatal(v)
+	}
+	rules = "meta nfproto ipv4 jump accept_to_office"
+	if plan().live {
+		t.Fatal("shared jump is v4 only")
+	}
+	accept = ""
+	rules = "meta nfproto ipv6 jump accept_to_six\nmeta nfproto ipv4 jump accept_to_office"
+	if !plan().live {
+		t.Fatal("split not detected")
+	}
+	rules = "jump accept_to_office\nmeta nfproto ipv4 jump accept_to_six"
+	if plan().live {
+		t.Fatal("wrong family")
+	}
+	extra += "firewall.another=zone\nfirewall.another.name='other'\nfirewall.another.family='ipv6'\nfirewall.another.network='work'\n"
+	if plan().canAdd() || plan().live {
+		t.Fatal("ambiguous")
+	}
+}
+
+func TestForwardedEvidence(t *testing.T) {
+	peers := []client{{addr: "100.75.2.7"}, {addr: "100.75.2.8"}}
+	rows := func(line string) stalled { return handshakeRows(strings.NewReader(line), peers) }
+	one := "ipv4 2 tcp 6 43 SYN_RECV src=100.75.2.7 dst=1.1.1.1 sport=3000 dport=443 packets=1 bytes=60 src=1.1.1.1 dst=100.75.2.7 sport=443 dport=3000 packets=2 bytes=120\n"
+	two := one + strings.ReplaceAll(one, "3000", "3001")
+	base := rows(two)
+	if rows(strings.ReplaceAll(two, "packets=2", "")) != nil {
+		t.Fatal("missing accounting reported as a measurement")
+	}
+	if _, ok := repeated(base, rows(strings.ReplaceAll(two, "packets=2", "packets=3"))); !ok {
+		t.Fatal("missed paired retransmits")
+	}
+	if _, ok := repeated(base, base); ok {
+		t.Fatal("idle")
+	}
+	for _, v := range []string{one, one + one, one + strings.ReplaceAll(strings.ReplaceAll(one, "3000", "3001"), "2.7", "2.8"), strings.ReplaceAll(two, "1.1.1.1", "192.168.1.1"), strings.ReplaceAll(two, "SYN_RECV", "ESTABLISHED"), strings.ReplaceAll(two, "packets=2", "packets=1"), strings.ReplaceAll(two, "100.75.2.7", "100.75.2.9"), two + strings.Repeat("x", 10000)} {
+		if _, ok := repeated(rows(v), nil); ok {
+			t.Fatal("false evidence")
+		}
+	}
+	n := 2
+	q := quality{Core: "ok", DNS: "ok", Tunnel: []int{42, 54}, WebRetries: &n}
+	if q.classify() != "handshake" {
+		t.Fatal(q)
+	}
+	if delta(counters{"drop": 48}, counters{"drop": 1}, "drop") != nil {
+		t.Fatal("counter reset")
+	}
+}
+
+func TestAdvertisedUpgradeRevision(t *testing.T) {
+	// Fixed v4.14 status replies for the fixture, including a manually
+	// supplied forwarding and a component-owned forwarding.
+	for _, tc := range []struct {
+		own  bool
+		want string
+	}{
+		{false, "b97053331e2df1519175353c8edb9439df519eecf34f944c39a09c99a5ad8e86"},
+		{true, "4d04124dfe1b390ddcfc069c106821e2b99909ad489e3cb39317b32a1b1c1b8c"},
+	} {
+		f := fixture{armed: true, advertised: true, live: true, owned: tc.own}
+		v := f.host(t).snapshot()
+		if v.Revision != tc.want || v.Split || v.Reason != "" {
+			t.Fatal("published exit identity changed", v.Revision, v.Change, v.Reason)
+		}
+	}
+}

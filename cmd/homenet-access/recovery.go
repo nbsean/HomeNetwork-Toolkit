@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/hex"
 	"io"
 	"net/netip"
@@ -165,7 +166,7 @@ func (h host) repair(k pending, still func() bool, pause func(time.Duration), re
 	} else if r != -1 {
 		return "unconfirmed"
 	}
-	if !alone || p.Path != "relay" || discovery != -1 || before["magicsock_num_derp_conns"] != 1 || !h.memoryOK() {
+	if h.forwardOnly || !alone || p.Path != "relay" || discovery != -1 || before["magicsock_num_derp_conns"] != 1 || !h.memoryOK() {
 		return "unconfirmed"
 	}
 	now, only := h.eligible(k.peer)
@@ -191,10 +192,144 @@ func (h host) repair(k pending, still func() bool, pause func(time.Duration), re
 
 func recoveryResult(s string) string {
 	switch s {
-	case "answered", "resumed", "reconnected", "unconfirmed":
+	case "handshake", "answered", "resumed", "reconnected", "unconfirmed":
 		return s
 	}
 	return ""
+}
+
+// Count forwarded SYN-ACK retransmits separately from local TCP sockets.
+// Only retain tuples for the selected peers in RAM. Truncated tables,
+// missing accounting and silent connections do not authorize any probe.
+func handshakeRows(r io.Reader, peers []client) stalled {
+	allow := map[netip.Addr]bool{}
+	for _, p := range peers {
+		if a, e := netip.ParseAddr(p.addr); e == nil {
+			allow[a] = true
+		}
+		if p.v6.IsValid() {
+			allow[p.v6] = true
+		}
+	}
+	limit := &io.LimitedReader{R: r, N: 512 << 10}
+	scan := bufio.NewScanner(limit)
+	scan.Buffer(make([]byte, 4096), 8192)
+	out := stalled{}
+	for scan.Scan() {
+		b := scan.Bytes()
+		if !bytes.Contains(b, []byte(" SYN_RECV ")) {
+			continue
+		}
+		f := strings.Fields(string(b))
+		if len(f) < 16 || f[2] != "tcp" || f[5] != "SYN_RECV" || (f[9] != "dport=443" && f[9] != "dport=80") {
+			continue
+		}
+		a, e := netip.ParseAddr(strings.TrimPrefix(f[6], "src="))
+		if e != nil || !allow[a] {
+			continue
+		}
+		d, e := netip.ParseAddr(strings.TrimPrefix(f[7], "dst="))
+		if e != nil || !d.IsGlobalUnicast() || d.IsPrivate() || netip.MustParsePrefix("100.64.0.0/10").Contains(d.Unmap()) {
+			continue
+		}
+		sp, e := strconv.ParseUint(strings.TrimPrefix(f[8], "sport="), 10, 16)
+		if e != nil || sp == 0 {
+			continue
+		}
+		var n uint64
+		blocks := 0
+		for _, v := range f[10:] {
+			if strings.HasPrefix(v, "packets=") {
+				blocks++
+				if blocks == 2 {
+					n, _ = strconv.ParseUint(v[8:], 10, 64)
+				}
+			}
+		}
+		if blocks != 2 {
+			return nil
+		}
+		if n < 2 {
+			continue
+		}
+		out[pending{a, sp, d.String(), f[9]}] = n
+		if len(out) > 64 {
+			return nil
+		}
+	}
+	if scan.Err() != nil || limit.N <= 0 {
+		return nil
+	}
+	return out
+}
+
+func handshakes(peers []client) stalled {
+	// Without per-direction packet accounting, zero is not a measurement.
+	// Never enable accounting on behalf of the user.
+	b, err := os.ReadFile("/proc/sys/net/netfilter/nf_conntrack_acct")
+	if err != nil || !bytes.Equal(bytes.TrimSpace(b), []byte("1")) {
+		return nil
+	}
+	f, err := os.Open("/proc/net/nf_conntrack")
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	return handshakeRows(f, peers)
+}
+
+func repeated(first, next stalled) (pending, bool) {
+	seen := map[netip.Addr]uint64{}
+	for k, n := range first {
+		if next != nil && next[k] <= n {
+			continue
+		}
+		if prev := seen[k.peer]; prev != 0 && prev != k.inode {
+			return k, true
+		}
+		seen[k.peer] = k.inode
+	}
+	return pending{}, false
+}
+
+// Reuse the traffic-triggered mobile inspection. No new timer, no probe
+// on idle, and no daemon-wide reconnect on forwarded evidence alone.
+func (h host) checkForwarded(phones []client, start time.Time) {
+	if len(phones) == 0 || !h.memoryOK() || h.flows == nil {
+		return
+	}
+	history := readHistory()
+	if history.Incident != nil && start.Unix()-history.Incident.At < 60 {
+		return
+	}
+	first := h.flows(phones)
+	if _, ok := repeated(first, nil); !ok {
+		return
+	}
+	time.Sleep(6 * time.Second)
+	if !h.memoryOK() {
+		return
+	}
+	next := h.flows(phones)
+	if next == nil {
+		return
+	}
+	k, ok := repeated(first, next)
+	if !ok {
+		return
+	}
+	h.complete(k, start, func() bool {
+		now := h.flows(phones)
+		if now == nil || now[k] < next[k] {
+			return false
+		}
+		for other, n := range next {
+			if other.peer == k.peer && other.inode != k.inode && first[other] != 0 && n > first[other] && now[other] >= n {
+				return true
+			}
+		}
+		return false
+	}, true)
 }
 
 func recoverTraffic(h host) bool {
@@ -203,7 +338,14 @@ func recoverTraffic(h host) bool {
 	}
 	start := time.Now()
 	k, retries := h.confirmLoss(pendingNow, time.Sleep)
-	if retries == 0 || platform.EnsurePrivateDir(accessRAM) != nil {
+	if retries == 0 {
+		return false
+	}
+	return h.complete(k, start, func() bool { return pendingNow()[k] >= retries }, false)
+}
+
+func (h host) complete(k pending, start time.Time, still func() bool, forwarded bool) bool {
+	if platform.EnsurePrivateDir(accessRAM) != nil {
 		return false
 	}
 	lock, err := platform.TryLockFileNoFollow(accessRAM + "/lock")
@@ -212,7 +354,20 @@ func recoverTraffic(h host) bool {
 	}
 	defer lock.Close()
 	report := event{At: start.Unix()}
-	result := h.repair(k, func() bool { return pendingNow()[k] >= retries }, time.Sleep, &report)
+	if forwarded {
+		if _, err := os.Stat(accessRAM + "/paused"); !os.IsNotExist(err) {
+			return false
+		}
+		marker, err := os.Lstat("/etc/homenet/ts-exit-boot")
+		if err != nil || !marker.Mode().IsRegular() || start.Before(marker.ModTime()) {
+			return false
+		}
+		h.forwardOnly = true
+	}
+	result := h.repair(k, still, time.Sleep, &report)
+	if forwarded && result == "answered" {
+		result = "handshake"
+	}
 	if recoveryResult(result) == "" {
 		return false
 	}
