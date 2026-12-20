@@ -182,3 +182,133 @@ func TestFairMultiPhone(t *testing.T) {
 		t.Fatal("duplicate")
 	}
 }
+
+// A pre-existing manual IPv4 forwarding must survive an interrupted
+// publication when the only change was adding the IPv6 forwarding.
+func TestSplitJournalKeepsManualForwarding(t *testing.T) {
+	for _, mode := range []string{"normal", "cancel", "changed", "dns"} {
+		t.Run(mode, func(t *testing.T) {
+			f := fixture{noDNS: mode == "dns"}
+			h := f.host(t)
+			h.journal = filepath.Join(t.TempDir(), "intent")
+			run := h.run
+			v6, staged := false, false
+			zone := "six"
+			v6name := section + "_6"
+			count := 0
+			h.run = func(a ...string) (string, bool) {
+				cmd := strings.Join(a, " ")
+				switch cmd {
+				case "ubus call network.interface dump":
+					x, _ := run(a...)
+					return strings.Replace(x, `"mask":0}`, `"mask":0},{"target":"::","mask":0}`, 1), true
+				case "uci -q show firewall", "uci -t /test -q show firewall":
+					x, _ := run(a...)
+					x += "firewall.six=zone\nfirewall.six.name='" + zone + "'\nfirewall.six.family='ipv6'\nfirewall.six.network='work'\nfirewall.user=forwarding\nfirewall.user.src='remote'\nfirewall.user.dest='office'\n"
+					if v6 {
+						x += v6name + "=forwarding\n" + v6name + ".src='remote'\n" + v6name + ".dest='six'\n"
+					}
+					return x, true
+				case "nft list chain inet fw4 accept_to_office":
+					return "", false
+				case "nft list chain inet fw4 forward_remote":
+					x := "jump accept_to_office"
+					if v6 {
+						x += "\nmeta nfproto ipv6 jump accept_to_six"
+					}
+					return x, true
+				case "uci -t /test set " + v6name + "=forwarding":
+					staged = true
+				case "uci -t /test set " + v6name + ".src=remote", "uci -t /test set " + v6name + ".dest=six":
+				case "uci -t /test delete " + v6name:
+					staged = false
+				case "uci -t /test commit firewall":
+					v6 = staged
+					count++
+				case "/etc/init.d/firewall reload":
+				default:
+					return run(a...)
+				}
+				return "", true
+			}
+			act := func(action string, v view) view {
+				x, e := h.handle(request{Action: action, Revision: v.Revision, Confirm: true}, "/test")
+				if e != "" {
+					t.Fatal(action, e)
+				}
+				return x
+			}
+			v := act("status", view{})
+			if !v.Split || v.Edits != 1 || v.Change != "add" || v.path.need != 2 {
+				t.Fatal(v)
+			}
+			switch mode {
+			case "normal", "dns":
+				v = act("enable_exit", v)
+				if mode == "normal" {
+					if v.Result != "applied" || v.path.ours != 2 || !v.path.live {
+						t.Fatal(v)
+					}
+					v = act("disable_exit", v)
+					if v.Result != "applied" {
+						t.Fatal(v)
+					}
+				} else if v.Result != "restored" {
+					t.Fatal(v)
+				}
+			default:
+				if !h.begin(v, true) {
+					t.Fatal("journal")
+				}
+				f.armed = true
+				v6 = true
+				staged = true
+				if mode == "changed" {
+					zone = "foreign"
+				}
+				v = act("status", view{})
+				if mode == "changed" {
+					if v.Pending != "blocked" || !v6 || count != 0 {
+						t.Fatal(v)
+					}
+					return
+				}
+				if v.Pending != "cancel" {
+					t.Fatal(v)
+				}
+				v = act("finish_exit", v)
+				if v.Result != "applied" {
+					t.Fatal(v)
+				}
+			}
+			if v6 || f.armed || f.advertised || v.path.present != 1 || count == 0 {
+				t.Fatal(v)
+			}
+		})
+	}
+}
+
+func TestHeldExitAndExternalOwner(t *testing.T) {
+	f := fixture{live: true, advertised: true}
+	h := f.host(t)
+	h.journal = filepath.Join(t.TempDir(), "pending")
+	h.file = func(path string) string {
+		if path == accessRAM+"/hold-6" {
+			return "tailscale0"
+		}
+		return "1"
+	}
+	v, reason := h.handle(request{Action: "status"}, "/test")
+	if reason != "" || !v.Capture || !v.External || v.Protected != "" {
+		t.Fatal("system published exit misreported", v, reason)
+	}
+	stale := v.Revision
+	f.armed = true
+	v, reason = h.handle(request{Action: "status"}, "/test")
+	if reason != "" || v.External || v.Protected != "waiting" {
+		t.Fatal("held exit was not reported", v, reason)
+	}
+	if _, err := h.handle(request{"disable_exit", stale, true}, "/test"); err != "stale view" || !f.advertised || !f.armed {
+		t.Fatal("ownership change did not invalidate confirmation", err)
+	}
+}

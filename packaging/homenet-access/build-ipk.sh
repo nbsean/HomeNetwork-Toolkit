@@ -19,7 +19,9 @@ trap 'rm -rf "$work"' EXIT
 d=$work/data
 c=$work/control
 mkdir -p "$d/usr/bin" "$d/etc/init.d" "$d/usr/share/doc/homenet-access" "$c" "$out"
-install -m 755 packaging/homenet-access/boot.init "$d/etc/init.d/homenet-access"
+sed '/^# @paths$/r packaging/homenet-access/paths.sh' packaging/homenet-access/boot.init > "$work/boot.src"
+sed '/^# shellcheck shell=sh$/d' "$work/boot.src" > "$d/etc/init.d/homenet-access"
+chmod 755 "$d/etc/init.d/homenet-access"
 cat >"$c/prerm" <<'EOF'
 #!/bin/sh
 if [ "$1" = upgrade ] || [ "$PKG_UPGRADE" = 1 ]; then exit 0; fi

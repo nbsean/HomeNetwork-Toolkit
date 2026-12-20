@@ -69,6 +69,11 @@ func clients(s status, boot string) []client {
 }
 
 type quality struct {
+	WebRetries  *int    `json:"web_retries,omitempty"`
+	Incoming    *uint64 `json:"tunnel_in,omitempty"`
+	Outgoing    *uint64 `json:"tunnel_out,omitempty"`
+	InDrops     *uint64 `json:"in_drops,omitempty"`
+	OutDrops    *uint64 `json:"out_drops,omitempty"`
 	Verdict     string  `json:"verdict"`
 	Path        string  `json:"path"`
 	After       string  `json:"after,omitempty"`
@@ -121,30 +126,12 @@ func (h host) relayRoute(p *client) string {
 	}
 	delete(known, "")
 	delete(known, "none")
-	port, ok := h.run("uci", "-q", "get", "openclash.config.cn_port")
-	if n, err := strconv.ParseUint(port, 10, 16); !ok || err != nil || n == 0 {
-		return "controller_unavailable"
-	}
-	key, ok := h.run("uci", "-q", "get", "openclash.config.dashboard_password")
-	if !ok || strings.ContainsAny(key, "\r\n\x00") || !h.memoryOK() {
-		return "skipped"
-	}
-	var data struct {
-		Connections []struct {
-			Metadata         struct{ Network, DestinationIP, DestinationPort, Host string }
-			Chains           []string
-			Upload, Download uint64
-		}
-	}
-	b := h.connections(port, key)
-	if len(b) == 0 {
-		return "controller_unavailable"
-	}
-	if json.Unmarshal(b, &data) != nil {
-		return "incomplete"
+	rows, why := h.liveConnections()
+	if why != "" {
+		return why
 	}
 	match := ""
-	for _, r := range data.Connections {
+	for _, r := range rows {
 		x := r.Metadata
 		if x.Network != "tcp" || x.DestinationPort != "443" || len(r.Chains) == 0 || r.Download == 0 || r.Upload == 0 || !(known[x.DestinationIP] || known[x.Host]) {
 			continue
@@ -208,7 +195,7 @@ func (h host) counters() counters {
 			continue
 		}
 		switch f[0] {
-		case "dns_exit_node_query", "dns_exit_node_error_forward", "dns_exit_node_error_resolvconf", "dns_exit_node_error_name", "derp_client_recv_read_timeout", "magicsock_send_derp_dropped", "magicsock_send_derp_error", "magicsock_num_derp_conns", "magicsock_recv_data_derp", "magicsock_send_data_derp",
+		case "tstun_in_from_wg", "tstun_out_to_wg", "tstun_in_from_wg_drop", "tstun_out_to_wg_drop", "dns_exit_node_query", "dns_exit_node_error_forward", "dns_exit_node_error_resolvconf", "dns_exit_node_error_name", "derp_client_recv_read_timeout", "magicsock_send_derp_dropped", "magicsock_send_derp_error", "magicsock_num_derp_conns", "magicsock_recv_data_derp", "magicsock_send_data_derp",
 			"magicsock_recv_data_ipv4", "magicsock_recv_data_ipv6", "magicsock_send_data_ipv4", "magicsock_send_data_ipv6":
 			if n, e := strconv.ParseUint(f[1], 10, 64); e == nil {
 				c[f[0]] = n
@@ -271,6 +258,9 @@ func (q quality) classify() string {
 		if ms >= 500 {
 			slow++
 		}
+	}
+	if q.WebRetries != nil && *q.WebRetries >= 2 && known > 0 && q.Core == "ok" && q.DNS == "ok" {
+		return "handshake"
 	}
 	if q.Core == "failed" {
 		return "core"
@@ -421,6 +411,16 @@ func (h host) diagnose(req request) (view, string) {
 	after := h.counters()
 	q.DNSQueries = delta(before, after, "dns_exit_node_query")
 	q.DNSErrors = delta(before, after, "dns_exit_node_error_forward", "dns_exit_node_error_resolvconf", "dns_exit_node_error_name")
+	q.Incoming = delta(before, after, "tstun_in_from_wg")
+	q.Outgoing = delta(before, after, "tstun_out_to_wg")
+	q.InDrops = delta(before, after, "tstun_in_from_wg_drop")
+	q.OutDrops = delta(before, after, "tstun_out_to_wg_drop")
+	if h.flows != nil && h.memoryOK() {
+		if rows := h.flows([]client{*target}); rows != nil {
+			n := len(rows)
+			q.WebRetries = &n
+		}
+	}
 	q.RelayErrors = delta(before, after, "derp_client_recv_read_timeout", "magicsock_send_derp_dropped", "magicsock_send_derp_error")
 	if !h.memoryOK() {
 		return limited()

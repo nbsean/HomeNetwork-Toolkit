@@ -8,7 +8,7 @@ STOP=09
 # invocation. The long-running workers must never own that lock. Release
 # calls the ordinary stop action, which takes the lock itself.
 case "${action:-}" in
-	observe|wait_ready|release|guard_state|observed|confirm_observer|capable|ready|routing_ready|dns_ready|dns_local|verify) USE_PROCD= ;;
+	observe|wait_ready|check_paths|release|guard_state|observed|confirm_observer|capable|ready|routing_ready|dns_ready|dns_local|verify) USE_PROCD= ;;
 	*) USE_PROCD=1 ;;
 esac
 ts=/etc/init.d/tailscale
@@ -19,6 +19,7 @@ ram=/var/run/homenet-access
 
 extra_command "guard_state" "Show exit boot ownership"
 extra_command "capable" "Check tunnel and policy rule slots"
+extra_command "check_paths" "Inspect an active exit without changing routes"
 extra_command "observed" "Confirm local guard is running"
 extra_command "confirm_observer" "Wait briefly for the local guard"
 extra_command "arm" "Reserve the standard boot entry"
@@ -100,7 +101,7 @@ release() {
 	owned || return 1
 	# Stop our writer after withdrawal, before removing its own temporary rules.
 	if [ -x "$self" ] && observed; then "$self" stop >/dev/null 2>&1 || return 1; fi
-	resume_forward || return 1
+	undo_paths && resume_forward || return 1
 	case "$(guard_state)" in
 		armed) "$ts" enable || return 1 ;;
 		conflict) : ;;
@@ -131,20 +132,137 @@ routing_ready() {
 	intercept
 }
 
-intercept() {
-	# A listening control port can precede installation of transparent rules.
-	if nft list chain inet fw4 mangle_prerouting >/dev/null 2>&1; then
-		{ nft list chain inet fw4 mangle_prerouting; nft list chain inet fw4 dstnat; } 2>/dev/null |
-			grep -Eq 'jump openclash([[:space:]]|$)' || return 1
-		nft list chain inet fw4 openclash 2>/dev/null | grep -Eq 'mark set|redirect to|tproxy' || return 1
-	else
-		{ iptables -t mangle -S PREROUTING; iptables -t nat -S PREROUTING; } 2>/dev/null |
-			grep -Eq ' -j openclash$' || return 1
-		{ iptables -t mangle -S openclash; iptables -t nat -S openclash; } 2>/dev/null |
-			grep -Eq ' -j (MARK|REDIRECT|TPROXY) ' || return 1
+# Resolve the mark installed by OpenClash. A jump into an empty chain,
+# or a stale mark after the tunnel disappeared, cannot protect forwarding.
+marked_path() {
+	local af mark table device
+	af=$1
+	mark=$2
+	case "$mark" in 0x*|[1-9]*) ;; *) return 1 ;; esac
+	case "$mark" in *[!0-9a-fA-Fx]*) return 1 ;; esac
+	mark=$(printf '0x%x' "$mark" 2>/dev/null) || return 1
+	[ "$mark" != 0x0 ] || return 1
+	table=$(ip "$af" rule show 2>/dev/null | awk -v m="$mark" '
+		$2=="from" && $3=="all" && $4=="fwmark" && ($5==m || $5==m"/0xffffffff") && $6=="lookup" && $7~/^[0-9]+$/ {print $7}')
+	case "$table" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$af" != -6 ] || oc6=$mark
+	if [ "$3" = local ]; then
+		ip "$af" route show table "$table" 2>/dev/null |
+			grep -Eq '^local (default|::/0|0\.0\.0\.0/0) dev lo([[:space:]]|$)'
+		return
 	fi
+	device=$(ip "$af" route show table "$table" 2>/dev/null | awk '$1=="default" && $2=="dev" && !/linkdown/ {print $3}')
+	case "$device" in ''|lo|tailscale*|*[!a-zA-Z0-9_.-]*) return 1 ;; esac
+	[ -r "/sys/class/net/$device/tun_flags" ] && [ "$device" != "${dev:-}" ] || return 1
+	[ "$af" != -4 ] || oc4=$device
 }
 
+intercept_family() {
+	local chain af family tool path rules mark target
+	af=$1 family=ipv4 tool=iptables
+	[ "$af" = -4 ] || { family=ipv6; tool=ip6tables; }
+	if [ "$2" = nft ]; then
+		path=$(printf '%s\n' "$hooks" | awk -v f="$family" '
+			{ sub(/ comment .*/, "") }
+			/meta nfproto / && !index($0,"meta nfproto "f" ") {next}
+			/^[ \t]*ip6 / && f=="ipv4" {next}
+			/^[ \t]*ip / && f=="ipv6" {next}
+			$(NF>1?NF-1:0)=="jump" && ($NF=="openclash" || $NF=="openclash_mangle" || (f=="ipv6" && ($NF=="openclash_v6" || $NF=="openclash_mangle_v6"))) {print $NF}')
+		for chain in $path; do
+			rules=$(nft list chain inet fw4 "$chain" 2>/dev/null | sed 's/ comment .*//')
+			target=tun
+			if echo "$rules" | grep -Eq 'tproxy (ip6? )?to :[0-9]+'; then
+				[ "$tun_mode" = 1 ] || return 0
+				target=local
+			fi
+			if [ "$tun_mode" = 0 ] && echo "$rules" | grep -Eq 'redirect to :[0-9]+'; then return 0; fi
+			mark=$(echo "$rules" | awk '{for(i=1;i<NF;i++)if($i=="mark" && $(i+1)=="set" && $(i+2)~/^(0x[0-9a-fA-F]+|[0-9]+)$/){print $(i+2);exit}}')
+			[ -n "$mark" ] && marked_path "$af" "$mark" "$target" && return 0
+		done
+	else
+		for path in mangle nat; do
+			[ "$path" = mangle ] || [ "$tun_mode" = 0 ] || continue
+			chain=$("$tool" -t "$path" -S PREROUTING 2>/dev/null | awk '$0~/ -j openclash(_mangle)?$/ {print $NF;exit}')
+			[ -n "$chain" ] || continue
+			rules=$("$tool" -t "$path" -S "$chain" 2>/dev/null)
+			if [ "$tun_mode" = 0 ] && echo "$rules" | grep -Eq ' -j (REDIRECT|TPROXY) '; then return 0; fi
+			target=tun
+			if echo "$rules" | grep -q ' -j TPROXY '; then
+				mark=$(echo "$rules" | awk '{for(i=1;i<NF;i++)if($i=="--tproxy-mark"){split($(i+1),a,"/");print a[1];exit}}')
+				[ -n "$mark" ] && marked_path "$af" "$mark" local && return 0
+				continue
+			fi
+			mark=$(echo "$rules" | awk '/ -j MARK --set-(x)?mark / {split($NF,a,"/"); print a[1];exit}')
+			[ -n "$mark" ] && marked_path "$af" "$mark" "$target" && return 0
+		done
+	fi
+	return 1
+}
+
+intercept() {
+	local hooks backend tun_mode
+	tun_mode=0 oc4= oc6=
+	case "$(uci -q get openclash.config.en_mode)" in *tun*) tun_mode=1 ;; esac
+	backend=legacy
+	if hooks=$(nft list chain inet fw4 mangle_prerouting 2>/dev/null); then
+		backend=nft
+		if [ "$tun_mode" = 0 ]; then
+			hooks="$hooks
+$(nft list chain inet fw4 dstnat 2>/dev/null)"
+		fi
+	fi
+	backend_path=$backend
+	intercept_family -4 "$backend" || return 1
+	[ "$(uci -q get openclash.config.ipv6_enable)" != 1 ] || intercept_family -6 "$backend"
+}
+
+# A PREROUTING redirect alone says nothing about DNS issued by tailscaled.
+# For a separate client chain, require a single, strict local dnsmasq path.
+local_forwarder() {
+	local pid cfg
+	pid=$(pidof dnsmasq)
+	case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+	netstat -lnup 2>/dev/null | awk -v p="$pid/dnsmasq" -v n="$1" '
+		$NF==p && ($4==n":53" || (n=="::1" && $4==":::53") || (n=="127.0.0.1" && $4=="0.0.0.0:53")) {ok=1}
+		END {exit !ok}' || return 1
+	cfg=$(tr '\000' '\n' <"/proc/$pid/cmdline" | awk '$0=="-C" {getline;print}')
+	case "$cfg" in /var/etc/dnsmasq.conf.*|/tmp/etc/dnsmasq.conf.*|/etc/dnsmasq.conf) ;; *) return 1 ;; esac
+	[ -f "$cfg" ] && awk -v port="$2" '
+		/^[ \t]*#/ {next}
+		{ sub(/^[ \t]+/,"") }
+		$0=="no-resolv" {strict=1}
+		/^server=/ {if ($0=="server=127.0.0.1#"port || $0=="server=::1#"port) ok=1; else bad=1}
+		/^(servers-file|rev-server|conf-script|conf-file|conf-dir|resolv-file)=/ {bad=1}
+		END {exit !(strict && ok && !bad)}' "$cfg"
+}
+
+nft_dns() {
+	local family path
+	family=ipv4
+	[ "$1" != ::1 ] || family=ipv6
+	for path in output clients; do
+		if [ "$path" = output ]; then
+			{ nft list chain inet fw4 nat_output; nft list chain inet fw4 output_nat; } 2>/dev/null || :
+		else
+			{ nft list chain inet fw4 dstnat; nft list chain inet fw4 openclash_dns_redirect; } 2>/dev/null || :
+		fi | awk -v f="$family" -v path="$path" -v port="$2" '
+			{sub(/ comment .*/,"")}
+			/meta nfproto / && !index($0,"meta nfproto "f" ") {next}
+			/(^|[ \t])ip6 / && f=="ipv4" {next}
+			/(^|[ \t])ip / && f=="ipv6" {next}
+			/tcp/ && !/udp/ {next}
+			/dport (53|domain) / {
+				if ($0~/jump openclash_dns_redirect$/) jump=1
+				if ($0~("redirect to :"port"([ \t]|$)") && (path=="output" || jump)) hit=1
+			}
+			END {exit !hit}' || continue
+		[ "$path" = output ] || local_forwarder "$1" "$2" || return 1
+		return 0
+	done
+	return 1
+}
+
+# @paths
 dns_local() { dns_ready local; }
 
 dns_ready() {
@@ -159,13 +277,19 @@ dns_ready() {
 	[ -n "$names" ] || return 1
 	for ns in $names; do
 		case "$ns" in 127.0.0.1|::1) ;; *) return 1 ;; esac
+	done
+	if [ -s "$ram/group" ]; then
+		case "$mode" in fake-ip*tun*) ;; *) return 1 ;; esac
+		[ "$(uci -q get openclash.config.enable_redirect_dns)" = 2 ] && scoped_dns "${1:-full}"
+		return
+	fi
+	for ns in $names; do
 		# Check the exit's real local lookup path, not only the control API.
 		if [ "$(uci -q get openclash.config.enable_redirect_dns)" = 2 ]; then
 			tool=iptables
 			[ "$ns" = ::1 ] && tool=ip6tables
 			if nft list chain inet fw4 mangle_prerouting >/dev/null 2>&1; then
-				{ nft list chain inet fw4 nat_output; nft list chain inet fw4 output_nat; } 2>/dev/null |
-					grep -Eq "dport (53|domain).*redirect to :$dns([[:space:]]|$)" || return 1
+				nft_dns "$ns" "$dns" || return 1
 			else
 				"$tool" -t nat -S OUTPUT 2>/dev/null |
 					grep -Eq " -p udp .*--dst-type LOCAL .*--dport 53 .* -j REDIRECT --to-ports $dns$" || return 1
@@ -189,19 +313,43 @@ ready() {
 	dns_ready || return 1
 }
 
+# Only used by explicit inspection. Never create rules or probe a target here.
+check_paths() {
+	local dev
+	dev=$(saved_device) && [ "$(guard_state)" = armed ] && observed &&
+		! unfinished && [ -r "/sys/class/net/$dev/statistics/rx_packets" ] &&
+		[ ! -e "$ram/paused" ] && [ ! -e "$ram/hold-4" ] && [ ! -e "$ram/hold-6" ] &&
+		[ "$(rule_state -4 "$dev")" = free ] && [ "$(rule_state -6 "$dev")" = free ] &&
+		room_for_access && routing_ready && paths_ready && dns_local
+}
+
 verify() {
-	local left=5 name
+	local left=5 name dev
 	name=$(capable) && [ "$name" = "$(saved_device)" ] || return 1
 	# Exercise both actual kernel operations before advertising.
+	dev=$name
 	hold_forward "$name" || return 1
 	while [ "$left" -gt 0 ]; do
-		if ready && sleep 1 && ready && [ "$(guard_state)" = armed ]; then
+		if prepare_paths && ready && sleep 1 && ready && paths_ready && [ "$(guard_state)" = armed ]; then
 			return 0
 		fi
 		left=$((left - 1))
 		sleep 1
 	done
 	return 1
+}
+
+# A dedicated daemon cgroup only exists after procd has started it.
+# Keep both family holds and require a working core before allowing that
+# bootstrap. The observer must still verify the actual DNS path twice.
+boot_ready() {
+	ready && return 0
+	! pidof tailscaled >/dev/null && room_for_access && routing_ready || return 1
+	case "$(uci -q get openclash.config.en_mode)" in fake-ip*tun*) ;; *) return 1 ;; esac
+	[ "$(uci -q get openclash.config.enable_redirect_dns)" = 2 ] &&
+		[ -e "$ram/hold-4" ] && [ -e "$ram/hold-6" ] &&
+		[ "$(rule_state -4 "$name")" = held ] && [ "$(rule_state -6 "$name")" = held ] &&
+		[ -d /sys/fs/cgroup ] && command -v dnsmasq >/dev/null
 }
 
 wait_ready() {
@@ -211,7 +359,7 @@ wait_ready() {
 		# Persisted preferences may advertise as soon as the daemon starts.
 		# Block forwarding first, even on a detached TUN.
 		if name=$(saved_device) && observed && hold_forward "$name" &&
-		   ready && sleep 1 && ready && [ "$(guard_state)" = armed ] && observed; then
+		   boot_ready && sleep 1 && boot_ready && [ "$(guard_state)" = armed ] && observed; then
 			"$ts" start && return 0
 		fi
 		sleep "$delay"
@@ -286,15 +434,22 @@ guard_tick() {
 	why=
 	if unfinished || [ ! -r "$rxfile" ]; then why=waiting
 	elif ! pidof clash >/dev/null || ! intercept; then why=routing
+	elif ! paths_ready; then why=routing
 	elif ! dns_local; then why=dns
 	fi
 	if [ -n "$why" ]; then
 		hold_forward "$dev" || why=error
+		if [ "$why" != waiting ] && [ "$why" != error ] && [ -e "$ram/paused" ] &&
+		   [ "$(capable)" = "$dev" ] && prepare_paths && paths_ready && dns_local; then
+			why=
+		fi
+	fi
+	if [ -n "$why" ]; then
 		[ -e "$ram/paused" ] && [ "$(cat "$ram/paused")" = "$why" ] || echo "$why" > "$ram/paused"
 		return 1
 	fi
 	if [ -e "$ram/paused" ] || [ -e "$ram/hold-4" ] || [ -e "$ram/hold-6" ]; then
-		room_for_access && [ "$(capable)" = "$dev" ] && ready && sleep 1 && ready &&
+		room_for_access && [ "$(capable)" = "$dev" ] && ready && sleep 1 && ready && paths_ready &&
 			owned && ! unfinished && [ -r "$rxfile" ] && resume_forward || return 1
 	fi
 }

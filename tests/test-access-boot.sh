@@ -18,7 +18,8 @@ case "$1" in
 esac
 EOF
 chmod +x "$tmp/init.d/tailscale"
-sed -e "s|/etc/rc.d|$tmp/rc.d|g" -e "s|/etc/init.d|$tmp/init.d|g" \
+sed -e '/^# @paths$/r packaging/homenet-access/paths.sh' -e "s|/proc/\\\$pid/cmdline|$tmp/cmdline|g" -e "s|/var/etc/dnsmasq.conf|$tmp/dnsmasq.conf|g" \
+	-e "s|/etc/rc.d|$tmp/rc.d|g" -e "s|/etc/init.d|$tmp/init.d|g" \
 	-e "s|/proc/net/|$tmp/|g" -e "s|/proc/meminfo|$tmp/meminfo|g" \
 	-e "s|/sys/class/net/|$tmp/net/|g" \
 	-e "s|/usr/bin/homenet-access|$tmp/fake-access|g" \
@@ -46,8 +47,11 @@ echo 0 > "$tmp/net/mobile0/statistics/rx_packets"
 observed() { return 0; }
 mobile_device() { echo mobile0; }
 ip() {
+	if [ "$2" = route ] && [ "$1" = -6 ] && [ "${local6:-0}" = 1 ]; then echo "local default dev lo"; return; fi
+	if [ "$2" = route ]; then echo "default dev ${tundev:-utun}"; return; fi
 	case "$3" in
 		show)
+			echo '1888: from all fwmark 0x162 lookup 354'
 			echo '0: from all lookup local'
 			if [ -e "$tmp/rule$1" ]; then echo "9: from all iif $(cat "$tmp/rule$1") prohibit"; fi ;;
 		add) [ ! -e "$tmp/rule$1" ] && echo "$7" >"$tmp/rule$1" ;;
@@ -75,6 +79,7 @@ uci() {
 		*.dns_port) echo 7874 ;;
 		*.enable_redirect_dns) echo 2 ;;
 		*.en_mode) echo fake-ip-tun ;;
+		*.ipv6_enable) echo "${dual:-0}" ;;
 		*) return 1 ;;
 	esac
 }
@@ -105,6 +110,7 @@ nft() {
 	esac
 }
 failed() { if ready; then echo "incorrectly ready: $1"; exit 2; fi; }
+mkdir -p "$tmp/net/utun"; touch "$tmp/net/utun/tun_flags"
 for fw in 3 4; do
 	printf 'nameserver 127.0.0.1\nnameserver ::1\n' > "$tmp/resolv.conf"
 	mode_reply=direct; count_reply=4; jump=openclash; answer=198.18.0.1
@@ -123,6 +129,36 @@ for fw in 3 4; do
 	echo 'nameserver 192.0.2.10' >> "$tmp/resolv.conf"
 	failed upstream
 done
+(
+printf 'nameserver 127.0.0.1\nnameserver ::1\n' > "$tmp/resolv.conf"
+nft() {
+    case "$*" in
+        *" mangle_prerouting") echo 'meta nfproto ipv4 counter packets 5 bytes 20 jump openclash_mangle'; echo 'meta nfproto ipv6 counter packets 4 bytes 15 jump openclash_mangle_v6' ;;
+        *" openclash_mangle_v6") echo 'meta l4proto tcp tproxy ip6 to :7895 meta mark set 0x162' ;;
+        *" openclash_mangle") echo 'meta mark set 0x00000162 counter packets 5 bytes 20' ;;
+        *" dstnat") echo 'meta l4proto { tcp, udp } th dport 53 jump openclash_dns_redirect' ;;
+        *" openclash_dns_redirect") echo 'meta l4proto { tcp, udp } th dport 53 redirect to :7874' ;;
+    esac
+}
+failed no_local_resolver
+netstat() {
+	echo 'udp 0 0 :::7874 :::* 11/clash'
+	echo 'udp 0 0 127.0.0.1:53 0.0.0.0:* 12/dnsmasq'
+	echo 'udp 0 0 ::1:53 :::* 12/dnsmasq'
+}
+pidof() { if [ "$1" = dnsmasq ]; then echo 12; else echo 11; fi; }
+printf 'dnsmasq\000-C\000%s\000' "$tmp/dnsmasq.conf.lab" > "$tmp/cmdline"
+printf 'no-resolv\nserver=127.0.0.1#7874\nserver=192.0.2.1\n' > "$tmp/dnsmasq.conf.lab"
+failed other_resolver
+printf 'no-resolv\nserver=127.0.0.1#7874\n' > "$tmp/dnsmasq.conf.lab"
+ready
+tundev=tailscale0
+failed wrong_tun
+tundev=utun; dual=1
+failed no_local_v6_route
+local6=1
+ready
+)
 calls=0
 sleep() { :; }
 ready() {
@@ -231,4 +267,33 @@ for fw in 3 4; do
 done
 release
 [ "$(guard_state)" = available ]
+
+# Repeated ownership checks must not accept a broader mask, a different
+# tunnel, or an unrelated policy at the same numeric priority.
+(
+	r='oifname "utun" ip saddr 100.64.0.0/10 meta mark & 0x0000ff00 == 0x00000400 counter packets 9 bytes 872 return comment "HNtsSource" # handle 21'
+	handle() { source_handle utun 0x0000ff00 0x00000400; }
+	[ "$(echo "$r" | handle)" = 21 ] || exit 41
+	for change in 's/utun/wan/' 's,/10,/8,' 's/00400/00800/' 's/return/accept/' 's/HNtsSource/other/'; do
+		if echo "$r" | sed "$change" | handle; then exit 42; fi
+	done
+	if printf '%s\n%s\n' "$r" "$r" | handle; then exit 43; fi
+	r='49: from all to fd7a:115c:a1e0::/48 fwmark 0x162 lookup 52'
+	echo "$r" | return_owned 0x162
+	if echo "$r" | return_owned 0x163; then exit 44; fi
+	if echo "$r" | sed 's,/48,/24,' | return_owned 0x162; then exit 45; fi
+	if printf '%s\n49: from all lookup 100\n' "$r" | return_owned 0x162; then exit 46; fi
+)
+(
+	echo 'system/tailscaled' > "$ram/group"
+	iptables() { echo "v4 $*" >> "$tmp/redirects"; }
+	ip6tables() { echo "v6 $*" >> "$tmp/redirects"; }
+	dns_rules check
+	[ "$(wc -l <"$tmp/redirects")" -eq 4 ]
+	[ "$(grep -c ' -C OUTPUT -o lo -d .* --dport 53 -m cgroup --path system/tailscaled ' "$tmp/redirects")" -eq 4 ]
+	echo '../tailscale' > "$ram/group"
+	if dns_rules add; then exit 47; fi
+	[ "$(wc -l <"$tmp/redirects")" -eq 4 ]
+	rm "$ram/group"
+)
 echo 'boot guard ok'

@@ -81,7 +81,7 @@ func TestRecoveryOnlyOnEvidence(t *testing.T) {
 		{"ok", "answered", 1, 0, 0}, {"wakes", "resumed", 2, 1, 0}, {"fail", "unconfirmed", 3, 1, 1}, {"cold", "reconnected", 3, 1, 1},
 		{"multi", "unconfirmed", 2, 1, 0}, {"relayCount", "unconfirmed", 2, 1, 0}, {"traffic", "unconfirmed", 2, 1, 0},
 		{"changed", "unconfirmed", 2, 1, 0}, {"noMetric", "unconfirmed", 2, 1, 0}, {"unsupported", "unconfirmed", 1, 0, 0},
-		{"idle", "", 0, 0, 0}, {"memory", "", 0, 0, 0}, {"stopped", "", 0, 0, 0}, {"cleared", "", 0, 0, 0}, {"probeOK", "unconfirmed", 2, 1, 0},
+		{"idle", "", 0, 0, 0}, {"memory", "", 0, 0, 0}, {"stopped", "", 0, 0, 0}, {"cleared", "", 0, 0, 0}, {"probeOK", "unconfirmed", 2, 1, 0}, {"forwarded", "unconfirmed", 2, 1, 0},
 	} {
 		t.Run(tt.mode, func(t *testing.T) {
 			f := fixture{armed: true, approved: true, advertised: true, live: true}
@@ -144,6 +144,7 @@ func TestRecoveryOnlyOnEvidence(t *testing.T) {
 				}
 				return base(a...)
 			}
+			h.forwardOnly = tt.mode == "forwarded"
 			got := h.repair(pending{peer: netip.MustParseAddr("100.77.2.3")}, func() bool { return tt.mode != "cleared" }, func(time.Duration) {}, &event{})
 			if got != tt.want || pings != tt.pings || disco != tt.disco || redial != tt.redial || f.writes != 0 {
 				t.Fatal(got, pings, disco, redial, f.writes)

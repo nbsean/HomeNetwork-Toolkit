@@ -494,10 +494,18 @@ function homenet(method, p) {
       if (scn.tsService) return env(method,{state:scn.tsService});
       if (scn.tsMissing) return env(method,{state:'missing'});
       if (scn.tsUnknown) return env(method,{state:'unknown',advertised:false,approved:false});
+      if(q.action==='exits'){
+        if(!q.confirm || q.revision!=='anonymous-selection') return biz(method,'E_CONFLICT');
+        if(scn.tsBurst)return env(method,{exits:{state:'ok',samples:5,at:170,truncated:true,rows:Array.from({length:24},(_,i)=>({node:i===23?'Tail <b>24</b>':'Exit '+(i+1),mode:'fake',opened:169-i,seen:i===0?2:31}))}});
+        const rows=[{node:'Tokyo <b>01</b>',group:'Smart',mode:'sniff',opened:55}];
+        if(scn.exitSeen)rows.unshift({node:'JP 02',group:'Smart',mode:'fake',opened:130});
+        scn.exitSeen=true;
+        return env(method,{exits:{state:'ok',at:rows.length===1?100:170,rows}});
+      }
       if(q.action==='diagnose'){
         if (!q.confirm || q.revision!=='anonymous-selection' || scn.tsQualityStale) return biz(method,'E_CONFLICT');
         if (scn.tsResumed) return env(method,{quality:{verdict:'resumed',path:'unknown',after:'relay',tunnel_ms:[-1,-1],relay_send_only:true,discovery_ms:780,via:'relay',retry_ms:384,core:'ok',dns:'ok',domestic:'ok',overseas:'ok'}});
-        return env(method,{quality:{verdict:'link',path:'relay',same_region:false,relay_route:'proxy',tunnel_ms:[750,-1],discovery_ms:479,core:'ok',dns:'ok',domestic:'ok',overseas:'ok',dns_queries:6,dns_errors:0,relay_errors:0}});
+        return env(method,{quality:{verdict:'link',path:'relay',same_region:false,relay_route:'proxy',tunnel_ms:[750,-1],discovery_ms:479,core:'ok',dns:'ok',domestic:'ok',overseas:'ok',dns_queries:6,dns_errors:0,relay_errors:0,web_retries:2,tunnel_in:11,tunnel_out:29,in_drops:0,out_drops:1}});
       }
       if (q.action!=='status'&&q.action!=='inspect'){
         if (!q.confirm || q.revision!==(scn.tsOn?'ts1':'ts0') || scn.tsStale) return biz(method,'E_CONFLICT');
@@ -505,7 +513,8 @@ function homenet(method, p) {
         scn.tsOn=q.action==='enable_exit';
       }
       return env(method,{state:'running',online:2,direct:1,relay:1,advertised:!!scn.tsOn,approved:!!scn.tsApproved,
-        pending:scn.tsPending,protection:scn.tsProtected,checks:q.action==='inspect'?{zone:'ok',dns_local:'check',approved:'later'}:undefined,
+        exit_capture:!scn.tsLegacy,guard:scn.tsOn&&!scn.tsExternal?'armed':'available',
+        external:scn.tsExternal,split:scn.tsSplit,pending:scn.tsPending,protection:scn.tsProtected,checks:q.action==='inspect'?{zone:'ok',dns_local:'check',approved:'later'}:undefined,
         recovery:scn.tsRecovery,incident:scn.tsIncident,roam:scn.tsRoam,
         clients:[{kind:'android',active:true,path:'relay',token:'anonymous-selection'}],
         reason:scn.tsReason,revision:scn.tsOn?'ts1':'ts0',change:scn.tsOn?'remove':'add'});
