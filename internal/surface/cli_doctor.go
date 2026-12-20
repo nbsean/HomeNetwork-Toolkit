@@ -36,8 +36,8 @@ func cmdDoctor(c *cli, args []string) int {
 	doctorMemory(c, env)
 	doctorOOM(ctx, c)
 	live := doctorConfig(c, env)
-	ports := doctorListen(c, live)
-	doctorFirewall(ctx, c, ports)
+	ports, controller := doctorListen(c, live)
+	doctorFirewall(ctx, c, ports, controller)
 	doctorDNS(c, live)
 	doctorNodes(ctx, c, env)
 	doctorRules(c, env)
@@ -146,15 +146,15 @@ func doctorConfig(c *cli, env platform.CLIEnv) string {
 // doctorListen: the listen boundary of the selected config (controller /
 // mixed-port bind, secret strength), returning the port alternation used
 // by the firewall check.
-func doctorListen(c *cli, live string) string {
+func doctorListen(c *cli, live string) (string, int) {
 	ports := "9090|7890|7892|7895|7874"
 	if !regularFile(live) {
-		return ports
+		return ports, 0
 	}
 	ep, tok := policy.ResolveEndpoints(live)
 	if tok != "" {
 		c.warn("[监听边界] 无法解析所选配置（" + tok + "）")
-		return ports
+		return ports, 0
 	}
 	set := map[int]bool{9090: true, 7890: true, 7892: true, 7895: true, 7874: true}
 	for _, p := range []int{ep.CtrlPort, ep.MixedPort} {
@@ -183,9 +183,11 @@ func doctorListen(c *cli, live string) string {
 		c.warn("代理监听绑定了通配地址（" + ep.MixedBindCfg + "），建议绑定本机或显式可信 LAN IP。")
 	}
 	if len(ep.Secret) < 16 {
-		c.warn("控制面板 secret 未设置或长度不足 16 位，请配置强随机密钥！")
+		c.warn("控制面板 secret 未设置或长度不足 16 位，请配置强随机密钥！仅指内核管理 API，更新时同步面板与本机调用方。")
+	} else {
+		c.log("[管理口] 密钥长度达标，未评估随机性。")
 	}
-	return strings.Join(strs, "|")
+	return strings.Join(strs, "|"), ep.CtrlPort
 }
 
 // doctorDNS: resolver lines and the fake-ip mode of the live config.

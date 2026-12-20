@@ -294,6 +294,10 @@
           if(count(key)&&key>0){parts.push(label+' +'+key+' s');timing=true;}
         };
         const stage=h.observed_after?.[id];
+        if(!limit&&!ev.retry&&h.traffic){
+          if(!stage?.dns||!stage?.tcp)parts.push('已切换，恢复待确认');
+          else parts.push(front?'前置和 DNS 已有收发':'DNS 和新连接已有收发，业务结果待确认');
+        }
         if(h.traffic && !limit && !ev.retry && !stage?.dns)parts.push('切换后 DNS 未确认');
         if(h.traffic && !limit && h.traffic[id]==='old')parts.push('仍待新连接回包');
         if(ev.retry&&!b)parts.push(signals.dns);

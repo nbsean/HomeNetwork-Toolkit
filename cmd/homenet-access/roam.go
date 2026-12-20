@@ -172,7 +172,7 @@ func (r *roster) remember(p client, when time.Time) {
 	}
 }
 
-func (h host) scanMobile(now time.Time, prev *event, book *roster) (client, time.Time) {
+func (h host) scanMobile(now time.Time, prev *event, book *roster, live ...*[]client) (client, time.Time) {
 	if !h.memoryOK() {
 		return client{}, time.Time{}
 	}
@@ -189,6 +189,9 @@ func (h host) scanMobile(now time.Time, prev *event, book *roster) (client, time
 			continue
 		}
 		phones = append(phones, p)
+	}
+	if len(live) == 1 {
+		*live[0] = phones
 	}
 	start := book.Next
 	if start < 0 || start >= len(phones) {
@@ -300,12 +303,17 @@ func observeRoam(h host) {
 		return
 	}
 	old := book.Next
-	p, t := h.scanMobile(now, nil, &book)
+	var phones []client
+	p, t := h.scanMobile(now, nil, &book, &phones)
 	if old != book.Next {
 		b, _ := json.Marshal(book)
 		_ = platform.WritePrivateIfChanged(accessRAM+"/mobile", b)
 	}
-	if p.addr == "" || !h.memoryOK() {
+	if p.addr == "" {
+		h.checkForwarded(phones, now)
+		return
+	}
+	if !h.memoryOK() {
 		return
 	}
 	lock, err := platform.TryLockFileNoFollow(accessRAM + "/lock")

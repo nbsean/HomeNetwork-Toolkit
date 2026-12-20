@@ -23,6 +23,8 @@ type request struct {
 	Confirm  bool   `json:"confirm"`
 }
 type view struct {
+	Capture    bool              `json:"exit_capture,omitempty"`
+	Exits      *exitSample       `json:"exits,omitempty"`
 	Pending    string            `json:"pending,omitempty"`
 	Protected  string            `json:"protection,omitempty"`
 	Checks     map[string]string `json:"checks,omitempty"`
@@ -40,6 +42,9 @@ type view struct {
 	Approved   bool     `json:"approved"`
 	Forward    bool     `json:"forward"`
 	Change     string   `json:"change,omitempty"`
+	Split      bool     `json:"split,omitempty"`
+	Edits      int      `json:"edits,omitempty"`
+	External   bool     `json:"external,omitempty"`
 	path       route
 	Online     int    `json:"online"`
 	Direct     int    `json:"direct"`
@@ -73,6 +78,8 @@ type preferences struct {
 	ExitNodeID, ExitNodeIP string
 }
 type host struct {
+	flows       func([]client) stalled
+	forwardOnly bool
 	journal     string
 	run         func(...string) (string, bool)
 	file        func(string) string
@@ -100,6 +107,7 @@ func (h host) setGuard(on bool) bool {
 
 func local() host {
 	return host{
+		flows:   handshakes,
 		journal: "/etc/homenet/ts-exit-pending",
 		connections: func(port, secret string) []byte {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -146,7 +154,7 @@ func (h host) clean() bool {
 }
 
 func (h host) snapshot() view {
-	v := view{State: "unknown", Guard: h.guard()}
+	v := view{State: "unknown", Guard: h.guard(), Capture: true}
 	raw, ok := h.run("tailscale", "status", "--json")
 	var st status
 	if !ok || json.Unmarshal([]byte(raw), &st) != nil {
@@ -198,6 +206,7 @@ func (h host) snapshot() view {
 		v6 = v6 || r == "::/0"
 	}
 	v.Advertised = v4 && v6
+	v.External = v.Advertised && (v.Guard == "available" || v.Guard == "unsupported")
 	v.State = "running"
 	if !st.Self.Online {
 		v.State = "offline"
@@ -209,6 +218,7 @@ func (h host) snapshot() view {
 		return v
 	}
 	v.path = h.inspect(st.TailscaleIPs, st.Self.ID)
+	v.Split = v.path.second != ""
 	if !h.clean() {
 		v.Reason = "config"
 		return v
@@ -219,8 +229,16 @@ func (h host) snapshot() view {
 		return v
 	case v.Advertised && v.path.owned:
 		v.Change = "remove"
+		v.Edits = 1
+		if v.path.ours == 3 {
+			v.Edits = 2
+		}
 	case !v.Advertised && v.path.canAdd():
 		v.Change = "add"
+		v.Edits = 1
+		if v.path.need == 3 {
+			v.Edits = 2
+		}
 	}
 	switch {
 	case !v.Advertised && (pref.ExitNodeID != "" || pref.ExitNodeIP != ""):
@@ -234,7 +252,14 @@ func (h host) snapshot() view {
 	}
 	// A peer changing network does not invalidate the user's confirmation.
 	// Changes to the local identity, routes or forwarding plan do.
-	b, _ := json.Marshal([]any{st.Self.ID, pref, v.path.from, v.path.to, v.path.live, v.Change, v.Forward, v.Reason, v.Guard})
+	// The installer compares the revision across upgrades. For a live,
+	// single-zone advertisement, live and Change already encode both
+	// presence and ownership. Preserve the v4.14 representation there.
+	fields := []any{st.Self.ID, pref, v.path.from, v.path.to, v.path.live, v.Change, v.Forward, v.Reason, v.Guard}
+	if v.Split || !v.Advertised || !v.path.live || v.Reason != "" {
+		fields = append(fields, v.path.second, v.path.present, v.path.ours, v.path.need)
+	}
+	b, _ := json.Marshal(fields)
 	v.Revision = fmt.Sprintf("%x", sha256.Sum256(b))
 	return v
 }
@@ -279,7 +304,7 @@ func (h host) transition(q request, dir string, v view) (view, string) {
 	if h.journal != "" && !h.begin(v, on) {
 		return view{}, "journal"
 	}
-	// Only edit the single forwarding included in this preview. Never
+	// Only edit the forwardings included in this preview. Never
 	// select an upstream exit, change login state or advertise subnets.
 	ok := true
 	changed := v.Change != ""
@@ -308,7 +333,7 @@ func (h host) transition(q request, dir string, v view) (view, string) {
 	}
 	if ok {
 		after := h.snapshot()
-		if after.id == v.id && after.Revision != "" && after.Advertised == on && (!on || after.Reason == "") && (!changed || after.path.owned == on) {
+		if after.id == v.id && after.Revision != "" && after.Advertised == on && (!on || after.Reason == "") && (!changed || on && after.path.ours == v.path.need || !on && after.path.ours == 0 && after.path.present&v.path.ours == 0) {
 			if !on && managed {
 				// Never restore automatic startup before the exit is withdrawn.
 				if !h.setGuard(false) {
@@ -333,8 +358,16 @@ func (h host) transition(q request, dir string, v view) (view, string) {
 	if on && sent {
 		restored = h.advertise(false)
 	}
-	if changed && current.path.owned != v.path.owned {
-		restored = h.forward(v.path, !on, dir) && restored
+	if changed && (current.path.from != v.path.from || current.path.to != v.path.to || current.path.second != v.path.second || current.path.busy) {
+		restored = false
+	} else if changed && current.path.ours != v.path.ours {
+		if on {
+			restored = current.path.ours == v.path.need && h.forward(current.path, false, dir) && restored
+		} else {
+			restore := v.path
+			restore.need = v.path.ours
+			restored = h.forward(restore, true, dir) && restored
+		}
 	}
 	if on && restored && (current.Guard == "armed" || current.Guard == "conflict") && v.Guard == "available" {
 		restored = h.setGuard(false)
@@ -367,12 +400,15 @@ func execute() (view, string) {
 	}
 	// Manual inspection never changes routes. Don't hold the management
 	// lock for a sequence of network probes or starve recovery.
-	if q.Action == "diagnose" {
+	if q.Action == "diagnose" || q.Action == "exits" {
 		d, err := platform.TryLockFileNoFollow(ram + "/diagnose.lock")
 		if err != nil {
 			return view{}, "busy"
 		}
 		defer d.Close()
+		if q.Action == "exits" {
+			return local().exits(q)
+		}
 		return local().diagnose(q)
 	}
 	lock, e := platform.TryLockFileNoFollow(ram + "/lock")
